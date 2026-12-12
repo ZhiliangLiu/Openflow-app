@@ -847,6 +847,7 @@ impl HomeView {
 
     fn after_paint(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.refresh_attachment_interest(window, cx);
+        let startup_animation = self.prefs.read(cx).startup_animation();
         match self.reveal {
             RevealState::Unseen => {
                 let consumed = REVEAL_CONSUMED.with(|latch| latch.replace(true));
@@ -855,6 +856,7 @@ impl HomeView {
                     window.is_window_active(),
                     cx.reduce_motion(),
                     self.composer_focused(window, cx),
+                    startup_animation,
                 );
                 self.reveal = match start {
                     RevealStart::Prime => RevealState::Priming,
@@ -869,6 +871,7 @@ impl HomeView {
                     window.is_window_active(),
                     cx.reduce_motion(),
                     self.composer_focused(window, cx),
+                    startup_animation,
                 ) {
                     self.reveal = RevealState::Finished;
                 } else {
@@ -882,6 +885,7 @@ impl HomeView {
                     window.is_window_active(),
                     cx.reduce_motion(),
                     self.composer_focused(window, cx),
+                    startup_animation,
                 );
                 let elapsed = self.reveal_started.is_some_and(|started| {
                     cx.background_executor()
@@ -918,6 +922,15 @@ impl HomeView {
         if self.reveal == RevealState::Finished {
             return 1.;
         }
+        let startup_animation = self.prefs.read(cx).startup_animation();
+        if reveal_cancelled(
+            window.is_window_active(),
+            cx.reduce_motion(),
+            self.composer_focused(window, cx),
+            startup_animation,
+        ) {
+            return 1.;
+        }
         let policy = motion::transition_policy(
             MotionDuration::Normal,
             MotionEasing::Enter,
@@ -932,6 +945,7 @@ impl HomeView {
                     window.is_window_active(),
                     cx.reduce_motion(),
                     self.composer_focused(window, cx),
+                    startup_animation,
                 ) == RevealStart::Prime
                 {
                     0.
@@ -1112,8 +1126,7 @@ impl HomeView {
                     crate::design::HeroHeader::new("home-hero", t!(greeting))
                         .variant(crate::design::HeroHeaderVariant::Display)
                         .subtitle(t!("home.subtitle"))
-                        .wash(!composer_focused)
-                        .first_reveal(true),
+                        .wash(!composer_focused),
                 ),
             )
             .child(
@@ -2528,16 +2541,22 @@ fn reveal_start(
     window_active: bool,
     reduced_motion: bool,
     composer_focused: bool,
+    startup_animation: bool,
 ) -> RevealStart {
-    if consumed || !window_active || reduced_motion || composer_focused {
+    if consumed || !window_active || reduced_motion || composer_focused || !startup_animation {
         RevealStart::Finish
     } else {
         RevealStart::Prime
     }
 }
 
-fn reveal_cancelled(window_active: bool, reduced_motion: bool, composer_focused: bool) -> bool {
-    !window_active || reduced_motion || composer_focused
+fn reveal_cancelled(
+    window_active: bool,
+    reduced_motion: bool,
+    composer_focused: bool,
+    startup_animation: bool,
+) -> bool {
+    !window_active || reduced_motion || composer_focused || !startup_animation
 }
 
 fn checklist_visible(
@@ -2751,18 +2770,35 @@ mod tests {
 
     #[test]
     fn home_reveal_is_consumed_on_first_paint() {
-        assert_eq!(reveal_start(false, true, false, false), RevealStart::Prime);
-        assert_eq!(reveal_start(true, true, false, false), RevealStart::Finish);
         assert_eq!(
-            reveal_start(false, false, false, false),
+            reveal_start(false, true, false, false, true),
+            RevealStart::Prime
+        );
+        assert_eq!(
+            reveal_start(true, true, false, false, true),
             RevealStart::Finish
         );
-        assert_eq!(reveal_start(false, true, true, false), RevealStart::Finish);
-        assert_eq!(reveal_start(false, true, false, true), RevealStart::Finish);
-        assert!(!reveal_cancelled(true, false, false));
-        assert!(reveal_cancelled(false, false, false));
-        assert!(reveal_cancelled(true, true, false));
-        assert!(reveal_cancelled(true, false, true));
+        assert_eq!(
+            reveal_start(false, false, false, false, true),
+            RevealStart::Finish
+        );
+        assert_eq!(
+            reveal_start(false, true, true, false, true),
+            RevealStart::Finish
+        );
+        assert_eq!(
+            reveal_start(false, true, false, true, true),
+            RevealStart::Finish
+        );
+        assert_eq!(
+            reveal_start(false, true, false, false, false),
+            RevealStart::Finish
+        );
+        assert!(!reveal_cancelled(true, false, false, true));
+        assert!(reveal_cancelled(false, false, false, true));
+        assert!(reveal_cancelled(true, true, false, true));
+        assert!(reveal_cancelled(true, false, true, true));
+        assert!(reveal_cancelled(true, false, false, false));
     }
 
     #[test]

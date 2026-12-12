@@ -216,6 +216,8 @@ struct SaveBadge {
     highlight: bool,
 }
 
+type PendingLocalStateUpdate = Box<dyn FnOnce(&mut app::ProjectLocalState) + Send>;
+
 pub struct WorkspaceShell {
     app_state: Entity<AppState>,
     prefs: Entity<UiPreferences>,
@@ -266,7 +268,7 @@ pub struct WorkspaceShell {
     error: Option<app::AppError>,
     save_badge_settle: Option<Task<()>>,
     local_state_saving: bool,
-    pending_local_state: Option<app::ProjectLocalState>,
+    pending_local_state: Vec<PendingLocalStateUpdate>,
     creative_studio_generation: u64,
     rough_cut_preview_in_flight: bool,
     matrix_shoot_in_flight: bool,
@@ -357,7 +359,7 @@ impl WorkspaceShell {
             error: None,
             save_badge_settle: None,
             local_state_saving: false,
-            pending_local_state: None,
+            pending_local_state: Vec::new(),
             creative_studio_generation: 0,
             rough_cut_preview_in_flight: false,
             matrix_shoot_in_flight: false,
@@ -585,7 +587,7 @@ impl WorkspaceShell {
             self.creative_studio
                 .update(cx, |panel, cx| panel.reset_project_state(cx));
             self.local_state = None;
-            self.pending_local_state = None;
+            self.pending_local_state.clear();
             self.creative_studio_generation = self.creative_studio_generation.wrapping_add(1);
             self.rough_cut_preview_in_flight = false;
             self.matrix_shoot_in_flight = false;
@@ -643,6 +645,10 @@ impl WorkspaceShell {
                 }
             });
         }
+        let active_drawer = self.creative_studio.read(cx).state().active_drawer;
+        if active_drawer != CreativeStudioDrawer::Closed {
+            self.refresh_creative_drawer(active_drawer, cx);
+        }
         self.load_layout(cx);
         if project_key.is_none() {
             self.semantic_canvas = None;
@@ -658,7 +664,7 @@ impl WorkspaceShell {
             self.template_preview_open = false;
             self.template_preview
                 .update(cx, |panel, cx| panel.clear(cx));
-            self.pending_local_state = None;
+            self.pending_local_state.clear();
             self.app_state
                 .update(cx, |state, _| state.set_active_canvas(None));
             self.sync_file_tree_tab(cx);
@@ -677,6 +683,29 @@ impl WorkspaceShell {
             self.canvas_restore_attempted = true;
             self.restore_canvas(cx);
         }
+        cx.notify();
+    }
+
+    fn create_canvas(&mut self, cx: &mut Context<Self>) {
+        let handle = self.app_state.read(cx).handle().clone();
+        let project_key = self.project_key(cx);
+        let name = t!("canvas.default_name").into_owned();
+        cx.spawn(async move |this, cx| {
+            let result = create_canvas_document(&handle, &name).await;
+            let Some(this) = this.upgrade() else {
+                return;
+            };
+            this.update(cx, |workspace, cx| {
+                if workspace.project_key(cx) != project_key {
+                    return;
+                }
+                match result {
+                    Ok(view) => workspace.install_loaded_canvas(view.path().clone(), view, cx),
+                    Err(error) => ErrorCenter::report("canvas.semantic.create", error, cx),
+                }
+            });
+        })
+        .detach();
         cx.notify();
     }
 
@@ -1073,7 +1102,19 @@ impl WorkspaceShell {
             return;
         };
         self.local_state = Some(state.clone());
-        self.save_local_state(state, cx);
+        self.save_local_state(
+            move |local| {
+                for panel in ["left", "library", "right"] {
+                    if let Some(width) = state.panel_width(panel) {
+                        local.set_panel_width(panel, width);
+                    }
+                    if let Some(tab) = state.panel_tab(panel) {
+                        local.set_panel_tab(panel, tab);
+                    }
+                }
+            },
+            cx,
+        );
     }
 
     pub fn apply_local_project_state(
@@ -1346,6 +1387,7 @@ impl WorkspaceShell {
                             node_id: "shot".to_owned(),
                             take_id: "take_1".to_owned(),
                             passed: true,
+                            unchecked: Vec::new(),
                             issues: Vec::new(),
                         },
                     );
@@ -1412,12 +1454,14 @@ impl WorkspaceShell {
                             speaker_id: "linxiao".to_owned(),
                             relative_path: "media/scratch/line-1.wav".to_owned(),
                             duration_ms: 2_100,
+                            is_placeholder: false,
                         },
                         app::ScratchAudioTrack {
                             line_index: 2,
                             speaker_id: "linxiao".to_owned(),
                             relative_path: "media/scratch/line-3.wav".to_owned(),
                             duration_ms: 1_800,
+                            is_placeholder: false,
                         },
                     ];
                     cx.notify();
@@ -1661,8 +1705,9 @@ impl WorkspaceShell {
             return;
         };
         state.set_viewport(canvas, viewport);
-        self.local_state = Some(state.clone());
-        self.save_local_state(state, cx);
+        self.local_state = Some(state);
+        let canvas = canvas.to_owned();
+        self.save_local_state(move |local| local.set_viewport(&canvas, viewport), cx);
     }
 
     pub fn set_last_canvas(&mut self, canvas: Option<&str>, cx: &mut Context<Self>) {
@@ -1670,8 +1715,9 @@ impl WorkspaceShell {
             return;
         };
         state.set_last_canvas(canvas);
-        self.local_state = Some(state.clone());
-        self.save_local_state(state, cx);
+        self.local_state = Some(state);
+        let canvas = canvas.map(str::to_owned);
+        self.save_local_state(move |local| local.set_last_canvas(canvas.as_deref()), cx);
     }
 
     fn remember_last_canvas(&mut self, canvas: Option<&str>, cx: &mut Context<Self>) {
@@ -1682,22 +1728,32 @@ impl WorkspaceShell {
         self.local_state = Some(state);
     }
 
-    fn save_local_state(&mut self, state: app::ProjectLocalState, cx: &mut Context<Self>) {
-        self.pending_local_state = Some(state);
+    fn save_local_state(
+        &mut self,
+        update: impl FnOnce(&mut app::ProjectLocalState) + Send + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        self.pending_local_state.push(Box::new(update));
         self.start_local_state_save(cx);
     }
 
     fn start_local_state_save(&mut self, cx: &mut Context<Self>) {
-        if self.local_state_saving {
+        if self.local_state_saving || self.pending_local_state.is_empty() {
             return;
         }
-        let Some(state) = self.pending_local_state.take() else {
-            return;
-        };
+        let pending = std::mem::take(&mut self.pending_local_state);
         let handle = self.app_state.read(cx).handle().clone();
         self.local_state_saving = true;
         cx.spawn(async move |this, cx| {
-            if let Err(error) = handle.save_local_project_state(state).await {
+            if let Err(error) = handle
+                .update_local_project_state(move |state| {
+                    for update in pending {
+                        update(state);
+                    }
+                    Ok(())
+                })
+                .await
+            {
                 logging::warn!(
                     error.code = %error.code(),
                     "local project state save failed"
@@ -2138,6 +2194,7 @@ impl WorkspaceShell {
         );
         self._subscriptions.push(reference_subscription);
         self.document = Some(document);
+        self.sync_creative_script_cursor(cx);
         cx.notify();
     }
 
@@ -2614,7 +2671,7 @@ impl WorkspaceShell {
             .child(tab_style(Tab::new(), size, true, cx).label(t!("workspace.mode.split")))
     }
 
-    fn center(&self, cx: &App) -> AnyElement {
+    fn center(&self, cx: &mut Context<Self>) -> AnyElement {
         if self.show_search {
             return self.search.clone().cached(full_size()).into_any_element();
         }
@@ -2630,6 +2687,12 @@ impl WorkspaceShell {
                         t!("canvas.empty.no_canvas"),
                     )
                     .variant(EmptyStateVariant::Page)
+                    .action(
+                        action_button("canvas-create", true, cx)
+                            .label(t!("canvas.action.create"))
+                            .icon(Icon::new(concept(Concept::Add)).xsmall())
+                            .on_click(cx.listener(|this, _, _, cx| this.create_canvas(cx))),
+                    )
                     .artwork(empty_art_path(
                         EmptyArtScene::Canvas,
                         cx.global::<AppTheme>().mode,
@@ -2918,6 +2981,44 @@ impl WorkspaceShell {
         match event {
             CreativeStudioEvent::CloseDrawer => cx.notify(),
             CreativeStudioEvent::InlinePromptClosed => cx.notify(),
+            CreativeStudioEvent::DrawerOpened(drawer) => {
+                let drawer = *drawer;
+                if drawer == CreativeStudioDrawer::Closed {
+                    return;
+                }
+                let workspace = cx.entity().downgrade();
+                cx.defer(move |cx| {
+                    if let Some(workspace) = workspace.upgrade() {
+                        workspace.update(cx, |workspace, cx| {
+                            workspace.refresh_creative_drawer(drawer, cx);
+                        });
+                    }
+                });
+            }
+            CreativeStudioEvent::OpenTakeMedia { label, path } => {
+                let Ok(path) = app::WorkspacePath::parse(path) else {
+                    return;
+                };
+                let asset_type = crate::workspace::creative_studio::media_asset_type(path.as_str());
+                let item = MediaItem::new(
+                    ElementId::Name(format!("creative-studio-take-{label}").into()),
+                    label.clone(),
+                    asset_type,
+                    MediaSource::ProjectFile(path),
+                );
+                let handle = self.app_state.read(cx).handle().clone();
+                match open_image_viewer(handle, vec![item], 0, None, window, cx) {
+                    ViewerOpenResult::Opened => {}
+                    ViewerOpenResult::Empty | ViewerOpenResult::OverlayActive => {
+                        logging::warn!(
+                            "creative studio take viewer not opened because viewer is empty or busy"
+                        );
+                    }
+                    ViewerOpenResult::HostUnavailable => {
+                        logging::warn!("creative studio take viewer host unavailable");
+                    }
+                }
+            }
             CreativeStudioEvent::ExportRoughCut(format) => {
                 let Some(timeline) = self
                     .creative_studio
@@ -3008,23 +3109,51 @@ impl WorkspaceShell {
                 cx.notify();
             }
             CreativeStudioEvent::AdoptTake { node_id, take_id } => {
+                if self
+                    .creative_studio
+                    .read(cx)
+                    .state()
+                    .adoption_in_flight
+                    .is_some()
+                {
+                    return;
+                }
+                self.creative_studio.update(cx, |panel, cx| {
+                    panel.state_mut().begin_take_adoption(take_id);
+                    cx.notify();
+                });
                 let generation = self.creative_studio_generation;
                 let expected_project = self.active_project_key.clone();
                 let handle = self.app_state.read(cx).handle().clone();
                 let node_id = node_id.clone();
                 let take_id = take_id.clone();
                 cx.spawn(async move |this, cx| {
-                    if let Err(error) = handle.adopt_semantic_take_by_id(&node_id, &take_id).await
-                        && let Some(this) = this.upgrade()
-                    {
-                        this.update(cx, |workspace, cx| {
-                            if workspace.creative_studio_generation != generation
-                                || workspace.active_project_key != expected_project
-                            {
-                                return;
+                    let result = handle.adopt_semantic_take_by_id(&node_id, &take_id).await;
+                    if let Err(update_error) = this.update(cx, |workspace, cx| {
+                        if workspace.creative_studio_generation != generation
+                            || workspace.active_project_key != expected_project
+                        {
+                            return;
+                        }
+                        workspace.creative_studio.update(cx, |panel, cx| {
+                            match &result {
+                                Ok(_) => panel.state_mut().mark_take_adopted(&take_id),
+                                Err(error) => panel.state_mut().mark_take_adoption_failed(
+                                    &take_id,
+                                    crate::i18n::localize_error(error).message,
+                                ),
                             }
-                            ErrorCenter::report("creative_studio.adopt", error, cx);
+                            cx.notify();
                         });
+                        if let Err(error) = result {
+                            ErrorCenter::report("creative_studio.adopt", error, cx);
+                        }
+                        cx.notify();
+                    }) {
+                        logging::warn!(
+                            reason = ?update_error,
+                            "workspace released before take adoption update"
+                        );
                     }
                 })
                 .detach();
@@ -3048,7 +3177,8 @@ impl WorkspaceShell {
                 let expected_project = self.active_project_key.clone();
                 let handle = self.app_state.read(cx).handle().clone();
                 cx.spawn_in(window, async move |this, cx| {
-                    match handle.render_rough_cut_preview(&timeline).await {
+                    let cancel = app::CancellationToken::new();
+                    match handle.render_rough_cut_preview(&timeline, &cancel).await {
                         Ok(output_path) => {
                             let display_path = output_path.display().to_string();
                             let accepted = match this.update(cx, |workspace, cx| {
@@ -3144,6 +3274,7 @@ impl WorkspaceShell {
                     match handle.dispatch_matrix_shoot(&spec, true).await {
                         Ok(result) => {
                             let ledger = handle.load_budget_ledger().ok();
+                            let generation_error = result.generation_error.clone();
                             if let Err(error) = this.update(cx, |workspace, cx| {
                                 if workspace.creative_studio_generation != generation
                                     || workspace.active_project_key != expected_project
@@ -3163,6 +3294,13 @@ impl WorkspaceShell {
                                         };
                                     cx.notify();
                                 });
+                                if let Some(error) = generation_error {
+                                    ErrorCenter::report(
+                                        "creative_studio.matrix_generation",
+                                        error,
+                                        cx,
+                                    );
+                                }
                             }) {
                                 logging::warn!(
                                     reason = ?error,
@@ -3207,7 +3345,7 @@ impl WorkspaceShell {
                 let expected_project = self.active_project_key.clone();
                 let handle = self.app_state.read(cx).handle().clone();
                 cx.spawn(async move |this, cx| {
-                    match handle.rerun_stale_unlocked_nodes(targets, 100, true).await {
+                    match handle.rerun_stale_unlocked_nodes(targets, true).await {
                         Ok(dispatch) => {
                             let ledger = handle.load_budget_ledger().ok();
                             if let Err(error) = this.update(cx, |workspace, cx| {
@@ -3256,107 +3394,15 @@ impl WorkspaceShell {
                 })
                 .detach();
             }
-            CreativeStudioEvent::InstantiateRecipe { recipe_id } => {
-                if self.recipe_instantiate_in_flight {
-                    return;
-                }
-                let Some(recipe) = self
-                    .creative_studio
-                    .read(cx)
-                    .state()
-                    .subgraph_recipes
-                    .iter()
-                    .find(|recipe| recipe.id == *recipe_id)
-                    .cloned()
-                else {
-                    return;
-                };
-                let existing_nodes: BTreeSet<String> = self
-                    .app_state
-                    .read(cx)
-                    .semantic_snapshot()
-                    .map(|snapshot| {
-                        snapshot
-                            .core()
-                            .symbols()
-                            .map(|row| row.root().as_str().to_owned())
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                let mut candidate_index = self.recipe_instance_counter.saturating_add(1);
-                let prefix = loop {
-                    let candidate = format!("r_{}_{}", recipe.id, candidate_index);
-                    let collides = existing_nodes.contains(&candidate)
-                        || recipe.nodes.iter().any(|node| {
-                            existing_nodes.contains(&format!("{candidate}_{}", node.slot_id))
-                        });
-                    if !collides {
-                        self.recipe_instance_counter = candidate_index;
-                        break candidate;
-                    }
-                    candidate_index = candidate_index.saturating_add(1);
-                };
-                let instantiated = match app::CreativeWorkflowService::instantiate_recipe(
-                    &recipe,
-                    &prefix,
-                    &std::collections::BTreeMap::new(),
-                    0.0,
-                    0.0,
-                ) {
-                    Ok(instantiated) => instantiated,
-                    Err(diagnostics) => {
-                        let message = diagnostics
-                            .iter()
-                            .map(|diagnostic| {
-                                let base = crate::i18n::localize_code(
-                                    diagnostic.code().as_str(),
-                                    &serde_json::Map::new(),
-                                );
-                                match diagnostic.field() {
-                                    Some(field) if !field.is_empty() => format!("{base} ({field})"),
-                                    _ => base,
-                                }
-                            })
-                            .collect::<Vec<_>>()
-                            .join("; ");
-                        if !message.is_empty() {
-                            self.creative_studio.update(cx, |panel, cx| {
-                                panel.state_mut().status_message = Some(message);
-                                cx.notify();
-                            });
-                        }
-                        return;
-                    }
-                };
-                self.recipe_instantiate_in_flight = true;
-                let generation = self.creative_studio_generation;
-                let expected_project = self.active_project_key.clone();
-                let handle = self.app_state.read(cx).handle().clone();
-                cx.spawn(async move |this, cx| {
-                    let result = handle.commit_instantiated_recipe(&instantiated).await;
-                    if let Err(update_err) = this.update(cx, |workspace, cx| {
-                        if workspace.creative_studio_generation != generation
-                            || workspace.active_project_key != expected_project
-                        {
-                            return;
-                        }
-                        workspace.recipe_instantiate_in_flight = false;
-                        if let Err(error) = result {
-                            ErrorCenter::report("creative_studio.instantiate_recipe", error, cx);
-                        }
-                    }) {
-                        logging::warn!(
-                            reason = ?update_err,
-                            "workspace released before recipe error report"
-                        );
-                    }
-                })
-                .detach();
+            CreativeStudioEvent::InstantiateRecipe { recipe_id, params } => {
+                self.instantiate_recipe_with_params(recipe_id, params.clone(), cx);
             }
             CreativeStudioEvent::RunContinuityCheck {
                 node_id,
                 take_id,
                 media_path,
+                reference_media_path,
+                expected_aspect_ratio,
                 reference_entity,
             } => {
                 if !self.continuity_checks_in_flight.insert(take_id.clone()) {
@@ -3368,6 +3414,9 @@ impl WorkspaceShell {
                 let node_id = node_id.clone();
                 let take_id = take_id.clone();
                 let media_path = std::path::PathBuf::from(media_path);
+                let reference_media_path =
+                    reference_media_path.as_ref().map(std::path::PathBuf::from);
+                let expected_aspect_ratio = *expected_aspect_ratio;
                 let reference_entity = reference_entity.clone();
                 cx.spawn(async move |this, cx| {
                     match handle
@@ -3375,8 +3424,8 @@ impl WorkspaceShell {
                             node_id,
                             take_id.clone(),
                             &media_path,
-                            None,
-                            None,
+                            reference_media_path.as_deref(),
+                            expected_aspect_ratio,
                             reference_entity,
                             project_model::ContinuityThresholds::default(),
                         )
@@ -3409,6 +3458,11 @@ impl WorkspaceShell {
                                     return;
                                 }
                                 workspace.continuity_checks_in_flight.remove(&take_id);
+                                let message = crate::i18n::localize_error(&error).message;
+                                workspace.creative_studio.update(cx, |panel, cx| {
+                                    panel.state_mut().status_message = Some(message);
+                                    cx.notify();
+                                });
                                 ErrorCenter::report("creative_studio.continuity", error, cx);
                             }) {
                                 logging::warn!(
@@ -3439,9 +3493,13 @@ impl WorkspaceShell {
                 let generation = self.creative_studio_generation;
                 let expected_project = self.active_project_key.clone();
                 let handle = self.app_state.read(cx).handle().clone();
+                let placeholder_lines = lines.clone();
                 cx.spawn(async move |this, cx| {
                     match handle
-                        .synthesize_scratch_audio_tracks(&lines, &std::collections::BTreeMap::new())
+                        .write_scratch_audio_placeholders(
+                            &lines,
+                            &std::collections::BTreeMap::new(),
+                        )
                         .await
                     {
                         Ok(tracks) => {
@@ -3453,6 +3511,15 @@ impl WorkspaceShell {
                                 }
                                 workspace.scratch_audio_in_flight = false;
                                 workspace.creative_studio.update(cx, |panel, cx| {
+                                    if let Some(timeline) = panel.state().rough_cut.clone() {
+                                        panel.state_mut().rough_cut = Some(
+                                            app::CreativeWorkflowService::apply_scratch_audio_placeholders(
+                                                &timeline,
+                                                &placeholder_lines,
+                                                &tracks,
+                                            ),
+                                        );
+                                    }
                                     panel.state_mut().scratch_audio_tracks = tracks;
                                     cx.notify();
                                 });
@@ -3589,6 +3656,631 @@ impl WorkspaceShell {
                 .detach();
             }
         }
+    }
+
+    pub fn creative_studio_state<'a>(
+        &self,
+        cx: &'a App,
+    ) -> &'a crate::workspace::creative_studio::CreativeStudioState {
+        self.creative_studio.read(cx).state()
+    }
+
+    pub fn creative_studio_panel(&self) -> &Entity<CreativeStudioPanel> {
+        &self.creative_studio
+    }
+
+    pub fn open_creative_drawer(
+        &mut self,
+        drawer: CreativeStudioDrawer,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.creative_studio
+            .update(cx, |panel, cx| panel.open_drawer(drawer, cx));
+        self.refresh_creative_drawer(drawer, cx);
+        self.creative_studio
+            .update(cx, |panel, cx| panel.focus(window, cx));
+        cx.notify();
+    }
+
+    fn selected_symbol_ids(&self, cx: &App) -> Vec<app::SymbolId> {
+        let Some(canvas) = &self.semantic_canvas else {
+            return Vec::new();
+        };
+        let panel = canvas.read(cx);
+        let mut selected = Vec::new();
+        for node in panel.selected_node_ids() {
+            let Some(card) = panel.projection().card(&node) else {
+                continue;
+            };
+            let Some(address) = card.address() else {
+                continue;
+            };
+            let Ok(symbol) = app::SymbolId::parse(address) else {
+                continue;
+            };
+            if !selected.contains(&symbol) {
+                selected.push(symbol);
+            }
+        }
+        selected
+    }
+
+    fn canvas_ordered_shot_symbols(
+        &self,
+        cx: &App,
+        snapshot: &app::SemanticSnapshot,
+    ) -> Vec<app::SymbolId> {
+        let is_visual = |symbol: &app::SymbolId| {
+            snapshot.core().row(symbol.as_str()).is_some_and(|row| {
+                matches!(
+                    row.generation_kind(),
+                    Some(project_model::GenerationKind::Image)
+                        | Some(project_model::GenerationKind::Video)
+                )
+            })
+        };
+        let mut ordered = Vec::new();
+        if let Some(canvas) = &self.semantic_canvas {
+            let panel = canvas.read(cx);
+            for card in panel.projection().cards() {
+                let Some(address) = card.address() else {
+                    continue;
+                };
+                let Ok(symbol) = app::SymbolId::parse(address) else {
+                    continue;
+                };
+                if is_visual(&symbol) && !ordered.contains(&symbol) {
+                    ordered.push(symbol);
+                }
+            }
+        }
+        if ordered.is_empty() {
+            for row in snapshot.core().generation_nodes() {
+                if matches!(
+                    row.generation_kind(),
+                    Some(project_model::GenerationKind::Image)
+                        | Some(project_model::GenerationKind::Video)
+                ) {
+                    ordered.push(row.root().clone());
+                }
+            }
+        }
+        ordered
+    }
+
+    fn visual_generation_symbol(
+        &self,
+        selected: &[app::SymbolId],
+        snapshot: &app::SemanticSnapshot,
+        cx: &App,
+    ) -> Option<app::SymbolId> {
+        selected
+            .iter()
+            .find(|symbol| {
+                snapshot.core().row(symbol.as_str()).is_some_and(|row| {
+                    matches!(
+                        row.generation_kind(),
+                        Some(project_model::GenerationKind::Image)
+                            | Some(project_model::GenerationKind::Video)
+                    )
+                })
+            })
+            .cloned()
+            .or_else(|| {
+                self.canvas_ordered_shot_symbols(cx, snapshot)
+                    .into_iter()
+                    .next()
+            })
+            .or_else(|| {
+                snapshot.core().generation_nodes().find_map(|row| {
+                    matches!(
+                        row.generation_kind(),
+                        Some(project_model::GenerationKind::Image)
+                            | Some(project_model::GenerationKind::Video)
+                    )
+                    .then(|| row.root().clone())
+                })
+            })
+    }
+
+    fn refresh_creative_drawer(&mut self, drawer: CreativeStudioDrawer, cx: &mut Context<Self>) {
+        if drawer == CreativeStudioDrawer::Closed {
+            return;
+        }
+        if self.creative_studio.read(cx).state().active_drawer != drawer {
+            return;
+        }
+        let Some(snapshot) = self.app_state.read(cx).semantic_snapshot().cloned() else {
+            return;
+        };
+        let selected = self.selected_symbol_ids(cx);
+        match drawer {
+            CreativeStudioDrawer::Closed => {}
+            CreativeStudioDrawer::RoughCutStrip => {
+                let ordered = self.canvas_ordered_shot_symbols(cx, &snapshot);
+                let title = self
+                    .app_state
+                    .read(cx)
+                    .project()
+                    .map(|project| project.name().to_owned())
+                    .unwrap_or_else(|| t!("studio.rough_cut.title").to_string());
+                self.creative_studio.update(cx, |panel, cx| {
+                    panel.state_mut().refresh_rough_cut_from_snapshot(
+                        title,
+                        snapshot.core(),
+                        &ordered,
+                    );
+                    cx.notify();
+                });
+            }
+            CreativeStudioDrawer::LightboxTriage => {
+                let node = selected
+                    .iter()
+                    .find(|symbol| {
+                        snapshot.core().row(symbol.as_str()).is_some_and(|row| {
+                            row.category() == project_model::SymbolCategory::GenerationNode
+                        })
+                    })
+                    .cloned()
+                    .or_else(|| self.visual_generation_symbol(&selected, &snapshot, cx))
+                    .or_else(|| {
+                        snapshot
+                            .core()
+                            .generation_nodes()
+                            .next()
+                            .map(|row| row.root().clone())
+                    });
+                let Some(node) = node else {
+                    self.creative_studio.update(cx, |panel, cx| {
+                        panel.state_mut().lightbox = None;
+                        panel.state_mut().lightbox_loading = false;
+                        panel.state_mut().status_message =
+                            Some(t!("studio.lightbox.select_node").to_string());
+                        cx.notify();
+                    });
+                    return;
+                };
+                let context = crate::workspace::creative_studio::continuity_context_for_node(
+                    snapshot.core(),
+                    &node,
+                );
+                let generation = self.creative_studio_generation;
+                let expected_project = self.active_project_key.clone();
+                let handle = self.app_state.read(cx).handle().clone();
+                self.creative_studio.update(cx, |panel, cx| {
+                    panel.state_mut().lightbox_loading = true;
+                    cx.notify();
+                });
+                cx.spawn(async move |this, cx| {
+                    let mut error_message = None;
+                    let candidates = match handle.semantic_candidate_takes(node.clone()) {
+                        Ok(task) => match task.result().await {
+                            Ok(candidates) => candidates,
+                            Err(error) => {
+                                logging::warn!(
+                                    code = %error.code().as_str(),
+                                    "creative studio candidates unavailable"
+                                );
+                                error_message = Some(crate::i18n::localize_error(&error).message);
+                                Vec::new()
+                            }
+                        },
+                        Err(error) => {
+                            logging::warn!(
+                                code = %error.code().as_str(),
+                                "creative studio candidate task rejected"
+                            );
+                            error_message = Some(crate::i18n::localize_error(&error).message);
+                            Vec::new()
+                        }
+                    };
+                    let takes = candidates
+                        .iter()
+                        .map(crate::workspace::creative_studio::lightbox_take_from_candidate)
+                        .collect::<Vec<_>>();
+                    if let Err(update_error) = this.update(cx, |workspace, cx| {
+                        if workspace.creative_studio_generation != generation
+                            || workspace.active_project_key != expected_project
+                            || workspace.creative_studio.read(cx).state().active_drawer
+                                != CreativeStudioDrawer::LightboxTriage
+                        {
+                            return;
+                        }
+                        workspace.creative_studio.update(cx, |panel, cx| {
+                            panel.state_mut().open_lightbox(node.as_str(), takes);
+                            panel.state_mut().set_continuity_context(context);
+                            if let Some(message) = error_message {
+                                panel.state_mut().status_message = Some(message);
+                            }
+                            cx.notify();
+                        });
+                    }) {
+                        logging::warn!(
+                            reason = ?update_error,
+                            "workspace released before candidate takes update"
+                        );
+                    }
+                })
+                .detach();
+            }
+            CreativeStudioDrawer::MatrixShoot => {
+                let Some(node) = self.visual_generation_symbol(&selected, &snapshot, cx) else {
+                    self.creative_studio.update(cx, |panel, cx| {
+                        panel.state_mut().active_matrix_spec = None;
+                        panel.state_mut().matrix_plan = None;
+                        panel.state_mut().status_message =
+                            Some(t!("studio.matrix.no_target").to_string());
+                        cx.notify();
+                    });
+                    return;
+                };
+                let Some(spec) =
+                    crate::workspace::creative_studio::default_matrix_spec(snapshot.core(), &node)
+                else {
+                    self.creative_studio.update(cx, |panel, cx| {
+                        panel.state_mut().active_matrix_spec = None;
+                        panel.state_mut().matrix_plan = None;
+                        panel.state_mut().status_message =
+                            Some(t!("studio.matrix.no_target").to_string());
+                        cx.notify();
+                    });
+                    return;
+                };
+                self.creative_studio.update(cx, |panel, cx| {
+                    let prepared = panel.state_mut().prepare_matrix_shoot(&spec).map(|_| ());
+                    if let Err(code) = prepared {
+                        panel.state_mut().status_message =
+                            Some(crate::i18n::localize_code(&code, &serde_json::Map::new()));
+                    }
+                    cx.notify();
+                });
+            }
+            CreativeStudioDrawer::EntityContactSheet => {
+                let entity = selected
+                    .iter()
+                    .find(|symbol| {
+                        snapshot.core().row(symbol.as_str()).is_some_and(|row| {
+                            row.category() == project_model::SymbolCategory::Entity
+                        })
+                    })
+                    .cloned()
+                    .or_else(|| {
+                        selected.iter().find_map(|node| {
+                            snapshot
+                                .core()
+                                .dependencies(node)
+                                .into_iter()
+                                .find(|dependency| {
+                                    snapshot.core().row(dependency.as_str()).is_some_and(|row| {
+                                        row.category() == project_model::SymbolCategory::Entity
+                                    })
+                                })
+                                .cloned()
+                        })
+                    })
+                    .or_else(|| {
+                        snapshot
+                            .core()
+                            .symbols()
+                            .find(|row| row.category() == project_model::SymbolCategory::Entity)
+                            .map(|row| row.root().clone())
+                    });
+                let Some(entity) = entity else {
+                    self.creative_studio.update(cx, |panel, cx| {
+                        panel.state_mut().contact_sheet = None;
+                        panel.state_mut().status_message =
+                            Some(t!("studio.contact_sheet.no_entity").to_string());
+                        cx.notify();
+                    });
+                    return;
+                };
+                let mut adopted_media = BTreeMap::new();
+                for row in snapshot.core().generation_nodes() {
+                    if let Some((path, _)) = snapshot.core().output_media(row.root()) {
+                        adopted_media.insert(row.root().as_str().to_owned(), path.to_owned());
+                    }
+                }
+                self.creative_studio.update(cx, |panel, cx| {
+                    panel
+                        .state_mut()
+                        .open_contact_sheet(snapshot.core(), &entity, &adopted_media);
+                    cx.notify();
+                });
+            }
+            CreativeStudioDrawer::AudioFirstPlanner => {
+                let script_path = self
+                    .document
+                    .as_ref()
+                    .map(|document| document.read(cx).path().as_str().to_owned())
+                    .or_else(|| {
+                        snapshot
+                            .core()
+                            .symbols()
+                            .find(|row| row.category() == project_model::SymbolCategory::Document)
+                            .map(|row| row.file().to_owned())
+                    });
+                let script_text = script_path
+                    .as_deref()
+                    .and_then(|path| snapshot.core().text(path))
+                    .unwrap_or_default()
+                    .to_owned();
+                self.creative_studio.update(cx, |panel, cx| {
+                    panel.state_mut().run_audio_first_planner(
+                        &script_text,
+                        &BTreeMap::new(),
+                        crate::workspace::creative_studio::AUDIO_FIRST_PADDING_MS,
+                        crate::workspace::creative_studio::AUDIO_FIRST_MIN_SHOT_MS,
+                        crate::workspace::creative_studio::AUDIO_FIRST_MAX_SHOT_MS,
+                    );
+                    if let Some(path) = script_path.as_deref() {
+                        panel.state_mut().sync_from_script_cursor(path, 0);
+                    }
+                    cx.notify();
+                });
+            }
+            CreativeStudioDrawer::StalenessInspector => {
+                let digests = self
+                    .local_state
+                    .as_ref()
+                    .map(|state| state.adopted_digests())
+                    .unwrap_or_default();
+                self.creative_studio.update(cx, |panel, cx| {
+                    panel
+                        .state_mut()
+                        .refresh_staleness_from_snapshot(snapshot.core(), &digests);
+                    cx.notify();
+                });
+            }
+            CreativeStudioDrawer::RecipeLibrary => {}
+            CreativeStudioDrawer::ScriptCanvasSync => {
+                self.sync_creative_script_cursor(cx);
+            }
+        }
+    }
+
+    fn sync_creative_script_cursor(&mut self, cx: &mut Context<Self>) {
+        let (document_path, offset) = match self.document.as_ref() {
+            Some(document) => {
+                let panel = document.read(cx);
+                (
+                    Some(panel.path().as_str().to_owned()),
+                    panel.caret_source(cx).map_or(0, |caret| caret.offset()),
+                )
+            }
+            None => (None, 0),
+        };
+        let snapshot = self.app_state.read(cx).semantic_snapshot().cloned();
+        if let Some(snapshot) = snapshot.as_ref() {
+            let mut documents = BTreeMap::new();
+            let mut known_nodes = BTreeSet::new();
+            for row in snapshot.core().symbols() {
+                match row.category() {
+                    project_model::SymbolCategory::Document => {
+                        if let Some(text) = snapshot.core().text(row.file()) {
+                            documents.insert(row.file().to_owned(), text.to_owned());
+                        }
+                    }
+                    project_model::SymbolCategory::GenerationNode => {
+                        known_nodes.insert(row.root().as_str().to_owned());
+                    }
+                    _ => {}
+                }
+            }
+            self.creative_studio.update(cx, |panel, cx| {
+                panel.state_mut().script_canvas_index =
+                    app::CreativeWorkflowService::build_script_canvas_index(
+                        &documents,
+                        &known_nodes,
+                    );
+                cx.notify();
+            });
+        }
+        let from_document = document_path.is_some();
+        let path = document_path.or_else(|| {
+            snapshot.as_ref().and_then(|snapshot| {
+                snapshot
+                    .core()
+                    .symbols()
+                    .find(|row| row.category() == project_model::SymbolCategory::Document)
+                    .map(|row| row.file().to_owned())
+            })
+        });
+        let Some(path) = path else {
+            return;
+        };
+        let offset = if !from_document {
+            self.creative_studio
+                .read(cx)
+                .state()
+                .script_canvas_index
+                .anchors()
+                .iter()
+                .find(|anchor| anchor.doc_path == path)
+                .map_or(offset, |anchor| anchor.byte_range.start)
+        } else {
+            offset
+        };
+        self.creative_studio.update(cx, |panel, cx| {
+            panel.state_mut().sync_from_script_cursor(&path, offset);
+            cx.notify();
+        });
+    }
+
+    fn recipe_origin(&self, cx: &App) -> (f32, f32) {
+        let Some(canvas) = &self.semantic_canvas else {
+            return (0.0, 0.0);
+        };
+        let cards = canvas.read(cx).projection().cards();
+        let Some(max_x) = cards
+            .iter()
+            .map(|card| card.position().x() as f32)
+            .reduce(|left, right| left.max(right))
+        else {
+            return (0.0, 0.0);
+        };
+        (max_x + 320.0, 0.0)
+    }
+
+    pub fn instantiate_recipe_with_params(
+        &mut self,
+        recipe_id: &str,
+        params: BTreeMap<String, String>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.recipe_instantiate_in_flight {
+            return;
+        }
+        let params = params
+            .into_iter()
+            .filter(|(_, value)| !value.trim().is_empty())
+            .collect::<BTreeMap<_, _>>();
+        let Some(recipe) = self
+            .creative_studio
+            .read(cx)
+            .state()
+            .subgraph_recipes
+            .iter()
+            .find(|recipe| recipe.id == recipe_id)
+            .cloned()
+        else {
+            return;
+        };
+        let existing_nodes: BTreeSet<String> = self
+            .app_state
+            .read(cx)
+            .semantic_snapshot()
+            .map(|snapshot| {
+                snapshot
+                    .core()
+                    .symbols()
+                    .map(|row| row.root().as_str().to_owned())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut candidate_index = self.recipe_instance_counter.saturating_add(1);
+        let prefix = loop {
+            let candidate = format!("r_{}_{}", recipe.id, candidate_index);
+            let collides = existing_nodes.contains(&candidate)
+                || recipe
+                    .nodes
+                    .iter()
+                    .any(|node| existing_nodes.contains(&format!("{candidate}_{}", node.slot_id)));
+            if !collides {
+                break candidate;
+            }
+            candidate_index = candidate_index.saturating_add(1);
+        };
+        let (origin_x, origin_y) = self.recipe_origin(cx);
+        let instantiated = match app::CreativeWorkflowService::instantiate_recipe(
+            &recipe, &prefix, &params, origin_x, origin_y,
+        ) {
+            Ok(instantiated) => instantiated,
+            Err(diagnostics) => {
+                self.creative_studio.update(cx, |panel, cx| {
+                    panel.state_mut().apply_recipe_issues(&diagnostics);
+                    cx.notify();
+                });
+                return;
+            }
+        };
+        self.recipe_instance_counter = candidate_index;
+        self.recipe_instantiate_in_flight = true;
+        self.creative_studio.update(cx, |panel, cx| {
+            panel.state_mut().recipe_issues.clear();
+            panel.state_mut().status_message = None;
+            cx.notify();
+        });
+        let generation = self.creative_studio_generation;
+        let expected_project = self.active_project_key.clone();
+        let handle = self.app_state.read(cx).handle().clone();
+        let canvas_open = self.canvas_path.is_some();
+        let canvas_path = self.canvas_path.clone().or_else(|| {
+            self.local_state
+                .as_ref()
+                .and_then(|state| state.last_canvas())
+                .and_then(|raw| app::WorkspacePath::parse(raw).ok())
+        });
+        let drafts = instantiated
+            .nodes
+            .iter()
+            .map(|node| (node.node_id.clone(), node.canvas_x, node.canvas_y))
+            .collect::<Vec<_>>();
+        let node_count = instantiated.nodes.len();
+        let canvas_available = canvas_path.is_some();
+        cx.spawn(async move |this, cx| {
+            let result = handle.commit_instantiated_recipe(&instantiated).await;
+            let mut mount_result = Ok(());
+            if result.is_ok()
+                && let Some(path) = canvas_path.as_ref()
+            {
+                mount_result = mount_recipe_nodes(&handle, path, &drafts).await;
+            }
+            let reloaded = match (&result, &mount_result, canvas_path.as_ref(), canvas_open) {
+                (Ok(_), Ok(()), Some(path), true) => {
+                    match handle.open_semantic_canvas(path).await {
+                        Ok(view) => Some((path.clone(), view)),
+                        Err(error) => {
+                            logging::warn!(
+                                code = %error.code().as_str(),
+                                "instantiated recipe canvas reload skipped"
+                            );
+                            None
+                        }
+                    }
+                }
+                _ => None,
+            };
+            if let Err(update_error) = this.update(cx, |workspace, cx| {
+                if workspace.creative_studio_generation != generation
+                    || workspace.active_project_key != expected_project
+                {
+                    return;
+                }
+                workspace.recipe_instantiate_in_flight = false;
+                match result {
+                    Ok(_) => {
+                        if let Err(error) = mount_result {
+                            let message = crate::i18n::localize_error(&error).message;
+                            workspace.creative_studio.update(cx, |panel, cx| {
+                                panel.state_mut().status_message = Some(message);
+                                cx.notify();
+                            });
+                            ErrorCenter::report("creative_studio.instantiate_recipe", error, cx);
+                        } else {
+                            let message = if canvas_available {
+                                t!("studio.recipes.instantiated", count = node_count).to_string()
+                            } else {
+                                t!("studio.recipes.instantiated_unplaced", count = node_count)
+                                    .to_string()
+                            };
+                            workspace.creative_studio.update(cx, |panel, cx| {
+                                panel.state_mut().status_message = Some(message);
+                                cx.notify();
+                            });
+                        }
+                    }
+                    Err(error) => {
+                        let message = crate::i18n::localize_error(&error).message;
+                        workspace.creative_studio.update(cx, |panel, cx| {
+                            panel.state_mut().status_message = Some(message);
+                            cx.notify();
+                        });
+                        ErrorCenter::report("creative_studio.instantiate_recipe", error, cx);
+                    }
+                }
+                if let Some((path, view)) = reloaded {
+                    workspace.install_canvas_view(path, view, false, cx);
+                }
+                cx.notify();
+            }) {
+                logging::warn!(
+                    reason = ?update_error,
+                    "workspace released before recipe instantiation update"
+                );
+            }
+        })
+        .detach();
     }
 
     fn selected_canvas_node_ids(&self, cx: &App) -> Vec<String> {
@@ -3734,6 +4426,36 @@ impl WorkspaceShell {
     }
 }
 
+async fn mount_recipe_nodes(
+    handle: &app::AppHandle,
+    path: &app::WorkspacePath,
+    drafts: &[(String, f32, f32)],
+) -> Result<(), app::AppError> {
+    let view = handle.open_semantic_canvas(path).await?;
+    let base_index = view.document().nodes().len();
+    let mut patches = Vec::with_capacity(drafts.len());
+    for (index, (node_id, x, y)) in drafts.iter().enumerate() {
+        let reference = app::ReferenceView::new(node_id.clone())?;
+        let position = app::Point::new(f64::from(*x), f64::from(*y))?;
+        let node = app::CanvasNode::new(
+            app::NodeId::new(),
+            app::CanvasNodeData::Reference(reference),
+            position,
+        );
+        patches.push(app::ViewPatch::AddNode {
+            index: base_index + index,
+            node,
+        });
+    }
+    let edit = app::SemanticCanvasEdit::new(path.clone())
+        .expected_revision(view.revision().clone())
+        .with_patches(patches);
+    handle
+        .apply_semantic_canvas_edit(edit, Default::default())
+        .await?;
+    Ok(())
+}
+
 fn parse_snapshot_symbol(value: &str) -> Result<SymbolId, String> {
     SymbolId::parse(value).map_err(|error| format!("invalid snapshot symbol {value}: {error:?}"))
 }
@@ -3848,6 +4570,47 @@ fn canvas_file_missing(error: &app::AppError) -> bool {
         error.code().as_str(),
         "workspace.not_found" | "app.not_found"
     )
+}
+
+async fn create_canvas_document(
+    handle: &app::AppHandle,
+    name: &str,
+) -> Result<app::SemanticCanvasView, app::AppError> {
+    let directory = app::WorkspacePath::parse("canvases")?;
+    let entries = handle.list_project_entries(&directory).await?;
+    let existing = entries
+        .iter()
+        .filter_map(|entry| leaf_name(entry.path().as_str()).map(str::to_owned))
+        .collect::<Vec<_>>();
+    let (path, id) = canvas_creation_target(&existing).ok_or_else(|| {
+        app::AppError::builder(app::ErrorCode::from_static("app.conflict")).build()
+    })?;
+    let creation = app::SemanticCanvasCreation::new(path, id, name);
+    handle
+        .create_semantic_canvas(creation, Default::default())
+        .await
+}
+
+fn leaf_name(path: &str) -> Option<&str> {
+    path.rsplit('/').next()
+}
+
+fn canvas_creation_target(existing: &[String]) -> Option<(app::WorkspacePath, String)> {
+    for index in 1..=99 {
+        let id = if index == 1 {
+            "canvas".to_owned()
+        } else {
+            format!("canvas-{index}")
+        };
+        let file = format!("{id}.json");
+        if existing.iter().any(|name| name == &file) {
+            continue;
+        }
+        if let Ok(path) = app::WorkspacePath::parse(&format!("canvases/{file}")) {
+            return Some((path, id));
+        }
+    }
+    None
 }
 
 fn document_type_key(path: &str) -> &'static str {
@@ -4009,6 +4772,22 @@ impl Render for WorkspaceShell {
                         })),
                     )
                     .child(
+                        icon_button(
+                            "workspace-creative-studio",
+                            concept(Concept::Video),
+                            t!("studio.title"),
+                            true,
+                            cx,
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.open_creative_drawer(
+                                CreativeStudioDrawer::RoughCutStrip,
+                                window,
+                                cx,
+                            );
+                        })),
+                    )
+                    .child(
                         action_button("workspace-history", true, cx)
                             .ghost()
                             .icon(Icon::new(IconName::RotateCcw))
@@ -4152,15 +4931,14 @@ impl Render for WorkspaceShell {
                 this.open_version_history(window, cx);
             }))
             .on_action(cx.listener(|this, _: &ToggleCreativeStudio, window, cx| {
-                let open = this.creative_studio.update(cx, |panel, cx| {
-                    panel.toggle_drawer(CreativeStudioDrawer::RoughCutStrip, cx);
-                    panel.is_drawer_open()
-                });
-                if open {
-                    this.creative_studio
-                        .update(cx, |panel, cx| panel.focus(window, cx));
+                if this.creative_studio.read(cx).is_drawer_open() {
+                    this.creative_studio.update(cx, |panel, cx| {
+                        panel.open_drawer(CreativeStudioDrawer::Closed, cx);
+                    });
+                    cx.notify();
+                } else {
+                    this.open_creative_drawer(CreativeStudioDrawer::RoughCutStrip, window, cx);
                 }
-                cx.notify();
             }))
             .on_action(cx.listener(|this, _: &OpenCanvasInlinePrompt, window, cx| {
                 let selected = this.selected_canvas_node_ids(cx);
@@ -4290,6 +5068,18 @@ mod tests {
                 })
                 .child(self.editor.clone())
         }
+    }
+
+    #[test]
+    fn canvas_creation_target_picks_the_first_free_canvas_name() {
+        let (path, id) = super::canvas_creation_target(&[]).expect("first canvas");
+        assert_eq!(path.as_str(), "canvases/canvas.json");
+        assert_eq!(id, "canvas");
+        let (path, id) =
+            super::canvas_creation_target(&["canvas.json".to_owned(), "canvas-2.json".to_owned()])
+                .expect("next canvas");
+        assert_eq!(path.as_str(), "canvases/canvas-3.json");
+        assert_eq!(id, "canvas-3");
     }
 
     #[test]

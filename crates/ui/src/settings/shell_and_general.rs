@@ -316,7 +316,7 @@ fn can_save_document(state: &DocumentState, dirty: bool, count: usize) -> bool {
 }
 
 fn can_delete_memory(state: &DocumentState) -> bool {
-    state.ready() && !state.saving && state.exists
+    state.ready() && !state.saving
 }
 
 fn can_save_developer(valid: bool, dirty: bool, loaded: bool, busy: bool) -> bool {
@@ -1958,8 +1958,6 @@ impl SettingsShell {
             Some(t!("settings.editor.load_failed").into_owned())
         } else if self.memory_state.saving {
             Some(t!("settings.editor.saving").into_owned())
-        } else if !self.memory_state.exists {
-            Some(t!("settings.personalization.memory_absent").into_owned())
         } else {
             None
         };
@@ -2825,7 +2823,10 @@ mod tests {
         assert!(!can_save_document(&loaded, false, 10));
         assert!(can_delete_memory(&loaded));
         let absent = loaded_state("", false);
-        assert!(!can_delete_memory(&absent));
+        assert!(
+            can_delete_memory(&absent),
+            "agent-saved entries can exist without a memory document"
+        );
         let mut failed = loaded_state("", true);
         failed.failed = true;
         assert!(!can_save_document(&failed, true, 10));

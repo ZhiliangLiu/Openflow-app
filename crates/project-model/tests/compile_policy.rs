@@ -2432,3 +2432,40 @@ fn invalid_sources_keep_last_valid_rows_and_block_dependent_nodes() {
         Some(Freshness::Invalid)
     );
 }
+
+#[test]
+fn control_pose_compiles_the_pose_description_into_the_prompt() {
+    let pose = r#"<entity id="pose_duo" kind="prop" name="Duo Pose">
+  <variant id="default" name="Mannequin Pose">
+    <desc>Multi-character pose transfer. Mannequin #1 (blue) is Lin Xiao, #2 (orange) is Su Qing.</desc>
+    <media id="primary" src="media/imports/pose_duo-render.png" name="Mannequin Pose" />
+  </variant>
+  <variant id="render" name="Mannequin Pose">
+    <desc>Multi-character pose transfer. Mannequin #1 (blue) is Lin Xiao, #2 (orange) is Su Qing.</desc>
+    <media id="primary" src="media/imports/pose_duo-render.png" name="Mannequin Pose" />
+  </variant>
+</entity>
+"#;
+    let node = r#"<image-gen id="shot" name="Shot">
+  <params provider="studio" model="image-preview" />
+  <inputs>
+    <ref role="control-pose" target="pose_duo/render" />
+  </inputs>
+  <prompt>Paint the scene.</prompt>
+</image-gen>
+"#;
+    let update = SemanticUpdate::new()
+        .with_file(file_delta("entities/poses/pose_duo.xml", pose))
+        .with_file(file_delta("nodes/shot.xml", node));
+    let snapshot = update_snapshot(None, update);
+    let schema = image_schema()
+        .with_role(InputRole::ControlPose)
+        .with_capacity(4, 0, 0);
+    let plan = compile(&snapshot, &symbol("shot"), &schema, &MediaFacts::new());
+    let text = plan_text(&plan);
+    assert!(text.contains("Mannequin #1 (blue) is Lin Xiao"), "{text}");
+    assert!(
+        text.contains("control-pose:media:imports/pose_duo-render.png"),
+        "{text}"
+    );
+}

@@ -15,8 +15,9 @@ use workspace::Workspace;
 use workspace::WorkspaceError;
 use workspace::WorkspacePath;
 
+use crate::media_generation::active_semantic_media_inputs;
 use crate::project_history::managed_texts;
-use crate::project_history::mentions_path;
+use crate::project_history::mentions_media_path;
 use crate::project_history::task_handle;
 use crate::*;
 
@@ -302,6 +303,7 @@ pub struct MediaTrashRequest {
     candidates: Vec<MediaTrashCandidate>,
     active_inputs: Vec<WorkspacePath>,
     record_history: bool,
+    epoch: Option<ProjectEpoch>,
 }
 
 impl Default for MediaTrashRequest {
@@ -310,6 +312,7 @@ impl Default for MediaTrashRequest {
             candidates: Vec::new(),
             active_inputs: Vec::new(),
             record_history: true,
+            epoch: None,
         }
     }
 }
@@ -329,6 +332,16 @@ impl MediaTrashRequest {
         self
     }
 
+    pub fn with_active_inputs(mut self, paths: impl IntoIterator<Item = WorkspacePath>) -> Self {
+        self.active_inputs.extend(paths);
+        self
+    }
+
+    pub fn with_epoch(mut self, epoch: ProjectEpoch) -> Self {
+        self.epoch = Some(epoch);
+        self
+    }
+
     pub fn without_undo(mut self) -> Self {
         self.record_history = false;
         self
@@ -340,6 +353,10 @@ impl MediaTrashRequest {
 
     pub fn active_inputs(&self) -> &[WorkspacePath] {
         &self.active_inputs
+    }
+
+    pub fn epoch(&self) -> Option<&ProjectEpoch> {
+        self.epoch.as_ref()
     }
 
     pub fn records_history(&self) -> bool {
@@ -505,20 +522,25 @@ pub(crate) async fn stored_trash_entries(
     Ok(stored)
 }
 
-pub(crate) async fn read_trash_file(
+pub(crate) async fn verified_trash_revision(
     workspace: &Workspace,
     stored: &StoredTrashEntry,
     cancel: &CancellationToken,
-) -> Result<(Vec<u8>, FileRevision), AppError> {
+) -> Result<FileRevision, AppError> {
     let path = trash_file_path(&stored.entry)?;
-    match workspace.read(&path, cancel).await {
-        Ok(content) => {
-            let (bytes, revision) = content.into_parts();
-            Ok((bytes, revision))
-        }
-        Err(WorkspaceError::NotFound) => Err(app_error("project_model.media_purged")),
-        Err(error) => Err(error.into()),
+    let digest = match workspace.digest_file_checked(&path, None, cancel).await {
+        Ok(digest) => digest,
+        Err(WorkspaceError::NotFound) => return Err(app_error("project_model.media_purged")),
+        Err(WorkspaceError::Cancelled) => return Err(app_error("app.cancelled")),
+        Err(error) => return Err(error.into()),
+    };
+    if digest.blake3() != stored.entry.blake3() || digest.size() != stored.entry.size() {
+        return Err(app_error("project_model.media_purged"));
     }
+    digest
+        .revision()
+        .cloned()
+        .ok_or_else(|| app_error("app.semantic_transaction_invalid"))
 }
 
 fn page_digest(entries: &[TrashEntry]) -> String {
@@ -581,6 +603,35 @@ async fn current_reference_texts(
     Ok(ReferenceTexts { texts, head_paths })
 }
 
+async fn reference_guard(
+    workspace: &Workspace,
+    semantic: &Arc<crate::semantic::SemanticProject>,
+    cancel: &CancellationToken,
+) -> Result<(ReferenceTexts, BTreeSet<String>), AppError> {
+    let references = current_reference_texts(workspace, semantic, cancel).await?;
+    let project_id = semantic.manifest().id().as_str().to_owned();
+    let active_inputs = active_semantic_media_inputs(workspace, &project_id, cancel)
+        .await?
+        .into_iter()
+        .map(|path| path.as_str().to_owned())
+        .collect();
+    Ok((references, active_inputs))
+}
+
+fn active_input_strings(
+    request: &MediaTrashRequest,
+    collected: BTreeSet<String>,
+) -> BTreeSet<String> {
+    let mut active_inputs = collected;
+    active_inputs.extend(
+        request
+            .active_inputs()
+            .iter()
+            .map(|path| path.as_str().to_owned()),
+    );
+    active_inputs
+}
+
 fn is_referenced(
     path: &WorkspacePath,
     references: &ReferenceTexts,
@@ -591,7 +642,7 @@ fn is_referenced(
         || references
             .texts
             .iter()
-            .any(|text| mentions_path(text, path.as_str()))
+            .any(|text| mentions_media_path(text, path.as_str()))
 }
 
 async fn journal_pending(workspace: &Workspace) -> Result<bool, AppError> {
@@ -622,20 +673,23 @@ impl AppHandle {
         if cancel.is_cancelled() {
             return Err(app_error("app.cancelled"));
         }
-        let (workspace, semantic) = self.semantic_workspace()?;
+        let (workspace, semantic) = match request.epoch() {
+            Some(epoch) => {
+                let (_, workspace, semantic) = self.transaction_target(Some(epoch))?;
+                (workspace, semantic)
+            }
+            None => self.semantic_workspace()?,
+        };
         let _lane = semantic.lane.lock().await;
+        self.validate_epoch(&semantic, request.epoch())?;
         if journal_pending(&workspace).await? {
             return Err(app_error("app.media_reference_pending"));
         }
-        let references = current_reference_texts(&workspace, &semantic, &cancel).await?;
-        let active_inputs = request
-            .active_inputs()
-            .iter()
-            .map(|path| path.as_str().to_owned())
-            .collect::<BTreeSet<_>>();
+        let (references, active_inputs) = reference_guard(&workspace, &semantic, &cancel).await?;
+        let active_inputs = active_input_strings(&request, active_inputs);
         let mut entries = Vec::new();
         let mut retained = Vec::new();
-        let mut patches = Vec::new();
+        let mut pending = Vec::new();
         for candidate in request.candidates() {
             if cancel.is_cancelled() {
                 return Err(app_error("app.cancelled"));
@@ -687,7 +741,7 @@ impl AppHandle {
                 .ok_or_else(|| app_error("app.semantic_transaction_invalid"))?;
             let id = TrashId::new();
             let entry = TrashEntry {
-                id: id.clone(),
+                id,
                 original_path: path.clone(),
                 blake3: digest.blake3().to_owned(),
                 size: digest.size(),
@@ -696,12 +750,29 @@ impl AppHandle {
                 symbol: candidate.symbol.clone(),
                 candidate: candidate.candidate.clone(),
             };
+            pending.push((entry, revision));
+        }
+        if pending.is_empty() {
+            return Ok(TrashMoveReport { entries, retained });
+        }
+        let (references, active_inputs) = reference_guard(&workspace, &semantic, &cancel).await?;
+        let active_inputs = active_input_strings(&request, active_inputs);
+        let mut patches = Vec::new();
+        for (entry, revision) in pending {
+            if is_referenced(entry.original_path(), &references, &active_inputs) {
+                retained.push(entry.original_path().clone());
+                continue;
+            }
             let file_path = trash_file_path(&entry)?;
-            let entry_path = trash_entry_path(&id)?;
-            create_trash_directories(&workspace, &id).await?;
+            let entry_path = trash_entry_path(entry.id())?;
+            create_trash_directories(&workspace, entry.id()).await?;
             let record = serde_json::to_vec_pretty(&entry.to_record())
                 .map_err(|_| app_error("app.invalid_trash_entry"))?;
-            patches.push(ProjectPatch::move_file(path.clone(), file_path, revision));
+            patches.push(ProjectPatch::move_file(
+                entry.original_path().clone(),
+                file_path,
+                revision,
+            ));
             patches.push(ProjectPatch::write(entry_path, record, None));
             entries.push(entry);
         }
@@ -751,12 +822,7 @@ impl AppHandle {
             .into_iter()
             .find(|stored| stored.entry.id() == &entry)
             .ok_or_else(|| app_error("project_model.media_purged"))?;
-        let (bytes, revision) = read_trash_file(&workspace, &stored, &cancel).await?;
-        if blake3::hash(&bytes).to_hex().as_str() != stored.entry.blake3()
-            || bytes.len() as u64 != stored.entry.size()
-        {
-            return Err(app_error("project_model.media_purged"));
-        }
+        let revision = verified_trash_revision(&workspace, &stored, &cancel).await?;
         let original = stored.entry.original_path().clone();
         if workspace.stat(&original).await?.is_some() {
             return Err(app_error("project_model.revision_conflict"));
@@ -807,8 +873,7 @@ impl AppHandle {
         if journal_pending(workspace).await? {
             return Err(app_error("app.media_reference_pending"));
         }
-        let references = current_reference_texts(workspace, semantic, cancel).await?;
-        let active_inputs = BTreeSet::new();
+        let (references, active_inputs) = reference_guard(workspace, semantic, cancel).await?;
         let stored = stored_trash_entries(workspace, cancel).await?;
         let mut purged = Vec::new();
         let mut retained = Vec::new();
@@ -825,7 +890,7 @@ impl AppHandle {
                 continue;
             }
             bytes = bytes.saturating_add(stored.entry.size());
-            remove_trash_entry(workspace, stored).await?;
+            remove_trash_entry(workspace, stored, cancel).await?;
             purged.push(id.clone());
         }
         if !purged.is_empty() {
@@ -864,8 +929,7 @@ impl AppHandle {
                 bytes: 0,
             });
         }
-        let references = current_reference_texts(workspace, semantic, &cancel).await?;
-        let active_inputs = BTreeSet::new();
+        let (references, active_inputs) = reference_guard(workspace, semantic, &cancel).await?;
         let stored = stored_trash_entries(workspace, &cancel).await?;
         let mut purged = Vec::new();
         let mut retained = Vec::new();
@@ -882,7 +946,7 @@ impl AppHandle {
                 continue;
             }
             bytes = bytes.saturating_add(stored.entry.size());
-            remove_trash_entry(workspace, stored).await?;
+            remove_trash_entry(workspace, stored, &cancel).await?;
             purged.push(id);
         }
         if !purged.is_empty() {
@@ -923,8 +987,18 @@ async fn create_trash_directories(workspace: &Workspace, id: &TrashId) -> Result
 async fn remove_trash_entry(
     workspace: &Workspace,
     stored: &StoredTrashEntry,
+    cancel: &CancellationToken,
 ) -> Result<(), AppError> {
     let file = trash_file_path(&stored.entry)?;
+    match workspace.digest_file_checked(&file, None, cancel).await {
+        Ok(digest)
+            if digest.blake3() == stored.entry.blake3() && digest.size() == stored.entry.size() => {
+        }
+        Ok(_) => return Err(app_error("project_model.media_purged")),
+        Err(WorkspaceError::NotFound) => {}
+        Err(WorkspaceError::Cancelled) => return Err(app_error("app.cancelled")),
+        Err(error) => return Err(error.into()),
+    }
     match workspace.prepare_deletion(&file, false).await {
         Ok(target) => {
             workspace.remove(target.confirmed_by_user()).await?;

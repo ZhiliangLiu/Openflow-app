@@ -229,12 +229,12 @@ fn projection_lines_follow_prompt_inputs_and_prefer_exact_mounts() {
     assert_eq!(input_lines[0].source().as_str(), "c3");
     assert_eq!(input_lines[0].target().as_str(), "c2");
     assert_eq!(input_lines[0].roles(), ["first-frame"]);
-    assert_eq!(projection_edge_id(input_lines[0]), "c3:c2:input");
+    assert_eq!(projection_edge_id(input_lines[0]), "c3:c2:input:inn");
     assert_eq!(
-        line_for_edge(&projection, "c3:c2:input").map(|line| line.source().as_str()),
+        line_for_edge(&projection, "c3:c2:input:inn").map(|line| line.source().as_str()),
         Some("c3")
     );
-    assert_eq!(projection_edge_id(prompt_lines[0]), "c1:c2:prompt");
+    assert_eq!(projection_edge_id(prompt_lines[0]), "c1:c2:prompt:linxiao");
 
     let shot = projection
         .card(&NodeId::parse("c2").expect("node id"))
@@ -242,6 +242,91 @@ fn projection_lines_follow_prompt_inputs_and_prefer_exact_mounts() {
     assert_eq!(shot.generation(), Some(SemanticGenerationCategory::Video));
     assert_eq!(shot.status(), SemanticCardStatus::Missing);
 
+    runtime.block_on(harness.shutdown()).expect("test shutdown");
+}
+
+#[test]
+fn projection_keeps_each_variant_binding_as_its_own_line() {
+    let runtime = start_runtime();
+    let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+    let handle = harness.handle();
+    let directory = tempfile::tempdir().expect("project directory");
+    create_project(&handle, &runtime, directory.path());
+    write(
+        &handle,
+        &runtime,
+        "entities/hero.xml",
+        r#"<entity id="hero" kind="character" name="Hero">
+  <variant id="default" name="Young">
+    <desc>Black hair.</desc>
+  </variant>
+  <variant id="armor" name="Armored">
+    <desc>Steel plate.</desc>
+  </variant>
+</entity>
+"#,
+    );
+    write(
+        &handle,
+        &runtime,
+        "nodes/poster.xml",
+        r#"<image-gen id="poster" name="Poster">
+  <params model="image-preview" provider="studio" />
+  <inputs>
+    <ref role="reference-image" target="hero/default" />
+    <ref role="reference-image" target="hero/armor" />
+  </inputs>
+  <prompt>@{hero} poster</prompt>
+</image-gen>
+"#,
+    );
+    runtime
+        .block_on(handle.refresh_semantic_snapshot())
+        .expect("snapshot refreshed");
+    let snapshot = snapshot(&handle);
+    let node = |id: &str, target: &str, y: f64| {
+        CanvasNode::new(
+            NodeId::parse(id).expect("node id"),
+            CanvasNodeData::Reference(ReferenceView::new(target.to_owned()).expect("reference")),
+            Point::new(0.0, y).expect("point"),
+        )
+    };
+    let document = CanvasDocumentV2::new("main".to_owned(), "主画布".to_owned())
+        .expect("canvas")
+        .with_nodes(vec![
+            node("c1", "hero/default", 0.0),
+            node("c2", "hero/armor", 200.0),
+            node("c3", "poster", 400.0),
+        ])
+        .expect("nodes");
+    let projection = project_semantic_canvas(&document, &snapshot);
+    let input_lines = projection
+        .lines()
+        .iter()
+        .filter(|line| line.purpose() == ProjectionPurpose::Input)
+        .collect::<Vec<_>>();
+    assert_eq!(input_lines.len(), 2);
+    let mut addresses = input_lines
+        .iter()
+        .map(|line| line.address().to_owned())
+        .collect::<Vec<_>>();
+    addresses.sort();
+    assert_eq!(addresses, ["hero/armor", "hero/default"]);
+    let default_line = input_lines
+        .iter()
+        .find(|line| line.address() == "hero/default")
+        .expect("default line");
+    assert_eq!(default_line.source().as_str(), "c1");
+    assert_eq!(default_line.target().as_str(), "c3");
+    let armor_line = input_lines
+        .iter()
+        .find(|line| line.address() == "hero/armor")
+        .expect("armor line");
+    assert_eq!(armor_line.source().as_str(), "c2");
+    assert_ne!(
+        projection_edge_id(default_line),
+        projection_edge_id(armor_line)
+    );
     runtime.block_on(harness.shutdown()).expect("test shutdown");
 }
 
@@ -400,7 +485,7 @@ fn projection_links_raw_media_nodes_by_path() {
         .expect("prompt line");
     assert_eq!(line.source().as_str(), "m1");
     assert_eq!(line.target().as_str(), "c2");
-    assert_eq!(line.address(), "imports/portrait.png");
+    assert_eq!(line.address(), "media:imports/portrait.png");
 
     runtime.block_on(harness.shutdown()).expect("test shutdown");
 }
@@ -594,7 +679,15 @@ fn canvas_actions_mount_and_unmount_through_the_project_transaction() {
     )));
 
     runtime
-        .block_on(actions.unmount(&nodes[..1]))
+        .block_on(
+            actions.unmount(
+                &nodes[..1],
+                handle
+                    .semantic_source_revision(&path)
+                    .expect("revision")
+                    .expect("source revision"),
+            ),
+        )
         .expect("unmounted");
     let bytes = runtime
         .block_on(handle.read_project_file(&path))
@@ -1076,7 +1169,15 @@ fn moving_nodes_commits_one_undo_step() {
         },
     ];
     runtime
-        .block_on(actions.move_nodes(patches))
+        .block_on(
+            actions.move_nodes(
+                patches,
+                handle
+                    .semantic_source_revision(&path)
+                    .expect("revision")
+                    .expect("source revision"),
+            ),
+        )
         .expect("nodes moved");
 
     let bytes = runtime
@@ -1114,6 +1215,69 @@ fn moving_nodes_commits_one_undo_step() {
         .expect("first node");
     assert_eq!(first.position().x(), 0.0);
     assert_eq!(first.position().y(), 0.0);
+    runtime.block_on(harness.shutdown()).expect("test shutdown");
+}
+
+#[test]
+fn moving_nodes_with_a_stale_revision_reports_a_conflict_instead_of_overwriting() {
+    let runtime = start_runtime();
+    let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+    let handle = harness.handle();
+    let directory = tempfile::tempdir().expect("project directory");
+    create_project(&handle, &runtime, directory.path());
+    seed(&handle, &runtime);
+    let path = WorkspacePath::parse("canvases/main.json").expect("canvas path");
+    replace_canvas(&handle, &runtime, &path, &canvas_with_mounts());
+    let stale = handle
+        .semantic_source_revision(&path)
+        .expect("revision")
+        .expect("source revision");
+    let external = CanvasDocumentV2::parse(
+        &runtime
+            .block_on(handle.read_project_file(&path))
+            .expect("canvas read"),
+    )
+    .expect("canvas parsed");
+    let moved: Vec<_> = external
+        .nodes()
+        .iter()
+        .map(|node| {
+            CanvasNode::new(
+                node.id().clone(),
+                node.data().clone(),
+                Point::new(node.position().x() + 40.0, node.position().y() + 40.0).expect("point"),
+            )
+        })
+        .collect();
+    let updated = CanvasDocumentV2::new("main".to_owned(), "主画布".to_owned())
+        .expect("canvas")
+        .with_nodes(moved)
+        .expect("nodes");
+    replace_canvas(&handle, &runtime, &path, &updated);
+
+    let actions = SemanticCanvasActions::new(handle.clone(), path.clone());
+    let error = runtime
+        .block_on(actions.move_nodes(
+            vec![ViewPatch::MoveNode {
+                node: NodeId::parse("c1").expect("node id"),
+                position: Point::new(500.0, 500.0).expect("point"),
+            }],
+            stale,
+        ))
+        .expect_err("a stale move must not overwrite the external edit");
+    assert_eq!(error.code().as_str(), "project_model.revision_conflict");
+
+    let bytes = runtime
+        .block_on(handle.read_project_file(&path))
+        .expect("canvas read");
+    let document = CanvasDocumentV2::parse(&bytes).expect("canvas parsed");
+    let first = document
+        .nodes()
+        .iter()
+        .find(|node| node.id().as_str() == "c1")
+        .expect("first node");
+    assert_eq!(first.position().x(), 40.0);
+    assert_eq!(first.position().y(), 40.0);
     runtime.block_on(harness.shutdown()).expect("test shutdown");
 }
 

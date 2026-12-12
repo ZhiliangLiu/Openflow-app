@@ -26,13 +26,13 @@ use workspace::{
 };
 
 use crate::adapters::model_stream::AppModelStream;
-use crate::project_history::{managed_files, mentions_path};
+use crate::project_history::{collect_media_paths, managed_files, mentions_media_path};
 use crate::project_trash::{stored_trash_entries, trash_entry_path};
 #[cfg(feature = "test-support")]
 use crate::semantic_run::RunQuoteBinding;
 use crate::semantic_run::{
-    SemanticAttempt, SemanticFileBaseline, SemanticProviderIdentity, SemanticProviderRequest,
-    SemanticReadToken, SemanticRunScope,
+    PreparedSemanticGeneration, SemanticAttempt, SemanticFileBaseline, SemanticProviderIdentity,
+    SemanticProviderRequest, SemanticReadToken, SemanticRunScope,
 };
 use crate::{
     AdoptSemanticTake, CandidateCost, CandidateTake, CandidateTakeId, CandidateTakePreview,
@@ -242,20 +242,9 @@ pub(crate) async fn install_semantic_media_ports(
         );
         return ports;
     }
-    let materializer = match configured_ffmpeg_path(settings) {
-        Some(ffmpeg) => match ffprobe_path(&ffmpeg) {
-            Some(ffprobe) => Some(media::clip::FfmpegClipMaterializer::new(
-                ffmpeg,
-                ffprobe,
-                staging_root.clone(),
-            )),
-            None => {
-                logging::warn!("configured ffprobe is unavailable");
-                media::clip::FfmpegClipMaterializer::from_system_path(staging_root).ok()
-            }
-        },
-        None => media::clip::FfmpegClipMaterializer::from_system_path(staging_root).ok(),
-    };
+    let materializer = resolve_ffmpeg_tools(settings).map(|tools| {
+        media::clip::FfmpegClipMaterializer::new(tools.ffmpeg, tools.ffprobe, staging_root.clone())
+    });
     match materializer {
         Some(materializer) => ports.with_semantic_clip_materializer(Arc::new(materializer)),
         None => {
@@ -263,6 +252,32 @@ pub(crate) async fn install_semantic_media_ports(
             ports
         }
     }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct FfmpegTools {
+    pub(crate) ffmpeg: PathBuf,
+    pub(crate) ffprobe: PathBuf,
+}
+
+pub(crate) fn resolve_ffmpeg_tools(settings: Option<&Map<String, Value>>) -> Option<FfmpegTools> {
+    let configured = configured_ffmpeg_path(settings);
+    match configured {
+        Some(ffmpeg) => match ffprobe_path(&ffmpeg) {
+            Some(ffprobe) => Some(FfmpegTools { ffmpeg, ffprobe }),
+            None => {
+                logging::warn!("configured ffprobe is unavailable");
+                system_ffmpeg_tools()
+            }
+        },
+        None => system_ffmpeg_tools(),
+    }
+}
+
+fn system_ffmpeg_tools() -> Option<FfmpegTools> {
+    let ffmpeg = find_program("ffmpeg")?;
+    let ffprobe = find_program("ffprobe")?;
+    Some(FfmpegTools { ffmpeg, ffprobe })
 }
 
 fn configured_ffmpeg_path(settings: Option<&Map<String, Value>>) -> Option<PathBuf> {
@@ -407,7 +422,6 @@ const SEMANTIC_OUTPUTS_DIRECTORY: &str = "media/outputs";
 const SEMANTIC_AUXILIARY_FILE_LIMIT: u64 = 2 * 1024 * 1024;
 const SEMANTIC_RECORD_VERSION: u32 = 1;
 const SEMANTIC_RECORD_LIMIT: u64 = 4 * 1024 * 1024;
-const SEMANTIC_TEXT_LIMIT: u64 = 32 * 1024 * 1024;
 const SEMANTIC_CANDIDATE_RETENTION_DAYS: i64 = 7;
 const SEMANTIC_EXCERPT_CHARACTERS: usize = 200;
 
@@ -532,9 +546,13 @@ impl StoredSemanticCandidate {
             _ => CandidateTakePreview::media(self.media_type, self.mime_type.clone(), self.size),
         };
         let created_at_milliseconds = u64::try_from(self.created_at_milliseconds).unwrap_or(0);
+        let is_text = matches!(&preview, CandidateTakePreview::Text { .. });
         let mut take =
             CandidateTake::new(id, project.clone(), node, preview, created_at_milliseconds)
                 .with_trash_expiry(self.expires_at_milliseconds);
+        if !is_text {
+            take = take.with_media_path(self.path.clone());
+        }
         if let Some(cost_price) = &self.cost_price {
             take = take.with_cost(CandidateCost::new(self.cost_total, cost_price.clone()));
         }
@@ -570,6 +588,8 @@ struct SemanticTaskRecord {
     request: StoredSemanticRequest,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     source_digest: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    dependency_fingerprint: Option<String>,
     state: SemanticTaskState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     error_code: Option<String>,
@@ -1896,6 +1916,7 @@ fn semantic_record(
                     .map(|revision| revision.as_str().to_owned())
             })
         }),
+        dependency_fingerprint: attempt.dependency_fingerprint().map(str::to_owned),
         state: SemanticTaskState::Pending,
         error_code: None,
         created_at_milliseconds: now,
@@ -1925,25 +1946,63 @@ async fn compare_baselines(
 ) -> Result<bool, AppError> {
     for baseline in baselines {
         let path = WorkspacePath::parse(&baseline.path)?;
-        let revision = match workspace
-            .read_limited(&path, SEMANTIC_TEXT_LIMIT, cancel)
-            .await
-        {
-            Ok(content) => {
-                let (_, revision) = content.into_parts();
-                Some(revision)
-            }
+        let actual = match workspace.digest_file_checked(&path, None, cancel).await {
+            Ok(digest) => Some(digest),
             Err(WorkspaceError::NotFound) => None,
-            Err(WorkspaceError::FileTooLarge) => Some(FileRevision::from_bytes(b"too-large")),
             Err(WorkspaceError::Cancelled) => return Err(app_error("app.cancelled")),
             Err(error) => return Err(error.into()),
         };
-        let actual = revision.map(|revision| revision.as_str().to_owned());
-        if baseline.revision != actual {
+        let matches = match (&baseline.revision, &baseline.digest) {
+            (Some(expected), _) => actual
+                .as_ref()
+                .and_then(|digest| digest.revision())
+                .is_some_and(|revision| revision.as_str() == expected.as_str()),
+            (None, Some(expected)) => actual
+                .as_ref()
+                .is_some_and(|digest| digest.blake3() == expected.as_str()),
+            (None, None) => actual.is_none(),
+        };
+        if !matches {
             return Ok(false);
         }
     }
     Ok(true)
+}
+
+fn stored_output_baseline<'record>(
+    record: &'record SemanticTaskRecord,
+    path: &WorkspacePath,
+) -> Option<&'record StoredSemanticBaseline> {
+    record
+        .outputs
+        .iter()
+        .find(|baseline| baseline.path == path.as_str())
+}
+
+async fn expected_output_revision(
+    workspace: &Workspace,
+    record: &SemanticTaskRecord,
+    path: &WorkspacePath,
+    cancel: &CancellationToken,
+) -> Result<Option<FileRevision>, AppError> {
+    let Some(baseline) = stored_output_baseline(record, path) else {
+        return Ok(None);
+    };
+    match workspace.digest_file_checked(path, None, cancel).await {
+        Ok(digest) => {
+            let revision = digest
+                .revision()
+                .cloned()
+                .ok_or_else(|| app_error("app.semantic_transaction_invalid"))?;
+            if baseline.revision.as_deref() != Some(revision.as_str()) {
+                return Err(app_error("project_model.stale_plan"));
+            }
+            Ok(Some(revision))
+        }
+        Err(WorkspaceError::NotFound) => Ok(None),
+        Err(WorkspaceError::Cancelled) => Err(app_error("app.cancelled")),
+        Err(error) => Err(error.into()),
+    }
 }
 
 #[derive(Serialize)]
@@ -2691,6 +2750,86 @@ impl AppHandle {
         });
         Ok(takes)
     }
+}
+
+pub(crate) async fn active_semantic_media_inputs(
+    workspace: &Workspace,
+    project_id: &str,
+    cancel: &CancellationToken,
+) -> Result<Vec<WorkspacePath>, AppError> {
+    let directory = WorkspacePath::parse(SEMANTIC_TASKS_DIRECTORY)?;
+    let entries = match workspace.list(&directory).await {
+        Ok(entries) => entries,
+        Err(WorkspaceError::NotFound) => return Ok(Vec::new()),
+        Err(error) => return Err(error.into()),
+    };
+    let mut inputs = Vec::new();
+    let mut seen = BTreeSet::new();
+    let mut referenced = BTreeSet::new();
+    for entry in entries {
+        if cancel.is_cancelled() {
+            return Err(app_error("app.cancelled"));
+        }
+        if entry.entry_type() != EntryType::File {
+            continue;
+        }
+        let path = entry.path();
+        let Some(file_name) = path.as_str().rsplit('/').next() else {
+            continue;
+        };
+        let Some(stem) = file_name.strip_suffix(".json") else {
+            continue;
+        };
+        let Ok(task_id) = TaskId::parse(stem) else {
+            continue;
+        };
+        let loaded = match read_semantic_record(workspace, project_id, &task_id).await {
+            Ok(loaded) => loaded,
+            Err(error) => {
+                logging::warn!(
+                    error.code = %error.code(),
+                    task = task_id.as_str(),
+                    "semantic task record skipped"
+                );
+                continue;
+            }
+        };
+        let Some(loaded) = loaded else {
+            continue;
+        };
+        if loaded.record.state.is_terminal() {
+            continue;
+        }
+        referenced.clear();
+        for baseline in &loaded.record.sources {
+            if baseline.path.starts_with("media/") {
+                referenced.insert(baseline.path.clone());
+            }
+        }
+        collect_media_paths(&loaded.record.request.compiled_text, &mut referenced);
+        for path in std::mem::take(&mut referenced) {
+            let Ok(path) = WorkspacePath::parse(&path) else {
+                continue;
+            };
+            if seen.insert(path.as_str().to_owned()) {
+                inputs.push(path);
+            }
+        }
+    }
+    Ok(inputs)
+}
+
+impl AppHandle {
+    pub async fn active_media_inputs(&self) -> Result<Vec<WorkspacePath>, AppError> {
+        let handle = self.clone();
+        self.on_runtime(async move {
+            let (workspace, semantic) = handle.semantic_workspace()?;
+            let project_id = semantic.manifest().id().as_str().to_owned();
+            let cancel = CancellationToken::new();
+            active_semantic_media_inputs(&workspace, &project_id, &cancel).await
+        })
+        .await
+    }
 
     pub(crate) async fn resume_semantic_generation_inner(
         &self,
@@ -2820,6 +2959,20 @@ impl AppHandle {
             if !compare_baselines(&workspace, &loaded.record.outputs, &cancel).await? {
                 return Err(app_error("project_model.stale_plan"));
             }
+            if let Some(expected) = loaded.record.dependency_fingerprint.as_deref() {
+                let scope = self.capture_semantic_scope()?;
+                match self
+                    .prepare_semantic_generation(&scope, request.node(), &cancel)
+                    .await?
+                {
+                    PreparedSemanticGeneration::Ready(prepared)
+                        if prepared.fingerprint() == expected => {}
+                    PreparedSemanticGeneration::Ready(_)
+                    | PreparedSemanticGeneration::Invalid(_) => {
+                        return Err(app_error("project_model.stale_plan"));
+                    }
+                }
+            }
         }
         let row = snapshot
             .row(request.node().as_str())
@@ -2845,7 +2998,9 @@ impl AppHandle {
         let candidate_trash = semantic_trash_id(&staged);
         let mut patches = Vec::new();
         let new_output = if candidate.text_path.is_some() {
-            let expected = current_revision(&workspace, &result_markdown, &cancel).await?;
+            let expected =
+                expected_output_revision(&workspace, &loaded.record, &result_markdown, &cancel)
+                    .await?;
             patches.push(ProjectPatch::write(
                 result_markdown.clone(),
                 candidate_bytes,
@@ -2857,7 +3012,14 @@ impl AppHandle {
                     candidate_revision.clone(),
                 ));
             }
-            if let Some(revision) = current_revision(&workspace, &result_json, &cancel).await? {
+            let delete_revision = if stored_output_baseline(&loaded.record, &result_json)
+                .is_some_and(|baseline| baseline.revision.is_some())
+            {
+                expected_output_revision(&workspace, &loaded.record, &result_json, &cancel).await?
+            } else {
+                None
+            };
+            if let Some(revision) = delete_revision {
                 patches.push(ProjectPatch::delete(result_json.clone(), revision));
             }
             append_candidate_trash_entry_delete(
@@ -2924,13 +3086,22 @@ impl AppHandle {
                 }
                 Err(error) => return Err(error.into()),
             }
-            let expected = current_revision(&workspace, &result_json, &cancel).await?;
+            let expected =
+                expected_output_revision(&workspace, &loaded.record, &result_json, &cancel).await?;
             patches.push(ProjectPatch::write(
                 result_json.clone(),
                 output_record_bytes(&node, output_path.as_str())?,
                 expected,
             ));
-            if let Some(revision) = current_revision(&workspace, &result_markdown, &cancel).await? {
+            let delete_revision = if stored_output_baseline(&loaded.record, &result_markdown)
+                .is_some_and(|baseline| baseline.revision.is_some())
+            {
+                expected_output_revision(&workspace, &loaded.record, &result_markdown, &cancel)
+                    .await?
+            } else {
+                None
+            };
+            if let Some(revision) = delete_revision {
                 patches.push(ProjectPatch::delete(result_markdown.clone(), revision));
             }
             Some(output_path)
@@ -3216,7 +3387,7 @@ async fn superseded_output_is_referenced(
         let Ok(text) = String::from_utf8(bytes) else {
             continue;
         };
-        if mentions_path(&text, path.as_str()) {
+        if mentions_media_path(&text, path.as_str()) {
             return Ok(true);
         }
     }
@@ -3351,12 +3522,8 @@ impl AppHandle {
             let baseline = match workspace.read(&path, &CancellationToken::new()).await {
                 Ok(content) => {
                     let (bytes, revision) = content.into_parts();
-                    let digest = FileRevision::from_bytes(&bytes);
-                    SemanticFileBaseline::new(
-                        path,
-                        Some(revision),
-                        Some(digest.as_str().to_owned()),
-                    )
+                    let digest = blake3::hash(&bytes).to_hex().to_string();
+                    SemanticFileBaseline::new(path, Some(revision), Some(digest))
                 }
                 Err(WorkspaceError::NotFound) => SemanticFileBaseline::absent(path),
                 Err(error) => return Err(error.into()),

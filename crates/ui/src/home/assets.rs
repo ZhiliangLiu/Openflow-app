@@ -178,6 +178,7 @@ impl AssetTypeCounts {
 struct MountOutcome {
     mounted: usize,
     error: Option<AppError>,
+    receipt: Option<app::SemanticCanvasReceipt>,
 }
 
 async fn mount_media_paths(
@@ -185,24 +186,33 @@ async fn mount_media_paths(
     canvas: &WorkspacePath,
     paths: &[AssetPath],
 ) -> MountOutcome {
-    let mut mounted = 0usize;
-    for (index, path) in paths.iter().enumerate() {
-        let view = match handle.open_semantic_canvas(canvas).await {
-            Ok(view) => view,
-            Err(error) => {
-                return MountOutcome {
-                    mounted,
-                    error: Some(error),
-                };
-            }
+    if paths.is_empty() {
+        return MountOutcome {
+            mounted: 0,
+            error: None,
+            receipt: None,
         };
+    }
+    let view = match handle.open_semantic_canvas(canvas).await {
+        Ok(view) => view,
+        Err(error) => {
+            return MountOutcome {
+                mounted: 0,
+                error: Some(error),
+                receipt: None,
+            };
+        }
+    };
+    let mut requests = Vec::with_capacity(paths.len());
+    for (index, path) in paths.iter().enumerate() {
         let offset = index as f64 * 32.0;
         let position = match app::Point::new(offset, offset) {
             Ok(position) => position,
             Err(error) => {
                 return MountOutcome {
-                    mounted,
+                    mounted: 0,
                     error: Some(error.into()),
+                    receipt: None,
                 };
             }
         };
@@ -210,30 +220,33 @@ async fn mount_media_paths(
             Ok(media) => media,
             Err(error) => {
                 return MountOutcome {
-                    mounted,
+                    mounted: 0,
                     error: Some(error.into()),
+                    receipt: None,
                 };
             }
         };
-        let request =
-            SemanticMediaMount::new(canvas.clone(), view.revision().clone(), media, position)
-                .with_index(index);
-        match handle
-            .mount_semantic_media(request, Default::default())
-            .await
-        {
-            Ok(_) => mounted += 1,
-            Err(error) => {
-                return MountOutcome {
-                    mounted,
-                    error: Some(error),
-                };
-            }
-        }
+        requests.push(SemanticMediaMount::new(
+            canvas.clone(),
+            view.revision().clone(),
+            media,
+            position,
+        ));
     }
-    MountOutcome {
-        mounted,
-        error: None,
+    match handle
+        .mount_semantic_media_batch(requests, Default::default())
+        .await
+    {
+        Ok(receipt) => MountOutcome {
+            mounted: paths.len(),
+            error: None,
+            receipt: Some(receipt),
+        },
+        Err(error) => MountOutcome {
+            mounted: 0,
+            error: Some(error),
+            receipt: None,
+        },
     }
 }
 
@@ -577,6 +590,25 @@ fn scope_matches(
             .iter()
             .any(|target| target.id == expected.id && target.path == expected.path)
     })
+}
+
+async fn freeze_delete_identity(
+    handle: &app::AppHandle,
+    targets: Vec<AssetRef>,
+) -> Result<Vec<AssetRef>, AppError> {
+    let mut frozen = Vec::with_capacity(targets.len());
+    for mut target in targets {
+        if target.directory || target.revision.is_some() || target.file_info.is_some() {
+            frozen.push(target);
+            continue;
+        }
+        let path = WorkspacePath::parse(target.path.as_str())?;
+        let source = handle.project_file_source(&path).await?;
+        target.revision = source.revision().cloned();
+        target.file_info = Some(source.info().clone());
+        frozen.push(target);
+    }
+    Ok(frozen)
 }
 
 fn retain_visible(selected: &mut Vec<ElementId>, visible: &[ElementId]) {
@@ -1837,32 +1869,41 @@ impl AssetLibraryView {
             return;
         };
         let handle = self.app_state.read(cx).handle().clone();
+        let epoch = handle.project_epoch().ok();
         cx.spawn_in(window, async move |_this, cx| {
             let outcome = mount_media_paths(&handle, &canvas, &paths).await;
             let applied = cx.update(|window, cx| {
-                let mounted = outcome.mounted;
-                if mounted > 0 {
-                    let message = t!("assets.notice.added");
+                let MountOutcome {
+                    mounted,
+                    error,
+                    receipt,
+                } = outcome;
+                if let (Some(receipt), Some(epoch)) = (receipt, epoch) {
                     let undo_handle = handle.clone();
-                    let toast =
-                        Toast::success(message).action(t!("assets.action.undo"), move |_, cx| {
+                    let undo_transaction = receipt.transaction().clone();
+                    Toast::success(t!("assets.notice.added"))
+                        .action(t!("assets.action.undo"), move |_, cx| {
                             let handle = undo_handle.clone();
-                            cx.spawn(async move |_cx| {
-                                for _ in 0..mounted {
-                                    if let Err(error) = handle.undo_project().await {
-                                        logging::warn!(
-                                            reason = ?error,
-                                            "canvas undo after adding an asset failed"
-                                        );
-                                        break;
-                                    }
+                            let epoch = epoch.clone();
+                            let transaction = undo_transaction.clone();
+                            cx.spawn(async move |cx| {
+                                if let Err(error) =
+                                    handle.undo_project_transaction(epoch, transaction).await
+                                {
+                                    logging::warn!(
+                                        error.code = %error.code(),
+                                        "canvas undo after adding an asset failed"
+                                    );
+                                    cx.update(|cx| {
+                                        ErrorCenter::report("assets.undo", error, cx);
+                                    });
                                 }
                             })
                             .detach();
-                        });
-                    toast.push(window, cx);
+                        })
+                        .push(window, cx);
                 }
-                if let Some(error) = outcome.error {
+                if let Some(error) = error {
                     logging::warn!(
                         error.code = %error.code(),
                         mounted,
@@ -1889,44 +1930,86 @@ impl AssetLibraryView {
             return;
         }
         self.close_detail_overlay(window, cx);
-        let view = cx.weak_entity();
         let directory = self.current.clone();
         let generation = self.page.generation;
         let name = target.name.clone();
         let recursive = target.directory;
-        window.open_app_dialog(cx, move |_window, _cx| {
-            let confirm_view = view.clone();
-            let confirm_target = target.clone();
-            let confirm_directory = directory.clone();
-            AppDialog::new("asset-delete")
-                .variant(DialogVariant::Destructive)
-                .size(DialogSize::Small)
-                .title(t!("assets.delete.title", name = name.clone()))
-                .subtitle(if recursive {
-                    t!("assets.delete.folder_body").into_owned()
-                } else {
-                    t!("assets.delete.body").into_owned()
-                })
-                .actions(
-                    DialogActions::new()
-                        .cancel(t!("shell.action.cancel"))
-                        .primary(t!("assets.action.delete")),
-                )
-                .on_confirm(move |_, window, cx| {
-                    let Some(confirm_view) = confirm_view.upgrade() else {
-                        return false;
-                    };
-                    confirm_view.update(cx, |view, cx| {
-                        view.confirm_delete(
-                            std::slice::from_ref(&confirm_target),
-                            &confirm_directory,
-                            generation,
-                            window,
-                            cx,
-                        )
-                    })
-                })
-        });
+        let handle = self.app_state.read(cx).handle().clone();
+        let Ok(epoch) = handle.project_epoch() else {
+            return;
+        };
+        let view = cx.weak_entity();
+        cx.spawn_in(window, async move |_this, cx| {
+            let mut targets = match freeze_delete_identity(&handle, vec![target]).await {
+                Ok(targets) => targets,
+                Err(error) => {
+                    if let Err(update_error) = cx.update(|_, cx| {
+                        ErrorCenter::report("assets.delete", error, cx);
+                        if let Some(view) = view.upgrade() {
+                            view.update(cx, |view, cx| view.reload(cx));
+                        }
+                    }) {
+                        logging::debug!(
+                            reason = %update_error,
+                            "asset delete window unavailable"
+                        );
+                    }
+                    return;
+                }
+            };
+            let Some(target) = targets.pop() else {
+                return;
+            };
+            let opened = cx.update(|window, cx| {
+                let confirm_view = view.clone();
+                let confirm_target = target.clone();
+                let confirm_directory = directory.clone();
+                let confirm_epoch = epoch.clone();
+                window.open_app_dialog(cx, move |_window, _cx| {
+                    let confirm_view = confirm_view.clone();
+                    let confirm_target = confirm_target.clone();
+                    let confirm_directory = confirm_directory.clone();
+                    let confirm_epoch = confirm_epoch.clone();
+                    let hold = HoldToConfirmButton::new(
+                        "asset-delete-hold",
+                        crate::i18n::localize_count("assets.delete.hold", 1),
+                    )
+                    .on_confirm(move |window, cx| {
+                        let Some(confirm_view) = confirm_view.upgrade() else {
+                            return;
+                        };
+                        let started = confirm_view.update(cx, |view, cx| {
+                            view.confirm_delete(
+                                std::slice::from_ref(&confirm_target),
+                                &confirm_directory,
+                                generation,
+                                &confirm_epoch,
+                                window,
+                                cx,
+                            )
+                        });
+                        if started {
+                            window.close_dialog(cx);
+                        }
+                    });
+                    AppDialog::new("asset-delete")
+                        .variant(DialogVariant::Destructive)
+                        .size(DialogSize::Small)
+                        .title(t!("assets.delete.title", name = name.clone()))
+                        .subtitle(if recursive {
+                            t!("assets.delete.folder_body").into_owned()
+                        } else {
+                            t!("assets.delete.body").into_owned()
+                        })
+                        .actions(DialogActions::new().cancel(t!("shell.action.cancel")))
+                        .child(hold)
+                });
+            });
+            if let Err(error) = opened {
+                logging::warn!(reason = ?error, "asset delete window unavailable");
+            }
+        })
+        .detach();
     }
 
     fn open_bulk_delete(
@@ -1948,62 +2031,97 @@ impl AssetLibraryView {
         let view = cx.weak_entity();
         let directory = self.current.clone();
         let generation = self.page.generation;
-        window.open_app_dialog(cx, move |_window, cx| {
-            let confirm_view = view.clone();
-            let confirm_targets = targets.clone();
-            let confirm_directory = directory.clone();
-            let hold = HoldToConfirmButton::new(
-                "assets-bulk-delete-hold",
-                t!("assets.delete.hold", count = format::integer(count as i64)),
-            )
-            .on_confirm(move |window, cx| {
-                window.close_dialog(cx);
-                let Some(confirm_view) = confirm_view.upgrade() else {
+        let handle = self.app_state.read(cx).handle().clone();
+        let Ok(epoch) = handle.project_epoch() else {
+            return;
+        };
+        cx.spawn_in(window, async move |_this, cx| {
+            let targets = match freeze_delete_identity(&handle, targets).await {
+                Ok(targets) => targets,
+                Err(error) => {
+                    if let Err(update_error) = cx.update(|_, cx| {
+                        ErrorCenter::report("assets.delete", error, cx);
+                        if let Some(view) = view.upgrade() {
+                            view.update(cx, |view, cx| view.reload(cx));
+                        }
+                    }) {
+                        logging::debug!(
+                            reason = %update_error,
+                            "asset delete window unavailable"
+                        );
+                    }
                     return;
-                };
-                confirm_view.update(cx, |view, cx| {
-                    view.confirm_delete(
-                        &confirm_targets,
-                        &confirm_directory,
-                        generation,
-                        window,
-                        cx,
-                    );
+                }
+            };
+            let opened = cx.update(|window, cx| {
+                let confirm_view = view.clone();
+                let confirm_targets = targets.clone();
+                let confirm_directory = directory.clone();
+                let confirm_epoch = epoch.clone();
+                window.open_app_dialog(cx, move |_window, cx| {
+                    let confirm_view = confirm_view.clone();
+                    let confirm_targets = confirm_targets.clone();
+                    let confirm_directory = confirm_directory.clone();
+                    let confirm_epoch = confirm_epoch.clone();
+                    let hold = HoldToConfirmButton::new(
+                        "assets-bulk-delete-hold",
+                        t!("assets.delete.hold", count = format::integer(count as i64)),
+                    )
+                    .on_confirm(move |window, cx| {
+                        window.close_dialog(cx);
+                        let Some(confirm_view) = confirm_view.upgrade() else {
+                            return;
+                        };
+                        confirm_view.update(cx, |view, cx| {
+                            view.confirm_delete(
+                                &confirm_targets,
+                                &confirm_directory,
+                                generation,
+                                &confirm_epoch,
+                                window,
+                                cx,
+                            );
+                        });
+                    });
+                    let name_rows: Vec<AnyElement> = names
+                        .iter()
+                        .map(|name| {
+                            crate::design::typography(
+                                div().min_w_0().truncate(),
+                                TypographyRole::Caption,
+                                cx.global::<AppTheme>().style.default_size,
+                                cx,
+                            )
+                            .child(SharedString::from(name.clone()))
+                            .into_any_element()
+                        })
+                        .collect();
+                    AppDialog::new("asset-bulk-delete")
+                        .variant(DialogVariant::Destructive)
+                        .size(DialogSize::Medium)
+                        .title(t!(
+                            "assets.delete.bulk_title",
+                            count = format::integer(count as i64)
+                        ))
+                        .subtitle(t!("assets.delete.bulk_body"))
+                        .actions(DialogActions::new().cancel(t!("shell.action.cancel")))
+                        .child(
+                            v_flex()
+                                .id("assets-bulk-delete-names")
+                                .w_full()
+                                .max_h(px(200.))
+                                .overflow_y_scroll()
+                                .gap(theme_control_gap(cx))
+                                .children(name_rows),
+                        )
+                        .child(hold)
                 });
             });
-            let name_rows: Vec<AnyElement> = names
-                .iter()
-                .map(|name| {
-                    crate::design::typography(
-                        div().min_w_0().truncate(),
-                        TypographyRole::Caption,
-                        cx.global::<AppTheme>().style.default_size,
-                        cx,
-                    )
-                    .child(SharedString::from(name.clone()))
-                    .into_any_element()
-                })
-                .collect();
-            AppDialog::new("asset-bulk-delete")
-                .variant(DialogVariant::Destructive)
-                .size(DialogSize::Medium)
-                .title(t!(
-                    "assets.delete.bulk_title",
-                    count = format::integer(count as i64)
-                ))
-                .subtitle(t!("assets.delete.bulk_body"))
-                .actions(DialogActions::new().cancel(t!("shell.action.cancel")))
-                .child(
-                    v_flex()
-                        .id("assets-bulk-delete-names")
-                        .w_full()
-                        .max_h(px(200.))
-                        .overflow_y_scroll()
-                        .gap(theme_control_gap(cx))
-                        .children(name_rows),
-                )
-                .child(hold)
-        });
+            if let Err(error) = opened {
+                logging::warn!(reason = ?error, "asset delete window unavailable");
+            }
+        })
+        .detach();
     }
 
     fn confirm_delete(
@@ -2011,11 +2129,17 @@ impl AssetLibraryView {
         targets: &[AssetRef],
         directory: &AssetPath,
         generation: u64,
+        epoch: &app::ProjectEpoch,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
         if self.delete_in_flight || directory != &self.current || generation != self.page.generation
         {
+            return false;
+        }
+        if targets.iter().any(|target| {
+            !target.directory && target.revision.is_none() && target.file_info.is_none()
+        }) {
             return false;
         }
         let selected = self.selected.clone();
@@ -2030,27 +2154,38 @@ impl AssetLibraryView {
         if !scope_matches(targets, &current, &selected, lookup) {
             return false;
         }
+        let handle = self.app_state.read(cx).handle().clone();
+        let same_epoch = handle
+            .project_epoch()
+            .is_ok_and(|current| &current == epoch);
+        if !same_epoch {
+            return false;
+        }
         self.delete_in_flight = true;
         let targets = targets.to_vec();
-        let handle = self.app_state.read(cx).handle().clone();
-        let start_epoch = handle.project_epoch().ok();
+        let epoch = epoch.clone();
         let view = cx.weak_entity();
         cx.spawn_in(window, async move |_this, cx| {
             let mut failures: Vec<(String, AppError)> = Vec::new();
             let mut deleted = 0usize;
             let mut removed: Vec<String> = Vec::new();
             let mut retained: Vec<String> = Vec::new();
+            let mut trashed: Vec<app::TrashId> = Vec::new();
             let mut interrupted = false;
+            let active_inputs = handle.active_media_inputs().await.unwrap_or_else(|error| {
+                logging::warn!(
+                    error.code = %error.code(),
+                    "active media inputs unavailable"
+                );
+                Vec::new()
+            });
             for target in &targets {
                 if target.directory {
                     continue;
                 }
-                let same_project = match (&start_epoch, handle.project_epoch()) {
-                    (Some(start), Ok(current)) => {
-                        start.project() == current.project() && start.session() == current.session()
-                    }
-                    (Some(_), Err(_)) | (None, Ok(_)) | (None, Err(_)) => false,
-                };
+                let same_project = handle.project_epoch().is_ok_and(|current| {
+                    current.project() == epoch.project() && current.session() == epoch.session()
+                });
                 if !same_project {
                     interrupted = true;
                     break;
@@ -2071,30 +2206,24 @@ impl AssetLibraryView {
                     (None, Some(info)) => {
                         MediaTrashCandidate::from_listing(info.clone(), TrashReason::Manual)
                     }
-                    (None, None) => match handle.project_file_source(&workspace_path).await {
-                        Ok(source) => match source.revision() {
-                            Some(revision) => MediaTrashCandidate::new(
-                                workspace_path,
-                                revision.clone(),
-                                TrashReason::Manual,
-                            ),
-                            None => MediaTrashCandidate::from_listing(
-                                source.info().clone(),
-                                TrashReason::Manual,
-                            ),
-                        },
-                        Err(error) => {
-                            failures.push((target.name.clone(), error));
-                            continue;
-                        }
-                    },
+                    (None, None) => {
+                        failures.push((
+                            target.name.clone(),
+                            AppError::new(app::ErrorCode::from_static("app.stale_edit")),
+                        ));
+                        continue;
+                    }
                 };
-                let request = MediaTrashRequest::new().with_candidate(candidate);
+                let request = MediaTrashRequest::new()
+                    .with_candidate(candidate)
+                    .with_active_inputs(active_inputs.iter().cloned())
+                    .with_epoch(epoch.clone());
                 match handle.trash_media(request, Default::default()).await {
                     Ok(report) => {
                         if !report.entries().is_empty() {
                             deleted += 1;
                             removed.push(target.path.as_str().to_owned());
+                            trashed.extend(report.entries().iter().map(|entry| entry.id().clone()));
                         }
                         if report
                             .retained()
@@ -2138,8 +2267,39 @@ impl AssetLibraryView {
                 let deleted = format::integer(deleted as i64);
                 if frozen.is_empty() {
                     if deleted_count > 0 {
-                        Toast::success(t!("assets.delete.success", count = deleted))
-                            .push(window, cx);
+                        let mut toast =
+                            Toast::success(t!("assets.delete.success", count = deleted));
+                        if !trashed.is_empty() {
+                            let restore_handle = handle.clone();
+                            let restore_view = view.clone();
+                            let entries = trashed.clone();
+                            toast = toast.action(t!("assets.action.undo"), move |_, cx| {
+                                let handle = restore_handle.clone();
+                                let view = restore_view.clone();
+                                let entries = entries.clone();
+                                cx.spawn(async move |cx| {
+                                    for entry in entries {
+                                        if let Err(error) =
+                                            handle.restore_trashed_media(entry).await
+                                        {
+                                            logging::warn!(
+                                                error.code = %error.code(),
+                                                "asset restore failed"
+                                            );
+                                            cx.update(|cx| {
+                                                ErrorCenter::report("assets.restore", error, cx);
+                                            });
+                                            break;
+                                        }
+                                    }
+                                    cx.update(|cx| {
+                                        view.update(cx, |view, cx| view.reload(cx));
+                                    });
+                                })
+                                .detach();
+                            });
+                        }
+                        toast.push(window, cx);
                     }
                 } else {
                     let failure_count = format::integer(frozen.len() as i64);
@@ -4008,6 +4168,42 @@ mod tests {
         }
     }
 
+    fn frozen_asset_ref(
+        handle: &app::AppHandle,
+        runtime: &tokio::runtime::Runtime,
+        path_value: &str,
+        name: &str,
+    ) -> AssetRef {
+        let workspace_path = WorkspacePath::parse(path_value).expect("workspace path");
+        let source = runtime
+            .block_on(handle.project_file_source(&workspace_path))
+            .expect("file source");
+        let mut target = asset_ref(path_value, name, false);
+        target.revision = source.revision().cloned();
+        target.file_info = Some(source.info().clone());
+        target
+    }
+
+    fn wait_for_dialog(
+        runtime: &tokio::runtime::Runtime,
+        window: &mut gpui_kit::VisualTestContext,
+    ) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+        loop {
+            window.run_until_parked();
+            if window.update(|window, cx| window.has_active_dialog(cx)) {
+                return;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "delete confirmation never opened"
+            );
+            runtime.block_on(async {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            });
+        }
+    }
+
     fn preference_values(pair: AssetPreferences) -> Map<String, Value> {
         let mut map = Map::new();
         for (path, value) in preference_patch(pair).paths() {
@@ -4494,10 +4690,11 @@ mod tests {
         runtime
             .block_on(handle.refresh_semantic_snapshot())
             .expect("snapshot refreshed");
-        let mut local_state = handle.local_project_state().expect("local state");
-        local_state.set_last_canvas(Some("canvases/main.json"));
         runtime
-            .block_on(handle.save_local_project_state(local_state))
+            .block_on(handle.update_local_project_state(|local_state| {
+                local_state.set_last_canvas(Some("canvases/main.json"));
+                Ok(())
+            }))
             .expect("persisted canvas");
         cx.update(|cx| {
             gpui_kit::init(cx);
@@ -4844,6 +5041,7 @@ mod tests {
         assert_eq!(window.update(|_, cx| view.read(cx).selected.len()), 2);
 
         window.update(|window, cx| window.click("assets-bulk-delete", cx));
+        wait_for_dialog(&runtime, window);
         assert!(window.update(|window, cx| window.has_active_dialog(cx)));
         assert!(assets_directory.join("one.txt").exists());
         window.update(|window, cx| window.click("asset-bulk-delete-cancel", cx));
@@ -4852,6 +5050,7 @@ mod tests {
         assert!(assets_directory.join("two.txt").exists());
 
         window.update(|window, cx| window.click("assets-bulk-delete", cx));
+        wait_for_dialog(&runtime, window);
         window.update(|window, cx| window.click("assets-bulk-delete-hold", cx));
         assert!(assets_directory.join("one.txt").exists());
         assert!(assets_directory.join("two.txt").exists());
@@ -4872,8 +5071,11 @@ mod tests {
                 view.change_selection(vec![id("media/imports/one.txt")], window, cx);
             });
         });
-        window.update(|window, cx| window.click("assets-details", cx));
+        window.update(|window, cx| {
+            view.update(cx, |view, cx| view.open_details(window, cx));
+        });
         window.update(|window, cx| window.click("assets-detail-delete", cx));
+        wait_for_dialog(&runtime, window);
         assert!(window.update(|window, cx| window.has_active_dialog(cx)));
         window.update(|window, cx| window.click("asset-delete-cancel", cx));
         assert!(!window.update(|window, cx| window.has_active_dialog(cx)));
@@ -4905,6 +5107,7 @@ mod tests {
             "both files selected for the bulk hold"
         );
         window.update(|window, cx| window.click("assets-bulk-delete", cx));
+        wait_for_dialog(&runtime, window);
         window.run_until_parked();
         window
             .background_executor
@@ -4948,6 +5151,110 @@ mod tests {
             "assets settle after delete",
         );
 
+        runtime.block_on(harness.shutdown()).expect("shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn delete_confirmation_keeps_the_identity_frozen_before_display(cx: &mut TestAppContext) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime");
+        let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+        let handle = harness.handle();
+        let directory = tempfile::tempdir().expect("project directory");
+        seed_media_project(&handle, &runtime, directory.path());
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::install(
+                ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None),
+                cx,
+            );
+        });
+        let asset_view: Rc<RefCell<Option<Entity<AssetLibraryView>>>> = Rc::new(RefCell::new(None));
+        let captured_view = asset_view.clone();
+        let view_handle = handle.clone();
+        let (_, window) = cx.add_window_view(move |window, cx| {
+            let state = cx.new(|cx| AppState::new(view_handle.clone(), cx));
+            let preferences = cx.new(|cx| UiPreferences::new(view_handle.clone(), None, cx));
+            let view = cx.new(|cx| AssetLibraryView::new_page(state, preferences, window, cx));
+            *captured_view.borrow_mut() = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        let view = asset_view
+            .borrow()
+            .clone()
+            .expect("asset library view attached");
+        window.update(|_, cx| {
+            view.update(cx, |view, cx| {
+                view.current = path("media/imports");
+                view.reload(cx);
+            });
+        });
+        for _ in 0..40 {
+            runtime.block_on(async {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            });
+            window.run_until_parked();
+            if window.update(|_, cx| view.read(cx).entries.len() >= 3) {
+                break;
+            }
+        }
+        window.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                if let Some(entry) = view
+                    .entries
+                    .iter_mut()
+                    .find(|entry| entry.path.as_str() == "media/imports/one.txt")
+                {
+                    entry.revision = None;
+                    entry.file_info = None;
+                }
+                view.change_selection(vec![id("media/imports/one.txt")], window, cx);
+            });
+        });
+        window.update(|window, cx| {
+            view.update(cx, |view, cx| view.open_details(window, cx));
+        });
+        window.update(|window, cx| window.click("assets-detail-delete", cx));
+        wait_for_dialog(&runtime, window);
+        std::fs::write(
+            directory.path().join("media/imports/one.txt"),
+            b"replaced identity",
+        )
+        .expect("replacement");
+        window
+            .background_executor
+            .advance_clock(Duration::from_millis(300));
+        window.run_until_parked();
+        let hold = window.update(|_, cx| cx.global::<AppTheme>().style.motion.hold);
+        let center = window.update(|window, cx| {
+            window.activate_window();
+            window.render_frame(cx);
+            window.find("asset-delete-hold").bounds().center()
+        });
+        window.update(|window, cx| window.pointer_down(center, MouseButton::Left, cx));
+        window
+            .background_executor
+            .advance_clock(hold + Duration::from_millis(80));
+        window.run_until_parked();
+        window.update(|window, cx| window.render_frame(cx));
+        window.update(|window, cx| window.pointer_up(center, MouseButton::Left, cx));
+        for _ in 0..60 {
+            runtime.block_on(async {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            });
+            window.update(|window, cx| window.render_frame(cx));
+            window.run_until_parked();
+            if window.update(|_, cx| !view.read(cx).delete_in_flight) {
+                break;
+            }
+        }
+        assert_eq!(
+            std::fs::read(directory.path().join("media/imports/one.txt")).expect("replacement"),
+            b"replaced identity",
+            "the confirmed target is the frozen identity, not the replaced file"
+        );
         runtime.block_on(harness.shutdown()).expect("shutdown");
     }
 
@@ -5015,11 +5322,14 @@ mod tests {
         });
         let started = window.update(|window, cx| {
             view.update(cx, |view, cx| {
-                let target = asset_ref("media/imports/one.txt", "one.txt", false);
+                let target =
+                    frozen_asset_ref(&handle, &runtime, "media/imports/one.txt", "one.txt");
+                let epoch = handle.project_epoch().expect("epoch");
                 view.confirm_delete(
                     std::slice::from_ref(&target),
                     &path("media/imports"),
                     view.page.generation,
+                    &epoch,
                     window,
                     cx,
                 )

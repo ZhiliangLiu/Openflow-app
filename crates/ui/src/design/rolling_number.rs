@@ -521,7 +521,7 @@ mod tests {
         Context, InteractiveElement as _, IntoElement, ParentElement as _, Render, TestAppContext,
         Window, div, px,
     };
-    use theme::MotionTokens;
+    use theme::{MotionTokens, ThemePreference, ThemeRegistry};
 
     use super::{Pose, RollingNumber, Swap, SwapFrame, digit_slots};
     use crate::design::TextStateSwap;
@@ -645,7 +645,10 @@ mod tests {
     fn mounted_labels_request_frames_only_during_an_active_swap(cx: &mut TestAppContext) {
         cx.update(|cx| {
             gpui_kit::init(cx);
-            crate::design::playground::init(cx);
+            theme::install(
+                ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None),
+                cx,
+            );
         });
         let (host, window) = cx.add_window_view(|_, _| LabelHost { finished: false });
         window.update(|window, _| window.activate_window());

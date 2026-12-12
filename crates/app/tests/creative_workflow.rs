@@ -1,13 +1,26 @@
 mod common;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
-use app::{NleExportFormat, ProjectLocation, WorkspacePath};
-use project_model::{
-    AdoptedDigestRecord, DialogueLine, InstantiatedSubgraph, MatrixAxis, MatrixShootSpec,
-    RecipeEdgeTemplate, RecipeNodeTemplate, RoughCutTimeline, SpendCategory, SpendEntry,
-    SubgraphRecipe, SymbolId, VoiceBinding,
+use app::{
+    App, AppConfig, AppHandle, GeneratedMedia, MediaSource, MediaType, NleExportFormat,
+    PlatformPorts, ProjectLocation, ProviderBalance, ProviderDescriptor, ProviderModel,
+    ProviderModelType, ProviderPrice, Viewport, WorkspacePath,
 };
+use futures::future::BoxFuture;
+use project_model::{
+    AdoptedDigestRecord, BudgetPolicy, DialogueLine, InstantiatedSubgraph, MatrixAxis,
+    MatrixShootSpec, ProjectBudgetLedger, RecipeEdgeTemplate, RecipeNodeTemplate, RoughCutTimeline,
+    SpendCategory, SpendEntry, SubgraphRecipe, SymbolId, VoiceBinding,
+};
+use providers::{
+    KeyBalance, MediaCancel, MediaPoll, MediaProviderPlugin, MediaRequest, MediaSubmission,
+    ModelParameterSchema, ParameterSpec, ParameterValueType, PluginContext, PriceRequest,
+    ProviderError, ProviderTaskData,
+};
+use types::CancellationToken;
 
 #[tokio::test]
 async fn creative_studio_state_persists_to_the_project_local_state_file() {
@@ -205,10 +218,188 @@ fn instantiate_recipe() -> InstantiatedSubgraph {
         .expect("instantiate")
 }
 
+const CREATIVE_PROVIDER: &str = "studio";
+const CREATIVE_MODEL: &str = "image-preview";
+
+struct ScriptedCreativeProvider {
+    descriptor: ProviderDescriptor,
+    generations: Mutex<VecDeque<Vec<GeneratedMedia>>>,
+    price: Mutex<Option<ProviderPrice>>,
+    generate_calls: AtomicUsize,
+}
+
+impl ScriptedCreativeProvider {
+    fn new() -> Self {
+        let mut descriptor = ProviderDescriptor::new(CREATIVE_PROVIDER, "Scripted creative", "1");
+        descriptor.models.push(ProviderModel::new(
+            CREATIVE_MODEL,
+            "Image preview",
+            ProviderModelType::Image,
+        ));
+        Self {
+            descriptor,
+            generations: Mutex::new(VecDeque::new()),
+            price: Mutex::new(None),
+            generate_calls: AtomicUsize::new(0),
+        }
+    }
+
+    fn push_image(&self) {
+        let index = self.generate_calls.load(Ordering::SeqCst);
+        self.generations
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .push_back(vec![GeneratedMedia::new(
+                0,
+                MediaType::Image,
+                MediaSource::Bytes(format!("scripted-image-{index}").into_bytes()),
+                "image/png",
+            )]);
+    }
+
+    fn set_price_cents(&self, cents: u64) {
+        let mut price = ProviderPrice::default();
+        price.total_amount = Some(cents as f64 / 100.0);
+        price.price = format!("${:.2}", cents as f64 / 100.0);
+        *self.price.lock().unwrap_or_else(|error| error.into_inner()) = Some(price);
+    }
+
+    fn generate_calls(&self) -> usize {
+        self.generate_calls.load(Ordering::SeqCst)
+    }
+}
+
+impl MediaProviderPlugin for ScriptedCreativeProvider {
+    fn descriptor(&self) -> ProviderDescriptor {
+        self.descriptor.clone()
+    }
+
+    fn parameter_schema(&self, model_id: &str) -> Option<ModelParameterSchema> {
+        if model_id == CREATIVE_MODEL {
+            Some(
+                ModelParameterSchema::new(
+                    CREATIVE_PROVIDER,
+                    CREATIVE_MODEL,
+                    "scripted",
+                    MediaType::Image,
+                )
+                .with_parameter(ParameterSpec::new(
+                    "seed",
+                    ParameterValueType::Integer {
+                        minimum: None,
+                        maximum: None,
+                    },
+                )),
+            )
+        } else {
+            None
+        }
+    }
+
+    fn adapter_identity(&self) -> &str {
+        "scripted-creative-1"
+    }
+
+    fn generate(
+        &self,
+        _request: MediaRequest,
+        _context: PluginContext,
+    ) -> BoxFuture<'_, Result<MediaSubmission, ProviderError>> {
+        self.generate_calls.fetch_add(1, Ordering::SeqCst);
+        let outcome = self
+            .generations
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .pop_front()
+            .unwrap_or_default();
+        Box::pin(async move { Ok(MediaSubmission::Complete(outcome)) })
+    }
+
+    fn resume(
+        &self,
+        _data: ProviderTaskData,
+        _context: PluginContext,
+    ) -> BoxFuture<'_, Result<MediaPoll, ProviderError>> {
+        Box::pin(async { Err(ProviderError::unsupported("no resume")) })
+    }
+
+    fn cancel(
+        &self,
+        _data: ProviderTaskData,
+        _context: PluginContext,
+    ) -> BoxFuture<'_, Result<MediaCancel, ProviderError>> {
+        Box::pin(async { Ok(MediaCancel::NotCancellable) })
+    }
+
+    fn price(
+        &self,
+        _request: PriceRequest,
+        _context: PluginContext,
+    ) -> BoxFuture<'_, Result<Option<ProviderPrice>, ProviderError>> {
+        let price = self
+            .price
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone();
+        Box::pin(async move { Ok(price) })
+    }
+
+    fn balance(
+        &self,
+        _context: PluginContext,
+    ) -> BoxFuture<'_, Result<ProviderBalance, ProviderError>> {
+        Box::pin(async { Ok(ProviderBalance::new(0.0, "credits", KeyBalance::Unlimited)) })
+    }
+}
+
+async fn start_app_with_provider(
+    temp: &tempfile::TempDir,
+    provider: Arc<ScriptedCreativeProvider>,
+) -> (App, AppHandle) {
+    let data = temp.path().join("data");
+    let install = temp.path().join("install");
+    std::fs::create_dir_all(&data).expect("data dir");
+    std::fs::create_dir_all(&install).expect("install dir");
+    let config = AppConfig::new(
+        data,
+        install,
+        app::LogConfig::new(temp.path().join("logs"), "0.1.0").with_stderr(false),
+    )
+    .with_runtime(tokio::runtime::Handle::current())
+    .with_credential_store(Arc::new(common::MemoryCredentials::default()));
+    let ports = PlatformPorts::default().with_semantic_media_provider(provider);
+    let app = App::start(config, ports).await.expect("start app");
+    let handle = app.handle();
+    (app, handle)
+}
+
+async fn write_image_node(handle: &AppHandle, node_id: &str) {
+    let xml = format!(
+        "<image-gen id=\"{node_id}\" name=\"{node_id}\"><params provider=\"{CREATIVE_PROVIDER}\" model=\"{CREATIVE_MODEL}\" /><prompt>{node_id} prompt</prompt></image-gen>"
+    );
+    let path = WorkspacePath::parse(&format!("nodes/{node_id}.xml")).expect("node path");
+    let epoch = handle.project_epoch().expect("epoch");
+    handle
+        .commit_project_edit(
+            app::ProjectTransaction::new(epoch).with_patch(app::ProjectPatch::write(
+                path,
+                xml.into_bytes(),
+                None,
+            )),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("write image node");
+}
+
 #[tokio::test]
-async fn matrix_shoot_enforces_budget_cap_and_commits_atomically_with_single_undo() {
+async fn matrix_shoot_dispatches_unique_batches_and_settles_actual_cost() {
     let temp = tempfile::tempdir().expect("temp");
-    let (mut app, handle) = common::start_app(&temp).await;
+    let provider = Arc::new(ScriptedCreativeProvider::new());
+    provider.set_price_cents(150);
+    provider.push_image();
+    provider.push_image();
+    let (mut app, handle) = start_app_with_provider(&temp, Arc::clone(&provider)).await;
     let directory = temp.path().join("matrix-shoot");
     std::fs::create_dir_all(&directory).expect("project directory");
     handle
@@ -256,12 +447,18 @@ async fn matrix_shoot_enforces_budget_cap_and_commits_atomically_with_single_und
         .dispatch_matrix_shoot(&affordable_spec, true)
         .await
         .expect("affordable matrix shoot");
-    assert_eq!(dispatched.created_nodes, vec!["shot_01_m1", "shot_01_m2"]);
+    assert_eq!(dispatched.created_nodes.len(), 2);
+    assert!(dispatched.created_nodes[0].starts_with("shot_01_m1_"));
+    assert!(dispatched.created_nodes[1].starts_with("shot_01_m2_"));
     assert_eq!(dispatched.total_estimated_cost_cents, 300);
+    assert!(dispatched.generation_error.is_none());
     assert!(dispatched.receipt.can_undo());
+    assert_eq!(provider.generate_calls(), 2);
 
-    let p1 = WorkspacePath::parse("nodes/shot_01_m1.xml").expect("path1");
-    let p2 = WorkspacePath::parse("nodes/shot_01_m2.xml").expect("path2");
+    let p1 =
+        WorkspacePath::parse(&format!("nodes/{}.xml", dispatched.created_nodes[0])).expect("path1");
+    let p2 =
+        WorkspacePath::parse(&format!("nodes/{}.xml", dispatched.created_nodes[1])).expect("path2");
     assert!(handle.read_project_file(&p1).await.is_ok());
     assert!(handle.read_project_file(&p2).await.is_ok());
     let matrix_xml = String::from_utf8(
@@ -281,6 +478,15 @@ async fn matrix_shoot_enforces_budget_cap_and_commits_atomically_with_single_und
     assert!(matrix_xml.contains("provider=\"studio\""));
     assert!(matrix_xml.contains("model=\"image-preview\""));
     assert_eq!(matrix_xml.matches("seed=").count(), 1);
+    for node_id in &dispatched.created_nodes {
+        let takes = handle
+            .semantic_candidate_takes(SymbolId::parse(node_id).expect("node"))
+            .expect("candidate task")
+            .result()
+            .await
+            .expect("candidate takes");
+        assert!(!takes.is_empty());
+    }
     assert_eq!(
         handle
             .load_budget_ledger()
@@ -292,12 +498,296 @@ async fn matrix_shoot_enforces_budget_cap_and_commits_atomically_with_single_und
     handle.undo_project().await.expect("undo").expect("receipt");
     assert!(handle.read_project_file(&p1).await.is_err());
     assert!(handle.read_project_file(&p2).await.is_err());
+    assert_eq!(
+        handle
+            .load_budget_ledger()
+            .expect("ledger after undo")
+            .total_spend_cents(),
+        300
+    );
+
+    provider.push_image();
+    provider.push_image();
+    let repeated = handle
+        .dispatch_matrix_shoot(&affordable_spec, true)
+        .await
+        .expect("repeated matrix shoot");
+    assert_eq!(repeated.created_nodes.len(), 2);
+    for repeated_id in &repeated.created_nodes {
+        assert!(!dispatched.created_nodes.contains(repeated_id));
+    }
+    assert!(handle.read_project_file(&p1).await.is_err());
+    assert!(
+        handle
+            .read_project_file(
+                &WorkspacePath::parse(&format!("nodes/{}.xml", repeated.created_nodes[0]))
+                    .expect("repeated path")
+            )
+            .await
+            .is_ok()
+    );
+    assert_eq!(
+        handle
+            .load_budget_ledger()
+            .expect("ledger after repeat")
+            .total_spend_cents(),
+        600
+    );
 
     app.shutdown().await.expect("shutdown");
 }
 
 #[tokio::test]
-async fn audio_first_synthesizes_scratch_wav_and_exports_srt_safely() {
+async fn matrix_shoot_creates_variants_without_charging_when_generation_is_unavailable() {
+    let temp = tempfile::tempdir().expect("temp");
+    let (mut app, handle) = common::start_app(&temp).await;
+    let directory = temp.path().join("matrix-no-provider");
+    std::fs::create_dir_all(&directory).expect("project directory");
+    handle
+        .create_semantic_project(app::NewSemanticProject::new(
+            directory,
+            "Matrix Without Provider",
+        ))
+        .await
+        .expect("create semantic project");
+    let target_path = WorkspacePath::parse("nodes/shot_01.xml").expect("target path");
+    let target_xml = r#"<image-gen id="shot_01" name="Matrix Target"><params provider="studio" model="image-preview" /><prompt>Rainy neon alley</prompt></image-gen>"#;
+    let epoch = handle.project_epoch().expect("epoch");
+    handle
+        .commit_project_edit(
+            app::ProjectTransaction::new(epoch).with_patch(app::ProjectPatch::write(
+                target_path,
+                target_xml.as_bytes().to_vec(),
+                None,
+            )),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("create target node");
+    handle
+        .refresh_semantic_snapshot()
+        .await
+        .expect("refresh snapshot");
+
+    let spec = MatrixShootSpec {
+        target_node: "shot_01".into(),
+        base_prompt: "Rainy neon alley".into(),
+        default_cost_cents: 150,
+        axes: vec![MatrixAxis::Seed {
+            label: "Seed".into(),
+            seeds: vec![101, 202],
+        }],
+    };
+    let dispatched = handle
+        .dispatch_matrix_shoot(&spec, true)
+        .await
+        .expect("variants are created even without a provider");
+    assert_eq!(dispatched.created_nodes.len(), 2);
+    assert!(dispatched.generation_error.is_some());
+    assert_eq!(dispatched.total_estimated_cost_cents, 0);
+    assert_eq!(
+        handle
+            .load_budget_ledger()
+            .expect("ledger")
+            .total_spend_cents(),
+        0
+    );
+    handle.undo_project().await.expect("undo").expect("receipt");
+    assert_eq!(
+        handle
+            .load_budget_ledger()
+            .expect("ledger after undo")
+            .total_spend_cents(),
+        0
+    );
+
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn concurrent_creative_state_writes_keep_every_update() {
+    let temp = tempfile::tempdir().expect("temp");
+    let (mut app, handle) = common::start_app(&temp).await;
+    let directory = temp.path().join("concurrent-state");
+    std::fs::create_dir_all(&directory).expect("project directory");
+    handle
+        .create_semantic_project(app::NewSemanticProject::new(directory, "Concurrent State"))
+        .await
+        .expect("create semantic project");
+
+    let writes = (0..6).map(|index| {
+        let handle = handle.clone();
+        async move {
+            handle
+                .record_budget_spend(SpendEntry {
+                    node_id: format!("shot_{index}"),
+                    take_id: format!("take-{index}"),
+                    category: SpendCategory::Image,
+                    cost_cents: 10,
+                    adopted: false,
+                })
+                .await?;
+            handle
+                .save_adopted_digest(
+                    format!("shot_{index}"),
+                    AdoptedDigestRecord {
+                        prompt_digest: Some(format!("prompt-{index}")),
+                        params_digest: None,
+                        upstream_revisions: BTreeMap::new(),
+                        media_digests: BTreeMap::new(),
+                    },
+                )
+                .await?;
+            let mut saved = recipe();
+            saved.id = format!("recipe_{index}");
+            saved.name = format!("Recipe {index}");
+            handle.save_subgraph_recipe(saved).await?;
+            Ok::<(), app::AppError>(())
+        }
+    });
+    futures::future::try_join_all(writes)
+        .await
+        .expect("concurrent creative state writes");
+
+    let local = handle.local_project_state().expect("local state");
+    assert_eq!(local.budget_ledger().total_spend_cents(), 60);
+    assert_eq!(local.adopted_digests().len(), 6);
+    assert_eq!(local.subgraph_recipes().len(), 6);
+
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn budget_reservation_survives_a_concurrent_canvas_viewport_write() {
+    let temp = tempfile::tempdir().expect("temp");
+    let (mut app, handle) = common::start_app(&temp).await;
+    let directory = temp.path().join("reservation-race");
+    std::fs::create_dir_all(&directory).expect("project directory");
+    handle
+        .create_semantic_project(app::NewSemanticProject::new(directory, "Reservation Race"))
+        .await
+        .expect("create semantic project");
+
+    let reservation = serde_json::json!([{
+        "batch_id": "batch-race",
+        "node_id": "shot_01",
+        "take_id": "batch-race:shot_01",
+        "category": "Image",
+        "cost_cents": 240,
+    }]);
+    let reserved = reservation.clone();
+    let reserve = {
+        let handle = handle.clone();
+        async move {
+            handle
+                .update_local_project_state(move |local| {
+                    local.set_creative_studio_value("budget_reservations", Some(reserved));
+                    Ok(())
+                })
+                .await
+        }
+    };
+    let viewport = handle.set_semantic_canvas_viewport(
+        WorkspacePath::parse("canvases/main.json").expect("canvas path"),
+        Viewport::new(12.0, 24.0, 1.5).expect("viewport"),
+    );
+    futures::future::try_join(reserve, viewport)
+        .await
+        .expect("concurrent local state writes");
+
+    let local = handle.local_project_state().expect("local state");
+    assert_eq!(
+        local.creative_studio_value("budget_reservations"),
+        Some(&reservation)
+    );
+    assert_eq!(
+        local
+            .viewport("canvases/main.json")
+            .map(|viewport| viewport.zoom()),
+        Some(1.5)
+    );
+
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn cascade_rerun_reserves_real_quotes_and_serializes_concurrent_runs() {
+    let temp = tempfile::tempdir().expect("temp");
+    let provider = Arc::new(ScriptedCreativeProvider::new());
+    provider.set_price_cents(200);
+    provider.push_image();
+    let (mut app, handle) = start_app_with_provider(&temp, Arc::clone(&provider)).await;
+    let directory = temp.path().join("cascade-budget");
+    std::fs::create_dir_all(&directory).expect("project directory");
+    handle
+        .create_semantic_project(app::NewSemanticProject::new(directory, "Cascade Budget"))
+        .await
+        .expect("create semantic project");
+    write_image_node(&handle, "shot_a").await;
+    write_image_node(&handle, "shot_b").await;
+
+    let policy = ProjectBudgetLedger::new(BudgetPolicy {
+        per_run_soft_cap_cents: Some(300),
+        project_soft_cap_cents: Some(300),
+        warn_threshold_percent: 80,
+    });
+    handle
+        .update_local_project_state(move |local| {
+            local.set_budget_ledger(&policy);
+            Ok(())
+        })
+        .await
+        .expect("save budget policy");
+
+    let both = handle
+        .rerun_stale_unlocked_nodes(
+            vec![
+                SymbolId::parse("shot_a").expect("a"),
+                SymbolId::parse("shot_b").expect("b"),
+            ],
+            true,
+        )
+        .await
+        .expect_err("two quoted nodes exceed the per-run cap");
+    assert_eq!(both.code().as_str(), "creative.budget_exceeded");
+    assert_eq!(provider.generate_calls(), 0);
+
+    let left = tokio::spawn({
+        let handle = handle.clone();
+        async move {
+            handle
+                .rerun_stale_unlocked_nodes(vec![SymbolId::parse("shot_a").expect("a")], true)
+                .await
+        }
+    });
+    let right = tokio::spawn({
+        let handle = handle.clone();
+        async move {
+            handle
+                .rerun_stale_unlocked_nodes(vec![SymbolId::parse("shot_b").expect("b")], true)
+                .await
+        }
+    });
+    let left = left.await.expect("left join");
+    let right = right.await.expect("right join");
+    assert!(left.is_ok() ^ right.is_ok());
+    let success = left.or(right).expect("one concurrent rerun succeeds");
+    assert_eq!(success.estimated_cost_cents, 200);
+    assert_eq!(success.launched_nodes.len(), 1);
+    assert_eq!(provider.generate_calls(), 1);
+    assert_eq!(
+        handle
+            .load_budget_ledger()
+            .expect("ledger")
+            .total_spend_cents(),
+        200
+    );
+
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn audio_first_writes_placeholder_wavs_and_exports_srt_safely() {
     let temp = tempfile::tempdir().expect("temp");
     let (mut app, handle) = common::start_app(&temp).await;
     let directory = temp.path().join("audio-first");
@@ -319,15 +809,25 @@ async fn audio_first_synthesizes_scratch_wav_and_exports_srt_safely() {
     }];
     let measured = BTreeMap::from([(0usize, 1800u64)]);
     let tracks = handle
-        .synthesize_scratch_audio_tracks(&lines, &measured)
+        .write_scratch_audio_placeholders(&lines, &measured)
         .await
-        .expect("scratch wav tracks");
+        .expect("placeholder wav tracks");
     assert_eq!(tracks.len(), 1);
     assert_eq!(tracks[0].duration_ms, 1800);
+    assert!(tracks[0].is_placeholder);
+    assert!(tracks[0].relative_path.contains("audio-placeholders"));
+    assert!(tracks[0].relative_path.contains("placeholder_line_001"));
     let wav_path = directory.join(&tracks[0].relative_path);
     let wav_bytes = std::fs::read(&wav_path).expect("wav file");
     assert_eq!(&wav_bytes[0..4], b"RIFF");
     assert_eq!(&wav_bytes[8..12], b"WAVE");
+
+    let second = handle
+        .write_scratch_audio_placeholders(&lines, &measured)
+        .await
+        .expect("independent placeholder batch");
+    assert_ne!(tracks[0].relative_path, second[0].relative_path);
+    assert!(directory.join(&second[0].relative_path).is_file());
 
     let out_dir = tempfile::tempdir().expect("srt out");
     let srt_path = out_dir.path().join("dialogue.srt");

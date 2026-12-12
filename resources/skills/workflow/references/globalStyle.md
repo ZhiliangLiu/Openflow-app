@@ -166,7 +166,7 @@ Once final, the style text is written permanently into **the project directory's
 - To change the style, change only this section and then redo what is affected; do not go through dozens of prompts changing words one by one.
 - Before writing to disk, check six things: is it the final version; are there leftover pointers (titles, director names, reference images, words like "Chinese-animation feel"); have storyboards or dialogue leaked in; are there negative sentences (those beginning with 不, 无, 别, 避免, 不要 — "no", "without", "don't", "avoid", "not" — rewrite them positively); are there ambiguous values or words that cannot be pictured ("seven or eight heads tall", "cinematic feel"); does it name this film's locations, props or characters ("roller shutter door", "electric scooter", "cat hair") — the style section says how to draw, not what to draw, so write materials in general terms such as "metal with rust and scratches"; weather (rain, snow), location types (street scene, street-front shop) and specific objects (cardboard box, phone screen, light box) also count as "what to draw" and belong in scenes and prompts, not in the style section.
 
-In the same round, create an art style text node on the current canvas and verify the saved text as described in [saving finalized work](methods/canvasAndDelivery.md#6-saving-finalized-work). If creation is unavailable, tell the user once that the art style is stored in AGENTS.md for now.
+In the same round, create an art style note node on the current canvas with `addCanvasNode` and put the style paragraph in its `data.text`; verify the saved text as described in [saving finalized work](methods/canvasAndDelivery.md#6-saving-finalized-work). The `AGENTS.md` section stays the source of truth, so update the note from it when the paragraph changes. If note creation is unavailable, tell the user once that the art style is stored in AGENTS.md for now.
 
 ## 11. What not to do
 
@@ -179,6 +179,6 @@ In the same round, create an art style text node on the current canvas and verif
 - Do not use "the same block" in place of "single value"
 - Do not run two languages side by side
 - Do not rely on rolling several times and hoping
-- Do not scatter the style into each storyboard card (store a single copy on the canvas and copy from the style node when producing asset images)
+- Do not scatter the style into each storyboard card (store a single copy in `AGENTS.md`, mount it as a canvas note, and copy from there when producing asset images)
 - Follow the language rule in section 7. MiniMax H3 key names, tags, and vocabulary lists are model syntax.
 - Do not promise 100% consistency

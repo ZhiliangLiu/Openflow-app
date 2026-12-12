@@ -661,6 +661,7 @@ struct PlaygroundProps {
     hold_with_icon: bool,
     search_clearable: bool,
     field_invalid: bool,
+    field_rejection_generation: u64,
     field_required: bool,
     field_description: bool,
     form_collapsible: bool,
@@ -754,6 +755,7 @@ impl Default for PlaygroundProps {
             hold_with_icon: true,
             search_clearable: true,
             field_invalid: false,
+            field_rejection_generation: 0,
             field_required: true,
             field_description: true,
             form_collapsible: false,
@@ -1001,11 +1003,35 @@ impl ComponentGalleryView {
         }
     }
 
-    fn reset_props(&mut self, cx: &mut Context<Self>) {
+    fn reset_props(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.props = PlaygroundProps::default();
         if self.active == StoryId::CompareView {
             self.compare_state.update(cx, CompareState::reset);
         }
+        self.demo_search
+            .update(cx, |state, cx| state.set_value("", window, cx));
+        self.demo_input.update(cx, |state, cx| {
+            state.set_value("Night Courier", window, cx);
+        });
+        self.demo_textarea.update(cx, |state, cx| {
+            state.set_value(
+                "A calm studio workspace with semantic theme tokens.",
+                window,
+                cx,
+            );
+        });
+        self.demo_select.update(cx, |state, cx| {
+            state.set_selected_index(Some(IndexPath::default().row(0)), window, cx);
+        });
+        self.split_state_h.update(cx, |state, cx| {
+            state.clear();
+            cx.notify();
+        });
+        self.split_state_v.update(cx, |state, cx| {
+            state.clear();
+            cx.notify();
+        });
+        self.mention_state.clear();
         self.refresh_mentions(cx);
     }
 
@@ -1221,7 +1247,7 @@ impl ComponentGalleryView {
                     .outline()
                     .small()
                     .label("Reset props")
-                    .on_click(cx.listener(|this, _, _, cx| this.reset_props(cx))),
+                    .on_click(cx.listener(|this, _, window, cx| this.reset_props(window, cx))),
             )
     }
 
@@ -1711,7 +1737,9 @@ impl ComponentGalleryView {
                     .into_any_element()
             }
             StoryId::Forms => {
-                let mut field = Field::new("Workspace name");
+                let mut field = Field::new("Workspace name")
+                    .id("demo-rejection-field")
+                    .rejection_generation(p.field_rejection_generation);
                 if p.field_required {
                     field = field.required();
                 }
@@ -1763,7 +1791,13 @@ impl ComponentGalleryView {
                             .primary(
                                 action_button("demo-form-save", !p.disabled, cx)
                                     .primary()
-                                    .label("Save changes"),
+                                    .label("Save changes")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.props.field_invalid = true;
+                                        this.props.field_rejection_generation =
+                                            this.props.field_rejection_generation.saturating_add(1);
+                                        cx.notify();
+                                    })),
                             ),
                     )
                     .into_any_element()
@@ -3999,8 +4033,8 @@ mod tests {
     use std::collections::HashSet;
 
     use gpui_kit::base::ReduceMotionPreference;
-    use gpui_kit::component::{Root, Size};
-    use gpui_kit::{AppContext as _, TestAppContext};
+    use gpui_kit::component::{IndexPath, Root, Size};
+    use gpui_kit::{AppContext as _, SharedString, TestAppContext};
     use theme::{AppearanceMode, PaletteId, StyleTheme};
 
     use super::{CATALOG, ComponentGalleryView, PlaygroundProps, filtered_catalog};
@@ -4079,15 +4113,24 @@ mod tests {
                 AppearanceMode::Dark,
             ] {
                 for palette in ["graphite", "paper", "tide"] {
-                    window.update(|window, cx| {
+                    window.update(|_, cx| {
                         gallery.update(cx, |this, cx| {
                             this.preference.style = style;
                             this.preference.appearance = appearance;
                             this.preference.palette = PaletteId(palette.to_owned());
                             this.apply_theme(cx);
                         });
-                        window.draw(cx).clear(cx);
                     });
+                    for entry in CATALOG {
+                        window.update(|window, cx| {
+                            gallery.update(cx, |this, cx| {
+                                this.active = entry.id;
+                                this.props = PlaygroundProps::default();
+                                cx.notify();
+                            });
+                            window.draw(cx).clear(cx);
+                        });
+                    }
                 }
             }
         }
@@ -4154,5 +4197,66 @@ mod tests {
                 window.draw(cx).clear(cx);
             });
         }
+    }
+
+    #[gpui_kit::test]
+    fn reset_props_restores_draft_and_controlled_story_state(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            super::init(cx);
+        });
+        let mut gallery = None;
+        let (_, window) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| ComponentGalleryView::new(window, cx));
+            gallery = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        let gallery = gallery.expect("gallery view");
+
+        window.update(|window, cx| {
+            gallery.update(cx, |this, cx| {
+                this.props.disabled = true;
+                this.props.last_event = SharedString::from("changed");
+                this.demo_search.update(cx, |state, cx| {
+                    state.set_value("changed search", window, cx);
+                });
+                this.demo_input.update(cx, |state, cx| {
+                    state.set_value("changed name", window, cx);
+                });
+                this.demo_textarea.update(cx, |state, cx| {
+                    state.set_value("changed prompt", window, cx);
+                });
+                this.demo_select.update(cx, |state, cx| {
+                    state.set_selected_index(Some(IndexPath::default().row(2)), window, cx);
+                });
+                this.mention_state.select(2);
+                this.split_state_h
+                    .update(cx, |state, cx| state.insert_panel(None, None, cx));
+                this.split_state_v
+                    .update(cx, |state, cx| state.insert_panel(None, None, cx));
+                assert!(!this.split_state_h.read(cx).sizes().is_empty());
+                assert!(!this.split_state_v.read(cx).sizes().is_empty());
+                this.reset_props(window, cx);
+
+                assert!(!this.props.disabled);
+                assert_eq!(this.props.last_event.to_string(), "No interaction yet");
+                assert_eq!(this.demo_search.read(cx).value().to_string(), "");
+                assert_eq!(
+                    this.demo_input.read(cx).value().to_string(),
+                    "Night Courier"
+                );
+                assert_eq!(
+                    this.demo_textarea.read(cx).value().to_string(),
+                    "A calm studio workspace with semantic theme tokens."
+                );
+                assert_eq!(
+                    this.demo_select.read(cx).selected_index(cx),
+                    Some(IndexPath::default().row(0))
+                );
+                assert_eq!(this.mention_state.selected_index(), 0);
+                assert!(this.split_state_h.read(cx).sizes().is_empty());
+                assert!(this.split_state_v.read(cx).sizes().is_empty());
+            });
+        });
     }
 }

@@ -563,7 +563,7 @@ mod tests {
         SessionListing, SessionRevision, SessionStore, SkillCatalog, StoredSession, TeamCatalog,
         TeamDefinition, TeamSummary, Tool, ToolProvider, ToolRequest, WorkspaceId,
     };
-    use crate::runtime::RuntimeInner;
+    use crate::runtime::{RuntimeInner, SessionOpenRequest};
     use types::RunId;
 
     type StoredFiles = HashMap<(String, String), (Vec<u8>, String)>;
@@ -967,7 +967,7 @@ mod tests {
     ) -> (SessionHandle, ToolContext) {
         let session = inner
             .clone()
-            .open_session(workspace.clone(), None)
+            .open_session(workspace.clone(), SessionOpenRequest::Current)
             .await
             .unwrap();
         let context = ToolContext::new(

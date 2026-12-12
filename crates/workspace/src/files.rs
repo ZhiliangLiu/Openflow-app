@@ -844,6 +844,7 @@ impl Workspace {
         let prepare_mode = mode.clone();
         let expected_entry = expected_entry.cloned();
         let prepared = blocking("prepare file write", move || {
+            workspace.ensure_no_committed_record()?;
             workspace.prepare_write(&requested, &prepare_mode, expected_entry.as_ref())
         })
         .await?;

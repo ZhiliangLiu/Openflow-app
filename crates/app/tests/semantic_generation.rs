@@ -1359,6 +1359,201 @@ async fn adoption_rejects_changed_baselines_and_confirms_stale_takes() {
 }
 
 #[tokio::test]
+async fn unrelated_snapshot_refresh_keeps_candidates_adoptable() {
+    let temp = tempfile::tempdir().expect("temp");
+    let facts = Arc::new(TestFacts::new());
+    let provider = Arc::new(TestProvider::new());
+    let (mut app, handle) = start_with_ports(&temp, semantic_ports(facts, provider.clone())).await;
+    let directory = temp.path().join("unrelated-dependencies");
+    create_node_project(&handle, &directory, "unrelated", "unrelated NODE_UNRELATED").await;
+    provider.set_project_directory(directory.clone());
+    provider.push_complete("NODE_UNRELATED", b"unrelated take");
+    let quote = handle
+        .plan_semantic_node(symbol("unrelated"))
+        .expect("plan handle")
+        .result()
+        .await
+        .expect("plan node");
+    let summary = handle
+        .run_semantic_plan(quote, CascadeMode::Single)
+        .expect("run handle")
+        .result()
+        .await
+        .expect("run summary");
+    let take = summary.outcomes()[0].candidates()[0].clone();
+    let record_path = directory
+        .join(".openflow/tasks")
+        .join(format!("{}.json", take.task().as_str()));
+    let record: Value =
+        serde_json::from_str(&std::fs::read_to_string(record_path).expect("task record"))
+            .expect("task record json");
+    let outputs = record["outputs"].as_array().expect("output baselines");
+    assert!(
+        outputs
+            .iter()
+            .any(|baseline| baseline["path"].as_str() == Some("results/unrelated.json"))
+    );
+    assert!(
+        outputs
+            .iter()
+            .any(|baseline| baseline["path"].as_str() == Some("results/unrelated.md"))
+    );
+    assert!(
+        record["dependencyFingerprint"]
+            .as_str()
+            .is_some_and(|fingerprint| !fingerprint.is_empty())
+    );
+    write_text(
+        &handle,
+        "entities/unrelated-prop.xml",
+        "<entity id=\"unrelated-prop\" kind=\"prop\" name=\"Unrelated\"><variant id=\"default\" name=\"Base\"><desc /></variant></entity>",
+    )
+    .await;
+    handle
+        .refresh_semantic_snapshot()
+        .await
+        .expect("refresh unrelated entity");
+    handle
+        .adopt_semantic_take(
+            app::AdoptSemanticTake::new(
+                handle.project_epoch().expect("epoch"),
+                symbol("unrelated"),
+                take,
+                handle.semantic_snapshot().expect("snapshot").version(),
+            ),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("unrelated refresh does not stale the candidate");
+    assert!(directory.join("results/unrelated.json").is_file());
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn adoption_rejects_changed_compiled_dependencies() {
+    let temp = tempfile::tempdir().expect("temp");
+    let facts = Arc::new(TestFacts::new());
+    let provider = Arc::new(TestProvider::new());
+    let (mut app, handle) = start_with_ports(&temp, semantic_ports(facts, provider.clone())).await;
+    let directory = temp.path().join("dependencies");
+    create_node_project(&handle, &directory, "deps", "deps NODE_DEPS").await;
+    write_text(
+        &handle,
+        "entities/hero.xml",
+        "<entity id=\"hero\" kind=\"character\" name=\"Hero\"><variant id=\"default\" name=\"Base\"><desc>brave hero</desc></variant></entity>",
+    )
+    .await;
+    write_text(
+        &handle,
+        "docs/guide.md",
+        "---\nid: guide\nkind: lore\nname: Guide\n---\n# Guide\nancient lore\n",
+    )
+    .await;
+    handle
+        .refresh_semantic_snapshot()
+        .await
+        .expect("refresh dependencies");
+    edit_file(
+        &handle,
+        "nodes/deps.xml",
+        r#"<image-gen id="deps" name="deps">
+  <params provider="studio" model="image-preview" />
+  <prompt>Use @{hero} and @{guide} NODE_DEPS</prompt>
+</image-gen>
+"#,
+    )
+    .await;
+    provider.set_project_directory(directory.clone());
+    provider.push_complete("NODE_DEPS", b"first dependency take");
+    let quote = handle
+        .plan_semantic_node(symbol("deps"))
+        .expect("plan handle")
+        .result()
+        .await
+        .expect("plan node");
+    let summary = handle
+        .run_semantic_plan(quote, CascadeMode::Single)
+        .expect("run handle")
+        .result()
+        .await
+        .expect("run summary");
+    let take = summary.outcomes()[0].candidates()[0].clone();
+    edit_file(
+        &handle,
+        "entities/hero.xml",
+        "<entity id=\"hero\" kind=\"character\" name=\"Hero\"><variant id=\"default\" name=\"Base\"><desc>cowardly hero</desc></variant></entity>",
+    )
+    .await;
+    let error = handle
+        .adopt_semantic_take(
+            app::AdoptSemanticTake::new(
+                handle.project_epoch().expect("epoch"),
+                symbol("deps"),
+                take,
+                handle.semantic_snapshot().expect("snapshot").version(),
+            ),
+            CancellationToken::new(),
+        )
+        .await
+        .expect_err("a changed role description rejects the candidate");
+    assert_eq!(error.code().as_str(), "project_model.stale_plan");
+    edit_file(
+        &handle,
+        "entities/hero.xml",
+        "<entity id=\"hero\" kind=\"character\" name=\"Hero\"><variant id=\"default\" name=\"Base\"><desc>brave hero</desc></variant></entity>",
+    )
+    .await;
+    provider.push_complete("NODE_DEPS", b"second dependency take");
+    let quote = handle
+        .plan_semantic_node(symbol("deps"))
+        .expect("plan handle")
+        .result()
+        .await
+        .expect("plan after revert");
+    let summary = handle
+        .run_semantic_plan(quote, CascadeMode::Single)
+        .expect("run handle")
+        .result()
+        .await
+        .expect("second run summary");
+    let take = summary.outcomes()[0].candidates()[0].clone();
+    edit_file(
+        &handle,
+        "docs/guide.md",
+        "---\nid: guide\nkind: lore\nname: Guide\n---\n# Guide\nchanged lore\n",
+    )
+    .await;
+    let error = handle
+        .adopt_semantic_take(
+            app::AdoptSemanticTake::new(
+                handle.project_epoch().expect("epoch"),
+                symbol("deps"),
+                take.clone(),
+                handle.semantic_snapshot().expect("snapshot").version(),
+            ),
+            CancellationToken::new(),
+        )
+        .await
+        .expect_err("a changed referenced document rejects the candidate");
+    assert_eq!(error.code().as_str(), "project_model.stale_plan");
+    handle
+        .adopt_semantic_take(
+            app::AdoptSemanticTake::new(
+                handle.project_epoch().expect("epoch"),
+                symbol("deps"),
+                take,
+                handle.semantic_snapshot().expect("snapshot").version(),
+            )
+            .with_stale_confirmation(),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("confirmed stale adoption");
+    assert!(directory.join("results/deps.json").is_file());
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
 async fn take_ownership_is_bound_to_project_node_and_candidate_index() {
     let temp = tempfile::tempdir().expect("temp");
     let facts = Arc::new(TestFacts::new());

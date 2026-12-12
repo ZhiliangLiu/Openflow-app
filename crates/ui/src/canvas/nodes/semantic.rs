@@ -14,7 +14,7 @@ use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::input::{Redo, Undo};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::menu::PopupMenu;
-use gpui_kit::component::{Icon, Sizable, Size};
+use gpui_kit::component::{Icon, Sizable, Size, WindowExt as _};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use node_graph::{
@@ -27,17 +27,22 @@ use serde::{Deserialize, Serialize};
 use theme::{AppTheme, Category, Elevation, TypographyRole};
 
 use crate::canvas::candidate_strip::CandidateStrip;
-use crate::canvas::run_bar::RunBar;
+use crate::canvas::run_bar::{RunBar, RunBarPhase};
+use crate::design::dialog::{
+    AppDialog, AppDialogWindowExt as _, DialogActions, DialogSize, DialogVariant,
+};
 use crate::design::icons::{Concept, concept};
 use crate::design::media::cache::{
     DecodeTier, ThumbnailCache, ThumbnailPresentation, ThumbnailRequest,
 };
 use crate::design::media::frame::{MediaFit, MediaFrame, MediaItem, MediaSource};
+use crate::design::media::generation::{GenerationFrame, GenerationStatus};
 use crate::design::media::viewer::{ViewerOpenResult, ViewerOrigin, visible_origin};
 use crate::design::toast::Toast;
 use crate::design::{
-    AppMenu, AppMenuItem, EmptyState, EmptyStateVariant, FloatingToolbar, IconButton,
-    RollingNumber, StatusDot, StatusTone, Surface, SurfaceVariant, action_button, typography,
+    AppMenu, AppMenuItem, EmptyState, EmptyStateVariant, FloatingToolbar, HoldToConfirmButton,
+    IconButton, RollingNumber, StatusDot, StatusTone, Surface, SurfaceVariant, action_button,
+    typography,
 };
 use crate::state::{AppState, AppStateEvent, ErrorCenter};
 use crate::workspace::semantic_library::{SemanticLibraryDrag, is_image_path};
@@ -121,10 +126,11 @@ impl ProjectionLine {
 
 pub fn projection_edge_id(line: &ProjectionLine) -> String {
     format!(
-        "{}:{}:{}",
+        "{}:{}:{}:{}",
         line.source().as_str(),
         line.target().as_str(),
-        purpose_key(line.purpose())
+        purpose_key(line.purpose()),
+        line.address()
     )
 }
 
@@ -175,6 +181,29 @@ impl SemanticGenerationCategory {
             Self::Video => "canvas.semantic.generation.video",
             Self::Audio => "canvas.semantic.generation.audio",
         }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GenerationPreview {
+    Hidden,
+    InProgress,
+    Ready,
+}
+
+pub fn generation_preview(
+    generation: Option<SemanticGenerationCategory>,
+    generating: bool,
+    has_image_output: bool,
+) -> GenerationPreview {
+    match generation {
+        Some(SemanticGenerationCategory::Image) if generating => GenerationPreview::InProgress,
+        Some(SemanticGenerationCategory::Image) if has_image_output => GenerationPreview::Ready,
+        Some(SemanticGenerationCategory::Image)
+        | Some(SemanticGenerationCategory::Text)
+        | Some(SemanticGenerationCategory::Video)
+        | Some(SemanticGenerationCategory::Audio)
+        | None => GenerationPreview::Hidden,
     }
 }
 
@@ -236,6 +265,7 @@ pub struct SemanticCard {
     status: SemanticCardStatus,
     locked: bool,
     generation: Option<SemanticGenerationCategory>,
+    output: Option<String>,
     position: Point,
 }
 
@@ -272,6 +302,10 @@ impl SemanticCard {
         self.generation
     }
 
+    pub fn output(&self) -> Option<&str> {
+        self.output.as_deref()
+    }
+
     pub fn position(&self) -> Point {
         self.position
     }
@@ -280,6 +314,7 @@ impl SemanticCard {
 #[derive(Clone, Debug, Default)]
 pub struct SemanticProjection {
     cards: Vec<SemanticCard>,
+    index: HashMap<NodeId, usize>,
     lines: Vec<ProjectionLine>,
     unresolved: Vec<String>,
 }
@@ -298,7 +333,8 @@ impl SemanticProjection {
     }
 
     pub fn card(&self, id: &NodeId) -> Option<&SemanticCard> {
-        self.cards.iter().find(|card| card.id() == id)
+        let index = self.index.get(id)?;
+        self.cards.get(*index)
     }
 }
 
@@ -353,6 +389,10 @@ pub fn project_semantic_canvas(
             CanvasNodeData::Note(_) | CanvasNodeData::Group(_) | CanvasNodeData::Previz(_) => {}
             _ => {}
         }
+        projection
+            .index
+            .entry(card.id().clone())
+            .or_insert(projection.cards.len());
         projection.cards.push(card);
     }
     projection.lines = project_lines(&mounts, snapshot);
@@ -377,6 +417,9 @@ fn card_for_node(node: &CanvasNode, snapshot: &SemanticSnapshot, position: Point
             } else {
                 SemanticCardStatus::Neutral
             };
+            let output = row
+                .and_then(|row| snapshot.core().output_media(row.root()))
+                .map(|(path, _)| path.to_owned());
             SemanticCard {
                 id: node.id().clone(),
                 card_type: SemanticCardType::Reference,
@@ -389,6 +432,7 @@ fn card_for_node(node: &CanvasNode, snapshot: &SemanticSnapshot, position: Point
                 status,
                 locked: row.is_some_and(SymbolRow::generation_locked),
                 generation,
+                output,
                 position,
             }
         }
@@ -406,6 +450,7 @@ fn card_for_node(node: &CanvasNode, snapshot: &SemanticSnapshot, position: Point
             status: SemanticCardStatus::Neutral,
             locked: false,
             generation: None,
+            output: None,
             position,
         },
         CanvasNodeData::Note(note) => SemanticCard {
@@ -417,6 +462,7 @@ fn card_for_node(node: &CanvasNode, snapshot: &SemanticSnapshot, position: Point
             status: SemanticCardStatus::Neutral,
             locked: false,
             generation: None,
+            output: None,
             position,
         },
         CanvasNodeData::Group(group) => SemanticCard {
@@ -428,6 +474,7 @@ fn card_for_node(node: &CanvasNode, snapshot: &SemanticSnapshot, position: Point
             status: SemanticCardStatus::Neutral,
             locked: false,
             generation: None,
+            output: None,
             position,
         },
         CanvasNodeData::Previz(scene) => SemanticCard {
@@ -444,6 +491,7 @@ fn card_for_node(node: &CanvasNode, snapshot: &SemanticSnapshot, position: Point
             status: SemanticCardStatus::Neutral,
             locked: false,
             generation: None,
+            output: None,
             position,
         },
         _ => SemanticCard {
@@ -455,6 +503,7 @@ fn card_for_node(node: &CanvasNode, snapshot: &SemanticSnapshot, position: Point
             status: SemanticCardStatus::Neutral,
             locked: false,
             generation: None,
+            output: None,
             position,
         },
     }
@@ -558,7 +607,7 @@ fn project_lines(mounts: &[MountedReference], snapshot: &SemanticSnapshot) -> Ve
             let Some(source) = select_source(mounts, usage.target()) else {
                 continue;
             };
-            let key = source_key(usage.target());
+            let key = usage.target().as_str().to_owned();
             let entry = lines
                 .entry((
                     key.clone(),
@@ -608,17 +657,6 @@ fn select_source<'a>(
             .then_with(|| left.node.as_str().cmp(right.node.as_str()))
     });
     candidates.first().copied()
-}
-
-fn source_key(target: &Target) -> String {
-    match target.root() {
-        Some(root) => root.as_str().to_owned(),
-        None => target
-            .media_path()
-            .map(normalize_media_path)
-            .map(str::to_owned)
-            .unwrap_or_else(|| target.as_str().to_owned()),
-    }
 }
 
 fn normalize_media_path(path: &str) -> &str {
@@ -831,6 +869,8 @@ impl MountEntry {
 }
 
 const CANVAS_CLIPBOARD_FORMAT: &str = "openflow.canvas-refs";
+const PASTE_TOKEN_PREFIX: &str = "openflow:paste-node:";
+const PASTE_ADDRESS_LIMIT: usize = 50;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 struct CanvasClipboardPayload {
@@ -1198,15 +1238,6 @@ impl SemanticCanvasActions {
         self.handle.open_semantic_canvas(&self.path).await
     }
 
-    pub async fn apply_patches(
-        &self,
-        patches: Vec<ViewPatch>,
-    ) -> Result<app::SemanticCanvasReceipt, AppError> {
-        let view = self.load().await?;
-        self.apply_patches_at(patches, view.revision().clone())
-            .await
-    }
-
     async fn apply_patches_at(
         &self,
         patches: Vec<ViewPatch>,
@@ -1248,19 +1279,27 @@ impl SemanticCanvasActions {
         Ok(receipt.node_ids().to_vec())
     }
 
-    pub async fn unmount(&self, nodes: &[NodeId]) -> Result<(), AppError> {
+    pub async fn unmount(
+        &self,
+        nodes: &[NodeId],
+        revision: app::FileRevision,
+    ) -> Result<(), AppError> {
         if nodes.is_empty() {
             return Ok(());
         }
-        self.apply_patches(plan_unmount(nodes)).await?;
+        self.apply_patches_at(plan_unmount(nodes), revision).await?;
         Ok(())
     }
 
-    pub async fn move_nodes(&self, patches: Vec<ViewPatch>) -> Result<(), AppError> {
+    pub async fn move_nodes(
+        &self,
+        patches: Vec<ViewPatch>,
+        revision: app::FileRevision,
+    ) -> Result<(), AppError> {
         if patches.is_empty() {
             return Ok(());
         }
-        self.apply_patches(patches).await?;
+        self.apply_patches_at(patches, revision).await?;
         Ok(())
     }
 
@@ -1272,6 +1311,28 @@ impl SemanticCanvasActions {
         let mount = app::SemanticCanvasMount::new(self.path.clone(), drop);
         self.handle
             .create_semantic_entity_on_canvas(request, mount, Default::default())
+            .await
+    }
+
+    pub async fn copy_nodes(
+        &self,
+        nodes: &[NodeId],
+    ) -> Result<app::SemanticCanvasCopyReceipt, AppError> {
+        self.handle
+            .copy_semantic_canvas_nodes(&self.path, nodes)
+            .await
+    }
+
+    pub async fn paste_nodes(
+        &self,
+        revision: app::FileRevision,
+        token: &str,
+        at: Point,
+    ) -> Result<app::SemanticCanvasReceipt, AppError> {
+        let request =
+            app::SemanticCanvasPaste::new(self.path.clone(), revision, token.to_owned(), at);
+        self.handle
+            .paste_semantic_canvas_nodes(request, Default::default())
             .await
     }
 
@@ -1428,6 +1489,7 @@ pub struct SemanticCanvasPanel {
     path: WorkspacePath,
     document: Option<Arc<CanvasDocumentV2>>,
     revision: Option<app::FileRevision>,
+    document_project: Option<String>,
     snapshot_version: Option<u64>,
     projection: SemanticProjection,
     graph: Entity<GraphData>,
@@ -1435,6 +1497,7 @@ pub struct SemanticCanvasPanel {
     selection: Selection,
     viewport: Viewport,
     run_bar: Entity<RunBar>,
+    run_bar_phase: RunBarPhase,
     candidate_strip: Option<Entity<CandidateStrip>>,
     candidate_node: Option<SymbolId>,
     focus_handle: FocusHandle,
@@ -1450,7 +1513,29 @@ pub struct SemanticCanvasPanel {
     loading: bool,
     add_at: Option<Point>,
     viewport_save: Option<Task<()>>,
+    load_sequence: LoadSequence,
+    edit_base: Option<CanvasEditBase>,
     _subscriptions: Vec<Subscription>,
+}
+
+#[derive(Clone, Debug, Default)]
+struct CanvasEditBase {
+    project: Option<String>,
+    revision: Option<app::FileRevision>,
+}
+
+#[derive(Default)]
+struct LoadSequence(u64);
+
+impl LoadSequence {
+    fn begin(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(1);
+        self.0
+    }
+
+    fn accepts(&self, sequence: u64) -> bool {
+        self.0 == sequence
+    }
 }
 
 fn saved_viewport(app_state: &Entity<AppState>, path: &WorkspacePath, cx: &App) -> Viewport {
@@ -1503,14 +1588,23 @@ impl SemanticCanvasPanel {
         let graph = cx.new(|_| GraphData::new(Vec::new(), Vec::new()));
         let focus_handle = cx.focus_handle().tab_stop(true);
         let run_bar = cx.new(|cx| RunBar::new(app_state.clone(), cx));
+        let run_bar_phase = run_bar.read(cx).phase();
         let thumbnail_cache = Self::thumbnail_cache(&app_state, cx);
         let thumbnail_observation = cx.observe(&thumbnail_cache, |_, _, cx| cx.notify());
+        let run_bar_observation = cx.observe(&run_bar, |this, run_bar, cx| {
+            let phase = run_bar.read(cx).phase();
+            if phase != this.run_bar_phase {
+                this.run_bar_phase = phase;
+                cx.notify();
+            }
+        });
         let viewport = saved_viewport(&app_state, &path, cx);
         let mut panel = Self {
             app_state,
             path,
             document: Some(Arc::new(document)),
             revision,
+            document_project: None,
             snapshot_version: None,
             projection: SemanticProjection::default(),
             graph,
@@ -1518,6 +1612,7 @@ impl SemanticCanvasPanel {
             selection: Selection::default(),
             viewport,
             run_bar,
+            run_bar_phase,
             candidate_strip: None,
             candidate_node: None,
             focus_handle,
@@ -1533,11 +1628,14 @@ impl SemanticCanvasPanel {
             loading: false,
             add_at: None,
             viewport_save: None,
-            _subscriptions: vec![thumbnail_observation],
+            load_sequence: LoadSequence::default(),
+            edit_base: None,
+            _subscriptions: vec![thumbnail_observation, run_bar_observation],
         };
         panel.bind_keys(cx);
         panel.wire_run_bar(cx);
         panel.refresh_projection(cx);
+        panel.document_project = panel.project_identity(cx);
         panel.snapshot_version = panel.app_state.read(cx).semantic_snapshot_version();
         panel.subscribe(cx);
         panel
@@ -1588,7 +1686,7 @@ impl SemanticCanvasPanel {
             let version = this.app_state.read(cx).semantic_snapshot_version();
             if version != this.snapshot_version {
                 this.snapshot_version = version;
-                this.reload(cx);
+                this.refresh_from_snapshot(cx);
             }
         });
         self._subscriptions.push(snapshot);
@@ -1605,10 +1703,22 @@ impl SemanticCanvasPanel {
         self.rebuild_graph(cx);
     }
 
+    fn refresh_from_snapshot(&mut self, cx: &mut Context<Self>) {
+        let current = self.source_revision(cx);
+        if self.revision.is_some() && current.as_ref() != self.revision.as_ref() {
+            self.reload(cx);
+            return;
+        }
+        self.refresh_projection(cx);
+        cx.notify();
+    }
+
     pub fn focus_node(&mut self, node: &app::NodeId, cx: &mut Context<Self>) {
         let id = node_graph::NodeId::new(node.as_str().to_owned());
         self.controller.focus_node_on_layout(id.clone());
         self.selection = Selection::new([id], []);
+        let base = self.edit_base(cx);
+        self.edit_base = Some(base);
         self.sync_generation_targets(cx);
         cx.notify();
     }
@@ -1631,13 +1741,22 @@ impl SemanticCanvasPanel {
         let graph = cx.new(|_| GraphData::new(Vec::new(), Vec::new()));
         let focus_handle = cx.focus_handle().tab_stop(true);
         let run_bar = cx.new(|cx| RunBar::new(app_state.clone(), cx));
+        let run_bar_phase = run_bar.read(cx).phase();
         let thumbnail_cache = Self::thumbnail_cache(&app_state, cx);
         let thumbnail_observation = cx.observe(&thumbnail_cache, |_, _, cx| cx.notify());
+        let run_bar_observation = cx.observe(&run_bar, |this, run_bar, cx| {
+            let phase = run_bar.read(cx).phase();
+            if phase != this.run_bar_phase {
+                this.run_bar_phase = phase;
+                cx.notify();
+            }
+        });
         let mut panel = Self {
             app_state,
             path,
             document: Some(Arc::new(document)),
             revision: None,
+            document_project: None,
             snapshot_version: None,
             projection,
             graph,
@@ -1645,6 +1764,7 @@ impl SemanticCanvasPanel {
             selection: Selection::default(),
             viewport: Viewport::default(),
             run_bar,
+            run_bar_phase,
             candidate_strip: None,
             candidate_node: None,
             focus_handle,
@@ -1660,11 +1780,14 @@ impl SemanticCanvasPanel {
             loading: false,
             add_at: None,
             viewport_save: None,
-            _subscriptions: vec![thumbnail_observation],
+            load_sequence: LoadSequence::default(),
+            edit_base: None,
+            _subscriptions: vec![thumbnail_observation, run_bar_observation],
         };
         panel.bind_keys(cx);
         panel.wire_run_bar(cx);
         panel.rebuild_graph(cx);
+        panel.document_project = panel.project_identity(cx);
         panel
     }
 
@@ -1748,23 +1871,76 @@ impl SemanticCanvasPanel {
         SemanticCanvasActions::new(self.app_state.read(cx).handle().clone(), self.path.clone())
     }
 
+    fn project_identity(&self, cx: &App) -> Option<String> {
+        self.app_state
+            .read(cx)
+            .project()
+            .and_then(|project| project.project_id())
+            .map(str::to_owned)
+    }
+
+    fn source_revision(&self, cx: &App) -> Option<app::FileRevision> {
+        self.app_state
+            .read(cx)
+            .handle()
+            .semantic_source_revision(&self.path)
+            .ok()
+            .flatten()
+    }
+
+    fn edit_base(&self, cx: &App) -> CanvasEditBase {
+        CanvasEditBase {
+            project: self.project_identity(cx),
+            revision: self.revision.clone(),
+        }
+    }
+
+    fn remember_edit_base(&mut self, _: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let base = self.edit_base(cx);
+        self.edit_base = Some(base);
+    }
+
+    fn current_edit_base(&mut self, cx: &App) -> CanvasEditBase {
+        match self.edit_base.take() {
+            Some(base) => base,
+            None => self.edit_base(cx),
+        }
+    }
+
     fn reload(&mut self, cx: &mut Context<Self>) {
+        if self.document.is_some()
+            && self.document_project.is_some()
+            && self.document_project == self.project_identity(cx)
+            && let Some(current) = self.source_revision(cx)
+            && self.revision.as_ref() == Some(&current)
+        {
+            return;
+        }
         let actions = self.actions(cx);
+        let sequence = self.load_sequence.begin();
+        let project = self.project_identity(cx);
         self.loading = self.document.is_none();
         cx.spawn(async move |this, cx| {
             let result = actions.load().await;
             if let Some(this) = this.upgrade() {
-                this.update(cx, |panel, cx| match result {
-                    Ok(view) => {
-                        panel.apply_document(
-                            view.document().clone(),
-                            Some(view.revision().clone()),
-                            cx,
-                        );
+                this.update(cx, |panel, cx| {
+                    if !panel.load_sequence.accepts(sequence)
+                        || panel.project_identity(cx) != project
+                    {
+                        return;
                     }
-                    Err(error) => {
-                        panel.loading = false;
-                        ErrorCenter::report("canvas.semantic.load", error, cx);
+                    match result {
+                        Ok(view) => {
+                            panel.apply_document(
+                                view.document().clone(),
+                                Some(view.revision().clone()),
+                                cx,
+                            );
+                        }
+                        Err(error) => {
+                            panel.loading = false;
+                            ErrorCenter::report("canvas.semantic.load", error, cx);
+                        }
                     }
                 });
             }
@@ -1788,6 +1964,7 @@ impl SemanticCanvasPanel {
         self.snapshot_version = Some(snapshot.version());
         self.document = Some(Arc::new(document));
         self.revision = revision;
+        self.document_project = self.project_identity(cx);
         self.loading = false;
         self.rebuild_graph(cx);
         cx.notify();
@@ -1976,6 +2153,8 @@ impl SemanticCanvasPanel {
             self.selection = Selection::new(std::iter::once(node.clone()), std::iter::empty());
             self.sync_generation_targets(cx);
         }
+        let base = self.edit_base(cx);
+        self.edit_base = Some(base);
         let address = self
             .projection
             .card(&node_id)
@@ -2310,13 +2489,34 @@ impl SemanticCanvasPanel {
         if patches.is_empty() {
             return;
         }
+        let base = self.current_edit_base(cx);
+        if base.project.is_some() && base.project != self.project_identity(cx) {
+            self.reload(cx);
+            return;
+        }
+        let Some(revision) = base.revision else {
+            self.reload(cx);
+            return;
+        };
         let actions = self.actions(cx);
+        let project = self.project_identity(cx);
         cx.spawn(async move |this, cx| {
-            let result = actions.move_nodes(patches).await;
+            let result = actions.move_nodes(patches, revision).await;
             if let Some(this) = this.upgrade() {
-                this.update(cx, |panel, cx| match result {
-                    Ok(()) => panel.reload(cx),
-                    Err(error) => ErrorCenter::report("canvas.semantic.move", error, cx),
+                this.update(cx, |panel, cx| {
+                    if panel.project_identity(cx) != project {
+                        return;
+                    }
+                    match result {
+                        Ok(()) => panel.reload(cx),
+                        Err(error) => {
+                            let stale = error.code().as_str() == "project_model.revision_conflict";
+                            ErrorCenter::report("canvas.semantic.move", error, cx);
+                            if stale {
+                                panel.reload(cx);
+                            }
+                        }
+                    }
                 });
             }
         })
@@ -2324,80 +2524,6 @@ impl SemanticCanvasPanel {
     }
 
     fn copy_selection(&mut self, cx: &mut Context<Self>) {
-        let mut addresses = Vec::new();
-        for id in self.selection.nodes() {
-            if let Ok(node_id) = NodeId::parse(id.as_str())
-                && let Some(address) = self
-                    .projection
-                    .card(&node_id)
-                    .and_then(|card| card.address().map(str::to_owned))
-            {
-                addresses.push(address);
-            }
-        }
-        if addresses.is_empty() {
-            return;
-        }
-        let count = addresses.len();
-        let text = addresses.join("\n");
-        let payload = CanvasClipboardPayload {
-            format: CANVAS_CLIPBOARD_FORMAT.to_owned(),
-            version: 1,
-            project_id: self
-                .app_state
-                .read(cx)
-                .project()
-                .and_then(|project| project.project_id())
-                .map(str::to_owned),
-        };
-        let item = match serde_json::to_string(&payload) {
-            Ok(metadata) => ClipboardItem::new_string_with_metadata(text, metadata),
-            Err(error) => {
-                logging::debug!(reason = ?error, "canvas clipboard metadata unavailable");
-                ClipboardItem::new_string(text)
-            }
-        };
-        cx.write_to_clipboard(item);
-        self.notice = Some(t!("canvas.semantic.copied", count = count).into());
-        cx.notify();
-    }
-
-    fn paste(&mut self, cx: &mut Context<Self>) {
-        let Some(item) = cx.read_from_clipboard() else {
-            return;
-        };
-        let Some(text) = item.text() else {
-            return;
-        };
-        if let Some(payload) = item
-            .metadata()
-            .and_then(|metadata| serde_json::from_str::<CanvasClipboardPayload>(metadata).ok())
-            && payload.format == CANVAS_CLIPBOARD_FORMAT
-            && payload.version == 1
-        {
-            let current = self
-                .app_state
-                .read(cx)
-                .project()
-                .and_then(|project| project.project_id())
-                .map(str::to_owned);
-            if payload.project_id != current {
-                self.notice = Some(t!("canvas.semantic.drop.cross_project").into());
-                cx.notify();
-                return;
-            }
-        }
-        let addresses = text
-            .lines()
-            .map(str::trim)
-            .filter(|address| !address.is_empty())
-            .take(50)
-            .map(str::to_owned)
-            .collect::<Vec<_>>();
-        self.mount_at(addresses, None, cx);
-    }
-
-    fn delete_selection(&mut self, cx: &mut Context<Self>) {
         let nodes: Vec<NodeId> = self
             .selection
             .nodes()
@@ -2407,16 +2533,236 @@ impl SemanticCanvasPanel {
         if nodes.is_empty() {
             return;
         }
+        let count = nodes.len();
         let actions = self.actions(cx);
+        let project_id = self.project_identity(cx);
         cx.spawn(async move |this, cx| {
-            let result = actions.unmount(&nodes).await;
+            let result = actions.copy_nodes(&nodes).await;
             if let Some(this) = this.upgrade() {
                 this.update(cx, |panel, cx| match result {
-                    Ok(()) => panel.reload(cx),
-                    Err(error) => {
-                        ErrorCenter::report("canvas.semantic.unmount", error, cx);
+                    Ok(receipt) => {
+                        let payload = CanvasClipboardPayload {
+                            format: CANVAS_CLIPBOARD_FORMAT.to_owned(),
+                            version: 1,
+                            project_id: project_id.clone(),
+                        };
+                        let token = receipt.token().to_owned();
+                        let item = match serde_json::to_string(&payload) {
+                            Ok(metadata) => {
+                                ClipboardItem::new_string_with_metadata(token, metadata)
+                            }
+                            Err(error) => {
+                                logging::debug!(
+                                    reason = ?error,
+                                    "canvas clipboard metadata unavailable"
+                                );
+                                ClipboardItem::new_string(token)
+                            }
+                        };
+                        cx.write_to_clipboard(item);
+                        panel.notice = Some(t!("canvas.semantic.copied", count = count).into());
+                        cx.notify();
+                    }
+                    Err(error) => ErrorCenter::report("canvas.semantic.copy", error, cx),
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn paste(&mut self, cx: &mut Context<Self>) {
+        let Some(item) = cx.read_from_clipboard() else {
+            return;
+        };
+        let Some(text) = item.text() else {
+            return;
+        };
+        let text = text.trim().to_owned();
+        if let Some(payload) = item
+            .metadata()
+            .and_then(|metadata| serde_json::from_str::<CanvasClipboardPayload>(metadata).ok())
+            && payload.format == CANVAS_CLIPBOARD_FORMAT
+            && payload.version == 1
+            && payload.project_id != self.project_identity(cx)
+        {
+            self.notice = Some(t!("canvas.semantic.drop.cross_project").into());
+            cx.notify();
+            return;
+        }
+        if text.starts_with(PASTE_TOKEN_PREFIX) {
+            self.paste_structured(text, cx);
+            return;
+        }
+        let mut addresses = text
+            .lines()
+            .map(str::trim)
+            .filter(|address| !address.is_empty())
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        let truncated = addresses.len() > PASTE_ADDRESS_LIMIT;
+        if truncated {
+            addresses.truncate(PASTE_ADDRESS_LIMIT);
+        }
+        self.mount_at(addresses, None, cx);
+        if truncated {
+            self.notice = Some(
+                t!(
+                    "canvas.semantic.paste.truncated",
+                    limit = PASTE_ADDRESS_LIMIT
+                )
+                .into(),
+            );
+            cx.notify();
+        }
+    }
+
+    fn paste_structured(&mut self, token: String, cx: &mut Context<Self>) {
+        let Some(revision) = self.revision.clone() else {
+            self.notice = Some(t!("canvas.semantic.paste.unavailable").into());
+            cx.notify();
+            return;
+        };
+        let at = match self.viewport_center() {
+            Some(at) => at,
+            None => match Point::new(0.0, 0.0) {
+                Ok(at) => at,
+                Err(_) => return,
+            },
+        };
+        let actions = self.actions(cx);
+        let project = self.project_identity(cx);
+        cx.spawn(async move |this, cx| {
+            let result = actions.paste_nodes(revision, &token, at).await;
+            if let Some(this) = this.upgrade() {
+                this.update(cx, |panel, cx| {
+                    if panel.project_identity(cx) != project {
+                        return;
+                    }
+                    match result {
+                        Ok(receipt) => {
+                            let count = receipt.node_ids().len();
+                            panel.notice = Some(t!("canvas.semantic.pasted", count = count).into());
+                            panel.reload(cx);
+                        }
+                        Err(error) => ErrorCenter::report("canvas.semantic.paste", error, cx),
                     }
                 });
+            }
+        })
+        .detach();
+    }
+
+    fn delete_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let nodes: Vec<NodeId> = self
+            .selection
+            .nodes()
+            .iter()
+            .filter_map(|id| NodeId::parse(id.as_str()).ok())
+            .collect();
+        match nodes.len() {
+            0 => return,
+            1 => {
+                self.unmount_nodes(nodes, window, cx);
+                return;
+            }
+            _ => {}
+        }
+        let names = nodes
+            .iter()
+            .map(|id| {
+                self.projection.card(id).map_or_else(
+                    || id.as_str().to_owned().into(),
+                    |card| card.title().clone(),
+                )
+            })
+            .collect::<Vec<_>>();
+        let count = crate::format::integer(nodes.len() as i64);
+        let panel = cx.weak_entity();
+        let handle = self.app_state.read(cx).handle().clone();
+        let epoch = handle.project_epoch().ok();
+        window.open_app_dialog(cx, move |_, cx| {
+            let confirm = panel.clone();
+            let nodes = nodes.clone();
+            let handle = handle.clone();
+            let epoch = epoch.clone();
+            let hold = HoldToConfirmButton::new(
+                "canvas-unmount-selection-hold",
+                t!("canvas.semantic.unmount.hold", count = count.clone()),
+            )
+            .on_confirm(move |window, cx| {
+                window.close_dialog(cx);
+                if let Some(panel) = confirm.upgrade()
+                    && handle.project_epoch().ok() == epoch
+                {
+                    panel.update(cx, |panel, cx| {
+                        panel.unmount_nodes(nodes.clone(), window, cx)
+                    });
+                }
+            });
+            AppDialog::new("canvas-unmount-selection")
+                .variant(DialogVariant::Destructive)
+                .size(DialogSize::Small)
+                .title(t!("canvas.semantic.unmount.title", count = count.clone()))
+                .actions(DialogActions::new().cancel(t!("shell.action.cancel")))
+                .child(
+                    v_flex()
+                        .id("canvas-unmount-selection-names")
+                        .max_h(cx.global::<AppTheme>().style.space.panel_padding * 8.)
+                        .overflow_y_scroll()
+                        .children(names.iter().cloned().map(|name| div().child(name))),
+                )
+                .child(hold)
+        });
+    }
+
+    fn unmount_nodes(&mut self, nodes: Vec<NodeId>, window: &mut Window, cx: &mut Context<Self>) {
+        let base = self.current_edit_base(cx);
+        if base.project.is_some() && base.project != self.project_identity(cx) {
+            self.reload(cx);
+            return;
+        }
+        let Some(revision) = base.revision else {
+            self.reload(cx);
+            return;
+        };
+        let actions = self.actions(cx);
+        let count = nodes.len();
+        let project = self.project_identity(cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let result = actions.unmount(&nodes, revision).await;
+            if let Some(this) = this.upgrade()
+                && let Err(error) = this.update_in(cx, |panel, window, cx| {
+                    if panel.project_identity(cx) != project {
+                        return;
+                    }
+                    match result {
+                        Ok(()) => {
+                            panel.reload(cx);
+                            if count > 1 {
+                                let panel = cx.weak_entity();
+                                Toast::success(t!(
+                                    "canvas.semantic.unmount.done",
+                                    count = crate::format::integer(count as i64)
+                                ))
+                                .action(t!("shell.action.undo"), move |_, cx| {
+                                    if let Some(panel) = panel.upgrade() {
+                                        panel.update(cx, |panel, cx| panel.undo(cx));
+                                    }
+                                })
+                                .push(window, cx);
+                            }
+                        }
+                        Err(error) => {
+                            let stale = error.code().as_str() == "project_model.revision_conflict";
+                            ErrorCenter::report("canvas.semantic.unmount", error, cx);
+                            if stale {
+                                panel.reload(cx);
+                            }
+                        }
+                    }
+                })
+            {
+                logging::debug!(reason = ?error, "canvas window released before unmount completed");
             }
         })
         .detach();
@@ -2639,12 +2985,18 @@ impl SemanticCanvasPanel {
             return;
         }
         let actions = self.actions(cx);
+        let project = self.project_identity(cx);
         cx.spawn(async move |this, cx| {
             let result = actions.remove_inputs(removals).await;
             if let Some(this) = this.upgrade() {
-                this.update(cx, |panel, cx| match result {
-                    Ok(()) => panel.reload(cx),
-                    Err(error) => ErrorCenter::report("canvas.semantic.unbind", error, cx),
+                this.update(cx, |panel, cx| {
+                    if panel.project_identity(cx) != project {
+                        return;
+                    }
+                    match result {
+                        Ok(()) => panel.reload(cx),
+                        Err(error) => ErrorCenter::report("canvas.semantic.unbind", error, cx),
+                    }
                 });
             }
         })
@@ -2674,13 +3026,34 @@ impl SemanticCanvasPanel {
         if patches.is_empty() {
             return;
         }
+        let base = self.current_edit_base(cx);
+        if base.project.is_some() && base.project != self.project_identity(cx) {
+            self.reload(cx);
+            return;
+        }
+        let Some(revision) = base.revision else {
+            self.reload(cx);
+            return;
+        };
         let actions = self.actions(cx);
+        let project = self.project_identity(cx);
         cx.spawn(async move |this, cx| {
-            let result = actions.move_nodes(patches).await;
+            let result = actions.move_nodes(patches, revision).await;
             if let Some(this) = this.upgrade() {
-                this.update(cx, |panel, cx| match result {
-                    Ok(()) => panel.reload(cx),
-                    Err(error) => ErrorCenter::report("canvas.semantic.move", error, cx),
+                this.update(cx, |panel, cx| {
+                    if panel.project_identity(cx) != project {
+                        return;
+                    }
+                    match result {
+                        Ok(()) => panel.reload(cx),
+                        Err(error) => {
+                            let stale = error.code().as_str() == "project_model.revision_conflict";
+                            ErrorCenter::report("canvas.semantic.move", error, cx);
+                            if stale {
+                                panel.reload(cx);
+                            }
+                        }
+                    }
                 });
             }
         })
@@ -2691,6 +3064,8 @@ impl SemanticCanvasPanel {
         match event {
             GraphEvent::SelectionChanged(selection) => {
                 self.selection = selection.clone();
+                let base = self.edit_base(cx);
+                self.edit_base = Some(base);
                 self.sync_generation_targets(cx);
                 cx.notify();
             }
@@ -2932,25 +3307,26 @@ impl SemanticCanvasPanel {
                 return div().into_any_element();
             };
             let card = panel.upgrade().and_then(|panel| {
-                panel.read_with(cx, |panel, _| panel.projection.card(&node_id).cloned())
+                panel.read_with(cx, |panel, cx| {
+                    let card = panel.projection.card(&node_id).cloned()?;
+                    let generating = card
+                        .address()
+                        .and_then(|address| SymbolId::parse(address).ok())
+                        .is_some_and(|symbol| panel.run_bar.read(cx).node_is_generating(&symbol));
+                    Some((card, generating))
+                })
             });
-            let Some(card) = card else {
+            let Some((card, generating)) = card else {
                 return div().into_any_element();
             };
-            let thumbnail = card
-                .address()
-                .and_then(canvas_media_item)
-                .filter(|item| item.asset_type() == app::AssetType::Image)
-                .map(|item| {
-                    semantic_thumbnail(
-                        node_id,
-                        item,
-                        &render_cache,
-                        render_thumbnails.clone(),
-                        window,
-                        cx,
-                    )
-                });
+            let thumbnail = semantic_card_thumbnail(
+                &card,
+                generating,
+                &render_cache,
+                render_thumbnails.clone(),
+                window,
+                cx,
+            );
             semantic_card_element(&card, zoom, hovered, selected, panel.clone(), thumbnail, cx)
         })
         .on_event(move |event, window, cx| {
@@ -2993,6 +3369,10 @@ impl SemanticCanvasPanel {
             .test_support()
             .key_context("SemanticCanvas")
             .track_focus(&self.focus_handle)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(SemanticCanvasPanel::remember_edit_base),
+            )
             .on_action(cx.listener(|this, _: &SemanticCanvasAddNode, window, cx| {
                 this.open_add_menu(None, window, cx);
             }))
@@ -3008,8 +3388,8 @@ impl SemanticCanvasPanel {
             .on_action(cx.listener(|this, _: &SemanticCanvasPaste, _, cx| {
                 this.paste(cx);
             }))
-            .on_action(cx.listener(|this, _: &SemanticCanvasDelete, _, cx| {
-                this.delete_selection(cx);
+            .on_action(cx.listener(|this, _: &SemanticCanvasDelete, window, cx| {
+                this.delete_selection(window, cx);
             }))
             .drag_over::<SemanticLibraryDrag>(|style, _, _, cx| drop_highlight(style, cx))
             .drag_over::<ExternalPaths>(|style, paths, _, cx| {
@@ -3276,6 +3656,118 @@ fn media_from_path(path: &str) -> ReferenceMedia {
         Some(_) => ReferenceMedia::Text,
         None => ReferenceMedia::Image,
     }
+}
+
+fn semantic_card_thumbnail(
+    card: &SemanticCard,
+    generating: bool,
+    cache: &Entity<ThumbnailCache>,
+    measured: CanvasThumbnails,
+    window: &Window,
+    cx: &App,
+) -> Option<AnyElement> {
+    if let Some(item) = card
+        .address()
+        .and_then(canvas_media_item)
+        .filter(|item| item.asset_type() == app::AssetType::Image)
+    {
+        return Some(semantic_thumbnail(
+            card.id().clone(),
+            item,
+            cache,
+            measured,
+            window,
+            cx,
+        ));
+    }
+    let result = card
+        .output()
+        .and_then(|path| canvas_media_item(Target::media(path).as_str()))
+        .filter(|item| item.asset_type() == app::AssetType::Image);
+    match generation_preview(card.generation(), generating, result.is_some()) {
+        GenerationPreview::Hidden => None,
+        GenerationPreview::InProgress => Some(semantic_generation_frame(
+            card.id().clone(),
+            GenerationStatus::Running,
+            None,
+            cache,
+            measured,
+            window,
+            cx,
+        )),
+        GenerationPreview::Ready => result.map(|item| {
+            semantic_generation_frame(
+                card.id().clone(),
+                GenerationStatus::Succeeded,
+                Some(item),
+                cache,
+                measured,
+                window,
+                cx,
+            )
+        }),
+    }
+}
+
+fn semantic_generation_frame(
+    node: NodeId,
+    status: GenerationStatus,
+    result: Option<MediaItem>,
+    cache: &Entity<ThumbnailCache>,
+    measured: CanvasThumbnails,
+    window: &Window,
+    cx: &App,
+) -> AnyElement {
+    let id = ElementId::Name(format!("semantic-generation-{}", node.as_str()).into());
+    let mut frame = GenerationFrame::new(id, 16. / 9.)
+        .status(status)
+        .ambient(true)
+        .compact(true);
+    let mut measurement = None;
+    if let Some(item) = result {
+        let presentation = cache
+            .read(cx)
+            .best_contained(&item)
+            .map(ThumbnailPresentation::instant);
+        frame = frame.result(
+            MediaFrame::new(item.id().clone(), item.source().clone())
+                .asset_type(item.asset_type())
+                .fit(MediaFit::Cover)
+                .fill_container()
+                .when_some(presentation.clone(), MediaFrame::presentation),
+        );
+        let scale = window.scale_factor();
+        let measured = measured.clone();
+        measurement = Some(
+            canvas(
+                move |bounds, _, _| {
+                    measured.borrow_mut().insert(
+                        node.clone(),
+                        CanvasThumbnail {
+                            bounds,
+                            request: ThumbnailRequest::new(
+                                item.clone(),
+                                bounds.size,
+                                scale,
+                                MediaFit::Cover,
+                                DecodeTier::Thumbnail,
+                            ),
+                            presentation: presentation.clone(),
+                        },
+                    );
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .inset_0(),
+        );
+    }
+    div()
+        .relative()
+        .w_full()
+        .child(frame)
+        .children(measurement)
+        .into_any_element()
 }
 
 fn semantic_thumbnail(
@@ -3624,9 +4116,9 @@ fn node_menu(
             );
     }
     menu = menu.item(
-        AppMenuItem::new(t!("canvas.semantic.node_menu.delete")).on_select(move |_, _, cx| {
+        AppMenuItem::new(t!("canvas.semantic.node_menu.delete")).on_select(move |_, window, cx| {
             if let Some(panel) = delete_panel.upgrade() {
-                panel.update(cx, |panel, cx| panel.delete_selection(cx));
+                panel.update(cx, |panel, cx| panel.delete_selection(window, cx));
             }
         }),
     );
@@ -3694,13 +4186,14 @@ fn role_menu(panel: WeakEntity<SemanticCanvasPanel>, options: &[RoleOption]) -> 
 #[cfg(test)]
 mod tests {
     use super::{
-        GROUP_PADDING, Selection, SemanticCanvasPanel, group_bounds, local_position,
+        GROUP_PADDING, GenerationPreview, LoadSequence, Selection, SemanticCanvasPanel,
+        SemanticGenerationCategory, generation_preview, group_bounds, local_position,
         media_preview_path, selection_roots, world_positions,
     };
     use crate::state::AppState;
     use app::{
         CanvasDocumentV2, CanvasNode, CanvasNodeData, CreativeDefaults, GroupContent,
-        NewSemanticProject, NodeId, Point, ReferenceView, WorkspacePath,
+        NewSemanticProject, NodeId, NoteContent, Point, ReferenceView, WorkspacePath,
     };
     use gpui_kit::{AppContext as _, TestAppContext};
 
@@ -3854,10 +4347,186 @@ mod tests {
     }
 
     #[test]
+    fn generation_preview_runs_breathes_then_reveals_only_adopted_images() {
+        assert_eq!(
+            generation_preview(Some(SemanticGenerationCategory::Image), true, false),
+            GenerationPreview::InProgress
+        );
+        assert_eq!(
+            generation_preview(Some(SemanticGenerationCategory::Image), true, true),
+            GenerationPreview::InProgress
+        );
+        assert_eq!(
+            generation_preview(Some(SemanticGenerationCategory::Image), false, true),
+            GenerationPreview::Ready
+        );
+        assert_eq!(
+            generation_preview(Some(SemanticGenerationCategory::Image), false, false),
+            GenerationPreview::Hidden
+        );
+        assert_eq!(
+            generation_preview(Some(SemanticGenerationCategory::Text), true, true),
+            GenerationPreview::Hidden
+        );
+        assert_eq!(
+            generation_preview(Some(SemanticGenerationCategory::Video), true, false),
+            GenerationPreview::Hidden
+        );
+        assert_eq!(
+            generation_preview(Some(SemanticGenerationCategory::Audio), false, true),
+            GenerationPreview::Hidden
+        );
+        assert_eq!(
+            generation_preview(None, true, true),
+            GenerationPreview::Hidden
+        );
+    }
+
+    #[test]
     fn media_card_addresses_resolve_to_project_paths() {
         let (path, media_path) =
             media_preview_path("media:imports/portrait.png").expect("media path");
         assert_eq!(path.as_str(), "media/imports/portrait.png");
         assert_eq!(media_path, "media/imports/portrait.png");
+    }
+
+    #[test]
+    fn a_late_load_result_is_discarded_once_a_newer_request_started() {
+        let mut sequence = LoadSequence::default();
+        let first = sequence.begin();
+        let second = sequence.begin();
+        assert!(!sequence.accepts(first));
+        assert!(sequence.accepts(second));
+    }
+
+    #[gpui_kit::test]
+    fn copying_a_selection_keeps_structured_nodes_for_paste(cx: &mut TestAppContext) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        let harness = runtime
+            .block_on(app::test_support::TestAppHarness::start())
+            .expect("test app");
+        let handle = harness.handle();
+        let directory = tempfile::tempdir().expect("project directory");
+        runtime
+            .block_on(
+                handle.create_semantic_project(
+                    NewSemanticProject::new(directory.path().to_path_buf(), "Canvas")
+                        .with_creative_defaults(CreativeDefaults::default()),
+                ),
+            )
+            .expect("project created");
+        runtime
+            .block_on(handle.write_project_file(
+                &WorkspacePath::parse("entities/hero.xml").expect("entity path"),
+                "<entity id=\"hero\" kind=\"character\" name=\"Hero\"><variant id=\"default\" name=\"Base\"><desc>calm</desc></variant></entity>",
+                None,
+            ))
+            .expect("entity written");
+        runtime
+            .block_on(handle.refresh_semantic_snapshot())
+            .expect("snapshot refreshed");
+        let path = WorkspacePath::parse("canvases/main.json").expect("canvas path");
+        let document = CanvasDocumentV2::new("main".to_owned(), "Main".to_owned())
+            .expect("canvas")
+            .with_nodes(vec![
+                CanvasNode::new(
+                    NodeId::parse("note").expect("note id"),
+                    CanvasNodeData::Note(NoteContent::new("keep this".to_owned())),
+                    Point::new(40.0, 40.0).expect("point"),
+                ),
+                CanvasNode::new(
+                    NodeId::parse("hero-card").expect("card id"),
+                    CanvasNodeData::Reference(
+                        ReferenceView::new("hero".to_owned()).expect("reference"),
+                    ),
+                    Point::new(400.0, 40.0).expect("point"),
+                ),
+            ])
+            .expect("nodes");
+        let text =
+            String::from_utf8(document.to_bytes().expect("canvas bytes")).expect("canvas text");
+        let revision = handle
+            .semantic_source_revision(&path)
+            .expect("revision")
+            .expect("source revision");
+        runtime
+            .block_on(handle.write_project_file(&path, &text, Some(revision)))
+            .expect("canvas written");
+        runtime
+            .block_on(handle.refresh_semantic_snapshot())
+            .expect("snapshot refreshed");
+        let view = runtime
+            .block_on(handle.open_semantic_canvas(&path))
+            .expect("canvas view");
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::install(
+                theme::ThemeRegistry::with_builtins()
+                    .resolve(&theme::ThemePreference::default(), None),
+                cx,
+            );
+        });
+        let state = cx.update(|cx| cx.new(|cx| AppState::new(handle.clone(), cx)));
+        let (panel, window) =
+            cx.add_window_view(|_, cx| SemanticCanvasPanel::from_view(state, view, cx));
+        window.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.selection = Selection::new(
+                    ["note", "hero-card"]
+                        .into_iter()
+                        .map(|id| node_graph::NodeId::new(id.to_owned())),
+                    std::iter::empty(),
+                );
+                panel.copy_selection(cx);
+            });
+        });
+        let mut token = None;
+        for _ in 0..600 {
+            window.run_until_parked();
+            token = window.update(|_, cx| {
+                cx.read_from_clipboard()
+                    .and_then(|item| item.text())
+                    .filter(|text| text.starts_with("openflow:paste-node:"))
+            });
+            if token.is_some() {
+                break;
+            }
+            runtime.block_on(async {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            });
+        }
+        assert!(
+            token.is_some(),
+            "the structured clipboard token was not written"
+        );
+        window.update(|_, cx| {
+            panel.update(cx, |panel, cx| panel.paste(cx));
+        });
+        let mut cards = 0;
+        for _ in 0..600 {
+            window.run_until_parked();
+            cards = window.update(|_, cx| panel.read(cx).projection().cards().len());
+            if cards == 4 {
+                break;
+            }
+            runtime.block_on(async {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            });
+        }
+        assert_eq!(cards, 4, "the note and reference were not both pasted");
+        let notes = window.update(|_, cx| {
+            panel
+                .read(cx)
+                .projection()
+                .cards()
+                .iter()
+                .filter(|card| card.title() == "keep this")
+                .count()
+        });
+        assert_eq!(notes, 2, "the pasted note lost its text");
+        runtime.block_on(harness.shutdown()).expect("test shutdown");
     }
 }

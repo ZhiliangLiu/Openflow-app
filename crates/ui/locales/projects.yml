@@ -203,6 +203,9 @@ projects.new.creating:
 projects.new.picker_error:
   en: 'The folder picker couldn’t open. Try again.'
   zh-CN: '无法打开文件夹选择器，请重试。'
+projects.rename.invalid_name:
+  en: 'Use a single-line name without control characters.'
+  zh-CN: '请输入单行名称，且不要使用控制字符。'
 projects.rename.name:
   en: 'Project name'
   zh-CN: '项目名称'
@@ -338,6 +341,9 @@ projects.legacy.title:
 projects.legacy.body:
   en: 'This folder uses the old project format and contains %{canvases} legacy canvas document(s). Openflow does not open or convert it in place. A new project can be created beside it and filled by the built-in migration guide, while the original folder stays read-only.'
   zh-CN: '这个文件夹使用旧版项目格式，包含 %{canvases} 个旧版画布文档。Openflow 不会原地打开或转换它。可以在旁边新建项目，由内置迁移指南填入内容，原文件夹保持只读。'
+projects.legacy.body_incomplete:
+  en: 'This folder may use the old project format, but the scan stopped before every entry was checked, so some canvases may not be listed. Openflow does not open or convert it in place. A new project can be created beside it and filled by the built-in migration guide, which reads the whole source, while the original folder stays read-only.'
+  zh-CN: '这个文件夹可能使用旧版项目格式，但扫描在检查完全部条目之前就停止了，因此有些画布可能没有列出。Openflow 不会原地打开或转换它。可以在旁边新建项目，由内置迁移指南读取完整源目录并填入内容，原文件夹保持只读。'
 projects.legacy.start:
   en: 'Migrate with AI'
   zh-CN: '用 AI 迁移'
@@ -353,12 +359,27 @@ projects.legacy.result_clean:
 projects.legacy.result_incomplete:
   en: 'The new project still has %{diagnostics} blocking diagnostic(s) and %{media} unresolved media reference(s). Keep editing until the checks pass.'
   zh-CN: '新项目仍有 %{diagnostics} 条阻断性诊断和 %{media} 个未解析的媒体引用。请继续修改，直到检查通过。'
+projects.legacy.result_omissions:
+  en: 'The new project has no blocking diagnostics, but %{omissions} item(s) need your review before the migration is complete. Finishing confirms that you reviewed them.'
+  zh-CN: '新项目没有阻断性诊断，但有 %{omissions} 项需要在完成迁移前由你检查。完成迁移即表示你已确认这些项目。'
+projects.legacy.issues_title:
+  en: 'Blocking diagnostics'
+  zh-CN: '阻断性诊断'
+projects.legacy.media_title:
+  en: 'Unresolved media references'
+  zh-CN: '未解析的媒体引用'
+projects.legacy.omissions_title:
+  en: 'Needs your review'
+  zh-CN: '需要你检查'
 projects.legacy.keep_editing:
   en: 'Keep editing'
   zh-CN: '继续修改'
 projects.legacy.finish:
   en: 'Finish migration'
   zh-CN: '完成迁移'
+projects.legacy.finish_with_issues:
+  en: 'Finish and confirm'
+  zh-CN: '完成并确认'
 projects.legacy.adoptions_title:
   en: 'Adopted outputs'
   zh-CN: '采纳的输出'

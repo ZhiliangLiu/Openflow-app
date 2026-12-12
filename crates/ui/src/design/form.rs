@@ -1,12 +1,15 @@
 use std::f32::consts::FRAC_PI_2;
+use std::time::{Duration, Instant};
 
 use gpui_kit::base::MotionReveal;
+use gpui_kit::base::motion::{Presence, Transition, transition};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::{Icon, IconName, Sizable as _, Size};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, ElementId, InteractiveElement as _, IntoElement, ParentElement, RenderOnce,
-    SharedString, StatefulInteractiveElement as _, Styled as _, ViewElement, Window, div,
+    AnyElement, App, ElementId, InteractiveElement as _, IntoElement, ParentElement, Pixels,
+    RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _, ViewElement, Window,
+    div,
 };
 use theme::{AppTheme, TypographyRole};
 
@@ -17,6 +20,8 @@ use super::{focusable_row, typography};
 
 #[derive(IntoElement)]
 pub struct Field {
+    id: Option<ElementId>,
+    rejection_generation: u64,
     label: SharedString,
     description: Option<SharedString>,
     error: Option<SharedString>,
@@ -27,12 +32,24 @@ pub struct Field {
 impl Field {
     pub fn new(label: impl Into<SharedString>) -> Self {
         Self {
+            id: None,
+            rejection_generation: 0,
             label: label.into(),
             description: None,
             error: None,
             required: false,
             children: Vec::new(),
         }
+    }
+
+    pub fn id(mut self, id: impl Into<ElementId>) -> Self {
+        self.id = Some(id.into());
+        self
+    }
+
+    pub fn rejection_generation(mut self, generation: u64) -> Self {
+        self.rejection_generation = generation;
+        self
     }
 
     pub fn description(mut self, description: impl Into<SharedString>) -> Self {
@@ -58,7 +75,16 @@ impl ParentElement for Field {
 }
 
 impl RenderOnce for Field {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let feedback = self.id.as_ref().map(|id| {
+            field_feedback(
+                id,
+                self.rejection_generation,
+                self.error.is_some(),
+                window,
+                cx,
+            )
+        });
         let theme = cx.global::<AppTheme>();
         let size = theme.style.default_size;
         let label = typography(div(), TypographyRole::FieldLabel, size, cx)
@@ -73,37 +99,189 @@ impl RenderOnce for Field {
                     .child("*"),
             );
         }
-        let mut details = div().flex().flex_col().gap_1();
+        let mut details = div().flex().flex_col();
         let has_details = self.description.is_some() || self.error.is_some();
         if let Some(description) = self.description {
             details = details.child(
                 typography(div(), TypographyRole::Caption, size, cx)
+                    .pt_1()
                     .text_color(theme.colors.text.secondary)
                     .child(description),
             );
         }
         if let Some(error) = self.error {
-            details = details.child(
-                typography(div(), TypographyRole::Caption, size, cx)
-                    .text_color(theme.colors.status.danger)
-                    .child(error),
-            );
+            let (opacity, height) = feedback
+                .as_ref()
+                .map_or((1., 1.), |feedback| (feedback.opacity, feedback.height));
+            let error = typography(div(), TypographyRole::Caption, size, cx)
+                .pt_1()
+                .text_color(theme.colors.status.danger)
+                .opacity(opacity)
+                .child(error);
+            details = details.child(match self.id.as_ref() {
+                Some(id) if height < 1. => {
+                    MotionReveal::new((id.clone(), "error-line"), height, error.into_any_element())
+                        .into_any_element()
+                }
+                _ => error.into_any_element(),
+            });
         }
         div()
             .w_full()
             .min_w_0()
             .flex()
             .flex_col()
-            .gap_1()
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1p5()
-                    .child(labels)
-                    .children(self.children.into_iter().map(hug_checkbox)),
-            )
+            .child(div().flex().flex_col().gap_1p5().child(labels).map(|body| {
+                let children = self.children.into_iter().map(hug_checkbox);
+                let offset = feedback
+                    .as_ref()
+                    .map(|feedback| feedback.offset)
+                    .filter(|offset| *offset != Pixels::ZERO);
+                match offset {
+                    Some(offset) => body.child(
+                        div()
+                            .relative()
+                            .left(offset)
+                            .flex()
+                            .flex_col()
+                            .gap_1p5()
+                            .children(children),
+                    ),
+                    None => body.children(children),
+                }
+            }))
             .when(has_details, |field| field.child(details))
+            .when_some(
+                feedback.and_then(|feedback| feedback.update),
+                |field, (state, next)| {
+                    field.on_children_prepainted(move |_, window, cx| {
+                        let state = state.clone();
+                        window.defer(cx, move |_, cx| state.update(cx, |state, _| *state = next));
+                    })
+                },
+            )
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Rejection {
+    generation: u64,
+    started_at: Option<Instant>,
+    from: f32,
+}
+
+impl Rejection {
+    fn sample(self, now: Instant, duration: Duration, active: bool) -> (f32, bool) {
+        if let Some(start) = self.started_at
+            && active
+        {
+            let elapsed = now.saturating_duration_since(start);
+            if elapsed < duration {
+                return (
+                    rejection_offset(elapsed.div_duration_f32(duration), self.from),
+                    true,
+                );
+            }
+        }
+        (0., false)
+    }
+}
+
+fn rejection_offset(progress: f32, from: f32) -> f32 {
+    let [first, second, third, fourth, last] = [from, -6., 5., -3., 0.];
+    let position = progress.clamp(0., 1.) * 4.;
+    let (left, right, fraction) = if position < 1. {
+        (first, second, position)
+    } else if position < 2. {
+        (second, third, position - 1.)
+    } else if position < 3. {
+        (third, fourth, position - 2.)
+    } else {
+        (fourth, last, position - 3.)
+    };
+    left + (right - left) * fraction
+}
+
+struct FieldFeedback {
+    offset: Pixels,
+    opacity: f32,
+    height: f32,
+    update: Option<(gpui_kit::Entity<Rejection>, Rejection)>,
+}
+
+fn field_feedback(
+    id: &ElementId,
+    generation: u64,
+    has_error: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> FieldFeedback {
+    let state = window.use_keyed_state((id.clone(), "rejection"), cx, |_, _| Rejection {
+        generation,
+        started_at: None,
+        from: 0.,
+    });
+    let previous = *state.read(cx);
+    let now = cx.background_executor().now();
+    let active = window.is_window_active();
+    let animate_shake = active && !cx.reduce_motion() && has_error;
+    let motion = cx.global::<AppTheme>().style.motion;
+    let duration = motion.emphasis.mul_f32(1.5);
+    let (current, _) = previous.sample(now, duration, animate_shake);
+    let next =
+        if generation != previous.generation || (!animate_shake && previous.started_at.is_some()) {
+            Some(Rejection {
+                generation,
+                started_at: (animate_shake && generation > previous.generation).then_some(now),
+                from: current,
+            })
+        } else {
+            None
+        };
+    let (offset, running) = next
+        .unwrap_or(previous)
+        .sample(now, duration, animate_shake);
+    if running {
+        Presence::new((id.clone(), format!("rejection-{generation}")), true)
+            .transition(Transition::new(duration))
+            .sample(window, cx);
+    }
+    let target = if has_error { 1. } else { 0. };
+    let opacity = motion::transition(
+        (id.clone(), "error-opacity"),
+        target,
+        if active && has_error {
+            MotionDuration::Fast
+        } else {
+            MotionDuration::Instant
+        },
+        MotionEasing::Enter,
+        MotionChannel::Opacity,
+        window,
+        cx,
+    );
+    let height_policy = motion::transition_policy(
+        if active && has_error {
+            MotionDuration::Emphasis
+        } else {
+            MotionDuration::Instant
+        },
+        MotionEasing::Move,
+        MotionChannel::Spatial,
+        cx,
+    );
+    let height = transition(
+        (id.clone(), "error-height"),
+        target,
+        height_policy,
+        window,
+        cx,
+    );
+    FieldFeedback {
+        offset: gpui_kit::px(offset),
+        opacity,
+        height,
+        update: next.map(|next| (state, next)),
     }
 }
 
@@ -476,7 +654,43 @@ impl RenderOnce for FormActionsBand {
 
 #[cfg(test)]
 mod tests {
-    use super::Field;
+    use std::time::Instant;
+
+    use theme::MotionTokens;
+
+    use super::{Field, Rejection, rejection_offset};
+
+    #[test]
+    fn rejection_hits_each_keyframe_and_can_restart_from_the_sample() {
+        for (progress, offset) in [(0., 0.), (0.25, -6.), (0.5, 5.), (0.75, -3.), (1., 0.)] {
+            assert_eq!(rejection_offset(progress, 0.), offset);
+        }
+        let current = rejection_offset(0.4, 0.);
+        assert_eq!(rejection_offset(0., current), current);
+    }
+
+    #[test]
+    fn rejection_is_stationary_without_motion_or_after_playback() {
+        let now = Instant::now();
+        let duration = MotionTokens::default().emphasis;
+        let rejection = Rejection {
+            generation: 1,
+            started_at: Some(now),
+            from: 0.,
+        };
+        assert_eq!(
+            rejection.sample(now + duration / 4, duration, true),
+            (-6., true)
+        );
+        assert_eq!(
+            rejection.sample(now + duration / 4, duration, false),
+            (0., false)
+        );
+        assert_eq!(
+            rejection.sample(now + duration, duration, true),
+            (0., false)
+        );
+    }
 
     #[test]
     fn a_field_carries_its_error_and_required_marker() {

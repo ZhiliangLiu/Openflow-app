@@ -7,8 +7,8 @@ use crate::contracts::{Diagnostic, DiagnosticCode, SemanticSnapshot, Severity, S
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum ContinuityIssueKind {
-    FaceDrift,
-    WardrobeMismatch,
+    UpperRegionColorDrift,
+    LowerRegionColorMismatch,
     LightingJump,
     AspectRatioMismatch,
     BlackFrameDetected,
@@ -18,9 +18,11 @@ pub enum ContinuityIssueKind {
 impl ContinuityIssueKind {
     pub fn diagnostic_code(self) -> DiagnosticCode {
         match self {
-            Self::FaceDrift => DiagnosticCode::new("project_model.continuity.face_drift"),
-            Self::WardrobeMismatch => {
-                DiagnosticCode::new("project_model.continuity.wardrobe_mismatch")
+            Self::UpperRegionColorDrift => {
+                DiagnosticCode::new("project_model.continuity.upper_region_color_drift")
+            }
+            Self::LowerRegionColorMismatch => {
+                DiagnosticCode::new("project_model.continuity.lower_region_color_mismatch")
             }
             Self::LightingJump => DiagnosticCode::new("project_model.continuity.lighting_jump"),
             Self::AspectRatioMismatch => {
@@ -30,6 +32,15 @@ impl ContinuityIssueKind {
             Self::AudioClipping => DiagnosticCode::new("project_model.continuity.audio_clipping"),
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum ContinuityCheck {
+    VisualReference,
+    AspectRatio,
+    BlackFrames,
+    AudioLevel,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -46,10 +57,16 @@ pub struct ContinuityReport {
     pub node_id: String,
     pub take_id: String,
     pub passed: bool,
+    #[serde(default)]
+    pub unchecked: Vec<ContinuityCheck>,
     pub issues: Vec<ContinuityIssue>,
 }
 
 impl ContinuityReport {
+    pub fn is_complete(&self) -> bool {
+        self.unchecked.is_empty()
+    }
+
     pub fn to_diagnostics(&self, revision: &str) -> Vec<Diagnostic> {
         self.issues
             .iter()
@@ -79,8 +96,8 @@ impl ContinuityReport {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ContinuityProbeMetrics {
     pub reference_entity: Option<String>,
-    pub face_similarity: Option<f32>,
-    pub wardrobe_similarity: Option<f32>,
+    pub upper_region_color_similarity: Option<f32>,
+    pub lower_region_color_similarity: Option<f32>,
     pub lighting_delta: Option<f32>,
     pub expected_aspect_ratio: Option<(u32, u32)>,
     pub actual_dimensions: Option<(u32, u32)>,
@@ -90,8 +107,8 @@ pub struct ContinuityProbeMetrics {
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ContinuityThresholds {
-    pub min_face_similarity: f32,
-    pub min_wardrobe_similarity: f32,
+    pub min_upper_region_color_similarity: f32,
+    pub min_lower_region_color_similarity: f32,
     pub max_lighting_delta: f32,
     pub max_aspect_ratio_error: f32,
     pub max_black_frame_ratio: f32,
@@ -101,8 +118,8 @@ pub struct ContinuityThresholds {
 impl Default for ContinuityThresholds {
     fn default() -> Self {
         Self {
-            min_face_similarity: 0.72,
-            min_wardrobe_similarity: 0.68,
+            min_upper_region_color_similarity: 0.72,
+            min_lower_region_color_similarity: 0.68,
             max_lighting_delta: 0.35,
             max_aspect_ratio_error: 0.03,
             max_black_frame_ratio: 0.08,
@@ -119,32 +136,32 @@ pub fn evaluate_continuity(
 ) -> ContinuityReport {
     let mut issues = Vec::new();
 
-    if let Some(sim) = metrics.face_similarity
-        && (sim.is_nan() || sim < thresholds.min_face_similarity)
+    if let Some(sim) = metrics.upper_region_color_similarity
+        && (sim.is_nan() || sim < thresholds.min_upper_region_color_similarity)
     {
         issues.push(ContinuityIssue {
-            kind: ContinuityIssueKind::FaceDrift,
+            kind: ContinuityIssueKind::UpperRegionColorDrift,
             severity: "warning".into(),
             reference_entity: metrics.reference_entity.clone(),
             score: sim,
             message: format!(
-                "Face similarity {:.2} is below threshold {:.2}",
-                sim, thresholds.min_face_similarity
+                "Upper-region color similarity {:.2} is below threshold {:.2}",
+                sim, thresholds.min_upper_region_color_similarity
             ),
         });
     }
 
-    if let Some(sim) = metrics.wardrobe_similarity
-        && (sim.is_nan() || sim < thresholds.min_wardrobe_similarity)
+    if let Some(sim) = metrics.lower_region_color_similarity
+        && (sim.is_nan() || sim < thresholds.min_lower_region_color_similarity)
     {
         issues.push(ContinuityIssue {
-            kind: ContinuityIssueKind::WardrobeMismatch,
+            kind: ContinuityIssueKind::LowerRegionColorMismatch,
             severity: "warning".into(),
             reference_entity: metrics.reference_entity.clone(),
             score: sim,
             message: format!(
-                "Wardrobe consistency {:.2} is below threshold {:.2}",
-                sim, thresholds.min_wardrobe_similarity
+                "Lower-region color similarity {:.2} is below threshold {:.2}",
+                sim, thresholds.min_lower_region_color_similarity
             ),
         });
     }
@@ -219,11 +236,29 @@ pub fn evaluate_continuity(
         });
     }
 
-    let passed = issues.is_empty();
+    let mut unchecked = Vec::new();
+    let visual_reference_checked = metrics.upper_region_color_similarity.is_some()
+        || metrics.lower_region_color_similarity.is_some()
+        || metrics.lighting_delta.is_some();
+    if !visual_reference_checked {
+        unchecked.push(ContinuityCheck::VisualReference);
+    }
+    if metrics.expected_aspect_ratio.is_none() || metrics.actual_dimensions.is_none() {
+        unchecked.push(ContinuityCheck::AspectRatio);
+    }
+    if metrics.black_frame_ratio.is_none() {
+        unchecked.push(ContinuityCheck::BlackFrames);
+    }
+    if metrics.peak_audio_dbfs.is_none() {
+        unchecked.push(ContinuityCheck::AudioLevel);
+    }
+
+    let passed = issues.is_empty() && unchecked.is_empty();
     ContinuityReport {
         node_id: node_id.into(),
         take_id: take_id.into(),
         passed,
+        unchecked,
         issues,
     }
 }
@@ -528,8 +563,8 @@ mod tests {
             "take_2",
             &ContinuityProbeMetrics {
                 reference_entity: Some("char_lin".into()),
-                face_similarity: Some(0.55),
-                wardrobe_similarity: Some(0.85),
+                upper_region_color_similarity: Some(0.55),
+                lower_region_color_similarity: Some(0.85),
                 lighting_delta: Some(0.20),
                 expected_aspect_ratio: Some((16, 9)),
                 actual_dimensions: Some((1920, 1080)),
@@ -539,9 +574,60 @@ mod tests {
             ContinuityThresholds::default(),
         );
         assert!(!report.passed);
+        assert!(report.is_complete());
         assert_eq!(report.issues.len(), 2);
-        assert_eq!(report.issues[0].kind, ContinuityIssueKind::FaceDrift);
+        assert_eq!(
+            report.issues[0].kind,
+            ContinuityIssueKind::UpperRegionColorDrift
+        );
         assert_eq!(report.issues[1].kind, ContinuityIssueKind::AudioClipping);
+    }
+
+    #[test]
+    fn continuity_with_missing_probe_data_is_not_reported_as_passed() {
+        let report = evaluate_continuity(
+            "shot_05",
+            "take_2",
+            &ContinuityProbeMetrics {
+                expected_aspect_ratio: Some((16, 9)),
+                actual_dimensions: Some((1920, 1080)),
+                ..Default::default()
+            },
+            ContinuityThresholds::default(),
+        );
+        assert!(report.issues.is_empty());
+        assert!(!report.passed);
+        assert!(!report.is_complete());
+        assert_eq!(
+            report.unchecked,
+            vec![
+                ContinuityCheck::VisualReference,
+                ContinuityCheck::BlackFrames,
+                ContinuityCheck::AudioLevel,
+            ]
+        );
+    }
+
+    #[test]
+    fn continuity_with_every_check_and_no_issues_passes() {
+        let report = evaluate_continuity(
+            "shot_05",
+            "take_2",
+            &ContinuityProbeMetrics {
+                upper_region_color_similarity: Some(0.90),
+                lower_region_color_similarity: Some(0.90),
+                lighting_delta: Some(0.05),
+                expected_aspect_ratio: Some((16, 9)),
+                actual_dimensions: Some((1920, 1080)),
+                black_frame_ratio: Some(0.0),
+                peak_audio_dbfs: Some(-6.0),
+                ..Default::default()
+            },
+            ContinuityThresholds::default(),
+        );
+        assert!(report.issues.is_empty());
+        assert!(report.is_complete());
+        assert!(report.passed);
     }
 
     #[test]

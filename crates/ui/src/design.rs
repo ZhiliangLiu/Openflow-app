@@ -22,6 +22,7 @@ pub mod mention_picker;
 pub mod menu;
 pub mod overlay_panel;
 pub mod page;
+#[cfg(feature = "playground")]
 pub mod playground;
 pub mod reference_details;
 pub mod rolling_number;

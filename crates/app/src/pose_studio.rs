@@ -1,7 +1,9 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use project_model::{SymbolId, escape_xml_attribute, escape_xml_text};
+use providers::ModelParameterSchema;
 use scene::{
     CompiledPosePrompt, JointDragTarget, OrbitCamera, PhysicsSolveReport,
     PoseInteractionProjection, PoseRenderChannel, PoseRenderer, PoseScene, PoseStudioDocument,
@@ -18,6 +20,8 @@ use crate::{AppError, AppHandle, app_error};
 pub(crate) struct PoseStudioCoordinator {
     renderer: PoseRenderer,
     latest_sequence: AtomicU64,
+    #[cfg(feature = "test-support")]
+    export_gate: std::sync::Mutex<Option<Arc<PoseExportGate>>>,
 }
 
 impl PoseStudioCoordinator {
@@ -26,6 +30,8 @@ impl PoseStudioCoordinator {
         Self {
             renderer: PoseRenderer::from_context(context),
             latest_sequence: AtomicU64::new(0),
+            #[cfg(feature = "test-support")]
+            export_gate: std::sync::Mutex::new(None),
         }
     }
 
@@ -35,6 +41,66 @@ impl PoseStudioCoordinator {
 
     fn is_latest(&self, sequence: u64) -> bool {
         self.latest_sequence.load(Ordering::Acquire) == sequence
+    }
+
+    #[cfg(feature = "test-support")]
+    pub(crate) fn set_export_gate(&self, gate: Option<Arc<PoseExportGate>>) {
+        let mut installed = self
+            .export_gate
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        *installed = gate;
+    }
+
+    #[cfg(feature = "test-support")]
+    fn export_gate(&self) -> Option<Arc<PoseExportGate>> {
+        self.export_gate
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone()
+    }
+}
+
+#[cfg(feature = "test-support")]
+pub struct PoseExportGate {
+    started: tokio::sync::Semaphore,
+    released: tokio::sync::Semaphore,
+}
+
+#[cfg(feature = "test-support")]
+impl Default for PoseExportGate {
+    fn default() -> Self {
+        Self {
+            started: tokio::sync::Semaphore::new(0),
+            released: tokio::sync::Semaphore::new(0),
+        }
+    }
+}
+
+#[cfg(feature = "test-support")]
+impl PoseExportGate {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub async fn wait_started(&self) {
+        if let Ok(permit) = self.started.acquire().await {
+            permit.forget();
+        }
+    }
+
+    pub fn release(&self) {
+        self.released.add_permits(1);
+    }
+
+    fn signal_started(&self) {
+        self.started.add_permits(1);
+    }
+
+    async fn wait_released(&self) {
+        if let Ok(permit) = self.released.acquire().await {
+            permit.forget();
+        }
     }
 }
 
@@ -207,6 +273,16 @@ impl LoadedPoseDocument {
 }
 
 impl AppHandle {
+    #[cfg(feature = "test-support")]
+    pub fn install_pose_export_gate(&self, gate: Arc<PoseExportGate>) {
+        self.0.pose_studio.set_export_gate(Some(gate));
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn clear_pose_export_gate(&self) {
+        self.0.pose_studio.set_export_gate(None);
+    }
+
     #[expect(
         clippy::too_many_arguments,
         reason = "pose preview passes the scene, camera, viewport, quality, channel and prompt mode explicitly"
@@ -301,6 +377,7 @@ impl AppHandle {
         request: PoseAdoptionRequest,
         cancel: CancellationToken,
     ) -> Result<PoseAdoptionReceipt, AppError> {
+        let epoch = self.project_epoch()?;
         let handle = self.clone();
         self.on_runtime(async move {
             handle.state().available()?;
@@ -330,7 +407,12 @@ impl AppHandle {
                 .await
                 .map_err(AppError::from)?;
 
-            let epoch = handle.project_epoch()?;
+            #[cfg(feature = "test-support")]
+            if let Some(gate) = handle.0.pose_studio.export_gate() {
+                gate.signal_started();
+                gate.wait_released().await;
+            }
+
             let (_project_id, workspace, semantic) = handle.transaction_target(Some(&epoch))?;
             let lane = semantic.lane.lock().await;
             handle.validate_epoch(&semantic, Some(&epoch))?;
@@ -437,6 +519,17 @@ impl AppHandle {
                     })
                     .collect::<Vec<_>>(),
             };
+            let mut managed_reference_targets = reference_targets.clone();
+            for subject in &request.scene().subjects {
+                if let Some(target) = subject
+                    .entity_reference
+                    .as_deref()
+                    .and_then(character_reference_target)
+                    && !managed_reference_targets.contains(&target)
+                {
+                    managed_reference_targets.push(target);
+                }
+            }
 
             let entity_xml = build_pose_entity_xml(
                 request.pose_id(),
@@ -453,14 +546,6 @@ impl AppHandle {
                 existing_entity_revision,
             ));
 
-            let transaction = ProjectTransaction::new(epoch).with_patches(patches);
-            let entity_transaction = handle.commit_locked(transaction, cancel.clone()).await?;
-            drop(lane);
-
-            let mut node_binding_transaction = None;
-            if request.target_image_node().is_some() {
-                handle.refresh_semantic_snapshot().await?;
-            }
             if let Some(target_node) = request.target_image_node().cloned() {
                 let mut bindings = vec![SemanticInputBindingRequest::new(
                     target_node.clone(),
@@ -474,11 +559,11 @@ impl AppHandle {
                         format!("{}/depth", request.pose_id().as_str()),
                     ));
                 }
-                for reference in reference_targets {
+                for reference in &reference_targets {
                     bindings.push(SemanticInputBindingRequest::new(
                         target_node.clone(),
                         "reference-image",
-                        reference,
+                        reference.clone(),
                     ));
                 }
                 let replaced_roles = [
@@ -486,16 +571,31 @@ impl AppHandle {
                     project_model::InputRole::ControlDepth,
                     project_model::InputRole::ReferenceImage,
                 ];
-                let receipt = handle
-                    .replace_semantic_generation_inputs_for_roles(
-                        target_node,
+                let (node_patch, inputs) = handle
+                    .replace_semantic_generation_inputs(
+                        target_node.clone(),
                         &replaced_roles,
-                        bindings,
-                        cancel,
+                        &managed_reference_targets,
+                        std::slice::from_ref(request.pose_id()),
+                        &bindings,
+                        &workspace,
+                        &snapshot,
+                        &cancel,
                     )
                     .await?;
-                node_binding_transaction = Some(receipt);
+                validate_model_bindings(&handle, &snapshot, &target_node, &inputs)?;
+                if let Some(node_patch) = node_patch {
+                    patches.push(node_patch);
+                }
             }
+
+            let transaction = ProjectTransaction::new(epoch).with_patches(patches);
+            let receipt = handle.commit_locked(transaction, cancel.clone()).await?;
+            drop(lane);
+            let node_binding_transaction = request
+                .target_image_node()
+                .is_some()
+                .then(|| receipt.clone());
 
             Ok(PoseAdoptionReceipt {
                 pose_id: request.pose_id().clone(),
@@ -505,7 +605,7 @@ impl AppHandle {
                 openpose_media_path,
                 reference_sheet_path,
                 compiled_prompt: exported.compiled_prompt,
-                entity_transaction,
+                entity_transaction: receipt,
                 node_binding_transaction,
             })
         })
@@ -628,6 +728,101 @@ fn character_reference_target(reference: &str) -> Option<String> {
     project_model::Target::parse(cleaned)
         .ok()
         .map(|_| cleaned.to_owned())
+}
+
+fn validate_model_bindings(
+    handle: &AppHandle,
+    snapshot: &crate::SemanticSnapshot,
+    node: &SymbolId,
+    inputs: &[project_model::InputBinding],
+) -> Result<(), AppError> {
+    let Some(provider) = handle.0.ports.semantic_media_provider().cloned() else {
+        return Ok(());
+    };
+    let row = snapshot
+        .row(node.as_str())
+        .ok_or_else(|| app_error("project_model.ref.root_missing"))?;
+    let Some(kind) = row.generation_kind() else {
+        return Ok(());
+    };
+    let Some(task) = model_task(kind) else {
+        return Ok(());
+    };
+    let parameters = row.generation_params();
+    let explicit_provider = parameters.and_then(|parameters| parameters.provider());
+    let explicit_model = parameters.and_then(|parameters| parameters.model());
+    if explicit_provider.is_some() != explicit_model.is_some() {
+        return Err(app_error("project_model.model_unavailable"));
+    }
+    let defaults = snapshot.manifest().model_defaults().get(task);
+    let provider_id = explicit_provider
+        .map(str::to_owned)
+        .or_else(|| defaults.map(|selection| selection.provider().to_owned()));
+    let model = explicit_model
+        .map(str::to_owned)
+        .or_else(|| defaults.map(|selection| selection.model().to_owned()));
+    let (Some(provider_id), Some(model)) = (provider_id, model) else {
+        return Ok(());
+    };
+    let descriptor = provider.descriptor();
+    if descriptor.id != provider_id || !descriptor.models.iter().any(|entry| entry.id == model) {
+        return Err(app_error("project_model.model_unavailable"));
+    }
+    let Some(schema) = provider.parameter_schema(&model) else {
+        return Err(app_error("project_model.model_unavailable"));
+    };
+    validate_bindings_against_schema(&schema, inputs)
+}
+
+fn model_task(kind: project_model::GenerationKind) -> Option<project_model::ModelTask> {
+    match kind {
+        project_model::GenerationKind::Image => Some(project_model::ModelTask::Image),
+        project_model::GenerationKind::Video => Some(project_model::ModelTask::Video),
+        project_model::GenerationKind::Audio => Some(project_model::ModelTask::Audio),
+        project_model::GenerationKind::Text => Some(project_model::ModelTask::Text),
+        _ => None,
+    }
+}
+
+fn validate_bindings_against_schema(
+    schema: &ModelParameterSchema,
+    inputs: &[project_model::InputBinding],
+) -> Result<(), AppError> {
+    let mut image_capacity = 0u16;
+    for spec in &schema.input_roles {
+        if spec.media_type.or_else(|| spec.role.expected_media_type())
+            == Some(providers::MediaType::Image)
+        {
+            image_capacity = image_capacity.max(spec.maximum);
+        }
+    }
+    let mut image_count = 0u16;
+    let mut role_counts = BTreeMap::<&str, u16>::new();
+    for binding in inputs {
+        let Some(role) = project_model::InputRole::parse(binding.role()) else {
+            continue;
+        };
+        if role.media_type() != Some(project_model::MediaType::Image) {
+            continue;
+        }
+        let Some(spec) = schema
+            .input_roles
+            .iter()
+            .find(|spec| spec.role.as_str() == role.as_str())
+        else {
+            return Err(app_error("project_model.ref.slot_unavailable"));
+        };
+        let count = role_counts.entry(role.as_str()).or_default();
+        *count = count.saturating_add(1);
+        if *count > spec.maximum {
+            return Err(app_error("project_model.ref.slot_unavailable"));
+        }
+        image_count = image_count.saturating_add(1);
+    }
+    if image_count > image_capacity {
+        return Err(app_error("project_model.ref.slot_unavailable"));
+    }
+    Ok(())
 }
 
 async fn read_current_revision(

@@ -649,6 +649,35 @@ impl Tool for CountingTool {
     }
 }
 
+struct LostResultTool {
+    fail_writes: Arc<AtomicBool>,
+    calls: Arc<AtomicU64>,
+}
+
+impl Tool for LostResultTool {
+    fn definition(&self) -> ToolDefinition {
+        ToolDefinition::new(
+            "lost-result",
+            "Complete but fail to persist the result",
+            json!({"type": "object", "properties": {}, "additionalProperties": false}),
+        )
+    }
+
+    fn execute(
+        &self,
+        _call: ToolInvocation,
+        _context: ToolContext,
+    ) -> futures::future::BoxFuture<'_, Result<ToolOutput, ToolError>> {
+        let fail_writes = self.fail_writes.clone();
+        let calls = self.calls.clone();
+        Box::pin(async move {
+            calls.fetch_add(1, Ordering::SeqCst);
+            fail_writes.store(true, Ordering::SeqCst);
+            Ok(ToolOutput::text("completed but not stored"))
+        })
+    }
+}
+
 fn selection() -> ModelSelection {
     ModelSelection::new(
         "provider",
@@ -737,6 +766,41 @@ async fn failed_commit_does_not_pollute_the_in_memory_document() {
     let (snapshot, _) = runtime.subscribe(&session).await.unwrap();
     assert!(snapshot.messages.is_empty());
     runtime.close_session(&session).await.unwrap();
+}
+
+#[tokio::test]
+async fn create_session_does_not_require_an_existing_file() {
+    let sessions = Arc::new(MemorySessions::new());
+    let runtime = AgentRuntime::new(dependencies_with_sessions(
+        Arc::new(ScriptedModel::new(Vec::new())),
+        Vec::new(),
+        sessions.clone(),
+    ))
+    .unwrap();
+    let session = runtime
+        .create_session(workspace())
+        .await
+        .expect("a session created from scratch");
+    let (snapshot, _) = runtime.subscribe(&session).await.unwrap();
+    assert!(snapshot.messages.is_empty());
+    let listed = runtime.list_sessions(&workspace()).await.unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(&listed[0].file, session.file());
+    runtime.close_session(&session).await.unwrap();
+}
+
+#[tokio::test]
+async fn opening_a_missing_session_file_still_fails() {
+    let runtime = AgentRuntime::new(dependencies(
+        Arc::new(ScriptedModel::new(Vec::new())),
+        Vec::new(),
+    ))
+    .unwrap();
+    let error = runtime
+        .open_session(workspace(), Some(SessionFile::new()))
+        .await
+        .expect_err("opening does not create a missing file");
+    assert!(matches!(error, AgentError::SessionNotFound));
 }
 
 #[tokio::test]
@@ -868,6 +932,112 @@ async fn tool_call_is_executed_and_result_returns_to_model() {
             .unwrap_or_default()
             .contains("echo world")
     );
+}
+
+#[tokio::test]
+async fn reopening_after_a_lost_tool_result_reports_unknown_without_rerunning() {
+    let sessions = Arc::new(MemorySessions::new());
+    let fail_writes = sessions.fail_replace.clone();
+    let calls = Arc::new(AtomicU64::new(0));
+    let model = Arc::new(RecordingModel::new(vec![
+        vec![
+            providers::TextEvent::ToolCallStarted {
+                block_id: "block-lost".to_owned(),
+                call_id: "call-lost".to_owned(),
+                name: "lost-result".to_owned(),
+            },
+            providers::TextEvent::ToolCallFinished {
+                block_id: "block-lost".to_owned(),
+                call_id: "call-lost".to_owned(),
+                arguments: json!({}),
+            },
+            providers::TextEvent::Finished {
+                reason: providers::FinishReason::ToolCalls,
+            },
+        ],
+        vec![
+            providers::TextEvent::TextDelta {
+                block_id: "block-continue".to_owned(),
+                text: "continued".to_owned(),
+            },
+            providers::TextEvent::Finished {
+                reason: providers::FinishReason::Stop,
+            },
+        ],
+    ]));
+    let runtime = AgentRuntime::new(dependencies_with_sessions(
+        model.clone(),
+        vec![Arc::new(LostResultTool {
+            fail_writes: fail_writes.clone(),
+            calls: calls.clone(),
+        })],
+        sessions,
+    ))
+    .unwrap();
+    let session = runtime.open_session(workspace(), None).await.unwrap();
+    let file = session.file().clone();
+    let handle = match runtime
+        .send(
+            &session,
+            UserMessage::new("run"),
+            RunOptions::new(selection()),
+        )
+        .await
+        .unwrap()
+    {
+        SendOutcome::Prepared(handle) => handle,
+        SendOutcome::Queued { .. } => panic!("unexpected queue"),
+        _ => panic!("unexpected send outcome"),
+    };
+    handle.start().unwrap();
+    let outcome = handle.completion().await;
+    assert!(matches!(outcome, RunOutcome::ResultUnknown(_)));
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    runtime.close_session(&session).await.unwrap();
+
+    fail_writes.store(false, Ordering::SeqCst);
+    let reopened = runtime.open_session(workspace(), Some(file)).await.unwrap();
+    let (snapshot, _) = runtime.subscribe(&reopened).await.unwrap();
+    assert!(
+        snapshot
+            .messages
+            .iter()
+            .flat_map(|message| &message.parts)
+            .any(|part| matches!(part, MessagePart::Tool { call, .. } if call.result.is_none()))
+    );
+    let handle = match runtime
+        .send(
+            &reopened,
+            UserMessage::new("continue"),
+            RunOptions::new(selection()),
+        )
+        .await
+        .unwrap()
+    {
+        SendOutcome::Prepared(handle) => handle,
+        SendOutcome::Queued { .. } => panic!("unexpected queue"),
+        _ => panic!("unexpected send outcome"),
+    };
+    handle.start().unwrap();
+    let outcome = handle.completion().await;
+    assert!(matches!(outcome, RunOutcome::Completed));
+    let requests = model.requests();
+    assert_eq!(requests.len(), 2);
+    let unknown = requests[1]
+        .messages
+        .iter()
+        .flat_map(|message| &message.blocks)
+        .find_map(|block| match block {
+            providers::MessageBlock::ToolResult {
+                id, text, failed, ..
+            } if id == "call-lost" => Some((text.clone(), *failed)),
+            _ => None,
+        })
+        .expect("the lost tool call receives an explicit result");
+    assert!(unknown.1);
+    assert!(unknown.0.contains("结果未知"));
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    runtime.close_session(&reopened).await.unwrap();
 }
 
 #[tokio::test]

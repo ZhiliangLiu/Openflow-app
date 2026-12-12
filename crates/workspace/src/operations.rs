@@ -105,6 +105,7 @@ impl Workspace {
         let workspace = self.clone();
         let requested = path.clone();
         blocking("create directory", move || {
+            workspace.ensure_no_committed_record()?;
             let _guard = workspace.lock_structure(&[&requested])?;
             let started = Instant::now();
             let mut handle = workspace.root().handle().try_clone()?;
@@ -146,6 +147,7 @@ impl Workspace {
         let source_path = from.clone();
         let target_path = to.clone();
         blocking("copy", move || {
+            workspace.ensure_no_committed_record()?;
             let _guard = workspace.lock_structure(&[&source_path, &target_path])?;
             let started = Instant::now();
             let (source_parent, source_leaf, source_parent_path) =
@@ -228,6 +230,7 @@ impl Workspace {
         let source_path = from.clone();
         let target_path = to.clone();
         blocking("rename", move || {
+            workspace.ensure_no_committed_record()?;
             let _guard = workspace.lock_structure(&[&source_path, &target_path])?;
             let started = Instant::now();
             let (source_parent, source_leaf, source_parent_path) =
@@ -337,6 +340,7 @@ impl Workspace {
             return Err(WorkspaceError::Protected);
         }
         blocking("remove", move || {
+            workspace.ensure_no_committed_record()?;
             let _guard = workspace.lock_structure(&[&path])?;
             let started = Instant::now();
             let (parent, leaf, parent_path) = workspace.resolve_access_parent(&path)?;
@@ -404,6 +408,7 @@ impl Workspace {
         let workspace = self.clone();
         let requested = target.clone();
         let prepared = blocking("prepare import", move || {
+            workspace.ensure_no_committed_record()?;
             let fd = rustix::fs::open(
                 &source,
                 OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
@@ -507,6 +512,7 @@ impl Workspace {
         let workspace = self.clone();
         let cancel = cancel.clone();
         blocking("remove stale temporaries", move || {
+            workspace.ensure_no_committed_record()?;
             let started = Instant::now();
             let cutoff = SystemTime::now()
                 .checked_sub(older_than)

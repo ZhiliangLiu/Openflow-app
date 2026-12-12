@@ -106,7 +106,6 @@ const SCHEDULED_BUILTIN_TOOLS: &[&str] = &[
     "memory_read",
     "memory_search",
     "memory_save",
-    "memory_delete",
 ];
 const TEMPORARY_BUILTIN_TOOLS: &[&str] = &[];
 
@@ -123,6 +122,12 @@ fn builtin_tool_names(scope: ToolScope) -> &'static [&'static str] {
 pub(crate) struct SessionKey {
     workspace: String,
     file: String,
+}
+
+pub(crate) enum SessionOpenRequest {
+    Current,
+    Existing(crate::contracts::SessionFile),
+    New,
 }
 
 impl SessionKey {
@@ -732,7 +737,19 @@ impl AgentRuntime {
         file: Option<crate::contracts::SessionFile>,
     ) -> Result<SessionHandle, AgentError> {
         let inner = self.inner.clone();
-        inner.open_session(workspace, file).await
+        let request = match file {
+            Some(file) => SessionOpenRequest::Existing(file),
+            None => SessionOpenRequest::Current,
+        };
+        inner.open_session(workspace, request).await
+    }
+
+    pub async fn create_session(
+        &self,
+        workspace: crate::contracts::WorkspaceId,
+    ) -> Result<SessionHandle, AgentError> {
+        let inner = self.inner.clone();
+        inner.open_session(workspace, SessionOpenRequest::New).await
     }
 
     pub async fn list_sessions(
@@ -1101,7 +1118,10 @@ impl AgentRuntime {
                 let handle = self
                     .inner
                     .clone()
-                    .open_session(session.workspace().clone(), Some(new_file))
+                    .open_session(
+                        session.workspace().clone(),
+                        SessionOpenRequest::Existing(new_file),
+                    )
                     .await?;
                 Ok(CommandOutcome::Branched(handle))
             }
@@ -1431,9 +1451,14 @@ impl RuntimeInner {
     pub(crate) async fn open_session(
         self: Arc<Self>,
         workspace: crate::contracts::WorkspaceId,
-        file: Option<crate::contracts::SessionFile>,
+        request: SessionOpenRequest,
     ) -> Result<SessionHandle, AgentError> {
         let started = Instant::now();
+        let (file, create) = match request {
+            SessionOpenRequest::Current => (None, true),
+            SessionOpenRequest::Existing(file) => (Some(file), false),
+            SessionOpenRequest::New => (Some(crate::contracts::SessionFile::new()), true),
+        };
         let key = match &file {
             Some(file) => SessionKey::from_parts(&workspace, file),
             None => SessionKey {
@@ -1454,49 +1479,46 @@ impl RuntimeInner {
             }
             self.wait_for_idle(&existing).await;
         }
-        let (file, document, revision) = match file {
-            Some(file) => {
-                let stored = self
-                    .dependencies
-                    .sessions
-                    .load(workspace.clone(), file.clone())
-                    .await?;
-                let document = match SessionDocument::parse(&stored.bytes) {
-                    Ok(document) => document,
-                    Err(error) => {
-                        let confirmed = SessionDocument::parse_confirmed_prefix(&stored.bytes);
-                        if confirmed.is_foreign() {
-                            logging::warn!(
-                                file = %file,
-                                error.code = AgentError::SessionInvalid.code(),
-                                "foreign agent session refused"
-                            );
-                            return Err(AgentError::SessionInvalid);
-                        }
+        let file = file.unwrap_or_else(crate::contracts::SessionFile::new);
+        let (document, revision) = if create {
+            let timestamp = now_iso(self.dependencies.clock.as_ref());
+            let session_id = uuid::Uuid::new_v4().to_string();
+            let document =
+                new_session_document(session_id, workspace.as_str().to_owned(), timestamp);
+            let bytes = document.encode()?;
+            let revision = self
+                .dependencies
+                .sessions
+                .create(workspace.clone(), file.clone(), bytes)
+                .await?;
+            (document, revision)
+        } else {
+            let stored = self
+                .dependencies
+                .sessions
+                .load(workspace.clone(), file.clone())
+                .await?;
+            let document = match SessionDocument::parse(&stored.bytes) {
+                Ok(document) => document,
+                Err(error) => {
+                    let confirmed = SessionDocument::parse_confirmed_prefix(&stored.bytes);
+                    if confirmed.is_foreign() {
                         logging::warn!(
                             file = %file,
-                            error.code = error.code(),
-                            "agent session opened read only"
+                            error.code = AgentError::SessionInvalid.code(),
+                            "foreign agent session refused"
                         );
-                        confirmed.document()
+                        return Err(AgentError::SessionInvalid);
                     }
-                };
-                (file, document, stored.revision)
-            }
-            None => {
-                let file = crate::contracts::SessionFile::new();
-                let timestamp = now_iso(self.dependencies.clock.as_ref());
-                let session_id = uuid::Uuid::new_v4().to_string();
-                let document =
-                    new_session_document(session_id, workspace.as_str().to_owned(), timestamp);
-                let bytes = document.encode()?;
-                let revision = self
-                    .dependencies
-                    .sessions
-                    .create(workspace.clone(), file.clone(), bytes)
-                    .await?;
-                (file, document, revision)
-            }
+                    logging::warn!(
+                        file = %file,
+                        error.code = error.code(),
+                        "agent session opened read only"
+                    );
+                    confirmed.document()
+                }
+            };
+            (document, stored.revision)
         };
         let session_id = match types::SessionId::parse(&document.header_id()) {
             Ok(session_id) => session_id,
@@ -4341,7 +4363,6 @@ mod scope_tests {
                 "memory_read",
                 "memory_search",
                 "memory_save",
-                "memory_delete",
             ]
         );
         assert!(builtin_tool_names(ToolScope::Temporary).is_empty());

@@ -193,7 +193,7 @@ Check item by item before handing over each prompt. Report the results in the re
 镜头 2｜开场：手机已扣在左腿上｜第一拍 4.5 秒：他抬头看向画面右（手机不再动）
 ```
 
-- [ ] The complete prompt text is saved: as a shot-card text node on the canvas, or as a working-draft file in the project directory; not only in the conversation
+- [ ] The complete prompt text is saved: as a shot-card note node on the canvas, or as a working-draft file in the project directory; not only in the conversation
 - [ ] When one file holds several clips, each is a complete text that can be used on its own: do not write "same as the previous clip", "same responsibilities" or "same place as the previous clip"
 - [ ] There is no 【画风】 (style) block and the body does not restate the style (the reference images already carry it); add a 【画风】 block only when this clip has no reference images at all, and it must match `## 画风` in `AGENTS.md` character for character (read AGENTS.md this turn before comparing)
 - [ ] The body has no negative main clauses; the negative block opens only when the same symptom repeats across three or more shots

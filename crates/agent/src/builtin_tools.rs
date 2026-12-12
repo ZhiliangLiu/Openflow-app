@@ -14,7 +14,9 @@ use crate::contracts::{
     ToolUpdate, UserMessage, WorkspaceId, usage_from_value, usage_to_value,
 };
 use crate::modes;
-use crate::runtime::{RunKind, RuntimeInner, SessionKey, SessionState, build_snapshot};
+use crate::runtime::{
+    RunKind, RuntimeInner, SessionKey, SessionOpenRequest, SessionState, build_snapshot,
+};
 use crate::session::{SubAgentRecord, new_session_document, now_iso};
 use crate::team;
 
@@ -789,7 +791,10 @@ async fn run_child(
         .await?;
     let child_handle = inner
         .clone()
-        .open_session(workspace.clone(), Some(file.clone()))
+        .open_session(
+            workspace.clone(),
+            SessionOpenRequest::Existing(file.clone()),
+        )
         .await?;
     let child_state = inner
         .session_state(&child_handle)
@@ -1201,7 +1206,7 @@ impl crate::contracts::Tool for ReportTool {
             };
             let parent_handle = inner
                 .clone()
-                .open_session(workspace, Some(parent_file.clone()))
+                .open_session(workspace, SessionOpenRequest::Existing(parent_file.clone()))
                 .await
                 .map_err(|error| ToolError::Failed(error.code().to_owned()))?;
             let Some(parent_state) = inner.session_state(&parent_handle) else {
@@ -1420,7 +1425,10 @@ impl crate::contracts::Tool for AgentMessageTool {
             };
             let target_handle = inner
                 .clone()
-                .open_session(workspace.clone(), Some(target.clone()))
+                .open_session(
+                    workspace.clone(),
+                    SessionOpenRequest::Existing(target.clone()),
+                )
                 .await
                 .map_err(|error| ToolError::Failed(error.code().to_owned()))?;
             let Some(target_state) = inner.session_state(&target_handle) else {
@@ -1893,7 +1901,10 @@ async fn mark_stopped(
     };
     let parent_handle = match inner
         .clone()
-        .open_session(workspace.clone(), Some(parent_file.clone()))
+        .open_session(
+            workspace.clone(),
+            SessionOpenRequest::Existing(parent_file.clone()),
+        )
         .await
     {
         Ok(handle) => handle,

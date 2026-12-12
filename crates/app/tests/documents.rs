@@ -1,6 +1,12 @@
 mod common;
 
 use app::SaveResolution;
+use types::CancellationToken;
+use workspace::JournalFault;
+use workspace::ProjectChange;
+use workspace::ProjectWriteBatch;
+use workspace::Workspace;
+use workspace::WorkspaceRoot;
 
 #[tokio::test]
 async fn documents_round_trip_encodings_and_conflicts() {
@@ -112,5 +118,45 @@ async fn documents_round_trip_encodings_and_conflicts() {
     assert_eq!(reload.text().as_ref(), "outside");
     assert!(handle.document_view(view.id()).is_err());
     handle.close_document(reload.id()).await.expect("close");
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn saving_a_document_waits_for_journal_recovery() {
+    let temp = tempfile::tempdir().expect("temp");
+    let (mut app, handle) = common::start_app(&temp).await;
+    let (_, project) = common::create_project(&handle, &temp, "journal").await;
+
+    let note = project.join("note.md");
+    std::fs::write(&note, b"before").expect("write");
+    let view = handle
+        .open_document(&common::path("note.md"))
+        .await
+        .expect("open");
+
+    let root = WorkspaceRoot::open(&project).await.expect("root");
+    let failing = Workspace::new(root).with_journal_fault(JournalFault::Apply { change: 1 });
+    let batch = ProjectWriteBatch::new()
+        .with(ProjectChange::create(
+            common::path("docs/pending-a.md"),
+            b"first".to_vec(),
+        ))
+        .with(ProjectChange::create(
+            common::path("docs/pending-b.md"),
+            b"second".to_vec(),
+        ));
+    let error = failing
+        .publish_batch(batch, &CancellationToken::new())
+        .await
+        .expect_err("injected crash");
+    assert_eq!(error.code().as_str(), "workspace.recovery_required");
+
+    let error = handle
+        .save_document(view.id(), "after".to_owned(), None)
+        .await
+        .expect_err("saving waits for recovery");
+    assert_eq!(error.code().as_str(), "workspace.recovery_required");
+    assert_eq!(std::fs::read(&note).expect("read"), b"before".to_vec());
+    assert_eq!(view.text().as_ref(), "before");
     app.shutdown().await.expect("shutdown");
 }

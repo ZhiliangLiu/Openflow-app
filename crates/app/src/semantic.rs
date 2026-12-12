@@ -514,6 +514,33 @@ impl ProjectLocalState {
         }
     }
 
+    pub fn creative_studio_value(&self, key: &str) -> Option<&Value> {
+        self.value.get("creative_studio")?.get(key)
+    }
+
+    pub fn set_creative_studio_value(&mut self, key: &str, value: Option<Value>) {
+        let Some(root) = self.root_mut() else {
+            return;
+        };
+        let studio = root
+            .entry("creative_studio".to_owned())
+            .or_insert_with(|| Value::Object(Default::default()));
+        if !studio.is_object() {
+            *studio = Value::Object(Default::default());
+        }
+        let Some(studio) = studio.as_object_mut() else {
+            return;
+        };
+        match value {
+            Some(value) => {
+                studio.insert(key.to_owned(), value);
+            }
+            None => {
+                studio.remove(key);
+            }
+        }
+    }
+
     pub fn budget_ledger(&self) -> project_model::ProjectBudgetLedger {
         self.value
             .get("creative_studio")
@@ -1120,19 +1147,24 @@ impl SemanticProject {
         data.undo.can_redo()
     }
 
-    pub(crate) async fn save_local_state(
+    pub(crate) async fn update_local_state<T: Send>(
         &self,
         workspace: &Workspace,
-        state: ProjectLocalState,
-    ) -> Result<(), AppError> {
+        update: impl FnOnce(&mut ProjectLocalState) -> Result<T, AppError> + Send,
+    ) -> Result<T, AppError> {
         let _lane = self.local_lane.lock().await;
-        let (expected, blocked) = {
+        let (mut state, expected, blocked) = {
             let data = self.data.lock().unwrap_or_else(|error| error.into_inner());
-            (data.local_state_revision.clone(), data.local_state_blocked)
+            (
+                data.local_state.clone(),
+                data.local_state_revision.clone(),
+                data.local_state_blocked,
+            )
         };
         if blocked {
             return Err(app_error("app.local_state_corrupt"));
         }
+        let result = update(&mut state)?;
         let revision = workspace
             .write_local_state(
                 self.project_id().as_str(),
@@ -1144,7 +1176,7 @@ impl SemanticProject {
         let mut data = self.data.lock().unwrap_or_else(|error| error.into_inner());
         data.local_state = state;
         data.local_state_revision = Some(revision);
-        Ok(())
+        Ok(result)
     }
 
     pub(crate) fn manifest_summary(&self) -> (ProjectId, String) {
@@ -1480,7 +1512,7 @@ impl SemanticProject {
             HistoryOutcome::Record => {
                 let version = data.history_version.saturating_add(1);
                 data.history_version = version;
-                data.undo.record(files.to_vec());
+                data.undo.record(&transaction, files.to_vec());
                 version
             }
             HistoryOutcome::Publish | HistoryOutcome::Agent => data.history_version,
@@ -1837,6 +1869,7 @@ impl AppHandle {
                     path,
                     receipt.snapshot_version(),
                     nodes,
+                    receipt.transaction().clone(),
                 )
             });
             Ok((receipts, canvas))
@@ -2012,11 +2045,17 @@ impl AppHandle {
         });
     }
 
-    pub async fn save_local_project_state(&self, state: ProjectLocalState) -> Result<(), AppError> {
+    pub async fn update_local_project_state<T>(
+        &self,
+        update: impl FnOnce(&mut ProjectLocalState) -> Result<T, AppError> + Send + 'static,
+    ) -> Result<T, AppError>
+    where
+        T: Send + 'static,
+    {
         let handle = self.clone();
         self.on_runtime(async move {
             let (workspace, semantic) = handle.semantic_workspace()?;
-            semantic.save_local_state(&workspace, state).await
+            semantic.update_local_state(&workspace, update).await
         })
         .await
     }
@@ -2512,22 +2551,65 @@ impl AppHandle {
         semantic.history.note_activity();
         match change {
             WorkspaceChange::PathChanged(path) => {
-                match workspace.stat(path).await {
+                let state = match workspace.stat(path).await {
                     Ok(Some(info)) if info.entry_type() == EntryType::Directory => {
                         semantic.forget_file_revisions_below(path);
+                        PathWatchState::Directory
                     }
-                    Ok(Some(info)) => semantic.forget_stale_file_revision(path, Some(&info)),
+                    Ok(Some(info)) => {
+                        semantic.forget_stale_file_revision(path, Some(&info));
+                        PathWatchState::File
+                    }
                     Ok(None) | Err(WorkspaceError::NotFound) => {
                         semantic.forget_file_revisions_below(path);
+                        PathWatchState::Missing
                     }
                     Err(error) => return Err(error.into()),
-                }
-                if source_kind(path).is_some() {
-                    self.rescan_semantic(&workspace, &semantic, Some(vec![path.clone()]))
-                        .await?;
-                } else if is_media_path(path) {
-                    let change = semantic.touch_snapshot();
-                    self.publish_snapshot_change(&semantic, &change, vec![path.clone()]);
+                };
+                let known = || {
+                    semantic
+                        .snapshot_state()
+                        .sources
+                        .keys()
+                        .cloned()
+                        .collect::<Vec<_>>()
+                };
+                match state {
+                    PathWatchState::Directory => {
+                        let paths = source_paths_below(&workspace, &known(), path).await?;
+                        if !paths.is_empty() {
+                            self.rescan_semantic(&workspace, &semantic, Some(paths))
+                                .await?;
+                        }
+                    }
+                    PathWatchState::File => {
+                        if source_kind(path).is_some() {
+                            self.rescan_semantic(&workspace, &semantic, Some(vec![path.clone()]))
+                                .await?;
+                        } else if is_media_path(path) {
+                            let change = semantic.touch_snapshot();
+                            self.publish_snapshot_change(&semantic, &change, vec![path.clone()]);
+                        }
+                    }
+                    PathWatchState::Missing => {
+                        if source_kind(path).is_some() {
+                            self.rescan_semantic(&workspace, &semantic, Some(vec![path.clone()]))
+                                .await?;
+                        } else {
+                            let paths = source_paths_below(&workspace, &known(), path).await?;
+                            if !paths.is_empty() {
+                                self.rescan_semantic(&workspace, &semantic, Some(paths))
+                                    .await?;
+                            } else if is_media_path(path) {
+                                let change = semantic.touch_snapshot();
+                                self.publish_snapshot_change(
+                                    &semantic,
+                                    &change,
+                                    vec![path.clone()],
+                                );
+                            }
+                        }
+                    }
                 }
             }
             WorkspaceChange::RescanRequired => {
@@ -2802,15 +2884,17 @@ impl AppHandle {
             from: RenameSubject::Canvas(canvas),
             to,
         } = &request
+            && let Err(error) = semantic
+                .update_local_state(&workspace, |state| {
+                    state.rename_canvas(canvas.as_str(), to.as_str());
+                    Ok(())
+                })
+                .await
         {
-            let mut state = semantic.local_state();
-            state.rename_canvas(canvas.as_str(), to.as_str());
-            if let Err(error) = semantic.save_local_state(&workspace, state).await {
-                logging::warn!(
-                    error.code = %error.code(),
-                    "canvas local state rekey failed"
-                );
-            }
+            logging::warn!(
+                error.code = %error.code(),
+                "canvas local state rekey failed"
+            );
         }
         Ok(result)
     }
@@ -4159,6 +4243,51 @@ pub(crate) fn source_kind(path: &WorkspacePath) -> Option<SemanticSourceKind> {
     }
 }
 
+enum PathWatchState {
+    Directory,
+    File,
+    Missing,
+}
+
+fn is_source_directory(path: &WorkspacePath) -> bool {
+    let text = path.as_str();
+    SOURCE_DIRECTORIES.iter().any(|directory| {
+        text.strip_prefix(*directory)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+    })
+}
+
+async fn source_paths_below(
+    workspace: &Workspace,
+    known: &[String],
+    directory: &WorkspacePath,
+) -> Result<Vec<WorkspacePath>, AppError> {
+    let prefix = format!("{}/", directory.as_str());
+    let mut paths = known
+        .iter()
+        .filter(|path| path.starts_with(prefix.as_str()))
+        .filter_map(|path| WorkspacePath::parse(path.as_str()).ok())
+        .collect::<Vec<_>>();
+    if !is_source_directory(directory) {
+        return Ok(paths);
+    }
+    let mut queue = vec![(directory.clone(), 0_u32)];
+    while let Some((current, depth)) = queue.pop() {
+        if depth > MAXIMUM_SOURCE_DEPTH {
+            continue;
+        }
+        let entries = match workspace.list(&current).await {
+            Ok(entries) => entries,
+            Err(WorkspaceError::NotFound | WorkspaceError::UnsupportedEntry) => continue,
+            Err(error) => return Err(error.into()),
+        };
+        collect_entries(entries, depth, &mut paths, &mut queue);
+    }
+    paths.sort_by(|left, right| left.as_str().cmp(right.as_str()));
+    paths.dedup();
+    Ok(paths)
+}
+
 async fn discover_paths(workspace: &Workspace) -> Result<Vec<WorkspacePath>, AppError> {
     let mut paths = Vec::new();
     let manifest = WorkspacePath::parse(MANIFEST_PATH_TEXT)?;
@@ -4355,6 +4484,36 @@ mod tests {
         let bounded = bounded_description(&description);
         assert!(bounded.len() <= 512);
         assert!(bounded.is_char_boundary(bounded.len()));
+    }
+
+    #[tokio::test]
+    async fn directory_changes_scan_the_whole_subtree() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir_all(directory.path().join("entities/moved")).expect("entities");
+        std::fs::write(
+            directory.path().join("entities/moved/a.xml"),
+            b"<entity id=\"a\"/>",
+        )
+        .expect("entity");
+        std::fs::write(
+            directory.path().join("entities/moved/notes.txt"),
+            b"ignored",
+        )
+        .expect("text");
+        let root = WorkspaceRoot::open(directory.path()).await.expect("root");
+        let workspace = Workspace::new(root);
+        let known = vec!["entities/moved/gone.xml".to_owned()];
+        let changed = WorkspacePath::parse("entities").expect("path");
+        let paths = source_paths_below(&workspace, &known, &changed)
+            .await
+            .expect("subtree paths");
+        assert_eq!(
+            paths,
+            vec![
+                WorkspacePath::parse("entities/moved/a.xml").expect("path"),
+                WorkspacePath::parse("entities/moved/gone.xml").expect("path"),
+            ]
+        );
     }
 
     #[test]

@@ -62,11 +62,41 @@ async fn personalization_documents_round_trip_and_enforce_limits() {
         .expect("agents kept");
     assert_eq!(agents.content(), text);
 
-    std::fs::write(temp.path().join("data/AGENTS.md"), [0xC3, 0x28]).expect("bad utf8");
+    std::fs::write(temp.path().join("user/AGENTS.md"), [0xC3, 0x28]).expect("bad utf8");
     let error = handle
         .personalization_document(PersonalizationDocument::Agents)
         .await
         .expect_err("invalid utf8");
     assert_eq!(error.code().as_str(), "app.invalid_utf8");
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn delete_local_memory_removes_the_document_and_global_entries() {
+    let temp = tempfile::tempdir().expect("temp");
+    let (mut app, handle) = common::start_app(&temp).await;
+    let data = temp.path().join("data");
+    let entries = data.join("memories/entries");
+    std::fs::create_dir_all(&entries).expect("entries");
+    std::fs::write(entries.join("tone.md"), "global entry").expect("entry");
+    std::fs::write(data.join("memories/memory.md"), "document").expect("document");
+    std::fs::create_dir_all(temp.path().join("project/.openflow/memories"))
+        .expect("project memories");
+    std::fs::write(
+        temp.path().join("project/.openflow/memories/hero.md"),
+        "project entry",
+    )
+    .expect("project entry");
+
+    handle.delete_local_memory().await.expect("delete memory");
+
+    assert!(!data.join("memories/memory.md").exists());
+    assert!(!entries.join("tone.md").exists());
+    assert!(
+        temp.path()
+            .join("project/.openflow/memories/hero.md")
+            .exists(),
+        "project-scoped memory stays"
+    );
     app.shutdown().await.expect("shutdown");
 }

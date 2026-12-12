@@ -42,6 +42,8 @@ pub use creative_workflow::{
     AudioFirstPlan, BudgetedMatrixPlan, CascadeRerunDispatch, CreativeWorkflowService,
     MatrixShootDispatchResult, NleExportFormat, ScratchAudioTrack,
 };
+#[cfg(feature = "test-support")]
+pub use pose_studio::PoseExportGate;
 pub use pose_studio::{
     LoadedPoseDocument, PoseAdoptionReceipt, PoseAdoptionRequest, PoseDragOutcome,
     PosePreviewOutput,

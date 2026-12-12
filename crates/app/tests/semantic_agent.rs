@@ -480,9 +480,14 @@ async fn read_skill_batches_builtins_reads_references_and_blocks_traversal() {
     assert!(recorded[1].contains("Entity XML Protocol"));
     assert!(recorded[1].contains("Generation Node XML Protocol"));
     assert!(recorded[1].contains("Project workflow override."));
-    assert!(recorded[2].contains("The user is a beginner who does not understand production."));
+    assert!(recorded[2].contains("missing"));
+    assert!(
+        recorded[2].contains("workflow"),
+        "the project workflow reference stays missing instead of using the builtin reference"
+    );
+    assert!(!recorded[2].contains("The user is a beginner who does not understand production."));
     assert!(recorded[3].contains("./references/responseStyle.md"));
-    assert!(recorded[3].contains("The user is a beginner who does not understand production."));
+    assert!(!recorded[3].contains("The user is a beginner who does not understand production."));
     assert!(recorded[4].contains("../escape"));
     assert!(recorded[5].contains("../../escape.md"));
     app.shutdown().await.expect("shutdown");

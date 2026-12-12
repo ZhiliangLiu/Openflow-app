@@ -79,6 +79,7 @@ impl StagedProject {
         if cancel.is_cancelled() {
             return Err(WorkspaceError::Cancelled);
         }
+        self.destination.ensure_no_committed_record()?;
         let _guard = match self.destination.lock_structure(&[&self.target]) {
             Err(WorkspaceError::NotFound | WorkspaceError::UnsupportedEntry) => {
                 return Err(WorkspaceError::Conflict);
@@ -537,6 +538,7 @@ fn stage_archive(
         return Err(WorkspaceError::Cancelled);
     }
     let (parent, target_leaf, _) = workspace.resolve_parent(target)?;
+    workspace.ensure_no_committed_record()?;
     if parent.inspect(&target_leaf)?.is_some() {
         return Err(WorkspaceError::AlreadyExists);
     }

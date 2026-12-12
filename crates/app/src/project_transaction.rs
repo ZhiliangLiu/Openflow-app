@@ -545,14 +545,14 @@ pub(crate) struct UndoStack {
 }
 
 impl UndoStack {
-    pub(crate) fn record(&mut self, files: Vec<StepFile>) {
+    pub(crate) fn record(&mut self, transaction: &str, files: Vec<StepFile>) {
         if files.is_empty() {
             return;
         }
         self.redo_bytes = 0;
         self.redo.clear();
         self.push_undo(UndoStep {
-            id: TransactionId::new().as_str().to_owned(),
+            id: transaction.to_owned(),
             segments: vec![files],
         });
     }
@@ -1402,6 +1402,37 @@ impl WorkingSet {
         } else {
             (file.path.clone(), moved_from.clone())
         };
+        if file.after.is_none()
+            && !is_semantic_source_path(&from)
+            && !is_semantic_source_path(&to)
+            && !self.is_path_staged(&from)
+            && !self.is_path_staged(&to)
+        {
+            let Some(expected) = file.after_revision.clone() else {
+                return Err(self.conflict(&from));
+            };
+            let cancel = CancellationToken::new();
+            match self
+                .workspace
+                .digest_file_checked(&from, Some(&expected), &cancel)
+                .await
+            {
+                Ok(_) => {}
+                Err(
+                    WorkspaceError::NotFound
+                    | WorkspaceError::Conflict
+                    | WorkspaceError::FileChanged,
+                ) => return Err(self.conflict(&from)),
+                Err(error) => return Err(error.into()),
+            }
+            match self.workspace.stat(&to).await {
+                Ok(Some(_)) => return Err(self.conflict(&to)),
+                Ok(None) | Err(WorkspaceError::NotFound) => {}
+                Err(error) => return Err(error.into()),
+            }
+            self.movements.push(Movement { from, to, expected });
+            return Ok(());
+        }
         self.load(&from).await?;
         self.load(&to).await?;
         let source = self.file(&from)?.current.clone();
@@ -2052,13 +2083,27 @@ impl AppHandle {
 
     pub async fn undo_project(&self) -> Result<Option<TransactionReceipt>, AppError> {
         let handle = self.clone();
-        self.on_runtime(async move { handle.history_inner(false).await })
+        self.on_runtime(async move { handle.history_inner(false, None).await })
             .await
+    }
+
+    pub async fn undo_project_transaction(
+        &self,
+        epoch: ProjectEpoch,
+        transaction: TransactionId,
+    ) -> Result<Option<TransactionReceipt>, AppError> {
+        let handle = self.clone();
+        self.on_runtime(async move {
+            handle
+                .history_inner(false, Some((epoch, transaction)))
+                .await
+        })
+        .await
     }
 
     pub async fn redo_project(&self) -> Result<Option<TransactionReceipt>, AppError> {
         let handle = self.clone();
-        self.on_runtime(async move { handle.history_inner(true).await })
+        self.on_runtime(async move { handle.history_inner(true, None).await })
             .await
     }
 
@@ -2126,6 +2171,7 @@ impl AppHandle {
         if semantic.identity_changed() {
             return Err(app_error("project_model.manifest.identity_changed"));
         }
+        self.ensure_writable(&workspace, &cancel).await?;
         semantic.history.note_activity();
         let record_history = edit.records_history();
         let transaction = TransactionId::new();
@@ -2186,6 +2232,9 @@ impl AppHandle {
             .ok_or_else(|| AgentEditError::Error(app_error("app.semantic_transaction_invalid")))?;
         let (project_id, workspace, semantic) = self
             .transaction_target(Some(&epoch))
+            .map_err(AgentEditError::Error)?;
+        self.ensure_writable(&workspace, &cancel)
+            .await
             .map_err(AgentEditError::Error)?;
         let transaction = TransactionId::new();
         let expected_manifest = semantic.manifest();
@@ -2330,6 +2379,9 @@ impl AppHandle {
         turn: Option<&AgentTurnKey>,
     ) -> Result<(TransactionReceipt, Arc<crate::semantic::SemanticSnapshot>), AgentEditError> {
         semantic.history.note_activity();
+        self.ensure_writable(workspace, cancel)
+            .await
+            .map_err(AgentEditError::Error)?;
         let transaction = TransactionId::new();
         let expected_manifest = semantic.manifest();
         let mut working = WorkingSet::new(workspace.clone());
@@ -2386,11 +2438,29 @@ impl AppHandle {
         Ok((receipt, outcome.snapshot))
     }
 
-    async fn history_inner(&self, redo: bool) -> Result<Option<TransactionReceipt>, AppError> {
-        let (project_id, workspace, semantic) = self.transaction_target(None)?;
+    async fn history_inner(
+        &self,
+        redo: bool,
+        expected: Option<(ProjectEpoch, TransactionId)>,
+    ) -> Result<Option<TransactionReceipt>, AppError> {
+        let (project_id, workspace, semantic) =
+            self.transaction_target(expected.as_ref().map(|(epoch, _)| epoch))?;
         let _lane = semantic.lane.lock().await;
+        self.validate_epoch(&semantic, expected.as_ref().map(|(epoch, _)| epoch))?;
         if semantic.identity_changed() {
             return Err(app_error("project_model.manifest.identity_changed"));
+        }
+        self.ensure_writable(&workspace, &CancellationToken::new())
+            .await?;
+        if let Some((_, transaction)) = &expected {
+            let head = if redo {
+                semantic.redo_step()
+            } else {
+                semantic.undo_step()
+            };
+            if head.as_ref().map(|step| step.id.as_str()) != Some(transaction.as_str()) {
+                return Err(app_error("project_model.undo_stale"));
+            }
         }
         semantic.history.note_activity();
         let step = if redo {
@@ -2472,6 +2542,17 @@ impl AppHandle {
             can_undo: outcome.can_undo,
             can_redo: outcome.can_redo,
         }))
+    }
+
+    async fn ensure_writable(
+        &self,
+        workspace: &Workspace,
+        cancel: &CancellationToken,
+    ) -> Result<(), AppError> {
+        if workspace.pending_recovery(cancel).await? {
+            return Err(app_error("project_model.recovery_required"));
+        }
+        Ok(())
     }
 
     pub(crate) fn transaction_target(
@@ -2923,6 +3004,9 @@ async fn publish_failure(
     cancel: &CancellationToken,
 ) -> ApplyFailure {
     match error {
+        WorkspaceError::RecoveryRequired => {
+            ApplyFailure::Error(app_error("project_model.recovery_required"))
+        }
         WorkspaceError::Conflict | WorkspaceError::AlreadyExists => {
             for mutation in mutations {
                 match latest_mutation_conflict(working, mutation, cancel).await {
@@ -3107,10 +3191,10 @@ mod tests {
             moved_from: None,
         };
         let mut stack = UndoStack::default();
-        stack.record(vec![step(oversized)]);
+        stack.record("transaction-oversized", vec![step(oversized)]);
         assert!(!stack.can_undo());
         let small: Arc<[u8]> = Arc::from(vec![0_u8; 16]);
-        stack.record(vec![step(small)]);
+        stack.record("transaction-small", vec![step(small)]);
         assert!(stack.can_undo());
     }
 

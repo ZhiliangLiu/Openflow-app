@@ -1,15 +1,23 @@
 use std::collections::BTreeMap;
 
 use app::{
-    AudioFirstPlan, BudgetedMatrixPlan, CreativeWorkflowService, NleExportFormat, ScratchAudioTrack,
+    AssetType, AudioFirstPlan, BudgetedMatrixPlan, CandidateTake, CandidateTakePreview,
+    CreativeWorkflowService, MediaType, NleExportFormat, ScratchAudioTrack,
 };
 use project_model::{
     AdoptedDigestRecord, AnnotationCategory, BudgetStatus, CanvasSelectionPrompt, ContinuityReport,
-    EntityContactSheet, LightboxTake, MatrixShootSpec, NormalizedRect, ProjectBudgetLedger,
-    RoughCutTimeline, ScriptCanvasLinkIndex, SemanticSnapshot, ShotMediaOverlay,
-    StalenessExplanation, SymbolCategory, SymbolId, TakeAnnotation, TakeLightboxSession,
-    TriageCommand,
+    EntityContactSheet, LightboxTake, MatrixAxis, MatrixModelOption, MatrixShootSpec,
+    NormalizedRect, ProjectBudgetLedger, RoughCutTimeline, ScriptCanvasLinkIndex, SemanticSnapshot,
+    ShotMediaOverlay, StalenessExplanation, SubgraphRecipe, SymbolCategory, SymbolId,
+    TakeAnnotation, TakeDecision, TakeLightboxSession, TriageCommand,
 };
+use rust_i18n::t;
+
+const DEFAULT_SHOT_DURATION_MS: u64 = 3_000;
+const DEFAULT_MATRIX_CELL_COST_CENTS: u64 = 100;
+pub const AUDIO_FIRST_PADDING_MS: u64 = 300;
+pub const AUDIO_FIRST_MIN_SHOT_MS: u64 = 1_000;
+pub const AUDIO_FIRST_MAX_SHOT_MS: u64 = 8_000;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum CreativeStudioDrawer {
@@ -68,6 +76,21 @@ impl CanvasInlinePromptState {
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ContinuityContext {
+    pub reference_media_path: Option<String>,
+    pub expected_aspect_ratio: Option<(u32, u32)>,
+    pub reference_entity: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct RecipeValidationIssue {
+    pub param: Option<String>,
+    pub code: String,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct CreativeStudioState {
     pub active_drawer: CreativeStudioDrawer,
@@ -75,6 +98,7 @@ pub struct CreativeStudioState {
     pub rough_cut: Option<RoughCutTimeline>,
     pub selected_cut_index: Option<usize>,
     pub lightbox: Option<TakeLightboxSession>,
+    pub lightbox_loading: bool,
     pub matrix_plan: Option<BudgetedMatrixPlan>,
     pub contact_sheet: Option<EntityContactSheet>,
     pub audio_first: Option<AudioFirstPlan>,
@@ -82,8 +106,14 @@ pub struct CreativeStudioState {
     pub highlighted_canvas_nodes: Vec<String>,
     pub staleness_by_node: BTreeMap<String, StalenessExplanation>,
     pub continuity_by_take: BTreeMap<String, ContinuityReport>,
+    pub continuity_context: ContinuityContext,
+    pub adoption_in_flight: Option<String>,
+    pub adoption_error: Option<(String, String)>,
     pub budget_ledger: ProjectBudgetLedger,
-    pub subgraph_recipes: Vec<project_model::SubgraphRecipe>,
+    pub subgraph_recipes: Vec<SubgraphRecipe>,
+    pub active_recipe: Option<String>,
+    pub recipe_param_values: BTreeMap<String, String>,
+    pub recipe_issues: Vec<RecipeValidationIssue>,
     pub active_matrix_spec: Option<MatrixShootSpec>,
     pub pin_to_fix_zone: (u8, u8),
     pub pin_to_fix_note: String,
@@ -97,9 +127,83 @@ impl CreativeStudioState {
         Self::default()
     }
 
-    pub fn open_lightbox(&mut self, node_id: impl Into<String>, takes: Vec<LightboxTake>) {
-        self.lightbox = Some(TakeLightboxSession::new(node_id, takes));
+    pub fn open_lightbox(&mut self, node_id: impl Into<String>, mut takes: Vec<LightboxTake>) {
+        let node_id = node_id.into();
+        let same_node = self
+            .lightbox
+            .as_ref()
+            .is_some_and(|session| session.node_id == node_id);
+        let previous_active_take = if let Some(previous) = self
+            .lightbox
+            .as_ref()
+            .filter(|session| session.node_id == node_id)
+        {
+            for take in &mut takes {
+                if let Some(previous_take) = previous
+                    .takes
+                    .iter()
+                    .find(|candidate| candidate.take_id == take.take_id)
+                {
+                    take.decision = previous_take.decision;
+                    take.annotations = previous_take.annotations.clone();
+                }
+            }
+            previous.active_take().map(|take| take.take_id.clone())
+        } else {
+            None
+        };
+        if !same_node {
+            self.adoption_in_flight = None;
+            self.adoption_error = None;
+        }
+        let mut session = TakeLightboxSession::new(node_id, takes);
+        if let Some(take_id) = previous_active_take
+            && let Some(index) = session
+                .takes
+                .iter()
+                .position(|take| take.take_id == take_id)
+        {
+            session.active_index = index;
+        }
+        self.lightbox = Some(session);
+        self.lightbox_loading = false;
         self.active_drawer = CreativeStudioDrawer::LightboxTriage;
+    }
+
+    pub fn set_continuity_context(&mut self, context: ContinuityContext) {
+        self.continuity_context = context;
+    }
+
+    pub fn begin_take_adoption(&mut self, take_id: &str) {
+        self.adoption_in_flight = Some(take_id.to_owned());
+        self.adoption_error = None;
+    }
+
+    pub fn mark_take_adopted(&mut self, take_id: &str) {
+        self.adoption_in_flight = None;
+        self.adoption_error = None;
+        let Some(session) = self.lightbox.as_mut() else {
+            return;
+        };
+        for take in &mut session.takes {
+            if take.take_id == take_id {
+                take.decision = TakeDecision::Adopted;
+            } else if take.decision == TakeDecision::Adopted {
+                take.decision = TakeDecision::Shortlisted;
+            }
+        }
+        if let Some(index) = session
+            .takes
+            .iter()
+            .position(|take| take.take_id == take_id)
+        {
+            session.active_index = index;
+        }
+    }
+
+    pub fn mark_take_adoption_failed(&mut self, take_id: &str, message: String) {
+        self.adoption_in_flight = None;
+        self.adoption_error = Some((take_id.to_owned(), message));
     }
 
     pub fn handle_lightbox_key(&mut self, key: &str, fps: u32) -> Option<String> {
@@ -120,12 +224,6 @@ impl CreativeStudioState {
         session.apply(cmd)
     }
 
-    pub fn adopt_lightbox_slot(&mut self, index: usize) -> Option<String> {
-        let session = self.lightbox.as_mut()?;
-        session.apply(TriageCommand::FocusSlot(index));
-        session.apply(TriageCommand::AdoptActive)
-    }
-
     pub fn refresh_rough_cut(
         &mut self,
         title: impl Into<String>,
@@ -144,6 +242,49 @@ impl CreativeStudioState {
         self.selected_cut_index = tl.cut_points.first().map(|c| c.cut_index);
         self.rough_cut = Some(tl);
         self.active_drawer = CreativeStudioDrawer::RoughCutStrip;
+    }
+
+    pub fn refresh_rough_cut_from_snapshot(
+        &mut self,
+        title: impl Into<String>,
+        snapshot: &SemanticSnapshot,
+        ordered_shots: &[SymbolId],
+    ) {
+        self.refresh_rough_cut(
+            title,
+            snapshot,
+            ordered_shots,
+            &BTreeMap::new(),
+            DEFAULT_SHOT_DURATION_MS,
+        );
+    }
+
+    pub fn select_recipe(&mut self, recipe: &SubgraphRecipe) {
+        self.active_recipe = Some(recipe.id.clone());
+        self.recipe_param_values = recipe
+            .params
+            .iter()
+            .filter_map(|spec| {
+                spec.default_value
+                    .as_ref()
+                    .map(|value| (spec.key.clone(), value.clone()))
+            })
+            .collect();
+        self.recipe_issues.clear();
+    }
+
+    pub fn recipe_params(&self) -> BTreeMap<String, String> {
+        self.recipe_param_values.clone()
+    }
+
+    pub fn apply_recipe_issues(&mut self, diagnostics: &[project_model::Diagnostic]) {
+        self.recipe_issues = diagnostics
+            .iter()
+            .map(|diagnostic| RecipeValidationIssue {
+                param: diagnostic.field().map(str::to_owned),
+                code: diagnostic.code().as_str().to_owned(),
+            })
+            .collect();
     }
 
     pub fn export_active_rough_cut(&self, format: NleExportFormat) -> Option<String> {
@@ -298,10 +439,152 @@ impl CreativeStudioState {
     }
 }
 
+pub fn parse_aspect_ratio(value: &str) -> Option<(u32, u32)> {
+    let (width, height) = value.trim().split_once(':')?;
+    let width = width.trim().parse::<u32>().ok()?;
+    let height = height.trim().parse::<u32>().ok()?;
+    (width > 0 && height > 0).then_some((width, height))
+}
+
+pub fn media_asset_type(path: &str) -> AssetType {
+    let extension = path
+        .rsplit_once('.')
+        .map(|(_, extension)| extension.to_ascii_lowercase())
+        .unwrap_or_default();
+    match extension.as_str() {
+        "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "avif" => AssetType::Image,
+        "mp4" | "mov" | "mkv" | "webm" | "avi" | "m4v" => AssetType::Video,
+        "wav" | "mp3" | "flac" | "aac" | "ogg" | "m4a" => AssetType::Audio,
+        "md" | "markdown" | "txt" => AssetType::Document,
+        _ => AssetType::Other,
+    }
+}
+
+pub fn lightbox_take_from_candidate(take: &CandidateTake) -> LightboxTake {
+    let (label, media_path, duration_ms) = match take.preview() {
+        CandidateTakePreview::Media {
+            media_type,
+            mime_type,
+            duration_milliseconds,
+            ..
+        } => {
+            let kind = match media_type {
+                MediaType::Image => t!("studio.lightbox.media.image").to_string(),
+                MediaType::Video => t!("studio.lightbox.media.video").to_string(),
+                MediaType::Audio => t!("studio.lightbox.media.audio").to_string(),
+                _ => mime_type.clone(),
+            };
+            (
+                kind,
+                take.media_path().unwrap_or_default().to_owned(),
+                *duration_milliseconds,
+            )
+        }
+        CandidateTakePreview::Text { excerpt, .. } => (excerpt.clone(), String::new(), None),
+        _ => (
+            t!("studio.lightbox.media.other").to_string(),
+            String::new(),
+            None,
+        ),
+    };
+    LightboxTake {
+        take_id: take.id().to_string(),
+        label,
+        media_path,
+        duration_ms,
+        decision: TakeDecision::Pending,
+        annotations: Vec::new(),
+    }
+}
+
+pub fn continuity_context_for_node(
+    snapshot: &SemanticSnapshot,
+    node: &SymbolId,
+) -> ContinuityContext {
+    let reference_media_path = snapshot.output_media(node).map(|(path, _)| path.to_owned());
+    let expected_aspect_ratio = snapshot
+        .row(node.as_str())
+        .and_then(|row| row.generation_params())
+        .and_then(|params| params.get("aspect-ratio"))
+        .and_then(parse_aspect_ratio)
+        .or_else(|| parse_aspect_ratio(snapshot.creative_defaults().aspect_ratio()));
+    let reference_entity = snapshot
+        .dependencies(node)
+        .into_iter()
+        .find(|dependency| {
+            snapshot
+                .row(dependency.as_str())
+                .is_some_and(|row| row.category() == SymbolCategory::Entity)
+        })
+        .map(|dependency| dependency.as_str().to_owned());
+    ContinuityContext {
+        reference_media_path,
+        expected_aspect_ratio,
+        reference_entity,
+    }
+}
+
+pub fn default_matrix_spec(
+    snapshot: &SemanticSnapshot,
+    node: &SymbolId,
+) -> Option<MatrixShootSpec> {
+    let row = snapshot.row(node.as_str())?;
+    if row.category() != SymbolCategory::GenerationNode {
+        return None;
+    }
+    let base_prompt = row
+        .generation_prompt()
+        .map(str::to_owned)
+        .unwrap_or_else(|| row.display_name().to_owned());
+    let mut axes = Vec::new();
+    if let Some(params) = row.generation_params()
+        && let (Some(provider), Some(model)) = (params.provider(), params.model())
+    {
+        axes.push(MatrixAxis::Model {
+            label: t!("studio.matrix.axis.models").to_string(),
+            candidates: vec![MatrixModelOption {
+                provider: provider.to_owned(),
+                model: model.to_owned(),
+                estimated_cost_cents: DEFAULT_MATRIX_CELL_COST_CENTS,
+            }],
+        });
+    }
+    axes.push(MatrixAxis::Seed {
+        label: t!("studio.matrix.axis.seeds").to_string(),
+        seeds: vec![1, 2],
+    });
+    Some(MatrixShootSpec {
+        target_node: node.as_str().to_owned(),
+        base_prompt,
+        default_cost_cents: DEFAULT_MATRIX_CELL_COST_CENTS,
+        axes,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use project_model::TakeDecision;
+
+    fn lightbox_takes() -> Vec<LightboxTake> {
+        vec![
+            LightboxTake {
+                take_id: "t1".into(),
+                label: "Take 1".into(),
+                media_path: "results/t1.mp4".into(),
+                duration_ms: Some(4000),
+                decision: TakeDecision::Pending,
+                annotations: Vec::new(),
+            },
+            LightboxTake {
+                take_id: "t2".into(),
+                label: "Take 2".into(),
+                media_path: "results/t2.mp4".into(),
+                duration_ms: Some(4000),
+                decision: TakeDecision::Pending,
+                annotations: Vec::new(),
+            },
+        ]
+    }
 
     #[test]
     fn lightbox_key_handler_drives_triage_workflow() {
@@ -382,5 +665,99 @@ mod tests {
                 .len(),
             1
         );
+    }
+
+    #[test]
+    fn adoption_waits_for_confirmation_and_failure_keeps_take_pending() {
+        let mut studio = CreativeStudioState::new();
+        studio.open_lightbox("shot_01", lightbox_takes());
+        studio.begin_take_adoption("t1");
+        assert_eq!(studio.adoption_in_flight.as_deref(), Some("t1"));
+        assert_eq!(
+            studio.lightbox.as_ref().expect("lightbox").takes[0].decision,
+            TakeDecision::Pending
+        );
+
+        studio.mark_take_adoption_failed("t1", "adoption failed".into());
+        let session = studio.lightbox.as_ref().expect("lightbox");
+        assert_eq!(session.takes[0].decision, TakeDecision::Pending);
+        assert!(studio.adoption_in_flight.is_none());
+        assert_eq!(
+            studio
+                .adoption_error
+                .as_ref()
+                .map(|(take, _)| take.as_str()),
+            Some("t1")
+        );
+
+        studio.begin_take_adoption("t1");
+        studio.mark_take_adopted("t1");
+        let session = studio.lightbox.as_ref().expect("lightbox");
+        assert_eq!(session.takes[0].decision, TakeDecision::Adopted);
+        assert!(studio.adoption_in_flight.is_none());
+        assert!(studio.adoption_error.is_none());
+    }
+
+    #[test]
+    fn reopening_the_same_lightbox_keeps_decisions_and_annotations() {
+        let mut studio = CreativeStudioState::new();
+        let mut takes = lightbox_takes();
+        takes[1].annotations.push(TakeAnnotation {
+            id: "pin_1".into(),
+            take_id: "t2".into(),
+            timestamp_ms: None,
+            region: None,
+            category: AnnotationCategory::Artifact,
+            note: "hand".into(),
+        });
+        studio.open_lightbox("shot_01", takes);
+        studio.mark_take_adopted("t2");
+        studio.open_lightbox("shot_01", lightbox_takes());
+        let session = studio.lightbox.as_ref().expect("lightbox");
+        assert_eq!(session.takes[1].decision, TakeDecision::Adopted);
+        assert_eq!(session.takes[1].annotations.len(), 1);
+
+        studio.open_lightbox("shot_02", lightbox_takes());
+        let session = studio.lightbox.as_ref().expect("lightbox");
+        assert_eq!(session.takes[1].decision, TakeDecision::Pending);
+    }
+
+    #[test]
+    fn aspect_ratio_parsing_rejects_incomplete_values() {
+        assert_eq!(parse_aspect_ratio("16:9"), Some((16, 9)));
+        assert_eq!(parse_aspect_ratio(" 4 : 3 "), Some((4, 3)));
+        assert_eq!(parse_aspect_ratio("1080p"), None);
+        assert_eq!(parse_aspect_ratio("0:9"), None);
+        assert_eq!(parse_aspect_ratio("16"), None);
+    }
+
+    #[test]
+    fn script_cursor_sync_highlights_linked_nodes() {
+        let mut documents = BTreeMap::new();
+        documents.insert(
+            "docs/ep01.md".to_owned(),
+            "# Shot 1\nUse @{shot_01} for establishing.\n\n# Shot 2\nCut to @{shot_02#first}.\n"
+                .to_owned(),
+        );
+        let known_nodes = std::collections::BTreeSet::from(["shot_01".into(), "shot_02".into()]);
+        let mut studio = CreativeStudioState::new();
+        studio.script_canvas_index =
+            app::CreativeWorkflowService::build_script_canvas_index(&documents, &known_nodes);
+        studio.sync_from_script_cursor("docs/ep01.md", 2);
+        assert_eq!(studio.highlighted_canvas_nodes, vec!["shot_01"]);
+        let shot_two = documents["docs/ep01.md"]
+            .find("# Shot 2")
+            .expect("heading offset");
+        studio.sync_from_script_cursor("docs/ep01.md", shot_two);
+        assert_eq!(studio.highlighted_canvas_nodes, vec!["shot_02"]);
+    }
+
+    #[test]
+    fn candidate_paths_map_to_media_asset_types() {
+        assert_eq!(media_asset_type("results/take.mp4"), AssetType::Video);
+        assert_eq!(media_asset_type("results/take.PNG"), AssetType::Image);
+        assert_eq!(media_asset_type("audio/line.wav"), AssetType::Audio);
+        assert_eq!(media_asset_type("notes/brief.md"), AssetType::Document);
+        assert_eq!(media_asset_type("results/unknown"), AssetType::Other);
     }
 }

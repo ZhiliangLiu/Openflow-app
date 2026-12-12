@@ -213,7 +213,7 @@ One-sentence final check: mentally walk through shot by shot; in every shot you 
 
 Check every item before handing off each prompt. Report the result in the reply, one item per line, writing the basis for each item (for example "reference numbers: this prompt uses 1–3 consecutively, definitions consistent with the body"); write "unchecked" when unsure, do not write a vague "all passed", do not merge them into one paragraph; do not paste them into the prompt body.
 
-- [ ] The complete prompt text is saved somewhere: a shot card text node on the canvas, or a working draft file in the project directory; not only in the conversation
+- [ ] The complete prompt text is saved somewhere: a shot card note node on the canvas, or a working draft file in the project directory; not only in the conversation
 - [ ] When several prompts are written in one file, each is a complete text usable on its own: do not write "same as the previous one"
 - [ ] The description does not paste art style text and does not restate the art style (the reference image already carries the style); only when this prompt has no reference image at all, put the art style text at the beginning of the first description key (`integrated_multimodal_description` for three keys, `detailed_description` for six keys), and it must be word-for-word identical to `## Art style` in `AGENTS.md`
 - [ ] Key names, tags and fixed vocabulary are written in English as in this document, and the key order is unchanged

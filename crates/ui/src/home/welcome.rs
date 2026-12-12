@@ -11,10 +11,11 @@ use rust_i18n::t;
 use theme::{AppTheme, ResolvedMode, TypographyRole};
 
 use crate::assets::{EmptyArtScene, empty_art_path, logo_mark, welcome_art_path};
+use crate::design::generative_art::art_fallback;
 use crate::design::icons::{Concept, concept};
 use crate::design::{
-    AppMenu, AppMenuItem, ArtTone, GenerativeArt, HeroHeader, HeroHeaderVariant, InlineAlert,
-    ScrollRegion, StatusTone, action_button, typography,
+    AppMenu, AppMenuItem, ArtTone, HeroHeader, HeroHeaderVariant, InlineAlert, ScrollRegion,
+    StatusTone, action_button, typography,
 };
 use crate::format::integer;
 use crate::home::new_project::{
@@ -22,7 +23,7 @@ use crate::home::new_project::{
 };
 use crate::i18n::LocalePreference;
 use crate::layout::{HeightClass, WindowClass};
-use crate::motion::{MotionChannel, MotionDuration, MotionEasing, MotionSpring};
+use crate::motion::MotionSpring;
 use crate::shell::root::{Navigate, Route, SettingsSection};
 use crate::state::{AppState, AppStateEvent, UiPreferences};
 
@@ -35,19 +36,14 @@ const LOCALES: [LocalePreference; 3] = [
 const STEP_COUNT: usize = 3;
 const WELCOME_BANNER_ASPECT: f32 = 16.0 / 9.0;
 const WELCOME_ART_SEED: u64 = 0x0f10_2026;
+const AGENT_BANNER_ART_SEED: u64 = 0x0f10_2027;
+const PROJECT_BANNER_ART_SEED: u64 = 0x0f10_2028;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum WelcomeStep {
     Welcome,
     Model,
     Project,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum IntroStage {
-    Pending,
-    Running,
-    Done,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -89,7 +85,6 @@ pub struct WelcomeView {
     app_state: Entity<AppState>,
     prefs: Entity<UiPreferences>,
     step: WelcomeStep,
-    intro: IntroStage,
     focus: FocusHandle,
     model_query: ModelQuery,
     model_generation: u64,
@@ -127,33 +122,11 @@ impl WelcomeView {
                 | AppStateEvent::UpdateChanged => {}
             },
         );
-        let activation = cx.observe_window_activation(window, |this, window, cx| {
-            if !window.is_window_active() && this.intro != IntroStage::Done {
-                this.intro = IntroStage::Done;
-                cx.notify();
-            }
-        });
-        let intro = if !window.is_window_active() || cx.reduce_motion() {
-            IntroStage::Done
-        } else {
-            let weak = cx.weak_entity();
-            window.defer(cx, move |_, cx| {
-                if let Some(view) = weak.upgrade() {
-                    view.update(cx, |view, cx| {
-                        if view.intro == IntroStage::Pending {
-                            view.intro = IntroStage::Running;
-                            cx.notify();
-                        }
-                    });
-                }
-            });
-            IntroStage::Pending
-        };
+        let activation = cx.observe_window_activation(window, |_, _, cx| cx.notify());
         let mut view = Self {
             app_state,
             prefs,
             step: WelcomeStep::Welcome,
-            intro,
             focus: cx.focus_handle(),
             model_query: ModelQuery::Pending,
             model_generation: 0,
@@ -197,7 +170,6 @@ impl WelcomeView {
                         && advances_to_project(&view.model_query)
                     {
                         view.step = WelcomeStep::Project;
-                        view.intro = IntroStage::Done;
                     }
                     cx.notify();
                 });
@@ -214,7 +186,6 @@ impl WelcomeView {
     }
 
     fn next_step(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.intro = IntroStage::Done;
         match skip_target(self.step) {
             Some(step) => {
                 self.step = step;
@@ -226,7 +197,6 @@ impl WelcomeView {
     }
 
     fn previous_step(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.intro = IntroStage::Done;
         if let Some(step) = back_target(self.step) {
             self.step = step;
             window.focus(&self.focus, cx);
@@ -235,7 +205,6 @@ impl WelcomeView {
     }
 
     fn continue_last_project(&mut self, cx: &mut Context<Self>) {
-        self.intro = IntroStage::Done;
         let Some(project) = self.app_state.read(cx).projects().first().cloned() else {
             return;
         };
@@ -255,44 +224,7 @@ impl WelcomeView {
 
     fn configure_model(&mut self, cx: &mut Context<Self>) {
         self.returning_from_settings = true;
-        self.intro = IntroStage::Done;
         cx.emit(Navigate(Route::Settings(SettingsSection::TextModels)));
-    }
-
-    fn intro_opacity(&self, window: &mut Window, cx: &mut Context<Self>) -> f32 {
-        match self.intro {
-            IntroStage::Done => 1.0,
-            IntroStage::Pending => {
-                if !window.is_window_active() || cx.reduce_motion() {
-                    1.0
-                } else {
-                    crate::motion::transition(
-                        "welcome-intro-opacity",
-                        0.0_f32,
-                        MotionDuration::Normal,
-                        MotionEasing::Enter,
-                        MotionChannel::Opacity,
-                        window,
-                        cx,
-                    )
-                }
-            }
-            IntroStage::Running => {
-                if !window.is_window_active() || cx.reduce_motion() {
-                    1.0
-                } else {
-                    crate::motion::transition(
-                        "welcome-intro-opacity",
-                        1.0_f32,
-                        MotionDuration::Normal,
-                        MotionEasing::Enter,
-                        MotionChannel::Opacity,
-                        window,
-                        cx,
-                    )
-                }
-            }
-        }
     }
 
     fn language_menu(&self, cx: &Context<Self>) -> impl IntoElement {
@@ -359,7 +291,6 @@ impl WelcomeView {
         } else {
             viewport.height * 0.2
         };
-        let opacity = self.intro_opacity(window, cx);
         let last_project = self.app_state.read(cx).projects().first().cloned();
         let mut actions = h_flex()
             .flex_wrap()
@@ -405,8 +336,7 @@ impl WelcomeView {
                     .variant(HeroHeaderVariant::Hero)
                     .subtitle(t!("projects.welcome.body"))
                     .child(actions),
-            )
-            .opacity(opacity);
+            );
         if compact {
             div().w_full().min_h_0().child(content).into_any_element()
         } else {
@@ -454,7 +384,10 @@ impl WelcomeView {
             .child(
                 img(empty_art_path(EmptyArtScene::Agent, theme.mode))
                     .object_fit(ObjectFit::Cover)
-                    .size_full(),
+                    .size_full()
+                    .with_loading(move || art_fallback(AGENT_BANNER_ART_SEED, ArtTone::Soft))
+                    .with_fallback(move || art_fallback(AGENT_BANNER_ART_SEED, ArtTone::Soft))
+                    .id("welcome-model-banner"),
             );
         let mut body = v_flex()
             .w_full()
@@ -534,7 +467,10 @@ impl WelcomeView {
             .child(
                 img(empty_art_path(EmptyArtScene::Projects, theme.mode))
                     .object_fit(ObjectFit::Cover)
-                    .size_full(),
+                    .size_full()
+                    .with_loading(move || art_fallback(PROJECT_BANNER_ART_SEED, ArtTone::Soft))
+                    .with_fallback(move || art_fallback(PROJECT_BANNER_ART_SEED, ArtTone::Soft))
+                    .id("welcome-project-banner"),
             );
         v_flex()
             .w_full()
@@ -651,37 +587,10 @@ impl Render for WelcomeView {
                             })),
                     ),
             );
-        let raw_body = match self.step {
+        let body: AnyElement = match self.step {
             WelcomeStep::Welcome => self.welcome_step(window, cx),
             WelcomeStep::Model => self.model_step(window, cx),
             WelcomeStep::Project => self.project_step(window, cx),
-        };
-        let animate_step = self.step != WelcomeStep::Welcome && !cx.reduce_motion() && {
-            let active = window.is_window_active();
-            let key = ElementId::Name(format!("welcome-step-latch-{step_index}").into());
-            *window.use_keyed_state(key, cx, |_, _| active).read(cx)
-        };
-        let body: AnyElement = if animate_step {
-            let enter_easing = crate::motion::easing(MotionEasing::Enter, cx);
-            let distance = theme.style.motion.distance_short;
-            div()
-                .w_full()
-                .child(raw_body)
-                .with_animation(
-                    ElementId::Name(format!("welcome-step-enter-{step_index}").into()),
-                    Animation::new(theme.style.motion.normal)
-                        .with_easing(move |progress| enter_easing.sample(progress)),
-                    move |element, delta| {
-                        let delta = delta.clamp(0.0, 1.0);
-                        element
-                            .relative()
-                            .top(distance * (1.0 - delta))
-                            .opacity(delta)
-                    },
-                )
-                .into_any_element()
-        } else {
-            raw_body
         };
         let footer = (self.step != WelcomeStep::Welcome).then(|| {
             h_flex()
@@ -740,24 +649,16 @@ impl Render for WelcomeView {
 }
 
 fn welcome_art(mode: ResolvedMode) -> impl IntoElement {
-    div()
-        .relative()
-        .size_full()
-        .child(
-            div()
-                .absolute()
-                .inset_0()
-                .child(GenerativeArt::new(WELCOME_ART_SEED).tone(ArtTone::Vivid)),
-        )
-        .child(welcome_photo(mode))
+    div().relative().size_full().child(welcome_photo(mode))
 }
 
 fn welcome_photo(mode: ResolvedMode) -> impl IntoElement {
-    div().absolute().inset_0().child(
-        img(welcome_art_path(mode))
-            .object_fit(ObjectFit::Cover)
-            .size_full(),
-    )
+    img(welcome_art_path(mode))
+        .object_fit(ObjectFit::Cover)
+        .size_full()
+        .with_loading(move || art_fallback(WELCOME_ART_SEED, ArtTone::Vivid))
+        .with_fallback(move || art_fallback(WELCOME_ART_SEED, ArtTone::Vivid))
+        .id("welcome-art-photo")
 }
 
 #[cfg(test)]

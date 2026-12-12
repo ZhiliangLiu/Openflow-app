@@ -22,6 +22,7 @@ use crate::design::{
     typography,
 };
 use crate::format;
+use crate::motion::{self, MotionChannel, MotionDuration, MotionEasing};
 use crate::workspace::semantic_library::SemanticLibraryDrag;
 
 pub const COMPOSER_MIN_ROWS: usize = 1;
@@ -121,6 +122,18 @@ struct AtTrigger {
     kind: AtTriggerKind,
     query: String,
     range: Range<usize>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum MentionContext {
+    Trigger(AtTrigger),
+    Completion(Range<usize>),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct RemoteMentionRequest {
+    trigger: AtTrigger,
+    scope: app::MentionScope,
 }
 
 fn is_trigger_boundary(ch: char) -> bool {
@@ -288,11 +301,13 @@ pub struct Composer {
     pending_mentions: Vec<PendingMention>,
     active_scope: Option<app::MentionScope>,
     mention_request_id: u64,
-    remote_range: Range<usize>,
+    mention_context: Option<MentionContext>,
+    remote_request: Option<RemoteMentionRequest>,
     running: bool,
     models: Vec<ComposerModel>,
     selected_model: Option<usize>,
     context_usage: Option<app::ContextUsage>,
+    input_height: Option<Pixels>,
     _input_subscription: Option<Subscription>,
 }
 
@@ -338,11 +353,13 @@ impl Composer {
             pending_mentions: Vec::new(),
             active_scope: None,
             mention_request_id: 0,
-            remote_range: 0..0,
+            mention_context: None,
+            remote_request: None,
             running: false,
             models: Vec::new(),
             selected_model: None,
             context_usage: None,
+            input_height: None,
             _input_subscription: input_subscription,
         }
     }
@@ -423,6 +440,35 @@ impl Composer {
         self.mention_request_id = self.mention_request_id.wrapping_add(1);
         self.mention.clear();
         self.active_scope = None;
+        self.mention_context = None;
+        self.remote_request = None;
+    }
+
+    fn current_mention_context(&self, cx: &App) -> Option<MentionContext> {
+        let input = self.input.as_ref()?;
+        let caret = input.read(cx).caret_source()?;
+        if caret.in_code() {
+            return None;
+        }
+        if let Some(trigger) = parse_at_trigger(caret.text(), caret.offset()) {
+            return Some(MentionContext::Trigger(trigger));
+        }
+        let snapshot = self.snapshot.as_ref()?;
+        let result = completion(snapshot.core(), caret.text(), caret.offset());
+        if result.candidates().is_empty() {
+            return None;
+        }
+        Some(MentionContext::Completion(result.range().clone()))
+    }
+
+    fn mention_is_current(&self, cx: &App) -> bool {
+        if self.remote_request.is_some() {
+            return false;
+        }
+        match &self.mention_context {
+            Some(context) => self.current_mention_context(cx).as_ref() == Some(context),
+            None => true,
+        }
     }
 
     fn remove_pending_mention(&mut self, key: &str, cx: &mut Context<Self>) {
@@ -449,6 +495,16 @@ impl Composer {
         if request_id != self.mention_request_id {
             return;
         }
+        let Some(remote) = self.remote_request.clone() else {
+            return;
+        };
+        if self.active_scope.as_ref() != Some(&remote.scope) {
+            return;
+        }
+        let current = self.current_mention_context(cx);
+        if current != Some(MentionContext::Trigger(remote.trigger.clone())) {
+            return;
+        }
         let candidates: Vec<MentionCandidate> = items
             .iter()
             .filter_map(MentionCandidate::from_app_candidate)
@@ -456,27 +512,36 @@ impl Composer {
         let breadcrumb = self.active_scope.as_ref().map(scope_breadcrumb);
         if candidates.is_empty() {
             self.mention.clear();
+            self.mention_context = None;
         } else {
-            self.mention
-                .refresh_with_breadcrumb(candidates, self.remote_range.clone(), breadcrumb);
+            self.mention.refresh_with_breadcrumb(
+                candidates,
+                remote.trigger.range.clone(),
+                breadcrumb,
+            );
+            self.mention_context = Some(MentionContext::Trigger(remote.trigger));
         }
+        self.remote_request = None;
         cx.notify();
     }
 
     fn request_remote_mentions(
         &mut self,
+        trigger: &AtTrigger,
         scope: app::MentionScope,
-        text: String,
-        range: Range<usize>,
         cx: &mut Context<Self>,
     ) {
         self.mention_request_id = self.mention_request_id.wrapping_add(1);
-        self.remote_range = range;
+        self.mention_context = None;
+        self.remote_request = Some(RemoteMentionRequest {
+            trigger: trigger.clone(),
+            scope: scope.clone(),
+        });
         let request_id = self.mention_request_id;
         cx.emit(ComposerEvent::QueryMentions {
             request_id,
             scope,
-            text,
+            text: trigger.query.clone(),
         });
     }
 
@@ -496,6 +561,7 @@ impl Composer {
             cx.notify();
             return;
         }
+        self.remote_request = None;
         if let Some(trigger) = parse_at_trigger(caret.text(), caret.offset()) {
             match trigger.kind {
                 AtTriggerKind::Templates => {
@@ -512,9 +578,10 @@ impl Composer {
                     } else {
                         self.mention.refresh_with_breadcrumb(
                             candidates,
-                            trigger.range,
+                            trigger.range.clone(),
                             Some(scope_breadcrumb(&app::MentionScope::Templates)),
                         );
+                        self.mention_context = Some(MentionContext::Trigger(trigger));
                     }
                     cx.notify();
                     return;
@@ -527,7 +594,7 @@ impl Composer {
                         _ => app::MentionScope::ProjectCanvases,
                     };
                     self.active_scope = Some(scope.clone());
-                    self.request_remote_mentions(scope, trigger.query, trigger.range, cx);
+                    self.request_remote_mentions(&trigger, scope, cx);
                     return;
                 }
                 AtTriggerKind::Assets => {
@@ -542,7 +609,7 @@ impl Composer {
                         },
                     };
                     self.active_scope = Some(scope.clone());
-                    self.request_remote_mentions(scope, trigger.query, trigger.range, cx);
+                    self.request_remote_mentions(&trigger, scope, cx);
                     return;
                 }
                 AtTriggerKind::Unified => {
@@ -567,8 +634,10 @@ impl Composer {
                         unified_candidates(&symbols, &template_matches, trigger.query.is_empty());
                     if candidates.is_empty() {
                         self.mention.clear();
+                        self.mention_context = None;
                     } else {
-                        self.mention.refresh(candidates, trigger.range);
+                        self.mention.refresh(candidates, trigger.range.clone());
+                        self.mention_context = Some(MentionContext::Trigger(trigger));
                     }
                     cx.notify();
                     return;
@@ -579,15 +648,18 @@ impl Composer {
         self.active_scope = None;
         let Some(snapshot) = self.snapshot.clone() else {
             self.mention.clear();
+            self.mention_context = None;
             cx.notify();
             return;
         };
         let result = completion(snapshot.core(), caret.text(), caret.offset());
         if result.candidates().is_empty() {
             self.mention.clear();
+            self.mention_context = None;
         } else {
             self.mention
                 .refresh(result.candidates().to_vec(), result.range().clone());
+            self.mention_context = Some(MentionContext::Completion(result.range().clone()));
         }
         cx.notify();
     }
@@ -598,6 +670,11 @@ impl Composer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !self.mention_is_current(cx) {
+            self.dismiss_mention();
+            cx.notify();
+            return;
+        }
         let Some(input) = self.input.clone() else {
             return;
         };
@@ -620,6 +697,11 @@ impl Composer {
         let Some(candidate) = self.mention.selected().cloned() else {
             return;
         };
+        if !self.mention_is_current(cx) {
+            self.dismiss_mention();
+            cx.notify();
+            return;
+        }
         let range = self.mention.range().clone();
         let Some(input) = self.input.clone() else {
             return;
@@ -778,6 +860,7 @@ impl Composer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.dismiss_mention();
         let text = text.into();
         let Some(input) = self.input.clone() else {
             return;
@@ -786,6 +869,30 @@ impl Composer {
             logging::warn!(reason = ?error, "composer text replaced");
         }
         self.refresh_references(cx);
+    }
+
+    pub fn restore_draft(
+        &mut self,
+        text: String,
+        mentions: Vec<PendingMention>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if text.trim().is_empty() && mentions.is_empty() {
+            return;
+        }
+        let current = self.text(cx);
+        let restored = if current.trim().is_empty() {
+            text
+        } else {
+            format!("{current}\n\n{text}")
+        };
+        self.set_value(restored, window, cx);
+        for mention in mentions {
+            push_pending_mention(&mut self.pending_mentions, mention);
+        }
+        self.focus(window, cx);
+        cx.notify();
     }
 
     pub fn insert_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -1171,6 +1278,22 @@ impl Render for Composer {
             .as_ref()
             .is_some_and(|input| input.read(cx).focus_handle(cx).is_focused(window));
         let empty = self.text(cx).is_empty();
+        let minimum_height = theme.style.size_metrics(Size::Medium).input_height;
+        let height = self.input_height.map(|measured| {
+            motion::transition(
+                ElementId::from(("agent-composer-height", cx.entity_id())),
+                measured,
+                if window.is_window_active() {
+                    MotionDuration::Emphasis
+                } else {
+                    MotionDuration::Instant
+                },
+                MotionEasing::Move,
+                MotionChannel::Spatial,
+                window,
+                cx,
+            )
+        });
         let composer_border = if focused {
             colors.border.focus
         } else {
@@ -1189,6 +1312,8 @@ impl Render for Composer {
             )
         });
         let pending_mentions = self.render_pending_mentions(cx);
+        let measured = self.input_height;
+        let composer = cx.weak_entity();
         v_flex()
             .id("agent-composer")
             .w_full()
@@ -1212,7 +1337,9 @@ impl Render for Composer {
                 v_flex()
                     .relative()
                     .w_full()
-                    .min_h(theme.style.size_metrics(Size::Medium).input_height)
+                    .min_h(minimum_height)
+                    .when_some(height, |frame, height| frame.h(height))
+                    .overflow_hidden()
                     .rounded(theme.style.radius.md)
                     .bg(colors.surface.sunken)
                     .border(theme.style.border.width)
@@ -1241,7 +1368,26 @@ impl Render for Composer {
                                 ),
                         )
                     })
-                    .when_some(self.input.clone(), |composer, input| composer.child(input)),
+                    .when_some(self.input.clone(), |frame, input| {
+                        frame.child(div().flex_shrink_0().child(input))
+                    })
+                    .on_children_prepainted(move |children, window, cx| {
+                        let Some(height) = children.last().map(|child| child.size.height) else {
+                            return;
+                        };
+                        if measured == Some(height) || height <= Pixels::ZERO {
+                            return;
+                        }
+                        let composer = composer.clone();
+                        window.defer(cx, move |_, cx| {
+                            if let Some(composer) = composer.upgrade() {
+                                composer.update(cx, |composer, cx| {
+                                    composer.input_height = Some(height);
+                                    cx.notify();
+                                });
+                            }
+                        });
+                    }),
             )
             .when_some(picker, |column, picker| column.child(picker))
             .child(
@@ -1298,9 +1444,9 @@ mod tests {
     use crate::design::{MENTION_WINDOW, MentionCandidate, MentionCandidateKind, MentionState};
 
     use super::{
-        AtTriggerKind, Composer, ComposerEvent, EnterAction, PendingMention, context_warning,
-        enter_action, parse_at_trigger, push_pending_mention, refinement_acceptance,
-        refinement_marker, unified_candidates,
+        AtTrigger, AtTriggerKind, Composer, ComposerEvent, EnterAction, MentionContext,
+        PendingMention, RemoteMentionRequest, context_warning, enter_action, parse_at_trigger,
+        push_pending_mention, refinement_acceptance, refinement_marker, unified_candidates,
     };
 
     #[test]
@@ -1332,6 +1478,29 @@ mod tests {
         fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
             self.composer.clone()
         }
+    }
+
+    fn test_composer(
+        cx: &mut TestAppContext,
+    ) -> (Entity<Composer>, &mut gpui_kit::VisualTestContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::install(
+                ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None),
+                cx,
+            );
+        });
+        let (host, window) = cx.add_window_view(|window, cx| {
+            let composer = cx.new(|cx| Composer::new(window, cx));
+            let subscription = cx.subscribe(&composer, |_: &mut Host, _, _: &ComposerEvent, _| {});
+            Host {
+                composer,
+                sent: Rc::new(RefCell::new(Vec::new())),
+                _subscription: subscription,
+            }
+        });
+        let composer = host.read_with(window, |host, _| host.composer.clone());
+        (composer, window)
     }
 
     #[gpui_kit::test]
@@ -1578,5 +1747,86 @@ mod tests {
         );
         assert!(refinement_acceptance(&state, "/", false).is_none());
         assert!(refinement_acceptance(&state, "#", false).is_none());
+    }
+
+    #[gpui_kit::test]
+    fn a_changed_query_invalidates_a_slow_remote_result(cx: &mut TestAppContext) {
+        let (composer, cx) = test_composer(cx);
+        composer.update_in(cx, |composer, window, cx| {
+            composer.set_value("@a", window, cx);
+            let trigger = parse_at_trigger("@a", 2).expect("a trigger");
+            composer.mention.refresh(
+                vec![MentionCandidate::symbol_fixture("Hero", "entity/hero")],
+                trigger.range.clone(),
+            );
+            composer.mention_context = Some(MentionContext::Trigger(trigger.clone()));
+            composer.remote_request = Some(RemoteMentionRequest {
+                trigger: trigger.clone(),
+                scope: app::MentionScope::ProjectCanvases,
+            });
+            composer.active_scope = Some(app::MentionScope::ProjectCanvases);
+            let request_id = composer.mention_request_id;
+            let input = composer.input.clone().expect("editor");
+            input.update(cx, |editor, cx| {
+                editor
+                    .set_source_text("@ab", window, cx)
+                    .expect("query typed");
+            });
+            composer.apply_remote_mentions(request_id, Vec::new(), cx);
+            assert!(composer.mention.is_active());
+        });
+    }
+
+    #[gpui_kit::test]
+    fn stale_candidates_do_not_delete_new_text_when_accepted(cx: &mut TestAppContext) {
+        let (composer, cx) = test_composer(cx);
+        composer.update_in(cx, |composer, window, cx| {
+            composer.set_value("@ab", window, cx);
+            composer.mention.refresh(
+                vec![MentionCandidate::symbol_fixture("Hero", "entity/hero")],
+                0..2,
+            );
+            composer.mention_context = Some(MentionContext::Trigger(AtTrigger {
+                kind: AtTriggerKind::Unified,
+                query: "a".to_owned(),
+                range: 0..2,
+            }));
+            composer.accept_selected_mention(None, window, cx);
+            assert_eq!(composer.value(cx).as_ref(), "@ab");
+            assert!(composer.pending_mentions().is_empty());
+        });
+    }
+
+    #[gpui_kit::test]
+    fn escape_invalidates_a_pending_remote_request(cx: &mut TestAppContext) {
+        let (composer, cx) = test_composer(cx);
+        composer.update_in(cx, |composer, window, cx| {
+            composer.set_value("@a", window, cx);
+            let trigger = parse_at_trigger("@a", 2).expect("a trigger");
+            composer.request_remote_mentions(&trigger, app::MentionScope::ProjectCanvases, cx);
+            let request_id = composer.mention_request_id;
+            composer.dismiss_mention();
+            composer.apply_remote_mentions(request_id, Vec::new(), cx);
+            assert!(!composer.mention.is_active());
+            assert!(composer.remote_request.is_none());
+        });
+    }
+
+    #[gpui_kit::test]
+    fn restoring_cleared_drafts_keeps_text_and_mentions(cx: &mut TestAppContext) {
+        let (composer, cx) = test_composer(cx);
+        composer.update_in(cx, |composer, window, cx| {
+            composer.restore_draft(
+                "first draft".to_owned(),
+                vec![pending_template("template:character/profile")],
+                window,
+                cx,
+            );
+            assert_eq!(composer.value(cx).as_ref(), "first draft");
+            assert_eq!(composer.pending_mentions().len(), 1);
+            composer.restore_draft("second draft".to_owned(), Vec::new(), window, cx);
+            assert_eq!(composer.value(cx).as_ref(), "first draft\n\nsecond draft");
+            assert_eq!(composer.pending_mentions().len(), 1);
+        });
     }
 }

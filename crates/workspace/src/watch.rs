@@ -84,6 +84,37 @@ impl WorkspaceWatcher {
         }
     }
 
+    pub fn drain_pending(&mut self) -> Vec<WorkspaceChange> {
+        if self.ended {
+            return Vec::new();
+        }
+        if self.rescan.swap(false, Ordering::AcqRel) {
+            self.pending.clear();
+            self.drain_receiver();
+            self.report_degraded();
+            return vec![WorkspaceChange::RescanRequired];
+        }
+        loop {
+            match self.receiver.try_recv() {
+                Ok(event) => match map_event(&self.root, self.identity, event) {
+                    Ok(changes) => self.pending.extend(changes),
+                    Err(()) => {
+                        self.pending.clear();
+                        self.drain_receiver();
+                        self.report_degraded();
+                        return vec![WorkspaceChange::RescanRequired];
+                    }
+                },
+                Err(mpsc::error::TryRecvError::Empty) => break,
+                Err(mpsc::error::TryRecvError::Disconnected) => {
+                    self.ended = true;
+                    break;
+                }
+            }
+        }
+        std::mem::take(&mut self.pending).into_iter().collect()
+    }
+
     fn drain_receiver(&mut self) {
         while self.receiver.try_recv().is_ok() {}
     }
@@ -252,6 +283,48 @@ mod tests {
         assert!(
             matches!(change, WorkspaceChange::PathChanged(_)),
             "{change:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn pending_events_drain_without_waiting() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let root = WorkspaceRoot::open_blocking(directory.path()).expect("root");
+        let workspace = Workspace::new(root);
+        let mut watcher = workspace.watch().await.expect("watcher");
+        let (sender, receiver) = mpsc::channel(4);
+        watcher.receiver = receiver;
+        let mut changes = Vec::new();
+        for _ in 0..4 {
+            sender
+                .send(
+                    Event::new(EventKind::Create(notify::event::CreateKind::File))
+                        .add_path(directory.path().join("a.xml")),
+                )
+                .await
+                .expect("queue event");
+            changes = watcher.drain_pending();
+            if matches!(
+                changes.first(),
+                Some(WorkspaceChange::PathChanged(path)) if path.as_str() == "a.xml"
+            ) {
+                break;
+            }
+        }
+        assert_eq!(
+            changes.len(),
+            1,
+            "change queued during the initial scan must drain"
+        );
+        assert!(matches!(
+            changes.first(),
+            Some(WorkspaceChange::PathChanged(path)) if path.as_str() == "a.xml"
+        ));
+        assert!(
+            !watcher
+                .drain_pending()
+                .iter()
+                .any(|change| matches!(change, WorkspaceChange::PathChanged(_)))
         );
     }
 

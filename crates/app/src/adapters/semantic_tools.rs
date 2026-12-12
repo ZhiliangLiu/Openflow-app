@@ -1542,12 +1542,12 @@ async fn set_canvas_viewport(
 ) -> Result<ToolOutput, ToolError> {
     let viewport = canvas_viewport(arguments)?;
     let handle = run.app_handle()?;
-    let mut state = handle
-        .local_project_state()
-        .map_err(|error| ToolError::Failed(error.code().as_str().to_owned()))?;
-    state.set_viewport(path.as_str(), viewport);
+    let canvas = path.clone();
     handle
-        .save_local_project_state(state)
+        .update_local_project_state(move |state| {
+            state.set_viewport(canvas.as_str(), viewport);
+            Ok(())
+        })
         .await
         .map_err(|error| ToolError::Failed(error.code().as_str().to_owned()))?;
     let details = json!({

@@ -26,10 +26,10 @@ pub use compiler::{
 };
 pub use contracts::*;
 pub use creative_ops::{
-    BudgetPolicy, BudgetStatus, CanvasSelectionPrompt, ContactSheetEntry, ContinuityIssue,
-    ContinuityIssueKind, ContinuityProbeMetrics, ContinuityReport, ContinuityThresholds,
-    EntityContactSheet, ProjectBudgetLedger, SpendCategory, SpendEntry, build_entity_contact_sheet,
-    evaluate_continuity,
+    BudgetPolicy, BudgetStatus, CanvasSelectionPrompt, ContactSheetEntry, ContinuityCheck,
+    ContinuityIssue, ContinuityIssueKind, ContinuityProbeMetrics, ContinuityReport,
+    ContinuityThresholds, EntityContactSheet, ProjectBudgetLedger, SpendCategory, SpendEntry,
+    build_entity_contact_sheet, evaluate_continuity,
 };
 pub use graph::{DependencyGraph, Freshness, RunLayers, SkipReason, SkippedNode, plan_run};
 pub use language::{
@@ -48,12 +48,13 @@ pub use rough_cut::{
 };
 pub use schema::{
     AliasViolation, DuplicateSearchName, ENTITY_FILE_EXTENSION, Entity, EntityKind,
-    GENERATION_NODE_FILE_EXTENSION, GenerationKind, GenerationNode, GenerationParams,
-    GenerationRecipeAttribute, GenerationRecipeSource, IdLocation, InputBinding, MarkerTime,
-    MediaBinding, MediaOutput, MediaSourceViolation, NameEntry, OUTPUT_MEDIA_FILE_EXTENSION,
-    OUTPUT_RECORD_VERSION, OUTPUT_TEXT_FILE_EXTENSION, OutputRecordRef, TextOutput, TimeMarker,
-    Variant, ascii_short_name, check_duplicate_ids, duplicate_search_names, escape_xml_attribute,
-    escape_xml_text, generate_id, is_generation_parameter_name, is_object_file_name,
+    GENERATION_NODE_FILE_EXTENSION, GenerationInputsSlot, GenerationKind, GenerationNode,
+    GenerationParams, GenerationRecipeAttribute, GenerationRecipeSource, IdLocation, InputBinding,
+    MarkerTime, MediaBinding, MediaOutput, MediaSourceViolation, NameEntry,
+    OUTPUT_MEDIA_FILE_EXTENSION, OUTPUT_RECORD_VERSION, OUTPUT_TEXT_FILE_EXTENSION,
+    OutputRecordRef, TextOutput, TimeMarker, Variant, ascii_short_name, check_duplicate_ids,
+    duplicate_search_names, escape_xml_attribute, escape_xml_text, generate_id,
+    generation_inputs_slot, is_generation_parameter_name, is_object_file_name,
     normalize_search_text, output_ownership_conflicts, parse_entity, parse_generation_node,
     parse_generation_recipe_source, parse_media_output, parse_text_output, transliterate,
     validate_alias_list, validate_alias_value, validate_media_output_source, validate_media_source,

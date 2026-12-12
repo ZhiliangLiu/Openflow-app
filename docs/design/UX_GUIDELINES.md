@@ -262,6 +262,6 @@ Motion is limited to the placements below and the [expressiveness tier](DESIGN_L
 
 Command palette, quick open, menus, Popover, @ Mention and keyboard navigation are outside the motion whitelist. Keep their input and selection feedback immediate.
 
-FR12 `TooltipGroup` and animated Toast stack gap closing depend on upstream `gpui-kit` support. Both are deferred until that support lands.
+`TooltipGroup` and animated Toast stack gap closing depend on upstream `gpui-kit` support. Both are deferred until that support lands.
 
-Excluded patterns are fullscreen curtain or mosaic transitions (M05), scroll-driven parallax (M06), origin-aware Popover or dropdown transitions (M13), boundary damping and flick-to-dismiss (M25), blur-masked cross-fades (M28), 3D tilt, cursor spotlights, magnetic controls and pronounced bounce (M29), and interface sound effects, mobile gestures and fullscreen confetti (M30).
+Excluded patterns are fullscreen curtain or mosaic transitions, scroll-driven parallax, origin-aware Popover or dropdown transitions, boundary damping and flick-to-dismiss, blur-masked cross-fades, 3D tilt, cursor spotlights, magnetic controls and pronounced bounce, and interface sound effects, mobile gestures and fullscreen confetti.
