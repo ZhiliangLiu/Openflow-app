@@ -19,8 +19,8 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use node_graph::{
     DropPayload, EdgePresentation, EdgeStyle, GraphConfig, GraphController, GraphData, GraphEdge,
-    GraphEvent, GraphNode, GraphPort, GraphTarget, NodeGraph, PortDirection, PortId, PortRef,
-    PortSide, Selection, Viewport,
+    GraphEvent, GraphNode, GraphPort, GraphTarget, MiniMap, NodeGraph, PortDirection, PortId,
+    PortRef, PortSide, Selection, Viewport,
 };
 use rust_i18n::t;
 use serde::{Deserialize, Serialize};
@@ -33,8 +33,8 @@ use crate::design::media::frame::{MediaItem, MediaSource};
 use crate::design::media::viewer::ViewerOpenResult;
 use crate::design::toast::Toast;
 use crate::design::{
-    AppMenu, AppMenuItem, EmptyState, EmptyStateVariant, StatusDot, StatusTone, Surface,
-    SurfaceVariant, action_button, typography,
+    AppMenu, AppMenuItem, EmptyState, EmptyStateVariant, FloatingToolbar, IconButton, StatusDot,
+    StatusTone, Surface, SurfaceVariant, action_button, typography,
 };
 use crate::state::{AppState, AppStateEvent, ErrorCenter};
 use crate::workspace::semantic_library::{SemanticLibraryDrag, is_image_path};
@@ -1561,11 +1561,9 @@ impl SemanticCanvasPanel {
     }
 
     pub fn focus_node(&mut self, node: &app::NodeId, cx: &mut Context<Self>) {
-        let selection = Selection::new(
-            std::iter::once(node_graph::NodeId::new(node.as_str().to_owned())),
-            std::iter::empty(),
-        );
-        self.selection = selection;
+        let id = node_graph::NodeId::new(node.as_str().to_owned());
+        self.controller.focus_node_on_layout(id.clone());
+        self.selection = Selection::new([id], []);
         self.sync_generation_targets(cx);
         cx.notify();
     }
@@ -1676,19 +1674,8 @@ impl SemanticCanvasPanel {
         let Some(card) = card else {
             return false;
         };
-        self.selection = Selection::new(
-            std::iter::once(node_graph::NodeId::new(card.id().as_str().to_owned())),
-            std::iter::empty(),
-        );
-        self.sync_generation_targets(cx);
-        if let Some((width, height)) = self.surface_size.get() {
-            let x = width / 2.0 - card.position().x() as f32 * self.viewport.zoom;
-            let y = height / 2.0 - card.position().y() as f32 * self.viewport.zoom;
-            self.viewport.offset = node_graph::Point::new(x, y);
-            self.commit_viewport(cx);
-        }
+        self.focus_node(card.id(), cx);
         self.focus_handle.focus(window, cx);
-        cx.notify();
         true
     }
 
@@ -2631,6 +2618,10 @@ impl SemanticCanvasPanel {
                 self.sync_generation_targets(cx);
                 cx.notify();
             }
+            GraphEvent::ViewportPreview(viewport) => {
+                self.viewport = *viewport;
+                cx.notify();
+            }
             GraphEvent::ViewportChanged(viewport) => {
                 self.viewport = *viewport;
                 self.commit_viewport(cx);
@@ -2814,6 +2805,8 @@ impl SemanticCanvasPanel {
         let graph = self.graph.clone();
         let mut config = GraphConfig::default();
         config.tool = node_graph::GraphTool::Select;
+        config.viewport_duration = theme.style.motion.normal;
+        config.viewport_easing = theme.style.motion.easing_move;
         let element = NodeGraph::new(
             ElementId::Name(format!("semantic-canvas-{}", self.path.as_str()).into()),
             graph,
@@ -2904,6 +2897,51 @@ impl SemanticCanvasPanel {
                 }),
             )
             .child(element)
+            .when(!empty, |surface| {
+                let margin = theme.style.layout.canvas_edge_margin;
+                let fit = controller.clone();
+                let reset = controller.clone();
+                surface
+                    .child(
+                        div()
+                            .absolute()
+                            .bottom(margin)
+                            .left(margin)
+                            .occlude()
+                            .child(
+                                FloatingToolbar::new("semantic-canvas-zoom")
+                                    .child(
+                                        IconButton::new(
+                                            "semantic-canvas-fit",
+                                            Icon::new(concept(Concept::Focus)),
+                                            t!("canvas.semantic.fit_view"),
+                                        )
+                                        .on_click(move |_, window, _| {
+                                            fit.fit(None, 0.1, window);
+                                        }),
+                                    )
+                                    .child(
+                                        action_button("semantic-canvas-reset", true, cx)
+                                            .label(crate::format::percentage(100))
+                                            .on_click(move |_, window, _| {
+                                                reset.reset_zoom(window);
+                                            }),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .bottom(margin)
+                            .right(margin)
+                            .w(px(168.))
+                            .h(px(104.))
+                            .child(
+                                MiniMap::new("semantic-minimap", self.graph.clone(), &controller)
+                                    .hide_when_fitted(),
+                            ),
+                    )
+            })
             .when(empty, |surface| {
                 surface.child(
                     div()

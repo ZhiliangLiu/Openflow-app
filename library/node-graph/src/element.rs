@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::collections::HashSet;
 use std::panic::Location;
 use std::rc::Rc;
+use std::time::Duration;
 
 use gpui_kit::AnyElement;
 use gpui_kit::App;
@@ -311,6 +312,7 @@ pub(crate) struct CanvasFrame {
     active_edge_color: Hsla,
     run_glow_color: Hsla,
     run_dot_color: Hsla,
+    focus_glow: Option<(Bounds<Pixels>, Hsla)>,
     request_frame: bool,
 }
 
@@ -431,6 +433,7 @@ impl Element for GraphCanvas {
             frame.interaction.clone(),
             frame.hitbox.clone(),
             frame.inputs.clone(),
+            self.controller.clone(),
             window,
         );
         let inputs = frame.inputs.clone();
@@ -602,6 +605,10 @@ impl Element for GraphCanvas {
                     if node.selected && node.resizable {
                         paint_resize_handle(node.frame, &frame.theme, window);
                     }
+                }
+                if let Some((bounds, color)) = frame.focus_glow {
+                    let radius = frame.theme.style.radius.md * zoom;
+                    window.paint_quad(fill(bounds, color).corner_radii(radius));
                 }
                 if let Some(marquee) = frame.preview.marquee {
                     render::paint_marquee(
@@ -1047,7 +1054,7 @@ impl GraphCanvas {
             interaction: Some(Rc::downgrade(&state.interaction)),
         });
         if let Some(controller) = &self.controller {
-            controller.attach(inputs.clone());
+            controller.attach(inputs.clone(), window, cx);
         }
         *state.key_inputs.borrow_mut() = Some((hitbox.clone(), inputs.clone()));
         if state.key_subscription.is_none() {
@@ -1080,6 +1087,19 @@ impl GraphCanvas {
             zoom = viewport.zoom,
             "node graph frame"
         );
+        let focus_glow = self.controller.as_ref().and_then(|controller| {
+            let duration = if window_active && !cx.reduce_motion() {
+                emphasis
+            } else {
+                Duration::ZERO
+            };
+            let (id, opacity) = controller.glow(now, duration)?;
+            let rect = self.graph.read(cx).node_rect(&id)?;
+            let frame = node_bounds(bounds.origin, viewport, rect.origin, Some(rect.size));
+            frame
+                .intersects(&bounds)
+                .then(|| (frame, theme.accent_glow().opacity(opacity)))
+        });
         let run_glow_color = theme.accent_glow();
         let run_dot_color = theme.colors.accent.default;
         CanvasFrame {
@@ -1102,7 +1122,8 @@ impl GraphCanvas {
             active_edge_color,
             run_glow_color,
             run_dot_color,
-            request_frame,
+            focus_glow,
+            request_frame: request_frame || focus_glow.is_some(),
         }
     }
 }

@@ -174,6 +174,15 @@ Each component lists the tokens it reads, its states and motion, and the existin
 | Tokens | `Surface` Floating variant; `size_metrics(size).button_height`; `style.space.control_gap` |
 | Replaces | `canvas/panel.rs:829`, `:928`; `canvas/panel.rs:1695` `tool_button` changed to `IconButton`; `toolbar_button` in `home/asset_viewer.rs` |
 
+#### Canvas and NodeGraph
+
+| Item | Content |
+| --- | --- |
+| Controls | Fit frames the graph. 100% preserves the world point at the viewport center. The bottom-right MiniMap hides when all nodes fit and jumps on click. Drag and wheel input take effect immediately. |
+| Focus | Reference jumps and diagnostics select a node and center its bounds. The target receives one fading `accent_glow()` on arrival. |
+| Motion | Set `GraphConfig.viewport_duration` to `motion.normal` and `viewport_easing` to `easing_move`. The controller interpolates the world center and logarithmic zoom. Reduced motion, an inactive window or zero duration skips the animation. |
+| Persistence | Apply `ViewportPreview` to the displayed viewport only. Save `ViewportChanged` on arrival or at the current position when input interrupts the transition. |
+
 #### HeroHeader
 
 | Item | Content |

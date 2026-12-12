@@ -10,7 +10,7 @@ use app::{
 };
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AppContext as _, Entity, TestAppContext, point, px, size};
-use theme::{ThemePreference, ThemeRegistry};
+use theme::{AppTheme, ThemePreference, ThemeRegistry};
 
 use ui::design::{ReferenceDetails, ReferenceDetailsEvent};
 use ui::state::{AppState, UiPreferences};
@@ -285,7 +285,9 @@ fn jumping_to_a_generation_node_centers_the_open_canvas(cx: &mut TestAppContext)
             })
         })
     });
-    window.update(|window, cx| {
+    let (panel, motion) = window.update(|window, cx| {
+        window.activate_window();
+        cx.set_reduce_motion(false);
         let outcome = shell.update(cx, |shell, cx| {
             shell.jump_to_reference("@{shot01}", window, cx)
         });
@@ -299,6 +301,29 @@ fn jumping_to_a_generation_node_centers_the_open_canvas(cx: &mut TestAppContext)
             panel.read(cx).selected_node_ids(),
             vec![NodeId::parse("mounted-shot").expect("node id")]
         );
+        (panel, cx.global::<AppTheme>().style.motion)
+    });
+    window.run_until_parked();
+    window.update(|window, cx| {
+        window.render_frame(cx);
+        window.simulate_next_frame(cx);
+    });
+    window.background_executor.advance_clock(motion.normal);
+    let target = window.update(|window, cx| {
+        window.simulate_next_frame(cx);
+        panel.read(cx).viewport()
+    });
+    assert_ne!(target.offset, node_graph::Point::default());
+    window.run_until_parked();
+    window.background_executor.advance_clock(motion.slow);
+    wait_until(&runtime, window, |_| {
+        handle.local_project_state().is_ok_and(|state| {
+            state.viewport(canvas_path.as_str()).is_some_and(|saved| {
+                saved.x() == f64::from(target.offset.x)
+                    && saved.y() == f64::from(target.offset.y)
+                    && saved.zoom() == f64::from(target.zoom)
+            })
+        })
     });
     runtime.block_on(harness.shutdown()).expect("test shutdown");
 }

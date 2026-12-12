@@ -1,10 +1,13 @@
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::time::Duration;
+use std::time::Instant;
 
 use gpui_kit::App;
 use gpui_kit::Pixels;
 use gpui_kit::Size as PixelSize;
 use gpui_kit::Window;
+use gpui_kit::base::motion::Easing;
 use tracing::debug;
 use tracing::trace;
 
@@ -13,6 +16,7 @@ use crate::contracts::NodeId;
 use crate::contracts::Point;
 use crate::contracts::Selection;
 use crate::contracts::Size;
+use crate::contracts::Viewport;
 use crate::interaction;
 use crate::interaction::FrameInputs;
 use crate::interaction::event_count;
@@ -32,6 +36,84 @@ pub struct GraphController {
 #[derive(Default)]
 struct ControllerState {
     attached: Option<Rc<FrameInputs>>,
+    pending: Option<ViewportRequest>,
+    frame_pending: bool,
+    transition: Option<ViewportTransition>,
+    glow: Option<(NodeId, Instant)>,
+}
+
+enum ViewportRequest {
+    Fit(Option<Vec<NodeId>>, f32, f32),
+    Center(Point, Option<f32>),
+    Reset,
+    Node(NodeId),
+}
+
+struct ViewportTransition {
+    from: Viewport,
+    to: Viewport,
+    current: Viewport,
+    node: Option<NodeId>,
+    started_at: Instant,
+    duration: Duration,
+    easing: Easing,
+}
+
+impl ViewportTransition {
+    fn new(request: ViewportRequest, inputs: &FrameInputs, cx: &App) -> Option<Self> {
+        let from = inputs.viewport;
+        let view = view_size(inputs.bounds.size);
+        let range = ZoomRange::from_config(&inputs.config);
+        let mut node = None;
+        let to = match request {
+            ViewportRequest::Fit(ids, padding, max_zoom) => {
+                let bounds = inputs.graph.read(cx).content_bounds(ids.as_deref())?;
+                fit_viewport(bounds, view, padding, range.with_max_zoom(max_zoom))
+            }
+            ViewportRequest::Center(point, zoom) => {
+                center_viewport(point, zoom.unwrap_or(from.zoom), view, range)
+            }
+            ViewportRequest::Reset => {
+                let center = screen_to_world(from, Point::new(view.width / 2., view.height / 2.));
+                center_viewport(center, 1., view, range)
+            }
+            ViewportRequest::Node(id) => {
+                let center = inputs.graph.read(cx).node_rect(&id)?.center();
+                node = Some(id);
+                center_viewport(center, from.zoom, view, range)
+            }
+        };
+        let curve = inputs.config.viewport_easing;
+        let easing =
+            Easing::cubic_bezier(curve.x1, curve.y1, curve.x2, curve.y2).unwrap_or_default();
+        Some(Self {
+            from,
+            to,
+            current: from,
+            node,
+            started_at: cx.background_executor().now(),
+            duration: inputs.config.viewport_duration,
+            easing,
+        })
+    }
+
+    fn sample(&self, view: Size, range: ZoomRange, elapsed: Duration) -> Viewport {
+        if elapsed.is_zero() {
+            return self.from;
+        }
+        let fraction = elapsed.as_secs_f32() / self.duration.as_secs_f32();
+        let progress = self.easing.sample(fraction);
+        let center = Point::new(view.width / 2., view.height / 2.);
+        let start = screen_to_world(self.from, center);
+        let end = screen_to_world(self.to, center);
+        let mix = |a: f32, b: f32| a + (b - a) * progress;
+        center_viewport(
+            Point::new(mix(start.x, end.x), mix(start.y, end.y)),
+            mix(self.from.zoom.ln(), self.to.zoom.ln()).exp(),
+            view,
+            range,
+        )
+    }
 }
 
 impl GraphController {
@@ -39,8 +121,14 @@ impl GraphController {
         Self::default()
     }
 
-    pub(crate) fn attach(&self, inputs: Rc<FrameInputs>) {
-        self.state.borrow_mut().attached = Some(inputs);
+    pub(crate) fn attach(&self, inputs: Rc<FrameInputs>, window: &Window, cx: &mut App) {
+        let mut state = self.state.borrow_mut();
+        state.attached = Some(inputs);
+        if state.pending.is_some() && !state.frame_pending {
+            state.frame_pending = true;
+            let controller = self.clone();
+            window.defer(cx, move |window, cx| controller.advance(window, cx));
+        }
     }
 
     pub(crate) fn inputs(&self) -> Option<Rc<FrameInputs>> {
@@ -79,33 +167,8 @@ impl GraphController {
         max_zoom: f32,
         window: &mut Window,
     ) {
-        if self.inputs().is_none() {
-            debug!("graph controller not attached");
-            return;
-        }
-        let selected = nodes.map(<[NodeId]>::to_vec);
-        let controller = self.clone();
-        window.on_next_frame(move |window, cx| {
-            let Some(inputs) = controller.inputs() else {
-                debug!("graph controller not attached");
-                return;
-            };
-            let bounds = {
-                let graph = inputs.graph.read(cx);
-                graph.content_bounds(selected.as_deref())
-            };
-            let Some(bounds) = bounds else {
-                return;
-            };
-            let view = view_size(inputs.bounds.size);
-            let viewport = fit_viewport(
-                bounds,
-                view,
-                padding,
-                ZoomRange::from_config(&inputs.config).with_max_zoom(max_zoom),
-            );
-            controller.emit(GraphEvent::ViewportChanged(viewport), window, cx);
-        });
+        let ids = nodes.map(<[NodeId]>::to_vec);
+        self.request(ViewportRequest::Fit(ids, padding, max_zoom), window);
     }
 
     pub fn select_nodes(&self, nodes: Vec<NodeId>, window: &mut Window, cx: &mut App) {
@@ -114,22 +177,102 @@ impl GraphController {
     }
 
     pub fn center_on(&self, point: Point, zoom: Option<f32>, window: &mut Window) {
+        self.request(ViewportRequest::Center(point, zoom), window);
+    }
+
+    pub fn reset_zoom(&self, window: &mut Window) {
+        self.request(ViewportRequest::Reset, window);
+    }
+
+    pub fn focus_node_on_layout(&self, id: NodeId) {
+        self.state.borrow_mut().pending = Some(ViewportRequest::Node(id));
+    }
+
+    pub(crate) fn focus_node(&self, id: NodeId, window: &Window) {
+        self.request(ViewportRequest::Node(id), window);
+    }
+
+    fn request(&self, request: ViewportRequest, window: &Window) {
         if self.inputs().is_none() {
             debug!("graph controller not attached");
             return;
         }
+        self.state.borrow_mut().pending = Some(request);
+        self.schedule_frame(window);
+    }
+
+    fn schedule_frame(&self, window: &Window) {
+        if std::mem::replace(&mut self.state.borrow_mut().frame_pending, true) {
+            return;
+        }
         let controller = self.clone();
-        window.on_next_frame(move |window, cx| {
-            let Some(inputs) = controller.inputs() else {
-                debug!("graph controller not attached");
-                return;
-            };
-            let zoom = zoom.unwrap_or(inputs.viewport.zoom);
-            let view = view_size(inputs.bounds.size);
-            let viewport =
-                center_viewport(point, zoom, view, ZoomRange::from_config(&inputs.config));
-            controller.emit(GraphEvent::ViewportChanged(viewport), window, cx);
-        });
+        window.on_next_frame(move |window, cx| controller.advance(window, cx));
+    }
+
+    fn advance(&self, window: &mut Window, cx: &mut App) {
+        let Some(inputs) = self.inputs() else {
+            return;
+        };
+        let mut state = self.state.borrow_mut();
+        state.frame_pending = false;
+        if let Some(request) = state.pending.take()
+            && let Some(transition) = ViewportTransition::new(request, &inputs, cx)
+        {
+            state.transition = Some(transition);
+            state.glow = None;
+        }
+        let Some(mut transition) = state.transition.take() else {
+            return;
+        };
+        let view = view_size(inputs.bounds.size);
+        let range = ZoomRange::from_config(&inputs.config);
+        if let Some(id) = &transition.node
+            && let Some(bounds) = inputs.graph.read(cx).node_rect(id)
+        {
+            transition.to = center_viewport(bounds.center(), transition.to.zoom, view, range);
+        }
+        let now = cx.background_executor().now();
+        let elapsed = now.saturating_duration_since(transition.started_at);
+        let animate =
+            window.is_window_active() && !cx.reduce_motion() && !transition.duration.is_zero();
+        if !animate || elapsed >= transition.duration || transition.from == transition.to {
+            if animate {
+                state.glow = transition.node.map(|id| (id, now));
+            }
+            drop(state);
+            self.emit(GraphEvent::ViewportChanged(transition.to), window, cx);
+        } else {
+            transition.current = transition.sample(view, range, elapsed);
+            let current = transition.current;
+            state.transition = Some(transition);
+            drop(state);
+            self.schedule_frame(window);
+            if current != inputs.viewport {
+                self.emit(GraphEvent::ViewportPreview(current), window, cx);
+            }
+        }
+    }
+
+    pub fn cancel_viewport_transition(&self, window: &mut Window, cx: &mut App) {
+        let mut state = self.state.borrow_mut();
+        state.pending = None;
+        let transition = state.transition.take();
+        drop(state);
+        if let Some(transition) = transition {
+            self.emit(GraphEvent::ViewportChanged(transition.current), window, cx);
+        }
+    }
+
+    pub(crate) fn glow(&self, now: Instant, duration: Duration) -> Option<(NodeId, f32)> {
+        let mut state = self.state.borrow_mut();
+        let (id, start) = state.glow.as_ref()?;
+        let elapsed = now.saturating_duration_since(*start);
+        if elapsed >= duration {
+            state.glow = None;
+            return None;
+        }
+        let opacity = 1. - elapsed.as_secs_f32() / duration.as_secs_f32();
+        Some((id.clone(), opacity))
     }
 
     pub fn screen_to_world(&self, point: Point) -> Point {

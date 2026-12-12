@@ -11,6 +11,9 @@ canvas.semantic.loading:
 canvas.semantic.add_node:
   en: 'Add node'
   zh-CN: '添加节点'
+canvas.semantic.fit_view:
+  en: 'Fit view'
+  zh-CN: '适应视图'
 canvas.semantic.header.line:
   en: '%{count} link'
   zh-CN: '%{count} 条连线'
