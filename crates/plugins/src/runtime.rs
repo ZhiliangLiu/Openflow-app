@@ -1530,7 +1530,7 @@ async fn run_actor(
                     &context,
                     bindings
                         .openflow_plugin_guest_ui()
-                        .call_render_settings(store),
+                        .call_render_settings(&mut *store),
                     interactive_failure,
                 )
                 .await;
@@ -1609,7 +1609,7 @@ async fn run_actor(
                     &context,
                     bindings
                         .openflow_plugin_guest_ui()
-                        .call_on_settings_event(store, &event_json),
+                        .call_on_settings_event(&mut *store, &event_json),
                     interactive_failure,
                 )
                 .await;
@@ -1703,7 +1703,7 @@ async fn run_actor(
                     &shared,
                     &context,
                     bindings.openflow_plugin_guest_node_actions().call_invoke(
-                        store,
+                        &mut *store,
                         &action_id,
                         &action_input,
                     ),
@@ -1759,7 +1759,7 @@ async fn run_actor(
                                 let event = interactive_host_event(event);
                                 bindings
                                     .openflow_plugin_guest_lifecycle()
-                                    .call_on_host_event(store, &event)
+                                    .call_on_host_event(&mut *store, &event)
                                     .await
                                     .map(|result| result.map_err(interactive_failure))
                             }
@@ -1767,7 +1767,7 @@ async fn run_actor(
                                 let event = media_host_event(event);
                                 bindings
                                     .openflow_plugin_guest_lifecycle()
-                                    .call_on_host_event(store, &event)
+                                    .call_on_host_event(&mut *store, &event)
                                     .await
                                     .map(|result| result.map_err(media_failure))
                             }
@@ -1835,7 +1835,7 @@ async fn run_actor(
                     &context,
                     bindings
                         .openflow_plugin_guest_media_provider()
-                        .call_bind(store, &guest_binding),
+                        .call_bind(&mut *store, &guest_binding),
                     media_failure,
                 )
                 .await;
@@ -1928,7 +1928,7 @@ async fn run_actor(
                     &context,
                     bindings
                         .openflow_plugin_guest_media_provider()
-                        .call_generate(store, &guest_request),
+                        .call_generate(&mut *store, &guest_request),
                     media_failure,
                 )
                 .await;
@@ -1984,7 +1984,7 @@ async fn run_actor(
                     &context,
                     bindings
                         .openflow_plugin_guest_media_provider()
-                        .call_resume(store, &guest_task),
+                        .call_resume(&mut *store, &guest_task),
                     media_failure,
                 )
                 .await;
@@ -2040,7 +2040,7 @@ async fn run_actor(
                     &context,
                     bindings
                         .openflow_plugin_guest_media_provider()
-                        .call_cancel(store, &guest_task),
+                        .call_cancel(&mut *store, &guest_task),
                     media_failure,
                 )
                 .await;
@@ -2102,7 +2102,7 @@ async fn run_actor(
                     &context,
                     bindings
                         .openflow_plugin_guest_media_provider()
-                        .call_price(store, &guest_request),
+                        .call_price(&mut *store, &guest_request),
                     media_failure,
                 )
                 .await;
@@ -2151,7 +2151,7 @@ async fn run_actor(
                     &context,
                     bindings
                         .openflow_plugin_guest_media_provider()
-                        .call_balance(store),
+                        .call_balance(&mut *store),
                     media_failure,
                 )
                 .await;

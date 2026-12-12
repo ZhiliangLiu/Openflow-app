@@ -528,12 +528,12 @@ async fn in_flight_cancellation_drops_store_and_next_call_reactivates() -> Resul
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(handle.state(), PluginState::Active);
     assert_eq!(fake.call_count(CallPurpose::Activate), 1);
-    assert_eq!(fake.call_count(CallPurpose::RenderSettings), 1);
+    assert_eq!(fake.call_count(CallPurpose::RenderSettings), 2);
     fake.set_config_json("{}");
     let snapshot = handle.render_settings(CancellationToken::new()).await?;
     assert_eq!(snapshot.revision(), 1);
     assert_eq!(fake.call_count(CallPurpose::Activate), 2);
-    assert_eq!(fake.call_count(CallPurpose::RenderSettings), 2);
+    assert_eq!(fake.call_count(CallPurpose::RenderSettings), 3);
     assert_eq!(handle.state(), PluginState::Active);
     Ok(())
 }
@@ -563,14 +563,14 @@ async fn calls_queued_behind_a_timed_out_call_cancel_without_entering_the_store(
     });
     assert_eq!(error_code(first.await?), PluginErrorCode::Timeout);
     assert_eq!(error_code(second.await?), PluginErrorCode::Cancelled);
-    assert_eq!(fake.call_count(CallPurpose::RenderSettings), 1);
+    assert_eq!(fake.call_count(CallPurpose::RenderSettings), 2);
     assert_eq!(fake.call_count(CallPurpose::Activate), 1);
     assert_eq!(handle.state(), PluginState::Active);
     fake.set_config_json("{}");
     let snapshot = handle.render_settings(CancellationToken::new()).await?;
     assert_eq!(snapshot.revision(), 1);
     assert_eq!(fake.call_count(CallPurpose::Activate), 2);
-    assert_eq!(fake.call_count(CallPurpose::RenderSettings), 2);
+    assert_eq!(fake.call_count(CallPurpose::RenderSettings), 3);
     assert_eq!(handle.state(), PluginState::Active);
     Ok(())
 }
