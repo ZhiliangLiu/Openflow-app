@@ -4316,7 +4316,7 @@ mod tests {
         });
         let asset_view: Rc<RefCell<Option<Entity<AssetLibraryView>>>> = Rc::new(RefCell::new(None));
         let captured = asset_view.clone();
-        let (_, window) = cx.add_window_view(move |window, cx| {
+        let (_, mut window) = cx.add_window_view(move |window, cx| {
             let state = cx.new(|cx| AppState::new(handle.clone(), cx));
             let preferences = cx.new(|cx| UiPreferences::new(handle.clone(), None, cx));
             let view = cx.new(|cx| AssetLibraryView::new_page(state, preferences, window, cx));
@@ -4917,7 +4917,7 @@ mod tests {
         let handle = harness.handle();
         let asset_view: Rc<RefCell<Option<Entity<AssetLibraryView>>>> = Rc::new(RefCell::new(None));
         let captured_view = asset_view.clone();
-        let (_, window) = cx.add_window_view(move |window, cx| {
+        let (_, mut window) = cx.add_window_view(move |window, cx| {
             let state = cx.new(|cx| AppState::new(handle.clone(), cx));
             let preferences = cx.new(|cx| UiPreferences::new(handle.clone(), None, cx));
             let view = cx.new(|cx| AssetLibraryView::new_page(state, preferences, window, cx));
@@ -5120,7 +5120,7 @@ mod tests {
         let asset_view: Rc<RefCell<Option<Entity<AssetLibraryView>>>> = Rc::new(RefCell::new(None));
         let captured_view = asset_view.clone();
         let view_handle = handle.clone();
-        let (_, window) = cx.add_window_view(move |window, cx| {
+        let (_, mut window) = cx.add_window_view(move |window, cx| {
             let state = cx.new(|cx| AppState::new(view_handle.clone(), cx));
             let preferences = cx.new(|cx| UiPreferences::new(view_handle.clone(), None, cx));
             let view = cx.new(|cx| AssetLibraryView::new_page(state, preferences, window, cx));

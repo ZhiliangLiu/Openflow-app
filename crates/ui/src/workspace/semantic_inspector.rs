@@ -5444,6 +5444,7 @@ mod tests {
         parse_parameter_lines, pending_replacement, variant_element_range, variant_name_attribute,
     };
     use gpui_kit::AppContext as _;
+    use gpui_kit::Focusable as _;
 
     #[test]
     fn name_attribute_range_targets_the_value_only() {

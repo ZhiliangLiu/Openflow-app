@@ -2222,7 +2222,11 @@ impl Render for CreativeStudioPanel {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use app::{AssetType, WorkspacePath};
+    use project_model::{ContinuityCheck, LightboxTake, TakeDecision};
+
+    use super::{continuity_check_key, lightbox_media_source};
+    use crate::design::media::frame::{MediaSource, MediaState};
 
     fn take(media_path: &str) -> LightboxTake {
         LightboxTake {

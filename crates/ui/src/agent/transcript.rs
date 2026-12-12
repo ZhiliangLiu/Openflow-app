@@ -1025,12 +1025,12 @@ mod tests {
                 model.append_active_text("first chunk", cx);
                 let first = entrances(model);
                 assert_eq!(first.len(), 1);
-                assert!(first.first().is_some_and(Option::is_some));
+                assert!(first.first().is_some());
                 model.append_active_text(" grows", cx);
                 model.append_active_text(" more", cx);
                 assert_eq!(entrances(model), first);
                 model.clear_entrances(cx);
-                assert!(entrances(model).iter().all(Option::is_none));
+                assert!(entrances(model).is_empty());
             });
         });
     }

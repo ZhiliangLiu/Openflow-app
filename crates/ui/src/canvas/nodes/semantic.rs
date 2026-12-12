@@ -4281,7 +4281,7 @@ mod tests {
             window.run_until_parked();
             token = window.update(|_, cx| {
                 cx.read_from_clipboard()
-                    .and_then(|item| item.text().map(str::to_owned))
+                    .and_then(|item| item.text())
                     .filter(|text| text.starts_with("openflow:paste-node:"))
             });
             if token.is_some() {
