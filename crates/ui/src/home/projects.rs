@@ -1531,32 +1531,28 @@ impl ProjectsView {
             .items_center()
             .gap(metrics.gap)
             .when(show_detail_columns, |row| {
-                row.child(
-                    div()
-                        .w(metrics.canvases_width)
-                        .flex_shrink_0()
-                        .when_some(canvases, |cell, canvases| {
-                            cell.child(
-                                typography(div(), TypographyRole::Caption, size, cx)
-                                    .text_color(theme.colors.text.secondary)
-                                    .truncate()
-                                    .child(canvases),
-                            )
-                        }),
-                )
-                .child(
-                    div()
-                        .w(metrics.opened_width)
-                        .flex_shrink_0()
-                        .when_some(opened, |cell, opened| {
-                            cell.child(
-                                typography(div(), TypographyRole::Caption, size, cx)
-                                    .text_color(theme.colors.text.muted)
-                                    .truncate()
-                                    .child(opened),
-                            )
-                        }),
-                )
+                row.child(div().w(metrics.canvases_width).flex_shrink_0().when_some(
+                    canvases,
+                    |cell, canvases| {
+                        cell.child(
+                            typography(div(), TypographyRole::Caption, size, cx)
+                                .text_color(theme.colors.text.secondary)
+                                .truncate()
+                                .child(canvases),
+                        )
+                    },
+                ))
+                .child(div().w(metrics.opened_width).flex_shrink_0().when_some(
+                    opened,
+                    |cell, opened| {
+                        cell.child(
+                            typography(div(), TypographyRole::Caption, size, cx)
+                                .text_color(theme.colors.text.muted)
+                                .truncate()
+                                .child(opened),
+                        )
+                    },
+                ))
             })
             .child(
                 div()
@@ -1890,9 +1886,8 @@ impl Render for ProjectsView {
                             .child(t!("shell.sidebar.projects").into_owned()),
                     )
                     .when_some(count, |row, count| {
-                        row.child(CountBadge::new(count.visible)).when(
-                            count.filtered,
-                            |row| {
+                        row.child(CountBadge::new(count.visible))
+                            .when(count.filtered, |row| {
                                 row.child(
                                     typography(div(), TypographyRole::Metadata, size, cx)
                                         .text_color(colors.text.muted)
@@ -1904,8 +1899,7 @@ impl Render for ProjectsView {
                                             .into_owned(),
                                         ),
                                 )
-                            },
-                        )
+                            })
                     }),
             )
             .child(
@@ -2137,10 +2131,7 @@ impl ProjectsView {
         let mode = ProjectViewMode::from_preference(self.prefs.read(cx).projects_view());
         let font_scale = self.prefs.read(cx).font_scale();
         let status = SegmentedControl::new(ids.status, self.filter)
-            .item(
-                SegmentedItem::text(ProjectFilter::All, t!("projects.filter.all"))
-                    .id(ids.all),
-            )
+            .item(SegmentedItem::text(ProjectFilter::All, t!("projects.filter.all")).id(ids.all))
             .item(
                 SegmentedItem::text(ProjectFilter::Current, t!("projects.filter.current"))
                     .id(ids.current),

@@ -1406,8 +1406,8 @@ impl HomeView {
                     )
                     .when(!self.attachments.is_empty(), |field| {
                         let attachments = h_flex().flex_wrap().gap(style.space.control_gap);
-                        field.child(attachments.children(
-                            self.attachments.iter().map(|attachment| {
+                        field.child(attachments.children(self.attachments.iter().map(
+                            |attachment| {
                                 let item = attachment_item(attachment);
                                 let path = attachment.path().to_owned();
                                 let chip = match item {
@@ -1467,8 +1467,8 @@ impl HomeView {
                                     .child(chip)
                                     .children(restore)
                                     .into_any_element()
-                            }),
-                        ))
+                            },
+                        )))
                     })
                     .child(
                         h_flex()
@@ -1726,9 +1726,11 @@ impl HomeView {
             } else {
                 layout.grid_gutter
             })
-            .children(projects.iter().map(|project| {
-                self.project_card(project, current.as_deref(), window, cx)
-            }));
+            .children(
+                projects
+                    .iter()
+                    .map(|project| self.project_card(project, current.as_deref(), window, cx)),
+            );
         v_flex()
             .w_full()
             .min_w_0()

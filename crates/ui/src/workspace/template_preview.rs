@@ -254,17 +254,15 @@ impl TemplatePreviewPanel {
                     .bg(theme.colors.surface.sunken)
                     .border(theme.style.border.width)
                     .border_color(theme.colors.border.subtle)
-                    .child(
-                        typography(
-                            TextView::markdown("template-preview-body", markdown)
-                                .selectable(true)
-                                .w_full()
-                                .min_w_0(),
-                            TypographyRole::Body,
-                            size,
-                            cx,
-                        ),
-                    ),
+                    .child(typography(
+                        TextView::markdown("template-preview-body", markdown)
+                            .selectable(true)
+                            .w_full()
+                            .min_w_0(),
+                        TypographyRole::Body,
+                        size,
+                        cx,
+                    )),
             )
             .into_any_element()
     }
@@ -372,11 +370,11 @@ impl Render for TemplatePreviewPanel {
                                             cx,
                                         )
                                         .xsmall()
-                                        .on_click(cx.listener(
-                                            |panel, _, _, cx| {
+                                        .on_click(
+                                            cx.listener(|panel, _, _, cx| {
                                                 panel.reload(cx);
-                                            },
-                                        )),
+                                            }),
+                                        ),
                                     )
                                 }),
                         )
@@ -665,7 +663,10 @@ mod tests {
             "voice/profile",
         ];
         for id in ids {
-            assert!(builtin_title_key(id).is_some(), "missing title key for {id}");
+            assert!(
+                builtin_title_key(id).is_some(),
+                "missing title key for {id}"
+            );
         }
     }
 

@@ -1145,10 +1145,7 @@ fn is_active(state: &TaskState) -> bool {
 fn is_clearable(state: &TaskState) -> bool {
     matches!(
         state,
-        TaskState::Succeeded
-            | TaskState::Failed(_)
-            | TaskState::Cancelled
-            | TaskState::Interrupted
+        TaskState::Succeeded | TaskState::Failed(_) | TaskState::Cancelled | TaskState::Interrupted
     )
 }
 
@@ -1189,7 +1186,9 @@ mod tests {
         TaskResultMedia, TaskSource, TaskState, TaskType, WorkspacePath,
     };
     use gpui_kit::test::TestWindowExt as _;
-    use gpui_kit::{App, Context, IntoElement, ParentElement as _, Render, Role, TestAppContext, px};
+    use gpui_kit::{
+        App, Context, IntoElement, ParentElement as _, Render, Role, TestAppContext, px,
+    };
     use gpui_kit::{Window, div};
     use std::time::{Duration, Instant};
     use theme::{AppTheme, ThemePreference, ThemeRegistry};

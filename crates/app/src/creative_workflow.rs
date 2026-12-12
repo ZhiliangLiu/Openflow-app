@@ -1213,9 +1213,9 @@ fn matrix_budget_exceeded(
     if !enforce_budget_cap {
         return false;
     }
-    is_budget_exceeded(&ledger.evaluate_planned_run(
-        reserved_cents.saturating_add(matrix_cells_cost(cells)),
-    ))
+    is_budget_exceeded(
+        &ledger.evaluate_planned_run(reserved_cents.saturating_add(matrix_cells_cost(cells))),
+    )
 }
 
 fn matrix_dispatch_without_generation(

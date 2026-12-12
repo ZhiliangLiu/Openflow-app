@@ -594,9 +594,7 @@ fn image_pair_indices(items: &[MediaItem], index: usize) -> Option<(usize, usize
     let (before, after) = compare_pair_indices(items.len(), index)?;
     let before_item = items.get(before)?;
     let after_item = items.get(after)?;
-    if before_item.asset_type() != AssetType::Image
-        || after_item.asset_type() != AssetType::Image
-    {
+    if before_item.asset_type() != AssetType::Image || after_item.asset_type() != AssetType::Image {
         return None;
     }
     Some((before, after))
@@ -3425,7 +3423,9 @@ impl Render for MediaViewer {
         let next = div()
             .id("media-viewer-next-hover")
             .absolute()
-            .left(px(nav_right - NAV_HIT_SIZE - theme.style.layout.canvas_edge_margin.as_f32()))
+            .left(px(nav_right
+                - NAV_HIT_SIZE
+                - theme.style.layout.canvas_edge_margin.as_f32()))
             .top(px(nav_center))
             .opacity(nav_opacity)
             .on_hover(cx.listener(|this, hovered, window, cx| {

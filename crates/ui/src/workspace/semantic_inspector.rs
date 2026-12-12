@@ -3094,60 +3094,45 @@ impl Render for SemanticInspector {
             )
             .child(
                 Field::new(t!("workspace.inspector.id")).child(
-                    v_flex()
-                        .w_full()
-                        .min_w_0()
-                        .gap_1()
-                        .child(id_row)
-                        .child(
-                            Disclosure::new("semantic-inspector-id-details")
-                                .with_size(Size::Small)
-                                .expanded(self.project_id_expanded)
-                                .summary(
-                                    typography(
-                                        div(),
-                                        TypographyRole::Caption,
-                                        Size::Small,
-                                        cx,
-                                    )
+                    v_flex().w_full().min_w_0().gap_1().child(id_row).child(
+                        Disclosure::new("semantic-inspector-id-details")
+                            .with_size(Size::Small)
+                            .expanded(self.project_id_expanded)
+                            .summary(
+                                typography(div(), TypographyRole::Caption, Size::Small, cx)
                                     .text_color(theme.colors.text.secondary)
                                     .child(t!("workspace.inspector.id_details")),
-                                )
-                                .on_change(cx.listener(|this, expanded, window, cx| {
-                                    this.project_id_expanded = *expanded;
-                                    window.refresh();
-                                    cx.notify();
-                                }))
-                                .child(
-                                    v_flex()
-                                        .w_full()
-                                        .min_w_0()
-                                        .gap_1()
-                                        .child(
-                                            typography(
-                                                div(),
-                                                TypographyRole::Caption,
-                                                Size::Small,
-                                                cx,
-                                            )
+                            )
+                            .on_change(cx.listener(|this, expanded, window, cx| {
+                                this.project_id_expanded = *expanded;
+                                window.refresh();
+                                cx.notify();
+                            }))
+                            .child(
+                                v_flex()
+                                    .w_full()
+                                    .min_w_0()
+                                    .gap_1()
+                                    .child(
+                                        typography(div(), TypographyRole::Caption, Size::Small, cx)
                                             .text_color(theme.colors.text.secondary)
                                             .child(t!("workspace.inspector.id_hint")),
+                                    )
+                                    .child(
+                                        typography(
+                                            div().truncate(),
+                                            TypographyRole::Caption,
+                                            Size::Small,
+                                            cx,
                                         )
-                                        .child(
-                                            typography(
-                                                div().truncate(),
-                                                TypographyRole::Caption,
-                                                Size::Small,
-                                                cx,
-                                            )
-                                            .text_color(theme.colors.text.muted)
-                                            .child(t!(
-                                                "workspace.inspector.project_id",
-                                                id = snapshot.project_id()
-                                            )),
-                                        ),
-                                ),
-                        ),
+                                        .text_color(theme.colors.text.muted)
+                                        .child(t!(
+                                            "workspace.inspector.project_id",
+                                            id = snapshot.project_id()
+                                        )),
+                                    ),
+                            ),
+                    ),
                 ),
             )
             .when_some(category_editor, |panel, editor| {
@@ -4209,10 +4194,9 @@ impl SemanticInspector {
                     theme.colors.border.default
                 })
                 .when(prompt_focused, |frame| {
-                    frame.shadow(theme.focus_ring(
-                        FocusRingPlacement::Inset,
-                        theme.colors.surface.sunken,
-                    ))
+                    frame.shadow(
+                        theme.focus_ring(FocusRingPlacement::Inset, theme.colors.surface.sunken),
+                    )
                 })
                 .overflow_hidden()
                 .child(editor)
@@ -4410,9 +4394,7 @@ impl SemanticInspector {
                                 }),
                         )
                         .when_some(input, |row, input| {
-                            row.child(self.generation_parameter_control(
-                                field, input, window, cx,
-                            ))
+                            row.child(self.generation_parameter_control(field, input, window, cx))
                         })
                         .into_any_element()
                 })
@@ -4468,8 +4450,11 @@ impl SemanticInspector {
                                 .items_start()
                                 .gap(theme.style.space.control_gap)
                                 .child(
-                                    v_flex().flex_1().min_w_0().gap_1().child(
-                                        input_style(
+                                    v_flex()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .gap_1()
+                                        .child(input_style(
                                             Input::new(&self.provider_input).w_full().aria_label(
                                                 t!("workspace.inspector.generation.provider")
                                                     .into_owned(),
@@ -4482,22 +4467,24 @@ impl SemanticInspector {
                                                 .is_focused(window),
                                             false,
                                             cx,
+                                        ))
+                                        .child(
+                                            typography(
+                                                div(),
+                                                TypographyRole::Caption,
+                                                ComponentSize::Small,
+                                                cx,
+                                            )
+                                            .text_color(theme.colors.text.muted)
+                                            .child(t!("workspace.inspector.generation.provider")),
                                         ),
-                                    )
-                                    .child(
-                                        typography(
-                                            div(),
-                                            TypographyRole::Caption,
-                                            ComponentSize::Small,
-                                            cx,
-                                        )
-                                        .text_color(theme.colors.text.muted)
-                                        .child(t!("workspace.inspector.generation.provider")),
-                                    ),
                                 )
                                 .child(
-                                    v_flex().flex_1().min_w_0().gap_1().child(
-                                        input_style(
+                                    v_flex()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .gap_1()
+                                        .child(input_style(
                                             Input::new(&self.model_input).w_full().aria_label(
                                                 t!("workspace.inspector.generation.model")
                                                     .into_owned(),
@@ -4510,18 +4497,17 @@ impl SemanticInspector {
                                                 .is_focused(window),
                                             false,
                                             cx,
+                                        ))
+                                        .child(
+                                            typography(
+                                                div(),
+                                                TypographyRole::Caption,
+                                                ComponentSize::Small,
+                                                cx,
+                                            )
+                                            .text_color(theme.colors.text.muted)
+                                            .child(t!("workspace.inspector.generation.model")),
                                         ),
-                                    )
-                                    .child(
-                                        typography(
-                                            div(),
-                                            TypographyRole::Caption,
-                                            ComponentSize::Small,
-                                            cx,
-                                        )
-                                        .text_color(theme.colors.text.muted)
-                                        .child(t!("workspace.inspector.generation.model")),
-                                    ),
                                 ),
                         )
                         .when(model_hint_visible, |column| {
@@ -4596,18 +4582,12 @@ impl SemanticInspector {
                                         )),
                                     )
                                     .child(
-                                        action_button(
-                                            "generation-fix-params",
-                                            !self.saving,
-                                            cx,
-                                        )
-                                        .xsmall()
-                                        .label(t!("workspace.inspector.generation.fix"))
-                                        .on_click(
-                                            cx.listener(|inspector, _, window, cx| {
+                                        action_button("generation-fix-params", !self.saving, cx)
+                                            .xsmall()
+                                            .label(t!("workspace.inspector.generation.fix"))
+                                            .on_click(cx.listener(|inspector, _, window, cx| {
                                                 inspector.fix_incompatible_params(window, cx);
-                                            }),
-                                        ),
+                                            })),
                                     ),
                             )
                         }),
@@ -4720,18 +4700,13 @@ impl SemanticInspector {
         let size = theme.style.default_size;
         let enabled = !self.saving;
         let key = field.key().to_owned();
-        let control_id = |suffix: &str| {
-            SharedString::from(format!("semantic-generation-param-{key}-{suffix}"))
-        };
+        let control_id =
+            |suffix: &str| SharedString::from(format!("semantic-generation-param-{key}-{suffix}"));
         match parameter_control(field.value_type(), field.allowed_values()) {
             ParameterControl::Fixed => {
                 let stored = input.read(cx).value().to_string();
                 let value = if stored.trim().is_empty() {
-                    field
-                        .allowed_values()
-                        .first()
-                        .cloned()
-                        .unwrap_or_default()
+                    field.allowed_values().first().cloned().unwrap_or_default()
                 } else {
                     stored
                 };
@@ -4766,11 +4741,7 @@ impl SemanticInspector {
                         )
                         .on_change(move |checked, _, window, cx| {
                             input_for_change.update(cx, |input, cx| {
-                                input.set_value(
-                                    if checked { "true" } else { "false" },
-                                    window,
-                                    cx,
-                                );
+                                input.set_value(if checked { "true" } else { "false" }, window, cx);
                             });
                             panel.update(cx, |_, cx| cx.notify());
                         }),
@@ -6311,10 +6282,7 @@ mod tests {
             ParameterControl::Switch
         );
         assert_eq!(
-            parameter_control(
-                SemanticModelParameterType::Boolean,
-                &allowed(&["true"])
-            ),
+            parameter_control(SemanticModelParameterType::Boolean, &allowed(&["true"])),
             ParameterControl::Fixed
         );
         assert_eq!(
@@ -6353,10 +6321,7 @@ mod tests {
             ParameterControl::Menu
         );
         assert_eq!(
-            parameter_control(
-                SemanticModelParameterType::Enumeration,
-                &allowed(&["only"])
-            ),
+            parameter_control(SemanticModelParameterType::Enumeration, &allowed(&["only"])),
             ParameterControl::Fixed
         );
         assert_eq!(
@@ -6380,9 +6345,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn the_project_id_disclosure_resets_on_select_and_clear(
-        cx: &mut gpui_kit::TestAppContext,
-    ) {
+    fn the_project_id_disclosure_resets_on_select_and_clear(cx: &mut gpui_kit::TestAppContext) {
         let project = start_inspector_project(cx);
         let (inspector, window) = cx.add_window_view(|window, cx| {
             SemanticInspector::new(project.state.clone(), window, cx)
@@ -6450,12 +6413,9 @@ mod tests {
         });
         let subscription = window.update(|_, cx| {
             let sink = events.clone();
-            cx.subscribe(
-                &inspector,
-                move |_, event: &SemanticInspectorEvent, _| {
-                    sink.borrow_mut().push(event.clone());
-                },
-            )
+            cx.subscribe(&inspector, move |_, event: &SemanticInspectorEvent, _| {
+                sink.borrow_mut().push(event.clone());
+            })
         });
         window.update(|window, cx| {
             inspector.update(cx, |inspector, cx| inspector.select("hero", window, cx));

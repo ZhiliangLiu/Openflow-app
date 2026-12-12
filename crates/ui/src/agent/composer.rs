@@ -1571,7 +1571,10 @@ mod tests {
     #[test]
     fn text_or_a_real_mention_switches_send_to_primary() {
         assert!(has_real_input("hello", &[]));
-        assert!(has_real_input("", &[pending_template("template:character/profile")]));
+        assert!(has_real_input(
+            "",
+            &[pending_template("template:character/profile")]
+        ));
         assert_eq!(
             send_button_style(false, has_real_input("hello", &[])),
             SendButtonStyle::Primary

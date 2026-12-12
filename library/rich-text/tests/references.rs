@@ -1415,13 +1415,17 @@ fn caret_window_bounds_track_the_caret_after_layout(cx: &mut TestAppContext) {
     click_left(test_cx, "甲 乙");
     draw(test_cx);
     let first = host
-        .read_with(test_cx, |host, cx| host.editor.read(cx).caret_window_bounds())
+        .read_with(test_cx, |host, cx| {
+            host.editor.read(cx).caret_window_bounds()
+        })
         .expect("caret measured");
     assert!(first.size.height > px(0.));
     click_right(test_cx, "甲 乙");
     draw(test_cx);
     let second = host
-        .read_with(test_cx, |host, cx| host.editor.read(cx).caret_window_bounds())
+        .read_with(test_cx, |host, cx| {
+            host.editor.read(cx).caret_window_bounds()
+        })
         .expect("caret measured");
     assert!(
         second.left() > first.left(),
@@ -1462,8 +1466,9 @@ fn focusing_a_reference_marks_its_chip_active(cx: &mut TestAppContext) {
     set_references(test_cx, &host, catalog());
     draw(test_cx);
     let focused = host.update_in(test_cx, |host, window, cx| {
-        host.editor
-            .update(cx, |editor, cx| editor.focus_reference("@{linxiao}", window, cx))
+        host.editor.update(cx, |editor, cx| {
+            editor.focus_reference("@{linxiao}", window, cx)
+        })
     });
     assert!(focused);
     assert_eq!(
@@ -1476,9 +1481,7 @@ fn focusing_a_reference_marks_its_chip_active(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn a_captured_mention_range_replaces_after_the_caret_and_focus_move(
-    cx: &mut TestAppContext,
-) {
+fn a_captured_mention_range_replaces_after_the_caret_and_focus_move(cx: &mut TestAppContext) {
     let (host, test_cx) = mount(cx, "hello @li\nworld\n");
     draw(test_cx);
     click_right(test_cx, "hello @li");
@@ -1498,9 +1501,7 @@ fn a_captured_mention_range_replaces_after_the_caret_and_focus_move(
 }
 
 #[gpui_kit::test]
-fn accepting_a_captured_mention_during_composition_leaves_it_alone(
-    cx: &mut TestAppContext,
-) {
+fn accepting_a_captured_mention_during_composition_leaves_it_alone(cx: &mut TestAppContext) {
     let (host, test_cx) = mount(cx, "ab\n");
     draw(test_cx);
     click_right(test_cx, "ab");

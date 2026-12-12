@@ -585,9 +585,7 @@ fn recipe_parameters_gate_instantiation_and_nodes_mount_at_draft_coordinates(
 }
 
 #[gpui_kit::test]
-fn creative_studio_matrix_footer_tracks_selection_and_budget_blocking(
-    cx: &mut TestAppContext,
-) {
+fn creative_studio_matrix_footer_tracks_selection_and_budget_blocking(cx: &mut TestAppContext) {
     let runtime = start_runtime();
     let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
     let handle = harness.handle();
@@ -653,12 +651,21 @@ fn creative_studio_matrix_footer_tracks_selection_and_budget_blocking(
         assert_eq!(window.find("matrix-dispatch-run").disabled(), Some(true));
         assert_eq!(window.find("matrix-cell-0").selected(), Some(false));
         assert_eq!(window.find("matrix-select-all").checked(), Some(false));
-        assert!(shell.read(cx).creative_studio_state(cx).matrix_selection_is_empty());
+        assert!(
+            shell
+                .read(cx)
+                .creative_studio_state(cx)
+                .matrix_selection_is_empty()
+        );
     });
     window.update(|window, cx| {
         let panel = shell.read(cx).creative_studio_panel().clone();
         panel.update(cx, |panel, cx| {
-            panel.state_mut().budget_ledger.policy.per_run_soft_cap_cents = Some(10_000);
+            panel
+                .state_mut()
+                .budget_ledger
+                .policy
+                .per_run_soft_cap_cents = Some(10_000);
             panel.state_mut().set_all_matrix_cells(true);
             cx.notify();
         });

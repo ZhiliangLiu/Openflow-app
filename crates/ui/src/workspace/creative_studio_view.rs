@@ -14,8 +14,8 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use project_model::{
     AnnotationCategory, BudgetStatus, ContinuityCheck, ContinuityIssue, ContinuityIssueKind,
-    ContinuityReport, CutPointPair, LightboxTake, MatrixCell, ProjectBudgetLedger,
-    RoughCutShot, RoughCutTimeline, SemanticSnapshot, ShotSourceKind, SubgraphRecipe, TakeDecision,
+    ContinuityReport, CutPointPair, LightboxTake, MatrixCell, ProjectBudgetLedger, RoughCutShot,
+    RoughCutTimeline, SemanticSnapshot, ShotSourceKind, SubgraphRecipe, TakeDecision,
 };
 use rust_i18n::t;
 use theme::{AppTheme, TypographyRole};
@@ -588,14 +588,12 @@ impl CreativeStudioPanel {
             .py(space.control_gap)
             .border_b_1()
             .border_color(border_subtle)
-            .child(
-                div().flex_1().min_w_0().child(typography(
-                    div().truncate().child(title),
-                    TypographyRole::SectionTitle,
-                    ControlSize::Medium,
-                    cx,
-                )),
-            )
+            .child(div().flex_1().min_w_0().child(typography(
+                div().truncate().child(title),
+                TypographyRole::SectionTitle,
+                ControlSize::Medium,
+                cx,
+            )))
             .child(
                 icon_button(
                     "studio-drawer-close",
@@ -653,10 +651,12 @@ impl CreativeStudioPanel {
                             .selected(selected)
                             .toggled(selected)
                             .with_size(ControlSize::Small)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.request_drawer(entry.drawer, cx);
-                                this.focus(window, cx);
-                            })),
+                            .on_click(cx.listener(
+                                move |this, _, window, cx| {
+                                    this.request_drawer(entry.drawer, cx);
+                                    this.focus(window, cx);
+                                },
+                            )),
                         )
                         .child(underline),
                 );
@@ -736,82 +736,83 @@ impl CreativeStudioPanel {
                 shot.duration_ms as f32 / max_shot_duration as f32
             };
             let card_id = SharedString::from(format!("rough-cut-shot-{}", shot.node_id));
-            list = list.child(
-                div().id(card_id).test_support().child(
-                    Surface::new()
-                        .variant(SurfaceVariant::Card)
-                        .padding(space.control_gap)
-                        .child(
-                            h_flex()
-                                .w_full()
-                                .items_center()
-                                .gap(space.control_gap)
-                                .child(
-                                    div().w(ROUGH_CUT_THUMBNAIL_WIDTH).flex_shrink_0().child(
-                                        MediaFrame::new(media_id, media_source)
-                                            .asset_type(media_asset_type(
-                                                shot.visual_path.as_deref().unwrap_or_default(),
-                                            ))
-                                            .state(MediaState::PosterUnavailable)
-                                            .fit(MediaFit::Cover)
-                                            .aspect(Some(LIGHTBOX_MEDIA_ASPECT)),
-                                    ),
-                                )
-                                .child(
-                                    v_flex()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .gap(space.control_gap)
-                                        .child(typography(
-                                            div().truncate().child(shot_heading(shot)),
-                                            TypographyRole::Body,
-                                            ControlSize::Medium,
-                                            cx,
-                                        ))
-                                        .child(typography(
-                                            div().truncate().child(shot_meta(shot)),
-                                            TypographyRole::Caption,
-                                            ControlSize::Small,
-                                            cx,
-                                        ))
-                                        .child(
-                                            Progress::new(SharedString::from(format!(
-                                                "rough-cut-duration-{}",
-                                                shot.node_id
-                                            )))
-                                            .small()
-                                            .value((duration_fraction * 100.).clamp(0., 100.))
-                                            .accessibility_label(shot_meta(shot)),
+            list =
+                list.child(
+                    div().id(card_id).test_support().child(
+                        Surface::new()
+                            .variant(SurfaceVariant::Card)
+                            .padding(space.control_gap)
+                            .child(
+                                h_flex()
+                                    .w_full()
+                                    .items_center()
+                                    .gap(space.control_gap)
+                                    .child(
+                                        div().w(ROUGH_CUT_THUMBNAIL_WIDTH).flex_shrink_0().child(
+                                            MediaFrame::new(media_id, media_source)
+                                                .asset_type(media_asset_type(
+                                                    shot.visual_path.as_deref().unwrap_or_default(),
+                                                ))
+                                                .state(MediaState::PosterUnavailable)
+                                                .fit(MediaFit::Cover)
+                                                .aspect(Some(LIGHTBOX_MEDIA_ASPECT)),
                                         ),
-                                )
-                                .child(
-                                    h_flex()
-                                        .flex_shrink_0()
-                                        .items_center()
-                                        .gap(space.control_gap)
-                                        .child(StatusBadge::new(tone, badge_text))
-                                        .child(
-                                            action_button(
-                                                SharedString::from(format!(
-                                                    "rough-cut-focus-{node_id}"
-                                                )),
-                                                true,
+                                    )
+                                    .child(
+                                        v_flex()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .gap(space.control_gap)
+                                            .child(typography(
+                                                div().truncate().child(shot_heading(shot)),
+                                                TypographyRole::Body,
+                                                ControlSize::Medium,
                                                 cx,
-                                            )
-                                            .label(t!("studio.rough_cut.focus").to_string())
-                                            .icon(concept(Concept::Focus))
-                                            .ghost()
-                                            .with_size(ControlSize::XSmall)
-                                            .on_click(cx.listener(move |_this, _, _, cx| {
-                                                cx.emit(CreativeStudioEvent::SelectCanvasNode(
-                                                    node_id.clone(),
-                                                ));
-                                            })),
-                                        ),
-                                ),
-                        ),
-                ),
-            );
+                                            ))
+                                            .child(typography(
+                                                div().truncate().child(shot_meta(shot)),
+                                                TypographyRole::Caption,
+                                                ControlSize::Small,
+                                                cx,
+                                            ))
+                                            .child(
+                                                Progress::new(SharedString::from(format!(
+                                                    "rough-cut-duration-{}",
+                                                    shot.node_id
+                                                )))
+                                                .small()
+                                                .value((duration_fraction * 100.).clamp(0., 100.))
+                                                .accessibility_label(shot_meta(shot)),
+                                            ),
+                                    )
+                                    .child(
+                                        h_flex()
+                                            .flex_shrink_0()
+                                            .items_center()
+                                            .gap(space.control_gap)
+                                            .child(StatusBadge::new(tone, badge_text))
+                                            .child(
+                                                action_button(
+                                                    SharedString::from(format!(
+                                                        "rough-cut-focus-{node_id}"
+                                                    )),
+                                                    true,
+                                                    cx,
+                                                )
+                                                .label(t!("studio.rough_cut.focus").to_string())
+                                                .icon(concept(Concept::Focus))
+                                                .ghost()
+                                                .with_size(ControlSize::XSmall)
+                                                .on_click(cx.listener(move |_this, _, _, cx| {
+                                                    cx.emit(CreativeStudioEvent::SelectCanvasNode(
+                                                        node_id.clone(),
+                                                    ));
+                                                })),
+                                            ),
+                                    ),
+                            ),
+                    ),
+                );
         }
 
         let selected_cut = self
@@ -905,22 +906,18 @@ impl CreativeStudioPanel {
                     .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, _, cx| {
                         for (export_format, _, label) in ROUGH_CUT_EXPORTS {
                             let panel = export_menu_panel.clone();
-                            menu = menu.item(
-                                menu_item(t!(label).to_string(), true, cx).on_click(
-                                    move |_, _, cx| {
-                                        if let Err(error) = panel.update(cx, |_, cx| {
-                                            cx.emit(CreativeStudioEvent::ExportRoughCut(
-                                                export_format,
-                                            ));
-                                        }) {
-                                            logging::warn!(
-                                                %error,
-                                                "creative studio export action is unavailable"
-                                            );
-                                        }
-                                    },
-                                ),
-                            );
+                            menu = menu.item(menu_item(t!(label).to_string(), true, cx).on_click(
+                                move |_, _, cx| {
+                                    if let Err(error) = panel.update(cx, |_, cx| {
+                                        cx.emit(CreativeStudioEvent::ExportRoughCut(export_format));
+                                    }) {
+                                        logging::warn!(
+                                            %error,
+                                            "creative studio export action is unavailable"
+                                        );
+                                    }
+                                },
+                            ));
                         }
                         menu
                     }),
@@ -941,38 +938,32 @@ impl CreativeStudioPanel {
             .min_h_0()
             .gap(space.section_gap)
             .child(
-                div()
-                    .id("rough-cut-summary")
-                    .test_support()
-                    .w_full()
-                    .child(
-                        v_flex()
-                            .w_full()
-                            .gap(space.control_gap)
-                            .child(typography(
-                                div().truncate().child(summary_label.clone()),
-                                TypographyRole::Caption,
-                                ControlSize::Small,
-                                cx,
-                            ))
-                            .child(
-                                Progress::new("rough-cut-coverage")
-                                    .small()
-                                    .value((coverage * 100.).clamp(0., 100.))
-                                    .accessibility_label(summary_label),
-                            ),
-                    ),
+                div().id("rough-cut-summary").test_support().w_full().child(
+                    v_flex()
+                        .w_full()
+                        .gap(space.control_gap)
+                        .child(typography(
+                            div().truncate().child(summary_label.clone()),
+                            TypographyRole::Caption,
+                            ControlSize::Small,
+                            cx,
+                        ))
+                        .child(
+                            Progress::new("rough-cut-coverage")
+                                .small()
+                                .value((coverage * 100.).clamp(0., 100.))
+                                .accessibility_label(summary_label),
+                        ),
+                ),
             )
             .child(export_bar)
             .when_some(self.state.last_preview_path.clone(), |el, preview_path| {
-                el.child(
-                    div().w_full().min_w_0().truncate().child(typography(
-                        div().child(t!("studio.rough_cut.preview_ready", path = preview_path)),
-                        TypographyRole::Caption,
-                        ControlSize::Small,
-                        cx,
-                    )),
-                )
+                el.child(div().w_full().min_w_0().truncate().child(typography(
+                    div().child(t!("studio.rough_cut.preview_ready", path = preview_path)),
+                    TypographyRole::Caption,
+                    ControlSize::Small,
+                    cx,
+                )))
             })
             .when(tl.cut_points.len() > 1, |el| el.child(cut_picker))
             .when_some(cut_section, |el, cut| el.child(cut))
@@ -1259,9 +1250,7 @@ impl CreativeStudioPanel {
             .outline()
             .with_size(ControlSize::Small)
             .when(!note_present, |button| {
-                button.tooltip(
-                    t!("studio.lightbox.pin_to_fix.note_required").to_string(),
-                )
+                button.tooltip(t!("studio.lightbox.pin_to_fix.note_required").to_string())
             })
             .on_click(cx.listener(move |this, _, window, cx| {
                 if !note_present {
@@ -1567,16 +1556,19 @@ impl CreativeStudioPanel {
         let theme = cx.global::<AppTheme>();
         let space = theme.style.space.clone();
         let Some(planned) = self.state.matrix_plan.as_ref() else {
-            return v_flex().w_full().size_full().child(
-                EmptyState::new(
-                    "studio-matrix-empty",
-                    concept(Concept::MediaModels),
-                    t!("studio.matrix.title").to_string(),
+            return v_flex()
+                .w_full()
+                .size_full()
+                .child(
+                    EmptyState::new(
+                        "studio-matrix-empty",
+                        concept(Concept::MediaModels),
+                        t!("studio.matrix.title").to_string(),
+                    )
+                    .description(t!("studio.matrix.no_target").to_string())
+                    .variant(EmptyStateVariant::Inline),
                 )
-                .description(t!("studio.matrix.no_target").to_string())
-                .variant(EmptyStateVariant::Inline),
-            )
-            .into_any_element();
+                .into_any_element();
         };
 
         let total_cells = planned.plan.cells.len();
@@ -1584,7 +1576,10 @@ impl CreativeStudioPanel {
         let selected_count = selected_indices.len();
         let selected_total = self.state.selected_matrix_total_cents();
         let selected_total_label = format::cost(selected_total as f64 / 100.0, "$", false);
-        let budget_status = self.state.budget_ledger.evaluate_planned_run(selected_total);
+        let budget_status = self
+            .state
+            .budget_ledger
+            .evaluate_planned_run(selected_total);
         let budget_alert = matrix_budget_alert(&budget_status);
         let blocked = budget_blocks_dispatch(&budget_status);
         let all_selected = total_cells > 0 && selected_count == total_cells;
@@ -1623,10 +1618,7 @@ impl CreativeStudioPanel {
                         cx,
                     ))
                     .child(typography(
-                        div().child(t!(
-                            "studio.matrix.target",
-                            node = planned.plan.target_node
-                        )),
+                        div().child(t!("studio.matrix.target", node = planned.plan.target_node)),
                         TypographyRole::Caption,
                         ControlSize::Small,
                         cx,
@@ -1708,10 +1700,12 @@ impl CreativeStudioPanel {
                         )))
                         .checked(selected)
                         .accessibility_label(model_label.clone())
-                        .on_click(cx.listener(move |this, checked, _, cx| {
-                            this.state.set_matrix_cell_selected(cell_index, *checked);
-                            cx.notify();
-                        })),
+                        .on_click(cx.listener(
+                            move |this, checked, _, cx| {
+                                this.state.set_matrix_cell_selected(cell_index, *checked);
+                                cx.notify();
+                            },
+                        )),
                     )
                     .cell(
                         h_flex()
@@ -2045,11 +2039,13 @@ impl CreativeStudioPanel {
                                     .outline()
                                     .with_size(ControlSize::XSmall)
                                     .tooltip(t!("studio.contact_sheet.bind_voice").to_string())
-                                    .on_click(cx.listener(move |_, _, _, cx| {
-                                        cx.emit(CreativeStudioEvent::BindEntityDefaultVoice {
-                                            entity_id: entity_id.clone(),
-                                        });
-                                    }))
+                                    .on_click(cx.listener(
+                                        move |_, _, _, cx| {
+                                            cx.emit(CreativeStudioEvent::BindEntityDefaultVoice {
+                                                entity_id: entity_id.clone(),
+                                            });
+                                        },
+                                    ))
                                 })),
                         ),
                 )
@@ -2632,10 +2628,7 @@ fn cut_side_block(
             cx,
         ))
         .child(typography(
-            div().child(t!(
-                "studio.rough_cut.cut.frame",
-                index = side.frame_index
-            )),
+            div().child(t!("studio.rough_cut.cut.frame", index = side.frame_index)),
             TypographyRole::Code,
             ControlSize::Small,
             cx,
@@ -2743,9 +2736,7 @@ fn annotation_category_label(category: AnnotationCategory) -> String {
         AnnotationCategory::Wardrobe => t!("studio.lightbox.annotation.wardrobe").to_string(),
         AnnotationCategory::FaceDrift => t!("studio.lightbox.annotation.face_drift").to_string(),
         AnnotationCategory::Lighting => t!("studio.lightbox.annotation.lighting").to_string(),
-        AnnotationCategory::Composition => {
-            t!("studio.lightbox.annotation.composition").to_string()
-        }
+        AnnotationCategory::Composition => t!("studio.lightbox.annotation.composition").to_string(),
         AnnotationCategory::Motion => t!("studio.lightbox.annotation.motion").to_string(),
         AnnotationCategory::Artifact => t!("studio.lightbox.annotation.artifact").to_string(),
         AnnotationCategory::Other => t!("studio.lightbox.annotation.other").to_string(),
@@ -3122,11 +3113,9 @@ impl Render for CreativeStudioPanel {
             | CreativeStudioDrawer::AudioFirstPlanner
             | CreativeStudioDrawer::StalenessInspector
             | CreativeStudioDrawer::RecipeLibrary
-            | CreativeStudioDrawer::ScriptCanvasSync => {
-                ScrollRegion::new("creative-studio-scroll")
-                    .child(body)
-                    .into_any_element()
-            }
+            | CreativeStudioDrawer::ScriptCanvasSync => ScrollRegion::new("creative-studio-scroll")
+                .child(body)
+                .into_any_element(),
         };
 
         v_flex()
@@ -3173,8 +3162,8 @@ mod tests {
         drawer_nav_groups, lightbox_media_source, lightbox_timecode, matrix_badges,
         media_file_name, shot_meta, take_adopt_action, take_card_variant,
     };
-    use crate::design::media::frame::{MediaSource, MediaState};
     use crate::design::SurfaceVariant;
+    use crate::design::media::frame::{MediaSource, MediaState};
 
     fn take(media_path: &str) -> LightboxTake {
         LightboxTake {
@@ -3302,7 +3291,10 @@ mod tests {
         assert_eq!(ids.first().copied(), Some("studio-nav-rough-cut"));
         assert_eq!(ids.last().copied(), Some("studio-nav-script-sync"));
         assert_eq!(
-            ids.iter().copied().collect::<std::collections::BTreeSet<_>>().len(),
+            ids.iter()
+                .copied()
+                .collect::<std::collections::BTreeSet<_>>()
+                .len(),
             8
         );
     }
@@ -3393,11 +3385,9 @@ mod tests {
             run_cost_cents: 1200,
             cap_cents: 1000,
         }));
-        assert!(budget_blocks_dispatch(
-            &BudgetStatus::ExceedsProjectCap {
-                projected_total_cents: 1200,
-                cap_cents: 1000,
-            }
-        ));
+        assert!(budget_blocks_dispatch(&BudgetStatus::ExceedsProjectCap {
+            projected_total_cents: 1200,
+            cap_cents: 1000,
+        }));
     }
 }

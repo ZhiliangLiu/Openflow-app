@@ -513,7 +513,9 @@ mod tests {
                     OverlayPanel::new("details", Side::Right)
                         .width(px(300.))
                         .header(self.header.clone())
-                        .when(self.body_padding == BodyPadding::Off, |panel| panel.padded(false))
+                        .when(self.body_padding == BodyPadding::Off, |panel| {
+                            panel.padded(false)
+                        })
                         .header_meta("Overlay meta")
                         .header_trailing(
                             div()

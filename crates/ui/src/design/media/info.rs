@@ -258,7 +258,11 @@ fn info_rows(item: &MediaItem) -> Vec<InfoRow> {
         AssetType::Audio => audio_rows(metadata, &mut rows),
         _ => {
             if let Some(bytes) = metadata.bytes {
-                push_row(&mut rows, "media.grid.size", Some(crate::format::size(bytes)));
+                push_row(
+                    &mut rows,
+                    "media.grid.size",
+                    Some(crate::format::size(bytes)),
+                );
             }
             if let Some(modified) = metadata.modified_ms {
                 push_row(

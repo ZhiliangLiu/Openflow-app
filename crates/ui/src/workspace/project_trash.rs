@@ -493,9 +493,11 @@ impl Render for ProjectTrashPanel {
                                 .xsmall()
                                 .icon(Icon::new(concept(Concept::Delete)).xsmall())
                                 .label(t!("project_trash.purge.action"))
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.confirm_purge(window, cx);
-                                })),
+                                .on_click(cx.listener(
+                                    |this, _, window, cx| {
+                                        this.confirm_purge(window, cx);
+                                    },
+                                )),
                             ),
                     ),
             )

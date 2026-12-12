@@ -327,9 +327,7 @@ fn sidebar_footer_workspace_row_separates_from_the_navigation(cx: &mut TestAppCo
 }
 
 #[gpui_kit::test]
-fn welcome_hides_the_sidebar_without_overwriting_the_collapsed_preference(
-    cx: &mut TestAppContext,
-) {
+fn welcome_hides_the_sidebar_without_overwriting_the_collapsed_preference(cx: &mut TestAppContext) {
     let runtime = start_runtime();
     let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
     let handle = harness.handle();

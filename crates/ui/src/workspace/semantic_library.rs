@@ -801,7 +801,10 @@ impl SemanticLibrary {
     }
 
     fn grid_columns(&self, cx: &App) -> usize {
-        library_grid_columns(self.grid_width, cx.global::<AppTheme>().style.space.section_gap)
+        library_grid_columns(
+            self.grid_width,
+            cx.global::<AppTheme>().style.space.section_gap,
+        )
     }
 
     pub fn drag_addresses(&self, fallback: &str) -> Vec<String> {
@@ -1337,10 +1340,7 @@ fn library_card(
                 .flex_shrink_0()
                 .child(
                     MediaFrame::new(
-                        SharedString::from(format!(
-                            "semantic-library-frame-{}",
-                            entry.address
-                        )),
+                        SharedString::from(format!("semantic-library-frame-{}", entry.address)),
                         MediaSource::ProjectFile(path),
                     )
                     .asset_type(app::AssetType::Image)

@@ -1363,7 +1363,13 @@ impl AppShell {
                     .gap_2()
                     .items_center()
                     .justify_between()
-                    .border_t(theme.style.border.divider_width.max(theme.style.border.width))
+                    .border_t(
+                        theme
+                            .style
+                            .border
+                            .divider_width
+                            .max(theme.style.border.width),
+                    )
                     .border_color(theme.colors.border.subtle)
                     .pt(theme.style.space.panel_padding)
                     .when(collapsed, |row| row.flex_col().justify_center())

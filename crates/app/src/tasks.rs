@@ -1497,7 +1497,10 @@ mod tests {
 
         let (snapshot, _) = handle.subscribe();
         let remaining: Vec<&TaskId> = snapshot.tasks().iter().map(|task| task.id()).collect();
-        assert_eq!(remaining, vec![&running.task_id, &queued.task_id, &unknown.task_id]);
+        assert_eq!(
+            remaining,
+            vec![&running.task_id, &queued.task_id, &unknown.task_id]
+        );
 
         let mut cleared = 0usize;
         while let Ok(Some(AppEventDelivery::Event { event, .. })) =

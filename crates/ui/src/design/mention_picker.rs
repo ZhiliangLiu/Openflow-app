@@ -846,9 +846,11 @@ impl RenderOnce for MentionPicker {
                             cx,
                         )
                         .text_color(secondary)
-                        .child(self.state.breadcrumb().cloned().unwrap_or_else(|| {
-                            SharedString::from(t!("doc.mention.title").into_owned())
-                        })),
+                        .child(
+                            self.state.breadcrumb().cloned().unwrap_or_else(|| {
+                                SharedString::from(t!("doc.mention.title").into_owned())
+                            }),
+                        ),
                     )
                     .child(
                         typography(
@@ -1445,8 +1447,7 @@ mod tests {
         });
         window.update(|window, cx| window.render_frame(cx));
         let popover = window.update(|window, _| window.find("mention-picker-test").bounds());
-        let last_row =
-            window.update(|window, _| window.find(row_id(0, "entity/linxiao")).bounds());
+        let last_row = window.update(|window, _| window.find(row_id(0, "entity/linxiao")).bounds());
         let preview = window.update(|window, _| window.find(picker_id("preview")).bounds());
         let preview_name =
             window.update(|window, _| window.find(picker_id("preview-name")).bounds());

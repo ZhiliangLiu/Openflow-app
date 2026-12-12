@@ -300,12 +300,7 @@ impl CreativeStudioState {
     ) -> Result<&BudgetedMatrixPlan, String> {
         let planned = CreativeWorkflowService::plan_matrix_shoot(spec, &self.budget_ledger)
             .map_err(|diag| diag.code().as_str().to_string())?;
-        self.matrix_selected_cells = planned
-            .plan
-            .cells
-            .iter()
-            .map(|cell| cell.index)
-            .collect();
+        self.matrix_selected_cells = planned.plan.cells.iter().map(|cell| cell.index).collect();
         self.active_matrix_spec = Some(spec.clone());
         self.matrix_plan = Some(planned);
         self.active_drawer = CreativeStudioDrawer::MatrixShoot;
@@ -377,9 +372,12 @@ impl CreativeStudioState {
 
     pub fn effective_cut_index(&self) -> Option<usize> {
         let timeline = self.rough_cut.as_ref()?;
-        let selected = self
-            .selected_cut_index
-            .filter(|index| timeline.cut_points.iter().any(|cut| cut.cut_index == *index));
+        let selected = self.selected_cut_index.filter(|index| {
+            timeline
+                .cut_points
+                .iter()
+                .any(|cut| cut.cut_index == *index)
+        });
         selected.or_else(|| timeline.cut_points.first().map(|cut| cut.cut_index))
     }
 

@@ -714,7 +714,11 @@ fn narrow_panel_keeps_equal_card_widths_and_deterministic_height(cx: &mut TestAp
     let handle = harness.handle();
     let directory = tempfile::tempdir().expect("project directory");
     create_project(&handle, &runtime, directory.path());
-    for (id, kind) in [("alpha", "character"), ("beta", "location"), ("gamma", "prop")] {
+    for (id, kind) in [
+        ("alpha", "character"),
+        ("beta", "location"),
+        ("gamma", "prop"),
+    ] {
         write_entity(
             &handle,
             &runtime,

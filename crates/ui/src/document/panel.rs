@@ -585,9 +585,9 @@ impl DocumentPanel {
             return;
         }
         let range = result.range().clone();
-        self.mention_target = Some(
-            editor.update(cx, |editor, _cx| editor.capture_source_range_at_caret(range)),
-        );
+        self.mention_target = Some(editor.update(cx, |editor, _cx| {
+            editor.capture_source_range_at_caret(range)
+        }));
         self.mention
             .refresh(result.candidates().to_vec(), result.range().clone());
         cx.notify();
@@ -1411,17 +1411,15 @@ mod tests {
 
     impl Render for OverlayHost {
         fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-            div().size_full().child(
-                deferred(
-                    AttachedOverlay::new(self.anchor.clone(), None, px(8.), px(6.)).child(
-                        div()
-                            .id("doc-mention-overlay-probe")
-                            .test_support()
-                            .w(px(200.))
-                            .h(px(120.)),
-                    ),
+            div().size_full().child(deferred(
+                AttachedOverlay::new(self.anchor.clone(), None, px(8.), px(6.)).child(
+                    div()
+                        .id("doc-mention-overlay-probe")
+                        .test_support()
+                        .w(px(200.))
+                        .h(px(120.)),
                 ),
-            )
+            ))
         }
     }
 
@@ -1534,7 +1532,10 @@ mod tests {
             bounds.left() >= px(8.) && bounds.right() <= px(392.),
             "{bounds:?} should stay inside the window margins"
         );
-        assert!(bounds.top() >= px(8.), "{bounds:?} should stay inside the top margin");
+        assert!(
+            bounds.top() >= px(8.),
+            "{bounds:?} should stay inside the top margin"
+        );
     }
 
     #[gpui_kit::test]
@@ -1552,8 +1553,7 @@ mod tests {
         });
         let bounds = test_cx.update(|window, _| window.find("doc-mention-overlay-probe").bounds());
         assert!(
-            (bounds.left() - px(192.)).abs() <= px(1.)
-                && (bounds.top() - px(172.)).abs() <= px(1.),
+            (bounds.left() - px(192.)).abs() <= px(1.) && (bounds.top() - px(172.)).abs() <= px(1.),
             "{bounds:?} should clamp to the window margins"
         );
     }

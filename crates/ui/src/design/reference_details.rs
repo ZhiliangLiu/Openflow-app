@@ -624,9 +624,7 @@ impl RenderOnce for ReferenceDetailsPanel {
                                     .child(
                                         typography(div(), TypographyRole::Caption, size, cx)
                                             .text_color(muted)
-                                            .child(
-                                                t!("doc.reference.details.title").into_owned(),
-                                            ),
+                                            .child(t!("doc.reference.details.title").into_owned()),
                                     )
                                     .children(category),
                             ),

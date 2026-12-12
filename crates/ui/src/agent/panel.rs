@@ -1077,16 +1077,14 @@ impl AgentPanel {
             .px_3()
             .border_b(theme.style.border.width)
             .border_color(theme.colors.border.subtle)
-            .child(
-                h_flex().flex_1().min_w_0().when_some(name, |row, name| {
-                    row.child(
-                        typography(div(), TypographyRole::PanelTitle, control_size(cx), cx)
-                            .min_w_0()
-                            .truncate()
-                            .child(name),
-                    )
-                }),
-            )
+            .child(h_flex().flex_1().min_w_0().when_some(name, |row, name| {
+                row.child(
+                    typography(div(), TypographyRole::PanelTitle, control_size(cx), cx)
+                        .min_w_0()
+                        .truncate()
+                        .child(name),
+                )
+            }))
             .child(
                 icon_button(
                     "agent-session-menu",
@@ -1652,8 +1650,7 @@ fn render_row(row: &TranscriptRow, context: &RowRenderContext<'_>, cx: &App) -> 
                     )
                     .into_any_element()
             };
-            let copy_group =
-                SharedString::from(format!("agent-chunk-copy-{entry_id}-{chunk_ix}"));
+            let copy_group = SharedString::from(format!("agent-chunk-copy-{entry_id}-{chunk_ix}"));
             v_flex()
                 .group(copy_group.clone())
                 .min_w_0()

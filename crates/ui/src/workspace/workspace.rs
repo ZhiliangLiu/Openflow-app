@@ -2622,12 +2622,7 @@ impl WorkspaceShell {
                     )
                     .child(div().w(px(1.0)).h_4().bg(theme.colors.border.subtle)),
             )
-            .suffix(
-                h_flex()
-                    .items_center()
-                    .px_2()
-                    .child(self.mode_control(cx)),
-            )
+            .suffix(h_flex().items_center().px_2().child(self.mode_control(cx)))
             .when_some(self.tabs.active_index(), |bar, active| {
                 bar.selected_index(active)
             })

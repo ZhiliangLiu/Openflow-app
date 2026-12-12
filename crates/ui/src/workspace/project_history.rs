@@ -1173,18 +1173,14 @@ impl Render for ProjectHistoryPanel {
                                 )),
                             )
                             .child(
-                                action_button(
-                                    "project-history-checkpoint",
-                                    checkpoint_enabled,
-                                    cx,
-                                )
-                                .primary()
-                                .icon(Icon::new(concept(Concept::Add)).xsmall())
-                                .label(t!("project_history.checkpoint.action"))
-                                .tooltip(checkpoint_hint)
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.create_checkpoint(window, cx);
-                                })),
+                                action_button("project-history-checkpoint", checkpoint_enabled, cx)
+                                    .primary()
+                                    .icon(Icon::new(concept(Concept::Add)).xsmall())
+                                    .label(t!("project_history.checkpoint.action"))
+                                    .tooltip(checkpoint_hint)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.create_checkpoint(window, cx);
+                                    })),
                             ),
                     ),
             )
@@ -1218,17 +1214,27 @@ impl Render for ProjectHistoryPanel {
                                             .justify_between()
                                             .gap(theme.style.space.control_gap)
                                             .child(
-                                                typography(div(), TypographyRole::Caption, size, cx)
-                                                    .text_color(theme.colors.text.secondary)
-                                                    .child(t!("project_history.history.heading")),
+                                                typography(
+                                                    div(),
+                                                    TypographyRole::Caption,
+                                                    size,
+                                                    cx,
+                                                )
+                                                .text_color(theme.colors.text.secondary)
+                                                .child(t!("project_history.history.heading")),
                                             )
                                             .child(
-                                                typography(div(), TypographyRole::Caption, size, cx)
-                                                    .text_color(theme.colors.text.muted)
-                                                    .child(localize_count(
-                                                        "project_history.history.count",
-                                                        entry_count,
-                                                    )),
+                                                typography(
+                                                    div(),
+                                                    TypographyRole::Caption,
+                                                    size,
+                                                    cx,
+                                                )
+                                                .text_color(theme.colors.text.muted)
+                                                .child(localize_count(
+                                                    "project_history.history.count",
+                                                    entry_count,
+                                                )),
                                             ),
                                     )
                                     .when(self.loading && entry_count == 0, |list| {
@@ -1762,7 +1768,12 @@ mod tests {
         let first = commit_id('b');
         let second = commit_id('c');
         let manual = commit_id('d');
-        let entries = [(&run, true), (&first, true), (&second, true), (&manual, false)];
+        let entries = [
+            (&run, true),
+            (&first, true),
+            (&second, true),
+            (&manual, false),
+        ];
         assert_eq!(run_key_containing(entries, &second), Some(run));
     }
 

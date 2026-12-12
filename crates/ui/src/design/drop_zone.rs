@@ -7,7 +7,8 @@ use gpui_kit::component::Size;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, App, Div, ElementId, ExternalPaths, InteractiveElement as _, IntoElement,
-    ParentElement, Pixels, RenderOnce, SharedString, Stateful, StyleRefinement, Styled, Window, div,
+    ParentElement, Pixels, RenderOnce, SharedString, Stateful, StyleRefinement, Styled, Window,
+    div,
 };
 use theme::{AppTheme, StyleTokens, TypographyRole};
 

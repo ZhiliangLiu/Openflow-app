@@ -802,11 +802,7 @@ impl TranscriptModel {
         let tail_rows = tail
             .into_iter()
             .map(|row| {
-                build_prepared_row(
-                    row,
-                    snapshot.as_deref().map(|snapshot| snapshot.core()),
-                    cx,
-                )
+                build_prepared_row(row, snapshot.as_deref().map(|snapshot| snapshot.core()), cx)
             })
             .collect::<Vec<_>>();
         self.rows.extend(tail_rows);
@@ -842,11 +838,7 @@ impl TranscriptModel {
         let built = deferred
             .into_iter()
             .map(|row| {
-                build_prepared_row(
-                    row,
-                    snapshot.as_deref().map(|snapshot| snapshot.core()),
-                    cx,
-                )
+                build_prepared_row(row, snapshot.as_deref().map(|snapshot| snapshot.core()), cx)
             })
             .collect::<Vec<_>>();
         self.rows.splice(0..0, built);

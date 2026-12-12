@@ -248,7 +248,11 @@ impl AppDialog {
                 .id((id.clone(), "body"))
                 .test_support()
                 .w_full()
-                .max_h(dialog_body_max_height_within(&theme, viewport.height, max_height))
+                .max_h(dialog_body_max_height_within(
+                    &theme,
+                    viewport.height,
+                    max_height,
+                ))
                 .overflow_y_scroll()
                 .gap(theme.style.space.section_gap)
                 .border_t(theme.style.border.width)
@@ -888,8 +892,7 @@ mod tests {
                 .bounds();
             let probe = window.find("body-probe").bounds();
             let top_gap = probe.origin.y - body.origin.y;
-            let bottom_gap =
-                body.origin.y + body.size.height - probe.origin.y - probe.size.height;
+            let bottom_gap = body.origin.y + body.size.height - probe.origin.y - probe.size.height;
             assert!(((top_gap - border - padding) / px(1.)).abs() < 0.5);
             assert!(((bottom_gap - padding) / px(1.)).abs() < 0.5);
         });
