@@ -1416,6 +1416,7 @@ impl ProjectsView {
                     .min_w_0()
                     .gap(gap)
                     .p(padding)
+                    .pr(theme.style.size_metrics(size).button_height)
                     .child(
                         typography(div(), TypographyRole::Control, size, cx)
                             .font_weight(FontWeight::MEDIUM)
@@ -1450,7 +1451,7 @@ impl ProjectsView {
                         ))))
                         .absolute()
                         .right(padding)
-                        .top(padding)
+                        .top(cover_height + padding)
                         .when(show_actions, |slot| slot.opacity(1.))
                         .when(!show_actions, |slot| {
                             slot.opacity(0.)
@@ -2728,7 +2729,8 @@ mod tests {
             .into_iter()
             .flatten()
             .collect::<Vec<_>>();
-        assert_eq!(flattened, indices);    }
+        assert_eq!(flattened, indices);
+    }
 
     #[test]
     fn grid_columns_wrap_at_the_project_card_minimum_width() {
