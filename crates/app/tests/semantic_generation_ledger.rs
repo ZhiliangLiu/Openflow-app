@@ -11,11 +11,11 @@ use std::time::Duration;
 use app::test_support::{ScriptedTextProvider, ScriptedTextStep, TestAppHarness};
 use app::{
     AdoptSemanticTake, App, AppConfig, AppHandle, CandidateTakePreview, CreativeDefaults,
-    GeneratedMedia, ImageRequest, LegacyMigrationAdoption, LegacyMigrationOutput, MediaRequest,
-    MediaSelection, MediaSource, MediaType, NewSemanticProject, PlatformPorts, ProjectLocation,
-    ProjectPatch, ProjectTransaction, ProviderBalance, ProviderDescriptor, ProviderModel,
-    ProviderModelType, ProviderPrice, SymbolId, TaskId, TaskState, TaskType, TrashQuery,
-    TrashReason, WorkspacePath,
+    FileRevision, GeneratedMedia, ImageRequest, LegacyMigrationAdoption, LegacyMigrationOutput,
+    MediaRequest, MediaSelection, MediaSource, MediaType, NewSemanticProject, PlatformPorts,
+    ProjectLocation, ProjectPatch, ProjectTransaction, ProviderBalance, ProviderDescriptor,
+    ProviderModel, ProviderModelType, ProviderPrice, SymbolId, TaskId, TaskState, TaskType,
+    TrashQuery, TrashReason, WorkspacePath,
 };
 use futures::future::BoxFuture;
 use logging::LogConfig;
@@ -1508,6 +1508,202 @@ async fn checked_adoption_rejects_a_changed_output_baseline() {
         "the second line"
     );
     harness.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn stale_adoption_keeps_an_unbaselined_other_result_file() {
+    let temp = tempfile::tempdir().expect("temp");
+    let provider = Arc::new(ScriptedLedgerProvider::new());
+    provider.push_generate(GenerateAction::Complete(b"adopted image".to_vec()));
+    let (mut app, handle) = start_app_with_provider(&temp, Arc::clone(&provider)).await;
+    let (directory, _) = create_project(&handle, &temp, "other-result").await;
+    write_node(&handle, NODE, "other result prompt").await;
+    let node = SymbolId::parse(NODE).expect("node");
+    let takes = handle
+        .semantic_generation_execute_media_for_test(node.clone(), TaskId::new(), image_request())
+        .await
+        .expect("execute");
+    std::fs::write(directory.join("results/hero.md"), b"external markdown").expect("other result");
+    handle
+        .adopt_semantic_take(
+            AdoptSemanticTake::new(
+                handle.project_epoch().expect("epoch"),
+                node,
+                takes[0].id().clone(),
+                handle.semantic_snapshot().expect("snapshot").version(),
+            )
+            .with_stale_confirmation(),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("stale adoption succeeds");
+    assert!(directory.join("results/hero.json").is_file());
+    assert_eq!(
+        std::fs::read(directory.join("results/hero.md")).expect("other result kept"),
+        b"external markdown".to_vec()
+    );
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn stale_adoption_cannot_overwrite_a_result_changed_since_the_baseline() {
+    let temp = tempfile::tempdir().expect("temp");
+    let provider = Arc::new(ScriptedLedgerProvider::new());
+    provider.push_generate(GenerateAction::Complete(b"adopted image".to_vec()));
+    let (mut app, handle) = start_app_with_provider(&temp, Arc::clone(&provider)).await;
+    let (directory, _) = create_project(&handle, &temp, "changed-result").await;
+    write_node(&handle, NODE, "changed result prompt").await;
+    let node = SymbolId::parse(NODE).expect("node");
+    let takes = handle
+        .semantic_generation_execute_media_for_test(node.clone(), TaskId::new(), image_request())
+        .await
+        .expect("execute");
+    let external = "{\n  \"version\": 2,\n  \"node\": \"hero\",\n  \"src\": \"media/outputs/external.png\"\n}\n";
+    std::fs::write(directory.join("results/hero.json"), external).expect("external result");
+    let error = handle
+        .adopt_semantic_take(
+            AdoptSemanticTake::new(
+                handle.project_epoch().expect("epoch"),
+                node,
+                takes[0].id().clone(),
+                handle.semantic_snapshot().expect("snapshot").version(),
+            )
+            .with_stale_confirmation(),
+            CancellationToken::new(),
+        )
+        .await
+        .expect_err("a changed result baseline rejects the write");
+    assert_eq!(error.code().as_str(), "project_model.stale_plan");
+    assert_eq!(
+        std::fs::read_to_string(directory.join("results/hero.json")).expect("external result"),
+        external
+    );
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn running_task_inputs_keep_media_out_of_the_trash() {
+    let temp = tempfile::tempdir().expect("temp");
+    let provider = Arc::new(ScriptedLedgerProvider::new());
+    provider.push_generate(GenerateAction::Complete(b"active image".to_vec()));
+    let (mut app, handle) = start_app_with_provider(&temp, Arc::clone(&provider)).await;
+    let (directory, _) = create_project(&handle, &temp, "active-inputs").await;
+    write_node(&handle, NODE, "active prompt").await;
+    let node = SymbolId::parse(NODE).expect("node");
+    let task = TaskId::new();
+    handle
+        .semantic_generation_execute_media_for_test(node, task.clone(), image_request())
+        .await
+        .expect("execute");
+    let media = b"active media input".to_vec();
+    let media_path = WorkspacePath::parse("media/imports/active.png").expect("media path");
+    let epoch = handle.project_epoch().expect("epoch");
+    handle
+        .commit_project_edit(
+            ProjectTransaction::new(epoch).with_patch(ProjectPatch::write(
+                media_path.clone(),
+                media.clone(),
+                None,
+            )),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("write active media");
+    let mut record: serde_json::Value = record_value(&handle, &task).await;
+    record["state"] = serde_json::Value::String("pending".to_owned());
+    let revision = FileRevision::from_bytes(&media);
+    let sources = record["sources"].as_array_mut().expect("sources");
+    sources.push(serde_json::json!({
+        "path": media_path.as_str(),
+        "revision": revision.as_str(),
+    }));
+    handle
+        .semantic_generation_write_record_for_test(&task, record)
+        .await
+        .expect("write active record");
+    let retained = handle
+        .trash_media(
+            app::MediaTrashRequest::new().with_candidate(app::MediaTrashCandidate::new(
+                media_path.clone(),
+                FileRevision::from_bytes(&media),
+                TrashReason::Manual,
+            )),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("active input check");
+    assert!(retained.entries().is_empty());
+    assert_eq!(retained.retained(), std::slice::from_ref(&media_path));
+    assert!(directory.join("media/imports/active.png").is_file());
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn purging_keeps_media_that_running_tasks_still_need() {
+    let temp = tempfile::tempdir().expect("temp");
+    let provider = Arc::new(ScriptedLedgerProvider::new());
+    provider.push_generate(GenerateAction::Complete(b"purge image".to_vec()));
+    let (mut app, handle) = start_app_with_provider(&temp, Arc::clone(&provider)).await;
+    let (_directory, _) = create_project(&handle, &temp, "purge-inputs").await;
+    write_node(&handle, NODE, "purge prompt").await;
+    let node = SymbolId::parse(NODE).expect("node");
+    let task = TaskId::new();
+    handle
+        .semantic_generation_execute_media_for_test(node, task.clone(), image_request())
+        .await
+        .expect("execute");
+    let media = b"pending task input".to_vec();
+    let media_path = WorkspacePath::parse("media/imports/pending.png").expect("media path");
+    let epoch = handle.project_epoch().expect("epoch");
+    handle
+        .commit_project_edit(
+            ProjectTransaction::new(epoch).with_patch(ProjectPatch::write(
+                media_path.clone(),
+                media.clone(),
+                None,
+            )),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("write pending media");
+    let moved = handle
+        .trash_media(
+            app::MediaTrashRequest::new().with_candidate(app::MediaTrashCandidate::new(
+                media_path.clone(),
+                FileRevision::from_bytes(&media),
+                TrashReason::Manual,
+            )),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("trash pending media");
+    assert_eq!(moved.entries().len(), 1);
+    let entry = moved.entries()[0].id().clone();
+    let mut record: serde_json::Value = record_value(&handle, &task).await;
+    record["state"] = serde_json::Value::String("pending".to_owned());
+    let revision = FileRevision::from_bytes(&media);
+    let sources = record["sources"].as_array_mut().expect("sources");
+    sources.push(serde_json::json!({
+        "path": media_path.as_str(),
+        "revision": revision.as_str(),
+    }));
+    handle
+        .semantic_generation_write_record_for_test(&task, record)
+        .await
+        .expect("write pending record");
+    let page = trash_page(&handle).await;
+    assert_eq!(page.entries().len(), 1);
+    let project = handle.project_epoch().expect("epoch").project().clone();
+    let report = handle
+        .purge_project_trash(app::TrashPurgeApproval::everything(project, &page))
+        .expect("purge handle")
+        .result()
+        .await
+        .expect("purge");
+    assert!(report.purged().is_empty());
+    assert_eq!(report.retained(), std::slice::from_ref(&entry));
+    assert_eq!(trash_page(&handle).await.entries().len(), 1);
+    app.shutdown().await.expect("shutdown");
 }
 
 #[tokio::test]

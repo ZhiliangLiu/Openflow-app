@@ -339,6 +339,121 @@ async fn symbol_references_keep_media_out_of_the_trash_until_the_symbol_is_delet
 }
 
 #[tokio::test]
+async fn prompt_references_keep_decoded_media_paths_out_of_the_trash() {
+    let temp = tempfile::tempdir().expect("temp");
+    let (mut app, handle) = common::start_app(&temp).await;
+    let (_, directory) = create_semantic_project(&handle, &temp, "prompt-media").await;
+    let video = b"referenced video".to_vec();
+    let escaped = b"escaped image".to_vec();
+    let video_path = path("media/imports/referenced.mp4");
+    let escaped_path = path("media/imports/escaped}name.png");
+    write_new(&handle, "media/imports/referenced.mp4", video.clone()).await;
+    write_new(&handle, "media/imports/escaped}name.png", escaped.clone()).await;
+    write_new(
+        &handle,
+        "nodes/prompted.xml",
+        br#"<video-gen id="prompted" name="prompted">
+  <params provider="studio" model="video-preview" />
+  <prompt>Use @{media:imports/referenced.mp4#first} and @{media:imports/escaped%7Dname.png}</prompt>
+</video-gen>
+"#
+        .to_vec(),
+    )
+    .await;
+    let retained = handle
+        .trash_media(
+            MediaTrashRequest::new()
+                .with_candidate(MediaTrashCandidate::new(
+                    video_path.clone(),
+                    FileRevision::from_bytes(&video),
+                    TrashReason::SourceDeleted,
+                ))
+                .with_candidate(MediaTrashCandidate::new(
+                    escaped_path.clone(),
+                    FileRevision::from_bytes(&escaped),
+                    TrashReason::SourceDeleted,
+                )),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("prompt reference check");
+    assert!(retained.entries().is_empty());
+    assert_eq!(
+        retained.retained(),
+        [video_path.clone(), escaped_path.clone()].as_slice()
+    );
+    assert!(directory.join("media/imports/referenced.mp4").is_file());
+    assert!(directory.join("media/imports/escaped}name.png").is_file());
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn prompt_references_only_in_head_keep_media_out_of_the_trash() {
+    let temp = tempfile::tempdir().expect("temp");
+    let (mut app, handle) = common::start_app(&temp).await;
+    let (_, directory) = create_semantic_project(&handle, &temp, "head-prompt").await;
+    let video = b"head video".to_vec();
+    let video_path = path("media/imports/head.mp4");
+    write_new(&handle, "media/imports/head.mp4", video.clone()).await;
+    write_new(
+        &handle,
+        "docs/head-reference.md",
+        br#"---
+id: head-reference
+kind: notes
+name: Head reference
+---
+# Notes
+Use @{media:imports/head.mp4#first}
+"#
+        .to_vec(),
+    )
+    .await;
+    checkpoint(&handle, "head reference").await;
+    let doc_revision = source_revision(&directory, "docs/head-reference.md");
+    let epoch = handle.project_epoch().expect("epoch");
+    handle
+        .commit_project_edit(
+            ProjectTransaction::new(epoch).with_patch(ProjectPatch::delete(
+                path("docs/head-reference.md"),
+                doc_revision,
+            )),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("delete reference doc");
+    let expected = FileRevision::from_bytes(&video);
+    let retained = handle
+        .trash_media(
+            MediaTrashRequest::new().with_candidate(MediaTrashCandidate::new(
+                video_path.clone(),
+                expected.clone(),
+                TrashReason::Manual,
+            )),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("head reference check");
+    assert!(retained.entries().is_empty());
+    assert_eq!(retained.retained(), std::slice::from_ref(&video_path));
+    checkpoint(&handle, "drop head reference").await;
+    let moved = handle
+        .trash_media(
+            MediaTrashRequest::new().with_candidate(MediaTrashCandidate::new(
+                video_path,
+                expected,
+                TrashReason::Manual,
+            )),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("trash after head dropped");
+    assert_eq!(moved.entries().len(), 1);
+    assert!(!directory.join("media/imports/head.mp4").exists());
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
 async fn expired_entries_are_purged_on_open_and_manual_purge_removes_entries() {
     let temp = tempfile::tempdir().expect("temp");
     let (mut app, handle) = common::start_app(&temp).await;
@@ -495,6 +610,80 @@ async fn restoring_a_version_returns_media_from_the_trash() {
 }
 
 #[tokio::test]
+async fn restoring_a_version_restores_media_referenced_by_decoded_prompts() {
+    let temp = tempfile::tempdir().expect("temp");
+    let (mut app, handle) = common::start_app(&temp).await;
+    let (_, directory) = create_semantic_project(&handle, &temp, "restore-prompt").await;
+    let media = b"restored prompt media".to_vec();
+    let media_path = path("media/imports/restore}clip.mp4");
+    write_new(&handle, "media/imports/restore}clip.mp4", media.clone()).await;
+    write_new(
+        &handle,
+        "docs/restore-reference.md",
+        br#"---
+id: restore-reference
+kind: notes
+name: Restore reference
+---
+# Notes
+Use @{media:imports/restore%7Dclip.mp4#first}
+"#
+        .to_vec(),
+    )
+    .await;
+    checkpoint(&handle, "with prompt reference").await;
+    let target = history(&handle).await.entries()[0].commit().id().clone();
+    let doc_revision = source_revision(&directory, "docs/restore-reference.md");
+    let epoch = handle.project_epoch().expect("epoch");
+    handle
+        .commit_project_edit(
+            ProjectTransaction::new(epoch).with_patch(ProjectPatch::delete(
+                path("docs/restore-reference.md"),
+                doc_revision,
+            )),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("delete reference doc");
+    checkpoint(&handle, "without prompt reference").await;
+    let moved = handle
+        .trash_media(
+            MediaTrashRequest::new().with_candidate(MediaTrashCandidate::new(
+                media_path.clone(),
+                FileRevision::from_bytes(&media),
+                TrashReason::Replaced,
+            )),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("trash prompt media");
+    assert_eq!(moved.entries().len(), 1);
+    assert!(!directory.join("media/imports/restore}clip.mp4").exists());
+    let plan = handle
+        .preview_project_restore(RestoreTarget::project(target))
+        .expect("preview handle")
+        .result()
+        .await
+        .expect("preview");
+    let media_plan = plan
+        .media()
+        .iter()
+        .find(|media| media.path() == &media_path)
+        .expect("media plan");
+    assert_eq!(media_plan.status(), RestoreMediaStatus::FromTrash);
+    handle
+        .restore_project(plan, CancellationToken::new())
+        .await
+        .expect("restore referenced media");
+    assert_eq!(
+        std::fs::read(directory.join("media/imports/restore}clip.mp4"))
+            .expect("restored prompt media"),
+        media
+    );
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
 async fn media_trash_moves_undo_without_storing_the_media_bytes() {
     let temp = tempfile::tempdir().expect("temp");
     let (mut app, handle) = common::start_app(&temp).await;
@@ -544,6 +733,51 @@ async fn media_trash_moves_undo_without_storing_the_media_bytes() {
         .expect("redo step");
     assert!(!directory.join("media/imports/large.bin").exists());
     assert_eq!(trash_page(&handle).await.entries().len(), 1);
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn redo_refuses_to_move_media_replaced_after_undo() {
+    let temp = tempfile::tempdir().expect("temp");
+    let (mut app, handle) = common::start_app(&temp).await;
+    let (_, directory) = create_semantic_project(&handle, &temp, "trash-redo-replaced").await;
+    let media = b"original media bytes".to_vec();
+    let replacement = b"externally replaced media".to_vec();
+    let media_path = path("media/imports/replaced.bin");
+    write_new(&handle, "media/imports/replaced.bin", media.clone()).await;
+    let moved = handle
+        .trash_media(
+            MediaTrashRequest::new().with_candidate(MediaTrashCandidate::new(
+                media_path.clone(),
+                FileRevision::from_bytes(&media),
+                TrashReason::Manual,
+            )),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("trash media");
+    assert_eq!(moved.entries().len(), 1);
+    handle
+        .undo_project()
+        .await
+        .expect("undo")
+        .expect("undo step");
+    assert_eq!(
+        std::fs::read(directory.join("media/imports/replaced.bin")).expect("restored media"),
+        media
+    );
+    std::fs::write(directory.join("media/imports/replaced.bin"), &replacement)
+        .expect("external replacement");
+    let error = handle
+        .redo_project()
+        .await
+        .expect_err("replaced media must not be moved by redo");
+    assert_eq!(error.code().as_str(), "project_model.revision_conflict");
+    assert_eq!(
+        std::fs::read(directory.join("media/imports/replaced.bin")).expect("replacement intact"),
+        replacement
+    );
+    assert!(trash_page(&handle).await.is_empty());
     app.shutdown().await.expect("shutdown");
 }
 

@@ -1402,6 +1402,37 @@ impl WorkingSet {
         } else {
             (file.path.clone(), moved_from.clone())
         };
+        if file.after.is_none()
+            && !is_semantic_source_path(&from)
+            && !is_semantic_source_path(&to)
+            && !self.is_path_staged(&from)
+            && !self.is_path_staged(&to)
+        {
+            let Some(expected) = file.after_revision.clone() else {
+                return Err(self.conflict(&from));
+            };
+            let cancel = CancellationToken::new();
+            match self
+                .workspace
+                .digest_file_checked(&from, Some(&expected), &cancel)
+                .await
+            {
+                Ok(_) => {}
+                Err(
+                    WorkspaceError::NotFound
+                    | WorkspaceError::Conflict
+                    | WorkspaceError::FileChanged,
+                ) => return Err(self.conflict(&from)),
+                Err(error) => return Err(error.into()),
+            }
+            match self.workspace.stat(&to).await {
+                Ok(Some(_)) => return Err(self.conflict(&to)),
+                Ok(None) | Err(WorkspaceError::NotFound) => {}
+                Err(error) => return Err(error.into()),
+            }
+            self.movements.push(Movement { from, to, expected });
+            return Ok(());
+        }
         self.load(&from).await?;
         self.load(&to).await?;
         let source = self.file(&from)?.current.clone();

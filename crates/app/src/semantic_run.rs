@@ -14,7 +14,7 @@ use providers::{
 };
 use tokio::time::Instant;
 use types::{CancellationToken, RunId, TaskId};
-use workspace::{FileRevision, Workspace, WorkspacePath, WorkspaceRoot};
+use workspace::{FileRevision, Workspace, WorkspaceError, WorkspacePath, WorkspaceRoot};
 
 use crate::adapters::media_provider_plugin::{
     assemble_media_registry, load_or_create_connection_key,
@@ -531,7 +531,7 @@ pub(crate) struct RunQuoteBinding {
     closure: Vec<SymbolId>,
     edges: BTreeMap<SymbolId, Vec<SymbolId>>,
     source_revisions: BTreeMap<WorkspacePath, FileRevision>,
-    output_baselines: BTreeMap<SymbolId, SemanticFileBaseline>,
+    output_baselines: BTreeMap<SymbolId, Vec<SemanticFileBaseline>>,
     schema_revisions: BTreeMap<SymbolId, String>,
     connection_revisions: BTreeMap<String, String>,
     price_authorization: Option<SemanticPriceAuthorization>,
@@ -547,7 +547,7 @@ impl RunQuoteBinding {
         closure: Vec<SymbolId>,
         edges: BTreeMap<SymbolId, Vec<SymbolId>>,
         source_revisions: BTreeMap<WorkspacePath, FileRevision>,
-        output_baselines: BTreeMap<SymbolId, SemanticFileBaseline>,
+        output_baselines: BTreeMap<SymbolId, Vec<SemanticFileBaseline>>,
         schema_revisions: BTreeMap<SymbolId, String>,
         connection_revisions: BTreeMap<String, String>,
         price_authorization: Option<SemanticPriceAuthorization>,
@@ -580,7 +580,7 @@ impl RunQuoteBinding {
         &self.source_revisions
     }
 
-    pub(crate) fn output_baselines(&self) -> &BTreeMap<SymbolId, SemanticFileBaseline> {
+    pub(crate) fn output_baselines(&self) -> &BTreeMap<SymbolId, Vec<SemanticFileBaseline>> {
         &self.output_baselines
     }
 
@@ -603,6 +603,7 @@ pub(crate) struct SemanticAttempt {
     attempt_id: TaskId,
     node: SymbolId,
     fingerprint: String,
+    dependency_fingerprint: Option<String>,
     approved_quote: RunQuote,
     source_baselines: Vec<SemanticFileBaseline>,
     output_baselines: Vec<SemanticFileBaseline>,
@@ -623,10 +624,16 @@ impl SemanticAttempt {
             attempt_id,
             node,
             fingerprint: fingerprint.into(),
+            dependency_fingerprint: None,
             approved_quote,
             source_baselines,
             output_baselines,
         }
+    }
+
+    pub(crate) fn with_dependency_fingerprint(mut self, fingerprint: impl Into<String>) -> Self {
+        self.dependency_fingerprint = Some(fingerprint.into());
+        self
     }
 
     pub(crate) fn run_id(&self) -> &RunId {
@@ -643,6 +650,10 @@ impl SemanticAttempt {
 
     pub(crate) fn fingerprint(&self) -> &str {
         &self.fingerprint
+    }
+
+    pub(crate) fn dependency_fingerprint(&self) -> Option<&str> {
+        self.dependency_fingerprint.as_deref()
     }
 
     pub(crate) fn approved_quote(&self) -> &RunQuote {
@@ -1118,15 +1129,18 @@ impl AppHandle {
         scope: &SemanticRunScope,
         closure: &[SymbolId],
         cancel: &CancellationToken,
-    ) -> Result<BTreeMap<SymbolId, SemanticFileBaseline>, AppError> {
+    ) -> Result<BTreeMap<SymbolId, Vec<SemanticFileBaseline>>, AppError> {
         let mut baselines = BTreeMap::new();
         for node in closure {
-            let some_node = scope.snapshot().core().row(node.as_str());
-            let kind = some_node
-                .and_then(|row| row.generation_kind())
-                .unwrap_or(GenerationKind::Text);
-            let path = output_record_path(node, kind)?;
-            baselines.insert(node.clone(), output_baseline(scope, &path, cancel).await?);
+            let paths = [
+                WorkspacePath::parse(&format!("results/{}.json", node.as_str()))?,
+                WorkspacePath::parse(&format!("results/{}.md", node.as_str()))?,
+            ];
+            let mut node_baselines = Vec::with_capacity(paths.len());
+            for path in paths {
+                node_baselines.push(output_baseline(scope, &path, cancel).await?);
+            }
+            baselines.insert(node.clone(), node_baselines);
         }
         Ok(baselines)
     }
@@ -1428,17 +1442,28 @@ impl AppHandle {
             .output_baselines()
             .get(node)
             .cloned()
-            .into_iter()
-            .collect::<Vec<_>>();
+            .unwrap_or_default();
+        let mut source_baselines = self.current_source_baselines(quote);
+        for source in prepared.render_inputs().media_sources() {
+            let Some(digest) = source.digest() else {
+                continue;
+            };
+            source_baselines.push(SemanticFileBaseline::new(
+                source.path().clone(),
+                None,
+                Some(digest.to_owned()),
+            ));
+        }
         let attempt = SemanticAttempt::new(
             RunId::new(),
             TaskId::new(),
             node.clone(),
             prepared.fingerprint().to_owned(),
             quote.clone(),
-            self.current_source_baselines(quote),
+            source_baselines,
             output_baselines,
-        );
+        )
+        .with_dependency_fingerprint(prepared.fingerprint().to_owned());
         let attempt_id = attempt.attempt_id().clone();
         let candidates = match self
             .execute_semantic_generation(scope, attempt, request, cancel.clone())
@@ -1536,7 +1561,7 @@ impl AppHandle {
         node: &SymbolId,
         cancel: &CancellationToken,
     ) -> Result<bool, AppError> {
-        let Some(baseline) = quote.binding().output_baselines().get(node) else {
+        let Some(baselines) = quote.binding().output_baselines().get(node) else {
             return Ok(false);
         };
         let row = scope.snapshot().core().row(node.as_str());
@@ -1544,6 +1569,9 @@ impl AppHandle {
             .and_then(|row| row.generation_kind())
             .unwrap_or(GenerationKind::Text);
         let path = output_record_path(node, kind)?;
+        let Some(baseline) = baselines.iter().find(|baseline| baseline.path() == &path) else {
+            return Ok(false);
+        };
         let current = output_baseline(scope, &path, cancel).await?;
         if current.revision().is_none() && current.digest().is_none() {
             return Ok(false);
@@ -1936,26 +1964,20 @@ async fn output_baseline(
     path: &WorkspacePath,
     cancel: &CancellationToken,
 ) -> Result<SemanticFileBaseline, AppError> {
-    if scope
+    let digest = match scope
         .workspace()
-        .stat(path)
+        .digest_file_checked(path, None, cancel)
         .await
-        .map_err(AppError::from)?
-        .is_none()
     {
-        return Ok(SemanticFileBaseline::absent(path.clone()));
-    }
-    let digest = scope
-        .workspace()
-        .digest_file(path, cancel)
-        .await
-        .map_err(AppError::from)?;
-    let content = scope
-        .workspace()
-        .read(path, cancel)
-        .await
-        .map_err(AppError::from)?;
-    let (_, revision) = content.into_parts();
+        Ok(digest) => digest,
+        Err(WorkspaceError::NotFound) => return Ok(SemanticFileBaseline::absent(path.clone())),
+        Err(WorkspaceError::Cancelled) => return Err(app_error("app.cancelled")),
+        Err(error) => return Err(error.into()),
+    };
+    let revision = digest
+        .revision()
+        .cloned()
+        .ok_or_else(|| app_error("app.semantic_transaction_invalid"))?;
     Ok(SemanticFileBaseline::new(
         path.clone(),
         Some(revision),
