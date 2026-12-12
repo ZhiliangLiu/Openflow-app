@@ -544,8 +544,6 @@ Field names are camelCase. A field that is not listed for a component in this ta
 
 An empty container is valid. A tree may use any node as its root; a root `column` is the usual choice.
 
-The settings page renderer measures `labelKey`, `a11yKey`, and `textInput.value` in bytes and rejects values longer than 4096 bytes, so multi-byte text reaches that limit before 4096 characters.
-
 ### Events and Revisions
 
 The host owns revisions. The first accepted tree has revision 1 and every accepted `on-settings-event` response increments it by one. The guest receives the revision of the tree the event belongs to; it never chooses a revision and never needs to store one for validation, because the host drops events for older trees before calling the guest.

@@ -6,10 +6,11 @@ use std::sync::Arc;
 use app::{UiEventKind, UiEventValue};
 use gpui_kit::base::h_flex;
 use gpui_kit::component::Root;
-use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::component::input::InputState;
+use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{
-    AppContext as _, Context, ElementId, IntoElement, ParentElement as _, Render, SharedString,
-    Styled as _, TestAppContext, Window, div,
+    AppContext as _, Context, ElementId, Entity, IntoElement, ParentElement as _, Render,
+    SharedString, Styled as _, TestAppContext, Window, div,
 };
 use theme::{ThemePreference, ThemeRegistry};
 use ui::plugin_ui::{
@@ -90,7 +91,7 @@ fn tree_stops_at_16_levels() {
 }
 
 #[test]
-fn labels_and_input_values_are_capped_at_4_kib() {
+fn labels_and_input_values_are_capped_at_4096_characters() {
     let long = "a".repeat(4097);
     let label = format!(r#"{{"id":"text","type":"text","labelKey":"{long}"}}"#);
     assert!(parse_tree(&column(&label)).is_err());
@@ -98,6 +99,70 @@ fn labels_and_input_values_are_capped_at_4_kib() {
         r#"{{"id":"input","type":"textInput","labelKey":"Input","a11yKey":"Input","value":"{long}"}}"#
     );
     assert!(parse_tree(&column(&value)).is_err());
+}
+
+struct TextInputHost {
+    tree: app::UiTree,
+    inputs: HashMap<String, Entity<InputState>>,
+}
+
+impl Render for TextInputHost {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let resolve = |key: &str| Some(SharedString::from(key.to_owned()));
+        let sink: PluginUiEventSink = Rc::new(|_, _, _| {});
+        div().size_full().child(ui::plugin_ui::render_ui_tree(
+            &plugin(),
+            &self.tree,
+            &self.inputs,
+            true,
+            window,
+            cx,
+            &resolve,
+            sink,
+        ))
+    }
+}
+
+#[gpui_kit::test]
+fn a_text_input_with_2000_cjk_characters_renders_and_round_trips(cx: &mut TestAppContext) {
+    install_theme(cx);
+    let text = "汉".repeat(2000);
+    assert!(text.len() > 4096);
+    let json = column(&format!(
+        r#"{{"id":"input","type":"textInput","labelKey":"Input","a11yKey":"Input","value":"{text}"}}"#
+    ));
+    let tree = parse_tree(&json).expect("the schema counts characters");
+    assert_eq!(validate_ui_tree(&tree), Ok(()));
+    let (input_id, input_value) = {
+        let collected = ui::plugin_ui::collect_text_inputs(&tree);
+        assert_eq!(collected.len(), 1);
+        assert!(!collected[0].2);
+        (
+            collected[0].0.as_str().to_owned(),
+            collected[0].1.to_owned(),
+        )
+    };
+    assert_eq!(input_value, text);
+    let event = app::UiEvent::new(
+        1,
+        app::UiId::parse("input").expect("node id"),
+        UiEventKind::Commit,
+        UiEventValue::Text(text.clone()),
+    );
+    assert!(event.validate(&tree).is_ok());
+
+    let (_, window) = cx.add_window_view(move |window, cx| {
+        let input =
+            cx.new(|cx| InputState::new(window, cx).default_value(SharedString::from(input_value)));
+        let mut inputs = HashMap::new();
+        inputs.insert(input_id, input);
+        let host = cx.new(|_| TextInputHost { tree, inputs });
+        Root::new(host, window, cx)
+    });
+    window.update(|window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find_by_label("Input").value(), Some(text.as_str()));
+    });
 }
 
 #[test]

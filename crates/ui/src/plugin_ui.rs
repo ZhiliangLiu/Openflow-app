@@ -30,7 +30,6 @@ use crate::state::AppState;
 
 pub const MAX_UI_TREE_NODES: usize = 512;
 pub const MAX_UI_TREE_DEPTH: usize = 16;
-pub const MAX_UI_LABEL_BYTES: usize = 4096;
 pub const MAX_PLUGIN_NODE_MENU_ACTIONS: usize = 11;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,7 +40,6 @@ pub enum UiTreeValidationError {
     DuplicateComponentId,
     MissingLabel,
     MissingAccessibleName,
-    LabelTooLong,
     InvalidProgress,
     MultiplePrimaryButtons,
 }
@@ -90,16 +88,6 @@ fn validate_node(
     if !state.ids.insert(node.id().as_str().to_owned()) {
         return Err(UiTreeValidationError::DuplicateComponentId);
     }
-    if let Some(label) = node.label_key()
-        && label.len() > MAX_UI_LABEL_BYTES
-    {
-        return Err(UiTreeValidationError::LabelTooLong);
-    }
-    if let Some(a11y) = node.a11y_key()
-        && a11y.len() > MAX_UI_LABEL_BYTES
-    {
-        return Err(UiTreeValidationError::LabelTooLong);
-    }
     match node.content() {
         app::UiContent::Column { children, .. } | app::UiContent::Row { children, .. } => {
             for child in children {
@@ -145,11 +133,6 @@ fn validate_node(
             }
         }
         _ => {}
-    }
-    if let app::UiContent::TextInput { value, .. } = node.content()
-        && value.len() > MAX_UI_LABEL_BYTES
-    {
-        return Err(UiTreeValidationError::LabelTooLong);
     }
     Ok(())
 }
