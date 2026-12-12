@@ -483,14 +483,15 @@ impl RenderOnce for AppSidebar {
             .sections
             .into_iter()
             .map(|section| {
-                let visible = section.is_visible(collapsed);
-                let top_gap =
-                    if visible && has_visible_section && !collapsed && section.title.is_some() {
-                        section_gap
-                    } else {
-                        Pixels::ZERO
-                    };
-                if visible {
+                let is_visible = section.is_visible(collapsed);
+                let is_titled = section.title.is_some();
+                let renders_section = is_visible && (is_titled || !section.items.is_empty());
+                let top_gap = if renders_section && has_visible_section && !collapsed && is_titled {
+                    section_gap
+                } else {
+                    Pixels::ZERO
+                };
+                if renders_section {
                     has_visible_section = true;
                 }
                 SidebarEntry {
@@ -602,11 +603,14 @@ mod tests {
                         ))),
                 )
                 .child(
-                    AppSidebar::new("titled-sidebar").collapsed(false).section(
-                        NavSection::new("titled-section")
-                            .title("Main")
-                            .item(NavItem::new("titled-home", IconName::House, "Home")),
-                    ),
+                    AppSidebar::new("titled-sidebar")
+                        .collapsed(false)
+                        .section(NavSection::new("empty-section"))
+                        .section(
+                            NavSection::new("titled-section")
+                                .title("Main")
+                                .item(NavItem::new("titled-home", IconName::House, "Home")),
+                        ),
                 )
                 .child(
                     AppSidebar::new("title-only-sidebar")
