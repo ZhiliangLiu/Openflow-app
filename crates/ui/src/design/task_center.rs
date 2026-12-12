@@ -14,8 +14,9 @@ use gpui_kit::component::{Icon, IconName, Selectable, Sizable as _};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     Anchor, AnyElement, App, ClickEvent, Context, ElementId, Entity, FocusHandle, Hsla,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, RenderOnce, SharedString,
-    StatefulInteractiveElement as _, Styled, Subscription, Task, WeakEntity, Window, div,
+    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, RenderOnce,
+    SharedString, StatefulInteractiveElement as _, Styled, Subscription, Task, WeakEntity, Window,
+    div,
 };
 use rust_i18n::t;
 use theme::{AppTheme, Elevation, TypographyRole};
@@ -31,7 +32,7 @@ use super::count_badge::CountBadge;
 use super::icons::{Concept, concept};
 use super::rolling_number::RollingNumber;
 use super::toast::Toast;
-use super::{action_button, typography};
+use super::{action_button, icon_button, typography};
 
 const SOURCE_SEPARATOR: &str = " · ";
 
@@ -90,6 +91,29 @@ struct TaskActionState<'a> {
     cancelling: &'a HashSet<TaskId>,
     retried: &'a HashSet<TaskId>,
     resuming: &'a HashSet<TaskId>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TaskGroup {
+    Active,
+    Recent,
+}
+
+struct GroupedTask {
+    task: TaskSnapshot,
+    queue_position: Option<u32>,
+}
+
+#[derive(Default)]
+struct TaskGroups {
+    active: Vec<GroupedTask>,
+    recent: Vec<GroupedTask>,
+}
+
+impl TaskGroups {
+    fn has_clearable(&self) -> bool {
+        self.recent.iter().any(|row| is_clearable(row.task.state()))
+    }
 }
 
 type ClickHandler = dyn Fn(&ClickEvent, &mut Window, &mut App);
@@ -433,10 +457,12 @@ impl Render for TaskCenterPopover {
             .icon_only(self.icon_only_trigger)
             .focus_handle(self.focus_handle())
             .selected(self.open);
+        let trigger_gap = cx.global::<AppTheme>().style.space.control_gap;
         Popover::new("task-center-popover")
             .appearance(false)
             .overlay_closable(true)
             .anchor(Anchor::BottomLeft)
+            .offset(trigger_gap)
             .open(self.open)
             .trigger(trigger)
             .on_open_change(move |open, _, cx| {
@@ -478,60 +504,211 @@ fn render_panel(
     let style = &theme.style;
     let colors = &theme.colors;
     let size = style.default_size;
+    let groups = group_tasks(&tasks);
+    let active_count = groups.active.len();
+    let recent_count = groups.recent.len();
+    let attention = groups
+        .recent
+        .iter()
+        .any(|row| needs_attention(row.task.state()));
+    let can_clear = groups.has_clearable();
+    let active_rows = groups
+        .active
+        .into_iter()
+        .enumerate()
+        .map(|(index, row)| {
+            let placement = TaskRowPlacement {
+                queue_position: row.queue_position,
+                last: index + 1 == active_count,
+            };
+            render_row(&row.task, placement, actions, &handle, &weak, cx)
+        })
+        .collect::<Vec<_>>();
+    let recent_rows = groups
+        .recent
+        .into_iter()
+        .enumerate()
+        .map(|(index, row)| {
+            let placement = TaskRowPlacement {
+                queue_position: row.queue_position,
+                last: index + 1 == recent_count,
+            };
+            render_row(&row.task, placement, actions, &handle, &weak, cx)
+        })
+        .collect::<Vec<_>>();
+    let close_weak = weak.clone();
+    let close = icon_button(
+        "task-center-close",
+        concept(Concept::Close),
+        t!("shell.action.close"),
+        true,
+        cx,
+    )
+    .xsmall()
+    .on_click(move |_, window, cx| {
+        if let Err(error) = close_weak.update(cx, |this, cx| {
+            this.open = false;
+            this.trigger_focus.focus(window, cx);
+            this.schedule_elapsed_tick(cx);
+            cx.notify();
+        }) {
+            logging::debug!(reason = ?error, "task center closed before close");
+        }
+    });
+    let clear_handle = handle.clone();
+    let clear = action_button("task-center-clear-completed", can_clear, cx)
+        .ghost()
+        .xsmall()
+        .label(t!("tasks.action.clear_completed"))
+        .on_click(move |_, _, _| {
+            let count = clear_handle.clear_finished_tasks();
+            logging::debug!(count, "task center clear completed");
+        });
     let header = h_flex()
+        .flex_shrink_0()
         .items_center()
         .justify_between()
         .gap(style.space.control_gap)
+        .px(style.space.panel_padding)
+        .py(style.space.control_gap)
+        .border_b(style.border.divider_width)
+        .border_color(colors.border.subtle)
         .child(
-            typography(div(), TypographyRole::PanelTitle, size, cx)
-                .child(t!("tasks.title").into_owned()),
+            h_flex()
+                .items_center()
+                .gap(style.space.control_gap)
+                .child(
+                    typography(div(), TypographyRole::PanelTitle, size, cx)
+                        .child(t!("tasks.title").into_owned()),
+                )
+                .when(active_count > 0, |row| {
+                    row.child(
+                        CountBadge::new(active_count)
+                            .id("task-center-active-count")
+                            .attention(attention),
+                    )
+                }),
+        )
+        .child(
+            h_flex()
+                .items_center()
+                .gap(style.space.control_gap)
+                .child(clear)
+                .child(close),
         );
-    let queue_positions = {
-        let mut queued = 0_u32;
-        tasks
-            .iter()
-            .map(|task| {
-                matches!(task.state(), TaskState::Queued).then(|| {
-                    queued += 1;
-                    queued
-                })
-            })
-            .collect::<Vec<_>>()
-    };
-    let rows =
-        tasks
-            .iter()
-            .zip(queue_positions)
-            .enumerate()
-            .map(|(index, (task, queue_position))| {
-                let placement = TaskRowPlacement {
-                    queue_position,
-                    last: index + 1 == tasks.len(),
-                };
-                render_row(task, placement, actions, &handle, &weak, cx)
-            });
-    v_flex()
-        .id("task-center-panel")
-        .w(style.layout.dialog_sm)
-        .max_h(window.viewport_size().height * 0.7)
+    let list = v_flex()
+        .id("task-center-list")
+        .flex_1()
+        .min_h_0()
         .overflow_y_scroll()
-        .gap(style.space.control_gap)
         .p(style.space.panel_padding)
-        .bg(colors.surface.raised)
-        .border(style.border.width)
-        .border_color(colors.border.default)
-        .rounded(style.radius.overlay)
-        .shadow(theme.shadow(Elevation::Popover))
-        .child(header)
-        .when(tasks.is_empty(), |panel| {
-            panel.child(
+        .gap(style.space.control_gap)
+        .when(active_count > 0, move |list| {
+            list.child(
+                v_flex()
+                    .gap(style.space.control_gap)
+                    .child(group_header("tasks.group.active", cx))
+                    .children(active_rows),
+            )
+        })
+        .when(recent_count > 0, move |list| {
+            list.child(
+                v_flex()
+                    .gap(style.space.control_gap)
+                    .child(group_header("tasks.group.recent", cx))
+                    .children(recent_rows),
+            )
+        })
+        .when(active_count == 0 && recent_count == 0, |list| {
+            list.child(
                 typography(div(), TypographyRole::Caption, size, cx)
                     .text_color(colors.text.muted)
                     .child(t!("tasks.empty").into_owned()),
             )
-        })
-        .children(rows)
+        });
+    let viewport = window.viewport_size();
+    v_flex()
+        .id("task-center-panel")
+        .w(popover_width(theme, viewport.width))
+        .max_h(popover_max_height(theme, viewport.height))
+        .overflow_hidden()
+        .bg(colors.surface.raised)
+        .border(style.border.width)
+        .border_color(colors.border.default)
+        .rounded(style.radius.overlay)
+        .shadow(theme.floating_shadow(Elevation::Popover))
+        .child(header)
+        .child(list)
         .into_any_element()
+}
+
+fn group_header(key: &str, cx: &App) -> AnyElement {
+    let theme = cx.global::<AppTheme>();
+    typography(div(), TypographyRole::Caption, theme.style.default_size, cx)
+        .text_color(theme.colors.text.muted)
+        .child(t!(key).into_owned())
+        .into_any_element()
+}
+
+fn task_group(state: &TaskState) -> TaskGroup {
+    match state {
+        TaskState::Queued | TaskState::Running => TaskGroup::Active,
+        TaskState::Succeeded
+        | TaskState::Failed(_)
+        | TaskState::Cancelled
+        | TaskState::Interrupted
+        | TaskState::ResultUnknown(_) => TaskGroup::Recent,
+    }
+}
+
+fn group_tasks(tasks: &[TaskSnapshot]) -> TaskGroups {
+    let mut queued = 0_u32;
+    let mut groups = TaskGroups::default();
+    for task in tasks {
+        let queue_position = match task.state() {
+            TaskState::Queued => {
+                queued += 1;
+                Some(queued)
+            }
+            TaskState::Running
+            | TaskState::Succeeded
+            | TaskState::Failed(_)
+            | TaskState::Cancelled
+            | TaskState::Interrupted
+            | TaskState::ResultUnknown(_) => None,
+        };
+        let row = GroupedTask {
+            task: task.clone(),
+            queue_position,
+        };
+        match task_group(task.state()) {
+            TaskGroup::Active => groups.active.push(row),
+            TaskGroup::Recent => groups.recent.push(row),
+        }
+    }
+    groups
+}
+
+fn popover_width(theme: &AppTheme, viewport_width: Pixels) -> Pixels {
+    let layout = &theme.style.layout;
+    (viewport_width - layout.overlay_edge_margin * 2.).clamp(Pixels::ZERO, layout.dialog_sm)
+}
+
+fn popover_max_height(theme: &AppTheme, viewport_height: Pixels) -> Pixels {
+    let layout = &theme.style.layout;
+    (viewport_height - layout.overlay_edge_margin * 2.).clamp(Pixels::ZERO, layout.dialog_lg)
+}
+
+fn task_elapsed_label(state: &TaskState, elapsed: Duration) -> Option<String> {
+    match state {
+        TaskState::Queued => None,
+        TaskState::Running
+        | TaskState::Succeeded
+        | TaskState::Failed(_)
+        | TaskState::Cancelled
+        | TaskState::Interrupted
+        | TaskState::ResultUnknown(_) => Some(format::elapsed(elapsed)),
+    }
 }
 
 fn render_row(
@@ -554,7 +731,7 @@ fn render_row(
     let title = task_title(task, &type_label);
     let source = task_source_label(task.source()).filter(|source| !source.is_empty());
     let failure_reason = task_failure_reason(task.state());
-    let elapsed = format::elapsed(task.elapsed(cx.background_executor().now()));
+    let elapsed = task_elapsed_label(task.state(), task.elapsed(cx.background_executor().now()));
     let active = is_active(task.state());
     let requesting_cancel = actions.cancelling.contains(&id) || task.cancellation_requested();
     let cancel_label = if requesting_cancel {
@@ -678,11 +855,13 @@ fn render_row(
                                         .min_w_0()
                                         .child(title),
                                 )
-                                .child(
-                                    typography(div(), TypographyRole::Metadata, size, cx)
-                                        .text_color(colors.text.muted)
-                                        .child(elapsed),
-                                ),
+                                .when_some(elapsed, |row, elapsed| {
+                                    row.child(
+                                        typography(div(), TypographyRole::Metadata, size, cx)
+                                            .text_color(colors.text.muted)
+                                            .child(elapsed),
+                                    )
+                                }),
                         )
                         .child(
                             h_flex()
@@ -976,6 +1155,16 @@ fn is_active(state: &TaskState) -> bool {
     matches!(state, TaskState::Queued | TaskState::Running)
 }
 
+fn is_clearable(state: &TaskState) -> bool {
+    match state {
+        TaskState::Succeeded
+        | TaskState::Failed(_)
+        | TaskState::Cancelled
+        | TaskState::Interrupted => true,
+        TaskState::Queued | TaskState::Running | TaskState::ResultUnknown(_) => false,
+    }
+}
+
 fn is_terminal(state: &TaskState) -> bool {
     matches!(
         state,
@@ -1001,17 +1190,19 @@ fn finished_within_retention(finished: Instant, now: Instant) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        FINISHED_TASK_RETENTION, TaskFollowUp, finished_within_retention, is_active,
-        needs_attention, result_is_openable, resume_available, task_failure_reason, task_follow_up,
-        task_progress_percent, task_source_label, task_state_label, task_type_icon,
-        task_type_label,
+        FINISHED_TASK_RETENTION, TaskFollowUp, TaskGroup, finished_within_retention, group_tasks,
+        is_active, is_clearable, needs_attention, popover_max_height, popover_width,
+        result_is_openable, resume_available, task_elapsed_label, task_failure_reason,
+        task_follow_up, task_group, task_progress_percent, task_source_label, task_state_label,
+        task_type_icon, task_type_label,
     };
+    use app::test_support::TestAppHarness;
     use app::{
         AppError, AssetPath, AssetType, ErrorCode, TaskId, TaskProgress, TaskResult,
         TaskResultMedia, TaskSource, TaskState, TaskType, WorkspacePath,
     };
     use gpui_kit::test::TestWindowExt as _;
-    use gpui_kit::{App, Context, IntoElement, ParentElement as _, Render, Role, TestAppContext};
+    use gpui_kit::{App, Context, IntoElement, ParentElement as _, Render, Role, TestAppContext, px};
     use gpui_kit::{Window, div};
     use std::time::{Duration, Instant};
     use theme::{AppTheme, ThemePreference, ThemeRegistry};
@@ -1273,5 +1464,109 @@ mod tests {
             Some(1),
             Some(1)
         ));
+    }
+
+    #[test]
+    fn task_states_split_into_active_and_recent_groups() {
+        let error = AppError::new(ErrorCode::from_static("providers.task_failed"));
+        assert_eq!(task_group(&TaskState::Queued), TaskGroup::Active);
+        assert_eq!(task_group(&TaskState::Running), TaskGroup::Active);
+        assert_eq!(task_group(&TaskState::Succeeded), TaskGroup::Recent);
+        assert_eq!(task_group(&TaskState::Cancelled), TaskGroup::Recent);
+        assert_eq!(task_group(&TaskState::Interrupted), TaskGroup::Recent);
+        assert_eq!(
+            task_group(&TaskState::Failed(error.clone())),
+            TaskGroup::Recent
+        );
+        assert_eq!(
+            task_group(&TaskState::ResultUnknown(error)),
+            TaskGroup::Recent
+        );
+    }
+
+    #[test]
+    fn task_groups_keep_active_rows_ahead_of_recent_rows_in_their_original_order() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime");
+        let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+        harness.seed_snapshot_tasks();
+        let (snapshot, _events) = harness.handle().subscribe();
+        let groups = group_tasks(snapshot.tasks());
+        assert_eq!(groups.active.len(), 3);
+        assert_eq!(groups.recent.len(), 2);
+        assert!(matches!(
+            groups.active.first().map(|row| row.task.state()),
+            Some(TaskState::Running)
+        ));
+        assert!(matches!(
+            groups.active.get(1).map(|row| row.task.state()),
+            Some(TaskState::Running)
+        ));
+        assert!(matches!(
+            groups.active.get(2).map(|row| row.task.state()),
+            Some(TaskState::Queued)
+        ));
+        assert_eq!(
+            groups.active.get(2).and_then(|row| row.queue_position),
+            Some(1)
+        );
+        assert!(matches!(
+            groups.recent.first().map(|row| row.task.state()),
+            Some(TaskState::Succeeded)
+        ));
+        assert!(matches!(
+            groups.recent.get(1).map(|row| row.task.state()),
+            Some(TaskState::Failed(_))
+        ));
+        assert!(groups.has_clearable());
+        runtime.block_on(harness.shutdown()).expect("test shutdown");
+    }
+
+    #[test]
+    fn clear_completed_covers_finished_rows_but_keeps_result_review() {
+        let error = AppError::new(ErrorCode::from_static("providers.result_unknown"));
+        assert!(is_clearable(&TaskState::Succeeded));
+        assert!(is_clearable(&TaskState::Cancelled));
+        assert!(is_clearable(&TaskState::Interrupted));
+        assert!(is_clearable(&TaskState::Failed(error.clone())));
+        assert!(!is_clearable(&TaskState::Queued));
+        assert!(!is_clearable(&TaskState::Running));
+        assert!(!is_clearable(&TaskState::ResultUnknown(error)));
+    }
+
+    #[test]
+    fn queued_tasks_hide_elapsed_and_sub_second_tasks_show_the_floor() {
+        let _locale_guard = crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
+        assert_eq!(
+            task_elapsed_label(&TaskState::Queued, Duration::from_secs(5)),
+            None
+        );
+        assert_eq!(
+            task_elapsed_label(&TaskState::Succeeded, Duration::ZERO).as_deref(),
+            Some("<1 s")
+        );
+        assert_eq!(
+            task_elapsed_label(&TaskState::Running, Duration::from_secs(4)).as_deref(),
+            Some("4 s")
+        );
+    }
+
+    #[test]
+    fn popover_bounds_follow_the_layout_tokens() {
+        let theme = theme();
+        let layout = &theme.style.layout;
+        assert_eq!(popover_width(&theme, px(1280.)), layout.dialog_sm);
+        assert_eq!(popover_max_height(&theme, px(960.)), layout.dialog_lg);
+        assert_eq!(
+            popover_width(&theme, layout.dialog_sm),
+            layout.dialog_sm - layout.overlay_edge_margin * 2.
+        );
+        assert_eq!(
+            popover_max_height(&theme, layout.dialog_lg),
+            layout.dialog_lg - layout.overlay_edge_margin * 2.
+        );
+        assert_eq!(popover_max_height(&theme, px(0.)), px(0.));
     }
 }

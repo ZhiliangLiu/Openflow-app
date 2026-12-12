@@ -56,6 +56,15 @@ tasks.source.node:
 tasks.source.asset_library:
   en: 'Asset library'
   zh-CN: '素材库'
+tasks.group.active:
+  en: 'Active'
+  zh-CN: '进行中'
+tasks.group.recent:
+  en: 'Recent'
+  zh-CN: '最近'
+tasks.action.clear_completed:
+  en: 'Clear completed'
+  zh-CN: '清除已完成'
 tasks.state.queued:
   en: 'Queued'
   zh-CN: '排队中'

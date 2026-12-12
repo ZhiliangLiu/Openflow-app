@@ -194,6 +194,11 @@ impl AppState {
                 cx.emit(AppStateEvent::TasksUpdated);
                 true
             }
+            AppEvent::TasksCleared => {
+                self.tasks.retain(|task| !is_finished(task.state()));
+                cx.emit(AppStateEvent::TasksUpdated);
+                true
+            }
             AppEvent::ApprovalChanged { id } => {
                 self.refresh_approval(id);
                 cx.emit(AppStateEvent::PendingInteractionsUpdated);

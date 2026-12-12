@@ -297,6 +297,16 @@ pub(crate) fn is_terminal_state(state: &TaskState) -> bool {
     }
 }
 
+fn is_clearable_state(state: &TaskState) -> bool {
+    match state {
+        TaskState::Succeeded
+        | TaskState::Failed(_)
+        | TaskState::Cancelled
+        | TaskState::Interrupted => true,
+        TaskState::Queued | TaskState::Running | TaskState::ResultUnknown(_) => false,
+    }
+}
+
 fn task_state_label(state: &TaskState) -> &'static str {
     match state {
         TaskState::Queued => "queued",
@@ -1004,6 +1014,26 @@ impl AppHandle {
         Ok(())
     }
 
+    pub fn clear_finished_tasks(&self) -> usize {
+        let mut state = self.state();
+        let removed: HashSet<TaskId> = state
+            .tasks
+            .tasks
+            .iter()
+            .filter(|(_, record)| is_clearable_state(&record.snapshot.state))
+            .map(|(id, _)| id.clone())
+            .collect();
+        if removed.is_empty() {
+            return 0;
+        }
+        state.tasks.tasks.retain(|id, _| !removed.contains(id));
+        state.tasks.order.retain(|id| !removed.contains(id));
+        let count = removed.len();
+        state.emit(AppEvent::TasksCleared);
+        logging::info!(count, "application tasks cleared");
+        count
+    }
+
     pub fn answer_question(&self, id: QuestionId, answer: QuestionAnswer) -> Result<(), AppError> {
         let validator = {
             let mut state = self.state();
@@ -1432,6 +1462,48 @@ mod tests {
         let snapshot = handle.task(&registration.task_id).expect("finished task");
         let later = std::time::Instant::now() + std::time::Duration::from_secs(3600);
         assert_eq!(snapshot.elapsed(later), std::time::Duration::ZERO);
+    }
+
+    #[tokio::test]
+    async fn clearing_finished_tasks_removes_completed_rows_and_notifies_subscribers() {
+        let temp = tempfile::tempdir().expect("temp");
+        let (_app, handle) = test_app(&temp).await;
+        let running = handle.register_task(TaskId::new(), None, TaskState::Running, None);
+        let queued = handle.register_task(TaskId::new(), None, TaskState::Queued, None);
+        let succeeded = handle.register_task(TaskId::new(), None, TaskState::Succeeded, None);
+        let failed = handle.register_task(
+            TaskId::new(),
+            None,
+            TaskState::Failed(app_error("app.worker_failed")),
+            None,
+        );
+        let cancelled = handle.register_task(TaskId::new(), None, TaskState::Cancelled, None);
+        let unknown = handle.register_task(
+            TaskId::new(),
+            None,
+            TaskState::ResultUnknown(app_error("providers.result_unknown")),
+            None,
+        );
+        let (_, mut events) = handle.subscribe();
+
+        assert_eq!(handle.clear_finished_tasks(), 3);
+        assert!(handle.task(&running.task_id).is_some());
+        assert!(handle.task(&queued.task_id).is_some());
+        assert!(handle.task(&succeeded.task_id).is_none());
+        assert!(handle.task(&failed.task_id).is_none());
+        assert!(handle.task(&cancelled.task_id).is_none());
+        assert!(handle.task(&unknown.task_id).is_some());
+        assert_eq!(handle.clear_finished_tasks(), 0);
+
+        let mut cleared = 0usize;
+        while let Ok(Some(AppEventDelivery::Event { event, .. })) =
+            tokio::time::timeout(Duration::from_millis(50), events.next()).await
+        {
+            if matches!(event, AppEvent::TasksCleared) {
+                cleared += 1;
+            }
+        }
+        assert_eq!(cleared, 1);
     }
 
     #[tokio::test]

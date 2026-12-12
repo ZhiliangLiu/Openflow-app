@@ -155,6 +155,9 @@ fn media_duration_in(duration: Duration, locale: &str) -> String {
 }
 
 fn elapsed_in(duration: Duration, locale: &str) -> String {
+    if duration < Duration::from_secs(1) {
+        return t!("format.elapsed.under_second", locale = locale).into_owned();
+    }
     let total = duration.as_secs();
     if total < 60 {
         t!("format.elapsed.seconds", locale = locale, count = total).into_owned()
@@ -383,13 +386,15 @@ mod tests {
     }
 
     #[test]
-    fn elapsed_switches_from_seconds_to_minutes_at_sixty_seconds() {
-        assert_eq!(elapsed_in(Duration::ZERO, EN), "0 s");
+    fn elapsed_shows_under_one_second_before_the_first_whole_second() {
+        assert_eq!(elapsed_in(Duration::ZERO, EN), "<1 s");
+        assert_eq!(elapsed_in(Duration::from_millis(999), EN), "<1 s");
         assert_eq!(elapsed_in(Duration::from_secs(1), EN), "1 s");
         assert_eq!(elapsed_in(Duration::from_secs(59), EN), "59 s");
         assert_eq!(elapsed_in(Duration::from_secs(60), EN), "1 min 0 s");
         assert_eq!(elapsed_in(Duration::from_secs(125), EN), "2 min 5 s");
-        assert_eq!(elapsed_in(Duration::ZERO, ZH), "0 秒");
+        assert_eq!(elapsed_in(Duration::ZERO, ZH), "<1 秒");
+        assert_eq!(elapsed_in(Duration::from_millis(999), ZH), "<1 秒");
         assert_eq!(elapsed_in(Duration::from_secs(1), ZH), "1 秒");
         assert_eq!(elapsed_in(Duration::from_secs(59), ZH), "59 秒");
         assert_eq!(elapsed_in(Duration::from_secs(60), ZH), "1 分 0 秒");
