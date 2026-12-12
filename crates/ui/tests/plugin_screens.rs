@@ -1,5 +1,5 @@
 use std::cell::{Cell, RefCell};
-use std::path::Path;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -15,6 +15,7 @@ use gpui_kit::{
 };
 use theme::{ThemePreference, ThemeRegistry};
 use ui::home::plugins::{OpenPluginSettings, PluginsView};
+use ui::plugin_ui::permission_element_id;
 use ui::settings::shell_and_general::SettingsShell;
 use ui::shell::root::{Navigate, Route, SettingsSection};
 use ui::state::app_state::PluginAvailability;
@@ -39,18 +40,22 @@ fn start_app() -> (tokio::runtime::Runtime, TestAppHarness) {
     (runtime, harness)
 }
 
-fn plugin_fixture(name: &str) -> Vec<u8> {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../plugins/tests/fixtures")
-        .join(format!("{name}.ofplugin"));
-    std::fs::read(&path)
-        .unwrap_or_else(|error| panic!("failed to read {}: {error}", path.display()))
+fn install_fixture(
+    runtime: &tokio::runtime::Runtime,
+    harness: &TestAppHarness,
+    name: &str,
+) -> app::InstalledPlugin {
+    runtime
+        .block_on(harness.install_plugin_fixture(name))
+        .expect("installed fixture")
 }
 
-fn install_fixture(runtime: &tokio::runtime::Runtime, harness: &TestAppHarness, name: &str) {
-    runtime
-        .block_on(harness.install_plugin_package(plugin_fixture(name)))
-        .expect("installed fixture");
+fn installed_package_path(harness: &TestAppHarness, plugin: &app::InstalledPlugin) -> PathBuf {
+    harness
+        .data_directory()
+        .join("plugins/packages")
+        .join(plugin.plugin().as_str())
+        .join(format!("{}.ofplugin", plugin.digest().to_hex()))
 }
 
 fn pump(runtime: &tokio::runtime::Runtime, window: &mut VisualTestContext, rounds: usize) {
@@ -242,6 +247,234 @@ fn settings_plugins_unavailable_hides_the_open_page_button(cx: &mut TestAppConte
         window.render_frame(cx);
         assert!(window.try_find("settings-plugins-unavailable").is_some());
         assert!(window.try_find("settings-plugins-open").is_none());
+    });
+    runtime.block_on(harness.shutdown()).expect("test shutdown");
+}
+
+fn open_plugins_view(
+    cx: &mut TestAppContext,
+    handle: AppHandle,
+) -> (Entity<PluginsView>, VisualTestContext) {
+    let mut slot = None;
+    let (_, window) = cx.add_window_view(|window, cx| {
+        let app_state = cx.new(|cx| AppState::new(handle.clone(), cx));
+        let view = cx.new(|cx| PluginsView::new(app_state, window, cx));
+        slot = Some(view.clone());
+        let subscription = cx.subscribe(&view, |_, _, _: &OpenPluginSettings, _| {});
+        PluginsHost {
+            view,
+            _subscription: subscription,
+        }
+    });
+    (slot.expect("plugins view"), window)
+}
+
+fn open_install_dialog(
+    runtime: &tokio::runtime::Runtime,
+    window: &mut VisualTestContext,
+    view: &Entity<PluginsView>,
+    path: PathBuf,
+) {
+    window.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            view.snapshot_open_install_from(path, window, cx)
+        })
+        .expect("install dialog");
+    });
+    pump(runtime, window, 50);
+}
+
+fn dialog_visible(window: &mut VisualTestContext, id: &'static str) -> bool {
+    window.update(|window, cx| {
+        window.render_frame(cx);
+        window.has_active_dialog(cx) && window.try_find(id).is_some()
+    })
+}
+
+#[gpui_kit::test]
+fn install_flow_shows_digest_id_version_and_every_permission(cx: &mut TestAppContext) {
+    install_theme(cx);
+    let (runtime, harness) = start_app();
+    let plugin = install_fixture(&runtime, &harness, "example.captions");
+    let path = installed_package_path(&harness, &plugin);
+    let handle = harness.handle();
+    let (view, mut window) = open_plugins_view(cx, handle);
+    pump(&runtime, &mut window, 2);
+    open_install_dialog(&runtime, &mut window, &view, path);
+    assert!(dialog_visible(&mut window, "plugin-install"));
+    window.update(|window, cx| {
+        assert!(window.try_find("plugin-install-copy-digest").is_some());
+        assert!(window.try_find("plugin-install-primary").is_some());
+        assert!(window.try_find("plugin-install-cancel").is_some());
+        for permission in [
+            "network_origin:https://captions.example.com",
+            "node_read",
+            "node_status",
+        ] {
+            assert!(window.try_find(permission_element_id(permission)).is_some());
+        }
+    });
+    runtime.block_on(harness.shutdown()).expect("test shutdown");
+}
+
+#[gpui_kit::test]
+fn cancelling_the_permission_dialog_installs_nothing_and_restores_focus(cx: &mut TestAppContext) {
+    install_theme(cx);
+    let (runtime, harness) = start_app();
+    let plugin = install_fixture(&runtime, &harness, "example.captions");
+    let path = installed_package_path(&harness, &plugin);
+    let handle = harness.handle();
+    let (view, mut window) = open_plugins_view(cx, handle.clone());
+    pump(&runtime, &mut window, 2);
+    open_install_dialog(&runtime, &mut window, &view, path);
+    assert!(dialog_visible(&mut window, "plugin-install"));
+    window.update(|window, cx| window.click("plugin-install-cancel", cx));
+    pump(&runtime, &mut window, 5);
+    assert!(!dialog_visible(&mut window, "plugin-install"));
+    let count = handle
+        .plugin_inventory()
+        .expect("plugin inventory")
+        .plugins()
+        .len();
+    assert_eq!(count, 1);
+    assert!(window.update(|window, cx| window.focused(cx).is_some()));
+    runtime.block_on(harness.shutdown()).expect("test shutdown");
+}
+
+#[gpui_kit::test]
+fn uninstall_confirmation_names_the_plugin_and_cancel_keeps_it(cx: &mut TestAppContext) {
+    install_theme(cx);
+    let (runtime, harness) = start_app();
+    install_fixture(&runtime, &harness, "example.preferences");
+    let handle = harness.handle();
+    let (view, mut window) = open_plugins_view(cx, handle.clone());
+    pump(&runtime, &mut window, 2);
+    window.update(|window, cx| {
+        view.update(cx, |view, cx| view.snapshot_open_uninstall(window, cx))
+            .expect("uninstall dialog");
+    });
+    pump(&runtime, &mut window, 5);
+    assert!(dialog_visible(&mut window, "plugin-uninstall"));
+    window.update(|window, cx| window.click("plugin-uninstall-cancel", cx));
+    pump(&runtime, &mut window, 5);
+    assert!(!dialog_visible(&mut window, "plugin-uninstall"));
+    let count = handle
+        .plugin_inventory()
+        .expect("plugin inventory")
+        .plugins()
+        .len();
+    assert_eq!(count, 1);
+    runtime.block_on(harness.shutdown()).expect("test shutdown");
+}
+
+#[gpui_kit::test]
+fn deleting_local_data_requires_the_second_confirmation(cx: &mut TestAppContext) {
+    install_theme(cx);
+    let (runtime, harness) = start_app();
+    install_fixture(&runtime, &harness, "example.preferences");
+    let handle = harness.handle();
+    let (view, mut window) = open_plugins_view(cx, handle.clone());
+    pump(&runtime, &mut window, 2);
+    window.update(|window, cx| {
+        view.update(cx, |view, cx| view.snapshot_open_uninstall(window, cx))
+            .expect("uninstall dialog");
+    });
+    pump(&runtime, &mut window, 5);
+    assert!(dialog_visible(&mut window, "plugin-uninstall"));
+    window.update(|window, cx| window.click("plugin-uninstall-delete-data", cx));
+    pump(&runtime, &mut window, 5);
+    assert!(dialog_visible(&mut window, "plugin-delete-data"));
+    window.update(|window, cx| window.click("plugin-delete-data-cancel", cx));
+    pump(&runtime, &mut window, 5);
+    assert!(!dialog_visible(&mut window, "plugin-delete-data"));
+    assert_eq!(
+        handle
+            .plugin_inventory()
+            .expect("plugin inventory")
+            .plugins()
+            .len(),
+        1
+    );
+    runtime.block_on(harness.shutdown()).expect("test shutdown");
+}
+
+fn settings_ready(
+    runtime: &tokio::runtime::Runtime,
+    window: &mut VisualTestContext,
+    shell: &Entity<SettingsShell>,
+) -> bool {
+    for _ in 0..100 {
+        if window.update(|_, cx| shell.read(cx).snapshot_plugin_settings_ready(cx)) {
+            return true;
+        }
+        pump(runtime, window, 1);
+    }
+    false
+}
+
+#[gpui_kit::test]
+fn settings_row_configure_opens_the_plugin_detail_and_back_restores_focus(cx: &mut TestAppContext) {
+    install_theme(cx);
+    let (runtime, harness) = start_app();
+    install_fixture(&runtime, &harness, "example.preferences");
+    let handle = harness.handle();
+    let settings = runtime.block_on(handle.settings()).expect("settings");
+    let (shell, mut window) = open_settings(cx, handle, settings);
+    window.update(|window, cx| {
+        shell
+            .update(cx, |shell, cx| {
+                shell.snapshot_open_plugin_settings("example.preferences", window, cx)
+            })
+            .expect("open plugin settings");
+    });
+    assert!(settings_ready(&runtime, &mut window, &shell));
+    window.update(|window, cx| window.render_frame(cx));
+    let back = ElementId::NamedChild(
+        Arc::new(ElementId::Name("settings.section.plugins".into())),
+        "back".into(),
+    );
+    window.update(|window, cx| window.click(back, cx));
+    pump(&runtime, &mut window, 5);
+    assert!(!window.update(|_, cx| shell.read(cx).snapshot_plugin_settings_ready(cx)));
+    assert!(window.update(|window, cx| window.focused(cx).is_some()));
+    runtime.block_on(harness.shutdown()).expect("test shutdown");
+}
+
+#[gpui_kit::test]
+fn legacy_entry_is_read_only_and_explains_the_incompatibility(cx: &mut TestAppContext) {
+    install_theme(cx);
+    let (runtime, harness) = start_app();
+    let nodes = harness.data_directory().join("nodes");
+    std::fs::create_dir_all(&nodes).expect("legacy nodes directory");
+    std::fs::write(nodes.join("legacy.umd.js"), "export default {};").expect("legacy plugin");
+    let handle = harness.handle();
+    let (_, mut window) = open_plugins_view(cx, handle);
+    pump(&runtime, &mut window, 20);
+    window.update(|window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find_all_by_label("Open migration guide").len(), 1);
+    });
+    runtime.block_on(harness.shutdown()).expect("test shutdown");
+}
+
+#[gpui_kit::test]
+fn upgrade_warns_before_install(cx: &mut TestAppContext) {
+    install_theme(cx);
+    let (runtime, harness) = start_app();
+    let plugin = install_fixture(&runtime, &harness, "example.captions");
+    let path = installed_package_path(&harness, &plugin);
+    let handle = harness.handle();
+    let (view, mut window) = open_plugins_view(cx, handle);
+    pump(&runtime, &mut window, 2);
+    open_install_dialog(&runtime, &mut window, &view, path);
+    assert!(dialog_visible(&mut window, "plugin-install"));
+    window.update(|window, cx| {
+        window.render_frame(cx);
+        let warning = ElementId::NamedChild(
+            Arc::new(ElementId::Name("plugin-install-upgrade".into())),
+            "message".into(),
+        );
+        assert!(window.try_find(warning).is_some());
     });
     runtime.block_on(harness.shutdown()).expect("test shutdown");
 }

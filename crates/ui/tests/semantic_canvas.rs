@@ -7,7 +7,7 @@ use app::test_support::TestAppHarness;
 use app::{
     AppHandle, CanvasDocumentV2, CanvasNode, CanvasNodeData, CanvasPatch, CanvasSessionV2,
     CreativeDefaults, Freshness, MediaContent, NewSemanticProject, NodeId, Point, ReferenceView,
-    SemanticEntityRequest, SemanticSnapshot, Target, ViewPatch, WorkspacePath,
+    SemanticEntityRequest, SemanticSnapshot, SymbolId, Target, ViewPatch, WorkspacePath,
 };
 use gpui_kit::base::h_flex;
 use gpui_kit::test::TestWindowExt as _;
@@ -1333,5 +1333,36 @@ fn card_plugin_media_type_maps_only_generation_and_media_cards() {
         ui::canvas::nodes::semantic::card_plugin_media_type(entity),
         None
     );
+    runtime.block_on(harness.shutdown()).expect("test shutdown");
+}
+
+const IMAGE_XML: &str = r#"<image-gen id="caption" name="Caption">
+  <params model="image-preview" provider="studio" />
+  <prompt>Caption @{linxiao}</prompt>
+</image-gen>
+"#;
+
+#[test]
+fn plugin_actions_expose_resolved_labels_and_destinations() {
+    let runtime = start_runtime();
+    let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+    let handle = harness.handle();
+    let directory = tempfile::tempdir().expect("project directory");
+    create_project(&handle, &runtime, directory.path());
+    write(&handle, &runtime, "nodes/caption.xml", IMAGE_XML);
+    runtime
+        .block_on(handle.refresh_semantic_snapshot())
+        .expect("snapshot refreshed");
+    runtime
+        .block_on(harness.install_plugin_fixture("example.captions"))
+        .expect("captions fixture");
+    let symbol = SymbolId::parse("caption").expect("symbol");
+    let actions = handle
+        .plugin_node_actions(&symbol, "en")
+        .expect("plugin actions");
+    assert_eq!(actions.len(), 1);
+    assert_eq!(actions[0].label(), "Caption image");
+    assert_eq!(actions[0].destinations().len(), 1);
+    assert_eq!(actions[0].destinations()[0], "https://captions.example.com");
     runtime.block_on(harness.shutdown()).expect("test shutdown");
 }

@@ -817,11 +817,11 @@ impl SettingsShell {
         cx.notify();
     }
 
-    pub(crate) fn snapshot_plugin_settings_ready(&self, cx: &App) -> bool {
+    pub fn snapshot_plugin_settings_ready(&self, cx: &App) -> bool {
         self.plugins_page.read(cx).is_ready()
     }
 
-    pub(crate) fn snapshot_open_plugin_settings(
+    pub fn snapshot_open_plugin_settings(
         &mut self,
         id: &str,
         window: &mut Window,

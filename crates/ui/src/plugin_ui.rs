@@ -179,6 +179,25 @@ fn collect_text_inputs_from<'a>(
     }
 }
 
+pub fn ui_tree_text_is_resolved(tree: &app::UiTree, resolve: PluginTextResolver<'_>) -> bool {
+    node_text_is_resolved(tree.root(), resolve)
+}
+
+fn node_text_is_resolved(node: &app::UiNode, resolve: PluginTextResolver<'_>) -> bool {
+    if node.label_key().is_some_and(|key| resolve(key).is_none()) {
+        return false;
+    }
+    if node.a11y_key().is_some_and(|key| resolve(key).is_none()) {
+        return false;
+    }
+    match node.content() {
+        app::UiContent::Column { children, .. } | app::UiContent::Row { children, .. } => children
+            .iter()
+            .all(|child| node_text_is_resolved(child, resolve)),
+        _ => true,
+    }
+}
+
 pub fn scoped_element_id(prefix: &'static str, plugin: &app::PluginId) -> ElementId {
     ElementId::NamedChild(
         Arc::new(ElementId::Name(prefix.into())),
@@ -425,7 +444,7 @@ fn resolve_label(key: Option<&str>, resolve: PluginTextResolver<'_>) -> SharedSt
     let Some(key) = key else {
         return SharedString::default();
     };
-    resolve(key).unwrap_or_else(|| SharedString::from(key.to_owned()))
+    resolve(key).unwrap_or_default()
 }
 
 pub fn plugin_state_badge(plugin: &app::InstalledPlugin) -> StatusBadge {
@@ -441,6 +460,13 @@ pub fn plugin_state_badge(plugin: &app::InstalledPlugin) -> StatusBadge {
         }
         _ => StatusBadge::new(StatusTone::Warning, t!("plugins.state.unsupported")),
     }
+}
+
+pub fn permission_element_id(token: &str) -> ElementId {
+    ElementId::NamedChild(
+        Arc::new(ElementId::Name("plugin-permission".into())),
+        token.to_owned().into(),
+    )
 }
 
 pub fn permission_rows(permissions: &[String], cx: &App) -> Vec<AnyElement> {
@@ -467,6 +493,8 @@ pub fn permission_rows(permissions: &[String], cx: &App) -> Vec<AnyElement> {
                 );
             }
             h_flex()
+                .id(permission_element_id(permission))
+                .test_support()
                 .w_full()
                 .min_w_0()
                 .items_start()
@@ -542,7 +570,7 @@ pub fn plugin_status_row(
     let size = theme.style.default_size;
     let a11y = t!(
         "canvas.semantic.plugin_status.by",
-        plugin = status.plugin().as_str(),
+        plugin = status.plugin_name(),
         label = status.label()
     );
     let cancel = IconButton::new(
@@ -632,18 +660,11 @@ pub(crate) fn show_install_confirmation(
     if window.has_active_dialog(cx) {
         return;
     }
-    let installed = app_state
-        .read(cx)
-        .plugins()
-        .iter()
-        .find(|plugin| plugin.plugin() == pending.plugin())
-        .cloned();
     let state = Rc::new(RefCell::new(PluginDialogState::default()));
     let dialog_state = state.clone();
     let dialog_pending = pending.clone();
     let dialog_source = source_name.clone();
     let dialog_app_state = app_state.clone();
-    let dialog_installed = installed;
     let dialog_fallback = fallback;
     let dialog_restore = restore.clone();
     restore.focus(window, cx);
@@ -701,29 +722,28 @@ pub(crate) fn show_install_confirmation(
                         .child(copy_digest),
                 ),
             );
-        if let Some(installed) = dialog_installed.as_ref() {
+        if let Some(replaces) = pending.replaces() {
             body = body.child(
                 InlineAlert::new(
                     "plugin-install-upgrade",
+                    t!("plugins.permission.upgrade", version = replaces.to_string()),
+                )
+                .tone(StatusTone::Warning),
+            );
+        }
+        if pending.digest_changed()
+            && let Some(replaces) = pending.replaces()
+        {
+            body = body.child(
+                InlineAlert::new(
+                    "plugin-install-digest-changed",
                     t!(
-                        "plugins.permission.upgrade",
-                        version = installed.version().to_string()
+                        "plugins.permission.digest_changed",
+                        version = replaces.to_string()
                     ),
                 )
                 .tone(StatusTone::Warning),
             );
-            if installed.digest() != pending.digest() {
-                body = body.child(
-                    InlineAlert::new(
-                        "plugin-install-digest-changed",
-                        t!(
-                            "plugins.permission.digest_changed",
-                            version = installed.version().to_string()
-                        ),
-                    )
-                    .tone(StatusTone::Warning),
-                );
-            }
         }
         let permissions = pending.permissions();
         let rows = permission_rows(permissions, cx);

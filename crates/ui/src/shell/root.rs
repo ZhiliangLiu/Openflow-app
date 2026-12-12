@@ -342,6 +342,7 @@ pub struct AppShell {
     mini_player: Entity<MiniPlayer>,
     settings: Option<Entity<SettingsShell>>,
     pending_plugin_settings: Option<app::PluginId>,
+    snapshot_plugin_install_path: Option<PathBuf>,
     geometry_save: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -500,6 +501,7 @@ impl AppShell {
             mini_player,
             settings: None,
             pending_plugin_settings: None,
+            snapshot_plugin_install_path: None,
             geometry_save: None,
             _subscriptions: subscriptions,
         };
@@ -876,6 +878,10 @@ impl AppShell {
             .is_some_and(|settings| settings.snapshot_plugin_settings_ready(cx))
     }
 
+    pub fn set_snapshot_plugin_install_path(&mut self, path: PathBuf) {
+        self.snapshot_plugin_install_path = Some(path);
+    }
+
     pub fn snapshot_resync(&mut self, cx: &mut Context<Self>) {
         self.app_state.update(cx, |state, cx| state.resync(cx));
     }
@@ -976,17 +982,28 @@ impl AppShell {
             }
             SnapshotOverlay::PluginPermission
             | SnapshotOverlay::PluginUninstall
-            | SnapshotOverlay::PluginDeleteData => match self.plugins.as_ref() {
-                Some(plugins) => plugins.update(cx, |plugins, cx| match overlay {
-                    SnapshotOverlay::PluginPermission => plugins.snapshot_open_install(window, cx),
-                    SnapshotOverlay::PluginUninstall => plugins.snapshot_open_uninstall(window, cx),
-                    SnapshotOverlay::PluginDeleteData => {
-                        plugins.snapshot_open_delete_data(window, cx)
-                    }
-                    _ => Err(format!("{} is not a plugin page overlay", overlay.slug())),
-                }),
-                None => Err("plugins view is unavailable".to_owned()),
-            },
+            | SnapshotOverlay::PluginDeleteData => {
+                let install_path = self.snapshot_plugin_install_path.clone();
+                match self.plugins.as_ref() {
+                    Some(plugins) => plugins.update(cx, |plugins, cx| match overlay {
+                        SnapshotOverlay::PluginPermission => {
+                            if let Some(path) = install_path {
+                                plugins.snapshot_open_install_from(path, window, cx)
+                            } else {
+                                plugins.snapshot_open_install(window, cx)
+                            }
+                        }
+                        SnapshotOverlay::PluginUninstall => {
+                            plugins.snapshot_open_uninstall(window, cx)
+                        }
+                        SnapshotOverlay::PluginDeleteData => {
+                            plugins.snapshot_open_delete_data(window, cx)
+                        }
+                        _ => Err(format!("{} is not a plugin page overlay", overlay.slug())),
+                    }),
+                    None => Err("plugins view is unavailable".to_owned()),
+                }
+            }
             SnapshotOverlay::PluginActionPermission => {
                 let Some(workspace) = self.workspace.as_ref() else {
                     return Err("workspace view is unavailable".to_owned());

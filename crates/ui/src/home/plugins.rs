@@ -47,6 +47,7 @@ pub struct PluginsView {
     card_focus: HashMap<app::PluginId, PluginCardFocus>,
     reveal: RevealBatch,
     installing: bool,
+    snapshot_install_path: Option<PathBuf>,
     busy: HashSet<app::PluginId>,
     legacy: Vec<app::LegacyPluginEntry>,
     error: Option<LocalizedError>,
@@ -66,6 +67,7 @@ impl PluginsView {
             card_focus: HashMap::new(),
             reveal,
             installing: false,
+            snapshot_install_path: None,
             busy: HashSet::new(),
             legacy: Vec::new(),
             error: None,
@@ -275,8 +277,24 @@ impl PluginsView {
         cx.notify();
     }
 
-    pub(crate) fn snapshot_open_install(
+    pub fn set_snapshot_install_path(&mut self, path: PathBuf) {
+        self.snapshot_install_path = Some(path);
+    }
+
+    pub fn snapshot_open_install(
         &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let Some(path) = self.snapshot_install_path.take() else {
+            return Err("plugin package path unavailable".to_owned());
+        };
+        self.snapshot_open_install_from(path, window, cx)
+    }
+
+    pub fn snapshot_open_install_from(
+        &mut self,
+        path: PathBuf,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
@@ -286,13 +304,11 @@ impl PluginsView {
         ) {
             return Err("plugin support is unavailable".to_owned());
         }
-        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../plugins/tests/fixtures/example.preferences.ofplugin");
         self.inspect_path(path, window, cx);
         Ok(())
     }
 
-    pub(crate) fn snapshot_open_uninstall(
+    pub fn snapshot_open_uninstall(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -315,7 +331,7 @@ impl PluginsView {
         Ok(())
     }
 
-    pub(crate) fn snapshot_open_delete_data(
+    pub fn snapshot_open_delete_data(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,

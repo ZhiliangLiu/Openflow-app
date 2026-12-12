@@ -12,7 +12,8 @@ use gpui_kit::{
 };
 use theme::{ThemePreference, ThemeRegistry};
 use ui::plugin_ui::{
-    PluginUiEventDraft, PluginUiEventSink, node_element_id, scoped_element_id, validate_ui_tree,
+    PluginUiEventDraft, PluginUiEventSink, node_element_id, permission_element_id,
+    scoped_element_id, ui_tree_text_is_resolved, validate_ui_tree,
 };
 
 fn install_theme(cx: &mut TestAppContext) {
@@ -268,6 +269,77 @@ fn permission_rows_keep_the_canonical_order_and_origins(cx: &mut TestAppContext)
     let (_, window) = cx.add_window_view(|_, _| PermissionHost);
     window.update(|window, cx| {
         window.render_frame(cx);
-        assert!(!window.elements().is_empty());
+        assert!(
+            window
+                .try_find(permission_element_id(
+                    "network_origin:https://api.example.com"
+                ))
+                .is_some()
+        );
+        assert!(
+            window
+                .try_find(permission_element_id("node_read"))
+                .is_some()
+        );
+        assert!(
+            window
+                .try_find(permission_element_id(
+                    "browser_control_origin:https://studio.example.com"
+                ))
+                .is_some()
+        );
+    });
+}
+
+#[test]
+fn unresolved_text_keys_are_rejected_before_the_tree_is_shown() {
+    let json = column(&text_node("greeting"));
+    let tree = parse_tree(&json).expect("tree parses");
+    assert!(!ui_tree_text_is_resolved(&tree, &|_| None));
+    assert!(ui_tree_text_is_resolved(&tree, &|key| {
+        Some(SharedString::from(key.to_owned()))
+    }));
+}
+
+#[gpui_kit::test]
+fn tab_order_follows_depth_first_tree_order(cx: &mut TestAppContext) {
+    install_theme(cx);
+    let json = column(
+        r#"{"id":"first","type":"button","labelKey":"First","a11yKey":"First"},
+           {"id":"middle","type":"switch","value":true,"labelKey":"Middle","a11yKey":"Middle"},
+           {"id":"last","type":"button","labelKey":"Last","a11yKey":"Last"}"#,
+    );
+    let tree = parse_tree(&json).expect("valid tree");
+    let (_, window) = cx.add_window_view(move |_, _| RenderHost {
+        tree,
+        events: Rc::new(RefCell::new(Vec::new())),
+    });
+    let plugin = plugin();
+    window.update(|window, cx| {
+        window.render_frame(cx);
+        window.click(
+            node_element_id(&plugin, &app::UiId::parse("first").expect("id")),
+            cx,
+        );
+        window.press("tab", cx);
+        assert_eq!(
+            window
+                .find(node_element_id(
+                    &plugin,
+                    &app::UiId::parse("middle").expect("id")
+                ))
+                .focused(),
+            Some(true)
+        );
+        window.press("tab", cx);
+        assert_eq!(
+            window
+                .find(node_element_id(
+                    &plugin,
+                    &app::UiId::parse("last").expect("id")
+                ))
+                .focused(),
+            Some(true)
+        );
     });
 }

@@ -1894,7 +1894,7 @@ impl SemanticCanvasPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let destinations = self.app_state.read(cx).plugin_action_destinations(&action);
+        let destinations = action.destinations().to_vec();
         if destinations.is_empty() {
             self.dispatch_plugin_action(action, node, cx);
             return;

@@ -257,7 +257,7 @@ impl PluginsSettingsPage {
         self.load == PluginPageLoad::Ready
     }
 
-    pub(crate) fn snapshot_open_plugin(
+    pub fn snapshot_open_plugin(
         &mut self,
         id: &str,
         window: &mut Window,
@@ -327,7 +327,7 @@ impl PluginsSettingsPage {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.locale != rust_i18n::locale().to_string() {
+        if view.locale() != self.locale || self.locale != rust_i18n::locale().to_string() {
             self.pending = None;
             return;
         }
@@ -349,7 +349,10 @@ impl PluginsSettingsPage {
             self.pending = None;
             return;
         }
-        if plugin_ui::validate_ui_tree(view.tree().as_ref()).is_err() {
+        let resolved = plugin_ui::ui_tree_text_is_resolved(view.tree().as_ref(), &|key| {
+            resolved_label(&view, key)
+        });
+        if !resolved || plugin_ui::validate_ui_tree(view.tree().as_ref()).is_err() {
             self.pending = None;
             self.error = Some(PluginPageError {
                 message: t!("settings.plugins.invalid").into_owned().into(),
@@ -365,6 +368,7 @@ impl PluginsSettingsPage {
         }
         self.generation = Some(view.generation());
         self.revision = view.revision();
+        self.locale = view.locale().to_owned();
         self.sync_inputs(view.tree().as_ref(), window, cx);
         self.snapshot = Some(view);
         self.pending = None;
@@ -867,6 +871,7 @@ impl PluginsSettingsPage {
                             logging::warn!(reason = ?error, "plugin settings page unavailable");
                         }
                     });
+                    let resolver = |key: &str| resolved_label(view, key);
                     let tree = plugin_ui::render_ui_tree(
                         summary.plugin(),
                         view.tree().as_ref(),
@@ -874,7 +879,7 @@ impl PluginsSettingsPage {
                         !matches!(summary.status(), app::PluginRuntimeStatus::Faulted { .. }),
                         window,
                         cx,
-                        &unresolved_label,
+                        &resolver,
                         sink,
                     );
                     body = body.child(
@@ -906,8 +911,13 @@ fn warning_inline_alert(id: &'static str, error: &PluginPageError) -> InlineAler
     error_inline_alert(id, error).tone(StatusTone::Warning)
 }
 
-fn unresolved_label(_key: &str) -> Option<SharedString> {
-    None
+fn resolved_label(view: &app::PluginSettingsView, key: &str) -> Option<SharedString> {
+    view.text(key)
+        .map(|text| SharedString::from(text.to_owned()))
+        .or_else(|| {
+            (key.contains(' ') || key.chars().next().is_some_and(char::is_uppercase))
+                .then(|| SharedString::from(key.to_owned()))
+        })
 }
 
 impl EventEmitter<Navigate> for PluginsSettingsPage {}

@@ -417,12 +417,12 @@ fn is_plugin_overlay(overlay: SnapshotOverlay) -> bool {
     )
 }
 
-fn plugin_fixture_package(name: &str) -> Result<Vec<u8>, String> {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../plugins/tests/fixtures")
-        .join(format!("{name}.ofplugin"));
-    std::fs::read(&path)
-        .map_err(|error| format!("failed to read plugin fixture {}: {error}", path.display()))
+fn installed_package_path(harness: &TestAppHarness, plugin: &app::InstalledPlugin) -> PathBuf {
+    harness
+        .data_directory()
+        .join("plugins/packages")
+        .join(plugin.plugin().as_str())
+        .join(format!("{}.ofplugin", plugin.digest().to_hex()))
 }
 
 fn is_semantic_fixture(fixture: FixtureState) -> bool {
@@ -2940,13 +2940,15 @@ fn run_snapshot(options: SnapshotOptions) -> Result<(), String> {
             .overlays
             .iter()
             .any(|overlay| is_plugin_overlay(*overlay));
+    let mut plugin_install_path = None;
     if plugins_fixture {
-        for fixture in ["example.preferences", "example.captions"] {
-            let bytes = plugin_fixture_package(fixture)?;
-            runtime
-                .block_on(harness.install_plugin_package(bytes))
-                .map_err(|error| format!("failed to install {fixture}: {error:?}"))?;
-        }
+        let preferences = runtime
+            .block_on(harness.install_plugin_fixture("example.preferences"))
+            .map_err(|error| format!("failed to install example.preferences: {error:?}"))?;
+        plugin_install_path = Some(installed_package_path(&harness, &preferences));
+        runtime
+            .block_on(harness.install_plugin_fixture("example.captions"))
+            .map_err(|error| format!("failed to install example.captions: {error:?}"))?;
     }
     let project_directory = harness.data_directory().join(SAMPLE_PROJECT_DIRECTORY);
     std::fs::create_dir_all(&project_directory).map_err(|error| {
@@ -3031,6 +3033,9 @@ fn run_snapshot(options: SnapshotOptions) -> Result<(), String> {
             &mut cx,
         )
         .and_then(|(window_handle, shell, preferences)| {
+            if let Some(path) = plugin_install_path.clone() {
+                shell.update(cx, |shell, cx| shell.set_snapshot_plugin_install_path(path));
+            }
             capture_all_snapshots(
                 window_handle,
                 shell,

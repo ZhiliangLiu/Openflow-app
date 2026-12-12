@@ -445,27 +445,6 @@ impl AppState {
             .plugin_node_actions(node, rust_i18n::locale().as_ref())
     }
 
-    pub fn plugin_action_destinations(&self, action: &app::PluginNodeAction) -> Vec<String> {
-        self.installed_plugins
-            .iter()
-            .find(|plugin| plugin.plugin() == action.plugin())
-            .map(|plugin| {
-                plugin
-                    .permissions()
-                    .iter()
-                    .filter_map(|permission| {
-                        permission
-                            .strip_prefix("network_origin:")
-                            .or_else(|| permission.strip_prefix("browser_control_origin:"))
-                            .or_else(|| permission.strip_prefix("browser_external_origin:"))
-                            .or_else(|| permission.strip_prefix("browser_signin_origin:"))
-                            .map(str::to_owned)
-                    })
-                    .collect()
-            })
-            .unwrap_or_default()
-    }
-
     pub fn refresh_plugins(&mut self, cx: &mut gpui_kit::Context<Self>) {
         let locale = rust_i18n::locale().to_string();
         let canvas = self.active_canvas();
