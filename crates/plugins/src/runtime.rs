@@ -1490,8 +1490,8 @@ async fn run_actor(
                 Err(error) => {
                     let draining = shared.draining.load(Ordering::Relaxed);
                     let latched = !draining && shared.record_fault();
-                    command.reject(error);
                     drain_queue(&mut receiver);
+                    command.reject(error);
                     if draining {
                         shared.mark_disabled();
                         break 'actor;
