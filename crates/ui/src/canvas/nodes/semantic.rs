@@ -3318,8 +3318,6 @@ impl SemanticCanvasPanel {
                             });
                         Some((card, generating))
                     })
-                    .ok()
-                    .flatten()
             });
             let Some((card, generating)) = card else {
                 return div().into_any_element();

@@ -22,9 +22,7 @@ use theme::{AppTheme, TypographyRole};
 use super::icons::{Concept, concept};
 use super::mention_picker::{category_name, diagnostic_message, selector_label_text};
 use super::overlay_panel::claim_right_details;
-use super::{
-    Field, InlineAlert, StatusTone, Surface, SurfaceVariant, action_button, typography,
-};
+use super::{Field, InlineAlert, StatusTone, Surface, SurfaceVariant, action_button, typography};
 
 pub type ReferenceDismissHandler = dyn Fn(&mut Window, &mut App);
 
