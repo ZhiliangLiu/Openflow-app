@@ -59,7 +59,7 @@ The minimum window is 960 × 700 ([Decided #12](DESIGN_LANGUAGE.md#decided); the
 | Region | Appears in | Size | Surface | Rule |
 | --- | --- | --- | --- | --- |
 | System title bar | All | Platform native | Platform native | Title is fixed to "Openflow" (`ui.rs:124-126`); do not draw a custom title bar or put controls in the title bar |
-| Global sidebar | Home, projects, assets, plugins, Previs (`Route::shows_home_sidebar`, `root.rs` test `home_sidebar_is_hidden_in_workspace_and_settings`) | 232, collapsed 52, drag 180–320 | L1 `surface.panel` | Structure in [Interaction Guidelines · Global Sidebar](UX_GUIDELINES.md#global-sidebar) |
+| Global sidebar | Home, projects, assets, plugins, Previz (`Route::shows_home_sidebar`, `root.rs` test `home_sidebar_is_hidden_in_workspace_and_settings`) | 232, collapsed 52, drag 180–320 | L1 `surface.panel` | Structure in [Interaction Guidelines · Global Sidebar](UX_GUIDELINES.md#global-sidebar) |
 | Settings sidebar | Settings | 232, collapsed 52 under Compact | L1 | Same AppSidebar component as the global sidebar, with a Back row at the top |
 | Header | Non-workspace routes | Height follows content | Same background as the page | Structure in [Header Structure](#header-structure) |
 | Workspace top bar | Workspace | 44 (`workspace.rs:1241`) | L1 | Left: breadcrumbs; center: save status; right: history, share, run (the only Primary) |
@@ -82,7 +82,7 @@ Each route belongs to one archetype. The archetype decides composition, width, a
 | C Detail | Model details, provider details, plugin details in settings | The object itself | E0 |
 | D Settings | `settings/*` | Form | E0 |
 | E Editor | Workspace document area | Body text | E1 |
-| F Canvas | Workspace canvas area, Previs | Artwork | E2 |
+| F Canvas | Workspace canvas area, Previz | Artwork | E2 |
 | G Full-screen media viewer | Asset preview, generation result viewing | Media | E2 |
 | H Wizard / onboarding | `welcome`, new project, first run | Current step | E3 first step, E0 subsequent steps |
 
@@ -152,7 +152,7 @@ Each route belongs to one archetype. The archetype decides composition, width, a
 - The canvas fills the main area with no padding. Floating toolbars sit **NEW** `layout.canvas_edge_margin` 12 / 16 from the main area edges.
 - Fixed positions: toolbar top left (`crates/ui/src/canvas/panel.rs:879-880`), zoom bar bottom left (`:936-937`), minimap bottom right (168 × 104), selection action bar appears 8 above the selection, empty-canvas hint centered.
 - Floating elements do not overlap: the bottom-left zoom bar and the "Disconnect" button (`panel.rs:1264-1265`, bottom edge 72) are arranged vertically 12 apart.
-- Previs: the preview image takes priority, contained and centered in the available area at the selected aspect ratio (16:9, 9:16, 2.39:1, 1.85:1, 4:3, `home/home.rs:1406`), with controls on one row below the image.
+- Previz: the preview image takes priority, contained and centered in the available area at the selected aspect ratio (16:9, 9:16, 2.39:1, 1.85:1, 4:3, `home/home.rs:1406`), with controls on one row below the image.
 
 ### G Full-Screen Media Viewer
 
@@ -190,7 +190,7 @@ Each route belongs to one archetype. The archetype decides composition, width, a
 
 | Token | Value | Used for |
 | --- | ---: | --- |
-| `layout.reading_width` | 720 | Settings, forms, document body, detail body, Previs control area |
+| `layout.reading_width` | 720 | Settings, forms, document body, detail body, Previz control area |
 | `layout.wide_width` | 1080 | Home main column, plugins page |
 | **NEW** `layout.browse_max_width` | 1440 | Grid of the projects and assets browse pages |
 | `layout.dialog_sm` / `md` / `lg` | 360 / 440 / 560 | Dialogs and wizards |

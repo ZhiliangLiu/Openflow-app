@@ -17,7 +17,7 @@ The `app` task center cannot distinguish a resumable interruption from one that 
 ## Suggested next steps
 
 1. TYP-1: add `resumable: bool` and `error: Option<AppError>` to the variant, update the three methods and tests, and add `interrupted_carries_resumability_and_reason`.
-2. Producers (providers, local-models, media, trumanmap) and the `app` task center switch to the new fields in their respective fix tasks.
+2. Producers (providers, local-models, media, previz) and the `app` task center switch to the new fields in their respective fix tasks.
 3. Closing condition: `cargo test -p types --locked` passes, and `cargo build --workspace --locked` has no errors caused by this variant.
 
 ## Related

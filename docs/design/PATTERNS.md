@@ -296,7 +296,7 @@ The work counters in `crates/ui/src/perf.rs` (node view model rebuilds, projecti
 | In-app payments, subscriptions | Model costs are settled directly between the user and the provider |
 | Touch and mobile layouts | Desktop only |
 | Web link preview cards | Does not browse web content |
-| Maps | No geographic data; "白模预演" (Previs) is a scene preview, not a map |
+| Maps | No geographic data; "白模预演" (Previz) is a scene preview, not a map |
 | Printing | No printing need |
 | Unread red dots, message inbox | No message stream |
 | Ratings, likes | No social features |

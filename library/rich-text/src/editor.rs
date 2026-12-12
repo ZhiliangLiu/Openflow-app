@@ -1,3 +1,4 @@
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::PathBuf;
@@ -86,11 +87,88 @@ pub struct RichTextEditor {
     rendered: Rc<Vec<RenderedBlock>>,
     geometry: HashMap<u64, LeafGeometry>,
     dragging: bool,
+    active_reference: Option<ActiveReference>,
+    tracked_reference: Option<TrackedReference>,
+    reference_bounds: ReferenceBounds,
     search: Option<(SearchQuery, Vec<SearchMatch>, usize)>,
     images: HashMap<String, Arc<Image>>,
     requested_images: HashSet<String>,
     drop_position: Option<Point<Pixels>>,
     _subscriptions: Vec<Subscription>,
+}
+
+#[derive(Clone)]
+struct ActiveReference {
+    block: BlockId,
+    leaf: u32,
+    range: Range<usize>,
+    source: String,
+}
+
+#[derive(Clone)]
+struct TrackedReference {
+    block: BlockId,
+    leaf: u32,
+    occurrence: usize,
+    ordinal: usize,
+    matches: usize,
+    source: String,
+}
+
+type ReferenceBoundsListener = dyn Fn(&mut App);
+
+#[derive(Clone, Default)]
+#[non_exhaustive]
+pub struct ReferenceBounds {
+    bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    measured: Rc<Cell<bool>>,
+    listener: Rc<RefCell<Option<Rc<ReferenceBoundsListener>>>>,
+}
+
+impl std::fmt::Debug for ReferenceBounds {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ReferenceBounds")
+            .field("bounds", &self.bounds)
+            .field("measured", &self.measured)
+            .finish()
+    }
+}
+
+impl ReferenceBounds {
+    pub fn get(&self) -> Option<Bounds<Pixels>> {
+        self.bounds.get()
+    }
+
+    pub fn is_measured(&self) -> bool {
+        self.measured.get()
+    }
+
+    pub fn on_change(&self, listener: impl Fn(&mut App) + 'static) {
+        *self.listener.borrow_mut() = Some(Rc::new(listener));
+    }
+
+    fn publish(&self, bounds: Option<Bounds<Pixels>>, cx: &mut App) {
+        self.measured.set(true);
+        if self.bounds.replace(bounds) == bounds {
+            return;
+        }
+        let listener = self.listener.borrow().clone();
+        if let Some(listener) = listener {
+            listener(cx);
+        }
+    }
+
+    fn reset(&self) {
+        self.bounds.set(None);
+        self.measured.set(false);
+    }
+}
+
+impl PartialEq for ReferenceBounds {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.bounds, &other.bounds)
+    }
 }
 
 #[derive(Clone)]
@@ -154,6 +232,9 @@ impl RichTextEditor {
                 rendered: Rc::new(rendered),
                 geometry: HashMap::new(),
                 dragging: false,
+                active_reference: None,
+                tracked_reference: None,
+                reference_bounds: ReferenceBounds::default(),
                 search: None,
                 images: HashMap::new(),
                 requested_images: HashSet::new(),
@@ -205,6 +286,7 @@ impl RichTextEditor {
         if change == SessionChange::Unchanged {
             return;
         }
+        self.clear_tracked_reference(cx);
         self.refresh_rendered(cx);
         window.notify_text_input_changed(&self.focus_handle);
         window.notify_text_selection_changed(&self.focus_handle);
@@ -233,8 +315,11 @@ impl RichTextEditor {
     }
 
     pub fn reference_at_caret(&self) -> Option<String> {
-        self.session
-            .reference_source_at(self.session.selection().head)
+        let head = self.session.selection().head;
+        if let Some(active) = self.active_reference_at(head) {
+            return Some(active.source.clone());
+        }
+        self.session.reference_source_at(head)
     }
 
     pub fn replace_reference_at_caret(
@@ -243,9 +328,15 @@ impl RichTextEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<bool, EditError> {
-        let change = self
-            .session
-            .replace_reference_source(self.session.selection().head, source)?;
+        let head = self.session.selection().head;
+        let position = match self.active_reference_at(head) {
+            Some(active) if active.range.end > active.range.start => Position {
+                offset: active.range.start + 1,
+                ..head
+            },
+            Some(_) | None => head,
+        };
+        let change = self.session.replace_reference_source(position, source)?;
         if change == SessionChange::Unchanged {
             return Ok(false);
         }
@@ -273,6 +364,8 @@ impl RichTextEditor {
         }
         let session = EditSession::new(document)?;
         self.session = session;
+        self.active_reference = None;
+        self.clear_tracked_reference(cx);
         self.search = None;
         self.refresh_rendered(cx);
         self.list_state.reset(self.rendered.len());
@@ -361,16 +454,266 @@ impl RichTextEditor {
                 .any(|block| matches!(block.content, BlockContent::Opaque(_)))
     }
 
-    pub fn reference_anchor(&self, source: &str) -> Option<Point<Pixels>> {
-        let (_, _, block, leaf) = self.reference_placement(source)?;
-        let geometry = self.geometry.get(&leaf_key(block, leaf))?;
-        let projection = self.session.projection(block, leaf)?;
+    pub fn reference_bounds(&self, source: &str) -> Option<Bounds<Pixels>> {
+        let occurrence = self.occurrence_for_source(source)?;
+        self.occurrence_bounds(&occurrence)
+    }
+
+    pub fn reference_bounds_at_selection(&self) -> Option<Bounds<Pixels>> {
+        let occurrence = self.selected_occurrence()?;
+        self.occurrence_bounds(&occurrence)
+    }
+
+    pub fn track_reference(
+        &mut self,
+        source: &str,
+        cx: &mut Context<Self>,
+    ) -> Option<ReferenceBounds> {
+        let mut occurrence = self
+            .selected_occurrence()
+            .filter(|candidate| candidate.source == source)
+            .or_else(|| self.occurrence_for_source(source))?;
+        if let Some((ordinal, matches)) = self.reference_extent(
+            &occurrence.source,
+            occurrence.block,
+            occurrence.leaf,
+            occurrence.occurrence,
+        ) {
+            occurrence.ordinal = ordinal;
+            occurrence.matches = matches;
+        }
+        self.tracked_reference = Some(occurrence);
+        self.reference_bounds.reset();
+        cx.notify();
+        Some(self.reference_bounds.clone())
+    }
+
+    pub fn clear_tracked_reference(&mut self, cx: &mut Context<Self>) {
+        self.tracked_reference = None;
+        self.reference_bounds.publish(None, cx);
+    }
+
+    fn occurrence_bounds(&self, occurrence: &TrackedReference) -> Option<Bounds<Pixels>> {
+        let geometry = self
+            .geometry
+            .get(&leaf_key(occurrence.block, occurrence.leaf))?;
+        let projection = self.session.projection(occurrence.block, occurrence.leaf)?;
         let reference = projection
             .references
             .iter()
-            .find(|reference| !reference.anchor && reference.raw == source)?;
-        let position = geometry.position_for_index(reference.coordinate.start);
-        Some(point(position.x, position.y + geometry.line_height()))
+            .filter(|reference| !reference.anchor && reference.raw == occurrence.source)
+            .nth(occurrence.occurrence)?;
+        let start = geometry.position_for_index(reference.coordinate.start);
+        let end = geometry.position_for_index(reference.coordinate.end);
+        let width = (end.x - start.x).max(px(1.));
+        Some(Bounds::new(
+            point(start.x, start.y),
+            size(width, geometry.line_height()),
+        ))
+    }
+
+    fn reference_extent(
+        &self,
+        source: &str,
+        block: BlockId,
+        leaf: u32,
+        occurrence: usize,
+    ) -> Option<(usize, usize)> {
+        let mut ordinal = 0usize;
+        let mut matches = 0usize;
+        let mut target = None;
+        for candidate_block in self.session.document().blocks() {
+            for (index, _) in candidate_block.content.leaves().iter().enumerate() {
+                let Ok(candidate_leaf) = u32::try_from(index) else {
+                    continue;
+                };
+                let Some(projection) = self.session.projection(candidate_block.id, candidate_leaf)
+                else {
+                    continue;
+                };
+                for (local, _) in projection
+                    .references
+                    .iter()
+                    .filter(|reference| !reference.anchor && reference.raw == source)
+                    .enumerate()
+                {
+                    if candidate_block.id == block && candidate_leaf == leaf && local == occurrence
+                    {
+                        target = Some(ordinal);
+                    }
+                    ordinal += 1;
+                    matches += 1;
+                }
+            }
+        }
+        target.map(|ordinal| (ordinal, matches))
+    }
+
+    fn locate_reference(
+        &self,
+        source: &str,
+        ordinal: usize,
+    ) -> Option<(BlockId, u32, usize, usize)> {
+        let mut seen = 0usize;
+        let mut target = None;
+        for block in self.session.document().blocks() {
+            for (index, _) in block.content.leaves().iter().enumerate() {
+                let Ok(leaf) = u32::try_from(index) else {
+                    continue;
+                };
+                let Some(projection) = self.session.projection(block.id, leaf) else {
+                    continue;
+                };
+                for (occurrence, _) in projection
+                    .references
+                    .iter()
+                    .filter(|reference| !reference.anchor && reference.raw == source)
+                    .enumerate()
+                {
+                    if seen == ordinal {
+                        target = Some((block.id, leaf, occurrence));
+                    }
+                    seen += 1;
+                }
+            }
+        }
+        target.map(|(block, leaf, occurrence)| (block, leaf, occurrence, seen))
+    }
+
+    fn recover_tracked_reference(&mut self) {
+        let Some((source, ordinal, matches)) = self
+            .tracked_reference
+            .as_ref()
+            .map(|tracked| (tracked.source.clone(), tracked.ordinal, tracked.matches))
+        else {
+            return;
+        };
+        let Some((block, leaf, occurrence, found_matches)) =
+            self.locate_reference(&source, ordinal)
+        else {
+            return;
+        };
+        if found_matches != matches {
+            return;
+        }
+        if let Some(tracked) = self.tracked_reference.as_mut() {
+            tracked.block = block;
+            tracked.leaf = leaf;
+            tracked.occurrence = occurrence;
+        }
+    }
+
+    fn update_tracked_reference_bounds(&mut self, clip: Bounds<Pixels>, cx: &mut App) {
+        if self.tracked_reference.is_none() {
+            return;
+        }
+        let mut bounds = self
+            .tracked_reference
+            .as_ref()
+            .and_then(|tracked| self.occurrence_bounds(tracked));
+        if bounds.is_none() {
+            self.recover_tracked_reference();
+            bounds = self
+                .tracked_reference
+                .as_ref()
+                .and_then(|tracked| self.occurrence_bounds(tracked));
+        }
+        let bounds = bounds.filter(|bounds| {
+            bounds.right() > clip.left()
+                && bounds.left() < clip.right()
+                && bounds.bottom() > clip.top()
+                && bounds.top() < clip.bottom()
+        });
+        self.reference_bounds.publish(bounds, cx);
+    }
+
+    fn selected_occurrence(&self) -> Option<TrackedReference> {
+        let (start, end) = self.session.document().ordered(&self.session.selection())?;
+        if start.block != end.block || start.leaf != end.leaf {
+            return None;
+        }
+        let projection = self.session.projection(start.block, start.leaf)?;
+        let reference = if start.offset == end.offset {
+            let active = self.active_reference_at(start);
+            let mut fallback = None;
+            let mut matched = None;
+            for candidate in projection.references.iter().filter(|reference| {
+                !reference.anchor
+                    && start.offset >= reference.source.start
+                    && start.offset <= reference.source.end
+            }) {
+                if active.is_some_and(|active| active.range == candidate.source) {
+                    matched = Some(candidate);
+                    break;
+                }
+                if fallback.is_none() {
+                    fallback = Some(candidate);
+                }
+            }
+            matched.or(fallback)
+        } else {
+            projection.references.iter().find(|reference| {
+                !reference.anchor
+                    && reference.source.start == start.offset
+                    && reference.source.end == end.offset
+            })
+        }?;
+        let occurrence = projection
+            .references
+            .iter()
+            .filter(|candidate| !candidate.anchor && candidate.raw == reference.raw)
+            .position(|candidate| candidate.coordinate == reference.coordinate)?;
+        Some(TrackedReference {
+            block: start.block,
+            leaf: start.leaf,
+            occurrence,
+            ordinal: 0,
+            matches: 0,
+            source: reference.raw.clone(),
+        })
+    }
+
+    fn occurrence_for_source(&self, source: &str) -> Option<TrackedReference> {
+        for block in self.session.document().blocks() {
+            for (index, _) in block.content.leaves().iter().enumerate() {
+                let Ok(leaf) = u32::try_from(index) else {
+                    continue;
+                };
+                let Some(projection) = self.session.projection(block.id, leaf) else {
+                    continue;
+                };
+                let Some((occurrence, reference)) = projection
+                    .references
+                    .iter()
+                    .filter(|reference| !reference.anchor && reference.raw == source)
+                    .enumerate()
+                    .next()
+                else {
+                    continue;
+                };
+                return Some(TrackedReference {
+                    block: block.id,
+                    leaf,
+                    occurrence,
+                    ordinal: 0,
+                    matches: 0,
+                    source: reference.raw.clone(),
+                });
+            }
+        }
+        None
+    }
+
+    fn active_reference_at(&self, position: Position) -> Option<&ActiveReference> {
+        if self.session.source_mode() {
+            return None;
+        }
+        self.active_reference.as_ref().filter(|active| {
+            active.block == position.block
+                && active.leaf == position.leaf
+                && position.offset >= active.range.start
+                && position.offset <= active.range.end
+        })
     }
 
     pub fn focus_reference(
@@ -379,6 +722,72 @@ impl RichTextEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        self.restore_reference_selection(source, true, window, cx)
+    }
+
+    pub fn focus_reference_without_reveal(
+        &mut self,
+        source: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.restore_reference_selection(source, false, window, cx)
+    }
+
+    fn restore_reference_selection(
+        &mut self,
+        source: &str,
+        reveal: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if let Some(selection) = self.tracked_selection(source) {
+            self.focus_handle.focus(window, cx);
+            let change = self.session.set_selection(selection);
+            if change != SessionChange::Unchanged {
+                window.notify_text_selection_changed(&self.focus_handle);
+            }
+            if reveal {
+                self.scroll_to_caret();
+            }
+            cx.notify();
+            return true;
+        }
+        if self.session.selected_reference_source().as_deref() == Some(source) {
+            self.focus_handle.focus(window, cx);
+            window.notify_text_selection_changed(&self.focus_handle);
+            if reveal {
+                self.scroll_to_caret();
+            }
+            cx.notify();
+            return true;
+        }
+        if let Some(active) = self.active_reference.as_ref()
+            && active.source == source
+        {
+            let selection = Selection {
+                anchor: Position {
+                    block: active.block,
+                    leaf: active.leaf,
+                    offset: active.range.start,
+                },
+                head: Position {
+                    block: active.block,
+                    leaf: active.leaf,
+                    offset: active.range.end,
+                },
+            };
+            self.focus_handle.focus(window, cx);
+            let change = self.session.set_selection(selection);
+            if change != SessionChange::Unchanged {
+                window.notify_text_selection_changed(&self.focus_handle);
+            }
+            if reveal {
+                self.scroll_to_caret();
+            }
+            cx.notify();
+            return true;
+        }
         let Some((anchor, head, _, _)) = self.reference_placement(source) else {
             return false;
         };
@@ -387,9 +796,36 @@ impl RichTextEditor {
         if change != SessionChange::Unchanged {
             window.notify_text_selection_changed(&self.focus_handle);
         }
-        self.scroll_to_caret();
+        if reveal {
+            self.scroll_to_caret();
+        }
         cx.notify();
         true
+    }
+
+    fn tracked_selection(&self, source: &str) -> Option<Selection> {
+        let tracked = self
+            .tracked_reference
+            .as_ref()
+            .filter(|tracked| tracked.source == source)?;
+        let projection = self.session.projection(tracked.block, tracked.leaf)?;
+        let reference = projection
+            .references
+            .iter()
+            .filter(|reference| !reference.anchor && reference.raw == tracked.source)
+            .nth(tracked.occurrence)?;
+        Some(Selection {
+            anchor: Position {
+                block: tracked.block,
+                leaf: tracked.leaf,
+                offset: reference.source.start,
+            },
+            head: Position {
+                block: tracked.block,
+                leaf: tracked.leaf,
+                offset: reference.source.end,
+            },
+        })
     }
 
     pub fn reveal_source_range(
@@ -790,6 +1226,9 @@ impl RichTextEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if matches!(&change, SessionChange::Content(_)) {
+            self.active_reference = None;
+        }
         let handled = self.rebuild_change(&change, cx);
         if !handled {
             return;
@@ -1551,6 +1990,12 @@ impl RichTextEditor {
             && let Some(range) = geometry.atom_at(event.position)
             && let Some(reference) = projection.reference_at_coordinate(range.start)
         {
+            self.active_reference = Some(ActiveReference {
+                block: position.block,
+                leaf: position.leaf,
+                range: reference.source.clone(),
+                source: reference.raw.clone(),
+            });
             let event = if event.modifiers.secondary(cx) {
                 EditorEvent::ReferenceJumpRequested(reference.raw.clone())
             } else {
@@ -1871,7 +2316,7 @@ impl Element for EditorElement {
         &mut self,
         _id: Option<&GlobalElementId>,
         _inspector_id: Option<&InspectorElementId>,
-        _bounds: Bounds<Pixels>,
+        bounds: Bounds<Pixels>,
         content: &mut AnyElement,
         window: &mut Window,
         cx: &mut App,
@@ -1881,8 +2326,10 @@ impl Element for EditorElement {
             editor.selection_decorations(theme.colors.state.selected)
         });
         let (_, geometry) = collect_leaf_geometry(decorations, || content.prepaint(window, cx));
-        self.editor.update(cx, |editor, _| {
+        let clip = window.content_mask().bounds.intersect(&bounds);
+        self.editor.update(cx, |editor, cx| {
             editor.geometry = geometry;
+            editor.update_tracked_reference_bounds(clip, cx);
         });
     }
 

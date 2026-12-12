@@ -175,7 +175,7 @@ const REFERENCE_PROJECT_DIRECTORY: &str = "openflow-reference";
 const REFERENCE_PROJECT_NAME: &str = "Reference Editor";
 const REFERENCE_DOCUMENT_FILE: &str = "docs/script.md";
 const REFERENCE_DOCUMENT_CONTENT: &str = "# 客栈初遇\n\n@{linxiao} 推开木门，@{inn} 的灯还亮着。\n\n## 转身\n\n@{linxiao/elder} 回头看向门外的雨。\n";
-const REFERENCE_ENTITY_LINXIAO: &str = "<entity id=\"linxiao\" kind=\"character\" name=\"林霄\">\n  <alias>Lin Xiao</alias>\n  <summary>主角，左眉尾有一道浅疤</summary>\n  <variant id=\"default\" name=\"少年\">\n    <desc>黑发微乱，穿青色布衣。</desc>\n  </variant>\n  <variant id=\"elder\" name=\"老年\">\n    <desc>须发花白。</desc>\n  </variant>\n</entity>\n";
+const REFERENCE_ENTITY_LINXIAO: &str = "<entity id=\"linxiao\" kind=\"character\" name=\"林霄\">\n  <alias>Lin Xiao</alias>\n  <summary>主角，左眉尾有一道浅疤</summary>\n  <variant id=\"default\" name=\"少年\">\n    <desc>黑发微乱，穿青色布衣。</desc>\n    <media id=\"front\" src=\"media/imports/linxiao.png\" name=\"正面照\" />\n  </variant>\n  <variant id=\"elder\" name=\"老年\">\n    <desc>须发花白。</desc>\n  </variant>\n</entity>\n";
 const REFERENCE_ENTITY_INN: &str = "<entity id=\"inn\" kind=\"location\" name=\"客栈\">\n  <summary>雨夜客栈</summary>\n  <variant id=\"default\" name=\"夜景\">\n    <desc>雨夜里透出暖黄灯光的木质客栈。</desc>\n  </variant>\n</entity>\n";
 
 struct SnapshotPlaybackBackend {
@@ -458,9 +458,9 @@ const ROUTE_SPECS: &[RouteSpec] = &[
         window_height: None,
     },
     RouteSpec {
-        route: Route::TrumanMap,
-        slug: "truman-map",
-        aliases: &["trumanmap"],
+        route: Route::Previz,
+        slug: "previz",
+        aliases: &["previs"],
         fixture: FixtureState::Plain,
         window_height: None,
     },
@@ -475,6 +475,13 @@ const ROUTE_SPECS: &[RouteSpec] = &[
         route: Route::Workspace,
         slug: "document",
         aliases: &["workspace-document"],
+        fixture: FixtureState::ReferenceDocument,
+        window_height: None,
+    },
+    RouteSpec {
+        route: Route::Workspace,
+        slug: "document-reference-picker",
+        aliases: &[],
         fixture: FixtureState::ReferenceDocument,
         window_height: None,
     },
@@ -716,7 +723,7 @@ fn route_slug(route: Route) -> String {
         Route::Projects => "projects".to_owned(),
         Route::Assets => "assets".to_owned(),
         Route::Plugins => "plugins".to_owned(),
-        Route::TrumanMap => "truman-map".to_owned(),
+        Route::Previz => "previz".to_owned(),
         Route::Workspace => "workspace".to_owned(),
         Route::Settings(section) => format!("settings-{}", settings_section_slug(section)),
     }
@@ -1511,6 +1518,27 @@ fn open_reference_completion(
     pump_frames(window_handle, POST_SETTLE_FRAMES, Some(POINTER_AWAY), cx)
 }
 
+fn open_reference_picker(
+    window_handle: AnyWindowHandle,
+    shell: &Entity<AppShell>,
+    cx: &mut HeadlessAppContext,
+) -> Result<(), String> {
+    cx.update_window(window_handle, |_, window, cx| {
+        let workspace = shell
+            .read(cx)
+            .workspace()
+            .cloned()
+            .ok_or_else(|| "workspace unavailable for the reference picker".to_owned())?;
+        workspace.update(cx, |workspace, cx| {
+            workspace.snapshot_open_reference_picker("@{linxiao}", window, cx);
+        });
+        Ok::<(), String>(())
+    })
+    .map_err(|error| format!("window unavailable while opening the reference picker: {error}"))??;
+    settle(cx, ROUTE_SETTLE_DELAY);
+    pump_frames(window_handle, POST_SETTLE_FRAMES, Some(POINTER_AWAY), cx)
+}
+
 fn clear_reference_completion(window_handle: AnyWindowHandle, cx: &mut HeadlessAppContext) {
     if let Err(error) = dispatch_key(
         window_handle,
@@ -1764,7 +1792,11 @@ fn capture_route_inner(
         show_snapshot_inspector(shell, cx);
         settle(cx, ROUTE_SETTLE_DELAY);
         pump_frames(window_handle, PRE_SETTLE_FRAMES, Some(POINTER_AWAY), cx)?;
-        open_reference_completion(window_handle, cx)?;
+        if spec.slug == "document-reference-picker" {
+            open_reference_picker(window_handle, shell, cx)?;
+        } else {
+            open_reference_completion(window_handle, cx)?;
+        }
     }
     let result = save_capture(window_handle, &output_path, slug, cx);
     if tall_height.is_some() {
@@ -1776,7 +1808,7 @@ fn capture_route_inner(
         )?;
         pump_frames(window_handle, PRE_SETTLE_FRAMES, Some(POINTER_AWAY), cx)?;
     }
-    if reference {
+    if reference && spec.slug != "document-reference-picker" {
         clear_reference_completion(window_handle, cx);
     }
     if spec.fixture == FixtureState::DeveloperUnlocked {
@@ -2886,7 +2918,7 @@ mod tests {
         let parsed = parse_arguments([
             "--out=/tmp/snap".to_owned(),
             "--routes".to_owned(),
-            "home,projects,truman_map,settings-text-models".to_owned(),
+            "home,projects,previz,settings-text-models".to_owned(),
             "--overlays".to_owned(),
             "new-project,canvas_context_menu".to_owned(),
             "--modes".to_owned(),
@@ -2906,7 +2938,7 @@ mod tests {
                 vec![
                     Route::Home,
                     Route::Projects,
-                    Route::TrumanMap,
+                    Route::Previz,
                     Route::Settings(SettingsSection::TextModels),
                 ]
             );

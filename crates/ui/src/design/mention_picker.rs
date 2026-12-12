@@ -420,6 +420,27 @@ pub fn insert_reference(
     })
 }
 
+pub fn apply_reference_edit(
+    editor: &gpui_kit::Entity<rich_text::RichTextEditor>,
+    expected: &str,
+    replacement: &str,
+    window: &mut Window,
+    cx: &mut App,
+) -> Result<bool, rich_text::EditError> {
+    if editor.read(cx).is_composing() {
+        return Ok(false);
+    }
+    if editor.read(cx).reference_at_caret().as_deref() != Some(expected) {
+        return Ok(false);
+    }
+    if expected == replacement {
+        return Ok(false);
+    }
+    editor.update(cx, |editor, cx| {
+        editor.replace_reference_at_caret(replacement, window, cx)
+    })
+}
+
 pub fn reference_catalog(snapshot: &project_model::SemanticSnapshot) -> ReferenceCatalog {
     reference_catalog_for(snapshot, &[])
 }
@@ -1074,6 +1095,7 @@ mod tests {
 
     #[test]
     fn template_and_scope_candidates_use_distinct_groups_and_badges() {
+        let _locale_guard = crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
         let template = MentionCandidate {
             label: "Character profile".to_owned(),
             address: "template:character/profile".to_owned(),
@@ -1193,7 +1215,7 @@ mod tests {
 
     #[test]
     fn every_diagnostic_code_resolves_to_a_localized_message() {
-        crate::i18n::apply_locale(crate::i18n::LocalePreference::En, None);
+        let _locale_guard = crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
         assert_eq!(
             diagnostic_message("project_model.ref.root_missing"),
             "The referenced object was not found"

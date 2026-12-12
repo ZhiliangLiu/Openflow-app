@@ -149,7 +149,7 @@ pub enum SemanticCardType {
     Media,
     Note,
     Group,
-    TrumanMap,
+    Previz,
 }
 
 impl SemanticCardType {
@@ -159,7 +159,7 @@ impl SemanticCardType {
             Self::Media => "canvas.semantic.card.media",
             Self::Note => "canvas.semantic.card.note",
             Self::Group => "canvas.semantic.card.group",
-            Self::TrumanMap => "canvas.semantic.card.truman_map",
+            Self::Previz => "canvas.semantic.card.previz",
         }
     }
 }
@@ -357,7 +357,7 @@ pub fn project_semantic_canvas(
                     media_path: Some(normalize_media_path(media.src()).to_owned()),
                 });
             }
-            CanvasNodeData::Note(_) | CanvasNodeData::Group(_) | CanvasNodeData::TrumanMap(_) => {}
+            CanvasNodeData::Note(_) | CanvasNodeData::Group(_) | CanvasNodeData::Previz(_) => {}
             _ => {}
         }
         projection
@@ -441,9 +441,9 @@ fn card_for_node(node: &CanvasNode, snapshot: &SemanticSnapshot, position: Point
             generation: None,
             position,
         },
-        CanvasNodeData::TrumanMap(scene) => SemanticCard {
+        CanvasNodeData::Previz(scene) => SemanticCard {
             id: node.id().clone(),
-            card_type: SemanticCardType::TrumanMap,
+            card_type: SemanticCardType::Previz,
             title: SharedString::from(
                 scene
                     .name()
@@ -3055,7 +3055,7 @@ impl SemanticCanvasPanel {
                     SemanticCardType::Media => {
                         self.open_media_preview(&node_id, &address, origin_rect, window, cx);
                     }
-                    SemanticCardType::TrumanMap => {
+                    SemanticCardType::Previz => {
                         self.notice = Some(t!("canvas.semantic.scene_unavailable").into());
                         cx.notify();
                     }
@@ -3706,7 +3706,7 @@ fn semantic_card_element(
         SemanticCardType::Media => Category::Image,
         SemanticCardType::Note => Category::Text,
         SemanticCardType::Group => Category::Tool,
-        SemanticCardType::TrumanMap => Category::Video,
+        SemanticCardType::Previz => Category::Video,
     };
     let color = theme.category(category);
     let title = card.title().clone();
@@ -3868,7 +3868,7 @@ fn card_concept(card: &SemanticCard) -> Concept {
         SemanticCardType::Media => Concept::Image,
         SemanticCardType::Note => Concept::Document,
         SemanticCardType::Group => Concept::Group,
-        SemanticCardType::TrumanMap => Concept::Scene,
+        SemanticCardType::Previz => Concept::Scene,
     }
 }
 

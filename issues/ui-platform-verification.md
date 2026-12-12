@@ -8,7 +8,7 @@ The old desktop startup, deep links and protocol registration are in `start`, `o
 
 ## Current gap
 
-Records are missing for real-machine input methods, DPI, menus, protocol forwarding, single instance and installation lifecycle on macOS, Windows and Linux; installers and signed update artifacts must be prepared for each channel per the migration plan. White-model previs also needs verification that the release package can start the Bevy sidecar and correctly preserve the session and data during save, export, standalone close and process failure.
+Records are missing for real-machine input methods, DPI, menus, protocol forwarding, single instance and installation lifecycle on macOS, Windows and Linux; installers and signed update artifacts must be prepared for each channel per the migration plan. Previz also needs verification that the release package can start the Bevy sidecar and correctly preserve the session and data during save, export, standalone close and process failure.
 
 ## Impact
 
@@ -22,4 +22,4 @@ Build and start on all three platforms per UI work order §7, and run release ch
 
 - [UI module specification](../docs/migration/modules/ui.md#acceptance-and-tests)
 - [UI work order](../docs/migration/tasks/ui.md#7-final-acceptance)
-- [TrumanMap processes and windows](../docs/migration/modules/trumanmap.md#process-and-window)
+- [Previz processes and windows](../docs/migration/modules/previz.md#process-and-window)

@@ -173,22 +173,22 @@ home.activity.interrupted:
 home.activity.result_unknown:
   en: 'Result needs review'
   zh-CN: '结果待核对'
-home.truman.title:
-  en: 'Previs'
+home.previz.title:
+  en: 'Previz'
   zh-CN: '白模预演'
-home.truman.generate:
-  en: 'Generate previs'
+home.previz.generate:
+  en: 'Generate previz'
   zh-CN: '生成预演'
-home.truman.ratio:
+home.previz.ratio:
   en: 'Aspect ratio'
   zh-CN: '画面比例'
-home.truman.duration:
+home.previz.duration:
   en: 'Duration'
   zh-CN: '时长'
-home.truman.duration_auto:
+home.previz.duration_auto:
   en: 'Auto'
   zh-CN: '自动'
-home.truman.duration_seconds:
+home.previz.duration_seconds:
   en: '%{count} s'
   zh-CN: '%{count} 秒'
 home.command_palette:

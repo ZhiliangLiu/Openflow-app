@@ -1037,6 +1037,7 @@ mod tests {
 
     #[gpui_kit::test]
     fn icon_only_task_button_keeps_its_accessible_label(cx: &mut TestAppContext) {
+        let _locale_guard = crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
         cx.update(|cx: &mut App| {
             gpui_kit::init(cx);
             theme::install(theme(), cx);
@@ -1069,6 +1070,7 @@ mod tests {
 
     #[test]
     fn task_source_joins_project_node_and_asset_without_empty_parts() {
+        let _locale_guard = crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
         assert_eq!(task_source_label(&TaskSource::default()), None);
         let source = TaskSource::project(7, "Launch");
         assert_eq!(task_source_label(&source).as_deref(), Some("Launch"));
@@ -1086,6 +1088,7 @@ mod tests {
 
     #[test]
     fn task_type_labels_have_a_fallback_for_new_variants() {
+        let _locale_guard = crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
         assert_eq!(
             task_type_label(TaskType::ImageGeneration),
             rust_i18n::t!("tasks.type.image_generation").into_owned()
@@ -1129,6 +1132,7 @@ mod tests {
 
     #[test]
     fn queued_tasks_show_their_queue_position() {
+        let _locale_guard = crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
         assert_eq!(
             task_state_label(&TaskState::Queued, None),
             rust_i18n::t!("tasks.state.queued").into_owned()
@@ -1141,6 +1145,7 @@ mod tests {
 
     #[test]
     fn failed_tasks_expose_their_localized_reason() {
+        let _locale_guard = crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
         let error = AppError::new(ErrorCode::from_static("providers.task_failed"));
         assert_eq!(
             task_failure_reason(&TaskState::Failed(error.clone())),

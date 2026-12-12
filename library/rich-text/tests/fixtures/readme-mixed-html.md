@@ -97,7 +97,7 @@
 </p>
 
 Openflow 是免费开源的 AI 短剧、AI 漫剧与 AI 视频创作工具：无限画布写剧本分镜，3D 白模预演搭景排机位，按镜头生成视频，可本地部署。<br />
-<sub>Open-source AI short drama &amp; comic video studio · infinite canvas · 3D previs · AI video generation</sub>
+<sub>Open-source AI short drama &amp; comic video studio · infinite canvas · 3D previz · AI video generation</sub>
 
 </div>
 
@@ -167,7 +167,7 @@ https://github.com/user-attachments/assets/56d81114-7521-454c-9ec9-972567eddda9
 
 ## 2. 📸 十大看点
 
-<a id="trumanmap"></a>
+<a id="previz"></a>
 
 ### 看点 1｜粘贴剧本，一键 3D 预演
 
@@ -176,13 +176,13 @@ https://github.com/user-attachments/assets/56d81114-7521-454c-9ec9-972567eddda9
 https://github.com/user-attachments/assets/bb2f7bfe-46de-44ff-b3b3-95379f9d4b20
 
 <p align="center">
-  <a href="./docs/images/screenshots/trumanMapTimeline.webp"><img src="./docs/images/screenshots/trumanMapTimeline.webp" alt="Openflow 白模预演：粘贴剧本一键预演，人物走位路线、分镜监看窗与按台词切分的时间轴" width="100%" /></a>
+  <a href="./docs/images/screenshots/previzTimeline.webp"><img src="./docs/images/screenshots/previzTimeline.webp" alt="Openflow 白模预演：粘贴剧本一键预演，人物走位路线、分镜监看窗与按台词切分的时间轴" width="100%" /></a>
 </p>
 
 <table>
   <tr>
-    <td width="50%"><a href="./docs/images/screenshots/trumanMapShot.webp"><img src="./docs/images/screenshots/trumanMapShot.webp" alt="Openflow 白模预演：古街机位下的过肩镜头监看与台词字幕" width="100%" /></a></td>
-    <td width="50%"><a href="./docs/images/screenshots/trumanMapStreet.webp"><img src="./docs/images/screenshots/trumanMapStreet.webp" alt="Openflow 白模预演：古街近景，挑檐铺楼、灯笼、摊位与群演" width="100%" /></a></td>
+    <td width="50%"><a href="./docs/images/screenshots/previzShot.webp"><img src="./docs/images/screenshots/previzShot.webp" alt="Openflow 白模预演：古街机位下的过肩镜头监看与台词字幕" width="100%" /></a></td>
+    <td width="50%"><a href="./docs/images/screenshots/previzStreet.webp"><img src="./docs/images/screenshots/previzStreet.webp" alt="Openflow 白模预演：古街近景，挑檐铺楼、灯笼、摊位与群演" width="100%" /></a></td>
   </tr>
 </table>
 
@@ -191,13 +191,13 @@ https://github.com/user-attachments/assets/bb2f7bfe-46de-44ff-b3b3-95379f9d4b20
 城墙、街巷、水乡、寺庙、远山，1500 多件物体。
 
 <p align="center">
-  <a href="./docs/images/screenshots/trumanMapTown.webp"><img src="./docs/images/screenshots/trumanMapTown.webp" alt="Openflow 白模预演：江南古镇全景，城门、主街、水乡、寺庙与远山" width="100%" /></a>
+  <a href="./docs/images/screenshots/previzTown.webp"><img src="./docs/images/screenshots/previzTown.webp" alt="Openflow 白模预演：江南古镇全景，城门、主街、水乡、寺庙与远山" width="100%" /></a>
 </p>
 
 <table>
   <tr>
-    <td width="50%"><a href="./docs/images/screenshots/trumanMapAerial.webp"><img src="./docs/images/screenshots/trumanMapAerial.webp" alt="Openflow 白模预演：古镇俯瞰，主街、横街、水乡河道、寺庙与文庙" width="100%" /></a></td>
-    <td width="50%"><a href="./docs/images/screenshots/trumanMapTemple.webp"><img src="./docs/images/screenshots/trumanMapTemple.webp" alt="Openflow 白模预演：三进寺庙近景与远山林海" width="100%" /></a></td>
+    <td width="50%"><a href="./docs/images/screenshots/previzAerial.webp"><img src="./docs/images/screenshots/previzAerial.webp" alt="Openflow 白模预演：古镇俯瞰，主街、横街、水乡河道、寺庙与文庙" width="100%" /></a></td>
+    <td width="50%"><a href="./docs/images/screenshots/previzTemple.webp"><img src="./docs/images/screenshots/previzTemple.webp" alt="Openflow 白模预演：三进寺庙近景与远山林海" width="100%" /></a></td>
   </tr>
 </table>
 
@@ -205,8 +205,8 @@ https://github.com/user-attachments/assets/bb2f7bfe-46de-44ff-b3b3-95379f9d4b20
 
 <table>
   <tr>
-    <td width="50%"><a href="./docs/images/screenshots/trumanMapSets.webp"><img src="./docs/images/screenshots/trumanMapSets.webp" alt="Openflow 白模预演：64 套整套景一键布景" width="100%" /></a></td>
-    <td width="50%"><a href="./docs/images/screenshots/trumanMapAssets.webp"><img src="./docs/images/screenshots/trumanMapAssets.webp" alt="Openflow 白模预演：搜索古建素材，牌楼、戏台、城墙、城门、亭子" width="100%" /></a></td>
+    <td width="50%"><a href="./docs/images/screenshots/previzSets.webp"><img src="./docs/images/screenshots/previzSets.webp" alt="Openflow 白模预演：64 套整套景一键布景" width="100%" /></a></td>
+    <td width="50%"><a href="./docs/images/screenshots/previzAssets.webp"><img src="./docs/images/screenshots/previzAssets.webp" alt="Openflow 白模预演：搜索古建素材，牌楼、戏台、城墙、城门、亭子" width="100%" /></a></td>
   </tr>
 </table>
 
@@ -214,12 +214,12 @@ https://github.com/user-attachments/assets/bb2f7bfe-46de-44ff-b3b3-95379f9d4b20
 
 <table>
   <tr>
-    <td width="50%"><a href="./docs/images/screenshots/trumanMapRain.webp"><img src="./docs/images/screenshots/trumanMapRain.webp" alt="Openflow 白模预演：天气面板与降雨效果" width="100%" /></a></td>
-    <td width="50%"><a href="./docs/images/screenshots/trumanMapBrush.webp"><img src="./docs/images/screenshots/trumanMapBrush.webp" alt="Openflow 白模预演：物件画笔涂放树木、围墙与铺装" width="100%" /></a></td>
+    <td width="50%"><a href="./docs/images/screenshots/previzRain.webp"><img src="./docs/images/screenshots/previzRain.webp" alt="Openflow 白模预演：天气面板与降雨效果" width="100%" /></a></td>
+    <td width="50%"><a href="./docs/images/screenshots/previzBrush.webp"><img src="./docs/images/screenshots/previzBrush.webp" alt="Openflow 白模预演：物件画笔涂放树木、围墙与铺装" width="100%" /></a></td>
   </tr>
   <tr>
-    <td width="50%"><a href="./docs/images/screenshots/trumanMapWorld.webp"><img src="./docs/images/screenshots/trumanMapWorld.webp" alt="Openflow 白模预演：世界面板按片区分组管理资产" width="100%" /></a></td>
-    <td width="50%"><a href="./docs/images/screenshots/trumanMapHome.webp"><img src="./docs/images/screenshots/trumanMapHome.webp" alt="Openflow 白模预演入口：一句话描述场景" width="100%" /></a></td>
+    <td width="50%"><a href="./docs/images/screenshots/previzWorld.webp"><img src="./docs/images/screenshots/previzWorld.webp" alt="Openflow 白模预演：世界面板按片区分组管理资产" width="100%" /></a></td>
+    <td width="50%"><a href="./docs/images/screenshots/previzHome.webp"><img src="./docs/images/screenshots/previzHome.webp" alt="Openflow 白模预演入口：一句话描述场景" width="100%" /></a></td>
   </tr>
 </table>
 

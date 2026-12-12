@@ -38,7 +38,8 @@ use super::{
     GenerativeArt, HeroHeader, HeroHeaderVariant, HoldToConfirmButton, HorizontalScroller,
     IconButton, IconButtonVariant, InlineAlert, MentionCandidate, MentionPicker, MentionState,
     MultiStateButton, NavItem, NavSection, OverlayPanel, ReferenceDetailsContent,
-    ReferenceDetailsPanel, RollingMode, RollingNumber, Row, ScrollRegion, SearchField,
+    ReferenceDetailsPanel, ReferenceEditChoice, ReferenceEditCursor, ReferenceEditField,
+    ReferenceEditOptions, RollingMode, RollingNumber, Row, ScrollRegion, SearchField,
     SectionHeader, SegmentedControl, SegmentedItem, SelectionBar, SettingRow, SimpleTable,
     SplitPanel, StageProgress, StatusBadge, StatusBadgeVariant, StatusDot, StatusTone, Surface,
     SurfaceVariant, TableColumn, TableRow, TaskCenterButton, TextStateSwap, ThemePreview,
@@ -261,7 +262,7 @@ pub const CATALOG: &[StoryEntry] = &[
         category: StoryCategory::Inputs,
         origin: ComponentOrigin::Custom,
         module_path: "design::reference_details::{ReferenceDetailsPanel, ReferenceDetails}",
-        summary: "Anchored reference details with the jump-to-definition action, shortcut and broken state.",
+        summary: "Anchored reference picker with variant, media and selector editing, jump-to-definition, shortcuts and broken state.",
         icon: Concept::Document,
     },
     StoryEntry {
@@ -669,6 +670,7 @@ struct PlaygroundProps {
     segmented_icon_mode: bool,
     mention_count: usize,
     reference_broken: bool,
+    reference_editing: bool,
     choice_style: StyleTheme,
     swatch_index: usize,
     surface_variant: SurfaceVariant,
@@ -762,6 +764,7 @@ impl Default for PlaygroundProps {
             segmented_icon_mode: false,
             mention_count: 3,
             reference_broken: false,
+            reference_editing: true,
             choice_style: StyleTheme::Precision,
             swatch_index: 0,
             surface_variant: SurfaceVariant::Card,
@@ -1509,21 +1512,98 @@ impl ComponentGalleryView {
                     ReferenceDetailsContent::new("林霄 · 老年", "@{linxiao/elder}")
                         .category(category_name(app::SymbolCategory::Variant))
                 };
+                let options = ReferenceEditOptions::default()
+                    .with_choices(
+                        ReferenceEditField::Variant,
+                        vec![
+                            ReferenceEditChoice::new("少年", "linxiao", "@{linxiao}", false),
+                            ReferenceEditChoice::new(
+                                "老年",
+                                "linxiao/elder",
+                                "@{linxiao/elder}",
+                                true,
+                            ),
+                        ],
+                    )
+                    .with_choices(
+                        ReferenceEditField::Media,
+                        vec![
+                            ReferenceEditChoice::new(
+                                "无媒体",
+                                "linxiao/elder",
+                                "@{linxiao/elder}",
+                                true,
+                            ),
+                            ReferenceEditChoice::new(
+                                "雨夜片段",
+                                "linxiao/elder/rain",
+                                "@{linxiao/elder/rain}",
+                                false,
+                            ),
+                        ],
+                    )
+                    .with_choices(
+                        ReferenceEditField::Selector,
+                        vec![
+                            ReferenceEditChoice::new(
+                                "无选择器",
+                                "linxiao/elder",
+                                "@{linxiao/elder}",
+                                true,
+                            ),
+                            ReferenceEditChoice::new(
+                                "描述",
+                                "linxiao/elder#desc",
+                                "@{linxiao/elder#desc}",
+                                false,
+                            ),
+                            ReferenceEditChoice::new(
+                                "图",
+                                "linxiao/elder#image",
+                                "@{linxiao/elder#image}",
+                                false,
+                            ),
+                        ],
+                    );
+                let cursor = ReferenceEditCursor::new()
+                    .with_active(Some(ReferenceEditField::Variant))
+                    .with_highlighted(ReferenceEditField::Variant, 1)
+                    .with_highlighted(ReferenceEditField::Media, 1)
+                    .with_highlighted(ReferenceEditField::Selector, 1);
                 let view = cx.entity().downgrade();
+                let panel = ReferenceDetailsPanel::new("demo-reference-details", &content);
+                let panel = if p.reference_broken || !p.reference_editing {
+                    panel
+                } else {
+                    panel.editing(options, cursor)
+                };
                 div()
                     .w(px(360.))
                     .child(
-                        ReferenceDetailsPanel::new("demo-reference-details", &content).on_jump(
-                            move |_, cx| {
+                        panel
+                            .on_jump({
+                                let view = view.clone();
+                                move |_, cx| {
+                                    if let Some(view) = view.upgrade() {
+                                        view.update(cx, |this, cx| {
+                                            this.props.last_event =
+                                                SharedString::from("reference jump requested");
+                                            cx.notify();
+                                        });
+                                    }
+                                }
+                            })
+                            .on_edit(move |_, choice, _, cx| {
                                 if let Some(view) = view.upgrade() {
                                     view.update(cx, |this, cx| {
-                                        this.props.last_event =
-                                            SharedString::from("reference jump requested");
+                                        this.props.last_event = SharedString::from(format!(
+                                            "reference edit = {}",
+                                            choice.value()
+                                        ));
                                         cx.notify();
                                     });
                                 }
-                            },
-                        ),
+                            }),
                     )
                     .into_any_element()
             }
@@ -2871,15 +2951,26 @@ impl ComponentGalleryView {
                     ),
                 ),
             ],
-            StoryId::ReferenceDetails => vec![self.bool_control_row(
-                "Broken",
-                "prop-ref-broken",
-                p.reference_broken,
-                cx,
-                |p, value| {
-                    p.reference_broken = value;
-                },
-            )],
+            StoryId::ReferenceDetails => vec![
+                self.bool_control_row(
+                    "Editing",
+                    "prop-ref-editing",
+                    p.reference_editing,
+                    cx,
+                    |p, value| {
+                        p.reference_editing = value;
+                    },
+                ),
+                self.bool_control_row(
+                    "Broken",
+                    "prop-ref-broken",
+                    p.reference_broken,
+                    cx,
+                    |p, value| {
+                        p.reference_broken = value;
+                    },
+                ),
+            ],
             StoryId::Switch => vec![
                 self.size_control_row("prop-sw-size", cx),
                 self.bool_control_row(

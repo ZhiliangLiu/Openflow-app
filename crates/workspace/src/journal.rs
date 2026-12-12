@@ -31,6 +31,7 @@ use crate::path::is_valid_segment;
 use crate::platform::DirectoryHandle;
 use crate::platform::EntryIdentity;
 use crate::platform::EntryKind;
+use crate::platform::entry_identity;
 
 pub(crate) const OPENFLOW_DIRECTORY: &str = ".openflow";
 pub(crate) const JOURNAL_DIRECTORY: &str = ".openflow/journal";
@@ -1006,10 +1007,14 @@ impl Workspace {
                             return Err(WorkspaceError::UnsupportedEntry);
                         }
                         let file = parent.open_regular_file(&leaf)?;
+                        let file_identity = entry_identity(&file)?;
                         if hash_file(file)? != *expected {
                             return Err(WorkspaceError::Conflict);
                         }
-                        let name = parent.actual_name_for_identity(&leaf, info.identity)?;
+                        let name = parent.resolve_actual_name(&leaf, file_identity, || {
+                            let file = parent.open_regular_file(&leaf)?;
+                            entry_identity(&file)
+                        })?;
                         let path = parent_path.join(&name)?;
                         (Some(expected.clone()), name, path)
                     }
@@ -1037,10 +1042,14 @@ impl Workspace {
                     return Err(WorkspaceError::UnsupportedEntry);
                 }
                 let file = parent.open_regular_file(&leaf)?;
+                let file_identity = entry_identity(&file)?;
                 if hash_file(file)? != *expected {
                     return Err(WorkspaceError::Conflict);
                 }
-                let name = parent.actual_name_for_identity(&leaf, info.identity)?;
+                let name = parent.resolve_actual_name(&leaf, file_identity, || {
+                    let file = parent.open_regular_file(&leaf)?;
+                    entry_identity(&file)
+                })?;
                 Ok(IntentChange::Delete(IntentDelete {
                     path: parent_path.join(&name)?,
                     parent: parent.identity(),
@@ -1055,10 +1064,14 @@ impl Workspace {
                     return Err(WorkspaceError::UnsupportedEntry);
                 }
                 let file = parent.open_regular_file(&leaf)?;
+                let file_identity = entry_identity(&file)?;
                 if hash_file(file)? != *expected {
                     return Err(WorkspaceError::Conflict);
                 }
-                let name = parent.actual_name_for_identity(&leaf, info.identity)?;
+                let name = parent.resolve_actual_name(&leaf, file_identity, || {
+                    let file = parent.open_regular_file(&leaf)?;
+                    entry_identity(&file)
+                })?;
                 let from_path = parent_path.join(&name)?;
                 let (target_parent, target_leaf, target_path) =
                     self.prepare_target(to, occupied)?;

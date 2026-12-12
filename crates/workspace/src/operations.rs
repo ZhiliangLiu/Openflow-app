@@ -27,6 +27,7 @@ use crate::platform::EntryIdentity;
 use crate::platform::EntryInfo;
 use crate::platform::EntryKind;
 use crate::platform::WorkspaceEntryKey;
+use crate::platform::entry_identity;
 
 const MAX_IMPORT_BYTES: u64 = 100 * 1024 * 1024;
 const COPY_CHUNK: usize = 64 * 1024;
@@ -248,8 +249,23 @@ impl Workspace {
                     EntryKind::File => {
                         let source_file = source_parent.open_regular_file(&source_leaf)?;
                         let target_file = target_parent.open_regular_file(&target_leaf)?;
-                        source_parent.actual_name(&source_leaf, &source_file)?
-                            == target_parent.actual_name(&target_leaf, &target_file)?
+                        let source_name = source_parent.resolve_actual_name(
+                            &source_leaf,
+                            entry_identity(&source_file)?,
+                            || {
+                                let file = source_parent.open_regular_file(&source_leaf)?;
+                                entry_identity(&file)
+                            },
+                        )?;
+                        let target_name = target_parent.resolve_actual_name(
+                            &target_leaf,
+                            entry_identity(&target_file)?,
+                            || {
+                                let file = target_parent.open_regular_file(&target_leaf)?;
+                                entry_identity(&file)
+                            },
+                        )?;
+                        source_name == target_name
                     }
                     EntryKind::Directory => true,
                 }
@@ -727,7 +743,9 @@ fn resolve_directory_copy_target(
     let mut canonical = WorkspacePath::parse("")?;
     for segment in parent.segments() {
         let child = directory.open_dir(segment)?;
-        let actual = directory.actual_name_for_identity(segment, child.identity())?;
+        let actual = directory.resolve_actual_name(segment, child.identity(), || {
+            Ok(directory.open_dir(segment)?.identity())
+        })?;
         canonical = canonical.join(&actual)?;
         if is_journal_path(&canonical) || child.identity() == source.identity() {
             return Err(WorkspaceError::Protected);

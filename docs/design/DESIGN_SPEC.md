@@ -271,7 +271,7 @@ PNGs are exported directly from Figma nodes. They provide visual reference at re
 
 ### Theme / 05 · Screens
 
-A is home and projects, B is workspace, C is documents and assets, D is settings. The plugin marketplace, Previs, and some existing settings subpages have no dedicated screen boards; they reuse the corresponding shell and components. B2 depicts the add-node search, and the canvas context menu uses the [Menu component set](figma/variantsMenu.png). The folder field takes A4; standalone generic Tooltip, Tag, Empty, and other boards appear above.
+A is home and projects, B is workspace, C is documents and assets, D is settings. The plugin marketplace, Previz, and some existing settings subpages have no dedicated screen boards; they reuse the corresponding shell and components. B2 depicts the add-node search, and the canvas context menu uses the [Menu component set](figma/variantsMenu.png). The folder field takes A4; standalone generic Tooltip, Tag, Empty, and other boards appear above.
 
 | Screen | Graphite Light | Graphite Dark |
 | --- | --- | --- |

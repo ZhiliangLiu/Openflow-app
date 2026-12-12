@@ -34,7 +34,7 @@ First measure the following baselines on the legacy Electrobun version of `maste
 
 ## 2. Rust application structure
 
-One Cargo workspace, one crate per business module. `app` composes the modules, and `ui` owns the main window and interaction. The [TrumanMap editor](modules/trumanmap.md#process-and-window) uses a satellite process supervised by `app` and ships with the desktop application. Module documents record contracts and acceptance criteria and stay consistent with the implementation. The table below records the target dependency direction; the workspace inventory is checked with `cargo metadata --locked --no-deps --format-version 1`.
+One Cargo workspace, one crate per business module. `app` composes the modules, and `ui` owns the main window and interaction. The [Previz editor](modules/previz.md#process-and-window) uses a satellite process supervised by `app` and ships with the desktop application. Module documents record contracts and acceptance criteria and stay consistent with the implementation. The table below records the target dependency direction; the workspace inventory is checked with `cargo metadata --locked --no-deps --format-version 1`.
 
 - Dependency rules, port injection, the contract process and independent delivery are in the [migration rules](AGENTS.md).
 - Responsibilities, interfaces, `master` reference locations and acceptance for each module are in the table below.
@@ -58,7 +58,7 @@ Semantic modules consume pure data, and internal dependencies are limited to `ty
 | `connectors` | Outbound MCP, A2A, browser CDP, web search and fetching. | types, logging | [connectors](modules/connectors.md) |
 | `plugins` | Wasmtime host, WIT, permissions, plugin data and declarative UI. | types, logging | [plugins](modules/plugins.md) |
 | `scene` | Panorama, lighting and multi-angle previews. A standalone wgpu device whose initial output is CPU preview frames. | types, logging | [scene](modules/scene.md) |
-| `trumanmap` | Track E. Scene, navigation and camera editing; the satellite process owns its own Bevy window. | types, logging | [trumanmap](modules/trumanmap.md) |
+| `previz` | Track E. Scene, navigation and camera editing; the satellite process owns its own Bevy window. | types, logging | [previz](modules/previz.md) |
 | `app` | Composition root. Assembles business modules, maintains task snapshots and approvals, and coordinates saving, recovery and cross-module flows. | types, logging, business crates | [app](modules/app.md) |
 | `ui` | Executable entry point, GPUI views and input, system integration and declarative plugin rendering. Business operations go through `app`. | app, logging, general UI packages | [ui](modules/ui.md) |
 
@@ -201,7 +201,7 @@ The GPUI product interface starts after both modules and `app`'s headless path p
 | B agent | Write the turn loop, tool framework, command and patch tools, macOS sandbox and subagents; the Seatbelt policy comes from Codex, and session recording logs, teams and automation are in-house. Accept with scripted model streams and "long thinking stream → tool modifies the current canvas → cancel or undo". |
 | C Media and local models | Media nodes, recording and playback, export, local inference. After each path is migrated, remove its dependency on the legacy runtime. |
 | D Document editor | Deliver the in-house GPUI rich-text editor, accepting Chinese input methods, tables, task lists and legacy data round trips. |
-| E TrumanMap | Independently validate the Bevy editor and its assembly with the desktop application. Whether the mainline switchover may ship without it must be stated when the project starts. |
+| E Previz | Independently validate the Bevy editor and its assembly with the desktop application. Whether the mainline switchover may ship without it must be stated when the project starts. |
 
 Each track has its own acceptance and switchover conditions, and the legacy version is kept as the reference for data formats and behavior.
 
@@ -212,4 +212,4 @@ After the native version passes feature compatibility, performance and platform 
 ## 6. Prerequisites and risks
 
 - **Rust conventions are in AGENTS.md**: naming follows Rust conventions (`snake_case` / `UpperCamelCase`), and the `rust` branch allows and requires new tests. Required tests cover semantic project and canvas round trips, read-only legacy refusal and AI migration replay, supported settings round trips, Agent behavior, write safety and project undo.
-- **Main risks**: version consistency between GPUI snapshots and Kit and assistive technology support, texture handoff across GPU backends, legacy format compatibility for rich text and TrumanMap, the closure scope of Codex copies, and automation recovery.
+- **Main risks**: version consistency between GPUI snapshots and Kit and assistive technology support, texture handoff across GPU backends, legacy format compatibility for rich text and Previz, the closure scope of Codex copies, and automation recovery.

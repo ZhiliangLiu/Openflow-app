@@ -907,10 +907,10 @@ fn build_entries(app_state: &AppState) -> Vec<PaletteEntry> {
             &["plugins", "插件"][..],
         ),
         (
-            Route::TrumanMap,
-            "shell.sidebar.truman_map",
+            Route::Previz,
+            "shell.sidebar.previz",
             Concept::Scene,
-            &["previs", "truman map", "白模", "预演", "场景"][..],
+            &["previs", "previz", "白模", "预演", "场景"][..],
         ),
     ];
     for (route, page, icon, aliases) in routes {
@@ -1870,6 +1870,7 @@ mod tests {
 
     #[test]
     fn searching_project_files_is_disabled_until_a_project_is_open() {
+        let _locale_guard = crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
         assert_eq!(
             disabled_reason(&PaletteCommand::SearchProjectFiles, false)
                 .map(|reason| reason.to_string()),

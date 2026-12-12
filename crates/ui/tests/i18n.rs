@@ -39,7 +39,7 @@ fn locale_files_have_matching_keys() {
 
 #[test]
 fn known_keys_exist_in_both_locales() {
-    ui::i18n::apply_locale(ui::i18n::LocalePreference::En, None);
+    let _locale_guard = ui::i18n::scope_locale(ui::i18n::LocalePreference::En, None);
     let english = ui::i18n::localize_key("shell.sidebar.home");
     ui::i18n::apply_locale(ui::i18n::LocalePreference::ZhCn, None);
     let chinese = ui::i18n::localize_key("shell.sidebar.home");

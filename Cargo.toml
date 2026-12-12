@@ -19,6 +19,7 @@ media = { path = "crates/media" }
 text = { path = "crates/text" }
 connectors = { path = "crates/connectors" }
 scene = { path = "crates/scene" }
+previz = { path = "crates/previz" }
 app = { path = "crates/app" }
 theme = { path = "library/theme" }
 node-graph = { path = "library/node-graph" }

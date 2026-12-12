@@ -27,7 +27,7 @@ pub use agent::{
 pub use canvas::{
     CanvasChange, CanvasDocumentV2, CanvasNode, CanvasNodeData, CanvasNodeType, CanvasPatch,
     CanvasSessionV2, GroupContent, GroupStyle, MediaContent, NodeId, NoteContent, Point,
-    ReferenceView, Size, TrumanMapContent, ViewPatch, Viewport,
+    PrevizContent, ReferenceView, Size, ViewPatch, Viewport,
 };
 pub use connectors::{
     A2aCardSummary, ApprovalDigest, BrowserEvent as ConnectorBrowserViewEvent, BrowserInput,

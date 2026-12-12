@@ -41,7 +41,7 @@ M1 owns the manifest, the lock file, the crate root and the contract files, decl
 app leases the input snapshot → media safety probe → player → latest snapshot → app → UI
                                                      ├─ waveform → normalized peaks
                                                      └─ processing tools → staging artifacts and report → app verifies and publishes
-trumanmap → app controlled frame stream → media encoder → MP4 staging artifact → app publishes
+previz → app controlled frame stream → media encoder → MP4 staging artifact → app publishes
 ```
 
 ## 6. Tasks
@@ -97,10 +97,10 @@ trumanmap → app controlled frame stream → media encoder → MP4 staging arti
 
 ### M4 Preview video encoding
 
-- **Purpose** Provide a verifiable frame-by-frame MP4 encoding interface for [TrumanMap video export](../modules/trumanmap.md#export).
-- **Prerequisites** M1, reusing the verified FFmpeg process wrapper and probing. Read `previsFps` and `renderProgramVideos` in `master:packages/nodes/trumanMap/src/exportRender.ts`, and `getFilmSize` in `master:packages/nodes/trumanMap/src/cameraDocument.ts`; keep 24 fps, the frame aspect, the long edge and even dimensions.
+- **Purpose** Provide a verifiable frame-by-frame MP4 encoding interface for [Previz video export](../modules/previz.md#export).
+- **Prerequisites** M1, reusing the verified FFmpeg process wrapper and probing. Read `previsFps` and `renderProgramVideos` in the legacy scene node's export rendering and `getFilmSize` in its camera document on `master`; keep 24 fps, the frame aspect, the long edge and even dimensions.
 - **Files** Fill `crates/media/src/video_export.rs`; create `crates/media/tests/video_export.rs`.
-- **Interfaces** Implement `MediaEngine::encode_rgba_video` from [preview video encoding](../modules/media.md#blockout-previs-video-encoding), consume frames one by one through `RgbaVideoFrames` and return one `MediaArtifact`.
+- **Interfaces** Implement `MediaEngine::encode_rgba_video` from [preview video encoding](../modules/media.md#previz-video-encoding), consume frames one by one through `RgbaVideoFrames` and return one `MediaArtifact`.
 - **Steps**
   1. In `video_export.rs`, validate the frame aspect, the exclusive staging directory and cancellation. The encoder always uses raw RGBA input, 24 fps, H.264, `yuv420p` and `faststart`, and the output carries no audio track.
   2. Validate the sequence number and length of every frame, and read the next frame only after the current one has been written. Wait for a clean terminal state and a successful encoder exit within a bounded time, then verify the artifact's frame rate, frame count and dimensions with FFprobe.
