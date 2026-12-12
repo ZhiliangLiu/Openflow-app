@@ -158,6 +158,9 @@ settings.appearance.palette_tide:
 settings.appearance.accent:
   en: 'Accent color'
   zh-CN: '强调色'
+settings.appearance.accent_default:
+  en: 'Theme default'
+  zh-CN: '主题默认'
 settings.appearance.accent_custom:
   en: 'Custom color'
   zh-CN: '自定义颜色'
@@ -254,6 +257,9 @@ settings.appearance.accent_placeholder:
 settings.general.preferences:
   en: 'Preferences'
   zh-CN: '偏好设置'
+settings.general.canvas:
+  en: 'Canvas'
+  zh-CN: '画布'
 settings.general.language_description:
   en: 'Choose the language used in menus and controls.'
   zh-CN: '选择菜单和控件使用的语言。'
