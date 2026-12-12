@@ -1396,7 +1396,7 @@ mod tests {
             Some("missing".to_owned())
         );
         assert_eq!(
-            reference_display_name(&snapshot, "@{林"),
+            reference_display_name(&snapshot, "@{林}"),
             Some("林".to_owned())
         );
         assert_eq!(reference_display_name(&snapshot, "plain text"), None);
