@@ -1764,8 +1764,11 @@ impl SymbolRow {
         self.details.prompt.as_deref()
     }
 
-    pub fn generation_prompt_range(&self) -> Option<&Range<usize>> {
-        self.details.prompt_ranges.first()
+    pub fn generation_prompt_range(&self, offset: usize) -> Option<&Range<usize>> {
+        self.details
+            .prompt_ranges
+            .iter()
+            .find(|range| range.contains(&offset))
     }
 
     pub fn location(&self) -> SourceLocation {
@@ -2302,5 +2305,35 @@ impl SemanticSnapshot {
             .get(node.as_str())
             .map(|row| self.compute_freshness_inner(row, visiting, cache) != Freshness::Fresh)
             .unwrap_or(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn generation_prompt_range_lookup_finds_the_range_containing_the_offset() {
+        let details = SymbolDetails {
+            prompt_ranges: vec![10..20, 30..45],
+            ..SymbolDetails::default()
+        };
+        let row = SymbolRow {
+            address: "shot".to_owned(),
+            root: SymbolId::parse("shot").expect("symbol id"),
+            members: Vec::new(),
+            category: SymbolCategory::GenerationNode,
+            display_name: "Shot".to_owned(),
+            aliases: Vec::new(),
+            file: "nodes/shot.xml".to_owned(),
+            revision: "rev".to_owned(),
+            definition: 0..8,
+            search: SearchForms::default(),
+            details,
+        };
+
+        assert_eq!(row.generation_prompt_range(35), Some(&(30..45)));
+        assert_eq!(row.generation_prompt_range(10), Some(&(10..20)));
+        assert_eq!(row.generation_prompt_range(45), None);
     }
 }

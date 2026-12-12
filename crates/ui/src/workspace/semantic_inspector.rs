@@ -3854,11 +3854,9 @@ fn diagnostic_reference(
     row: &app::SymbolRow,
     diagnostic: &app::Diagnostic,
 ) -> Option<String> {
-    let prompt_range = row.generation_prompt_range()?;
-    if diagnostic.range().start > prompt_range.end {
-        return None;
-    }
-    let offset = diagnostic.range().start.checked_sub(prompt_range.start)?;
+    let start = diagnostic.range().start;
+    let prompt_range = row.generation_prompt_range(start)?;
+    let offset = start.checked_sub(prompt_range.start)?;
     let text = snapshot.text(row.file())?;
     let prompt = text.get(prompt_range.clone())?;
     let source = reference_at_offset(prompt, offset)?;
