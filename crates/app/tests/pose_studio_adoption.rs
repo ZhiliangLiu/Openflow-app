@@ -1,8 +1,20 @@
 mod common;
 
+#[cfg(feature = "test-support")]
+use std::sync::Arc;
+
 use app::{
     AppHandle, CreativeDefaults, NewSemanticProject, PoseAdoptionRequest, ProjectPatch,
     ProjectTransaction, SemanticInputBindingRequest, SymbolId, WorkspacePath,
+};
+#[cfg(feature = "test-support")]
+use app::{
+    PlatformPorts, PoseExportGate, ProjectLocation, test_support::ScriptedMediaProvider,
+};
+#[cfg(feature = "test-support")]
+use providers::{
+    InputRoleSpec, MediaType, ModelParameterSchema, ProviderDescriptor, ProviderModel,
+    ProviderModelType, ReferenceRole,
 };
 use scene::{
     ContactPin, ContactPinTarget, JointDragTarget, OrbitCamera, PoseScene, PoseStudioDocument,
@@ -22,6 +34,14 @@ const SECOND_CHARACTER_XML: &str = r#"<entity id="suqing" kind="character" name=
   <variant id="default" name="Default">
     <desc>Su Qing portrait.</desc>
     <media id="primary" src="media/imports/suqing.png" name="Portrait" />
+  </variant>
+</entity>
+"#;
+
+const BACKDROP_XML: &str = r#"<entity id="backdrop" kind="location" name="Backdrop">
+  <variant id="default" name="Default">
+    <desc>Backdrop plate.</desc>
+    <media id="primary" src="media/imports/backdrop.png" name="Backdrop" />
   </variant>
 </entity>
 "#;
@@ -585,5 +605,359 @@ async fn pose_adoption_rejects_missing_character_before_writing_orphan_files() {
             .is_err()
     );
 
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn pose_adoption_does_not_commit_assets_when_node_binding_fails() {
+    let temp = tempfile::tempdir().expect("temp");
+    let (mut app, handle) = common::start_app(&temp).await;
+    create_project(&handle, &temp).await;
+    write_text(&handle, "entities/linxiao.xml", FIRST_CHARACTER_XML).await;
+    write_text(&handle, "entities/suqing.xml", SECOND_CHARACTER_XML).await;
+    write_bytes(
+        &handle,
+        "media/imports/linxiao.png",
+        portrait_png([52, 92, 160, 255]),
+    )
+    .await;
+    write_bytes(
+        &handle,
+        "media/imports/suqing.png",
+        portrait_png([170, 82, 48, 255]),
+    )
+    .await;
+    write_text(&handle, "nodes/shot.xml", IMAGE_NODE_XML).await;
+    handle
+        .refresh_semantic_snapshot()
+        .await
+        .expect("refresh snapshot");
+
+    std::fs::write(
+        temp.path().join("pose-studio/nodes/shot.xml"),
+        b"<image-gen id=\"shot\"",
+    )
+    .expect("corrupt node");
+
+    let request = PoseAdoptionRequest::new(
+        symbol("pose_partial"),
+        "Partial Pose",
+        pose_scene_with_pin(&handle).await,
+        OrbitCamera::default(),
+        PreviewSize::new(256, 256).expect("export size"),
+    )
+    .with_target_image_node(symbol("shot"));
+    let result = handle
+        .pose_adopt_to_image_node(request, CancellationToken::new())
+        .await;
+    assert!(result.is_err());
+    for file in [
+        "entities/poses/pose_partial.xml",
+        "media/imports/pose_partial-render.png",
+        "media/imports/pose_partial-depth.png",
+        "media/imports/pose_partial-openpose.png",
+        "media/imports/pose_partial.pose.json",
+    ] {
+        assert!(
+            handle.read_project_file(&path(file)).await.is_err(),
+            "{file} should not be committed"
+        );
+    }
+
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn pose_adoption_undoes_assets_and_binding_in_one_step() {
+    let temp = tempfile::tempdir().expect("temp");
+    let (mut app, handle) = common::start_app(&temp).await;
+    create_project(&handle, &temp).await;
+    write_text(&handle, "entities/linxiao.xml", FIRST_CHARACTER_XML).await;
+    write_text(&handle, "entities/suqing.xml", SECOND_CHARACTER_XML).await;
+    write_bytes(
+        &handle,
+        "media/imports/linxiao.png",
+        portrait_png([52, 92, 160, 255]),
+    )
+    .await;
+    write_bytes(
+        &handle,
+        "media/imports/suqing.png",
+        portrait_png([170, 82, 48, 255]),
+    )
+    .await;
+    write_text(&handle, "nodes/shot.xml", IMAGE_NODE_XML).await;
+    handle
+        .refresh_semantic_snapshot()
+        .await
+        .expect("refresh snapshot");
+
+    let request = PoseAdoptionRequest::new(
+        symbol("pose_undo"),
+        "Undo Pose",
+        pose_scene_with_pin(&handle).await,
+        OrbitCamera::default(),
+        PreviewSize::new(256, 256).expect("export size"),
+    )
+    .with_target_image_node(symbol("shot"));
+    let receipt = handle
+        .pose_adopt_to_image_node(request, CancellationToken::new())
+        .await
+        .expect("adopt pose");
+    assert_eq!(
+        receipt.entity_transaction().transaction(),
+        receipt
+            .node_binding_transaction()
+            .expect("node binding receipt")
+            .transaction()
+    );
+
+    handle
+        .undo_project()
+        .await
+        .expect("undo")
+        .expect("undo step");
+    assert!(
+        handle
+            .read_project_file(&path("entities/poses/pose_undo.xml"))
+            .await
+            .is_err()
+    );
+    assert!(
+        handle
+            .read_project_file(&path("media/imports/pose_undo-render.png"))
+            .await
+            .is_err()
+    );
+    let node_xml = String::from_utf8(read_bytes(&handle, &path("nodes/shot.xml")).await)
+        .expect("node xml text");
+    assert!(!node_xml.contains("control-pose"));
+    assert!(node_xml.contains("paint a doorway"));
+
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn pose_adoption_preserves_unmanaged_reference_images() {
+    let temp = tempfile::tempdir().expect("temp");
+    let (mut app, handle) = common::start_app(&temp).await;
+    create_project(&handle, &temp).await;
+    write_text(&handle, "entities/linxiao.xml", FIRST_CHARACTER_XML).await;
+    write_text(&handle, "entities/suqing.xml", SECOND_CHARACTER_XML).await;
+    write_text(&handle, "entities/backdrop.xml", BACKDROP_XML).await;
+    write_bytes(
+        &handle,
+        "media/imports/linxiao.png",
+        portrait_png([52, 92, 160, 255]),
+    )
+    .await;
+    write_bytes(
+        &handle,
+        "media/imports/suqing.png",
+        portrait_png([170, 82, 48, 255]),
+    )
+    .await;
+    write_bytes(
+        &handle,
+        "media/imports/backdrop.png",
+        portrait_png([30, 30, 30, 255]),
+    )
+    .await;
+    write_text(&handle, "nodes/shot.xml", IMAGE_NODE_XML).await;
+    handle
+        .refresh_semantic_snapshot()
+        .await
+        .expect("refresh snapshot");
+    handle
+        .bind_semantic_generation_input(
+            SemanticInputBindingRequest::new(symbol("shot"), "reference-image", "backdrop"),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("manual reference binding");
+
+    let request = PoseAdoptionRequest::new(
+        symbol("pose_manual_ref"),
+        "Manual Reference Pose",
+        pose_scene_with_pin(&handle).await,
+        OrbitCamera::default(),
+        PreviewSize::new(256, 256).expect("export size"),
+    )
+    .with_target_image_node(symbol("shot"));
+    handle
+        .pose_adopt_to_image_node(request, CancellationToken::new())
+        .await
+        .expect("adopt pose");
+
+    let node_xml = String::from_utf8(read_bytes(&handle, &path("nodes/shot.xml")).await)
+        .expect("node xml text");
+    assert!(node_xml.contains("role=\"reference-image\" target=\"backdrop\""));
+    assert!(node_xml.contains("role=\"reference-image\" target=\"linxiao\""));
+    assert!(node_xml.contains("role=\"reference-image\" target=\"suqing\""));
+
+    app.shutdown().await.expect("shutdown");
+}
+
+#[cfg(feature = "test-support")]
+#[tokio::test]
+async fn pose_adoption_rejects_models_without_pose_slots() {
+    let temp = tempfile::tempdir().expect("temp");
+    let schema = ModelParameterSchema::new("studio", "image-preview", "image", MediaType::Image)
+        .with_input_role(InputRoleSpec::new(ReferenceRole::ReferenceImage, 4));
+    let mut descriptor = ProviderDescriptor::new("studio", "Studio", "1.0");
+    descriptor.models.push(ProviderModel::new(
+        "image-preview",
+        "Image Preview",
+        ProviderModelType::Image,
+    ));
+    let provider = Arc::new(ScriptedMediaProvider::new(descriptor).with_schema(schema));
+    let ports = PlatformPorts::default().with_semantic_media_provider(provider);
+    let (mut app, handle) = common::start_app_with_ports(&temp, ports).await;
+    create_project(&handle, &temp).await;
+    write_text(&handle, "entities/linxiao.xml", FIRST_CHARACTER_XML).await;
+    write_text(&handle, "entities/suqing.xml", SECOND_CHARACTER_XML).await;
+    write_bytes(
+        &handle,
+        "media/imports/linxiao.png",
+        portrait_png([52, 92, 160, 255]),
+    )
+    .await;
+    write_bytes(
+        &handle,
+        "media/imports/suqing.png",
+        portrait_png([170, 82, 48, 255]),
+    )
+    .await;
+    write_text(&handle, "nodes/shot.xml", IMAGE_NODE_XML).await;
+    handle
+        .refresh_semantic_snapshot()
+        .await
+        .expect("refresh snapshot");
+
+    let request = PoseAdoptionRequest::new(
+        symbol("pose_no_slots"),
+        "Unsupported Pose",
+        pose_scene_with_pin(&handle).await,
+        OrbitCamera::default(),
+        PreviewSize::new(256, 256).expect("export size"),
+    )
+    .with_target_image_node(symbol("shot"));
+    let error = handle
+        .pose_adopt_to_image_node(request, CancellationToken::new())
+        .await
+        .expect_err("model without pose slots");
+    assert_eq!(error.code().as_str(), "project_model.ref.slot_unavailable");
+    assert!(
+        handle
+            .read_project_file(&path("entities/poses/pose_no_slots.xml"))
+            .await
+            .is_err()
+    );
+    let node_xml = String::from_utf8(read_bytes(&handle, &path("nodes/shot.xml")).await)
+        .expect("node xml text");
+    assert!(!node_xml.contains("control-pose"));
+
+    app.shutdown().await.expect("shutdown");
+}
+
+#[cfg(feature = "test-support")]
+#[tokio::test]
+async fn pose_adoption_rejects_stale_project_after_switch_during_export() {
+    let temp = tempfile::tempdir().expect("temp");
+    let (mut app, handle) = common::start_app(&temp).await;
+    create_project(&handle, &temp).await;
+    write_text(&handle, "entities/linxiao.xml", FIRST_CHARACTER_XML).await;
+    write_text(&handle, "entities/suqing.xml", SECOND_CHARACTER_XML).await;
+    write_bytes(
+        &handle,
+        "media/imports/linxiao.png",
+        portrait_png([52, 92, 160, 255]),
+    )
+    .await;
+    write_bytes(
+        &handle,
+        "media/imports/suqing.png",
+        portrait_png([170, 82, 48, 255]),
+    )
+    .await;
+    write_text(&handle, "nodes/shot.xml", IMAGE_NODE_XML).await;
+    handle
+        .refresh_semantic_snapshot()
+        .await
+        .expect("refresh snapshot");
+
+    let other_directory = temp.path().join("pose-switch-target");
+    std::fs::create_dir_all(&other_directory).expect("other project directory");
+    handle
+        .create_semantic_project(NewSemanticProject::new(
+            other_directory.clone(),
+            "Switch Target",
+        ))
+        .await
+        .expect("create other project");
+    write_text(&handle, "entities/linxiao.xml", FIRST_CHARACTER_XML).await;
+    write_text(&handle, "entities/suqing.xml", SECOND_CHARACTER_XML).await;
+    write_bytes(
+        &handle,
+        "media/imports/linxiao.png",
+        portrait_png([52, 92, 160, 255]),
+    )
+    .await;
+    write_bytes(
+        &handle,
+        "media/imports/suqing.png",
+        portrait_png([170, 82, 48, 255]),
+    )
+    .await;
+    write_text(&handle, "nodes/shot.xml", IMAGE_NODE_XML).await;
+    handle
+        .refresh_semantic_snapshot()
+        .await
+        .expect("refresh other snapshot");
+    handle
+        .open_project(ProjectLocation::new(temp.path().join("pose-studio")))
+        .await
+        .expect("reopen original project");
+
+    let gate = Arc::new(PoseExportGate::new());
+    handle.install_pose_export_gate(gate.clone());
+    let request = PoseAdoptionRequest::new(
+        symbol("pose_switch"),
+        "Switch Pose",
+        pose_scene_with_pin(&handle).await,
+        OrbitCamera::default(),
+        PreviewSize::new(256, 256).expect("export size"),
+    )
+    .with_target_image_node(symbol("shot"));
+    let adopting = {
+        let handle = handle.clone();
+        tokio::spawn(async move {
+            handle
+                .pose_adopt_to_image_node(request, CancellationToken::new())
+                .await
+        })
+    };
+    gate.wait_started().await;
+    handle
+        .open_project(ProjectLocation::new(other_directory))
+        .await
+        .expect("switch project during export");
+    gate.release();
+    let error = adopting
+        .await
+        .expect("adoption task")
+        .expect_err("stale adoption");
+    assert_eq!(error.code().as_str(), "project_model.stale_plan");
+    assert!(
+        handle
+            .read_project_file(&path("entities/poses/pose_switch.xml"))
+            .await
+            .is_err()
+    );
+    let node_xml = String::from_utf8(read_bytes(&handle, &path("nodes/shot.xml")).await)
+        .expect("node xml text");
+    assert!(!node_xml.contains("control-pose"));
+
+    handle.clear_pose_export_gate();
     app.shutdown().await.expect("shutdown");
 }

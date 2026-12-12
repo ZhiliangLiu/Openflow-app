@@ -1131,6 +1131,9 @@ impl SemanticInspector {
 
     fn toggle_pose_studio(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         if self.pose_studio_open {
+            if let Some(panel) = self.pose_studio.clone() {
+                panel.update(cx, |panel, cx| panel.shutdown(cx));
+            }
             self.pose_studio_open = false;
             cx.notify();
             return;
@@ -1142,15 +1145,21 @@ impl SemanticInspector {
             return;
         }
         let address = row.address().to_owned();
-        if self.pose_studio_target.as_deref() != Some(address.as_str())
-            || self.pose_studio.is_none()
-        {
+        let reusing = self.pose_studio_target.as_deref() == Some(address.as_str())
+            && self.pose_studio.is_some();
+        if !reusing {
             let handle = self.app_state.read(cx).handle().clone();
             let target = row.root().clone();
             let panel = cx.new(|cx| PoseStudioPanel::new(handle, target, cx));
             panel.update(cx, |panel, cx| panel.start(cx));
             self.pose_studio = Some(panel);
             self.pose_studio_target = Some(address);
+        } else if let Some(panel) = self.pose_studio.clone() {
+            panel.update(cx, |panel, cx| {
+                if panel.state.latest_render().is_none() {
+                    panel.request_preview(app::PreviewQuality::Final, cx);
+                }
+            });
         }
         self.pose_studio_open = true;
         cx.notify();

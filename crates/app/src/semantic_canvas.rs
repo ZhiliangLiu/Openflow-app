@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -877,90 +877,123 @@ impl AppHandle {
         .await
     }
 
-    pub(crate) async fn replace_semantic_generation_inputs_for_roles(
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the replacement needs the node, managed roles and targets, pending roots, requests, workspace, snapshot and cancellation"
+    )]
+    pub(crate) async fn replace_semantic_generation_inputs(
         &self,
         node: SymbolId,
         replaced_roles: &[project_model::InputRole],
-        requests: Vec<SemanticInputBindingRequest>,
-        cancel: CancellationToken,
-    ) -> Result<TransactionReceipt, AppError> {
-        let handle = self.clone();
-        let replaced_roles = replaced_roles.to_vec();
-        self.on_runtime(async move {
-            handle.state().available()?;
-            let epoch = handle.project_epoch()?;
-            let (_project_id, workspace, semantic) = handle.transaction_target(Some(&epoch))?;
-            let lane = semantic.lane.lock().await;
-            handle.validate_epoch(&semantic, Some(&epoch))?;
-            let snapshot = semantic.snapshot();
-            let row = snapshot
-                .row(node.as_str())
-                .ok_or_else(|| app_error("project_model.ref.root_missing"))?;
-            if row.category() != project_model::SymbolCategory::GenerationNode
-                || row.root() != &node
-                || !row.members().is_empty()
+        managed_reference_targets: &[String],
+        pending_roots: &[SymbolId],
+        requests: &[SemanticInputBindingRequest],
+        workspace: &Workspace,
+        snapshot: &SemanticSnapshot,
+        cancel: &CancellationToken,
+    ) -> Result<(Option<ProjectPatch>, Vec<project_model::InputBinding>), AppError> {
+        let row = snapshot
+            .row(node.as_str())
+            .ok_or_else(|| app_error("project_model.ref.root_missing"))?;
+        if row.category() != project_model::SymbolCategory::GenerationNode
+            || row.root() != &node
+            || !row.members().is_empty()
+        {
+            return Err(app_error("project_model.ref.selector_forbidden"));
+        }
+        let path = WorkspacePath::parse(row.file())?;
+        let content = workspace.read(&path, cancel).await?;
+        let (bytes, revision) = content.into_parts();
+        let source =
+            String::from_utf8(bytes).map_err(|_| app_error("project_model.invalid_schema"))?;
+        let parsed = project_model::parse_generation_node(&source, revision.as_str());
+        let generation = parsed
+            .value()
+            .ok_or_else(|| app_error("project_model.invalid_schema"))?;
+        let mut managed_roots = BTreeSet::new();
+        for target in managed_reference_targets {
+            if let Ok(target) = Target::parse(target)
+                && let Some(root) = target.root()
             {
-                return Err(app_error("project_model.ref.selector_forbidden"));
+                managed_roots.insert(root.as_str().to_owned());
             }
-            let path = WorkspacePath::parse(row.file())?;
-            let content = workspace.read(&path, &cancel).await?;
-            let (bytes, revision) = content.into_parts();
-            let source =
-                String::from_utf8(bytes).map_err(|_| app_error("project_model.invalid_schema"))?;
-            let parsed = project_model::parse_generation_node(&source, revision.as_str());
-            let generation = parsed
-                .value()
-                .ok_or_else(|| app_error("project_model.invalid_schema"))?;
-            let mut inputs = generation
-                .inputs()
-                .iter()
-                .filter(|binding| {
-                    project_model::InputRole::parse(binding.role())
-                        .is_none_or(|role| !replaced_roles.contains(&role))
-                })
-                .cloned()
-                .collect::<Vec<_>>();
-            for request in &requests {
-                if request.node != node {
-                    return Err(app_error("app.semantic_transaction_invalid"));
+        }
+        for root in pending_roots {
+            managed_roots.insert(root.as_str().to_owned());
+        }
+        let mut inputs = generation
+            .inputs()
+            .iter()
+            .filter(|binding| {
+                let Some(role) = project_model::InputRole::parse(binding.role()) else {
+                    return true;
+                };
+                if !replaced_roles.contains(&role) {
+                    return true;
                 }
-                let role = project_model::InputRole::parse(&request.role)
-                    .ok_or_else(|| app_error("project_model.ref.unexpected_token"))?;
-                ensure_role_allowed(generation.kind(), role)?;
-                let target = Target::parse(&request.target)
-                    .map_err(|_| app_error("project_model.ref.unexpected_token"))?;
+                if role != project_model::InputRole::ReferenceImage {
+                    return false;
+                }
+                !Target::parse(binding.target())
+                    .ok()
+                    .and_then(|target| target.root().cloned())
+                    .is_some_and(|root| managed_roots.contains(root.as_str()))
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        for request in requests {
+            if request.node != node {
+                return Err(app_error("app.semantic_transaction_invalid"));
+            }
+            let role = project_model::InputRole::parse(&request.role)
+                .ok_or_else(|| app_error("project_model.ref.unexpected_token"))?;
+            ensure_role_allowed(generation.kind(), role)?;
+            let target = Target::parse(&request.target)
+                .map_err(|_| app_error("project_model.ref.unexpected_token"))?;
+            let pending = target
+                .root()
+                .is_some_and(|root| pending_roots.iter().any(|pending| pending == root));
+            if !pending {
                 let resolved = resolve(snapshot.core(), &target).map_err(|diagnostic| {
                     AppError::builder(types::ErrorCode::from_static(diagnostic.code().as_str()))
                         .build()
                 })?;
                 ensure_role_matches_target(role, &resolved)?;
-                inputs = updated_inputs(&inputs, role, &request.target);
             }
-            let (range, replacement) = if inputs.is_empty() {
-                match inputs_range(&source)? {
-                    Some(range) => (range, String::new()),
-                    None => {
-                        let receipt = handle
-                            .commit_locked(ProjectTransaction::new(epoch), cancel)
-                            .await?;
-                        drop(lane);
-                        return Ok(receipt);
-                    }
+            inputs = updated_inputs(&inputs, role, &request.target);
+        }
+        let patch = if inputs.is_empty() {
+            match inputs_range(&source)? {
+                Some(range) => {
+                    let expected_text = source
+                        .get(range.clone())
+                        .ok_or_else(|| app_error("project_model.invalid_schema"))?
+                        .to_owned();
+                    Some(ProjectPatch::text(
+                        path,
+                        revision,
+                        range,
+                        expected_text,
+                        String::new(),
+                    ))
                 }
-            } else {
-                inputs_replacement(&source, &inputs)?
-            };
+                None => None,
+            }
+        } else {
+            let (range, replacement) = inputs_replacement(&source, &inputs)?;
             let expected_text = source
                 .get(range.clone())
                 .ok_or_else(|| app_error("project_model.invalid_schema"))?
                 .to_owned();
-            let patch = ProjectPatch::text(path, revision, range, expected_text, replacement);
-            let transaction = ProjectTransaction::new(epoch).with_patch(patch);
-            let receipt = handle.commit_locked(transaction, cancel).await?;
-            drop(lane);
-            Ok(receipt)
-        })
-        .await
+            Some(ProjectPatch::text(
+                path,
+                revision,
+                range,
+                expected_text,
+                replacement,
+            ))
+        };
+        Ok((patch, inputs))
     }
 
     pub async fn remove_semantic_generation_inputs(

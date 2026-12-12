@@ -414,7 +414,7 @@ impl PoseStudioState {
 
     fn replace_preview_output(
         &mut self,
-        frame: &PreviewFrame,
+        image: Arc<RenderImage>,
         projection: PoseInteractionProjection,
         prompt: CompiledPosePrompt,
         sequence: u64,
@@ -425,10 +425,7 @@ impl PoseStudioState {
         self.latest_sequence = sequence;
         self.latest_projection = projection;
         self.latest_prompt = Some(prompt);
-        std::mem::replace(
-            &mut self.latest_render,
-            preview_frame_to_render_image(frame),
-        )
+        std::mem::replace(&mut self.latest_render, Some(image))
     }
 
     fn take_latest_render(&mut self) -> Option<Arc<RenderImage>> {
@@ -532,6 +529,7 @@ pub struct PoseStudioPanel {
     load_task: Option<Task<()>>,
     load_sequence: u64,
     preview_task: Option<Task<()>>,
+    preview_cancel: CancellationToken,
     preview_in_flight: bool,
     queued_preview: Option<PreviewQuality>,
     drag_task: Option<Task<()>>,
@@ -550,9 +548,7 @@ impl PoseStudioPanel {
     pub fn new(app: AppHandle, target_node: SymbolId, cx: &mut Context<Self>) -> Self {
         let focus_handle = cx.focus_handle();
         let release_subscription = cx.on_release(|panel, cx| {
-            if let Some(image) = panel.state.take_latest_render() {
-                cx.drop_image(image, None);
-            }
+            panel.shutdown(cx);
         });
         let mut panel = Self {
             app,
@@ -561,6 +557,7 @@ impl PoseStudioPanel {
             load_task: None,
             load_sequence: 0,
             preview_task: None,
+            preview_cancel: CancellationToken::new(),
             preview_in_flight: false,
             queued_preview: None,
             drag_task: None,
@@ -617,6 +614,20 @@ impl PoseStudioPanel {
     fn cancel_load(&mut self) {
         self.load_sequence = self.load_sequence.saturating_add(1);
         self.load_task = None;
+    }
+
+    pub fn shutdown(&mut self, cx: &mut App) {
+        self.cancel_load();
+        self.preview_cancel.cancel();
+        self.preview_task = None;
+        self.preview_in_flight = false;
+        self.queued_preview = None;
+        self.settle_task = None;
+        self.drag_task = None;
+        self.state.end_drag();
+        if let Some(image) = self.state.take_latest_render() {
+            cx.drop_image(image, None);
+        }
     }
 
     pub fn target_node(&self) -> &SymbolId {
@@ -811,7 +822,7 @@ impl PoseStudioPanel {
         }
     }
 
-    fn request_preview(&mut self, quality: PreviewQuality, cx: &mut Context<Self>) {
+    pub(crate) fn request_preview(&mut self, quality: PreviewQuality, cx: &mut Context<Self>) {
         if self.preview_in_flight {
             self.queued_preview = Some(match (self.queued_preview, quality) {
                 (Some(PreviewQuality::Final), _) | (_, PreviewQuality::Final) => {
@@ -828,6 +839,9 @@ impl PoseStudioPanel {
         };
         self.preview_in_flight = true;
         self.preview_task = None;
+        self.preview_cancel.cancel();
+        let cancel = CancellationToken::new();
+        self.preview_cancel = cancel.clone();
         let handle = self.app.clone();
         let scene = self.state.scene().clone();
         let camera = self.state.camera();
@@ -842,19 +856,30 @@ impl PoseStudioPanel {
                     quality,
                     channel,
                     compose_two_slot_sheet,
-                    CancellationToken::new(),
+                    cancel.clone(),
                 )
                 .await;
+            let image = match &result {
+                Ok(output) if !output.superseded => {
+                    let frame = output.frame.clone();
+                    cx.background_spawn(async move { preview_frame_to_render_image(&frame) })
+                        .await
+                }
+                Ok(_) | Err(_) => None,
+            };
             if let Err(error) = this.update(cx, |panel, cx| {
                 panel.preview_in_flight = false;
                 panel.preview_task = None;
+                if cancel.is_cancelled() {
+                    return;
+                }
                 match result {
                     Ok(output) => {
                         if output.superseded {
                             panel.queued_preview.get_or_insert(quality);
-                        } else {
+                        } else if let Some(image) = image {
                             if let Some(previous) = panel.state.replace_preview_output(
-                                &output.frame,
+                                image,
                                 output.projection,
                                 output.compiled_prompt,
                                 output.sequence,
@@ -863,6 +888,14 @@ impl PoseStudioPanel {
                             }
                             panel.refresh_gizmo();
                             panel.error = None;
+                        } else {
+                            panel.error = Some(
+                                crate::i18n::localize_code(
+                                    "scene.invalid_image",
+                                    &serde_json::Map::new(),
+                                )
+                                .into(),
+                            );
                         }
                     }
                     Err(error) if error.code().as_str() == "scene.cancelled" => {}
@@ -1728,12 +1761,13 @@ fn subject_color(rgb: [u8; 3]) -> Rgba {
 }
 
 fn preview_frame_to_render_image(frame: &PreviewFrame) -> Option<Arc<RenderImage>> {
-    let rgba = RgbaImage::from_raw(
-        frame.size().width(),
-        frame.size().height(),
-        frame.rgba8().to_vec(),
-    )?;
-    Some(Arc::new(RenderImage::new(vec![image::Frame::new(rgba)])))
+    let size = frame.size();
+    let mut bgra = frame.rgba8().to_vec();
+    for pixel in bgra.chunks_exact_mut(4) {
+        pixel.swap(0, 2);
+    }
+    let buffer = RgbaImage::from_raw(size.width(), size.height(), bgra)?;
+    Some(Arc::new(RenderImage::new(vec![image::Frame::new(buffer)])))
 }
 
 #[cfg(test)]
@@ -1889,6 +1923,14 @@ mod tests {
         assert!(hand_before.distance(hand_after) > 0.01);
 
         runtime.block_on(harness.shutdown()).expect("shutdown");
+    }
+
+    #[test]
+    fn preview_frames_convert_rgba_to_bgra() {
+        let size = app::PreviewSize::new(1, 1).expect("preview size");
+        let frame = app::PreviewFrame::from_rgba8(size, vec![255, 0, 0, 255]).expect("frame");
+        let image = super::preview_frame_to_render_image(&frame).expect("render image");
+        assert_eq!(image.as_bytes(0), Some(&[0, 0, 255, 255][..]));
     }
 
     #[test]
