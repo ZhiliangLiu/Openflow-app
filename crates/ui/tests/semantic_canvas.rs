@@ -1413,16 +1413,11 @@ fn plugin_action_with_destinations_asks_before_invoking(cx: &mut TestAppContext)
         .expect("canvas view");
     let state = cx.update(|cx| cx.new(|cx| AppState::new(handle.clone(), cx)));
     let panel = cx.update(|cx| cx.new(|cx| SemanticCanvasPanel::from_view(state, view, cx)));
-    let (_, mut window) = cx.add_window_view(|window, cx| {
-        Root::new(
-            PluginPanelHost {
-                panel: panel.clone(),
-            },
-            window,
-            cx,
-        )
+    let host = cx.new(|_| PluginPanelHost {
+        panel: panel.clone(),
     });
-    wait_for_projection_cards(&mut window, &runtime, &panel, 1);
+    let (_, window) = cx.add_window_view(|window, cx| Root::new(host, window, cx));
+    wait_for_projection_cards(window, &runtime, &panel, 1);
     window.update(|window, cx| {
         panel
             .update(cx, |panel, cx| {
@@ -1431,7 +1426,8 @@ fn plugin_action_with_destinations_asks_before_invoking(cx: &mut TestAppContext)
             .expect("plugin action dialog");
         window.render_frame(cx);
         assert!(window.has_active_dialog(cx));
-        assert!(window.try_find("plugin-action-confirm").is_some());
+        assert!(window.try_find("plugin-action-confirm-cancel").is_some());
+        assert!(window.try_find("plugin-action-confirm-primary").is_some());
     });
     runtime.block_on(harness.shutdown()).expect("test shutdown");
 }

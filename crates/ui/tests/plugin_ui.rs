@@ -5,7 +5,8 @@ use std::sync::Arc;
 
 use app::{UiEventKind, UiEventValue};
 use gpui_kit::base::h_flex;
-use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
+use gpui_kit::component::Root;
+use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
     AppContext as _, Context, ElementId, IntoElement, ParentElement as _, Render, SharedString,
     Styled as _, TestAppContext, Window, div,
@@ -168,9 +169,12 @@ fn every_component_kind_renders_one_element(cx: &mut TestAppContext) {
            {"id":"progress","type":"progress","value":0.5}"#,
     );
     let tree = parse_tree(&json).expect("valid tree");
-    let (_, window) = cx.add_window_view(move |_, _| RenderHost {
-        tree,
-        events: Rc::new(RefCell::new(Vec::new())),
+    let (_, window) = cx.add_window_view(move |window, cx| {
+        let host = cx.new(|_| RenderHost {
+            tree,
+            events: Rc::new(RefCell::new(Vec::new())),
+        });
+        Root::new(host, window, cx)
     });
     window.update(|window, cx| {
         window.render_frame(cx);
@@ -310,16 +314,26 @@ fn tab_order_follows_depth_first_tree_order(cx: &mut TestAppContext) {
            {"id":"last","type":"button","labelKey":"Last","a11yKey":"Last"}"#,
     );
     let tree = parse_tree(&json).expect("valid tree");
-    let (_, window) = cx.add_window_view(move |_, _| RenderHost {
-        tree,
-        events: Rc::new(RefCell::new(Vec::new())),
+    let (_, window) = cx.add_window_view(move |window, cx| {
+        let host = cx.new(|_| RenderHost {
+            tree,
+            events: Rc::new(RefCell::new(Vec::new())),
+        });
+        Root::new(host, window, cx)
     });
     let plugin = plugin();
     window.update(|window, cx| {
+        window.activate_window();
         window.render_frame(cx);
-        window.click(
-            node_element_id(&plugin, &app::UiId::parse("first").expect("id")),
-            cx,
+        window.press("tab", cx);
+        assert_eq!(
+            window
+                .find(node_element_id(
+                    &plugin,
+                    &app::UiId::parse("first").expect("id")
+                ))
+                .focused(),
+            Some(true)
         );
         window.press("tab", cx);
         assert_eq!(

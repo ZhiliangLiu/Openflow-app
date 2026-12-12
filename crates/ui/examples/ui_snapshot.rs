@@ -58,6 +58,8 @@ const POINTER_AWAY: (f32, f32) = (-1.0, -1.0);
 const DISMISS_POINT: (f32, f32) = (4.0, 4.0);
 const CANVAS_EMPTY_POINT: (f32, f32) = (520.0, 600.0);
 const CANVAS_NODE_POINT: (f32, f32) = (380.0, 245.0);
+const CANVAS_PLUGIN_NODE_POINT: (f32, f32) = (700.0, 250.0);
+const COMPACT_CANVAS_PLUGIN_NODE_POINT: (f32, f32) = (700.0, 250.0);
 const CANVAS_ADD_NODE_POINT: (f32, f32) = (520.0, 600.0);
 const COMPACT_CANVAS_EMPTY_POINT: (f32, f32) = (840.0, 520.0);
 const COMPACT_CANVAS_NODE_POINT: (f32, f32) = (340.0, 240.0);
@@ -1409,6 +1411,7 @@ fn primary_button_point(window_size: WindowSize) -> (f32, f32) {
 enum CanvasPoint {
     Empty,
     Node,
+    PluginNode,
     AddNode,
 }
 
@@ -1419,6 +1422,8 @@ fn canvas_point(window_size: WindowSize, kind: CanvasPoint) -> (f32, f32) {
         (CanvasPoint::Empty, false) => CANVAS_EMPTY_POINT,
         (CanvasPoint::Node, true) => COMPACT_CANVAS_NODE_POINT,
         (CanvasPoint::Node, false) => CANVAS_NODE_POINT,
+        (CanvasPoint::PluginNode, true) => COMPACT_CANVAS_PLUGIN_NODE_POINT,
+        (CanvasPoint::PluginNode, false) => CANVAS_PLUGIN_NODE_POINT,
         (CanvasPoint::AddNode, true) => COMPACT_CANVAS_ADD_NODE_POINT,
         (CanvasPoint::AddNode, false) => CANVAS_ADD_NODE_POINT,
     }
@@ -1448,7 +1453,7 @@ fn overlay_gesture(overlay: SnapshotOverlay, window_size: WindowSize) -> Pointer
             PointerGesture::Hover(primary_button_point(window_size))
         }
         SnapshotOverlay::CanvasPluginNodeMenu => {
-            PointerGesture::RightClick(canvas_point(window_size, CanvasPoint::Node))
+            PointerGesture::RightClick(canvas_point(window_size, CanvasPoint::PluginNode))
         }
         SnapshotOverlay::PluginPermission
         | SnapshotOverlay::PluginUninstall
@@ -1849,6 +1854,14 @@ fn capture_route_inner(
         });
         cx.refresh_windows();
     });
+    if spec.slug == "settings-plugins-installed" {
+        cx.update_window(window_handle, |_, window, cx| {
+            shell.update(cx, |shell, cx| {
+                shell.snapshot_close_plugin_settings(window, cx);
+            });
+        })
+        .map_err(|error| format!("window unavailable for {slug}: {error}"))?;
+    }
     pump_frames(window_handle, PRE_SETTLE_FRAMES, Some(POINTER_AWAY), cx)?;
     settle(cx, ROUTE_SETTLE_DELAY);
     if let Some(fixture) = workspace_fixture(spec.fixture) {
@@ -2153,6 +2166,9 @@ fn capture_overlay(
             }
         }
         if overlay == SnapshotOverlay::CanvasPluginNodeMenu {
+            let (x, y) = gesture_position(overlay_gesture(overlay, options.window_size));
+            dispatch_pointer_click(window_handle, (x + 2.0, y + 2.0), MouseButton::Left, 1, cx)?;
+            pump_frames(window_handle, 1, Some(POINTER_AWAY), cx)?;
             for key in ["down", "down", "down", "right"] {
                 dispatch_key(window_handle, key, None, Modifiers::default(), cx)?;
             }
@@ -3034,7 +3050,9 @@ fn run_snapshot(options: SnapshotOptions) -> Result<(), String> {
         )
         .and_then(|(window_handle, shell, preferences)| {
             if let Some(path) = plugin_install_path.clone() {
-                shell.update(cx, |shell, cx| shell.set_snapshot_plugin_install_path(path));
+                shell.update(&mut cx, |shell, _cx| {
+                    shell.set_snapshot_plugin_install_path(path);
+                });
             }
             capture_all_snapshots(
                 window_handle,

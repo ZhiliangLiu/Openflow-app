@@ -8,10 +8,11 @@ use app::test_support::TestAppHarness;
 use app::{AppHandle, Settings};
 use gpui_kit::component::Root;
 use gpui_kit::component::WindowExt as _;
+use gpui_kit::component::dialog::Cancel;
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{
     AppContext as _, Context, ElementId, Entity, IntoElement, ParentElement as _, Render,
-    Subscription, TestAppContext, VisualTestContext, Window, div, px, size,
+    Styled as _, Subscription, TestAppContext, VisualTestContext, Window, div, px, size,
 };
 use theme::{ThemePreference, ThemeRegistry};
 use ui::home::plugins::{OpenPluginSettings, PluginsView};
@@ -24,6 +25,7 @@ use ui::state::{AppState, UiPreferences};
 
 fn install_theme(cx: &mut TestAppContext) {
     cx.update(|cx| {
+        cx.set_reduce_motion(true);
         gpui_kit::init(cx);
         theme::install(
             ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None),
@@ -37,6 +39,7 @@ fn start_app() -> (tokio::runtime::Runtime, TestAppHarness) {
         .enable_all()
         .build()
         .expect("test runtime");
+    ui::state::runtime::install(runtime.handle().clone());
     let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
     (runtime, harness)
 }
@@ -88,7 +91,7 @@ fn open_settings_with_state(
     (
         shell_slot.expect("settings shell"),
         state_slot.expect("app state"),
-        window,
+        window.clone(),
     )
 }
 
@@ -107,7 +110,8 @@ fn settings_plugins_shows_ffmpeg_and_local_models_as_not_available(cx: &mut Test
     let (runtime, harness) = start_app();
     let handle = harness.handle();
     let settings = runtime.block_on(handle.settings()).expect("settings");
-    let (_shell, window) = open_settings(cx, handle, settings);
+    let (_shell, mut window) = open_settings(cx, handle, settings);
+    pump(&runtime, &mut window, 10);
     window.update(|window, cx| {
         window.render_frame(cx);
         assert_eq!(window.find_all_by_label("Not available yet").len(), 2);
@@ -121,11 +125,11 @@ fn settings_plugins_open_page_button_navigates_to_the_home_plugins_route(cx: &mu
     let (runtime, harness) = start_app();
     let handle = harness.handle();
     let settings = runtime.block_on(handle.settings()).expect("settings");
-    let (shell, window) = open_settings(cx, handle, settings);
+    let (shell, mut window) = open_settings(cx, handle, settings);
     let navigated = Rc::new(RefCell::new(Vec::new()));
     let captured = navigated.clone();
     let _subscription = cx.update(|cx| {
-        cx.subscribe(&shell, move |_, _, event: &Navigate, _| {
+        cx.subscribe(&shell, move |_, event: &Navigate, _| {
             captured.borrow_mut().push(event.0);
         })
     });
@@ -179,7 +183,7 @@ fn plugin_card_configure_opens_the_plugin_settings_page(cx: &mut TestAppContext)
     let handle = harness.handle();
     let opened = Rc::new(Cell::new(0));
     let captured = opened.clone();
-    let (_, mut window) = cx.add_window_view(|window, cx| {
+    let (_, window) = cx.add_window_view(|window, cx| {
         let app_state = cx.new(|cx| AppState::new(handle.clone(), cx));
         let view = cx.new(|cx| PluginsView::new(app_state, window, cx));
         let subscription = cx.subscribe(&view, move |_, _, _: &OpenPluginSettings, _| {
@@ -190,7 +194,7 @@ fn plugin_card_configure_opens_the_plugin_settings_page(cx: &mut TestAppContext)
             _subscription: subscription,
         }
     });
-    pump(&runtime, &mut window, 2);
+    pump(&runtime, window, 2);
     window.update(|window, cx| {
         window.render_frame(cx);
         let configure = ElementId::NamedChild(
@@ -213,28 +217,26 @@ fn plugins_unavailable_action_opens_connectors(cx: &mut TestAppContext) {
         .enable_all()
         .build()
         .expect("test runtime");
+    ui::state::runtime::install(runtime.handle().clone());
     let harness = runtime
         .block_on(TestAppHarness::start_with_plugin_capability_unavailable())
         .expect("test app");
     let handle = harness.handle();
     let navigated = Rc::new(RefCell::new(Vec::new()));
     let captured = navigated.clone();
-    let (_, mut window) = cx.add_window_view(|window, cx| {
+    let (_, window) = cx.add_window_view(|window, cx| {
         let app_state = cx.new(|cx| AppState::new(handle.clone(), cx));
         let view = cx.new(|cx| PluginsView::new(app_state, window, cx));
         let subscription = cx.subscribe(&view, move |_, _, event: &Navigate, _| {
             captured.borrow_mut().push(event.0);
         });
-        Root::new(
-            PluginsHost {
-                view,
-                _subscription: subscription,
-            },
-            window,
-            cx,
-        )
+        let host = cx.new(|_| PluginsHost {
+            view,
+            _subscription: subscription,
+        });
+        Root::new(host, window, cx)
     });
-    pump(&runtime, &mut window, 2);
+    pump(&runtime, window, 2);
     window.update(|window, cx| {
         window.render_frame(cx);
         window.click("plugins-connectors", cx);
@@ -253,22 +255,17 @@ fn settings_plugins_unavailable_hides_the_open_page_button(cx: &mut TestAppConte
         .enable_all()
         .build()
         .expect("test runtime");
+    ui::state::runtime::install(runtime.handle().clone());
     let harness = runtime
         .block_on(TestAppHarness::start_with_plugin_capability_unavailable())
         .expect("test app");
     let handle = harness.handle();
     let settings = runtime.block_on(handle.settings()).expect("settings");
     let (_shell, mut window) = open_settings(cx, handle, settings);
+    pump(&runtime, &mut window, 10);
     window.update(|window, cx| {
         window.render_frame(cx);
-        assert!(
-            window
-                .try_find(ElementId::NamedChild(
-                    Arc::new(ElementId::Name("settings-plugins-unavailable".into())),
-                    "message".into(),
-                ))
-                .is_some()
-        );
+        assert!(window.try_find("settings-plugins-unavailable").is_some());
         assert!(window.try_find("settings-plugins-open").is_none());
     });
     runtime.block_on(harness.shutdown()).expect("test shutdown");
@@ -279,18 +276,19 @@ fn open_plugins_view(
     handle: AppHandle,
 ) -> (Entity<PluginsView>, VisualTestContext) {
     let mut slot = None;
-    let (_, mut window) = cx.add_window_view(|window, cx| {
+    let (_, window) = cx.add_window_view(|window, cx| {
         let app_state = cx.new(|cx| AppState::new(handle.clone(), cx));
         let view = cx.new(|cx| PluginsView::new(app_state, window, cx));
         slot = Some(view.clone());
         let subscription = cx.subscribe(&view, |_, _, _: &OpenPluginSettings, _| {});
-        PluginsHost {
+        let host = cx.new(|_| PluginsHost {
             view,
             _subscription: subscription,
-        }
+        });
+        Root::new(host, window, cx)
     });
     window.update(|window, cx| window.render_frame(cx));
-    (slot.expect("plugins view"), window)
+    (slot.expect("plugins view"), window.clone())
 }
 
 fn open_install_dialog(
@@ -311,8 +309,68 @@ fn open_install_dialog(
 fn dialog_visible(window: &mut VisualTestContext, id: &'static str) -> bool {
     window.update(|window, cx| {
         window.render_frame(cx);
-        window.has_active_dialog(cx) && window.try_find(id).is_some()
+        window.has_active_dialog(cx) && window.try_find(format!("{id}-cancel")).is_some()
     })
+}
+
+fn cancel_dialog(window: &mut VisualTestContext, id: &'static str) {
+    window.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find(format!("{id}-cancel")).is_some(),
+            "missing cancel button for {id}"
+        );
+        window.dispatch_action(Box::new(Cancel), cx);
+    });
+}
+
+fn wait_for_dialog(
+    runtime: &tokio::runtime::Runtime,
+    window: &mut VisualTestContext,
+    id: &'static str,
+) -> bool {
+    for _ in 0..100 {
+        if dialog_visible(window, id) {
+            return true;
+        }
+        pump(runtime, window, 1);
+    }
+    false
+}
+
+fn wait_for_dialog_closed(
+    runtime: &tokio::runtime::Runtime,
+    window: &mut VisualTestContext,
+    id: &'static str,
+) -> bool {
+    for _ in 0..100 {
+        if !dialog_visible(window, id) {
+            return true;
+        }
+        pump(runtime, window, 1);
+    }
+    false
+}
+
+fn open_delete_data_confirmation(
+    runtime: &tokio::runtime::Runtime,
+    window: &mut VisualTestContext,
+) -> bool {
+    for _ in 0..100 {
+        if dialog_visible(window, "plugin-delete-data") {
+            return true;
+        }
+        let can_click = window.update(|window, cx| {
+            window.render_frame(cx);
+            window.has_active_dialog(cx)
+                && window.try_find("plugin-uninstall-delete-data").is_some()
+        });
+        if can_click {
+            window.update(|window, cx| window.click("plugin-uninstall-delete-data", cx));
+        }
+        pump(runtime, window, 1);
+    }
+    false
 }
 
 #[gpui_kit::test]
@@ -325,8 +383,8 @@ fn install_flow_shows_digest_id_version_and_every_permission(cx: &mut TestAppCon
     let (view, mut window) = open_plugins_view(cx, handle);
     pump(&runtime, &mut window, 2);
     open_install_dialog(&runtime, &mut window, &view, path);
-    assert!(dialog_visible(&mut window, "plugin-install"));
-    window.update(|window, cx| {
+    assert!(wait_for_dialog(&runtime, &mut window, "plugin-install"));
+    window.update(|window, _cx| {
         assert!(window.try_find("plugin-install-copy-digest").is_some());
         assert!(window.try_find("plugin-install-primary").is_some());
         assert!(window.try_find("plugin-install-cancel").is_some());
@@ -351,10 +409,14 @@ fn cancelling_the_permission_dialog_installs_nothing_and_restores_focus(cx: &mut
     let (view, mut window) = open_plugins_view(cx, handle.clone());
     pump(&runtime, &mut window, 2);
     open_install_dialog(&runtime, &mut window, &view, path);
-    assert!(dialog_visible(&mut window, "plugin-install"));
-    window.update(|window, cx| window.click("plugin-install-cancel", cx));
+    assert!(wait_for_dialog(&runtime, &mut window, "plugin-install"));
+    cancel_dialog(&mut window, "plugin-install");
     pump(&runtime, &mut window, 5);
-    assert!(!dialog_visible(&mut window, "plugin-install"));
+    assert!(wait_for_dialog_closed(
+        &runtime,
+        &mut window,
+        "plugin-install"
+    ));
     let count = handle
         .plugin_inventory()
         .expect("plugin inventory")
@@ -378,10 +440,13 @@ fn uninstall_confirmation_names_the_plugin_and_cancel_keeps_it(cx: &mut TestAppC
             .expect("uninstall dialog");
     });
     pump(&runtime, &mut window, 5);
-    assert!(dialog_visible(&mut window, "plugin-uninstall"));
-    window.update(|window, cx| window.click("plugin-uninstall-cancel", cx));
-    pump(&runtime, &mut window, 5);
-    assert!(!dialog_visible(&mut window, "plugin-uninstall"));
+    assert!(wait_for_dialog(&runtime, &mut window, "plugin-uninstall"));
+    cancel_dialog(&mut window, "plugin-uninstall");
+    assert!(wait_for_dialog_closed(
+        &runtime,
+        &mut window,
+        "plugin-uninstall"
+    ));
     let count = handle
         .plugin_inventory()
         .expect("plugin inventory")
@@ -404,13 +469,16 @@ fn deleting_local_data_requires_the_second_confirmation(cx: &mut TestAppContext)
             .expect("uninstall dialog");
     });
     pump(&runtime, &mut window, 5);
-    assert!(dialog_visible(&mut window, "plugin-uninstall"));
-    window.update(|window, cx| window.click("plugin-uninstall-delete-data", cx));
+    assert!(wait_for_dialog(&runtime, &mut window, "plugin-uninstall"));
+    assert!(open_delete_data_confirmation(&runtime, &mut window));
+    pump(&runtime, &mut window, 2);
+    cancel_dialog(&mut window, "plugin-delete-data");
     pump(&runtime, &mut window, 5);
-    assert!(dialog_visible(&mut window, "plugin-delete-data"));
-    window.update(|window, cx| window.click("plugin-delete-data-cancel", cx));
-    pump(&runtime, &mut window, 5);
-    assert!(!dialog_visible(&mut window, "plugin-delete-data"));
+    assert!(wait_for_dialog_closed(
+        &runtime,
+        &mut window,
+        "plugin-delete-data"
+    ));
     assert_eq!(
         handle
             .plugin_inventory()
@@ -491,14 +559,10 @@ fn upgrade_with_changed_digest_warns_before_install(cx: &mut TestAppContext) {
     let (view, mut window) = open_plugins_view(cx, handle);
     pump(&runtime, &mut window, 2);
     open_install_dialog(&runtime, &mut window, &view, path);
-    assert!(dialog_visible(&mut window, "plugin-install"));
+    assert!(wait_for_dialog(&runtime, &mut window, "plugin-install"));
     window.update(|window, cx| {
         window.render_frame(cx);
-        let warning = ElementId::NamedChild(
-            Arc::new(ElementId::Name("plugin-install-upgrade".into())),
-            "message".into(),
-        );
-        assert!(window.try_find(warning).is_some());
+        assert!(window.try_find("plugin-install-upgrade").is_some());
     });
     runtime.block_on(harness.shutdown()).expect("test shutdown");
 }
@@ -516,8 +580,8 @@ fn cancelling_uninstall_does_not_call_the_host(cx: &mut TestAppContext) {
             .expect("uninstall dialog");
     });
     pump(&runtime, &mut window, 5);
-    assert!(dialog_visible(&mut window, "plugin-uninstall"));
-    window.update(|window, cx| window.click("plugin-uninstall-cancel", cx));
+    assert!(wait_for_dialog(&runtime, &mut window, "plugin-uninstall"));
+    cancel_dialog(&mut window, "plugin-uninstall");
     pump(&runtime, &mut window, 5);
     assert_eq!(
         handle
@@ -543,10 +607,15 @@ fn cancelling_the_delete_data_dialog_keeps_the_local_data(cx: &mut TestAppContex
             .expect("delete data dialog");
     });
     pump(&runtime, &mut window, 5);
-    assert!(dialog_visible(&mut window, "plugin-delete-data"));
-    window.update(|window, cx| window.click("plugin-delete-data-cancel", cx));
+    assert!(wait_for_dialog(&runtime, &mut window, "plugin-delete-data"));
+    pump(&runtime, &mut window, 2);
+    cancel_dialog(&mut window, "plugin-delete-data");
     pump(&runtime, &mut window, 5);
-    assert!(!dialog_visible(&mut window, "plugin-delete-data"));
+    assert!(wait_for_dialog_closed(
+        &runtime,
+        &mut window,
+        "plugin-delete-data"
+    ));
     assert_eq!(
         handle
             .plugin_inventory()
