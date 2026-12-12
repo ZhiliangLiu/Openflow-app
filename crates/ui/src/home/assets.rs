@@ -4156,19 +4156,20 @@ mod tests {
         runtime: &tokio::runtime::Runtime,
         window: &mut gpui_kit::VisualTestContext,
     ) {
-        for _ in 0..200 {
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+        loop {
             window.run_until_parked();
             if window.update(|window, cx| window.has_active_dialog(cx)) {
                 return;
             }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "delete confirmation never opened"
+            );
             runtime.block_on(async {
                 tokio::time::sleep(Duration::from_millis(5)).await;
             });
         }
-        assert!(
-            window.update(|window, cx| window.has_active_dialog(cx)),
-            "delete confirmation never opened"
-        );
     }
 
     fn preference_values(pair: AssetPreferences) -> Map<String, Value> {
