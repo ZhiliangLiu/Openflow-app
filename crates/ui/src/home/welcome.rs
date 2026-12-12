@@ -3,8 +3,9 @@ use std::rc::Rc;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::Icon;
-use gpui_kit::component::button::ButtonVariants;
+use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants};
 use gpui_kit::component::menu::{DropdownMenu, PopupMenu};
+use gpui_kit::component::{Sizable as _, Size};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use rust_i18n::t;
@@ -37,7 +38,8 @@ const STEP_COUNT: usize = 3;
 const WELCOME_BANNER_ASPECT: f32 = 16.0 / 9.0;
 const WELCOME_ART_ASPECT: f32 = 4.0 / 3.0;
 const WELCOME_ART_WIDTH_FRACTION: f32 = 0.5;
-const WELCOME_FEATHER_FRACTION: f32 = 0.12;
+const WELCOME_FADE_FRACTION: f32 = 0.12;
+const WELCOME_ART_CARD_ID: &str = "welcome-art-card";
 const WELCOME_ART_SEED: u64 = 0x0f10_2026;
 const AGENT_BANNER_ART_SEED: u64 = 0x0f10_2027;
 const PROJECT_BANNER_ART_SEED: u64 = 0x0f10_2028;
@@ -47,6 +49,64 @@ enum WelcomeStep {
     Welcome,
     Model,
     Project,
+}
+
+impl WelcomeStep {
+    fn index(self) -> usize {
+        match self {
+            Self::Welcome => 1,
+            Self::Model => 2,
+            Self::Project => 3,
+        }
+    }
+
+    fn fraction(self) -> f32 {
+        self.index() as f32 / STEP_COUNT as f32
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WelcomeAction {
+    New,
+    Open,
+    Resume,
+}
+
+impl WelcomeAction {
+    fn id(self) -> &'static str {
+        match self {
+            Self::New => "welcome-new",
+            Self::Open => "welcome-open",
+            Self::Resume => "welcome-resume",
+        }
+    }
+
+    fn variant(self) -> ButtonVariant {
+        match self {
+            Self::New => ButtonVariant::Primary,
+            Self::Open => ButtonVariant::Outline,
+            Self::Resume => ButtonVariant::Ghost,
+        }
+    }
+}
+
+fn welcome_actions(has_recent_project: bool) -> Vec<WelcomeAction> {
+    let mut actions = vec![WelcomeAction::New, WelcomeAction::Open];
+    if has_recent_project {
+        actions.push(WelcomeAction::Resume);
+    }
+    actions
+}
+
+fn welcome_action_size(style: &StyleTokens) -> Size {
+    style.default_size
+}
+
+fn welcome_action_button(action: WelcomeAction, cx: &App) -> Button {
+    let size = welcome_action_size(&cx.global::<AppTheme>().style);
+    action_button(action.id(), true, cx)
+        .with_size(size)
+        .with_variant(action.variant())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -326,18 +386,10 @@ impl WelcomeView {
             })
     }
 
-    fn step_index(&self) -> usize {
-        match self.step {
-            WelcomeStep::Welcome => 1,
-            WelcomeStep::Model => 2,
-            WelcomeStep::Project => 3,
-        }
-    }
-
     fn step_label(&self) -> SharedString {
         t!(
             "projects.welcome.step",
-            current = integer(self.step_index() as i64),
+            current = integer(self.step.index() as i64),
             total = integer(STEP_COUNT as i64)
         )
         .into_owned()
@@ -354,39 +406,34 @@ impl WelcomeView {
         let layout = theme.style.layout;
         let window_class = WindowClass::from_width(window.viewport_size().width);
         let last_project = self.app_state.read(cx).projects().first().cloned();
-        let mut actions = h_flex()
+        let actions = h_flex()
             .flex_wrap()
             .items_center()
             .min_w_0()
             .gap(theme.style.space.control_gap)
-            .child(
-                action_button("welcome-new", true, cx)
-                    .primary()
-                    .icon(Icon::new(concept(Concept::Add)))
-                    .label(t!("projects.action.new"))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.new_project(window, cx);
-                    })),
-            )
-            .child(
-                action_button("welcome-open", true, cx)
-                    .outline()
-                    .icon(Icon::new(concept(Concept::FolderOpen)))
-                    .label(t!("projects.welcome.open_folder"))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        pick_and_open_project(&this.app_state, cx);
-                    })),
+            .children(
+                welcome_actions(last_project.is_some())
+                    .into_iter()
+                    .map(|action| match action {
+                        WelcomeAction::New => welcome_action_button(action, cx)
+                            .icon(Icon::new(concept(Concept::Add)))
+                            .label(t!("projects.action.new"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.new_project(window, cx);
+                            })),
+                        WelcomeAction::Open => welcome_action_button(action, cx)
+                            .icon(Icon::new(concept(Concept::FolderOpen)))
+                            .label(t!("projects.welcome.open_folder"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                pick_and_open_project(&this.app_state, cx);
+                            })),
+                        WelcomeAction::Resume => welcome_action_button(action, cx)
+                            .label(t!("projects.welcome.resume"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.continue_last_project(cx);
+                            })),
+                    }),
             );
-        if last_project.is_some() {
-            actions = actions.child(
-                action_button("welcome-resume", true, cx)
-                    .ghost()
-                    .label(t!("projects.welcome.resume"))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.continue_last_project(cx);
-                    })),
-            );
-        }
         let content = v_flex()
             .flex_1()
             .min_w_0()
@@ -595,8 +642,7 @@ impl Render for WelcomeView {
         let body_min_height =
             welcome_body_min_height(viewport.height, toolbar_height, footer_height);
         let skip_label: SharedString = t!("projects.welcome.skip").into_owned().into();
-        let step_index = self.step_index();
-        let step_fraction = step_index as f32 / STEP_COUNT as f32;
+        let step_fraction = self.step.fraction();
         let step_progress = if cx.reduce_motion() || !window.is_window_active() {
             step_fraction
         } else {
@@ -636,8 +682,8 @@ impl Render for WelcomeView {
                             )
                             .child(
                                 div()
-                                    .w(px(72.))
-                                    .h(px(3.))
+                                    .w(theme.style.size_metrics(size).button_height * 3.)
+                                    .h(theme.style.focus_ring_width() * 2.)
                                     .rounded(theme.style.radius.full)
                                     .bg(theme.colors.surface.sunken)
                                     .overflow_hidden()
@@ -734,51 +780,37 @@ impl Render for WelcomeView {
     }
 }
 
+struct WelcomeArtCard {
+    radius: Pixels,
+    border_color: Hsla,
+    clips_overflow: bool,
+    image_fit: ObjectFit,
+}
+
+impl WelcomeArtCard {
+    fn new(theme: &AppTheme) -> Self {
+        Self {
+            radius: theme.style.radius.card,
+            border_color: theme.colors.border.subtle,
+            clips_overflow: true,
+            image_fit: ObjectFit::Cover,
+        }
+    }
+}
+
 fn welcome_art_slot(theme: &AppTheme, max_width: Pixels) -> impl IntoElement {
-    let feather = relative(WELCOME_FEATHER_FRACTION);
+    let card = WelcomeArtCard::new(theme);
     div()
-        .relative()
+        .id(WELCOME_ART_CARD_ID)
         .flex_shrink_0()
         .w(relative(WELCOME_ART_WIDTH_FRACTION))
         .max_w(max_width)
         .aspect_ratio(WELCOME_ART_ASPECT)
-        .child(welcome_photo(theme.mode, ObjectFit::Contain))
-        .child(
-            div()
-                .absolute()
-                .top_0()
-                .left_0()
-                .right_0()
-                .h(feather)
-                .bg(theme.canvas_fade(180.)),
-        )
-        .child(
-            div()
-                .absolute()
-                .bottom_0()
-                .left_0()
-                .right_0()
-                .h(feather)
-                .bg(theme.canvas_fade(0.)),
-        )
-        .child(
-            div()
-                .absolute()
-                .left_0()
-                .top_0()
-                .bottom_0()
-                .w(feather)
-                .bg(theme.canvas_fade(90.)),
-        )
-        .child(
-            div()
-                .absolute()
-                .right_0()
-                .top_0()
-                .bottom_0()
-                .w(feather)
-                .bg(theme.canvas_fade(270.)),
-        )
+        .rounded(card.radius)
+        .border_1()
+        .border_color(card.border_color)
+        .when(card.clips_overflow, |slot| slot.overflow_hidden())
+        .child(welcome_photo(theme.mode, card.image_fit))
 }
 
 fn compact_welcome_background(theme: &AppTheme) -> impl IntoElement {
@@ -797,7 +829,7 @@ fn compact_welcome_background(theme: &AppTheme) -> impl IntoElement {
                 .top_0()
                 .left_0()
                 .right_0()
-                .h(relative(WELCOME_FEATHER_FRACTION))
+                .h(relative(WELCOME_FADE_FRACTION))
                 .bg(theme.canvas_fade(180.)),
         )
 }
@@ -814,14 +846,23 @@ fn welcome_photo(mode: ResolvedMode, fit: ObjectFit) -> impl IntoElement {
 #[cfg(test)]
 mod tests {
     use super::{
-        LOCALES, ModelQuery, WELCOME_ART_ASPECT, WELCOME_FEATHER_FRACTION, WelcomeStep,
-        advances_to_project, art_visible, back_target, page_inset, page_padding_top, skip_target,
+        LOCALES, ModelQuery, STEP_COUNT, WELCOME_ART_ASPECT, WELCOME_FADE_FRACTION, WelcomeAction,
+        WelcomeArtCard, WelcomeStep, advances_to_project, art_visible, back_target, page_inset,
+        page_padding_top, skip_target, welcome_action_size, welcome_actions,
         welcome_body_min_height, welcome_footer_height, welcome_toolbar_height,
     };
     use crate::i18n::LocalePreference;
     use crate::layout::{HeightClass, WindowClass};
+    use gpui_kit::ObjectFit;
+    use gpui_kit::component::button::ButtonVariant;
     use gpui_kit::px;
-    use theme::StyleTokens;
+    use theme::{StyleTheme, StyleTokens, ThemePreference, ThemeRegistry};
+
+    fn resolved_theme(style: StyleTheme) -> theme::AppTheme {
+        let mut preference = ThemePreference::default();
+        preference.style = style;
+        ThemeRegistry::with_builtins().resolve(&preference, None)
+    }
 
     #[test]
     fn wizard_skip_and_back_follow_step_order() {
@@ -896,6 +937,61 @@ mod tests {
             assert!(art_visible(class));
         }
         assert!((WELCOME_ART_ASPECT - 4. / 3.).abs() < f32::EPSILON);
-        assert!((0.12..=0.16).contains(&WELCOME_FEATHER_FRACTION));
+        assert!((0.12..=0.16).contains(&WELCOME_FADE_FRACTION));
+    }
+
+    #[test]
+    fn welcome_art_card_uses_theme_radius_border_and_clipping() {
+        for style in [StyleTheme::Precision, StyleTheme::Tactile] {
+            let theme = resolved_theme(style);
+            let card = WelcomeArtCard::new(&theme);
+            assert_eq!(card.radius, theme.style.radius.card);
+            assert_eq!(card.border_color, theme.colors.border.subtle);
+            assert_eq!(theme.style.border.width, px(1.));
+            assert!(card.clips_overflow);
+            assert!(matches!(card.image_fit, ObjectFit::Cover));
+        }
+    }
+
+    #[test]
+    fn welcome_actions_are_primary_outline_ghost_in_order_at_default_size() {
+        assert_eq!(
+            welcome_actions(false),
+            vec![WelcomeAction::New, WelcomeAction::Open]
+        );
+        assert_eq!(
+            welcome_actions(true),
+            vec![
+                WelcomeAction::New,
+                WelcomeAction::Open,
+                WelcomeAction::Resume
+            ]
+        );
+        assert_eq!(WelcomeAction::New.id(), "welcome-new");
+        assert_eq!(WelcomeAction::Open.id(), "welcome-open");
+        assert_eq!(WelcomeAction::Resume.id(), "welcome-resume");
+        assert_eq!(WelcomeAction::New.variant(), ButtonVariant::Primary);
+        assert_eq!(WelcomeAction::Open.variant(), ButtonVariant::Outline);
+        assert_eq!(WelcomeAction::Resume.variant(), ButtonVariant::Ghost);
+        for style in [StyleTheme::Precision, StyleTheme::Tactile] {
+            let tokens = StyleTokens::for_style(style);
+            assert_eq!(welcome_action_size(tokens), tokens.default_size);
+        }
+    }
+
+    #[test]
+    fn welcome_progress_maps_one_two_three_to_step_fractions() {
+        for (step, index) in [
+            (WelcomeStep::Welcome, 1),
+            (WelcomeStep::Model, 2),
+            (WelcomeStep::Project, 3),
+        ] {
+            assert_eq!(step.index(), index);
+            assert!(
+                (step.fraction() - index as f32 / STEP_COUNT as f32).abs() < f32::EPSILON,
+                "step {index} must map to its progress fraction"
+            );
+        }
+        assert_eq!(WelcomeStep::Project.fraction(), 1.);
     }
 }
