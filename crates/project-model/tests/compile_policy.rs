@@ -2436,6 +2436,10 @@ fn invalid_sources_keep_last_valid_rows_and_block_dependent_nodes() {
 #[test]
 fn control_pose_compiles_the_pose_description_into_the_prompt() {
     let pose = r#"<entity id="pose_duo" kind="prop" name="Duo Pose">
+  <variant id="default" name="Mannequin Pose">
+    <desc>Multi-character pose transfer. Mannequin #1 (blue) is Lin Xiao, #2 (orange) is Su Qing.</desc>
+    <media id="primary" src="media/imports/pose_duo-render.png" name="Mannequin Pose" />
+  </variant>
   <variant id="render" name="Mannequin Pose">
     <desc>Multi-character pose transfer. Mannequin #1 (blue) is Lin Xiao, #2 (orange) is Su Qing.</desc>
     <media id="primary" src="media/imports/pose_duo-render.png" name="Mannequin Pose" />
