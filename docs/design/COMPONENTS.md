@@ -18,7 +18,7 @@ Shared components follow the shape of the gpui-kit component family: a `#[derive
 | Callbacks | Commands: `on_click(impl Fn(&ClickEvent, &mut Window, &mut App) + 'static)`; values: `on_change(impl Fn(&T, &mut Window, &mut App) + 'static)`; only `on_confirm` and `on_cancel` are allowed otherwise. Callbacks are stored as `Rc<dyn Fn…>` |
 | Theme | Read `cx.global::<AppTheme>()` only inside `render`. Colors, radii, spacing, fonts, shadows, and motion all come from `AppTheme` tokens; no literals, and no state colors composed outside the component |
 | State overlays | `hover` / `active` are set only by shared components. GPUI can set `hover` only once per element (`gpui-pre-0.3.15/src/elements/div.rs:866-871`), and callers must not stack another outside the shared component |
-| Style pass-through | Only layout containers (`Surface`, `PageScaffold`, `FormSection`) and `DropZone` used frameless implement `Styled`, and only for size, outer margin, and flex; never to override colors, borders, or fills |
+| Style pass-through | Only layout containers (`Surface`, `PageScaffold`, `FormSection`) and `DropZone` used frameless implement `Styled`. Layout containers accept size, outer margin, and flex only. A frameless `DropZone` also accepts the single fill, border, radius and focus shadow that replace its suppressed frame; its drag-over highlight still wins over those values. No other color, border or fill overrides are allowed |
 | Motion | Read `style.motion` through `crate::motion` (see below) and declare reduced-motion behavior per channel; never construct a `Duration` directly |
 | Copy | Components take `SharedString` and never generate visible copy themselves; built-in component copy (such as DialogActions' "取消" (Cancel)) goes through `t!` |
 | Accessibility | Icon buttons and icon-only segmented items must be given an accessible name at construction |
@@ -450,9 +450,9 @@ Use for short state labels such as the workspace save indicator and the RunBar p
 | Item | Content |
 | --- | --- |
 | Purpose | Target highlight for external file and in-app drag and drop |
-| API | `DropZone::new(id).accepts(Vec<AssetType>).label(…).on_drop_paths(…).on_drop_assets(…).frameless().child(…)` (**NEW** `.frameless()` and `Styled` for outer size, margin, and flex) |
-| Implementation | `drag_over::<ExternalPaths>` + `on_drop`; the default zone draws the outer frame with `border_dashed` (`gpui-pre-0.3.15/src/styled.rs:500`). `frameless()` suppresses the zone frame and background and applies the drag highlight to the wrapped child's one border and fill |
-| Tokens | Default: 2 px `accent.default` dashed border, `accent.subtle` background, centered `Caption`. Frameless: the child keeps one border; drag over sets an `accent.default` border and `accent.subtle` fill |
+| API | `DropZone::new(id).accepts(Vec<AssetType>).label(…).on_drop_paths(…).on_drop_assets(…).frameless().child(…)` (**NEW** `.frameless()`; on a frameless zone, `Styled` sets the single frame's size, fill, border, radius and shadow) |
+| Implementation | `drag_over::<ExternalPaths>` + `on_drop`; the default zone draws the outer frame with `border_dashed` (`gpui-pre-0.3.15/src/styled.rs:500`). `frameless()` suppresses the zone frame and background, leaving the caller's `Styled` frame on the zone itself; drag over applies an `accent.default` border and `accent.subtle` fill on top of it |
+| Tokens | Default: 2 px `accent.default` dashed border, `accent.subtle` background, centered `Caption`. Frameless: the caller provides the single border and fill; drag over overrides them with an `accent.default` border and `accent.subtle` fill |
 | Rules | [Media Presentation · Drag and Drop](MEDIA.md#drag-and-drop), [Common Patterns · Drag and Drop](PATTERNS.md#drag-and-drop). The Home composer uses a frameless zone so it draws one border and keeps its focus shadow; the default rendering is unchanged |
 
 #### StageProgress
