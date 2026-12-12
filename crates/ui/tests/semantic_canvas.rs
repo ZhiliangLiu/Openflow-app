@@ -7,9 +7,10 @@ use app::test_support::TestAppHarness;
 use app::{
     AppHandle, CanvasDocumentV2, CanvasNode, CanvasNodeData, CanvasPatch, CanvasSessionV2,
     CreativeDefaults, Freshness, MediaContent, NewSemanticProject, NodeId, Point, ReferenceView,
-    SemanticEntityRequest, SemanticSnapshot, Target, ViewPatch, WorkspacePath,
+    SemanticEntityRequest, SemanticSnapshot, SymbolId, Target, ViewPatch, WorkspacePath,
 };
 use gpui_kit::base::h_flex;
+use gpui_kit::component::{Root, WindowExt as _};
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
     AppContext as _, Context, Entity, ExternalPaths, FileDropEvent, IntoElement,
@@ -1305,5 +1306,132 @@ fn the_panel_restores_the_saved_viewport(cx: &mut TestAppContext) {
     assert_eq!(restored.offset.x, 12.0);
     assert_eq!(restored.offset.y, 34.0);
     assert_eq!(restored.zoom, 1.5);
+    runtime.block_on(harness.shutdown()).expect("test shutdown");
+}
+
+#[test]
+fn card_plugin_media_type_maps_only_generation_and_media_cards() {
+    let runtime = start_runtime();
+    let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+    let handle = harness.handle();
+    let directory = tempfile::tempdir().expect("project directory");
+    create_project(&handle, &runtime, directory.path());
+    seed(&handle, &runtime);
+
+    let snapshot = snapshot(&handle);
+    let projection = project_semantic_canvas(&canvas_with_mounts(), &snapshot);
+    let shot = projection
+        .card(&NodeId::parse("c2").expect("node id"))
+        .expect("generation card");
+    assert_eq!(
+        ui::canvas::nodes::semantic::card_plugin_media_type(shot),
+        Some(app::PluginNodeMediaType::Video)
+    );
+    let entity = projection
+        .card(&NodeId::parse("c1").expect("node id"))
+        .expect("reference card");
+    assert_eq!(
+        ui::canvas::nodes::semantic::card_plugin_media_type(entity),
+        None
+    );
+    runtime.block_on(harness.shutdown()).expect("test shutdown");
+}
+
+const IMAGE_XML: &str = r#"<image-gen id="caption" name="Caption">
+  <params model="image-preview" provider="studio" />
+  <prompt>Caption @{linxiao}</prompt>
+</image-gen>
+"#;
+
+#[test]
+fn plugin_actions_expose_resolved_labels_and_destinations() {
+    let runtime = start_runtime();
+    let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+    let handle = harness.handle();
+    let directory = tempfile::tempdir().expect("project directory");
+    create_project(&handle, &runtime, directory.path());
+    write(&handle, &runtime, "nodes/caption.xml", IMAGE_XML);
+    runtime
+        .block_on(handle.refresh_semantic_snapshot())
+        .expect("snapshot refreshed");
+    runtime
+        .block_on(harness.install_plugin_fixture("example.captions"))
+        .expect("captions fixture");
+    let symbol = SymbolId::parse("caption").expect("symbol");
+    let actions = handle
+        .plugin_node_actions(&symbol, "en")
+        .expect("plugin actions");
+    assert_eq!(actions.len(), 1);
+    assert_eq!(actions[0].label(), "Caption image");
+    assert_eq!(actions[0].destinations().len(), 1);
+    assert_eq!(actions[0].destinations()[0], "https://captions.example.com");
+    runtime.block_on(harness.shutdown()).expect("test shutdown");
+}
+
+struct PluginPanelHost {
+    panel: Entity<SemanticCanvasPanel>,
+}
+
+impl Render for PluginPanelHost {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().child(self.panel.clone())
+    }
+}
+
+fn canvas_with_caption() -> CanvasDocumentV2 {
+    let node = CanvasNode::new(
+        NodeId::parse("c5").expect("node id"),
+        CanvasNodeData::Reference(ReferenceView::new("caption".to_owned()).expect("reference")),
+        Point::new(0.0, 0.0).expect("point"),
+    );
+    CanvasDocumentV2::new("main".to_owned(), "主画布".to_owned())
+        .expect("canvas")
+        .with_nodes(vec![node])
+        .expect("nodes")
+}
+
+#[gpui_kit::test]
+fn plugin_action_with_destinations_asks_before_invoking(cx: &mut TestAppContext) {
+    let runtime = start_runtime();
+    let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+    ui::state::runtime::install(runtime.handle().clone());
+    install_test_theme(cx);
+    let handle = harness.handle();
+    let directory = tempfile::tempdir().expect("project directory");
+    create_project(&handle, &runtime, directory.path());
+    write(&handle, &runtime, "nodes/caption.xml", IMAGE_XML);
+    runtime
+        .block_on(handle.refresh_semantic_snapshot())
+        .expect("snapshot refreshed");
+    let path = WorkspacePath::parse("canvases/main.json").expect("canvas path");
+    replace_canvas(&handle, &runtime, &path, &canvas_with_caption());
+    runtime
+        .block_on(harness.install_plugin_fixture("example.captions"))
+        .expect("captions fixture");
+    let view = runtime
+        .block_on(handle.open_semantic_canvas(&path))
+        .expect("canvas view");
+    let state = cx.update(|cx| cx.new(|cx| AppState::new(handle.clone(), cx)));
+    let panel = cx.update(|cx| cx.new(|cx| SemanticCanvasPanel::from_view(state, view, cx)));
+    let (_, mut window) = cx.add_window_view(|window, cx| {
+        Root::new(
+            PluginPanelHost {
+                panel: panel.clone(),
+            },
+            window,
+            cx,
+        )
+    });
+    wait_for_projection_cards(&mut window, &runtime, &panel, 1);
+    window.update(|window, cx| {
+        panel
+            .update(cx, |panel, cx| {
+                panel.snapshot_open_plugin_action(window, cx)
+            })
+            .expect("plugin action dialog");
+        window.render_frame(cx);
+        assert!(window.has_active_dialog(cx));
+        assert!(window.try_find("plugin-action-confirm").is_some());
+    });
     runtime.block_on(harness.shutdown()).expect("test shutdown");
 }

@@ -14,7 +14,7 @@ Open **Settings** at any time by pressing `Cmd+,` (macOS) or `Ctrl+,` (Windows/L
 | **Appearance** | Style, palette, mode, accent color, interface scale, motion preferences, startup animation, and live preview |
 | **Personalization** | Global **Openflow instructions** (`AGENTS.md`) and shared **Local memory** |
 | **Connectors** | MCP servers, `.mcpb` bundles, A2A teams, Browser/CDP, Web search, and Web fetch (see [Chapter 10](10-models-connectors-and-plugins.md#connectors)) |
-| **Plugins** | Current plugin availability status with shortcut to **Connectors** (see [Chapter 10](10-models-connectors-and-plugins.md#plugins-and-local-models)) |
+| **Plugins** | Installed plugin list, enable switches, Configure actions that open each plugin's declarative settings page, and uninstall (see [Chapter 10](10-models-connectors-and-plugins.md#plugins-and-local-models)) |
 | **Developer** | Gated advanced options, including **Assistant system prompt** overrides |
 | **Logs & diagnostics** | Structured log viewer with time-range, level, and search filters plus redacted diagnostics bundle export |
 | **About** | App version, Apache-2.0 license, GitHub repository link, data directory reveal, and auto-updates |
@@ -105,7 +105,7 @@ Open **Settings** at any time by pressing `Cmd+,` (macOS) or `Ctrl+,` (Windows/L
 
 ## Connectors and Plugins
 
-**Settings > Connectors** configures MCP servers, `.mcpb` bundles, A2A teams, Browser/CDP, Web search, and Web fetch. **Settings > Plugins** currently displays an unavailable notice with a direct link to the Plugins page and Connectors. See [Chapter 10: Models, Connectors, and Plugins](10-models-connectors-and-plugins.md) for full details.
+**Settings > Connectors** configures MCP servers, `.mcpb` bundles, A2A teams, Browser/CDP, Web search, and Web fetch. **Settings > Plugins** lists installed plugins, enable switches, overflow menus and **Configure…** for plugins with a settings page; the plugin page opens in place with an **All plugins** back action. FFmpeg and local models remain **Not available yet**. See [Chapter 10: Models, Connectors, and Plugins](10-models-connectors-and-plugins.md) for installation and removal details.
 
 ---
 

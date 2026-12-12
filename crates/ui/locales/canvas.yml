@@ -240,3 +240,18 @@ canvas.semantic.preview_unavailable:
 canvas.semantic.zoom:
   en: 'Canvas zoom: %{percent}'
   zh-CN: '画布缩放：%{percent}'
+canvas.semantic.plugin_actions:
+  en: 'Plugin actions'
+  zh-CN: '插件操作'
+canvas.semantic.plugin_actions.overflow:
+  en: '%{count} more actions are hidden'
+  zh-CN: '还有 %{count} 个操作未显示'
+canvas.semantic.plugin_status.by:
+  en: '%{plugin}: %{label}'
+  zh-CN: '%{plugin}：%{label}'
+canvas.semantic.plugin_status.cancel:
+  en: 'Cancel plugin action'
+  zh-CN: '取消插件操作'
+canvas.semantic.plugin_status.cancelling:
+  en: 'Cancelling…'
+  zh-CN: '正在取消…'

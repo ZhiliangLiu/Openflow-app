@@ -358,6 +358,9 @@ impl SemanticInspector {
                 | crate::state::AppStateEvent::SettingsChanged
                 | crate::state::AppStateEvent::RepositoryChanged
                 | crate::state::AppStateEvent::TrashChanged
+                | crate::state::AppStateEvent::PluginsChanged
+                | crate::state::AppStateEvent::PluginSettingsChanged { .. }
+                | crate::state::AppStateEvent::PluginNodeStatusChanged { .. }
                 | crate::state::AppStateEvent::UpdateChanged => {}
             },
         );

@@ -190,6 +190,9 @@ impl HomeView {
                 | AppStateEvent::LocalModelsChanged
                 | AppStateEvent::RepositoryChanged
                 | AppStateEvent::TrashChanged
+                | AppStateEvent::PluginsChanged
+                | AppStateEvent::PluginSettingsChanged { .. }
+                | AppStateEvent::PluginNodeStatusChanged { .. }
                 | AppStateEvent::UpdateChanged => {}
             },
         )];

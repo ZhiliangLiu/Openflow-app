@@ -419,3 +419,42 @@ error.app.migration_source_invalid:
 error.creative.matrix.generation_failed:
   en: 'The variant nodes were created, but no generation finished. Run them from the canvas or undo the shoot.'
   zh-CN: '变体节点已创建，但没有任何生成完成。请从画布运行它们，或撤销本次试拍。'
+error.plugins.invalid_package:
+  en: 'The package is not a valid .ofplugin file.'
+  zh-CN: '安装包不是有效的 .ofplugin 文件。'
+error.plugins.incompatible_version:
+  en: 'This plugin requires a different version of Openflow.'
+  zh-CN: '此插件需要其他版本的 Openflow。'
+error.plugins.not_newer:
+  en: 'The selected package is not newer than the installed version.'
+  zh-CN: '所选安装包不比已安装版本更新。'
+error.plugins.permission_denied:
+  en: 'The plugin tried to use a permission it was not granted.'
+  zh-CN: '插件尝试使用未获授权的权限。'
+error.plugins.capability_unavailable:
+  en: 'This plugin needs a capability that is not available here.'
+  zh-CN: '此插件需要当前环境不可用的能力。'
+error.plugins.resource_limit:
+  en: 'The plugin exceeded its resource limit and stopped.'
+  zh-CN: '插件超出资源限制并已停止。'
+error.plugins.trap:
+  en: 'The plugin stopped unexpectedly.'
+  zh-CN: '插件意外停止。'
+error.plugins.timeout:
+  en: 'The plugin did not finish in time.'
+  zh-CN: '插件未在规定时间内完成。'
+error.plugins.cancelled:
+  en: 'The plugin operation was cancelled.'
+  zh-CN: '插件操作已取消。'
+error.plugins.legacy_unsupported:
+  en: 'Legacy JavaScript plugins cannot run in this version.'
+  zh-CN: '旧版 JavaScript 插件无法在此版本中运行。'
+error.plugins.invalid_ui:
+  en: 'The plugin sent a settings page that could not be displayed.'
+  zh-CN: '插件发送了无法显示的设置页。'
+error.plugins.stale_handle:
+  en: 'The plugin operation refers to an expired item.'
+  zh-CN: '插件操作引用了已过期的项目。'
+error.plugins.config_conflict:
+  en: 'The plugin settings changed elsewhere. Reload before saving.'
+  zh-CN: '插件设置已在别处更改。请重新加载后再保存。'

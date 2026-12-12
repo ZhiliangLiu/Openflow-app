@@ -3,8 +3,203 @@ plugins.title:
   en: 'Plugins'
   zh-CN: '插件'
 plugins.unavailable:
-  en: 'This build doesn’t support plugin management. Use Connectors to connect external services.'
-  zh-CN: '此版本不支持插件管理。你可以在连接器中接入外部服务。'
+  en: 'Plugin support is unavailable in this environment. Use Connectors to connect external services.'
+  zh-CN: '当前环境不支持插件。你可以在连接器中接入外部服务。'
 plugins.connectors:
   en: 'Open Connectors'
   zh-CN: '打开连接器'
+plugins.count:
+  en: '%{count} plugins'
+  zh-CN: '%{count} 个插件'
+plugins.count_one:
+  en: '%{count} plugin'
+  zh-CN: '%{count} 个插件'
+plugins.loading:
+  en: 'Loading plugins…'
+  zh-CN: '正在加载插件…'
+plugins.install:
+  en: 'Install plugin…'
+  zh-CN: '安装插件…'
+plugins.install.running:
+  en: 'Checking package…'
+  zh-CN: '正在检查安装包…'
+plugins.install.picker_failed:
+  en: 'The file picker could not open.'
+  zh-CN: '无法打开文件选择器。'
+plugins.empty.title:
+  en: 'No plugins installed'
+  zh-CN: '尚未安装插件'
+plugins.empty.description:
+  en: 'Plugins add settings pages and node actions to Openflow. Install a package to begin.'
+  zh-CN: '插件可以为 Openflow 添加设置页和节点操作。安装安装包即可开始。'
+plugins.card.meta:
+  en: '%{id} · %{version}'
+  zh-CN: '%{id} · %{version}'
+plugins.card.configure:
+  en: 'Configure…'
+  zh-CN: '配置…'
+plugins.card.enable:
+  en: 'Enable %{name}'
+  zh-CN: '启用 %{name}'
+plugins.card.disable:
+  en: 'Disable %{name}'
+  zh-CN: '停用 %{name}'
+plugins.card.menu:
+  en: 'Plugin actions for %{name}'
+  zh-CN: '%{name} 的插件操作'
+plugins.card.uninstall:
+  en: 'Uninstall…'
+  zh-CN: '卸载…'
+plugins.card.delete_data:
+  en: 'Delete local data…'
+  zh-CN: '删除本地数据…'
+plugins.state.pending:
+  en: 'Starting'
+  zh-CN: '正在启动'
+plugins.state.active:
+  en: 'Enabled'
+  zh-CN: '已启用'
+plugins.state.draining:
+  en: 'Stopping'
+  zh-CN: '正在停止'
+plugins.state.disabled:
+  en: 'Disabled'
+  zh-CN: '已停用'
+plugins.state.faulted:
+  en: 'Failed'
+  zh-CN: '运行失败'
+plugins.state.unsupported:
+  en: 'Incompatible'
+  zh-CN: '不兼容'
+plugins.faulted.hint:
+  en: 'This plugin stopped after an error. Disable and enable it to try again.'
+  zh-CN: '此插件因错误停止。停用后再启用即可重试。'
+plugins.legacy.title:
+  en: 'Legacy plugins'
+  zh-CN: '旧版插件'
+plugins.legacy.description:
+  en: 'These JavaScript plugins are read-only in this version and cannot run.'
+  zh-CN: '这些 JavaScript 插件在此版本中为只读，无法运行。'
+plugins.legacy.guide:
+  en: 'Open migration guide'
+  zh-CN: '打开迁移指南'
+plugins.legacy.installed:
+  en: 'Installed on %{date}'
+  zh-CN: '安装于 %{date}'
+plugins.legacy.type.node:
+  en: 'Node'
+  zh-CN: '节点'
+plugins.legacy.type.tool:
+  en: 'Tool'
+  zh-CN: '工具'
+plugins.legacy.type.extension:
+  en: 'Extension'
+  zh-CN: '扩展'
+plugins.notice.installed:
+  en: 'Installed %{name}.'
+  zh-CN: '已安装 %{name}。'
+plugins.notice.uninstalled:
+  en: 'Uninstalled %{name}.'
+  zh-CN: '已卸载 %{name}。'
+plugins.notice.data_deleted:
+  en: 'Deleted local data for %{name}.'
+  zh-CN: '已删除 %{name} 的本地数据。'
+plugins.permission.title:
+  en: 'Install %{name} %{version}?'
+  zh-CN: '安装 %{name} %{version}？'
+plugins.permission.body:
+  en: 'Review what this plugin can access before installing it.'
+  zh-CN: '安装前请检查此插件可以访问的内容。'
+plugins.permission.source:
+  en: 'Package'
+  zh-CN: '安装包'
+plugins.permission.id:
+  en: 'Plugin ID'
+  zh-CN: '插件 ID'
+plugins.permission.digest:
+  en: 'SHA-256'
+  zh-CN: 'SHA-256'
+plugins.permission.copy_digest:
+  en: 'Copy SHA-256'
+  zh-CN: '复制 SHA-256'
+plugins.permission.permissions:
+  en: 'Permissions'
+  zh-CN: '权限'
+plugins.permission.none:
+  en: 'This plugin requests no permissions.'
+  zh-CN: '此插件未请求任何权限。'
+plugins.permission.origin_note:
+  en: 'Data is sent to these addresses only when you run an action that needs them.'
+  zh-CN: '仅当你运行需要这些地址的操作时，数据才会发送。'
+plugins.permission.upgrade:
+  en: 'This replaces version %{version}. The new package must be approved again.'
+  zh-CN: '这将替换版本 %{version}。需要重新批准新的安装包。'
+plugins.permission.digest_changed:
+  en: 'The package differs from the installed version %{version}. Review every permission again.'
+  zh-CN: '安装包与已安装版本 %{version} 不同。请重新检查所有权限。'
+plugins.permission.confirm:
+  en: 'Install'
+  zh-CN: '安装'
+plugins.permission.network:
+  en: 'Connect to %{origin}'
+  zh-CN: '连接 %{origin}'
+plugins.permission.node_read:
+  en: 'Read the prompt and references of the node you act on'
+  zh-CN: '读取所操作节点的提示词和引用'
+plugins.permission.node_status:
+  en: 'Show action progress on canvas nodes'
+  zh-CN: '在画布节点上显示操作进度'
+plugins.permission.node_output:
+  en: 'Write action results into the current project'
+  zh-CN: '将操作结果写入当前项目'
+plugins.permission.browser_control:
+  en: 'Control browser tabs on %{origin}'
+  zh-CN: '控制 %{origin} 上的浏览器标签页'
+plugins.permission.browser_external:
+  en: 'Open pages from %{origin}'
+  zh-CN: '打开来自 %{origin} 的页面'
+plugins.permission.browser_signin:
+  en: 'Use your signed-in session on %{origin}'
+  zh-CN: '在 %{origin} 上使用你的登录会话'
+plugins.permission.browser_attach:
+  en: 'Attach project files to %{origin}'
+  zh-CN: '向 %{origin} 附加项目文件'
+plugins.permission.browser_capture:
+  en: 'Capture downloads from %{origin}'
+  zh-CN: '从 %{origin} 捕获下载内容'
+plugins.uninstall.title:
+  en: 'Uninstall %{name}?'
+  zh-CN: '卸载 %{name}？'
+plugins.uninstall.body:
+  en: 'The plugin stops running and its permissions are revoked. Configuration, credentials and project content are kept.'
+  zh-CN: '插件将停止运行并撤销权限。配置、凭据和项目内容会保留。'
+plugins.uninstall.confirm:
+  en: 'Uninstall'
+  zh-CN: '卸载'
+plugins.uninstall.delete_data:
+  en: 'Delete local data…'
+  zh-CN: '删除本地数据…'
+plugins.delete_data.title:
+  en: 'Delete local data for %{name}?'
+  zh-CN: '删除 %{name} 的本地数据？'
+plugins.delete_data.body:
+  en: 'This removes the installed package copy, configuration and credentials. Project content and published media are kept. This cannot be undone.'
+  zh-CN: '这将删除已安装的安装包副本、配置和凭据。项目内容和已发布的媒体会保留。此操作无法撤销。'
+plugins.delete_data.confirm:
+  en: 'Delete data'
+  zh-CN: '删除数据'
+plugins.action.title:
+  en: 'Run %{action}?'
+  zh-CN: '运行 %{action}？'
+plugins.action.body:
+  en: '%{plugin} will read this node and send its content to these addresses:'
+  zh-CN: '%{plugin} 将读取此节点并将内容发送至以下地址：'
+plugins.action.node:
+  en: 'Node'
+  zh-CN: '节点'
+plugins.action.confirm:
+  en: 'Run action'
+  zh-CN: '运行操作'
+plugins.ui.disabled:
+  en: 'This control is unavailable in the current state.'
+  zh-CN: '此控件在当前状态下不可用。'

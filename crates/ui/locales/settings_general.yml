@@ -324,11 +324,50 @@ settings.editor.load_failed:
   en: 'Reload before editing.'
   zh-CN: '请重新加载后再编辑。'
 settings.plugins.unavailable:
-  en: 'Plugins are unavailable in this build.'
-  zh-CN: '此版本暂不支持插件。'
+  en: 'Plugin settings are unavailable in this environment.'
+  zh-CN: '当前环境无法使用插件设置。'
 settings.plugins.open:
   en: 'Open plugins page'
   zh-CN: '打开插件页'
+settings.plugins.installed:
+  en: 'Installed plugins'
+  zh-CN: '已安装插件'
+settings.plugins.media_tools:
+  en: 'Media tools'
+  zh-CN: '媒体工具'
+settings.plugins.empty:
+  en: 'No plugins are installed. Open the plugins page to install one.'
+  zh-CN: '尚未安装插件。打开插件页进行安装。'
+settings.plugins.no_page:
+  en: 'This plugin has no settings page.'
+  zh-CN: '此插件没有设置页。'
+settings.plugins.loading:
+  en: 'Loading plugin settings…'
+  zh-CN: '正在加载插件设置…'
+settings.plugins.invalid:
+  en: 'This plugin’s settings couldn’t be displayed.'
+  zh-CN: '无法显示此插件的设置。'
+settings.plugins.pending:
+  en: 'Applying…'
+  zh-CN: '正在应用…'
+settings.plugins.all:
+  en: 'All plugins'
+  zh-CN: '全部插件'
+settings.plugins.ffmpeg.title:
+  en: 'FFmpeg'
+  zh-CN: 'FFmpeg'
+settings.plugins.ffmpeg.description:
+  en: 'Video and audio processing tools used by media generations.'
+  zh-CN: '媒体生成使用的视频与音频处理工具。'
+settings.plugins.local_models.title:
+  en: 'Local models'
+  zh-CN: '本地模型'
+settings.plugins.local_models.description:
+  en: 'Speech recognition and other on-device models.'
+  zh-CN: '语音识别及其他本地模型。'
+settings.plugins.not_available:
+  en: 'Not available yet'
+  zh-CN: '暂不可用'
 settings.developer.prompt_field:
   en: 'Prompt'
   zh-CN: '提示词'

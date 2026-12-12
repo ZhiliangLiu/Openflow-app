@@ -17,7 +17,7 @@ cargo run -p ui --example ui_snapshot -- --out /path/to/snapshots
 ### Flags
 
 - `--out <dir>` (required): destination root directory for captured PNGs.
-- `--routes <list|all|none>` (optional): comma-separated route slugs to capture (for example `home,projects,workspace,settings-text-models`, or `settings` for all settings sections). Defaults to all routes: `welcome`, `home`, `projects`, `assets`, `plugins`, `previz`, `workspace`, `document`, `document-reference-picker`, every `settings-<section>` route, `settings-developer-unlocked`, `settings-logs-seeded`, `design-gallery`, `design-gallery-2`, `design-gallery-tactile` and `design-gallery-tactile-2`. The group slugs `design-gallery` and `design-gallery-tactile` expand to both pages of their style.
+- `--routes <list|all|none>` (optional): comma-separated route slugs to capture (for example `home,projects,workspace,settings-text-models`, or `settings` for all settings sections). Defaults to all routes: `welcome`, `home`, `projects`, `assets`, `plugins`, `plugins-installed`, `previz`, `workspace`, `document`, `document-reference-picker`, every `settings-<section>` route, `settings-plugins-installed`, `settings-plugin-example`, `settings-developer-unlocked`, `settings-logs-seeded`, `design-gallery`, `design-gallery-2`, `design-gallery-tactile` and `design-gallery-tactile-2`. The group slugs `design-gallery` and `design-gallery-tactile` expand to both pages of their style.
 - `--overlays <list|all|none>` (optional): comma-separated overlay slugs to capture (see [Overlays](#overlays)). Defaults to all overlays.
 - `--modes <list>` (optional): comma-separated appearance modes (`light`, `dark`). Defaults to `light,dark`.
 - `--locale <en|zh-CN>` (optional): interface locale. Defaults to `zh-CN`.
@@ -97,6 +97,11 @@ Overlay captures open the same dialogs, popovers and menus the app opens for a u
 | `task-center` | Task center popover with two running, one queued, one finished and one failed task | `TaskCenterPopover` in a dedicated window with seeded fixture tasks |
 | `workspace-version-history` | Version history panel with a manual checkpoint, collapsed automatic checkpoints and a restore preview | `ProjectHistoryPanel` in a dedicated window over a semantic fixture project |
 | `workspace-trash` | Trash panel with one replaced media entry, its reason and remaining days | `ProjectTrashPanel` in a dedicated window over a semantic fixture project |
+| `plugin-permission` | Permission confirmation for the installed fixture package with its digest, id, version and canonical permissions | Plugins page install action |
+| `plugin-uninstall` | Destructive uninstall confirmation naming the fixture plugin | Plugin card overflow menu |
+| `plugin-delete-data` | Second destructive confirmation for retained local data | Uninstall dialog leading action |
+| `plugin-action-permission` | Node-action confirmation with the outbound destination list | Semantic node menu plugin action |
+| `canvas-plugin-node-menu` | Node menu with the Plugin actions submenu expanded | Right click on a node, then Down × 3 and Right |
 
 The pointer captures use window coordinates that stay inside the sample-project layout at every supported size: the menu captures click the canvas, a node, a file tree row and a tab, and `hover-primary-button` targets the Welcome primary button, which is centered in the main area, in both `en` and `zh-CN`. `hover-primary-button` also prints the window cursor style reported by GPUI next to the written path, for example `hover-primary-button cursor_style=PointingHand`.
 

@@ -119,6 +119,9 @@ impl WelcomeView {
                 | AppStateEvent::LocalModelsChanged
                 | AppStateEvent::RepositoryChanged
                 | AppStateEvent::TrashChanged
+                | AppStateEvent::PluginsChanged
+                | AppStateEvent::PluginSettingsChanged { .. }
+                | AppStateEvent::PluginNodeStatusChanged { .. }
                 | AppStateEvent::UpdateChanged => {}
             },
         );

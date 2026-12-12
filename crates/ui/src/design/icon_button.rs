@@ -7,9 +7,10 @@ use gpui_kit::component::text::{TextView, TextViewStyle};
 use gpui_kit::component::{Disableable, FocusableExt as _, Icon, Selectable, Sizable, Size};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    Action, App, ClickEvent, ClipboardItem, ElementId, Entity, InteractiveElement as _,
-    IntoElement, MouseButton, ParentElement as _, RenderOnce, SharedString, StyleRefinement,
-    Styled, Subscription, Task, Transformation, WeakEntity, Window, div, size,
+    Action, App, ClickEvent, ClipboardItem, ElementId, Entity, FocusHandle,
+    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, RenderOnce,
+    SharedString, StyleRefinement, Styled, Subscription, Task, Transformation, WeakEntity, Window,
+    div, size,
 };
 use rust_i18n::t;
 use theme::{AppTheme, Elevation, FocusRingPlacement, StyleTheme, TypographyRole};
@@ -152,6 +153,7 @@ pub struct IconButton {
     shortcut: Option<Box<dyn Action>>,
     confirming: Option<Icon>,
     size: Option<Size>,
+    focus: Option<FocusHandle>,
     on_click: Option<Rc<ClickHandler>>,
 }
 
@@ -171,6 +173,7 @@ impl IconButton {
             shortcut: None,
             confirming: None,
             size: None,
+            focus: None,
             on_click: None,
         }
     }
@@ -182,6 +185,11 @@ impl IconButton {
 
     pub fn shortcut(mut self, action: &dyn Action) -> Self {
         self.shortcut = Some(action.boxed_clone());
+        self
+    }
+
+    pub fn track_focus(mut self, focus: &FocusHandle) -> Self {
+        self.focus = Some(focus.clone());
         self
     }
 
@@ -260,7 +268,10 @@ impl RenderOnce for IconButton {
                 )
             })
             .accessibility_label(self.label.clone())
-            .selected(self.selected);
+            .selected(self.selected)
+            .when_some(self.focus.clone(), |button, focus| {
+                button.track_focus(&focus)
+            });
         let (pressed_button, press_scale) = tactile_press(
             button,
             &self.id,
