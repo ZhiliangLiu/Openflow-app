@@ -5017,7 +5017,9 @@ mod tests {
                 view.change_selection(vec![id("media/imports/one.txt")], window, cx);
             });
         });
-        window.update(|window, cx| window.click("assets-details", cx));
+        window.update(|window, cx| {
+            view.update(cx, |view, cx| view.open_details(window, cx));
+        });
         window.update(|window, cx| window.click("assets-detail-delete", cx));
         wait_for_dialog(&runtime, &mut window);
         assert!(window.update(|window, cx| window.has_active_dialog(cx)));
@@ -5159,7 +5161,9 @@ mod tests {
                 view.change_selection(vec![id("media/imports/one.txt")], window, cx);
             });
         });
-        window.update(|window, cx| window.click("assets-details", cx));
+        window.update(|window, cx| {
+            view.update(cx, |view, cx| view.open_details(window, cx));
+        });
         window.update(|window, cx| window.click("assets-detail-delete", cx));
         wait_for_dialog(&runtime, &mut window);
         std::fs::write(
@@ -5167,7 +5171,23 @@ mod tests {
             b"replaced identity",
         )
         .expect("replacement");
-        window.update(|window, cx| window.click("asset-delete-primary", cx));
+        window
+            .background_executor
+            .advance_clock(Duration::from_millis(300));
+        window.run_until_parked();
+        let hold = window.update(|_, cx| cx.global::<AppTheme>().style.motion.hold);
+        let center = window.update(|window, cx| {
+            window.activate_window();
+            window.render_frame(cx);
+            window.find("asset-delete-hold").bounds().center()
+        });
+        window.update(|window, cx| window.pointer_down(center, MouseButton::Left, cx));
+        window
+            .background_executor
+            .advance_clock(hold + Duration::from_millis(80));
+        window.run_until_parked();
+        window.update(|window, cx| window.render_frame(cx));
+        window.update(|window, cx| window.pointer_up(center, MouseButton::Left, cx));
         for _ in 0..60 {
             runtime.block_on(async {
                 tokio::time::sleep(Duration::from_millis(10)).await;
