@@ -12,7 +12,7 @@ use crate::assets::cover_art_path;
 use crate::design::status::StatusBadge;
 use crate::design::typography;
 
-use super::generative_art::{ArtTone, GenerativeArt};
+use super::generative_art::{ArtTone, art_fallback};
 
 const FNV_OFFSET_BASIS: u64 = 14_695_981_039_346_656_037;
 const FNV_PRIME: u64 = 1_099_511_628_211;
@@ -104,23 +104,24 @@ impl RenderOnce for CoverArt {
                 cover
             })
             .when(!has_image, |cover| {
-                cover
-                    .child(
-                        div().absolute().top_0().left_0().size_full().child(
-                            GenerativeArt::new(cover_fallback_seed(seed)).tone(ArtTone::Soft),
-                        ),
-                    )
-                    .child(
-                        div()
-                            .absolute()
-                            .top_0()
-                            .left_0()
-                            .size_full()
-                            .child(img(curated_cover).object_fit(ObjectFit::Cover).size_full()),
-                    )
+                let fallback_seed = cover_fallback_seed(seed);
+                cover.child(
+                    img(curated_cover)
+                        .object_fit(ObjectFit::Cover)
+                        .size_full()
+                        .with_loading(move || art_fallback(fallback_seed, ArtTone::Soft))
+                        .with_fallback(move || art_fallback(fallback_seed, ArtTone::Soft)),
+                )
             })
             .when_some(image, |cover, image| {
-                cover.child(img(image).object_fit(ObjectFit::Cover).size_full())
+                let fallback_seed = cover_fallback_seed(seed);
+                cover.child(
+                    img(image)
+                        .object_fit(ObjectFit::Cover)
+                        .size_full()
+                        .with_loading(move || art_fallback(fallback_seed, ArtTone::Soft))
+                        .with_fallback(move || art_fallback(fallback_seed, ArtTone::Soft)),
+                )
             })
             .when(monogram.is_some(), |cover| {
                 cover.child(

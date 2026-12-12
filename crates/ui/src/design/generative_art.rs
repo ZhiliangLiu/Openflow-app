@@ -3,8 +3,8 @@ use std::cell::RefCell;
 
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    App, Background, Bounds, IntoElement, ParentElement as _, Path, PathBuilder, Pixels, Point,
-    RenderOnce, StyleRefinement, Styled, Window, canvas, div, point, px,
+    AnyElement, App, Background, Bounds, IntoElement, ParentElement as _, Path, PathBuilder,
+    Pixels, Point, RenderOnce, StyleRefinement, Styled, Window, canvas, div, point, px,
 };
 use theme::AppTheme;
 
@@ -48,6 +48,13 @@ impl Styled for GenerativeArt {
     fn style(&mut self) -> &mut StyleRefinement {
         &mut self.style
     }
+}
+
+pub(crate) fn art_fallback(seed: u64, tone: ArtTone) -> AnyElement {
+    GenerativeArt::new(seed)
+        .tone(tone)
+        .size_full()
+        .into_any_element()
 }
 
 impl RenderOnce for GenerativeArt {

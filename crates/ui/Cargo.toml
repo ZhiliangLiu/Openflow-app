@@ -13,6 +13,14 @@ path = "src/ui.rs"
 name = "openflow"
 path = "src/main.rs"
 
+[features]
+default = []
+playground = []
+
+[[example]]
+name = "component_gallery"
+required-features = ["playground"]
+
 [dependencies]
 logging.workspace = true
 app.workspace = true
