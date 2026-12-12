@@ -9,8 +9,13 @@ pub mod ui_schema;
 pub mod test_support;
 
 pub use contracts::*;
+#[allow(unused_imports, reason = "filled by a later Sprint A task")]
 pub use manifest::*;
+#[allow(unused_imports, reason = "filled by a later Sprint A task")]
 pub use package::*;
+#[allow(unused_imports, reason = "filled by a later Sprint A task")]
 pub use runtime::*;
+#[allow(unused_imports, reason = "filled by a later Sprint A task")]
 pub use scope::*;
+#[allow(unused_imports, reason = "filled by a later Sprint A task")]
 pub use ui_schema::*;
