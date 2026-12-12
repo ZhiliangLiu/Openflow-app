@@ -27,10 +27,62 @@ actions!(
 );
 
 const SEARCH_RESULT_LIMIT: usize = 50;
-const GRID_COLUMNS: usize = 2;
 const THUMBNAIL_BUDGET: usize = 33_554_432;
 const THUMBNAIL_WIDTH: f32 = 132.;
 const THUMBNAIL_ASPECT: f32 = 1.6;
+const MINIMUM_GRID_COLUMNS: usize = 2;
+const MAXIMUM_GRID_COLUMNS: usize = 3;
+pub const LIBRARY_SEARCH_ID: &str = "semantic-library-search";
+
+fn thumbnail_height() -> Pixels {
+    px(THUMBNAIL_WIDTH / THUMBNAIL_ASPECT)
+}
+
+pub fn library_grid_columns(available_width: Pixels, gap: Pixels) -> usize {
+    let fitting = (available_width + gap).as_f32() / (px(THUMBNAIL_WIDTH) + gap).as_f32();
+    (fitting.floor() as usize).clamp(MINIMUM_GRID_COLUMNS, MAXIMUM_GRID_COLUMNS)
+}
+
+pub fn library_row_spacers(row: usize, entry_count: usize, columns: usize) -> usize {
+    if columns == 0 {
+        return 0;
+    }
+    let filled = entry_count
+        .saturating_sub(row.saturating_mul(columns))
+        .min(columns);
+    columns - filled
+}
+
+pub fn library_card_height(theme: &AppTheme) -> Pixels {
+    let style = &theme.style;
+    let size = style.default_size;
+    let line_height = style.typography(TypographyRole::Body, size).line_height
+        + style
+            .typography(TypographyRole::Caption, Size::Small)
+            .line_height;
+    let height = style.focus_ring_width() * 2.
+        + style.space.control_gap * 2.
+        + thumbnail_height()
+        + style.space.control_gap * 2.
+        + line_height;
+    px(height.as_f32().ceil())
+}
+
+pub fn library_row_height(theme: &AppTheme) -> Pixels {
+    library_card_height(theme) + theme.style.space.section_gap
+}
+
+pub fn library_empty_state_variant(has_entries: bool) -> EmptyStateVariant {
+    if has_entries {
+        EmptyStateVariant::Inline
+    } else {
+        EmptyStateVariant::Page
+    }
+}
+
+pub fn library_filter_id(filter: LibraryFilter) -> ElementId {
+    ElementId::from(format!("semantic-library-filter-{}", filter_key(filter)))
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum LibraryFilter {
@@ -551,6 +603,7 @@ pub struct SemanticLibrary {
     saving: bool,
     batch: Vec<BatchImage>,
     batch_importing: bool,
+    grid_width: Pixels,
     focus_handle: FocusHandle,
     create_focus: FocusHandle,
     scroll: UniformListScrollHandle,
@@ -643,6 +696,7 @@ impl SemanticLibrary {
             saving: false,
             batch: Vec::new(),
             batch_importing: false,
+            grid_width: Pixels::ZERO,
             focus_handle,
             create_focus,
             scroll: UniformListScrollHandle::new(),
@@ -742,6 +796,14 @@ impl SemanticLibrary {
         &self.selection
     }
 
+    pub fn filter(&self) -> LibraryFilter {
+        self.filter
+    }
+
+    fn grid_columns(&self, cx: &App) -> usize {
+        library_grid_columns(self.grid_width, cx.global::<AppTheme>().style.space.section_gap)
+    }
+
     pub fn drag_addresses(&self, fallback: &str) -> Vec<String> {
         if self.selection.iter().any(|address| address == fallback) {
             self.entries
@@ -826,6 +888,7 @@ impl SemanticLibrary {
         if !self.entries.iter().any(|entry| entry.address == address) {
             return;
         }
+        let columns = self.grid_columns(cx);
         let mut index = self
             .visible_entries(cx)
             .iter()
@@ -852,7 +915,7 @@ impl SemanticLibrary {
         self.selection = vec![address.to_owned()];
         self.selected = Some(address.to_owned());
         self.scroll
-            .scroll_to_item(index / GRID_COLUMNS, ScrollStrategy::Center);
+            .scroll_to_item(index / columns, ScrollStrategy::Center);
         cx.notify();
     }
 
@@ -861,6 +924,7 @@ impl SemanticLibrary {
         if visible.is_empty() {
             return;
         }
+        let columns = self.grid_columns(cx);
         let current = self
             .selected
             .as_deref()
@@ -873,7 +937,7 @@ impl SemanticLibrary {
         if let Some(entry) = visible.get(index) {
             self.set_single_selection(entry.address.clone());
             self.scroll
-                .scroll_to_item(index / GRID_COLUMNS, ScrollStrategy::Center);
+                .scroll_to_item(index / columns, ScrollStrategy::Center);
             cx.notify();
         }
     }
@@ -883,6 +947,7 @@ impl SemanticLibrary {
         if visible.is_empty() {
             return;
         }
+        let columns = self.grid_columns(cx);
         let current = self
             .selected
             .as_deref()
@@ -894,9 +959,9 @@ impl SemanticLibrary {
                 } else if horizontal > 0 {
                     (index + 1).min(visible.len() - 1)
                 } else if vertical < 0 {
-                    index.saturating_sub(GRID_COLUMNS)
+                    index.saturating_sub(columns)
                 } else if vertical > 0 {
-                    (index + GRID_COLUMNS).min(visible.len() - 1)
+                    (index + columns).min(visible.len() - 1)
                 } else {
                     index
                 }
@@ -906,7 +971,7 @@ impl SemanticLibrary {
         if let Some(entry) = visible.get(index) {
             self.set_single_selection(entry.address.clone());
             self.scroll
-                .scroll_to_item(index / GRID_COLUMNS, ScrollStrategy::Center);
+                .scroll_to_item(index / columns, ScrollStrategy::Center);
             cx.notify();
         }
     }
@@ -1215,6 +1280,7 @@ impl SemanticLibrary {
 fn library_card(
     entry: &LibraryEntry,
     selected: bool,
+    height: Pixels,
     thumbnails: &Entity<ThumbnailCache>,
     panel: Entity<SemanticLibrary>,
     window: &Window,
@@ -1222,6 +1288,7 @@ fn library_card(
 ) -> AnyElement {
     let theme = cx.global::<AppTheme>().clone();
     let size = theme.style.default_size;
+    let preview_height = thumbnail_height();
     let payload = SemanticLibraryDrag {
         addresses: panel.read(cx).drag_addresses(&entry.address),
         name: entry.name.clone(),
@@ -1263,19 +1330,32 @@ fn library_card(
                 DecodeTier::Thumbnail,
             );
             let presentation = thumbnails.read(cx).presentation(&request);
-            MediaFrame::new(
-                SharedString::from(format!("semantic-library-frame-{}", entry.address)),
-                MediaSource::ProjectFile(path),
-            )
-            .asset_type(app::AssetType::Image)
-            .fit(MediaFit::Cover)
-            .aspect(Some(THUMBNAIL_ASPECT))
-            .presentation(presentation)
-            .into_any_element()
+            div()
+                .w_full()
+                .h(preview_height)
+                .min_w_0()
+                .flex_shrink_0()
+                .child(
+                    MediaFrame::new(
+                        SharedString::from(format!(
+                            "semantic-library-frame-{}",
+                            entry.address
+                        )),
+                        MediaSource::ProjectFile(path),
+                    )
+                    .asset_type(app::AssetType::Image)
+                    .fit(MediaFit::Cover)
+                    .aspect(Some(THUMBNAIL_ASPECT))
+                    .presentation(presentation)
+                    .fill_container(),
+                )
+                .into_any_element()
         }
         None => div()
             .w_full()
-            .aspect_ratio(THUMBNAIL_ASPECT)
+            .h(preview_height)
+            .min_w_0()
+            .flex_shrink_0()
             .flex()
             .items_center()
             .justify_center()
@@ -1301,11 +1381,13 @@ fn library_card(
         )))
         .selected(selected)
         .w_full()
+        .min_h(height)
         .min_w_0()
-        .gap_1()
+        .gap(theme.style.space.control_gap)
         .child(preview)
         .child(
             typography(div().truncate(), TypographyRole::Body, size, cx)
+                .flex_shrink_0()
                 .text_color(theme.colors.text.primary)
                 .child(entry.name.clone()),
         )
@@ -1313,9 +1395,10 @@ fn library_card(
             h_flex()
                 .w_full()
                 .min_w_0()
+                .flex_shrink_0()
                 .items_center()
                 .justify_between()
-                .gap_1()
+                .gap(theme.style.space.control_gap)
                 .child(
                     typography(div().truncate(), TypographyRole::Caption, Size::Small, cx)
                         .text_color(theme.colors.text.muted)
@@ -1385,7 +1468,11 @@ impl Render for SemanticLibrary {
         let theme = cx.global::<AppTheme>().clone();
         let size = theme.style.default_size;
         let entries = Rc::new(self.visible_entries(cx));
-        let row_count = entries.len().div_ceil(GRID_COLUMNS);
+        let columns = self.grid_columns(cx);
+        let row_count = entries.len().div_ceil(columns);
+        let card_height = library_card_height(&theme);
+        let grid_gap = theme.style.space.section_gap;
+        let row_height = library_row_height(&theme);
         let scroll = self.scroll.clone();
         let panel = cx.entity();
         let selected = self.selection.clone();
@@ -1396,19 +1483,13 @@ impl Render for SemanticLibrary {
             .into_iter()
             .map(|value| {
                 let active = value == filter;
-                let mut button = action_button(
-                    SharedString::from(format!("semantic-library-filter-{}", filter_key(value))),
-                    true,
-                    cx,
-                )
-                .xsmall()
-                .label(value.label());
-                button = if active {
-                    button.secondary()
-                } else {
-                    button.ghost()
-                };
-                button
+                action_button(library_filter_id(value), true, cx)
+                    .xsmall()
+                    .ghost()
+                    .selected(active)
+                    .toggled(active)
+                    .flex_shrink_0()
+                    .label(value.label())
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.set_filter(value, cx);
                     }))
@@ -1691,13 +1772,14 @@ impl Render for SemanticLibrary {
                 .children(batch_rows)
                 .into_any_element()
         });
+        let empty_variant = library_empty_state_variant(has_entries);
         let empty_state = if has_entries {
             EmptyState::new(
                 "semantic-library-no-results",
                 Icon::new(concept(Concept::Search)),
                 t!("workspace.library.no_results"),
             )
-            .variant(EmptyStateVariant::Inline)
+            .variant(empty_variant)
             .description(t!("workspace.library.no_results_body"))
             .action(
                 action_button("semantic-library-clear-filters", true, cx)
@@ -1714,7 +1796,7 @@ impl Render for SemanticLibrary {
                 Icon::new(concept(Concept::AssetLibrary)),
                 t!("workspace.library.empty_title"),
             )
-            .variant(EmptyStateVariant::Inline)
+            .variant(empty_variant)
             .description(t!("workspace.library.empty_body"))
             .action(
                 h_flex()
@@ -1757,39 +1839,101 @@ impl Render for SemanticLibrary {
                 panel.update(cx, |library, cx| library.queue_images(&images, cx));
             }
         };
+        let grid_row = {
+            let entries = entries.clone();
+            let panel = panel.clone();
+            let selected = selected.clone();
+            let thumbnails = thumbnails.clone();
+            move |row: usize, window: &mut Window, cx: &mut App| -> AnyElement {
+                let start = row * columns;
+                let card_count =
+                    columns.saturating_sub(library_row_spacers(row, entries.len(), columns));
+                let cards = (0..columns)
+                    .map(|column| match entries.get(start + column) {
+                        Some(entry) if column < card_count => {
+                            let is_selected =
+                                selected.iter().any(|address| address == &entry.address);
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .min_h(card_height)
+                                .child(library_card(
+                                    entry,
+                                    is_selected,
+                                    card_height,
+                                    &thumbnails,
+                                    panel.clone(),
+                                    window,
+                                    cx,
+                                ))
+                                .into_any_element()
+                        }
+                        _ => div()
+                            .flex_1()
+                            .min_w_0()
+                            .min_h(card_height)
+                            .into_any_element(),
+                    })
+                    .collect::<Vec<_>>();
+                h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .min_h(row_height)
+                    .items_start()
+                    .pb(grid_gap)
+                    .gap(grid_gap)
+                    .children(cards)
+                    .into_any_element()
+            }
+        };
         v_flex()
             .id("semantic-library")
             .test_support()
             .size_full()
             .min_h_0()
-            .gap_2()
+            .pb(theme.style.space.panel_inset)
+            .gap(theme.style.space.section_gap)
             .child(
-                h_flex()
-                    .w_full()
-                    .items_center()
-                    .gap_1()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(SearchField::new(&self.search).with_size(Size::XSmall)),
-                    )
-                    .child(
-                        action_button("semantic-library-new", true, cx)
-                            .xsmall()
-                            .label(t!("workspace.library.new_entity"))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.begin_create(window, cx);
-                            })),
-                    ),
-            )
-            .child(
-                h_flex()
+                v_flex()
+                    .id("semantic-library-toolbar")
                     .w_full()
                     .min_w_0()
-                    .flex_wrap()
-                    .gap_1()
-                    .children(filter_buttons),
+                    .px(theme.style.space.panel_inset)
+                    .gap(theme.style.space.control_gap)
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .min_w_0()
+                            .items_center()
+                            .gap(theme.style.space.control_gap)
+                            .child(
+                                div()
+                                    .id(LIBRARY_SEARCH_ID)
+                                    .test_support()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(SearchField::new(&self.search).with_size(Size::XSmall)),
+                            )
+                            .child(
+                                action_button("semantic-library-new", true, cx)
+                                    .xsmall()
+                                    .primary()
+                                    .label(t!("workspace.library.new_entity"))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.begin_create(window, cx);
+                                    })),
+                            ),
+                    )
+                    .child(
+                        h_flex()
+                            .id("semantic-library-filters")
+                            .w_full()
+                            .min_w_0()
+                            .items_center()
+                            .flex_wrap()
+                            .gap(theme.style.space.control_gap)
+                            .children(filter_buttons),
+                    ),
             )
             .when_some(create_row, |library, row| library.child(row))
             .when_some(batch_panel, |library, panel| library.child(panel))
@@ -1844,59 +1988,55 @@ impl Render for SemanticLibrary {
                         }
                     }))
                     .when(row_count == 0, |list| {
-                        list.size_full()
-                            .items_center()
-                            .justify_center()
-                            .child(empty_state)
+                        list.items_center().justify_center().child(empty_state)
                     })
                     .when(row_count > 0, |list| {
                         list.child(
-                            uniform_list("semantic-library-rows", row_count, {
-                                let entries = entries.clone();
-                                let panel = panel.clone();
-                                let selected = selected.clone();
-                                let thumbnails = thumbnails.clone();
-                                move |range, window, cx| {
-                                    range
-                                        .map(|row| {
-                                            let start = row * GRID_COLUMNS;
-                                            let cards = (0..GRID_COLUMNS)
-                                                .filter_map(|column| {
-                                                    let index = start + column;
-                                                    entries.get(index).map(|entry| {
-                                                        let is_selected =
-                                                            selected.iter().any(|address| {
-                                                                address == &entry.address
-                                                            });
-                                                        div()
-                                                            .flex_1()
-                                                            .min_w_0()
-                                                            .child(library_card(
-                                                                entry,
-                                                                is_selected,
-                                                                &thumbnails,
-                                                                panel.clone(),
-                                                                window,
-                                                                cx,
-                                                            ))
-                                                            .into_any_element()
-                                                    })
-                                                })
-                                                .collect::<Vec<_>>();
-                                            h_flex()
-                                                .w_full()
-                                                .min_w_0()
-                                                .items_start()
-                                                .gap_2()
-                                                .children(cards)
-                                                .into_any_element()
-                                        })
-                                        .collect::<Vec<_>>()
-                                }
-                            })
-                            .track_scroll(&scroll)
-                            .flex_1()
-                            .min_h_0(),
+                            div()
+                                .id("semantic-library-grid-scroll")
+                                .test_support()
+                                .flex()
+                                .flex_col()
+                                .flex_1()
+                                .min_h_0()
+                                .px(theme.style.space.panel_inset)
+                                .pb(theme.style.space.panel_inset)
+                                .on_children_prepainted({
+                                    let panel = panel.downgrade();
+                                    move |bounds, window, cx| {
+                                        let Some(bounds) = bounds.first().copied() else {
+                                            return;
+                                        };
+                                        if bounds.size.width <= px(0.) {
+                                            return;
+                                        }
+                                        let Some(panel) = panel.upgrade() else {
+                                            return;
+                                        };
+                                        window.defer(cx, move |_window, cx| {
+                                            panel.update(cx, |library, cx| {
+                                                if library.grid_width != bounds.size.width {
+                                                    library.grid_width = bounds.size.width;
+                                                    cx.notify();
+                                                }
+                                            });
+                                        });
+                                    }
+                                })
+                                .child(
+                                    uniform_list(
+                                        "semantic-library-rows",
+                                        row_count,
+                                        move |range, window, cx| {
+                                            range
+                                                .map(|row| grid_row(row, window, cx))
+                                                .collect::<Vec<_>>()
+                                        },
+                                    )
+                                    .track_scroll(&scroll)
+                                    .flex_1()
+                                    .min_h_0(),
+                                ),
                         )
                     }),
             )
@@ -1909,7 +2049,7 @@ impl Render for SemanticLibrary {
                         .min_w_0()
                         .items_center()
                         .justify_between()
-                        .gap_1()
+                        .gap(theme.style.space.control_gap)
                         .child(
                             typography(div().truncate(), TypographyRole::Caption, Size::Small, cx)
                                 .text_color(theme.colors.text.muted)

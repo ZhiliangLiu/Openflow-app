@@ -3,14 +3,18 @@ use std::time::{Duration, Instant};
 
 use app::test_support::TestAppHarness;
 use app::{AppHandle, CreativeDefaults, NewSemanticProject, WorkspacePath};
-use gpui_kit::{AppContext as _, Entity, TestAppContext};
+use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::{AppContext as _, Entity, TestAppContext, px, size};
 use theme::{ThemePreference, ThemeRegistry};
 
+use ui::design::EmptyStateVariant;
 use ui::state::AppState;
 use ui::workspace::semantic_inspector::SemanticInspector;
 use ui::workspace::semantic_library::{
-    EntityCategory, LibraryEntryGroup, LibraryFilter, SemanticLibrary, SemanticLibraryEvent,
-    entries_from_snapshot, search_entries,
+    EntityCategory, LIBRARY_SEARCH_ID, LibraryEntryGroup, LibraryFilter, SemanticLibrary,
+    SemanticLibraryEvent, entries_from_snapshot, library_card_height, library_empty_state_variant,
+    library_filter_id, library_grid_columns, library_row_height, library_row_spacers,
+    search_entries,
 };
 
 const ENTITY_XML: &str = r#"<entity id="linxiao" kind="character" name="客栈">
@@ -651,5 +655,129 @@ fn quick_create_suffixes_an_existing_id(cx: &mut TestAppContext) {
     });
     let text = wait_for_file(&handle, &runtime, window, "entities/bakery-2.xml");
     assert!(text.contains("name=\"Bakery\""));
+    runtime.block_on(harness.shutdown()).expect("test shutdown");
+}
+
+#[test]
+fn grid_columns_follow_panel_width_and_last_rows_keep_column_width() {
+    let gap = px(12.);
+    assert_eq!(library_grid_columns(px(220.), gap), 2);
+    assert_eq!(library_grid_columns(px(300.), gap), 2);
+    assert_eq!(library_grid_columns(px(419.), gap), 2);
+    assert_eq!(library_grid_columns(px(420.), gap), 3);
+    assert_eq!(library_grid_columns(px(900.), gap), 3);
+    assert_eq!(library_row_spacers(0, 3, 2), 0);
+    assert_eq!(library_row_spacers(1, 3, 2), 1);
+    assert_eq!(library_row_spacers(0, 4, 2), 0);
+    assert_eq!(library_row_spacers(1, 4, 2), 0);
+    assert_eq!(library_row_spacers(1, 5, 3), 1);
+    assert_eq!(library_row_spacers(2, 7, 3), 2);
+}
+
+#[test]
+fn card_and_row_heights_are_whole_pixel_and_token_derived() {
+    let theme = ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None);
+    let card_height = library_card_height(&theme);
+    let row_height = library_row_height(&theme);
+    assert!(card_height > px(100.));
+    assert_eq!(card_height, card_height.ceil());
+    assert!(row_height > card_height);
+}
+
+#[test]
+fn empty_library_uses_the_page_empty_state() {
+    assert_eq!(library_empty_state_variant(false), EmptyStateVariant::Page);
+    assert_eq!(library_empty_state_variant(true), EmptyStateVariant::Inline);
+}
+
+#[test]
+fn filter_and_search_ids_stay_stable() {
+    assert_eq!(LIBRARY_SEARCH_ID, "semantic-library-search");
+    assert_eq!(
+        library_filter_id(LibraryFilter::All).to_string(),
+        "semantic-library-filter-all"
+    );
+    assert_eq!(
+        library_filter_id(LibraryFilter::OtherEntities).to_string(),
+        "semantic-library-filter-other-entities"
+    );
+    assert_eq!(
+        library_filter_id(LibraryFilter::GenerationNodes).to_string(),
+        "semantic-library-filter-generation-nodes"
+    );
+}
+
+#[gpui_kit::test]
+fn narrow_panel_keeps_equal_card_widths_and_deterministic_height(cx: &mut TestAppContext) {
+    let runtime = start_runtime();
+    let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+    let handle = harness.handle();
+    let directory = tempfile::tempdir().expect("project directory");
+    create_project(&handle, &runtime, directory.path());
+    for (id, kind) in [("alpha", "character"), ("beta", "location"), ("gamma", "prop")] {
+        write_entity(
+            &handle,
+            &runtime,
+            &format!("entities/{id}.xml"),
+            &format!(
+                "<entity id=\"{id}\" kind=\"{kind}\" name=\"{id}\"><variant id=\"default\" name=\"Base\"><desc /></variant></entity>"
+            ),
+        );
+    }
+    refresh(&handle, &runtime);
+    install_test_theme(cx);
+    let state = app_state(&handle, cx);
+    let (_library, window) =
+        cx.add_window_view(|window, cx| SemanticLibrary::new(state, window, cx));
+    window.simulate_resize(size(px(300.), px(700.)));
+    for _ in 0..3 {
+        window.update(|window, cx| window.render_frame(cx));
+        window.run_until_parked();
+    }
+    let cards = window.update(|window, _| {
+        ["alpha", "beta", "gamma"]
+            .into_iter()
+            .map(|address| window.find(format!("semantic-library-card-{address}")))
+            .collect::<Vec<_>>()
+    });
+    let width = cards[0].bounds().size.width;
+    let height = cards[0].bounds().size.height;
+    for card in &cards {
+        assert_eq!(card.bounds().size.width, width);
+        assert_eq!(card.bounds().size.height, height);
+    }
+    runtime.block_on(harness.shutdown()).expect("test shutdown");
+}
+
+#[gpui_kit::test]
+fn clear_filters_restores_all_entries_and_clears_the_search(cx: &mut TestAppContext) {
+    let runtime = start_runtime();
+    let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+    let handle = harness.handle();
+    let directory = tempfile::tempdir().expect("project directory");
+    create_project(&handle, &runtime, directory.path());
+    write_entity(&handle, &runtime, "entities/linxiao.xml", ENTITY_XML);
+    write_entity(
+        &handle,
+        &runtime,
+        "entities/inn.xml",
+        "<entity id=\"inn\" kind=\"location\" name=\"Inn\"><variant id=\"default\" name=\"Night\"><desc /></variant></entity>",
+    );
+    refresh(&handle, &runtime);
+    install_test_theme(cx);
+    let state = app_state(&handle, cx);
+    let (library, window) =
+        cx.add_window_view(|window, cx| SemanticLibrary::new(state, window, cx));
+    window.update(|window, cx| {
+        library.update(cx, |library, cx| {
+            library.set_filter(LibraryFilter::Characters, cx);
+            library.set_query("zzzz-no-match", window, cx);
+            assert!(library.visible_entries(cx).is_empty());
+            assert_eq!(library.filter(), LibraryFilter::Characters);
+            library.clear_filters(window, cx);
+            assert_eq!(library.filter(), LibraryFilter::All);
+            assert_eq!(library.visible_entries(cx).len(), 2);
+        });
+    });
     runtime.block_on(harness.shutdown()).expect("test shutdown");
 }
