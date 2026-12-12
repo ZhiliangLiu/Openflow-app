@@ -26,10 +26,10 @@ pub use compiler::{
 };
 pub use contracts::*;
 pub use creative_ops::{
-    BudgetPolicy, BudgetStatus, CanvasSelectionPrompt, ContactSheetEntry, ContinuityIssue,
-    ContinuityIssueKind, ContinuityProbeMetrics, ContinuityReport, ContinuityThresholds,
-    EntityContactSheet, ProjectBudgetLedger, SpendCategory, SpendEntry, build_entity_contact_sheet,
-    evaluate_continuity,
+    BudgetPolicy, BudgetStatus, CanvasSelectionPrompt, ContactSheetEntry, ContinuityCheck,
+    ContinuityIssue, ContinuityIssueKind, ContinuityProbeMetrics, ContinuityReport,
+    ContinuityThresholds, EntityContactSheet, ProjectBudgetLedger, SpendCategory, SpendEntry,
+    build_entity_contact_sheet, evaluate_continuity,
 };
 pub use graph::{DependencyGraph, Freshness, RunLayers, SkipReason, SkippedNode, plan_run};
 pub use language::{

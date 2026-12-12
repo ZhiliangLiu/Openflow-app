@@ -546,9 +546,13 @@ impl StoredSemanticCandidate {
             _ => CandidateTakePreview::media(self.media_type, self.mime_type.clone(), self.size),
         };
         let created_at_milliseconds = u64::try_from(self.created_at_milliseconds).unwrap_or(0);
+        let is_text = matches!(&preview, CandidateTakePreview::Text { .. });
         let mut take =
             CandidateTake::new(id, project.clone(), node, preview, created_at_milliseconds)
                 .with_trash_expiry(self.expires_at_milliseconds);
+        if !is_text {
+            take = take.with_media_path(self.path.clone());
+        }
         if let Some(cost_price) = &self.cost_price {
             take = take.with_cost(CandidateCost::new(self.cost_total, cost_price.clone()));
         }

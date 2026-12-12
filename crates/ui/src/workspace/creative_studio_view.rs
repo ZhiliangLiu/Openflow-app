@@ -1,6 +1,7 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use app::NleExportFormat;
+use app::{AssetType, NleExportFormat, WorkspacePath};
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -8,26 +9,37 @@ use gpui_kit::component::{Selectable as _, Sizable as _, Size as ControlSize};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use project_model::{
-    AnnotationCategory, BudgetStatus, ProjectBudgetLedger, SemanticSnapshot, ShotSourceKind,
-    TakeDecision,
+    AnnotationCategory, BudgetStatus, ContinuityCheck, ContinuityIssue, ContinuityIssueKind,
+    ContinuityReport, LightboxTake, ProjectBudgetLedger, SemanticSnapshot, ShotSourceKind,
+    SubgraphRecipe, TakeDecision,
 };
 use rust_i18n::t;
 use theme::{AppTheme, TypographyRole};
 
 use crate::design::icons::{Concept, concept};
+use crate::design::media::frame::{MediaFit, MediaFrame, MediaSource, MediaState};
 use crate::design::{
     EmptyState, EmptyStateVariant, InlineAlert, ScrollRegion, StatusBadge, StatusTone, Surface,
     SurfaceVariant, action_button, icon_button, input_style, typography,
 };
 use crate::format;
-use crate::workspace::creative_studio::{CreativeStudioDrawer, CreativeStudioState};
+use crate::workspace::creative_studio::{
+    CreativeStudioDrawer, CreativeStudioState, media_asset_type,
+};
+
+const LIGHTBOX_MEDIA_ASPECT: f32 = 16.0 / 9.0;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CreativeStudioEvent {
     CloseDrawer,
     InlinePromptClosed,
+    DrawerOpened(CreativeStudioDrawer),
     ExportRoughCut(NleExportFormat),
     RenderRoughCutPreview,
+    OpenTakeMedia {
+        label: String,
+        path: String,
+    },
     AdoptTake {
         node_id: String,
         take_id: String,
@@ -40,11 +52,14 @@ pub enum CreativeStudioEvent {
     RerunStaleUnlockedNodes,
     InstantiateRecipe {
         recipe_id: String,
+        params: BTreeMap<String, String>,
     },
     RunContinuityCheck {
         node_id: String,
         take_id: String,
         media_path: String,
+        reference_media_path: Option<String>,
+        expected_aspect_ratio: Option<(u32, u32)>,
         reference_entity: Option<String>,
     },
     SynthesizeScratchAudio,
@@ -58,6 +73,8 @@ pub struct CreativeStudioPanel {
     state: CreativeStudioState,
     inline_prompt_input: Entity<InputState>,
     pin_to_fix_input: Entity<InputState>,
+    recipe_inputs: BTreeMap<String, Entity<InputState>>,
+    recipe_subscriptions: Vec<Subscription>,
     inline_prompt_snapshot: Option<Arc<SemanticSnapshot>>,
     reset_inputs: bool,
     focus_handle: FocusHandle,
@@ -108,6 +125,8 @@ impl CreativeStudioPanel {
             state: CreativeStudioState::new(),
             inline_prompt_input,
             pin_to_fix_input,
+            recipe_inputs: BTreeMap::new(),
+            recipe_subscriptions: Vec::new(),
             inline_prompt_snapshot: None,
             reset_inputs: false,
             focus_handle: cx.focus_handle().tab_stop(true),
@@ -128,11 +147,17 @@ impl CreativeStudioPanel {
         cx.notify();
     }
 
+    pub fn request_drawer(&mut self, drawer: CreativeStudioDrawer, cx: &mut Context<Self>) {
+        self.state.active_drawer = drawer;
+        cx.emit(CreativeStudioEvent::DrawerOpened(drawer));
+        cx.notify();
+    }
+
     pub fn toggle_drawer(&mut self, drawer: CreativeStudioDrawer, cx: &mut Context<Self>) {
         if self.state.active_drawer == drawer {
             self.state.active_drawer = CreativeStudioDrawer::Closed;
         } else {
-            self.state.active_drawer = drawer;
+            self.request_drawer(drawer, cx);
         }
         cx.notify();
     }
@@ -143,6 +168,8 @@ impl CreativeStudioPanel {
 
     pub fn reset_project_state(&mut self, cx: &mut Context<Self>) {
         self.state = CreativeStudioState::new();
+        self.recipe_inputs.clear();
+        self.recipe_subscriptions.clear();
         self.inline_prompt_snapshot = None;
         self.reset_inputs = true;
         cx.notify();
@@ -151,12 +178,110 @@ impl CreativeStudioPanel {
     pub fn set_project_studio_state(
         &mut self,
         ledger: ProjectBudgetLedger,
-        recipes: Vec<project_model::SubgraphRecipe>,
+        recipes: Vec<SubgraphRecipe>,
         cx: &mut Context<Self>,
     ) {
         self.state.budget_ledger = ledger;
         self.state.subgraph_recipes = recipes;
+        if let Some(active) = self.state.active_recipe.clone()
+            && !self
+                .state
+                .subgraph_recipes
+                .iter()
+                .any(|recipe| recipe.id == active)
+        {
+            self.state.active_recipe = None;
+            self.state.recipe_param_values.clear();
+            self.state.recipe_issues.clear();
+            self.recipe_inputs.clear();
+            self.recipe_subscriptions.clear();
+        }
         cx.notify();
+    }
+
+    pub fn configure_recipe(
+        &mut self,
+        recipe_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(recipe) = self
+            .state
+            .subgraph_recipes
+            .iter()
+            .find(|recipe| recipe.id == recipe_id)
+            .cloned()
+        else {
+            return;
+        };
+        self.state.select_recipe(&recipe);
+        self.recipe_inputs.clear();
+        self.recipe_subscriptions.clear();
+        for param in &recipe.params {
+            let default = self
+                .state
+                .recipe_param_values
+                .get(&param.key)
+                .cloned()
+                .unwrap_or_default();
+            let input = cx.new(|cx| {
+                InputState::new(window, cx)
+                    .default_value(default)
+                    .placeholder(param.label.clone())
+            });
+            let key = param.key.clone();
+            let source = input.clone();
+            self.recipe_subscriptions.push(cx.subscribe_in(
+                &input,
+                window,
+                move |this, _, event: &InputEvent, _, cx| match event {
+                    InputEvent::Change => {
+                        this.state
+                            .recipe_param_values
+                            .insert(key.clone(), source.read(cx).value().to_string());
+                        this.state.recipe_issues.clear();
+                        cx.notify();
+                    }
+                    InputEvent::PressEnter { .. } | InputEvent::Focus | InputEvent::Blur => {
+                        cx.notify()
+                    }
+                },
+            ));
+            self.recipe_inputs.insert(param.key.clone(), input);
+        }
+        cx.notify();
+    }
+
+    pub fn set_recipe_param(
+        &mut self,
+        key: &str,
+        value: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(input) = self.recipe_inputs.get(key) {
+            input.update(cx, |input, cx| input.set_value(value, window, cx));
+        }
+        self.state
+            .recipe_param_values
+            .insert(key.to_owned(), value.to_owned());
+        cx.notify();
+    }
+
+    fn recipe_issue_message(
+        &self,
+        issue: &crate::workspace::creative_studio::RecipeValidationIssue,
+    ) -> String {
+        let field = issue.param.clone().unwrap_or_default();
+        match issue.code.as_str() {
+            "project_model.recipe.missing_param" => {
+                t!("studio.recipes.error.missing_param", field = field).to_string()
+            }
+            "project_model.recipe.invalid_choice" => {
+                t!("studio.recipes.error.invalid_choice", field = field).to_string()
+            }
+            _ => crate::i18n::localize_code(&issue.code, &serde_json::Map::new()),
+        }
     }
 
     pub fn open_inline_prompt_for_selection(
@@ -428,7 +553,7 @@ impl CreativeStudioPanel {
                     .selected(selected)
                     .with_size(ControlSize::Small)
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        this.open_drawer(drawer, cx);
+                        this.request_drawer(drawer, cx);
                         this.focus(window, cx);
                     })),
             );
@@ -448,6 +573,15 @@ impl CreativeStudioPanel {
             .variant(EmptyStateVariant::Inline)
             .into_any_element();
         };
+        if tl.shots.is_empty() {
+            return EmptyState::new(
+                "studio-rough-cut-empty",
+                concept(Concept::Video),
+                t!("studio.rough_cut.empty").to_string(),
+            )
+            .variant(EmptyStateVariant::Inline)
+            .into_any_element();
+        }
 
         let coverage_pct = (tl.adopted_video_coverage() * 100.0).round() as u32;
         let total_secs = format::media_duration(duration_from_milliseconds(tl.total_duration_ms));
@@ -662,6 +796,15 @@ impl CreativeStudioPanel {
     fn render_lightbox(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.global::<AppTheme>();
         let space = theme.style.space.clone();
+        if self.state.lightbox.is_none() && self.state.lightbox_loading {
+            return EmptyState::new(
+                "studio-lightbox-loading",
+                concept(Concept::AssetLibrary),
+                t!("studio.lightbox.loading").to_string(),
+            )
+            .variant(EmptyStateVariant::Inline)
+            .into_any_element();
+        }
         let Some(session) = self.state.lightbox.as_ref() else {
             return EmptyState::new(
                 "studio-lightbox-empty",
@@ -671,7 +814,18 @@ impl CreativeStudioPanel {
             .variant(EmptyStateVariant::Inline)
             .into_any_element();
         };
+        if session.takes.is_empty() {
+            return EmptyState::new(
+                "studio-lightbox-empty",
+                concept(Concept::AssetLibrary),
+                t!("studio.lightbox.empty").to_string(),
+            )
+            .variant(EmptyStateVariant::Inline)
+            .into_any_element();
+        }
 
+        let adoption_in_flight = self.state.adoption_in_flight.clone();
+        let adoption_error = self.state.adoption_error.clone();
         let mut cards = v_flex().w_full().gap(space.control_gap);
         for (idx, take) in session.takes.iter().enumerate() {
             let (tone, status_label) = match take.decision {
@@ -693,8 +847,19 @@ impl CreativeStudioPanel {
                 ),
             };
             let is_active = idx == session.active_index;
-            let can_adopt = take.decision != TakeDecision::Adopted;
+            let in_flight = adoption_in_flight.as_deref() == Some(take.take_id.as_str());
+            let can_adopt = take.decision != TakeDecision::Adopted && !in_flight;
+            let adopt_label = if in_flight {
+                t!("studio.lightbox.adopting").to_string()
+            } else {
+                t!("studio.lightbox.adopt").to_string()
+            };
             let node_id = session.node_id.clone();
+            let take_id = take.take_id.clone();
+            let (media_source, asset_type, can_open_media) = lightbox_media_source(take);
+            let media_id = SharedString::from(format!("lightbox-media-{}", take.take_id));
+            let preview_label = take.label.clone();
+            let preview_path = take.media_path.clone();
 
             cards = cards.child(
                 Surface::new()
@@ -705,64 +870,101 @@ impl CreativeStudioPanel {
                     })
                     .padding(space.control_gap)
                     .child(
-                        h_flex()
+                        v_flex()
                             .w_full()
-                            .items_center()
-                            .justify_between()
                             .gap(space.control_gap)
                             .child(
-                                v_flex()
-                                    .gap(space.control_gap)
-                                    .child(typography(
-                                        div().child(format!("[{}] {}", idx + 1, take.label)),
-                                        TypographyRole::Body,
-                                        ControlSize::Medium,
-                                        cx,
-                                    ))
-                                    .child(typography(
-                                        div().child(format!(
-                                            "{} · {}",
-                                            take.media_path,
-                                            t!(
-                                                "studio.lightbox.annotations",
-                                                count = take.annotations.len()
-                                            )
-                                        )),
-                                        TypographyRole::Caption,
-                                        ControlSize::Small,
-                                        cx,
-                                    )),
+                                MediaFrame::new(media_id, media_source)
+                                    .asset_type(asset_type)
+                                    .fit(MediaFit::Cover)
+                                    .aspect(Some(LIGHTBOX_MEDIA_ASPECT)),
                             )
                             .child(
                                 h_flex()
+                                    .w_full()
                                     .items_center()
+                                    .justify_between()
                                     .gap(space.control_gap)
-                                    .child(StatusBadge::new(tone, status_label))
                                     .child(
-                                        action_button(
-                                            SharedString::from(format!("lightbox-adopt-{idx}")),
-                                            can_adopt,
-                                            cx,
-                                        )
-                                        .label(t!("studio.lightbox.adopt").to_string())
-                                        .primary()
-                                        .with_size(ControlSize::XSmall)
-                                        .on_click(
-                                            cx.listener(move |this, _, _, cx| {
-                                                if !can_adopt {
-                                                    return;
-                                                }
-                                                if let Some(adopted_take_id) =
-                                                    this.state.adopt_lightbox_slot(idx)
-                                                {
+                                        v_flex()
+                                            .gap(space.control_gap)
+                                            .child(typography(
+                                                div().child(format!(
+                                                    "[{}] {}",
+                                                    idx + 1,
+                                                    take.label
+                                                )),
+                                                TypographyRole::Body,
+                                                ControlSize::Medium,
+                                                cx,
+                                            ))
+                                            .child(typography(
+                                                div().child(format!(
+                                                    "{} · {}",
+                                                    take.media_path,
+                                                    t!(
+                                                        "studio.lightbox.annotations",
+                                                        count = take.annotations.len()
+                                                    )
+                                                )),
+                                                TypographyRole::Caption,
+                                                ControlSize::Small,
+                                                cx,
+                                            )),
+                                    )
+                                    .child(
+                                        h_flex()
+                                            .items_center()
+                                            .gap(space.control_gap)
+                                            .child(StatusBadge::new(tone, status_label))
+                                            .when(can_open_media, |row| {
+                                                row.child(
+                                                    action_button(
+                                                        SharedString::from(format!(
+                                                            "lightbox-open-{}",
+                                                            take.take_id
+                                                        )),
+                                                        true,
+                                                        cx,
+                                                    )
+                                                    .label(
+                                                        t!("studio.lightbox.open_preview")
+                                                            .to_string(),
+                                                    )
+                                                    .ghost()
+                                                    .with_size(ControlSize::XSmall)
+                                                    .on_click(cx.listener(move |_, _, _, cx| {
+                                                        cx.emit(
+                                                            CreativeStudioEvent::OpenTakeMedia {
+                                                                label: preview_label.clone(),
+                                                                path: preview_path.clone(),
+                                                            },
+                                                        );
+                                                    })),
+                                                )
+                                            })
+                                            .child(
+                                                action_button(
+                                                    SharedString::from(format!(
+                                                        "lightbox-adopt-{}",
+                                                        take.take_id
+                                                    )),
+                                                    can_adopt,
+                                                    cx,
+                                                )
+                                                .label(adopt_label.clone())
+                                                .primary()
+                                                .with_size(ControlSize::XSmall)
+                                                .on_click(cx.listener(move |_, _, _, cx| {
+                                                    if !can_adopt {
+                                                        return;
+                                                    }
                                                     cx.emit(CreativeStudioEvent::AdoptTake {
                                                         node_id: node_id.clone(),
-                                                        take_id: adopted_take_id,
+                                                        take_id: take_id.clone(),
                                                     });
-                                                }
-                                                cx.notify();
-                                            }),
-                                        ),
+                                                })),
+                                            ),
                                     ),
                             ),
                     ),
@@ -800,6 +1002,7 @@ impl CreativeStudioPanel {
         }
 
         let (zone_col, zone_row) = self.state.pin_to_fix_zone;
+        let continuity_context = self.state.continuity_context.clone();
         let has_annotations = active_take
             .as_ref()
             .is_some_and(|take| !take.annotations.is_empty());
@@ -873,6 +1076,7 @@ impl CreativeStudioPanel {
                             })
                             .when_some(active_take.clone(), |el, take| {
                                 let node_id = active_node_id.clone();
+                                let continuity_context = continuity_context.clone();
                                 el.child(
                                     action_button("lightbox-continuity-check", true, cx)
                                         .label(t!("studio.lightbox.continuity.run").to_string())
@@ -883,31 +1087,88 @@ impl CreativeStudioPanel {
                                                 node_id: node_id.clone(),
                                                 take_id: take.take_id.clone(),
                                                 media_path: take.media_path.clone(),
-                                                reference_entity: None,
+                                                reference_media_path: continuity_context
+                                                    .reference_media_path
+                                                    .clone(),
+                                                expected_aspect_ratio: continuity_context
+                                                    .expected_aspect_ratio,
+                                                reference_entity: continuity_context
+                                                    .reference_entity
+                                                    .clone(),
                                             });
                                         })),
                                 )
                             }),
                     )
                     .when_some(active_report, |el, report| {
-                        let (tone, label) = if report.passed {
-                            (
-                                StatusTone::Success,
-                                t!("studio.lightbox.continuity.passed").to_string(),
-                            )
-                        } else {
-                            (
-                                StatusTone::Warning,
-                                t!(
-                                    "studio.lightbox.continuity.issues",
-                                    count = report.issues.len()
-                                )
-                                .to_string(),
-                            )
-                        };
-                        el.child(StatusBadge::new(tone, label))
+                        el.child(render_continuity_report(&report, cx))
                     }),
             );
+
+        let fps = self
+            .state
+            .rough_cut
+            .as_ref()
+            .map(|timeline| timeline.fps)
+            .unwrap_or(24);
+        let playing = session.synced_playing;
+        let active_media = session.active_take().and_then(|take| {
+            (!take.media_path.is_empty()).then(|| (take.label.clone(), take.media_path.clone()))
+        });
+        let playhead = format::media_duration(duration_from_milliseconds(session.playhead_ms));
+        let transport = h_flex()
+            .w_full()
+            .items_center()
+            .gap(space.control_gap)
+            .child(
+                action_button("lightbox-toggle-play", true, cx)
+                    .label(if playing {
+                        t!("studio.lightbox.pause").to_string()
+                    } else {
+                        t!("studio.lightbox.play").to_string()
+                    })
+                    .outline()
+                    .with_size(ControlSize::XSmall)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let was_playing = this
+                            .state
+                            .lightbox
+                            .as_ref()
+                            .is_some_and(|session| session.synced_playing);
+                        this.state.handle_lightbox_key("space", fps);
+                        if !was_playing && let Some((label, path)) = active_media.clone() {
+                            cx.emit(CreativeStudioEvent::OpenTakeMedia { label, path });
+                        }
+                        cx.notify();
+                    })),
+            )
+            .child(
+                action_button("lightbox-step-back", true, cx)
+                    .label(t!("studio.lightbox.step_back").to_string())
+                    .ghost()
+                    .with_size(ControlSize::XSmall)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.state.handle_lightbox_key(",", fps);
+                        cx.notify();
+                    })),
+            )
+            .child(
+                action_button("lightbox-step-forward", true, cx)
+                    .label(t!("studio.lightbox.step_forward").to_string())
+                    .ghost()
+                    .with_size(ControlSize::XSmall)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.state.handle_lightbox_key(".", fps);
+                        cx.notify();
+                    })),
+            )
+            .child(typography(
+                div().child(t!("studio.lightbox.playhead", position = playhead)),
+                TypographyRole::Caption,
+                ControlSize::Small,
+                cx,
+            ));
+        let retry_node_id = session.node_id.clone();
 
         v_flex()
             .w_full()
@@ -919,7 +1180,31 @@ impl CreativeStudioPanel {
                 ControlSize::Small,
                 cx,
             ))
+            .child(transport)
             .child(cards)
+            .when_some(adoption_error, |el, (failed_take_id, message)| {
+                el.child(
+                    v_flex()
+                        .w_full()
+                        .gap(space.control_gap)
+                        .child(
+                            InlineAlert::new("studio-adopt-error", message)
+                                .tone(StatusTone::Danger),
+                        )
+                        .child(
+                            action_button("lightbox-adopt-retry", true, cx)
+                                .label(t!("studio.lightbox.retry").to_string())
+                                .outline()
+                                .with_size(ControlSize::XSmall)
+                                .on_click(cx.listener(move |_, _, _, cx| {
+                                    cx.emit(CreativeStudioEvent::AdoptTake {
+                                        node_id: retry_node_id.clone(),
+                                        take_id: failed_take_id.clone(),
+                                    });
+                                })),
+                        ),
+                )
+            })
             .child(pin_section)
             .into_any_element()
     }
@@ -1402,11 +1687,27 @@ impl CreativeStudioPanel {
         let mut list = v_flex().w_full().gap(space.control_gap);
         for recipe in &self.state.subgraph_recipes {
             let recipe_id = recipe.id.clone();
-            list = list.child(
-                Surface::new()
-                    .variant(SurfaceVariant::Card)
-                    .padding(space.control_gap)
-                    .child(
+            let is_active = self.state.active_recipe.as_deref() == Some(recipe.id.as_str());
+            let has_params = !recipe.params.is_empty();
+            let can_instantiate = is_active || !has_params;
+            let configure_id = recipe_id.clone();
+            let apply_id = recipe_id.clone();
+            let general_issues: Vec<String> = self
+                .state
+                .recipe_issues
+                .iter()
+                .filter(|issue| issue.param.is_none())
+                .map(|issue| self.recipe_issue_message(issue))
+                .collect();
+            let mut card = Surface::new()
+                .variant(if is_active {
+                    SurfaceVariant::Raised
+                } else {
+                    SurfaceVariant::Card
+                })
+                .padding(space.control_gap)
+                .child(
+                    v_flex().w_full().gap(space.control_gap).child(
                         h_flex()
                             .w_full()
                             .items_center()
@@ -1433,24 +1734,74 @@ impl CreativeStudioPanel {
                                     )),
                             )
                             .child(
-                                action_button(
-                                    SharedString::from(format!("recipe-apply-{recipe_id}")),
-                                    true,
-                                    cx,
-                                )
-                                .label(t!("studio.recipes.instantiate").to_string())
-                                .primary()
-                                .with_size(ControlSize::XSmall)
-                                .on_click(cx.listener(
-                                    move |_, _, _, cx| {
-                                        cx.emit(CreativeStudioEvent::InstantiateRecipe {
-                                            recipe_id: recipe_id.clone(),
-                                        });
-                                    },
-                                )),
+                                h_flex()
+                                    .items_center()
+                                    .gap(space.control_gap)
+                                    .when(is_active, |row| {
+                                        row.child(StatusBadge::new(
+                                            StatusTone::Running,
+                                            t!("studio.recipes.configured").to_string(),
+                                        ))
+                                    })
+                                    .child(
+                                        action_button(
+                                            SharedString::from(format!(
+                                                "recipe-configure-{configure_id}"
+                                            )),
+                                            true,
+                                            cx,
+                                        )
+                                        .label(t!("studio.recipes.configure").to_string())
+                                        .outline()
+                                        .with_size(ControlSize::XSmall)
+                                        .on_click(
+                                            cx.listener(move |this, _, window, cx| {
+                                                this.configure_recipe(&configure_id, window, cx);
+                                            }),
+                                        ),
+                                    )
+                                    .child(
+                                        action_button(
+                                            SharedString::from(format!("recipe-apply-{apply_id}")),
+                                            can_instantiate,
+                                            cx,
+                                        )
+                                        .label(t!("studio.recipes.instantiate").to_string())
+                                        .primary()
+                                        .with_size(ControlSize::XSmall)
+                                        .when(!can_instantiate, |button| {
+                                            button.tooltip(
+                                                t!("studio.recipes.configure_hint").to_string(),
+                                            )
+                                        })
+                                        .on_click(
+                                            cx.listener(move |this, _, _, cx| {
+                                                let params = this.state.recipe_params();
+                                                this.state.recipe_issues.clear();
+                                                cx.emit(CreativeStudioEvent::InstantiateRecipe {
+                                                    recipe_id: apply_id.clone(),
+                                                    params,
+                                                });
+                                                cx.notify();
+                                            }),
+                                        ),
+                                    ),
                             ),
                     ),
-            );
+                )
+                .when(is_active && has_params, |card| {
+                    card.child(self.render_recipe_params(recipe, cx))
+                });
+            for (index, message) in general_issues.into_iter().enumerate() {
+                card = card.child(
+                    InlineAlert::new(
+                        SharedString::from(format!("recipe-issue-{recipe_id}-{index}")),
+                        message,
+                    )
+                    .tone(StatusTone::Danger),
+                );
+            }
+            list = list.child(card);
         }
 
         v_flex()
@@ -1459,6 +1810,69 @@ impl CreativeStudioPanel {
             .p(space.panel_padding)
             .child(list)
             .into_any_element()
+    }
+
+    fn render_recipe_params(&self, recipe: &SubgraphRecipe, cx: &mut Context<Self>) -> AnyElement {
+        let space = cx.global::<AppTheme>().style.space.clone();
+        let mut form = v_flex().w_full().gap(space.control_gap).child(typography(
+            div().child(t!("studio.recipes.params_title").to_string()),
+            TypographyRole::Eyebrow,
+            ControlSize::Small,
+            cx,
+        ));
+        for param in &recipe.params {
+            let mut field = v_flex().w_full().gap(space.control_gap).child(
+                h_flex()
+                    .items_center()
+                    .gap(space.control_gap)
+                    .child(typography(
+                        div().child(param.label.clone()),
+                        TypographyRole::Caption,
+                        ControlSize::Small,
+                        cx,
+                    ))
+                    .when(param.required, |row| {
+                        row.child(StatusBadge::new(
+                            StatusTone::Neutral,
+                            t!("studio.recipes.required").to_string(),
+                        ))
+                    }),
+            );
+            if let Some(input) = self.recipe_inputs.get(&param.key) {
+                field = field.child(
+                    div()
+                        .id(ElementId::Name(
+                            format!("recipe-param-{}", param.key).into(),
+                        ))
+                        .w_full()
+                        .child(Input::new(input).small()),
+                );
+            }
+            if !param.choices.is_empty() {
+                field = field.child(typography(
+                    div().child(param.choices.join(" · ")),
+                    TypographyRole::Caption,
+                    ControlSize::Small,
+                    cx,
+                ));
+            }
+            if let Some(issue) = self
+                .state
+                .recipe_issues
+                .iter()
+                .find(|issue| issue.param.as_deref() == Some(param.key.as_str()))
+            {
+                field = field.child(
+                    InlineAlert::new(
+                        SharedString::from(format!("recipe-param-error-{}", param.key)),
+                        self.recipe_issue_message(issue),
+                    )
+                    .tone(StatusTone::Danger),
+                );
+            }
+            form = form.child(field);
+        }
+        form.into_any_element()
     }
 
     fn render_script_canvas_sync(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -1535,6 +1949,134 @@ impl CreativeStudioPanel {
     }
 }
 
+fn lightbox_media_source(take: &LightboxTake) -> (MediaSource, AssetType, bool) {
+    let Ok(path) = WorkspacePath::parse(&take.media_path) else {
+        return (
+            MediaSource::Placeholder(MediaState::Missing),
+            AssetType::Other,
+            false,
+        );
+    };
+    if path.as_str().is_empty() {
+        return (
+            MediaSource::Placeholder(MediaState::Missing),
+            AssetType::Other,
+            false,
+        );
+    }
+    let asset_type = media_asset_type(path.as_str());
+    let can_open = matches!(
+        asset_type,
+        AssetType::Image | AssetType::Video | AssetType::Audio
+    );
+    (MediaSource::ProjectFile(path), asset_type, can_open)
+}
+
+fn continuity_issue_key(kind: ContinuityIssueKind) -> &'static str {
+    match kind {
+        ContinuityIssueKind::UpperRegionColorDrift => {
+            "studio.lightbox.continuity.issue.upper_region_color_drift"
+        }
+        ContinuityIssueKind::LowerRegionColorMismatch => {
+            "studio.lightbox.continuity.issue.lower_region_color_mismatch"
+        }
+        ContinuityIssueKind::LightingJump => "studio.lightbox.continuity.issue.lighting_jump",
+        ContinuityIssueKind::AspectRatioMismatch => {
+            "studio.lightbox.continuity.issue.aspect_ratio_mismatch"
+        }
+        ContinuityIssueKind::BlackFrameDetected => "studio.lightbox.continuity.issue.black_frame",
+        ContinuityIssueKind::AudioClipping => "studio.lightbox.continuity.issue.audio_clipping",
+        _ => "studio.lightbox.continuity.issue.other",
+    }
+}
+
+fn continuity_check_key(check: ContinuityCheck) -> &'static str {
+    match check {
+        ContinuityCheck::VisualReference => "studio.lightbox.continuity.unchecked.visual_reference",
+        ContinuityCheck::AspectRatio => "studio.lightbox.continuity.unchecked.aspect_ratio",
+        ContinuityCheck::BlackFrames => "studio.lightbox.continuity.unchecked.black_frames",
+        ContinuityCheck::AudioLevel => "studio.lightbox.continuity.unchecked.audio_level",
+        _ => "studio.lightbox.continuity.unchecked.other",
+    }
+}
+
+fn continuity_issue_percent(issue: &ContinuityIssue) -> String {
+    let normalized = match issue.kind {
+        ContinuityIssueKind::UpperRegionColorDrift
+        | ContinuityIssueKind::LowerRegionColorMismatch => 1.0 - issue.score,
+        _ => issue.score,
+    };
+    format::percentage((normalized.clamp(0.0, 1.0) * 100.0).round() as u32)
+}
+
+fn render_continuity_report(
+    report: &ContinuityReport,
+    cx: &mut Context<CreativeStudioPanel>,
+) -> AnyElement {
+    let space = cx.global::<AppTheme>().style.space.clone();
+    let (tone, label) = if !report.issues.is_empty() {
+        let tone = if report.issues.iter().any(|issue| issue.severity == "error") {
+            StatusTone::Danger
+        } else {
+            StatusTone::Warning
+        };
+        (
+            tone,
+            t!(
+                "studio.lightbox.continuity.issues",
+                count = report.issues.len()
+            )
+            .to_string(),
+        )
+    } else if !report.unchecked.is_empty() {
+        (
+            StatusTone::Neutral,
+            t!("studio.lightbox.continuity.incomplete").to_string(),
+        )
+    } else {
+        (
+            StatusTone::Success,
+            t!("studio.lightbox.continuity.passed").to_string(),
+        )
+    };
+    let mut body = v_flex()
+        .w_full()
+        .gap(space.control_gap)
+        .child(StatusBadge::new(tone, label));
+    for issue in &report.issues {
+        let key = continuity_issue_key(issue.kind);
+        let percent = continuity_issue_percent(issue);
+        body = body.child(typography(
+            div().child(t!(key, percent = percent)),
+            TypographyRole::Caption,
+            ControlSize::Small,
+            cx,
+        ));
+        if let Some(entity) = issue.reference_entity.as_deref() {
+            body = body.child(typography(
+                div().child(t!("studio.lightbox.continuity.reference", entity = entity)),
+                TypographyRole::Caption,
+                ControlSize::Small,
+                cx,
+            ));
+        }
+    }
+    for check in &report.unchecked {
+        let key = continuity_check_key(*check);
+        body = body.child(typography(
+            div().child(t!(key)),
+            TypographyRole::Caption,
+            ControlSize::Small,
+            cx,
+        ));
+    }
+    Surface::new()
+        .variant(SurfaceVariant::Inset)
+        .padding(space.control_gap)
+        .child(body)
+        .into_any_element()
+}
+
 fn duration_from_milliseconds(milliseconds: u64) -> std::time::Duration {
     std::time::Duration::new(
         milliseconds / 1000,
@@ -1581,21 +2123,21 @@ impl CreativeStudioPanel {
             .as_ref()
             .map(|timeline| timeline.fps)
             .unwrap_or(24);
-        let adopted = if matches!(key, "enter" | "Enter") {
-            self.state.lightbox.as_ref().and_then(|session| {
+        if matches!(key, "enter" | "Enter") {
+            if let Some((node_id, take_id)) = self.state.lightbox.as_ref().and_then(|session| {
                 let take = session.active_take()?;
                 if take.decision == TakeDecision::Adopted {
                     return None;
                 }
                 Some((session.node_id.clone(), take.take_id.clone()))
-            })
-        } else {
-            None
-        };
-        self.state.handle_lightbox_key(key, fps);
-        if let Some((node_id, take_id)) = adopted {
-            cx.emit(CreativeStudioEvent::AdoptTake { node_id, take_id });
+            }) {
+                cx.emit(CreativeStudioEvent::AdoptTake { node_id, take_id });
+                cx.stop_propagation();
+                cx.notify();
+            }
+            return;
         }
+        self.state.handle_lightbox_key(key, fps);
         cx.stop_propagation();
         cx.notify();
     }
@@ -1675,5 +2217,51 @@ impl Render for CreativeStudioPanel {
             )
             .child(ScrollRegion::new("creative-studio-scroll").child(body))
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn take(media_path: &str) -> LightboxTake {
+        LightboxTake {
+            take_id: "take-1".into(),
+            label: "Take 1".into(),
+            media_path: media_path.into(),
+            duration_ms: None,
+            decision: TakeDecision::Pending,
+            annotations: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn take_media_sources_use_project_files_and_openable_types() {
+        let (source, asset_type, can_open) = lightbox_media_source(&take("results/take.mp4"));
+        assert_eq!(
+            source,
+            MediaSource::ProjectFile(WorkspacePath::parse("results/take.mp4").expect("path"))
+        );
+        assert_eq!(asset_type, AssetType::Video);
+        assert!(can_open);
+
+        let (source, asset_type, can_open) = lightbox_media_source(&take(""));
+        assert_eq!(source, MediaSource::Placeholder(MediaState::Missing));
+        assert_eq!(asset_type, AssetType::Other);
+        assert!(!can_open);
+    }
+
+    #[test]
+    fn continuity_checks_map_to_distinct_copy() {
+        let keys = [
+            continuity_check_key(ContinuityCheck::VisualReference),
+            continuity_check_key(ContinuityCheck::AspectRatio),
+            continuity_check_key(ContinuityCheck::BlackFrames),
+            continuity_check_key(ContinuityCheck::AudioLevel),
+        ];
+        for (index, key) in keys.iter().enumerate() {
+            assert!(!key.is_empty());
+            assert!(!keys.iter().skip(index + 1).any(|other| other == key));
+        }
     }
 }

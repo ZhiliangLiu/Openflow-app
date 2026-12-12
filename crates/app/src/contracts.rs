@@ -1709,6 +1709,7 @@ pub struct CandidateTake {
     project: ProjectId,
     node: SymbolId,
     preview: CandidateTakePreview,
+    media_path: Option<String>,
     created_at_milliseconds: u64,
     cost: Option<CandidateCost>,
     trash_expires_at_milliseconds: Option<i64>,
@@ -1727,10 +1728,16 @@ impl CandidateTake {
             project,
             node,
             preview,
+            media_path: None,
             created_at_milliseconds,
             cost: None,
             trash_expires_at_milliseconds: None,
         }
+    }
+
+    pub(crate) fn with_media_path(mut self, path: impl Into<String>) -> Self {
+        self.media_path = Some(path.into());
+        self
     }
 
     pub(crate) fn with_cost(mut self, cost: CandidateCost) -> Self {
@@ -1757,6 +1764,10 @@ impl CandidateTake {
 
     pub fn preview(&self) -> &CandidateTakePreview {
         &self.preview
+    }
+
+    pub fn media_path(&self) -> Option<&str> {
+        self.media_path.as_deref()
     }
 
     pub fn created_at_milliseconds(&self) -> u64 {
