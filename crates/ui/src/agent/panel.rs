@@ -2391,7 +2391,8 @@ mod tests {
     fn banner_scrim_uses_the_dark_surface_token_only_in_dark_mode() {
         let registry = ThemeRegistry::with_builtins();
         for palette in registry.palettes() {
-            let light = AppTheme::resolve(StyleTheme::Precision, palette, ResolvedMode::Light, None);
+            let light =
+                AppTheme::resolve(StyleTheme::Precision, palette, ResolvedMode::Light, None);
             assert_eq!(banner_scrim(&light), None);
             let dark = AppTheme::resolve(StyleTheme::Precision, palette, ResolvedMode::Dark, None);
             assert_eq!(banner_scrim(&dark), Some(dark.colors.surface.scrim));
