@@ -256,7 +256,18 @@ fn info_rows(item: &MediaItem) -> Vec<InfoRow> {
         AssetType::Image => image_rows(metadata, &mut rows),
         AssetType::Video => video_rows(metadata, &mut rows),
         AssetType::Audio => audio_rows(metadata, &mut rows),
-        _ => {}
+        _ => {
+            if let Some(bytes) = metadata.bytes {
+                push_row(&mut rows, "media.grid.size", Some(crate::format::size(bytes)));
+            }
+            if let Some(modified) = metadata.modified_ms {
+                push_row(
+                    &mut rows,
+                    "media.grid.modified",
+                    crate::format::exact_timestamp(modified),
+                );
+            }
+        }
     }
     push_row(&mut rows, "media.info.path", source_path(item.source()));
     rows
@@ -521,6 +532,17 @@ mod tests {
         let rows = info_rows(&entry);
         assert_eq!(labels(&rows), vec!["media.info.filename"]);
         assert_eq!(rows[0].value, "frame-01.png");
+    }
+
+    #[test]
+    fn other_assets_keep_common_file_rows() {
+        let entry = item(
+            AssetType::Document,
+            MediaSource::Placeholder(MediaState::Loading),
+        )
+        .metadata(MediaMetadata::default().bytes(1024));
+        let rows = info_rows(&entry);
+        assert!(labels(&rows).contains(&"media.grid.size"));
     }
 
     #[test]
