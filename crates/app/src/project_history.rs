@@ -16,9 +16,9 @@ use workspace::Workspace;
 use workspace::WorkspaceError;
 use workspace::WorkspacePath;
 
-use crate::project_trash::read_trash_file;
 use crate::project_trash::stored_trash_entries;
 use crate::project_trash::trash_file_path;
+use crate::project_trash::verified_trash_revision;
 use crate::*;
 
 pub const IDLE_CHECKPOINT_DELAY: Duration = Duration::from_secs(5 * 60);
@@ -564,10 +564,27 @@ async fn head_paths_uncached(
     Ok(paths)
 }
 
-pub(crate) fn mentions_path(text: &str, path: &str) -> bool {
+pub(crate) fn mentions_media_path(text: &str, path: &str) -> bool {
     if path.is_empty() {
         return false;
     }
+    if references_media_path(text, path) {
+        return true;
+    }
+    mentions_literal_path(text, path)
+}
+
+fn references_media_path(text: &str, path: &str) -> bool {
+    let ranges = [0..text.len()];
+    project_model::scan_references(text, &ranges).any(|reference| {
+        reference.is_valid()
+            && reference
+                .media()
+                .is_some_and(|media| media.decoded_path() == path)
+    })
+}
+
+fn mentions_literal_path(text: &str, path: &str) -> bool {
     let bytes = text.as_bytes();
     text.match_indices(path).any(|(index, _)| {
         let before = index.checked_sub(1).and_then(|index| bytes.get(index));
@@ -1169,18 +1186,22 @@ impl AppHandle {
             match workspace.stat(&path).await? {
                 Some(info) if info.entry_type() == EntryType::File => {
                     let status = match stored_entry {
-                        Some(stored) => match workspace.read(&path, cancel).await {
-                            Ok(content) => {
-                                let (bytes, _) = content.into_parts();
-                                if blake3::hash(&bytes).to_hex().as_str() == stored.entry.blake3() {
+                        Some(stored) => {
+                            match workspace.digest_file_checked(&path, None, cancel).await {
+                                Ok(digest)
+                                    if digest.blake3() == stored.entry.blake3()
+                                        && digest.size() == stored.entry.size() =>
+                                {
                                     RestoreMediaStatus::Present
-                                } else {
-                                    RestoreMediaStatus::Conflicted
                                 }
+                                Ok(_) => RestoreMediaStatus::Conflicted,
+                                Err(WorkspaceError::NotFound) => RestoreMediaStatus::Missing,
+                                Err(WorkspaceError::Cancelled) => {
+                                    return Err(app_error("app.cancelled"));
+                                }
+                                Err(error) => return Err(error.into()),
                             }
-                            Err(WorkspaceError::NotFound) => RestoreMediaStatus::Missing,
-                            Err(error) => return Err(error.into()),
-                        },
+                        }
                         None => RestoreMediaStatus::Present,
                     };
                     media.push(RestoreMedia {
@@ -1277,12 +1298,7 @@ impl AppHandle {
                 .into_iter()
                 .find(|stored| stored.entry.id() == &entry_id)
                 .ok_or_else(|| app_error("project_model.media_purged"))?;
-            let (bytes, revision) = read_trash_file(&workspace, &stored, &cancel).await?;
-            if blake3::hash(&bytes).to_hex().as_str() != stored.entry.blake3()
-                || bytes.len() as u64 != stored.entry.size()
-            {
-                return Err(app_error("project_model.media_purged"));
-            }
+            let revision = verified_trash_revision(&workspace, &stored, &cancel).await?;
             let file = trash_file_path(&stored.entry)?;
             transaction = transaction
                 .with_patch(ProjectPatch::move_file(file, media.path.clone(), revision))
@@ -1322,6 +1338,19 @@ fn validate_checkpoint_epoch(
 }
 
 pub(crate) fn collect_media_paths(text: &str, destination: &mut BTreeSet<String>) {
+    let ranges = [0..text.len()];
+    for reference in project_model::scan_references(text, &ranges) {
+        if !reference.is_valid() {
+            continue;
+        }
+        if let Some(media) = reference.media() {
+            destination.insert(media.decoded_path().to_owned());
+        }
+    }
+    collect_literal_media_paths(text, destination);
+}
+
+fn collect_literal_media_paths(text: &str, destination: &mut BTreeSet<String>) {
     let mut offset = 0;
     while offset < text.len() {
         let Some(relative) = text[offset..].find("media/") else {

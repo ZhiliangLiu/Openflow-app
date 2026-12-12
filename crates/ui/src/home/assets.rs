@@ -2037,6 +2037,13 @@ impl AssetLibraryView {
             let mut removed: Vec<String> = Vec::new();
             let mut retained: Vec<String> = Vec::new();
             let mut interrupted = false;
+            let active_inputs = handle.active_media_inputs().await.unwrap_or_else(|error| {
+                logging::warn!(
+                    error.code = %error.code(),
+                    "active media inputs unavailable"
+                );
+                Vec::new()
+            });
             for target in &targets {
                 if target.directory {
                     continue;
@@ -2085,7 +2092,9 @@ impl AssetLibraryView {
                         }
                     },
                 };
-                let request = MediaTrashRequest::new().with_candidate(candidate);
+                let request = MediaTrashRequest::new()
+                    .with_candidate(candidate)
+                    .with_active_inputs(active_inputs.iter().cloned());
                 match handle.trash_media(request, Default::default()).await {
                     Ok(report) => {
                         if !report.entries().is_empty() {
