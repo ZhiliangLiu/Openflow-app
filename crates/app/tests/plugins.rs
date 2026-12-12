@@ -169,6 +169,7 @@ async fn write_generation_node(handle: &AppHandle) {
     let path = app::WorkspacePath::parse("nodes/plugin_action.xml").expect("node path");
     let epoch = handle.project_epoch().expect("epoch");
     let body = r#"<image-gen id="plugin_action" name="Plugin Action">
+  <params provider="studio" model="image-preview" />
   <prompt>paint a plugin action node</prompt>
 </image-gen>
 "#;
@@ -183,6 +184,10 @@ async fn write_generation_node(handle: &AppHandle) {
         )
         .await
         .expect("write generation node");
+    handle
+        .refresh_semantic_snapshot()
+        .await
+        .expect("refresh snapshot");
 }
 
 fn inventory(handle: &AppHandle) -> PluginInventory {
@@ -207,17 +212,25 @@ fn plugin_id(id: &str) -> PluginId {
 
 fn generation_node(handle: &AppHandle) -> (SymbolId, plugins::PluginMediaType) {
     let snapshot = handle.semantic_snapshot().expect("snapshot");
-    let row = snapshot
+    let (row, media) = snapshot
         .symbols()
-        .find(|row| row.category() == SymbolCategory::GenerationNode && row.media_type().is_some())
+        .find_map(|row| {
+            if row.category() != SymbolCategory::GenerationNode {
+                return None;
+            }
+            Some((row, media_type_of(row.generation_kind()?)?))
+        })
         .expect("generation node");
-    let media = match row.media_type().expect("media") {
-        app::MediaType::Image => plugins::PluginMediaType::Image,
-        app::MediaType::Video => plugins::PluginMediaType::Video,
-        app::MediaType::Audio => plugins::PluginMediaType::Audio,
-        _ => plugins::PluginMediaType::Image,
-    };
     (SymbolId::parse(row.address()).expect("symbol"), media)
+}
+
+fn media_type_of(kind: project_model::GenerationKind) -> Option<plugins::PluginMediaType> {
+    match kind {
+        project_model::GenerationKind::Image => Some(plugins::PluginMediaType::Image),
+        project_model::GenerationKind::Video => Some(plugins::PluginMediaType::Video),
+        project_model::GenerationKind::Audio => Some(plugins::PluginMediaType::Audio),
+        project_model::GenerationKind::Text | _ => None,
+    }
 }
 
 fn media_name(media: plugins::PluginMediaType) -> &'static str {
@@ -507,7 +520,7 @@ async fn install_grants_and_package_bytes_persist_in_temporary_data_directory() 
     let credentials = std::sync::Arc::new(common::MemoryCredentials::default());
     let (mut app, handle) = common::start_app_with_credentials(&temp, credentials.clone()).await;
     let bytes = settings_package("1.0.0");
-    let installed = install_bytes(&handle, &temp, "persist.ofplugin", &bytes).await;
+    let installed_plugin = install_bytes(&handle, &temp, "persist.ofplugin", &bytes).await;
     let data = handle.storage_paths().data().to_path_buf();
     let registry_text =
         std::fs::read_to_string(data.join("plugins/registry.json")).expect("registry");
@@ -517,7 +530,7 @@ async fn install_grants_and_package_bytes_persist_in_temporary_data_directory() 
     assert_eq!(entry["id"], serde_json::Value::from("example.preferences"));
     assert_eq!(
         entry["active_digest"],
-        serde_json::Value::from(installed.digest().to_hex())
+        serde_json::Value::from(installed_plugin.digest().to_hex())
     );
     assert_eq!(entry["version"], serde_json::Value::from("1.0.0"));
     assert_eq!(entry["enabled"], serde_json::Value::from(true));
@@ -528,12 +541,12 @@ async fn install_grants_and_package_bytes_persist_in_temporary_data_directory() 
     assert_eq!(entry["config_bound"], serde_json::Value::from(false));
     let package_path = data
         .join("plugins/packages/example.preferences")
-        .join(format!("{}.ofplugin", installed.digest().to_hex()));
+        .join(format!("{}.ofplugin", installed_plugin.digest().to_hex()));
     assert_eq!(std::fs::read(package_path).expect("package"), bytes);
     assert!(
         !data
             .join("plugins/config/example.preferences")
-            .join(format!("{}.json", installed.digest().to_hex()))
+            .join(format!("{}.json", installed_plugin.digest().to_hex()))
             .exists()
     );
     let key = CredentialKey::plugin("example.preferences", "settings", "default").expect("key");
@@ -544,7 +557,7 @@ async fn install_grants_and_package_bytes_persist_in_temporary_data_directory() 
     let inventory = inventory(&restarted_handle);
     let plugin = installed(&inventory, "example.preferences");
     assert!(plugin.enabled());
-    assert_eq!(plugin.digest(), installed.digest());
+    assert_eq!(plugin.digest(), installed_plugin.digest());
     assert_eq!(plugin.version().to_string(), "1.0.0");
     restarted.shutdown().await.expect("restart shutdown");
 }

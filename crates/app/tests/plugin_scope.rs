@@ -130,17 +130,25 @@ fn inventory(handle: &AppHandle) -> PluginInventory {
 
 fn generation_node(handle: &AppHandle) -> (SymbolId, plugins::PluginMediaType) {
     let snapshot = handle.semantic_snapshot().expect("snapshot");
-    let row = snapshot
+    let (row, media) = snapshot
         .symbols()
-        .find(|row| row.category() == SymbolCategory::GenerationNode && row.media_type().is_some())
+        .find_map(|row| {
+            if row.category() != SymbolCategory::GenerationNode {
+                return None;
+            }
+            Some((row, media_type_of(row.generation_kind()?)?))
+        })
         .expect("generation node");
-    let media = match row.media_type().expect("media") {
-        app::MediaType::Image => plugins::PluginMediaType::Image,
-        app::MediaType::Video => plugins::PluginMediaType::Video,
-        app::MediaType::Audio => plugins::PluginMediaType::Audio,
-        _ => plugins::PluginMediaType::Image,
-    };
     (SymbolId::parse(row.address()).expect("symbol"), media)
+}
+
+fn media_type_of(kind: project_model::GenerationKind) -> Option<plugins::PluginMediaType> {
+    match kind {
+        project_model::GenerationKind::Image => Some(plugins::PluginMediaType::Image),
+        project_model::GenerationKind::Video => Some(plugins::PluginMediaType::Video),
+        project_model::GenerationKind::Audio => Some(plugins::PluginMediaType::Audio),
+        project_model::GenerationKind::Text | _ => None,
+    }
 }
 
 fn media_name(media: plugins::PluginMediaType) -> &'static str {
@@ -170,22 +178,19 @@ async fn open_canvas_revision(handle: &AppHandle, canvas: &WorkspacePath) -> app
 
 async fn write_generation_node(handle: &AppHandle) {
     let path = WorkspacePath::parse("nodes/plugin_action.xml").expect("node path");
-    let epoch = handle.project_epoch().expect("epoch");
     let body = r#"<image-gen id="plugin_action" name="Plugin Action">
+  <params provider="studio" model="image-preview" />
   <prompt>paint a plugin action node</prompt>
 </image-gen>
 "#;
     handle
-        .commit_project_edit(
-            app::ProjectTransaction::new(epoch).with_patch(app::ProjectPatch::write(
-                path,
-                body.as_bytes().to_vec(),
-                None,
-            )),
-            CancellationToken::new(),
-        )
+        .write_project_file(&path, body, None)
         .await
         .expect("write generation node");
+    handle
+        .refresh_semantic_snapshot()
+        .await
+        .expect("refresh snapshot");
 }
 
 #[tokio::test]
