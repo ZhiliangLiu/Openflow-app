@@ -252,6 +252,7 @@ impl Workspace {
         let workspace = self.clone();
         let requested = path.clone();
         blocking("create private directory", move || {
+            workspace.ensure_no_committed_record()?;
             if workspace.resolve_directory(&requested).is_ok() {
                 return Ok(());
             }

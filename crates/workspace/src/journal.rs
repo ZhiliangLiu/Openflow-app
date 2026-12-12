@@ -715,6 +715,18 @@ impl Workspace {
         .await
     }
 
+    pub(crate) fn ensure_no_committed_record(&self) -> Result<(), WorkspaceError> {
+        let journal = match self.resolve_directory(&journal_directory()?) {
+            Ok(journal) => journal,
+            Err(WorkspaceError::NotFound) => return Ok(()),
+            Err(error) => return Err(error),
+        };
+        if has_committed_record(&journal)? {
+            return Err(WorkspaceError::RecoveryRequired);
+        }
+        Ok(())
+    }
+
     pub async fn recover_project(
         &self,
         cancel: &CancellationToken,
@@ -874,7 +886,12 @@ impl Workspace {
         if fault == Some(JournalFault::Commit) {
             return Err(injected_fault());
         }
-        write_record_file(&record, "commit", COMMIT_MARKER)?;
+        write_record_file(&record, "commit", COMMIT_MARKER).map_err(|error| {
+            if matches!(record_is_committed(&record), Ok(false)) {
+                return error;
+            }
+            journal_recovery_error(&error)
+        })?;
         record
             .sync()
             .map_err(|error| journal_recovery_error(&error))?;

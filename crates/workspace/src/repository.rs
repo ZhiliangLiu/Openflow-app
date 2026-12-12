@@ -1471,15 +1471,30 @@ fn mark_checkpoint(
 
 fn index_digest(repository: &gix::Repository) -> Result<Option<String>, WorkspaceError> {
     let path = repository.index_path();
-    match std::fs::read(path.as_path()) {
-        Ok(bytes) => Ok(Some(blake3::hash(&bytes).to_hex().to_string())),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(WorkspaceError::io(
-            "read repository index",
-            Some(path.as_path()),
-            error,
-        )),
+    match std::fs::symlink_metadata(path.as_path()) {
+        Ok(metadata) if metadata.is_file() => {}
+        Ok(_) => return Err(WorkspaceError::UnsupportedEntry),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => {
+            return Err(WorkspaceError::io(
+                "read repository index",
+                Some(path.as_path()),
+                error,
+            ));
+        }
     }
+    let index = repository.open_index().map_err(repository_error)?;
+    let state: &gix::index::State = &index;
+    let mut hasher = blake3::Hasher::new();
+    for entry in state.entries() {
+        let entry_path: &[u8] = entry.path(state).as_ref();
+        hasher.update(entry_path);
+        hasher.update([0]);
+        hasher.update(entry.mode.bits().to_le_bytes());
+        hasher.update(entry.id.as_slice());
+        hasher.update(entry.stage_raw().to_le_bytes());
+    }
+    Ok(Some(hasher.finalize().to_hex().to_string()))
 }
 
 fn clear_checkpoint(repository: &gix::Repository) -> Result<(), WorkspaceError> {
