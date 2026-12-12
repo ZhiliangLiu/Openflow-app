@@ -575,8 +575,9 @@ pub(crate) fn mentions_media_path(text: &str, path: &str) -> bool {
 }
 
 fn references_media_path(text: &str, path: &str) -> bool {
-    let ranges = [0..text.len()];
-    project_model::scan_references(text, &ranges).any(|reference| {
+    let range = 0..text.len();
+    let ranges = std::slice::from_ref(&range);
+    project_model::scan_references(text, ranges).any(|reference| {
         reference.is_valid()
             && reference
                 .media()
@@ -1338,8 +1339,9 @@ fn validate_checkpoint_epoch(
 }
 
 pub(crate) fn collect_media_paths(text: &str, destination: &mut BTreeSet<String>) {
-    let ranges = [0..text.len()];
-    for reference in project_model::scan_references(text, &ranges) {
+    let range = 0..text.len();
+    let ranges = std::slice::from_ref(&range);
+    for reference in project_model::scan_references(text, ranges) {
         if !reference.is_valid() {
             continue;
         }
