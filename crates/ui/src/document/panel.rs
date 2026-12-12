@@ -1395,9 +1395,9 @@ impl gpui_kit::EventEmitter<DocumentReferenceJump> for DocumentPanel {}
 #[cfg(test)]
 mod tests {
     use super::{
-        AttachedOverlay, DocumentToolbarGroup, ReferenceAnchor, ReferenceBounds,
-        copy_file_name, is_external_link, overflowing_groups, picker_anchor, project_relative,
-        save_visible, toolbar_overflow,
+        AttachedOverlay, DocumentToolbarGroup, ReferenceAnchor, ReferenceBounds, copy_file_name,
+        is_external_link, overflowing_groups, picker_anchor, project_relative, save_visible,
+        toolbar_overflow,
     };
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
