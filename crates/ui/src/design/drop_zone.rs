@@ -2,6 +2,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use app::AssetType;
+use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::Size;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
@@ -29,6 +30,8 @@ pub struct DropZone {
     on_drop_paths: Option<PathDropHandler>,
     on_skipped_paths: Option<PathDropHandler>,
     asset_binders: Vec<AssetDropBinder>,
+    frameless: bool,
+    style: StyleRefinement,
     children: Vec<AnyElement>,
 }
 
@@ -41,8 +44,15 @@ impl DropZone {
             on_drop_paths: None,
             on_skipped_paths: None,
             asset_binders: Vec::new(),
+            frameless: false,
+            style: StyleRefinement::default(),
             children: Vec::new(),
         }
+    }
+
+    pub fn frameless(mut self) -> Self {
+        self.frameless = true;
+        self
     }
 
     pub fn accepts(mut self, accepts: Vec<AssetType>) -> Self {
@@ -85,6 +95,12 @@ impl DropZone {
     }
 }
 
+impl Styled for DropZone {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
+    }
+}
+
 impl ParentElement for DropZone {
     fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
         self.children.extend(elements);
@@ -97,6 +113,7 @@ impl RenderOnce for DropZone {
         let colors = &theme.colors;
         let style = &theme.style;
         let border_width = style.focus_ring_width();
+        let frameless = self.frameless;
         let accepts = self.accepts;
         let drop_accepts = accepts.clone();
         let on_drop_paths = self.on_drop_paths;
@@ -122,12 +139,14 @@ impl RenderOnce for DropZone {
             .w_full()
             .min_h(style.size_metrics(Size::Medium).button_height * 3.)
             .gap(style.space.control_gap)
-            .p(style.space.panel_padding)
-            .bg(colors.surface.panel)
-            .border(border_width)
-            .border_dashed()
-            .border_color(colors.border.subtle)
-            .rounded(style.radius.md)
+            .when(!frameless, |zone| {
+                zone.p(style.space.panel_padding)
+                    .bg(colors.surface.panel)
+                    .border(border_width)
+                    .border_dashed()
+                    .border_color(colors.border.subtle)
+                    .rounded(style.radius.md)
+            })
             .drag_over::<ExternalPaths>(move |style, paths, _, cx| {
                 if accepts_paths(paths.paths(), &accepts) {
                     highlight(style, cx)
@@ -155,6 +174,7 @@ impl RenderOnce for DropZone {
         self.asset_binders
             .into_iter()
             .fold(zone, |zone, binder| binder(zone))
+            .refine_style(&self.style)
             .into_any_element()
     }
 }

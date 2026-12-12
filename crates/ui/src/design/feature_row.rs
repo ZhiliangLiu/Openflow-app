@@ -227,6 +227,7 @@ struct MeasuredWidth(Option<Pixels>);
 pub struct HorizontalScroller {
     id: ElementId,
     item_width: Option<Pixels>,
+    fade_color: Option<Hsla>,
     children: Vec<AnyElement>,
 }
 
@@ -235,12 +236,18 @@ impl HorizontalScroller {
         Self {
             id: id.into(),
             item_width: None,
+            fade_color: None,
             children: Vec::new(),
         }
     }
 
     pub fn item_width(mut self, width: Pixels) -> Self {
         self.item_width = Some(width);
+        self
+    }
+
+    pub fn fade_color(mut self, color: Hsla) -> Self {
+        self.fade_color = Some(color);
         self
     }
 }
@@ -259,7 +266,7 @@ impl RenderOnce for HorizontalScroller {
             (
                 self.item_width.unwrap_or(layout.activity_width),
                 layout.grid_gutter,
-                theme.colors.surface.canvas,
+                scroller_fade_color(self.fade_color, theme.colors.surface.canvas),
                 layout.overlay_edge_margin,
             )
         };
@@ -342,6 +349,10 @@ enum FadeSide {
     End,
 }
 
+fn scroller_fade_color(configured: Option<Hsla>, default: Hsla) -> Hsla {
+    configured.unwrap_or(default)
+}
+
 fn edge_fade(side: FadeSide, width: Pixels, color: Hsla, scroll: ScrollHandle) -> Canvas<()> {
     canvas(
         |_bounds, _window, _cx| (),
@@ -422,10 +433,13 @@ fn step_offset(current: Pixels, max: Pixels, stride: Pixels, direction: f32) -> 
 
 #[cfg(test)]
 mod tests {
-    use super::{GridLayout, cell_spans, edge_fades, resolve_grid, step_offset};
+    use super::{
+        GridLayout, cell_spans, edge_fades, resolve_grid, scroller_fade_color, step_offset,
+    };
     use crate::layout::WindowClass;
     use gpui_kit::point;
     use gpui_kit::px;
+    use theme::{ThemePreference, ThemeRegistry};
 
     #[test]
     fn compact_uses_equal_spans_in_order() {
@@ -469,6 +483,22 @@ mod tests {
         assert_eq!(step_offset(px(-100.), max, stride, -1.0), px(0.));
         assert_eq!(step_offset(px(0.), max, stride, -1.0), px(0.));
         assert_eq!(step_offset(px(0.), px(0.), stride, 1.0), px(0.));
+    }
+
+    #[test]
+    fn horizontal_scroller_keeps_canvas_fades_unless_overridden() {
+        let theme = ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None);
+        assert_eq!(
+            scroller_fade_color(None, theme.colors.surface.canvas),
+            theme.colors.surface.canvas
+        );
+        assert_eq!(
+            scroller_fade_color(
+                Some(theme.colors.accent.default),
+                theme.colors.surface.canvas
+            ),
+            theme.colors.accent.default
+        );
     }
 
     #[test]

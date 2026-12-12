@@ -686,23 +686,7 @@ impl TestAppHarness {
     }
 
     pub fn seed_snapshot_tasks(&self) {
-        let project_source = {
-            let state = self.handle.state();
-            state
-                .project
-                .as_ref()
-                .map(|project| TaskSource::project(project.id, project.summary.name.clone()))
-        };
-        let result_asset = AssetPath::parse("images/snapshot.png").ok();
-        let source = project_source
-            .or_else(|| {
-                result_asset
-                    .clone()
-                    .map(|path| TaskSource::default().with_asset(path))
-            })
-            .unwrap_or_default();
-        let completed_result = result_asset
-            .map(|path| TaskResult::media(vec![TaskResultMedia::asset(path, AssetType::Image)]));
+        let (source, completed_result) = self.snapshot_activity_source();
         let snapshots = vec![
             snapshot_task(
                 TaskState::Running,
@@ -751,6 +735,43 @@ impl TestAppHarness {
             ),
         ];
         self.handle.state().tasks.seed_snapshot_tasks(snapshots);
+    }
+
+    pub fn seed_snapshot_completed_activity(&self) {
+        let (source, completed_result) = self.snapshot_activity_source();
+        self.handle
+            .state()
+            .tasks
+            .seed_snapshot_tasks(vec![snapshot_task(
+                TaskState::Succeeded,
+                "",
+                TaskType::AssetImport,
+                None,
+                Some(1.0),
+                source,
+                completed_result,
+            )]);
+    }
+
+    fn snapshot_activity_source(&self) -> (TaskSource, Option<TaskResult>) {
+        let project_source = {
+            let state = self.handle.state();
+            state
+                .project
+                .as_ref()
+                .map(|project| TaskSource::project(project.id, project.summary.name.clone()))
+        };
+        let result_asset = AssetPath::parse("images/snapshot.png").ok();
+        let source = project_source
+            .or_else(|| {
+                result_asset
+                    .clone()
+                    .map(|path| TaskSource::default().with_asset(path))
+            })
+            .unwrap_or_default();
+        let completed_result = result_asset
+            .map(|path| TaskResult::media(vec![TaskResultMedia::asset(path, AssetType::Image)]));
+        (source, completed_result)
     }
 
     pub fn clear_snapshot_tasks(&self) {
