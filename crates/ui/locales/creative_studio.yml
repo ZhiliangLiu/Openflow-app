@@ -239,3 +239,129 @@ studio.script_sync.summary:
 studio.script_sync.focus_node:
   en: 'Focus Shot'
   zh-CN: '定位镜头'
+studio.title:
+  en: 'Creative Studio'
+  zh-CN: '创意工作室'
+studio.rough_cut.empty:
+  en: 'No visual shots to build a rough cut from yet'
+  zh-CN: '暂无可用于粗剪的视觉镜头'
+studio.lightbox.select_node:
+  en: 'Select a generation node to load its candidate takes'
+  zh-CN: '请选择一个生成节点以载入候选镜头'
+studio.lightbox.empty:
+  en: 'No candidate takes yet — run the node to collect alternatives'
+  zh-CN: '暂无候选镜头 — 先运行节点生成备选'
+studio.lightbox.loading:
+  en: 'Loading candidate takes…'
+  zh-CN: '正在载入候选镜头…'
+studio.lightbox.media.image:
+  en: 'Image'
+  zh-CN: '图像'
+studio.lightbox.media.video:
+  en: 'Video'
+  zh-CN: '视频'
+studio.lightbox.media.audio:
+  en: 'Audio'
+  zh-CN: '音频'
+studio.lightbox.media.other:
+  en: 'Take'
+  zh-CN: '候选'
+studio.lightbox.open_preview:
+  en: 'Open Preview'
+  zh-CN: '打开预览'
+studio.lightbox.adopting:
+  en: 'Adopting…'
+  zh-CN: '采纳中…'
+studio.lightbox.retry:
+  en: 'Retry Adoption'
+  zh-CN: '重试采纳'
+studio.lightbox.play:
+  en: 'Sync Play'
+  zh-CN: '同步播放'
+studio.lightbox.pause:
+  en: 'Pause'
+  zh-CN: '暂停'
+studio.lightbox.step_back:
+  en: 'Previous Frame'
+  zh-CN: '上一帧'
+studio.lightbox.step_forward:
+  en: 'Next Frame'
+  zh-CN: '下一帧'
+studio.lightbox.playhead:
+  en: 'Playhead %{position}'
+  zh-CN: '播放头 %{position}'
+studio.lightbox.continuity.incomplete:
+  en: 'Continuity not fully checked'
+  zh-CN: '连续性未完整检查'
+studio.lightbox.continuity.reference:
+  en: 'Reference: %{entity}'
+  zh-CN: '参考对象：%{entity}'
+studio.lightbox.continuity.unchecked.visual_reference:
+  en: 'No reference media was available for visual comparison'
+  zh-CN: '缺少参考媒体，未进行画面比对'
+studio.lightbox.continuity.unchecked.aspect_ratio:
+  en: 'Aspect ratio or decoded dimensions were unavailable'
+  zh-CN: '缺少目标比例或解码尺寸，未检查画幅'
+studio.lightbox.continuity.unchecked.black_frames:
+  en: 'Black-frame detection did not run'
+  zh-CN: '未运行黑帧检测'
+studio.lightbox.continuity.unchecked.audio_level:
+  en: 'Audio level detection did not run'
+  zh-CN: '未运行音频电平检测'
+studio.lightbox.continuity.unchecked.other:
+  en: 'A continuity check was skipped'
+  zh-CN: '有一项连续性检查未执行'
+studio.lightbox.continuity.issue.upper_region_color_drift:
+  en: 'Upper-region color drift %{percent}'
+  zh-CN: '上部区域色彩差异 %{percent}'
+studio.lightbox.continuity.issue.lower_region_color_mismatch:
+  en: 'Lower-region color mismatch %{percent}'
+  zh-CN: '下部区域色彩不一致 %{percent}'
+studio.lightbox.continuity.issue.lighting_jump:
+  en: 'Lighting jump %{percent}'
+  zh-CN: '光照跳变 %{percent}'
+studio.lightbox.continuity.issue.aspect_ratio_mismatch:
+  en: 'Aspect ratio mismatch %{percent}'
+  zh-CN: '画幅比例偏差 %{percent}'
+studio.lightbox.continuity.issue.black_frame:
+  en: 'Black frames %{percent}'
+  zh-CN: '黑帧占比 %{percent}'
+studio.lightbox.continuity.issue.audio_clipping:
+  en: 'Audio clipping %{percent}'
+  zh-CN: '音频削波 %{percent}'
+studio.lightbox.continuity.issue.other:
+  en: 'Continuity issue %{percent}'
+  zh-CN: '连续性问题 %{percent}'
+studio.matrix.axis.models:
+  en: 'Models'
+  zh-CN: '模型'
+studio.matrix.axis.seeds:
+  en: 'Seeds'
+  zh-CN: '种子'
+studio.matrix.no_target:
+  en: 'Select a visual generation node before planning a matrix shoot'
+  zh-CN: '请先选择一个视觉生成节点再规划矩阵试拍'
+studio.contact_sheet.no_entity:
+  en: 'No entity is available to build a visual bible'
+  zh-CN: '没有可用于视觉圣经的实体'
+studio.recipes.configure:
+  en: 'Configure'
+  zh-CN: '填写参数'
+studio.recipes.configured:
+  en: 'Configured'
+  zh-CN: '已配置'
+studio.recipes.params_title:
+  en: 'Recipe parameters'
+  zh-CN: '配方参数'
+studio.recipes.required:
+  en: 'Required'
+  zh-CN: '必填'
+studio.recipes.instantiated:
+  en: 'Instantiated %{count} nodes on the canvas'
+  zh-CN: '已在画布挂载 %{count} 个节点'
+studio.recipes.error.missing_param:
+  en: 'A value is required for %{field}'
+  zh-CN: '%{field} 需要填写'
+studio.recipes.error.invalid_choice:
+  en: '%{field} must be one of the declared choices'
+  zh-CN: '%{field} 必须是预置选项之一'

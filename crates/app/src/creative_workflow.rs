@@ -442,8 +442,8 @@ impl AppHandle {
             .map_err(|_| app_error("media.probe_failed"))??;
             let metrics = ContinuityProbeMetrics {
                 reference_entity,
-                face_similarity: visual.map(|v| v.face_similarity),
-                wardrobe_similarity: visual.map(|v| v.wardrobe_similarity),
+                upper_region_color_similarity: visual.map(|v| v.upper_region_color_similarity),
+                lower_region_color_similarity: visual.map(|v| v.lower_region_color_similarity),
                 lighting_delta: visual.map(|v| v.lighting_delta),
                 expected_aspect_ratio,
                 actual_dimensions: probe.width.zip(probe.height),

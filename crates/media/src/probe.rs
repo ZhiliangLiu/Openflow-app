@@ -44,8 +44,8 @@ pub struct ConcatSegment {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct VisualSimilarityScores {
-    pub face_similarity: f32,
-    pub wardrobe_similarity: f32,
+    pub upper_region_color_similarity: f32,
+    pub lower_region_color_similarity: f32,
     pub lighting_delta: f32,
 }
 
@@ -242,16 +242,17 @@ pub fn score_rgb_frames_48x48(
         return None;
     }
 
-    let face_similarity = region_histogram_cosine(reference_rgb, candidate_rgb, DIM, 12..36, 4..24);
-    let wardrobe_similarity =
+    let upper_region_color_similarity =
+        region_histogram_cosine(reference_rgb, candidate_rgb, DIM, 12..36, 4..24);
+    let lower_region_color_similarity =
         region_histogram_cosine(reference_rgb, candidate_rgb, DIM, 10..38, 24..44);
     let ref_luma = mean_luma(reference_rgb);
     let cand_luma = mean_luma(candidate_rgb);
     let lighting_delta = (ref_luma - cand_luma).abs().clamp(0.0, 1.0);
 
     Some(VisualSimilarityScores {
-        face_similarity,
-        wardrobe_similarity,
+        upper_region_color_similarity,
+        lower_region_color_similarity,
         lighting_delta,
     })
 }
@@ -696,14 +697,14 @@ format_duration=\"4.500000\"
     fn scores_rgb_frames_for_continuity_and_lighting_drift() {
         let identical = vec![120u8; 48 * 48 * 3];
         let same = score_rgb_frames_48x48(&identical, &identical).expect("scores");
-        assert!((same.face_similarity - 1.0).abs() < 1e-4);
-        assert!((same.wardrobe_similarity - 1.0).abs() < 1e-4);
+        assert!((same.upper_region_color_similarity - 1.0).abs() < 1e-4);
+        assert!((same.lower_region_color_similarity - 1.0).abs() < 1e-4);
         assert!(same.lighting_delta < 1e-4);
 
         let bright = vec![240u8; 48 * 48 * 3];
         let shifted = score_rgb_frames_48x48(&identical, &bright).expect("scores");
         assert!(shifted.lighting_delta > 0.4);
-        assert!(shifted.face_similarity < 0.1);
+        assert!(shifted.upper_region_color_similarity < 0.1);
     }
 
     #[test]
