@@ -23,9 +23,9 @@ use crate::design::icons::{Concept, concept};
 use crate::design::media::cache::{DecodeTier, ThumbnailCache, ThumbnailRequest};
 use crate::design::media::frame::{MediaFit, MediaItem, MediaSource};
 use crate::design::{
-    AppMenu, AppMenuItem, ArtTone, CoverArt, EmptyState, EmptyStateVariant, FeatureRow, Field,
-    FilterBar, GenerativeArt, InlineAlert, InteractiveSurface, Row, SearchField, SectionHeader,
-    SegmentedControl, SegmentedItem, StatusBadge, StatusTone, Surface, action_button, typography,
+    AppMenu, AppMenuItem, ArtTone, CountBadge, CoverArt, EmptyState, EmptyStateVariant, Field,
+    FilterBar, GenerativeArt, InlineAlert, InteractiveSurface, Row, SearchField, SegmentedControl,
+    SegmentedItem, StatusBadge, StatusTone, Surface, action_button, typography,
 };
 use crate::format::{self, integer};
 use crate::home::new_project::{
@@ -39,7 +39,7 @@ use crate::state::{AppState, AppStateEvent, ErrorCenter, UiPreferences};
 
 const GRID_VIEW: &str = "grid";
 const MAX_IN_FLIGHT_DETAILS: usize = 4;
-const MAX_FEATURE_RESULTS: usize = 5;
+const PROJECT_CARD_MIN_WIDTH: f32 = 240.0;
 const THUMBNAIL_CACHE_BYTES: usize = 64 << 20;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -315,77 +315,76 @@ fn sort_project_indices(
     indices
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct FeatureConditions {
-    pub grid: bool,
-    pub query_empty: bool,
-    pub all_projects: bool,
-    pub recent_sort: bool,
-    pub regular_window: bool,
-    pub wide_enough: bool,
+pub(crate) fn project_metadata<'a>(
+    parts: impl IntoIterator<Item = Option<&'a str>>,
+) -> Option<String> {
+    let joined = parts
+        .into_iter()
+        .flatten()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ");
+    (!joined.is_empty()).then_some(joined)
 }
 
-pub(crate) fn feature_active(conditions: FeatureConditions) -> bool {
-    conditions.grid
-        && conditions.query_empty
-        && conditions.all_projects
-        && conditions.recent_sort
-        && conditions.regular_window
-        && conditions.wide_enough
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ProjectCount {
+    pub visible: usize,
+    pub total: usize,
+    pub filtered: bool,
 }
 
-pub(crate) fn feature_groups(
-    indices: &[usize],
-    enabled: bool,
-) -> (Option<usize>, &[usize], &[usize]) {
-    if enabled && !indices.is_empty() {
-        let consumed = indices.len().min(MAX_FEATURE_RESULTS);
-        (
-            Some(indices[0]),
-            &indices[1..consumed],
-            &indices[consumed..],
-        )
+pub(crate) fn project_count(visible: usize, total: usize, filtering: bool) -> Option<ProjectCount> {
+    (total > 0).then_some(ProjectCount {
+        visible,
+        total,
+        filtered: filtering,
+    })
+}
+
+fn uniform_grid_rows(indices: &[usize], columns: usize) -> Vec<Vec<usize>> {
+    indices
+        .chunks(columns.max(1))
+        .map(<[usize]>::to_vec)
+        .collect()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ProjectFilterIds {
+    bar: &'static str,
+    status: &'static str,
+    all: &'static str,
+    current: &'static str,
+    sort: &'static str,
+    view: &'static str,
+    grid: &'static str,
+    list: &'static str,
+}
+
+fn project_filter_ids(stacked: bool) -> ProjectFilterIds {
+    if stacked {
+        ProjectFilterIds {
+            bar: "projects-filters-stacked",
+            status: "projects-status-control-stacked",
+            all: "projects-filter-all-stacked",
+            current: "projects-filter-current-stacked",
+            sort: "projects-sort-stacked",
+            view: "projects-view-control-stacked",
+            grid: "projects-view-grid-stacked",
+            list: "projects-view-list-stacked",
+        }
     } else {
-        (None, &[], indices)
+        ProjectFilterIds {
+            bar: "projects-filters",
+            status: "projects-status-control",
+            all: "projects-filter-all",
+            current: "projects-filter-current",
+            sort: "projects-sort",
+            view: "projects-view-control",
+            grid: "projects-view-grid",
+            list: "projects-view-list",
+        }
     }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum GridEntry {
-    Feature { feature: usize, peers: Vec<usize> },
-    Row(Vec<usize>),
-}
-
-#[cfg(test)]
-pub(crate) fn virtual_rows(indices: &[usize], enabled: bool, columns: usize) -> Vec<Vec<usize>> {
-    let (feature, peers, remaining) = feature_groups(indices, enabled);
-    let mut rows = Vec::new();
-    if let Some(feature) = feature {
-        let mut row = Vec::with_capacity(peers.len() + 1);
-        row.push(feature);
-        row.extend_from_slice(peers);
-        rows.push(row);
-    }
-    rows.extend(remaining.chunks(columns.max(1)).map(<[usize]>::to_vec));
-    rows
-}
-
-fn grid_entries(indices: &[usize], enabled: bool, columns: usize) -> Vec<GridEntry> {
-    let (feature, peers, _) = feature_groups(indices, enabled);
-    let mut entries = Vec::new();
-    if let Some(feature) = feature {
-        entries.push(GridEntry::Feature {
-            feature,
-            peers: peers.to_vec(),
-        });
-    }
-    let (_, _, remaining) = feature_groups(indices, enabled);
-    entries.extend(
-        remaining
-            .chunks(columns.max(1))
-            .map(|chunk| GridEntry::Row(chunk.to_vec())),
-    );
-    entries
 }
 
 pub(crate) fn rename_stem_selection(name: &str) -> Range<usize> {
@@ -1284,12 +1283,10 @@ impl ProjectsView {
         };
         let canvases = overview
             .and_then(|overview| overview.canvas_count())
-            .map(|count| crate::i18n::localize_count("projects.card.canvases", count))
-            .unwrap_or_else(|| "\u{2014}".to_owned());
+            .map(|count| crate::i18n::localize_count("projects.card.canvases", count));
         let opened = overview
             .and_then(|overview| overview.last_opened_ms())
-            .map(|opened| format::relative_time(opened, crate::snapshot::snapshot_now_millis()))
-            .unwrap_or_else(|| "\u{2014}".to_owned());
+            .map(|opened| format::relative_time(opened, crate::snapshot::snapshot_now_millis()));
         let cover = overview.and_then(|overview| overview.cover().map(Path::to_path_buf));
         let name = overview
             .and_then(|overview| overview.name().map(str::to_owned))
@@ -1342,63 +1339,6 @@ impl ProjectsView {
         self.reveal.item(&id, card, window, cx)
     }
 
-    fn render_feature_row(
-        &mut self,
-        feature: usize,
-        peers: &[usize],
-        metrics: GridMetrics,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let feature_width = if peers.is_empty() {
-            metrics.single_feature_width
-        } else {
-            metrics.peer_width * 2. + metrics.gutter
-        };
-        let feature_metrics = GridMetrics {
-            card_width: feature_width,
-            cover_height: metrics.feature_cover,
-            cover_display: feature_width,
-            ..metrics
-        };
-        let feature_card = self.render_grid_card(feature, feature_metrics, window, cx);
-        let feature_card = if peers.is_empty() {
-            div()
-                .w(relative(0.5))
-                .child(feature_card)
-                .into_any_element()
-        } else {
-            feature_card
-        };
-        let peer_cards = peers
-            .iter()
-            .map(|index| {
-                self.render_grid_card(
-                    *index,
-                    GridMetrics {
-                        card_width: metrics.peer_width,
-                        cover_height: metrics.peer_cover,
-                        cover_display: metrics.peer_width,
-                        ..metrics
-                    },
-                    window,
-                    cx,
-                )
-            })
-            .collect::<Vec<_>>();
-        v_flex()
-            .w_full()
-            .min_w_0()
-            .gap(metrics.control_gap)
-            .child(SectionHeader::new(t!("projects.sort.recent")))
-            .child(
-                FeatureRow::new("projects-recent")
-                    .feature(feature_card)
-                    .items(peer_cards),
-            )
-            .into_any_element()
-    }
-
     #[expect(
         clippy::too_many_arguments,
         reason = "The project card threads its data, handlers and layout through one call."
@@ -1445,10 +1385,11 @@ impl ProjectsView {
             .clone();
         let focused = focus.contains_focused(window, cx);
         let menu_open = self.open_menu.as_deref() == Some(directory.as_path());
-        let show_actions = focused || menu_open;
+        let show_actions = is_current || focused || menu_open;
         let menu = self.project_menu(&data.project, is_current, focus.clone(), cx);
 
         if grid {
+            let metadata = project_metadata([data.canvases.as_deref(), data.opened.as_deref()]);
             let cover = CoverArt::new(&data.seed, data.name.clone().into())
                 .image(image)
                 .status(status);
@@ -1482,12 +1423,14 @@ impl ProjectsView {
                             .truncate()
                             .child(data.name.clone()),
                     )
-                    .child(
-                        typography(div(), TypographyRole::Caption, size, cx)
-                            .text_color(theme.colors.text.muted)
-                            .truncate()
-                            .child(format!("{} · {}", data.canvases, data.opened)),
-                    ),
+                    .when_some(metadata, |body, metadata| {
+                        body.child(
+                            typography(div(), TypographyRole::Caption, size, cx)
+                                .text_color(theme.colors.text.muted)
+                                .truncate()
+                                .child(metadata),
+                        )
+                    }),
             );
             div()
                 .id(ElementId::Name(SharedString::from(format!(
@@ -1514,6 +1457,7 @@ impl ProjectsView {
                             slot.opacity(0.)
                                 .group_hover(group, |style| style.opacity(1.))
                         })
+                        .on_click(|_, _, cx| cx.stop_propagation())
                         .child(menu),
                 )
                 .into_any_element()
@@ -1580,26 +1524,38 @@ impl ProjectsView {
             "project-row-{}",
             data.directory.display()
         )));
+        let canvases = project_metadata([data.canvases.as_deref()]);
+        let opened = project_metadata([data.opened.as_deref()]);
         let detail = h_flex()
             .flex_shrink_0()
             .items_center()
             .gap(metrics.gap)
             .when(show_detail_columns, |row| {
                 row.child(
-                    div().w(metrics.canvases_width).flex_shrink_0().child(
-                        typography(div(), TypographyRole::Caption, size, cx)
-                            .text_color(theme.colors.text.secondary)
-                            .truncate()
-                            .child(data.canvases.clone()),
-                    ),
+                    div()
+                        .w(metrics.canvases_width)
+                        .flex_shrink_0()
+                        .when_some(canvases, |cell, canvases| {
+                            cell.child(
+                                typography(div(), TypographyRole::Caption, size, cx)
+                                    .text_color(theme.colors.text.secondary)
+                                    .truncate()
+                                    .child(canvases),
+                            )
+                        }),
                 )
                 .child(
-                    div().w(metrics.opened_width).flex_shrink_0().child(
-                        typography(div(), TypographyRole::Caption, size, cx)
-                            .text_color(theme.colors.text.muted)
-                            .truncate()
-                            .child(data.opened.clone()),
-                    ),
+                    div()
+                        .w(metrics.opened_width)
+                        .flex_shrink_0()
+                        .when_some(opened, |cell, opened| {
+                            cell.child(
+                                typography(div(), TypographyRole::Caption, size, cx)
+                                    .text_color(theme.colors.text.muted)
+                                    .truncate()
+                                    .child(opened),
+                            )
+                        }),
                 )
             })
             .child(
@@ -1641,8 +1597,8 @@ struct CardData {
     missing: bool,
     is_current: bool,
     status: Option<(StatusTone, String)>,
-    canvases: String,
-    opened: String,
+    canvases: Option<String>,
+    opened: Option<String>,
     cover: Option<PathBuf>,
 }
 
@@ -1765,13 +1721,6 @@ struct GridMetrics {
     card_width: Pixels,
     cover_height: Pixels,
     cover_display: Pixels,
-    peer_width: Pixels,
-    peer_cover: Pixels,
-    control_gap: Pixels,
-    feature_cover: Pixels,
-    feature_slot_height: Pixels,
-    single_feature_width: Pixels,
-    single_feature_height: Pixels,
     row_height: Pixels,
 }
 
@@ -1785,44 +1734,35 @@ struct ListMetrics {
 }
 
 fn grid_columns(width: Pixels, window_class: WindowClass, theme: &AppTheme) -> usize {
-    if window_class == WindowClass::Compact {
-        return 2;
-    }
     let layout = &theme.style.layout;
-    let min_card = (layout.dialog_sm - theme.style.space.panel_padding * 2.).max(px(1.));
-    if width >= min_card * 3. + layout.grid_gutter * 2. {
-        3
-    } else {
-        2
-    }
+    let gutter = match window_class {
+        WindowClass::Compact => layout.grid_gutter_compact,
+        WindowClass::Regular | WindowClass::Wide | WindowClass::Ultra => layout.grid_gutter,
+    };
+    let min_card = (px(PROJECT_CARD_MIN_WIDTH) + gutter).max(px(1.));
+    (((width + gutter) / min_card).floor() as usize).max(1)
 }
 
 fn cover_height(width: Pixels) -> Pixels {
     width * 0.75
 }
 
-fn metadata_height(theme: &AppTheme) -> Pixels {
-    let line = theme
+fn metadata_height(theme: &AppTheme, font_scale: u16) -> Pixels {
+    let title = theme
         .style
         .typography(TypographyRole::Control, theme.style.default_size)
         .line_height;
-    line * 2. + theme.style.space.panel_padding * 2. + theme.style.space.control_gap
+    let metadata = theme
+        .style
+        .typography(TypographyRole::Caption, theme.style.default_size)
+        .line_height;
+    (title + metadata) * (f32::from(font_scale) / 100.)
+        + theme.style.space.panel_padding * 2.
+        + theme.style.space.control_gap
 }
 
-fn feature_slot_height(
-    width: Pixels,
-    gutter: Pixels,
-    control_gap: Pixels,
-    section_gap: Pixels,
-    theme: &AppTheme,
-) -> Pixels {
-    let peer_width = ((width - gutter * 3.) / 4.).max(px(1.));
-    let peer_height = cover_height(peer_width) + metadata_height(theme);
-    let section_line = theme
-        .style
-        .typography(TypographyRole::SectionTitle, theme.style.default_size)
-        .line_height;
-    (peer_height * 2. + gutter) + control_gap + section_line + control_gap + section_gap
+fn filter_row_height(theme: &AppTheme, font_scale: u16) -> Pixels {
+    (theme.style.space.control_height + theme.style.font.size_lg) * (f32::from(font_scale) / 100.)
 }
 
 impl gpui_kit::EventEmitter<Navigate> for ProjectsView {}
@@ -1852,6 +1792,7 @@ impl Render for ProjectsView {
         let fallback_width = (viewport.width - padding_x * 2.).min(layout.browse_max_width);
         let column_width = measured.unwrap_or(fallback_width);
         let mode = ProjectViewMode::from_preference(self.prefs.read(cx).projects_view());
+        let font_scale = self.prefs.read(cx).font_scale();
         let grid = mode == ProjectViewMode::Grid;
         let show_detail_columns = column_width >= layout.reading_width;
         let gutter = match window_class {
@@ -1862,42 +1803,13 @@ impl Render for ProjectsView {
         let card_width = ((column_width - gutter * (columns.saturating_sub(1)) as f32)
             / columns as f32)
             .max(px(1.));
-        let peer_width = ((column_width - gutter * 3.) / 4.).max(px(1.));
-        let single_feature_width = column_width / 2.;
-        let peer_height = cover_height(peer_width) + metadata_height(&theme);
-        let feature_cover = if self.arranged.len() >= 2 {
-            peer_height * 2. + gutter - metadata_height(&theme)
-        } else {
-            cover_height(single_feature_width)
-        };
-        let section_line = theme
-            .style
-            .typography(TypographyRole::SectionTitle, size)
-            .line_height;
         let metrics = GridMetrics {
             columns,
             gutter,
             card_width,
             cover_height: cover_height(card_width),
             cover_display: card_width,
-            peer_width,
-            peer_cover: cover_height(peer_width),
-            control_gap: theme.style.space.control_gap,
-            feature_cover,
-            feature_slot_height: feature_slot_height(
-                column_width,
-                gutter,
-                theme.style.space.control_gap,
-                layout.section_gap,
-                &theme,
-            ),
-            single_feature_width,
-            single_feature_height: section_line
-                + theme.style.space.control_gap
-                + cover_height(single_feature_width)
-                + metadata_height(&theme)
-                + layout.section_gap,
-            row_height: cover_height(card_width) + metadata_height(&theme) + gutter,
+            row_height: cover_height(card_width) + metadata_height(&theme, font_scale) + gutter,
         };
         let list_metrics = ListMetrics {
             gap: theme.style.size_metrics(size).gap,
@@ -1906,47 +1818,19 @@ impl Render for ProjectsView {
             canvases_width: layout.reading_width * 0.22,
             opened_width: layout.reading_width * 0.22,
         };
-        let feature_conditions = FeatureConditions {
-            grid,
-            query_empty: self.query.is_empty(),
-            all_projects: self.filter == ProjectFilter::All,
-            recent_sort: self.sort == ProjectSort::LastOpened,
-            regular_window: window_class != WindowClass::Compact,
-            wide_enough: column_width >= layout.reading_width + layout.grid_gutter_compact * 3.,
-        };
-        let feature = feature_active(feature_conditions);
-        let entries: Rc<Vec<GridEntry>> = if grid {
-            Rc::new(grid_entries(&self.arranged, feature, columns))
+        let rows: Rc<Vec<Vec<usize>>> = if grid {
+            Rc::new(uniform_grid_rows(&self.arranged, columns))
         } else {
-            Rc::new(
-                self.arranged
-                    .iter()
-                    .map(|index| GridEntry::Row(vec![*index]))
-                    .collect(),
-            )
+            Rc::new(self.arranged.iter().map(|index| vec![*index]).collect())
+        };
+        let row_height = if grid {
+            metrics.row_height
+        } else {
+            list_metrics.row_height
         };
         let sizes: Rc<Vec<Size<Pixels>>> = Rc::new(
-            entries
-                .iter()
-                .map(|entry| {
-                    let height = match entry {
-                        GridEntry::Feature { .. } => {
-                            if self.arranged.len() >= 2 {
-                                metrics.feature_slot_height
-                            } else {
-                                metrics.single_feature_height
-                            }
-                        }
-                        GridEntry::Row(_) => {
-                            if grid {
-                                metrics.row_height
-                            } else {
-                                list_metrics.row_height
-                            }
-                        }
-                    };
-                    Size::new(Pixels::ZERO, height)
-                })
+            (0..rows.len())
+                .map(|_| Size::new(Pixels::ZERO, row_height))
                 .collect(),
         );
         let scroll = if grid {
@@ -1954,7 +1838,7 @@ impl Render for ProjectsView {
         } else {
             self.list_scroll.clone()
         };
-        let requested = entries.clone();
+        let requested = rows.clone();
         let handle = scroll.clone();
         let list = if grid {
             v_virtual_list(
@@ -1989,16 +1873,7 @@ impl Render for ProjectsView {
             .into_any_element()
         };
 
-        let header_count = if self.is_filtering() {
-            t!(
-                "projects.count.filtered",
-                visible = integer(self.arranged.len() as i64),
-                total = integer(self.total_count() as i64)
-            )
-            .into_owned()
-        } else {
-            integer(self.arranged.len() as i64)
-        };
+        let count = project_count(self.arranged.len(), self.total_count(), self.is_filtering());
         let header = h_flex()
             .w_full()
             .min_w_0()
@@ -2014,11 +1889,24 @@ impl Render for ProjectsView {
                         typography(div(), TypographyRole::PageTitle, size, cx)
                             .child(t!("shell.sidebar.projects").into_owned()),
                     )
-                    .child(
-                        typography(div(), TypographyRole::Metadata, size, cx)
-                            .text_color(colors.text.muted)
-                            .child(header_count),
-                    ),
+                    .when_some(count, |row, count| {
+                        row.child(CountBadge::new(count.visible)).when(
+                            count.filtered,
+                            |row| {
+                                row.child(
+                                    typography(div(), TypographyRole::Metadata, size, cx)
+                                        .text_color(colors.text.muted)
+                                        .child(
+                                            t!(
+                                                "projects.count.total",
+                                                total = integer(count.total as i64)
+                                            )
+                                            .into_owned(),
+                                        ),
+                                )
+                            },
+                        )
+                    }),
             )
             .child(
                 h_flex()
@@ -2045,213 +1933,8 @@ impl Render for ProjectsView {
                     ),
             );
 
-        let status = SegmentedControl::new("projects-status-control", self.filter)
-            .item(
-                SegmentedItem::text(ProjectFilter::All, t!("projects.filter.all"))
-                    .id("projects-filter-all"),
-            )
-            .item(
-                SegmentedItem::text(ProjectFilter::Current, t!("projects.filter.current"))
-                    .id("projects-filter-current"),
-            )
-            .on_change(cx.listener(|this, filter, _, cx| {
-                this.set_filter(*filter, cx);
-            }));
-        let sort = self.sort;
-        let sort_view = cx.weak_entity();
-        let sort_menu = move |menu: PopupMenu, _: &mut Window, _cx: &mut Context<PopupMenu>| {
-            let recent = sort == ProjectSort::LastOpened;
-            let recent_view = sort_view.clone();
-            let name_view = sort_view.clone();
-            AppMenu::new()
-                .item(
-                    AppMenuItem::new(t!("projects.sort.recent").into_owned())
-                        .checked(recent)
-                        .on_select(move |_, _, cx| {
-                            if let Some(view) = recent_view.upgrade() {
-                                view.update(cx, |view, cx| {
-                                    view.set_sort(ProjectSort::LastOpened, cx)
-                                });
-                            }
-                        }),
-                )
-                .item(
-                    AppMenuItem::new(t!("projects.sort.name").into_owned())
-                        .checked(!recent)
-                        .on_select(move |_, _, cx| {
-                            if let Some(view) = name_view.upgrade() {
-                                view.update(cx, |view, cx| view.set_sort(ProjectSort::Name, cx));
-                            }
-                        }),
-                )
-                .build(menu)
-        };
-        let sort_label = match self.sort {
-            ProjectSort::LastOpened => t!("projects.sort.recent"),
-            ProjectSort::Name => t!("projects.sort.name"),
-        };
-        let sort_button = action_button("projects-sort", true, cx)
-            .outline()
-            .label(sort_label)
-            .dropdown_caret(true)
-            .dropdown_menu(sort_menu);
-        let view_control = SegmentedControl::new("projects-view-control", mode)
-            .item(
-                SegmentedItem::icon(
-                    ProjectViewMode::Grid,
-                    Icon::new(IconName::LayoutGrid),
-                    t!("projects.view.grid"),
-                )
-                .id("projects-view-grid"),
-            )
-            .item(
-                SegmentedItem::icon(
-                    ProjectViewMode::List,
-                    Icon::new(IconName::List),
-                    t!("projects.view.list"),
-                )
-                .id("projects-view-list"),
-            )
-            .on_change(cx.listener(|this, mode: &ProjectViewMode, _, cx| {
-                this.prefs.update(cx, |prefs, cx| {
-                    prefs.set_projects_view(mode.preference(), cx)
-                });
-                cx.notify();
-            }));
-        let filters = h_flex()
-            .flex_shrink_0()
-            .items_center()
-            .gap(theme.style.space.control_gap)
-            .child(status);
-        let filter_bar = FilterBar::new("projects-filters")
-            .search(SearchField::new(&self.search))
-            .filters(filters)
-            .sort(sort_button)
-            .view(view_control);
         let stacked = window_class == WindowClass::Compact || column_width < layout.reading_width;
-        let filter_element: AnyElement = if stacked {
-            v_flex()
-                .w_full()
-                .min_w_0()
-                .gap(theme.style.space.control_gap)
-                .child(
-                    div()
-                        .w_full()
-                        .h(theme.style.size_metrics(size).input_height)
-                        .child(SearchField::new(&self.search)),
-                )
-                .child(
-                    FilterBar::new("projects-filters-stacked")
-                        .filters(
-                            h_flex()
-                                .flex_shrink_0()
-                                .items_center()
-                                .gap(theme.style.space.control_gap)
-                                .child(
-                                    SegmentedControl::new(
-                                        "projects-status-control-stacked",
-                                        self.filter,
-                                    )
-                                    .item(
-                                        SegmentedItem::text(
-                                            ProjectFilter::All,
-                                            t!("projects.filter.all"),
-                                        )
-                                        .id("projects-filter-all-stacked"),
-                                    )
-                                    .item(
-                                        SegmentedItem::text(
-                                            ProjectFilter::Current,
-                                            t!("projects.filter.current"),
-                                        )
-                                        .id("projects-filter-current-stacked"),
-                                    )
-                                    .on_change(cx.listener(
-                                        |this, filter, _, cx| {
-                                            this.set_filter(*filter, cx);
-                                        },
-                                    )),
-                                ),
-                        )
-                        .sort(
-                            action_button("projects-sort-stacked", true, cx)
-                                .outline()
-                                .label(match self.sort {
-                                    ProjectSort::LastOpened => t!("projects.sort.recent"),
-                                    ProjectSort::Name => t!("projects.sort.name"),
-                                })
-                                .dropdown_caret(true)
-                                .dropdown_menu({
-                                    let view = cx.weak_entity();
-                                    let sort = self.sort;
-                                    move |menu: PopupMenu, _, _cx: &mut Context<PopupMenu>| {
-                                        let recent = sort == ProjectSort::LastOpened;
-                                        let recent_view = view.clone();
-                                        let name_view = view.clone();
-                                        AppMenu::new()
-                                            .item(
-                                                AppMenuItem::new(
-                                                    t!("projects.sort.recent").into_owned(),
-                                                )
-                                                .checked(recent)
-                                                .on_select(move |_, _, cx| {
-                                                    if let Some(view) = recent_view.upgrade() {
-                                                        view.update(cx, |view, cx| {
-                                                            view.set_sort(
-                                                                ProjectSort::LastOpened,
-                                                                cx,
-                                                            )
-                                                        });
-                                                    }
-                                                }),
-                                            )
-                                            .item(
-                                                AppMenuItem::new(
-                                                    t!("projects.sort.name").into_owned(),
-                                                )
-                                                .checked(!recent)
-                                                .on_select(move |_, _, cx| {
-                                                    if let Some(view) = name_view.upgrade() {
-                                                        view.update(cx, |view, cx| {
-                                                            view.set_sort(ProjectSort::Name, cx)
-                                                        });
-                                                    }
-                                                }),
-                                            )
-                                            .build(menu)
-                                    }
-                                }),
-                        )
-                        .view(
-                            SegmentedControl::new("projects-view-control-stacked", mode)
-                                .item(
-                                    SegmentedItem::icon(
-                                        ProjectViewMode::Grid,
-                                        Icon::new(IconName::LayoutGrid),
-                                        t!("projects.view.grid"),
-                                    )
-                                    .id("projects-view-grid-stacked"),
-                                )
-                                .item(
-                                    SegmentedItem::icon(
-                                        ProjectViewMode::List,
-                                        Icon::new(IconName::List),
-                                        t!("projects.view.list"),
-                                    )
-                                    .id("projects-view-list-stacked"),
-                                )
-                                .on_change(cx.listener(|this, mode: &ProjectViewMode, _, cx| {
-                                    this.prefs.update(cx, |prefs, cx| {
-                                        prefs.set_projects_view(mode.preference(), cx)
-                                    });
-                                    cx.notify();
-                                })),
-                        ),
-                )
-                .into_any_element()
-        } else {
-            filter_bar.into_any_element()
-        };
+        let filter_element = self.project_filter_bar(stacked, cx);
 
         let table_header = (!grid).then(|| {
             h_flex()
@@ -2448,16 +2131,130 @@ impl Render for ProjectsView {
 }
 
 impl ProjectsView {
+    fn project_filter_bar(&self, stacked: bool, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.global::<AppTheme>().clone();
+        let ids = project_filter_ids(stacked);
+        let mode = ProjectViewMode::from_preference(self.prefs.read(cx).projects_view());
+        let font_scale = self.prefs.read(cx).font_scale();
+        let status = SegmentedControl::new(ids.status, self.filter)
+            .item(
+                SegmentedItem::text(ProjectFilter::All, t!("projects.filter.all"))
+                    .id(ids.all),
+            )
+            .item(
+                SegmentedItem::text(ProjectFilter::Current, t!("projects.filter.current"))
+                    .id(ids.current),
+            )
+            .on_change(cx.listener(|this, filter, _, cx| {
+                this.set_filter(*filter, cx);
+            }));
+        let sort = self.sort;
+        let sort_view = cx.weak_entity();
+        let sort_menu = move |menu: PopupMenu, _: &mut Window, _cx: &mut Context<PopupMenu>| {
+            let recent = sort == ProjectSort::LastOpened;
+            let recent_view = sort_view.clone();
+            let name_view = sort_view.clone();
+            AppMenu::new()
+                .item(
+                    AppMenuItem::new(t!("projects.sort.recent").into_owned())
+                        .checked(recent)
+                        .on_select(move |_, _, cx| {
+                            if let Some(view) = recent_view.upgrade() {
+                                view.update(cx, |view, cx| {
+                                    view.set_sort(ProjectSort::LastOpened, cx)
+                                });
+                            }
+                        }),
+                )
+                .item(
+                    AppMenuItem::new(t!("projects.sort.name").into_owned())
+                        .checked(!recent)
+                        .on_select(move |_, _, cx| {
+                            if let Some(view) = name_view.upgrade() {
+                                view.update(cx, |view, cx| view.set_sort(ProjectSort::Name, cx));
+                            }
+                        }),
+                )
+                .build(menu)
+        };
+        let sort_label = match self.sort {
+            ProjectSort::LastOpened => t!("projects.sort.recent"),
+            ProjectSort::Name => t!("projects.sort.name"),
+        };
+        let sort_button = action_button(ids.sort, true, cx)
+            .outline()
+            .label(sort_label)
+            .dropdown_caret(true)
+            .dropdown_menu(sort_menu);
+        let view_control = SegmentedControl::new(ids.view, mode)
+            .item(
+                SegmentedItem::icon(
+                    ProjectViewMode::Grid,
+                    Icon::new(IconName::LayoutGrid),
+                    t!("projects.view.grid"),
+                )
+                .id(ids.grid),
+            )
+            .item(
+                SegmentedItem::icon(
+                    ProjectViewMode::List,
+                    Icon::new(IconName::List),
+                    t!("projects.view.list"),
+                )
+                .id(ids.list),
+            )
+            .on_change(cx.listener(|this, mode: &ProjectViewMode, _, cx| {
+                this.prefs.update(cx, |prefs, cx| {
+                    prefs.set_projects_view(mode.preference(), cx)
+                });
+                cx.notify();
+            }));
+        let filters = h_flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap(theme.style.space.control_gap)
+            .child(status);
+        let search = SearchField::new(&self.search);
+        if stacked {
+            v_flex()
+                .w_full()
+                .min_w_0()
+                .gap(theme.style.space.control_gap)
+                .child(
+                    h_flex()
+                        .w_full()
+                        .min_w_0()
+                        .h(filter_row_height(&theme, font_scale))
+                        .items_center()
+                        .child(search),
+                )
+                .child(
+                    FilterBar::new(ids.bar)
+                        .filters(filters)
+                        .sort(sort_button)
+                        .view(view_control),
+                )
+                .into_any_element()
+        } else {
+            FilterBar::new(ids.bar)
+                .search(search)
+                .filters(filters)
+                .sort(sort_button)
+                .view(view_control)
+                .into_any_element()
+        }
+    }
+
     fn render_grid_entries(
         &mut self,
-        entries: &[GridEntry],
+        rows: &[Vec<usize>],
         range: Range<usize>,
         window: &mut Window,
         cx: &mut Context<Self>,
         metrics: GridMetrics,
     ) -> Vec<AnyElement> {
         let requests =
-            self.visible_cover_interest(entries, &range, metrics, window.scale_factor(), cx);
+            self.visible_cover_interest(rows, &range, metrics, window.scale_factor(), cx);
         if !requests.is_empty() {
             let cache = self.thumbnails.clone();
             window.defer(cx, move |window, cx| {
@@ -2466,77 +2263,44 @@ impl ProjectsView {
                 });
             });
         }
-        entries
-            .iter()
+        rows.iter()
             .take(range.end)
             .skip(range.start)
-            .map(|entry| match entry {
-                GridEntry::Feature { feature, peers } => {
-                    self.render_feature_row(*feature, peers, metrics, window, cx)
-                }
-                GridEntry::Row(indices) => {
-                    let cells = indices
-                        .iter()
-                        .map(|index| self.render_grid_card(*index, metrics, window, cx))
-                        .collect::<Vec<_>>();
-                    div()
-                        .w_full()
-                        .min_w_0()
-                        .grid()
-                        .grid_cols(metrics.columns as u16)
-                        .gap(metrics.gutter)
-                        .children(cells)
-                        .into_any_element()
-                }
+            .map(|indices| {
+                let cells = indices
+                    .iter()
+                    .map(|index| self.render_grid_card(*index, metrics, window, cx))
+                    .collect::<Vec<_>>();
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .grid()
+                    .grid_cols(metrics.columns as u16)
+                    .gap(metrics.gutter)
+                    .children(cells)
+                    .into_any_element()
             })
             .collect()
     }
 
     fn visible_cover_interest(
         &self,
-        entries: &[GridEntry],
+        rows: &[Vec<usize>],
         range: &Range<usize>,
         metrics: GridMetrics,
         scale: f32,
         cx: &App,
     ) -> Vec<ThumbnailRequest> {
         let mut requests = Vec::new();
-        for entry in entries.iter().take(range.end).skip(range.start) {
-            match entry {
-                GridEntry::Feature { feature, peers } => {
-                    let width = if peers.is_empty() {
-                        metrics.single_feature_width
-                    } else {
-                        metrics.peer_width * 2. + metrics.gutter
-                    };
-                    requests.extend(self.cover_request_for(
-                        *feature,
-                        width,
-                        metrics.feature_cover,
-                        scale,
-                        cx,
-                    ));
-                    for peer in peers {
-                        requests.extend(self.cover_request_for(
-                            *peer,
-                            metrics.peer_width,
-                            metrics.peer_cover,
-                            scale,
-                            cx,
-                        ));
-                    }
-                }
-                GridEntry::Row(indices) => {
-                    for index in indices {
-                        requests.extend(self.cover_request_for(
-                            *index,
-                            metrics.cover_display,
-                            metrics.cover_height,
-                            scale,
-                            cx,
-                        ));
-                    }
-                }
+        for indices in rows.iter().take(range.end).skip(range.start) {
+            for index in indices {
+                requests.extend(self.cover_request_for(
+                    *index,
+                    metrics.cover_display,
+                    metrics.cover_height,
+                    scale,
+                    cx,
+                ));
             }
         }
         requests
@@ -2544,26 +2308,18 @@ impl ProjectsView {
 
     fn render_list_entries(
         &mut self,
-        entries: &[GridEntry],
+        rows: &[Vec<usize>],
         range: Range<usize>,
         window: &mut Window,
         cx: &mut Context<Self>,
         metrics: ListMetrics,
         show_detail_columns: bool,
     ) -> Vec<AnyElement> {
-        entries
-            .iter()
+        rows.iter()
             .take(range.end)
             .skip(range.start)
-            .map(|entry| match entry {
-                GridEntry::Feature { .. } => div().into_any_element(),
-                GridEntry::Row(indices) => indices
-                    .first()
-                    .map(|index| {
-                        self.render_list_row(*index, show_detail_columns, metrics, window, cx)
-                    })
-                    .unwrap_or_else(|| div().into_any_element()),
-            })
+            .filter_map(|indices| indices.first())
+            .map(|index| self.render_list_row(*index, show_detail_columns, metrics, window, cx))
             .collect()
     }
 }
@@ -2595,13 +2351,15 @@ mod tests {
     use theme::{ThemePreference, ThemeRegistry};
 
     use super::{
-        FeatureConditions, GridEntry, ProjectFilter, ProjectSort, ProjectsView, RenameState,
-        arranged_project_indices, feature_active, feature_groups, grid_entries,
-        project_card_surface, rename_has_invalid_characters, rename_stem_selection, virtual_rows,
+        ProjectCount, ProjectFilter, ProjectSort, ProjectsView, RenameState,
+        arranged_project_indices, filter_row_height, grid_columns, metadata_height,
+        project_card_surface, project_count, project_filter_ids, project_metadata,
+        rename_has_invalid_characters, rename_stem_selection, uniform_grid_rows,
         visible_project_indices,
     };
     use crate::design::action_button;
     use crate::design::menu_item;
+    use crate::layout::WindowClass;
     use crate::state::{AppState, UiPreferences};
 
     fn install_test_theme(cx: &mut TestAppContext) {
@@ -2672,14 +2430,14 @@ mod tests {
     #[gpui_kit::test]
     fn projects_virtual_list_builds_only_the_requested_rows(cx: &mut TestAppContext) {
         struct PagingHost {
-            entries: Rc<Vec<GridEntry>>,
+            rows: Rc<Vec<Vec<usize>>>,
             requested: Rc<RefCell<Vec<Range<usize>>>>,
             scroll: VirtualListScrollHandle,
         }
 
         impl Render for PagingHost {
             fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-                let row_count = self.entries.len();
+                let row_count = self.rows.len();
                 let requested = self.requested.clone();
                 let scroll = self.scroll.clone();
                 let sizes = Rc::new(
@@ -2711,15 +2469,12 @@ mod tests {
 
         install_test_theme(cx);
         let indices = Rc::new((0..257).collect::<Vec<_>>());
-        let entries = Rc::new(grid_entries(&indices, false, 3));
-        let row_count = entries.len();
-        assert!(matches!(
-            entries.last(),
-            Some(GridEntry::Row(indices)) if indices.len() == 2
-        ));
+        let rows = Rc::new(uniform_grid_rows(&indices, 3));
+        let row_count = rows.len();
+        assert!(rows.last().is_some_and(|row| row.len() == 2));
         let requested = Rc::new(RefCell::new(Vec::new()));
         let (host, window) = cx.add_window_view(|_, _| PagingHost {
-            entries: entries.clone(),
+            rows: rows.clone(),
             requested: requested.clone(),
             scroll: VirtualListScrollHandle::new(),
         });
@@ -2746,11 +2501,11 @@ mod tests {
             );
         }
         let replacement = Rc::new((0..10).collect::<Vec<_>>());
-        let replacement_rows = Rc::new(grid_entries(&replacement, false, 2));
+        let replacement_rows = Rc::new(uniform_grid_rows(&replacement, 2));
         let replacement_count = replacement_rows.len();
         window.update(|_, cx| {
             host.update(cx, |host, cx| {
-                host.entries = replacement_rows.clone();
+                host.rows = replacement_rows.clone();
                 cx.notify();
             });
         });
@@ -2958,71 +2713,113 @@ mod tests {
     }
 
     #[test]
-    fn feature_requires_unfiltered_recent_grid_and_regular_content() {
-        let all = FeatureConditions {
-            grid: true,
-            query_empty: true,
-            all_projects: true,
-            recent_sort: true,
-            regular_window: true,
-            wide_enough: true,
-        };
-        assert!(feature_active(all));
-        for exclusion in [
-            FeatureConditions { grid: false, ..all },
-            FeatureConditions {
-                query_empty: false,
-                ..all
-            },
-            FeatureConditions {
-                all_projects: false,
-                ..all
-            },
-            FeatureConditions {
-                recent_sort: false,
-                ..all
-            },
-            FeatureConditions {
-                regular_window: false,
-                ..all
-            },
-            FeatureConditions {
-                wide_enough: false,
-                ..all
-            },
-        ] {
-            assert!(!feature_active(exclusion));
-        }
-        let (feature, peers, remaining) = feature_groups(&[7], true);
-        assert_eq!(feature, Some(7));
-        assert!(peers.is_empty());
-        assert!(remaining.is_empty());
-        let indices = [0, 1, 2, 3, 4, 5, 6];
-        let (feature, peers, remaining) = feature_groups(&indices, true);
-        assert_eq!(feature, Some(0));
-        assert_eq!(peers, &[1, 2, 3, 4]);
-        assert_eq!(remaining, &[5, 6]);
+    fn uniform_grid_rows_fill_equal_width_rows_without_a_feature_slot() {
+        let indices = (0..7).collect::<Vec<_>>();
+        assert_eq!(
+            uniform_grid_rows(&indices, 3),
+            vec![vec![0, 1, 2], vec![3, 4, 5], vec![6]]
+        );
+        assert_eq!(
+            uniform_grid_rows(&indices, 1),
+            indices.iter().map(|index| vec![*index]).collect::<Vec<_>>()
+        );
+        assert!(uniform_grid_rows(&[], 4).is_empty());
+        assert_eq!(uniform_grid_rows(&[4, 5], 0), vec![vec![4], vec![5]]);
+        let flattened = uniform_grid_rows(&indices, 3)
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>();
+        assert_eq!(flattened, indices);
     }
 
     #[test]
-    fn virtual_rows_cover_registry_without_duplicates() {
-        let indices = (0..257).collect::<Vec<_>>();
-        let rows = virtual_rows(&indices, true, 3);
-        let flattened = rows.iter().flatten().copied().collect::<Vec<_>>();
-        assert_eq!(flattened, indices);
-        assert_eq!(rows.len(), 1 + (257 - 5usize).div_ceil(3));
-        assert_eq!(rows[1].len(), 3);
-        assert_eq!(rows.last().map(Vec::len), Some(3));
-        let plain = virtual_rows(&indices, false, 3);
-        assert_eq!(plain.iter().flatten().copied().collect::<Vec<_>>(), indices);
-        assert_eq!(plain.last().map(Vec::len), Some(2));
-        let replacement = (0..10).collect::<Vec<_>>();
-        let fresh = virtual_rows(&replacement, false, 2);
+    fn grid_columns_wrap_at_the_project_card_minimum_width() {
+        let theme = ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None);
+        assert_eq!(grid_columns(px(1184.), WindowClass::Regular, &theme), 4);
+        assert_eq!(grid_columns(px(896.), WindowClass::Compact, &theme), 3);
+        assert_eq!(grid_columns(px(560.), WindowClass::Compact, &theme), 2);
+        assert_eq!(grid_columns(px(240.), WindowClass::Compact, &theme), 1);
+    }
+
+    #[test]
+    fn project_row_metrics_follow_the_font_scale() {
+        let theme = ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None);
+        assert!(metadata_height(&theme, 125) > metadata_height(&theme, 100));
+        assert!(filter_row_height(&theme, 125) > filter_row_height(&theme, 100));
+    }
+
+    #[test]
+    fn project_metadata_drops_missing_values() {
         assert_eq!(
-            fresh.iter().flatten().copied().collect::<Vec<_>>(),
-            replacement
+            project_metadata([Some("2 canvases"), Some("just now")]),
+            Some("2 canvases · just now".to_owned())
         );
-        assert_eq!(fresh.len(), 5);
+        assert_eq!(
+            project_metadata([Some("2 canvases"), None]),
+            Some("2 canvases".to_owned())
+        );
+        assert_eq!(
+            project_metadata([None, Some("just now")]),
+            Some("just now".to_owned())
+        );
+        assert_eq!(
+            project_metadata([Some(""), Some("just now")]),
+            Some("just now".to_owned())
+        );
+        assert_eq!(project_metadata([None::<&str>, None]), None);
+        assert_eq!(project_metadata(Vec::<Option<&str>>::new()), None);
+    }
+
+    #[test]
+    fn project_count_hides_without_projects_and_tracks_filtered_results() {
+        assert_eq!(project_count(0, 0, false), None);
+        assert_eq!(project_count(0, 0, true), None);
+        assert_eq!(
+            project_count(24, 24, false),
+            Some(ProjectCount {
+                visible: 24,
+                total: 24,
+                filtered: false,
+            })
+        );
+        assert_eq!(
+            project_count(12, 24, true),
+            Some(ProjectCount {
+                visible: 12,
+                total: 24,
+                filtered: true,
+            })
+        );
+        assert_eq!(
+            project_count(0, 24, true),
+            Some(ProjectCount {
+                visible: 0,
+                total: 24,
+                filtered: true,
+            })
+        );
+    }
+
+    #[test]
+    fn filter_builder_keeps_one_control_set_per_layout() {
+        let wide = project_filter_ids(false);
+        let stacked = project_filter_ids(true);
+        assert_eq!(wide.bar, "projects-filters");
+        assert_eq!(wide.status, "projects-status-control");
+        assert_eq!(wide.all, "projects-filter-all");
+        assert_eq!(wide.current, "projects-filter-current");
+        assert_eq!(wide.sort, "projects-sort");
+        assert_eq!(wide.view, "projects-view-control");
+        assert_eq!(wide.grid, "projects-view-grid");
+        assert_eq!(wide.list, "projects-view-list");
+        assert_eq!(stacked.bar, "projects-filters-stacked");
+        assert_eq!(stacked.status, "projects-status-control-stacked");
+        assert_eq!(stacked.all, "projects-filter-all-stacked");
+        assert_eq!(stacked.current, "projects-filter-current-stacked");
+        assert_eq!(stacked.sort, "projects-sort-stacked");
+        assert_eq!(stacked.view, "projects-view-control-stacked");
+        assert_eq!(stacked.grid, "projects-view-grid-stacked");
+        assert_eq!(stacked.list, "projects-view-list-stacked");
     }
 
     #[test]
