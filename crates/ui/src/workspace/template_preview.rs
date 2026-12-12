@@ -333,18 +333,35 @@ impl Render for TemplatePreviewPanel {
                     .when_some(title, |col, title| {
                         col.child(
                             h_flex()
+                                .w_full()
+                                .min_w_0()
                                 .items_center()
-                                .justify_between()
                                 .gap_2()
                                 .child(
                                     typography(
-                                        div().min_w_0().truncate(),
+                                        div().flex_1().min_w_0().truncate(),
                                         TypographyRole::PanelTitle,
                                         size,
                                         cx,
                                     )
                                     .child(title),
                                 )
+                                .when_some(kind_label, |row, label| {
+                                    row.child(
+                                        Tag::new()
+                                            .outline()
+                                            .with_size(Size::XSmall)
+                                            .child(SharedString::from(label)),
+                                    )
+                                })
+                                .when_some(scope_label, |row, label| {
+                                    row.child(
+                                        Tag::new()
+                                            .outline()
+                                            .with_size(Size::XSmall)
+                                            .child(SharedString::from(label)),
+                                    )
+                                })
                                 .when(show_refresh, |row| {
                                     row.child(
                                         icon_button(
@@ -360,28 +377,6 @@ impl Render for TemplatePreviewPanel {
                                                 panel.reload(cx);
                                             },
                                         )),
-                                    )
-                                }),
-                        )
-                        .child(
-                            h_flex()
-                                .flex_wrap()
-                                .items_center()
-                                .gap_1()
-                                .when_some(kind_label, |row, label| {
-                                    row.child(
-                                        Tag::new()
-                                            .outline()
-                                            .with_size(Size::XSmall)
-                                            .child(SharedString::from(label)),
-                                    )
-                                })
-                                .when_some(scope_label, |row, label| {
-                                    row.child(
-                                        Tag::new()
-                                            .outline()
-                                            .with_size(Size::XSmall)
-                                            .child(SharedString::from(label)),
                                     )
                                 }),
                         )
