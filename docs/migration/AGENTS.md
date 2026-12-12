@@ -5,7 +5,7 @@ Applies to the Rust + GPUI rewrite of Openflow. This file applies to everything 
 Documents, in reading order:
 
 1. [`MIGRATION_PLAN.md`](MIGRATION_PLAN.md): goals, scope, dependency choices, acceptance, phases. Read it once before starting.
-2. [`modules/<name>.md`](modules/): the specification of a single module: responsibilities, contracts, master reference, acceptance. This is your task brief.
+2. [`modules/<name>.md`](../architecture/modules/): the specification of a single module: responsibilities, contracts, master reference, acceptance. This is your task brief.
 3. This file: how modules are built, verified and delivered.
 
 ## Scope
@@ -27,7 +27,7 @@ A change passes the scope check when it satisfies all of the following:
 * `master` is the previous TypeScript/Vue version. It is the source of truth for **old behavior and data formats**, and it is **read-only**: never modify it from this branch, and never copy TS code into a Rust crate.
 * Read it with `git show master:<path>` or in a separate worktree. Each module document lists the relevant paths under "master reference". Read those files in full before designing the module; that list was built from directory names only, without reading every file.
 * When a migration document's description of old behavior differs from `master`, `master` wins and the document is corrected; for an intentional change to old behavior, state the change and the reason.
-* The compatibility scope and feature coverage rules for module design are in [`modules/AGENTS.md`](modules/AGENTS.md#compatibility-and-coverage).
+* The compatibility scope and feature coverage rules for module design are in [`../architecture/AGENTS.md`](../architecture/AGENTS.md#compatibility-and-coverage).
 
 ## Hard constraints
 
@@ -35,7 +35,7 @@ A change passes the scope check when it satisfies all of the following:
 * Inbound MCP / A2A servers are not migrated. Outbound clients are.
 * Plugin UI is a **declarative description** rendered by the host with GPUI. Plugins do not draw UI themselves.
 * Open only semantic projects and version 2 canvases. Refuse legacy projects and canvases before any write. Offer the built-in AI migration guide for a legacy project, with read-only authorization for the legacy source and write authorization for a separate new project. Legacy project settings, sessions, and task records remain outside normal project loading. Global settings and supported independent data formats follow their owning modules' compatibility rules. See the compatibility and acceptance criteria in `MIGRATION_PLAN.md` §4.
-* Every disk write of user data goes through the `workspace` module (atomic overwrite, exclusive create, root and symlink checks). Other crates only receive and return bytes or values. There are two exceptions: `logging` writes its own append-only log files and diagnostic bundle in the given log directory; sandbox child processes started by `agent` write the project directory per the [agent specification](modules/agent.md#command-execution-and-sandbox), while `agent` itself still does not write to disk, and patch-style writes go through the file port implemented by `app`.
+* Every disk write of user data goes through the `workspace` module (atomic overwrite, exclusive create, root and symlink checks). Other crates only receive and return bytes or values. There are two exceptions: `logging` writes its own append-only log files and diagnostic bundle in the given log directory; sandbox child processes started by `agent` write the project directory per the [agent specification](../architecture/modules/agent.md#command-execution-and-sandbox), while `agent` itself still does not write to disk, and patch-style writes go through the file port implemented by `app`.
 * Never delete user data, online storage objects or database records without explicit, operation-specific confirmation.
 * Dependency choices follow `MIGRATION_PLAN.md` §3. To use a different crate, first check stars, recent activity, license and platform support, then update §3 in the same change.
 
@@ -61,7 +61,7 @@ Workspace members are `crates/*` and `library/*`. Crate names carry no `openflow
 
 ## Logging
 
-`logging` is P0 and is delivered first. Logs are stored in a local SQLite database, retained 7 days by default (see [`modules/logging.md`](modules/logging.md)). Apart from `types` and the `library/` packages, every crate depends on `logging` and uses the macros it re-exports (`logging::info!`, `logging::warn!`, and so on); committed code never uses `println!`, `eprintln!` or `dbg!`, and never depends on `tracing` directly. `library/` packages must not depend on `logging`; they use `tracing` directly, and their events are collected the same way. Files copied from upstream (see [crates/AGENTS.md](../../crates/AGENTS.md#copied-upstream-code)) also use `tracing` directly; their events are not registered in the vocabulary, and per the vocabulary rules only permitted fields are kept.
+`logging` is P0 and is delivered first. Logs are stored in a local SQLite database, retained 7 days by default (see [`../architecture/modules/logging.md`](../architecture/modules/logging.md)). Apart from `types` and the `library/` packages, every crate depends on `logging` and uses the macros it re-exports (`logging::info!`, `logging::warn!`, and so on); committed code never uses `println!`, `eprintln!` or `dbg!`, and never depends on `tracing` directly. `library/` packages must not depend on `logging`; they use `tracing` directly, and their events are collected the same way. Files copied from upstream (see [crates/AGENTS.md](../../crates/AGENTS.md#copied-upstream-code)) also use `tracing` directly; their events are not registered in the vocabulary, and per the vocabulary rules only permitted fields are kept.
 
 * Use structured fields, not formatted strings: `tracing::info!(task_id = %id, duration_ms, "export finished")`. The default target is the crate name; do not override it.
 * Levels: `error` = user-visible failure or data at risk; `warn` = recovered or degraded; `info` = lifecycle (project open/save, task start/end/cancel, application start/exit); `debug` = developer-facing diagnostics; `trace` = high-frequency events. Per-frame, per-drag, per-token and per-chunk events are at most `trace`.

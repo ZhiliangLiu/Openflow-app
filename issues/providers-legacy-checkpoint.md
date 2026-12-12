@@ -23,7 +23,7 @@ In-flight media tasks in old projects may not recover correctly, especially task
 
 ## Related
 
-- [providers module specification](../docs/migration/modules/providers.md)
+- [providers module specification](../docs/architecture/modules/providers.md)
 - [providers work order](../docs/migration/tasks/providers.md)
 - [remediation work order PRV-2](../docs/migration/tasks/remediation.md#prv-2)
 - [remediation work order PRV-6](../docs/migration/tasks/remediation.md#prv-6)

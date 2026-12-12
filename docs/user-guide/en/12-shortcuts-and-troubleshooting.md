@@ -1,0 +1,223 @@
+# Shortcuts and Troubleshooting
+
+This chapter provides a complete reference for Openflow's keyboard shortcuts, **Command Palette** and **Quick Open** navigation overlays, and step-by-step solutions for common configuration, media, sync, and startup issues.
+
+---
+
+## Keyboard Shortcuts Reference
+
+In the tables below, `Cmd/Ctrl` means `Cmd` on macOS and `Ctrl` on Windows and Linux.
+
+### Global
+
+| Shortcut | Action |
+| --- | --- |
+| `Cmd/Ctrl+K` | Open **Command Palette…** (outside a canvas selection; inside a workspace with selected canvas nodes, opens the inline AI edit bar) |
+| `Cmd/Ctrl+P` | Open **Quick Open…** (project file search) |
+| `Cmd/Ctrl+,` | Open **Settings** |
+| `Cmd/Ctrl+N` | **New project…** |
+| `Cmd/Ctrl+O` | **Open Project…** |
+| `Cmd/Ctrl+\` | **Toggle sidebar** |
+| `F6` | **Focus next region** |
+| `Shift+F6` | **Focus previous region** |
+| `Cmd+M` | **Minimize** window (macOS) |
+| `Cmd/Ctrl+Q` | **Quit Openflow** |
+
+### Workspace
+
+| Shortcut | Action |
+| --- | --- |
+| `Cmd/Ctrl+B` | **Toggle left panel** (disabled while editing inside Rich Text Editor so `Cmd/Ctrl+B` formats bold text) |
+| `Cmd/Ctrl+J` | **Toggle right panel** |
+| `Cmd/Ctrl+Shift+S` | Toggle **Creative Studio** dock |
+| `Cmd/Ctrl+Shift+H` | Open **Version history** panel |
+| `Cmd/Ctrl+Shift+R` | Open **Trash** panel |
+| `Cmd/Ctrl+W` | Close active workspace tab |
+| `Cmd/Ctrl+Shift+T` | Reopen last closed workspace tab |
+| `F2` | Rename selected file tree entry |
+| `Cmd/Ctrl+Backspace` | Delete selected file tree entry |
+| `Esc` | Dismiss active overlay, inline prompt, or panel search |
+
+### Semantic Library
+
+| Shortcut | Action |
+| --- | --- |
+| `Cmd/Ctrl+Shift+A` | Add selected entity or asset to the active canvas |
+| `Space` | Preview or toggle selection on the focused item |
+| `Esc` | Cancel entity creation or clear active library overlay |
+
+### Canvas
+
+| Shortcut | Action |
+| --- | --- |
+| `Tab` | Open add-node menu on the semantic canvas |
+| `Delete` / `Backspace` | Delete selected canvas nodes |
+| `Cmd/Ctrl+C` | Copy selected canvas nodes |
+| `Cmd/Ctrl+V` | Paste canvas nodes |
+| `Cmd/Ctrl+Z` | **Undo** |
+| `Cmd/Ctrl+Shift+Z` / `Ctrl+Y` | **Redo** |
+| `Cmd/Ctrl+K` | Open inline AI edit prompt for selected unlocked canvas nodes |
+
+Canvas shortcuts can also be customized in **Settings > General > Canvas shortcuts**.
+
+### Inspector Recipe
+
+| Shortcut | Action |
+| --- | --- |
+| `Cmd/Ctrl+Enter` | Apply generation prompt and parameter edits |
+| `↑` / `↓` | Navigate active `@` / `#` mention suggestions |
+| `Enter` | Accept selected mention suggestion |
+| `Esc` | Dismiss mention picker |
+
+### Candidate Strip
+
+| Shortcut | Action |
+| --- | --- |
+| `↑` / `←` | Select previous candidate take |
+| `↓` / `→` | Select next candidate take |
+| `Enter` | Adopt selected candidate take |
+
+### Lightbox Triage (Creative Studio)
+
+| Shortcut | Action |
+| --- | --- |
+| `1` – `4` | Focus take slot 1 through 4 |
+| `S` | Toggle **Shortlisted** status on active take |
+| `X` | Mark active take as **Rejected** |
+| `Enter` | **Adopt** active take |
+| `Space` | Toggle synchronized playback |
+| `,` / `.` | Step backward / forward one frame |
+
+### Media Viewer
+
+| Shortcut | Action |
+| --- | --- |
+| `Esc` | Cancel drag, exit Compare mode, or close viewer |
+| `←` / `→` | **Previous item** / **Next item** |
+| `+` / `=` | Zoom in |
+| `-` | Zoom out |
+| `0` | Reset zoom to fit viewport |
+| `1` | Zoom to 100% native pixel size |
+| `I` | Toggle **File info** metadata drawer |
+| `C` | Toggle **Compare images** mode |
+
+### Video and Audio Players
+
+| Shortcut | Action |
+| --- | --- |
+| `Space` | **Play** / **Pause** (when player is focused) |
+| `Shift+←` / `Shift+→` | Seek backward / forward |
+| `,` / `.` | Step backward / forward one frame (VideoPlayer only) |
+| `M` | **Mute** / **Unmute** |
+| `L` | Toggle **Loop** |
+
+### Composer and Document Editor
+
+| Shortcut | Action |
+| --- | --- |
+| `↑` / `↓` | Move through active mention suggestions |
+| `Enter` / `Tab` | Accept selected mention suggestion (Composer: `Enter` or `Tab`; Document: `Enter`) |
+| `/` or `#` | Refine an active mention suggestion to a sub-item or variant |
+| `Esc` | Dismiss mention picker |
+| `Cmd/Ctrl+B` | Toggle bold formatting (Document Rich Text Editor) |
+
+---
+
+## Command Palette and Quick Open
+
+### Command Palette (`Cmd/Ctrl+K`)
+
+Press `Cmd+K` (macOS) or `Ctrl+K` (Windows/Linux) to open the **Command Palette** (`Search projects and commands. Type > for commands only…`). Navigate results with `↑` / `↓`, press `Enter` (`↵`) to run or open the highlighted item, and press `Esc` to close.
+
+> **[Screenshot Placeholder: `command-palette`]**
+>
+> - **Target path:** `docs/user-guide/assets/screenshots/en/command-palette.png`
+> - **Capture method:** `ui_snapshot --overlays command-palette`
+> - **What to show:** The Command Palette overlay displaying the search input with placeholder text, grouped results (Recent, Projects, Files, Canvas nodes, Assets, Skills, Commands) with keyboard shortcut badges, and the bottom navigation hints (`↑↓ Select · ↵ Open · Esc Close`).
+> - **Replace this block with:** `![Command Palette overlay with grouped actions and shortcut badges](../assets/screenshots/en/command-palette.png)`
+
+Type a prefix character at the start of the query to filter by scope:
+
+| Prefix | Mode | Scope |
+| --- | --- | --- |
+| *(none)* | **All** | Searches **Recent**, **Projects**, **Files**, **Canvas nodes**, **Assets**, **Skills**, and **Commands**. |
+| `@` | **Files** | Searches files inside the currently open project (scans up to 10,000 files; top 100 matches shown). |
+| `#` | **Canvas nodes** | Searches nodes on the active canvas. |
+| `>` | **Commands** | Searches application and workspace commands (such as **Open settings**, **Toggle sidebar**, **Go to {page}**, and **Open {section} settings**). |
+
+Commands that require an active project (such as **Search project files**, opening the Library, creating an entity, or opening the Inspector) show `Open a project first` when no project is open.
+
+### Quick Open (`Cmd/Ctrl+P`)
+
+Press `Cmd+P` (macOS) or `Ctrl+P` (Windows/Linux) to launch the palette pre-scoped to **Files** (`@` mode) so you can jump directly to any canvas, script, or asset file in the current project.
+
+> **[Screenshot Placeholder: `quick-open`]**
+>
+> - **Target path:** `docs/user-guide/assets/screenshots/en/quick-open.png`
+> - **Capture method:** `ui_snapshot --overlays quick-open`
+> - **What to show:** The Quick Open overlay pre-filtered to project files (`@` mode) listing canvases, markdown scripts, and assets inside the active project.
+> - **Replace this block with:** `![Quick Open file picker overlay in Openflow](../assets/screenshots/en/quick-open.png)`
+
+---
+
+## Troubleshooting
+
+### Missing or Rejected API Keys and Keyring Errors
+
+- **Symptoms**: `The provider rejected the key. Update it in provider settings.`, `The search service rejected the key.`, or `The system credential store is unavailable.`
+- **Resolution**:
+  1. Open **Settings > Text models**, **Settings > Media models**, or **Settings > Connectors** and re-enter the API key. Remember that leaving the **API key** field blank keeps the previously stored value.
+  2. On **Linux**, confirm that a Secret Service daemon (such as `gnome-keyring-daemon` or KWallet) is running and unlocked for your desktop session.
+  3. On **macOS**, open Keychain Access if prompted to grant Openflow permission to read its stored credentials.
+  4. On **Windows**, verify Windows Credential Manager is accessible for your user account.
+
+### Broken Media Links and Relinking
+
+- **Symptoms**: Media cards or viewer frames show `File not found`, `No read permission`, or `This media was permanently deleted and can no longer be restored.`
+- **Resolution**:
+  1. Verify that the file was not moved, renamed, or deleted outside Openflow.
+  2. If Openflow reports `Openflow does not have permission to perform this operation. Choose the folder again to grant access.`, re-select the project folder via **Open Project…** to refresh OS sandbox permissions.
+  3. Check the project **Trash** (`Cmd/Ctrl+Shift+R`) or **Version history** (`Cmd/Ctrl+Shift+H`) if the file was removed inside Openflow.
+  4. If a referenced asset was moved externally, re-import it in **Assets** and relink the reference on the affected node.
+
+### Disk Conflicts and Journal Recovery
+
+- **Symptoms**: `The file changed on disk. Reload it or create a checkpoint first.`, `The file changed on disk. Reload it or keep your version.`, or `Git has an unfinished operation. Finish it outside Openflow and try again.`
+- **Resolution**:
+  1. When an external editor modifies an open script or canvas file, choose **Reload** to adopt the disk version or **Save copy…** / create a checkpoint to preserve your in-memory edits.
+  2. If the project folder is tracked by Git and has an unresolved merge, rebase, or cherry-pick in progress, complete or abort that Git operation in your terminal or Git client before retrying version history actions in Openflow.
+  3. If an unexpected shutdown interrupted a generation task (`The app closed during generation`), reopen the project and click **Check result** on the generation card to recover from the saved checkpoint without re-charging the provider.
+
+### Crash Detection and Exporting Diagnostics Bundles
+
+- **Symptoms**: The app exits unexpectedly, a background service reports `The background service is unavailable. Restart Openflow and try again.`, or an error banner shows `Error ID {id}`.
+- **Resolution**:
+  1. Restart Openflow and note the `Error ID` if one was displayed.
+  2. Open **Settings > Logs & diagnostics**, select an appropriate time range (for example, **Last 1 hour** or **Last 24 hours**), and filter by **Error** or **Warn** to inspect recent events.
+  3. Click **Export diagnostics…**, select **All records** (or **Current run**), and click **Export**.
+  4. Attach the exported archive (automatically redacted of secrets and API keys) when filing an issue on the Openflow GitHub repository.
+
+### Legacy Project Migration Issues
+
+- **Symptoms**: `This folder uses the legacy project format. Migrate it to a new project instead of opening it in place.`, `Choose a target folder that is separate from the legacy project.`, or `The migrated project still has diagnostics or unresolved media references. Fix them before finishing.`
+- **Resolution**:
+  1. Choose an empty target directory that is completely separate from the legacy project folder—do not nest the target folder inside the legacy directory.
+  2. Resolve every reported diagnostic and missing media reference in the migration checklist before finalizing.
+  3. If an adopted output fails validation (`An adopted output does not map to an existing generation node or imported file.`), verify the source asset exists in the legacy folder or re-import it after migration.
+
+### Windows Native Playback Notice
+
+- **Symptom**: Video and audio files do not play inline on Windows.
+- **Explanation**: Native in-app video and audio playback is currently supported on **macOS** (AVFoundation) and **Linux** (GStreamer 1.20+), and is unavailable on **Windows**.
+- **Workaround**: Click **Play with default app** or **Show in file manager** on any video or audio card to inspect the media in your system player.
+
+### Single-Instance Lock and Multi-Window Tips
+
+- Openflow enforces a single-instance lock per user data directory so background runtimes, SQLite/session stores, and project journals do not collide across duplicate processes.
+- Launching Openflow a second time focuses the existing running instance rather than spawning a conflicting process.
+- To work across projects cleanly, switch projects from **Home**, **Projects**, or the **Command Palette** (`Cmd/Ctrl+K`), and save open canvases when prompted (`Save changes before closing?`) before closing the window.
+- If a crash leaves a stale process holding the lock, close any remaining `openflow` background process in Activity Monitor (macOS), Task Manager (Windows), or `ps`/`kill` (Linux), then relaunch Openflow.
+
+---
+
+**Navigation:** [Previous: Settings and Customization](11-settings-and-customization.md) · [Index](README.md)

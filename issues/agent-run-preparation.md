@@ -4,7 +4,7 @@ Module: agent
 
 ## Background
 
-The old version's run preparation did several things (`master:apps/server/src/agent/runtime/index.ts`, `model.ts`, `resources.ts`): persist a session name when the first message meets the conditions; validate the thinking level and handle `off`/unspecified; return "no context to compact" for a branch with no messages; expand `/skill:<name>` into skill blocks; read only `AGENTS.md` in the workspace root; use the `agentSystemPrompt` setting as the default system prompt. The specification's [session naming and thinking levels](../docs/migration/modules/agent.md#session-naming-and-thinking-tiers) and [mentions, attachments and skill commands](../docs/migration/modules/agent.md#mentions-attachments-and-skill-commands) state the native rules.
+The old version's run preparation did several things (`master:apps/server/src/agent/runtime/index.ts`, `model.ts`, `resources.ts`): persist a session name when the first message meets the conditions; validate the thinking level and handle `off`/unspecified; return "no context to compact" for a branch with no messages; expand `/skill:<name>` into skill blocks; read only `AGENTS.md` in the workspace root; use the `agentSystemPrompt` setting as the default system prompt. The specification's [session naming and thinking levels](../docs/architecture/modules/agent.md#session-naming-and-thinking-tiers) and [mentions, attachments and skill commands](../docs/architecture/modules/agent.md#mentions-attachments-and-skill-commands) state the native rules.
 
 ## Current gap
 
@@ -25,7 +25,7 @@ A session whose first message carries an attachment or skill has no stable name 
 
 ## Related
 
-- [agent module specification](../docs/migration/modules/agent.md)
+- [agent module specification](../docs/architecture/modules/agent.md)
 - [agent work order](../docs/migration/tasks/agent.md)
 - [remediation work order AG-1](../docs/migration/tasks/remediation.md#ag-1)
 - [remediation work order AG-6](../docs/migration/tasks/remediation.md#ag-6)

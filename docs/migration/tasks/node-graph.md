@@ -2,7 +2,7 @@
 
 ## 1. Overview
 
-`node-graph` is Openflow's own GPUI infinite-canvas control, responsible for the viewport (pan, zoom), hosting nodes, drawing and dragging edges, selection, hit testing, virtualization and the minimap. It does not know node business or the canvas file format: node content is supplied by the caller as GPUI elements, all changes are reported as `GraphEvent`s, and the control holds only transient interaction state such as drag previews, marquee rectangles and connection previews. Contracts, boundaries and acceptance follow the [node-graph module spec](../modules/node-graph.md), and tokens follow the [theme module spec](../modules/theme.md).
+`node-graph` is Openflow's own GPUI infinite-canvas control, responsible for the viewport (pan, zoom), hosting nodes, drawing and dragging edges, selection, hit testing, virtualization and the minimap. It does not know node business or the canvas file format: node content is supplied by the caller as GPUI elements, all changes are reported as `GraphEvent`s, and the control holds only transient interaction state such as drag previews, marquee rectangles and connection previews. Contracts, boundaries and acceptance follow the [node-graph module spec](../../architecture/modules/node-graph.md), and tokens follow the [theme module spec](../../architecture/modules/theme.md).
 
 ## 2. Implementer rules
 
@@ -848,7 +848,7 @@ impl MiniMap {
 ### T10 Host interaction and edge presentation extensions
 
 - **Purpose**: Complete the canvas control's generic host interaction and controlled edge presentation capabilities — blank canvas double-click, node hover change events, a per-frame `EdgePresentation` with zero `GraphData::replace` (visibility, active color override, external highlight set, focus dimming, and a dashed flow animation that obeys zero idle repaint and pauses during pan and zoom), plus `GraphController::fit_with_max_zoom` with a maximum zoom cap — while keeping `library/node-graph` 100% generic with no host product concepts or settings keys.
-- **Prerequisites**: T7 and T8 have merged; `library/node-graph/src/{contracts,viewport,data,controller,render,interaction,element}.rs` and `library/node-graph/tests/integration/{support_host,interaction,render,virtualization,controller}.rs` exist and all tests pass; the [node-graph module spec](../modules/node-graph.md#provided) already contains all of this task's public signatures.
+- **Prerequisites**: T7 and T8 have merged; `library/node-graph/src/{contracts,viewport,data,controller,render,interaction,element}.rs` and `library/node-graph/tests/integration/{support_host,interaction,render,virtualization,controller}.rs` exist and all tests pass; the [node-graph module spec](../../architecture/modules/node-graph.md#provided) already contains all of this task's public signatures.
 - **Files**:
   | Path | Action | Purpose |
   |---|---|---|
@@ -865,7 +865,7 @@ impl MiniMap {
   | `library/node-graph/tests/integration/virtualization.rs` | Modify (end of file) | add 1 integration test for updating `EdgePresentation` with zero graph projection / index / path recomputation |
   | `library/node-graph/tests/integration/controller.rs` | Modify (end of file) | add 2 integration tests for `fit_with_max_zoom` upper and lower clamping and invalid `max_zoom` fallback |
 - **Interfaces**:
-  - Public interfaces (verbatim from the [node-graph module spec](../modules/node-graph.md#provided)):
+  - Public interfaces (verbatim from the [node-graph module spec](../../architecture/modules/node-graph.md#provided)):
 
 ```rust
 #[derive(Clone, Debug, PartialEq)]

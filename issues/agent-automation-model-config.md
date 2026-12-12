@@ -20,7 +20,7 @@ Scheduled tasks using a protocol other than OpenAI Chat Completions fail or beha
 
 ## Suggested next steps
 
-1. [AG-1](../docs/migration/tasks/remediation.md#ag-1) adds the `ModelResolver` port and `ModelResolveRequest`; the specification's [run assembly and tool scope](../docs/migration/modules/agent.md#run-assembly-and-tool-scopes) states that automations, teams, subagents and temporary sessions share it.
+1. [AG-1](../docs/migration/tasks/remediation.md#ag-1) adds the `ModelResolver` port and `ModelResolveRequest`; the specification's [run assembly and tool scope](../docs/architecture/modules/agent.md#run-assembly-and-tool-scopes) states that automations, teams, subagents and temporary sessions share it.
 2. [AG-3](../docs/migration/tasks/remediation.md#ag-3) makes `run_options` in `crates/agent/src/automation.rs` obtain the protocol, connection revision and context limit through `ModelResolver`, and removes the fixed `openai-completions`, `262144` and `32768`; when resolution fails, keep the record and report a typed status.
 3. `app` writes the resolved protocol when saving an automation; old records are filled in by `app` on load.
 4. Cover the three protocols, a missing provider, the context limit and the output limit with a fake `ModelResolver`.
@@ -28,7 +28,7 @@ Scheduled tasks using a protocol other than OpenAI Chat Completions fail or beha
 
 ## Related
 
-- [agent module specification](../docs/migration/modules/agent.md)
+- [agent module specification](../docs/architecture/modules/agent.md)
 - [agent work order](../docs/migration/tasks/agent.md)
 - [remediation work order AG-1](../docs/migration/tasks/remediation.md#ag-1)
 - [remediation work order AG-3](../docs/migration/tasks/remediation.md#ag-3)

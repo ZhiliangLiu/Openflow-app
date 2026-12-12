@@ -24,7 +24,7 @@ High-frequency logging or a slow disk may drop UI frames, grow the queue without
 
 ## Related
 
-- [logging module specification](../docs/migration/modules/logging.md#acceptance-and-testing)
+- [logging module specification](../docs/architecture/modules/logging.md#acceptance-and-testing)
 - [logging work order](../docs/migration/tasks/logging.md)
 - Fix task: [LOG-7](../docs/migration/tasks/remediation.md#log-7)
 - [Writer thread implementation](../crates/logging/src/writer.rs)

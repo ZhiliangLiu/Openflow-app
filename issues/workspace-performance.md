@@ -22,7 +22,7 @@ A very large asset directory or project may noticeably slow opening, saving, enu
 
 ## Related
 
-- [workspace module specification](../docs/migration/modules/workspace.md#acceptance-and-tests)
+- [workspace module specification](../docs/architecture/modules/workspace.md#acceptance-and-tests)
 - [workspace work order](../docs/migration/tasks/workspace.md)
 - [remediation work order WS-11](../docs/migration/tasks/remediation.md#ws-11)
 - [Name resolution implementation](../crates/workspace/src/platform.rs)

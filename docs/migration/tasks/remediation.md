@@ -4,9 +4,9 @@
 
 This work order splits the code changes of the design revision to already delivered modules (logging, types, workspace, canvas, providers, agent, connectors, app) into independently executable tasks. Each task applies one section of a module specification and closes one or more gaps in `issues/`. Each module's original work order ([logging](logging.md), [types](types.md), [workspace](workspace.md), [canvas](canvas.md), [providers](providers.md), [agent](agent.md), [connectors](connectors.md), [app](app.md)) still describes the first-delivery build steps; where the two conflict, the module specification and this work order take precedence.
 
-This work order records the implementation steps delivered before the semantic cutover. Task 5A in the [project-model implementation plan](../modules/project-model.md#implementation-plan) removes legacy project loading and the legacy project checkpoint path from the normal project boundary; legacy projects and canvases are refused before any write, and the built-in AI migration guide moves content into a new project. Independent provider, template and global settings formats keep their own compatibility rules. Current compatibility rules are in [MIGRATION_PLAN §4](../MIGRATION_PLAN.md#4-data-compatibility-and-performance-acceptance).
+This work order records the implementation steps delivered before the semantic cutover. Task 5A in the [project-model implementation plan](../../architecture/modules/project-model.md#implementation-plan) removes legacy project loading and the legacy project checkpoint path from the normal project boundary; legacy projects and canvases are refused before any write, and the built-in AI migration guide moves content into a new project. Independent provider, template and global settings formats keep their own compatibility rules. Current compatibility rules are in [MIGRATION_PLAN §4](../MIGRATION_PLAN.md#4-data-compatibility-and-performance-acceptance).
 
-Design sources: [logging](../modules/logging.md), [types](../modules/types.md), [workspace](../modules/workspace.md), [canvas](../modules/canvas.md), [providers](../modules/providers.md), [agent](../modules/agent.md), [connectors](../modules/connectors.md), [app](../modules/app.md). For the gap list see [issues/README.md](../../../issues/README.md); this file does not repeat gap descriptions.
+Design sources: [logging](../../architecture/modules/logging.md), [types](../../architecture/modules/types.md), [workspace](../../architecture/modules/workspace.md), [canvas](../../architecture/modules/canvas.md), [providers](../../architecture/modules/providers.md), [agent](../../architecture/modules/agent.md), [connectors](../../architecture/modules/connectors.md), [app](../../architecture/modules/app.md). For the gap list see [issues/README.md](../../../issues/README.md); this file does not repeat gap descriptions.
 
 ## 2. Implementer rules
 
@@ -161,7 +161,7 @@ Dependency edges between crates must follow the [migration rules](../AGENTS.md#w
 - **Files**　Modify `crates/types/src/task.rs` (including the unit tests at the end of the file).
 - **Interfaces**　`Interrupted { task_id: TaskId, resumable: bool, error: Option<AppError> }`. `task_id()`, `is_terminal()` (still true), `map_output` (moves both new fields as is).
 - **Steps**
-  1. Read [module specification › task protocol](../modules/types.md#task-protocol) and `status`, `resumable` in `git show master:apps/server/src/utils/media/tasks.ts`.
+  1. Read [module specification › task protocol](../../architecture/modules/types.md#task-protocol) and `status`, `resumable` in `git show master:apps/server/src/utils/media/tasks.ts`.
   2. Change the enum definition and the `Interrupted` matches in the three methods (keep exhaustive matches, add no wildcard).
   3. Update the constructions and matches in the existing tests `task_event_reports_identity_and_terminal_state` and `map_output_changes_only_success`.
   4. Add the new tests.
@@ -185,7 +185,7 @@ Dependency edges between crates must follow the [migration rules](../AGENTS.md#w
   - `ExternalMessage::new`: filter out characters where `removable(c) && c != '\n'`, then take the first 1024 `char`s.
   - `insert_param`: for `Text` values, first filter out all `removable` characters, then truncate to 256 `char`s.
 - **Steps**
-  1. Read [module specification › text sanitization](../modules/types.md#text-sanitization).
+  1. Read [module specification › text sanitization](../../architecture/modules/types.md#text-sanitization).
   2. Add `removable` in `error.rs`, change `ExternalMessage::new` and `insert_param`. Deserialization goes through the same function: verify that `ParamValueVisitor::visit_str` and `visit_string` already reach storage through `insert_param`, keep the truncation logic inside `insert_param`, and do not duplicate it in two places.
   3. Add the unit tests and the integration test.
 - **Caveats and pitfalls**
@@ -212,7 +212,7 @@ Dependency edges between crates must follow the [migration rules](../AGENTS.md#w
   - Modify `crates/logging/src/handle.rs`: add placeholder implementations of `set_gpu_backend` and `record_startup_failure`, and change the `export_diagnostics` signature.
   - Modify `crates/logging/src/diagnostics.rs`: change matches on `ExportRange` variants to read accessors, with unchanged behavior.
   - Modify `crates/logging/src/database.rs`: likewise, only the `ExportRange` match in the `runs` function.
-- **Interfaces** (all in `contracts.rs`, exported through `pub use contracts::*`, consistent with [module specification › public interface](../modules/logging.md#public-interface))
+- **Interfaces** (all in `contracts.rs`, exported through `pub use contracts::*`, consistent with [module specification › public interface](../../architecture/modules/logging.md#public-interface))
   - `LogEvents`: a `#[derive(Clone, Copy, Debug)]` struct with private fields `events: &'static [&'static str]`, `numeric_fields: &'static [&'static str]`; `pub const fn new(events: &'static [&'static str]) -> Self`; `pub const fn with_numeric_fields(self, fields: &'static [&'static str]) -> Self`; crate-internal accessors `pub(crate) fn events(&self)`, `pub(crate) fn numeric_fields(&self)`.
   - `LogConfig` new field `pub(crate) events: Vec<LogEvents>` (empty in `new`), and `pub fn with_events(mut self, events: LogEvents) -> Self` appends.
   - `LogError` new variants `InvalidEvents`, `FilterPinned`, `ExportCancelled`, with `#[error]` texts `Invalid log events`, `Log filter fixed by environment`, `Diagnostic export cancelled`, containing no paths.
@@ -224,7 +224,7 @@ Dependency edges between crates must follow the [migration rules](../AGENTS.md#w
   - `DiagnosticsReport` new field `truncated: bool` and accessor `truncated(&self) -> bool`.
   - `handle.rs`: `pub fn export_diagnostics(&self, range: ExportRange, should_cancel: &dyn Fn() -> bool) -> Result<DiagnosticsReport, LogError>`; `pub fn set_gpu_backend(&self, backend: GpuBackend) -> Result<(), LogError>` placeholder returning `Err(LogError::Worker)`; `pub fn record_startup_failure(directory: &Path, app_version: &str, failure: LogError) -> Result<PathBuf, LogError>` placeholder returning `Err(LogError::Directory)`, and `pub use crate::handle::record_startup_failure` in `contracts.rs`.
 - **Steps**
-  1. Read the code block and table in [module specification › public interface](../modules/logging.md#public-interface).
+  1. Read the code block and table in [module specification › public interface](../../architecture/modules/logging.md#public-interface).
   2. Add types and methods in `contracts.rs` per "Interfaces".
   3. In `diagnostics.rs` and `database.rs`, change `ExportRange::Since(s)` to: when `from()` has a value, use the original "since s" condition; when `run()` has a value, use the original "run ID" condition; when neither has a value, return an empty result. Keep existing tests passing.
   4. In `handle.rs`, change `export_diagnostics`: ignore `should_cancel`, set the destination to `<log directory>/exports` (create it with `DirBuilder` 0700 if missing, default permissions outside Unix), and keep the rest of the existing export call. Add the `set_gpu_backend` and `record_startup_failure` placeholders.
@@ -255,7 +255,7 @@ Dependency edges between crates must follow the [migration rules](../AGENTS.md#w
   - Delete `safe_message` (9 fixed phrases) and the fixed matching of `safe_number_field`, switching to `Vocabulary`. Keep `safe_span_name` and `safe_module`.
   - `StoreLayer::new` gains the parameter `vocabulary: Arc<Vocabulary>`; `FieldVisitor` holds `&Vocabulary` and the current target module.
 - **Steps**
-  1. Read [module specification › event vocabulary](../modules/logging.md#event-vocabulary).
+  1. Read [module specification › event vocabulary](../../architecture/modules/logging.md#event-vocabulary).
   2. Add `Vocabulary` and `agent_run_id` in `redact.rs`, adjust `text_field_name` and `safe_text_field`, and update the tests in that file.
   3. In `FieldVisitor::record_str` in `layer.rs`: the `message` field goes through `vocabulary.message(value, module)`, and when it fails `visitor.message` is `None` (the existing fallback is `log event`). `FieldVisitor::number` uses `vocabulary.numeric_field`.
   4. In `on_event`, pass `module` (the result of `safe_module`) to the visitor; `event.is_log()` and the third-party path keep the fixed text `third-party log event`.
@@ -275,7 +275,7 @@ Dependency edges between crates must follow the [migration rules](../AGENTS.md#w
 - **Logging**　No new logging (this module does not log its own collection decisions). **i18n**　None.
 - **master source**　None.
 - **Completion criteria**　Common acceptance passes; `cargo test -p logging --locked --lib redact::tests layer::tests` reports all passing (at least 8); the dependency graph check outputs `0`.
-- **Closed issue**　Closes `logging-event-vocabulary` together with LOG-1 and LOG-4 (also requiring the publish and rewrite tasks of each business crate, see the [app module specification](../modules/app.md)).
+- **Closed issue**　Closes `logging-event-vocabulary` together with LOG-1 and LOG-4 (also requiring the publish and rewrite tasks of each business crate, see the [app module specification](../../architecture/modules/app.md)).
 
 ### LOG-4
 **Title**　Storage side: project filtering, graphics backend writes, export range upper bounds and summary event names
@@ -325,7 +325,7 @@ Dependency edges between crates must follow the [migration rules](../AGENTS.md#w
   - Log query: `with_from`, `with_to` and `with_run_id` come from the range, with `with_limit(256)` and ascending order; `to_id` is the snapshot upper bound, as in the existing implementation.
   - `matches_range`: panic reports judge observation time by `from` and `to`; when `run` is non-empty, include only that run.
 - **Steps**
-  1. Read [module specification › diagnostic export](../modules/logging.md#diagnostics-export).
+  1. Read [module specification › diagnostic export](../../architecture/modules/logging.md#diagnostics-export).
   2. Change `Export::new`: the destination parameter becomes the log directory, and `exports/` is created first.
   3. Change `write_bundle`: empty range check, truncation lower bound, between-batch cancellation.
   4. Update the two existing tests and add the following tests.
@@ -361,7 +361,7 @@ Dependency edges between crates must follow the [migration rules](../AGENTS.md#w
   - `export_diagnostics(range, should_cancel)`: call `diagnostics::export(&reader, &self.0.directory, &range, should_cancel, &new_run("").run_id)`.
   - `record_startup_failure(directory, app_version, failure)`: see "step 4" below.
 - **Steps**
-  1. Read [module specification › filter rule precedence](../modules/logging.md#filter-rule-precedence) and [startup failure file](../modules/logging.md#startup-failure-file).
+  1. Read [module specification › filter rule precedence](../../architecture/modules/logging.md#filter-rule-precedence) and [startup failure file](../../architecture/modules/logging.md#startup-failure-file).
   2. Change `init` and `Inner`. Ensure no subscriber is installed when `init` fails: all steps that can fail (filter, vocabulary, directory, `writer::spawn`) come before `set_global_default`, keeping the existing order.
   3. Change `set_filter`, `set_gpu_backend`, `export_diagnostics` and the source field of `status`.
   4. Implement `record_startup_failure`: validate `app_version` with `safe_version`; create `directory` with `DirBuilder` 0700 (`recursive(true)`); check the target path `directory/openflow-startup-failure.txt` with `symlink_metadata`, returning `LogError::Directory` if it exists and is not a regular file or has a Unix link count other than 1; write `directory/openflow-startup-failure.txt.tmp` with `create_new` (Unix 0600, first deleting a leftover same-named temporary file), with five fixed lines `version=`, `os=`, `arch=`, `failure=` (`failure.to_string()`), `at=` (`now_micros()`), then `sync_data` and `rename` to the target; any failing step returns `LogError::Directory` and best-effort deletes the temporary file. Use `std::env::consts` for `os` and `arch`, restricted to `macos|windows|linux` and `x86|x86_64|arm|aarch64`, otherwise `unknown`.
@@ -414,7 +414,7 @@ Dependency edges between crates must follow the [migration rules](../AGENTS.md#w
   OPENFLOW_LOG_THRESHOLD_DIR=$DIR OPENFLOW_LOG_THRESHOLD_PHASE=cancel "$BIN" diagnostics::tests::threshold_export_phase --ignored --nocapture
   ```
   On Linux replace `/usr/bin/time -l` with `/usr/bin/time -v` and read "Maximum resident set size".
-- **Expected results (targets; the implementer confirms against measurements and updates the performance row of the module specification acceptance)**　At the default limit (100,000), export takes ≤ 60 seconds with peak resident memory ≤ 256 MiB; at a limit of 1,000,000 it takes ≤ 300 seconds with peak resident memory ≤ 256 MiB; cancellation responds within ≤ 2 seconds; the original database byte count is unchanged after each phase. When targets are exceeded, adjust the default and maximum limits of `ExportRange` and update [module specification › diagnostic export](../modules/logging.md#diagnostics-export).
+- **Expected results (targets; the implementer confirms against measurements and updates the performance row of the module specification acceptance)**　At the default limit (100,000), export takes ≤ 60 seconds with peak resident memory ≤ 256 MiB; at a limit of 1,000,000 it takes ≤ 300 seconds with peak resident memory ≤ 256 MiB; cancellation responds within ≤ 2 seconds; the original database byte count is unchanged after each phase. When targets are exceeded, adjust the default and maximum limits of `ExportRange` and update [module specification › diagnostic export](../../architecture/modules/logging.md#diagnostics-export).
 - **Logging**　None. **i18n**　None.
 - **master source**　None.
 - **Completion criteria**　Common acceptance (`cargo test -p logging --locked` does not run `#[ignore]` tests and still passes); the commands above run once each on macOS and Linux, and the data is written into the performance row of the module specification acceptance.
@@ -437,7 +437,7 @@ Dependency edges between crates must follow the [migration rules](../AGENTS.md#w
   - The global subscriber can only be installed in a subprocess; the parent test only launches the subprocess and reads its standard output.
   - The `blocked` profile opens the database directly with `rusqlite` at `logs.db` in the log directory; the locking thread uses `busy_timeout` 0 and `COMMIT`s after 5 seconds.
   - Do not write anything to real user directories; use temporary directories throughout.
-  - GPUI input-to-paint latency is not part of this task; it is measured by the verification task after `app` and `ui` are connected (see the [app module specification](../modules/app.md)), and `logging-performance` can be archived only after that data is written into acceptance.
+  - GPUI input-to-paint latency is not part of this task; it is measured by the verification task after `app` and `ui` are connected (see the [app module specification](../../architecture/modules/app.md)), and `logging-performance` can be archived only after that data is written into acceptance.
 - **Tests / run commands**
   ```sh
   cargo test -p logging --locked --test load -- --ignored --nocapture --test-threads=1
@@ -493,7 +493,7 @@ Dependency edges between crates must follow the [migration rules](../AGENTS.md#w
   - Modify files under `crates/<crate>/src/*.rs` containing `logging::{trace,debug,info,warn,error}!` (list them with `grep -rln 'logging::\(trace\|debug\|info\|warn\|error\)!' crates/<crate>/src`).
   - Create `crates/<crate>/tests/log_events.rs`.
   - Modify `crates/app/src/startup.rs` to call `LogConfig::with_events` for each crate's `LOG_EVENTS` before `logging::init`.
-- **Interfaces**　`LogEvents::new(&[...])` and `with_numeric_fields(&[...])`, see the [logging event vocabulary](../modules/logging.md#event-vocabulary). Event names are `<crate>.<event>`, and the `<crate>` segment equals the name of the crate emitting the event.
+- **Interfaces**　`LogEvents::new(&[...])` and `with_numeric_fields(&[...])`, see the [logging event vocabulary](../../architecture/modules/logging.md#event-vocabulary). Event names are `<crate>.<event>`, and the `<crate>` segment equals the name of the crate emitting the event.
 - **Steps**
   1. List all logging calls in the crate and give each call an event name (a past-tense verb or a noun, lowercase with underscores), registering it in `LOG_EVENTS`.
   2. Change the call's message string to the event name itself; use only field names allowed by the vocabulary: `task_id`, `session_id`, `project_id`, `agent_run_id`, `state`, `status`, `error.code`, `error.id`, `error.causes`, and built-in or registered numeric fields. Use different event names to distinguish situations; do not widen the field whitelist.
@@ -513,7 +513,7 @@ Dependency edges between crates must follow the [migration rules](../AGENTS.md#w
 **Title**　Declare the new public types, error variants and placeholder signatures of workspace
 
 - **Purpose**　Put all public items added by the module specification into the crate at once, so WS-2 to WS-8 only replace implementations and no longer edit `contracts.rs`, `workspace.rs`, `error.rs` or the manifest, avoiding parallel conflicts.
-- **Prerequisites**　None. First read [workspace module specification "public interface"](../modules/workspace.md#provided) and "events and errors".
+- **Prerequisites**　None. First read [workspace module specification "public interface"](../../architecture/modules/workspace.md#provided) and "events and errors".
 - **Files**
   - Modify `crates/workspace/Cargo.toml`: change `serde_json = "1"` to `serde_json = { version = "1", features = ["preserve_order"] }`. `notify`, `zip`, `rustix` and `uuid` are already in the manifest and are unchanged.
   - Modify `crates/workspace/src/error.rs`: add variants `AmbiguousAlias`, `InvalidName`, `StaleCursor`, with stable codes `workspace.ambiguous_alias`, `workspace.invalid_name`, `workspace.stale_cursor` respectively.
@@ -624,7 +624,7 @@ Dependency edges between crates must follow the [migration rules](../AGENTS.md#w
 - **Purpose**　`app` and `connectors` need to create data directories, use `assets/` as an independent root, paginate asset searches, create private directories for browser profiles and sweep them at startup, and delete directories by recorded identity.
 - **Prerequisites**　WS-2 (`is_temporary_name`, `operations.rs`), WS-3 (permit model), WS-6 (`directory_identity` in `platform.rs`).
 - **Files**　Modify `crates/workspace/src/directories.rs`, `src/private_temporary.rs`, `src/operations.rs` (`prepare_deletion_expecting`); create `crates/workspace/tests/directories.rs`, `tests/private_temporary.rs`.
-- **Interfaces**　All signatures follow WS-1; rules are in [module specification "data directories, asset library and private temporary root"](../modules/workspace.md#data-directory-asset-library-and-private-temporary-root). Key points:
+- **Interfaces**　All signatures follow WS-1; rules are in [module specification "data directories, asset library and private temporary root"](../../architecture/modules/workspace.md#data-directory-asset-library-and-private-temporary-root). Key points:
   - `WorkspaceRoot::open_or_create(path)`: the path must be absolute (otherwise `InvalidPath`); create missing directories level by level with new directories at `0700`, leaving existing directory permissions unchanged; when the final target exists but is not a directory return `AlreadyExists`, and when it is a link return `Symlink`.
   - `Workspace::create_private_directory(path)`: create `0700` directories level by level inside the root by the same rules.
   - `Workspace::open_directory_root(path)`: open a subdirectory relative to the handle, returning a `WorkspaceRoot` that shares the coordinator with the parent root.
@@ -668,7 +668,7 @@ Dependency edges between crates must follow the [migration rules](../AGENTS.md#w
 - **Purpose**　`connectors`' MCPB installation needs to publish an executable directory tree and confirm before launch that the tree on disk is still the tree as installed.
 - **Prerequisites**　WS-4 (including the `directory_identity` provided by its transitive prerequisite WS-6).
 - **Files**　Modify `crates/workspace/src/archive.rs`, `crates/workspace/tests/archive.rs`.
-- **Interfaces**　`stage_executable_archive(&self, archive: &[u8], target: &WorkspacePath, limits: ArchiveLimits, executable_entries: &[WorkspacePath], cancel) -> Result<StagedProject, WorkspaceError>` and `inspect_executable_archive(&self, target, limits, executable_entries, cancel) -> Result<ArchiveTreeInspection, WorkspaceError>`; rules are in [module specification "executable bundles"](../modules/workspace.md#executable-bundles).
+- **Interfaces**　`stage_executable_archive(&self, archive: &[u8], target: &WorkspacePath, limits: ArchiveLimits, executable_entries: &[WorkspacePath], cancel) -> Result<StagedProject, WorkspaceError>` and `inspect_executable_archive(&self, target, limits, executable_entries, cancel) -> Result<ArchiveTreeInspection, WorkspaceError>`; rules are in [module specification "executable bundles"](../../architecture/modules/workspace.md#executable-bundles).
 - **Steps**
   1. Read the existing project archive staging in `archive.rs` (per-entry validation, per-segment write synchronization, exclusive publication). Make executable bundles reuse the same staging and `StagedProject::publish`, adding the parameter `executable_entries`.
   2. Validate `executable_entries`: each must appear in the archive, be a regular file (not a directory, link or reparse point), and not duplicate another after case folding; violations return `InvalidPath` (not in the archive or duplicate) or `UnsupportedEntry` (directory or link).
@@ -724,7 +724,7 @@ Dependency edges between crates must follow the [migration rules](../AGENTS.md#w
 - **Purpose**　`connectors`' approval digests and `app`'s settings queue need optimistic concurrency checks; user edits to settings outside the application must become visible immediately; project renaming and recent scenes need registration interfaces.
 - **Prerequisites**　WS-1.
 - **Files**　Modify `crates/workspace/src/settings.rs` (`revision`, `set_if`, new `ProjectRegistry` methods), `crates/workspace/src/settings_watch.rs` (`SettingsWatcher`), `crates/workspace/tests/settings.rs`.
-- **Interfaces**　All follow the WS-1 signatures; rules are in [module specification "settings file and project list"](../modules/workspace.md#settings-file-and-project-list). Key points:
+- **Interfaces**　All follow the WS-1 signatures; rules are in [module specification "settings file and project list"](../../architecture/modules/workspace.md#settings-file-and-project-list). Key points:
   - `SettingsStore::revision()`: returns the `SettingsRevision` corresponding to the cache; empty when the file does not exist.
   - `set_if(expected, path, value)`: first compare `expected` with the cached revision; if different return `Conflict` without writing to disk; if equal, validate the disk revision per the `set` rules and write.
   - `SettingsStore::watch()`: watch `settings.json` in the data directory (directory level, non-recursive, only this name, ignoring events caused by its own writes), auto-`reload` after debouncing, send `SettingsChange::Reloaded(revision)` on success, keep the previous cache and send `ReloadFailed(error)` on read or parse failure; `watch` returns an error when the backend is unavailable.
@@ -759,7 +759,7 @@ Dependency edges between crates must follow the [migration rules](../AGENTS.md#w
 - **Purpose**　Users need to export projects as ZIP; cloning a project needs a safe, predictable target directory name.
 - **Prerequisites**　WS-2 (`is_temporary_name`), WS-4 (the method to open a target directory root and the permit model).
 - **Files**　Modify `crates/workspace/src/export.rs`; create `crates/workspace/tests/export.rs`.
-- **Interfaces**　Follow the WS-1 signatures; rules are in [module specification "project export"](../modules/workspace.md#project-export) and "ZIP project publication". Key points:
+- **Interfaces**　Follow the WS-1 signatures; rules are in [module specification "project export"](../../architecture/modules/workspace.md#project-export) and "ZIP project publication". Key points:
   - `Workspace::export_project_archive(&self, destination: &WorkspaceRoot, file_name: &WorkspacePath, options: ExportOptions, cancel) -> Result<ExportSummary, WorkspaceError>`: return `InvalidPath` when the canonical path of the destination directory is inside the project root (including equality); default limits, which are also the maximum: 10,000 entries, 1 GiB total file bytes and 1 GiB produced ZIP, and `ExportOptions::with_limits` can only tighten them; enumerate directory by directory, rejecting names containing `\` or `:` (`InvalidPath`), symlinks (`Symlink`) and special files (`UnsupportedEntry`), and skipping `is_temporary_name`; open files with handles that do not follow links, and after opening compare the device number and object number with those at enumeration time, otherwise `Conflict`; count read bytes against the limit, returning `ArchiveLimit` when exceeded; write the ZIP as a stream into a staging file (Deflate fast level), checking cancellation and calling `ArchiveProgress` for every entry and after at least every 1 MiB read; publish after sync, returning `AlreadyExists` when the target exists and `overwrite` is false, and atomically replacing when true; on failure or cancellation clean up the staging file and leave no target; the exported file uses the default new-file permissions on Unix (`0666` minus umask).
   - `project_directory_name(display_name: &str) -> WorkspacePath`: replace `<>:"/\|?*` and control characters with `_`, trim trailing dots and spaces, truncate to 80 characters; when the result is empty or its stem (before the first `.`) is a Windows reserved device name (`CON`, `PRN`, `AUX`, `NUL`, `COM1` to `COM9`, `LPT1` to `LPT9`, case-insensitive), use `Openflow` instead; then append `-` and an 8-character lowercase hex random suffix; the return value always passes `WorkspacePath::parse`.
 - **Steps**
@@ -878,7 +878,7 @@ Dependency edges between crates must follow the [migration rules](../AGENTS.md#w
 **Title**　Make undo and redo atomic preflights and expose the content revision
 
 - **Purpose**　When records and the document disagree (for example, history left over after an external reload), undo may apply partially and then fail, corrupting the canvas; `app` also needs to read the content revision.
-- **Prerequisites**　None. Read [canvas module specification "commands and undo"](../modules/canvas.md#commands-and-undo).
+- **Prerequisites**　None. Read [canvas module specification "commands and undo"](../../architecture/modules/canvas.md#commands-and-undo).
 - **Files**
   - Modify `crates/canvas/src/session.rs`: `undo`, `redo`, `content_revision`, preflight.
   - Modify `crates/canvas/src/error.rs`: add `HistoryConflict` (code `canvas.history_conflict`) and `SourceChanged` (code `canvas.source_changed`). `SourceChanged` is used by CV-5; this task only declares it.
@@ -914,7 +914,7 @@ Dependency edges between crates must follow the [migration rules](../AGENTS.md#w
 **Title**　Enable float_roundtrip and fix number writing per the specification table
 
 - **Purpose**　Legacy canvas numbers must match the values JavaScript reads after editing; the default `serde_json` decimal parsing may be off by one digit, and overflow literals must be rejected.
-- **Prerequisites**　None. Read [canvas module specification "number representation"](../modules/canvas.md#number-representation).
+- **Prerequisites**　None. Read [canvas module specification "number representation"](../../architecture/modules/canvas.md#number-representation).
 - **Files**　Modify `crates/canvas/Cargo.toml`, the root `Cargo.lock`; create `crates/canvas/tests/number_forms.rs`, `crates/canvas/tests/fixtures/number-forms.json`.
 - **Interfaces**　No public interface changes.
 - **Steps**
@@ -945,7 +945,7 @@ Dependency edges between crates must follow the [migration rules](../AGENTS.md#w
 **Title**　FinishGroupDrag reorders the node list after a reparent and MergeGroups fixes its position
 
 - **Purpose**　The legacy version relies on the flat array's "parent before child, depth first" order; not reordering would change drawing layers and serialization order.
-- **Prerequisites**　CV-1 (also modifies `session.rs`). Read [canvas module specification "commands and undo"](../modules/canvas.md#commands-and-undo).
+- **Prerequisites**　CV-1 (also modifies `session.rs`). Read [canvas module specification "commands and undo"](../../architecture/modules/canvas.md#commands-and-undo).
 - **Files**　Modify `crates/canvas/src/session.rs`, `crates/canvas/tests/session.rs`, `crates/canvas/tests/structure.rs`.
 - **Interfaces**　No public signature changes; behavior changes for `FinishGroupDrag` and `MergeGroups`.
 - **Steps**
@@ -974,7 +974,7 @@ Dependency edges between crates must follow the [migration rules](../AGENTS.md#w
 **Title**　Switch the clipboard to data patches and reference keys
 
 - **Purpose**　Legacy node copy hooks return data patches covering text, Previz and frame analysis; the current code has only text snapshots, and the cross-project reference check hard-codes the text key.
-- **Prerequisites**　CV-1. Read [canvas module specification "clipboard"](../modules/canvas.md#clipboard).
+- **Prerequisites**　CV-1. Read [canvas module specification "clipboard"](../../architecture/modules/canvas.md#clipboard).
 - **Files**　Modify `crates/canvas/src/clipboard.rs`, `crates/canvas/tests/clipboard.rs`, and the places in `crates/app/src/` that call `ClipboardPayload::copy` and `has_workspace_references` (first run `grep -rn "ClipboardPayload::copy\|has_workspace_references" crates/app/src`; if there are no call sites, do not change it).
 - **Interfaces**
   - `ClipboardPayload::copy(..., data_patches: &HashMap<NodeId, serde_json::Map<String, serde_json::Value>>) -> Result<Self, CanvasError>`: replaces the former `text_snapshots: &HashMap<NodeId, String>`; patches are objects shallow-merged into the `data` of that node's copy, with keys whose value is `null` removed from the copy; if a patch targets a node outside the selection tree, return `ClipboardInvalid`.
@@ -1006,7 +1006,7 @@ Dependency edges between crates must follow the [migration rules](../AGENTS.md#w
 - **Purpose**　Creating copies, partially updating node data and setting group colors must each be a single undoable command, and drag-copying must be commit-able in the same batch as `FinishGroupDrag`.
 - **Prerequisites**　CV-1 (`SourceChanged`, `content_revision`), CV-3 (also modifies `session.rs`, and the `FinishGroupDrag` reordering is in place).
 - **Files**　Modify `crates/canvas/src/session.rs`, `crates/canvas/src/contracts.rs`, `crates/canvas/tests/session.rs`.
-- **Interfaces**　Rules are in [module specification "commands and undo"](../modules/canvas.md#commands-and-undo); signatures follow the "Contracts" code block of the module specification:
+- **Interfaces**　Rules are in [module specification "commands and undo"](../../architecture/modules/canvas.md#commands-and-undo); signatures follow the "Contracts" code block of the module specification:
   - `CanvasCommand::DuplicateNodes { ids, copy_ids, data_patches, measured, copy_incoming_edges, label_suffix, fallback_label, expected_content_revision }`
   - `CanvasCommand::PatchNodeData { id, set, remove }`
   - `CanvasCommand::SetNodeStyle { styles: Vec<(NodeId, NodeStyle)> }`
@@ -1039,7 +1039,7 @@ Dependency edges between crates must follow the [migration rules](../AGENTS.md#w
 **Title**　Implement document snapshots with shared ownership and provide shared_document
 
 - **Purpose**　`app` deep-copies the whole document to refresh views and save, with cost growing linearly with node count and happening inside the state lock.
-- **Prerequisites**　CV-5 (to avoid conflicts with new commands' `session.rs` changes), CV-4 (also modifies `clipboard.rs`). Read [module specification "shared snapshots"](../modules/canvas.md#shared-snapshot).
+- **Prerequisites**　CV-5 (to avoid conflicts with new commands' `session.rs` changes), CV-4 (also modifies `clipboard.rs`). Read [module specification "shared snapshots"](../../architecture/modules/canvas.md#shared-snapshot).
 - **Files**　Modify `crates/canvas/src/document.rs`, `session.rs`, `query.rs`, `structure.rs`, `clipboard.rs`, `tests/document.rs`, `tests/session.rs`.
 - **Interfaces**
   - `CanvasSession::shared_document(&self) -> std::sync::Arc<CanvasDocument>`: O(1), returning a shared snapshot of the current document; snapshots already handed out never change.
@@ -1158,7 +1158,7 @@ Dependency edges between crates must follow the [migration rules](../AGENTS.md#w
 **Contract layer: types for recovery, requests, file caching and read-only retries**
 
 - **Purpose**: Fix the types and ports shared by all subsequent tasks first, so PRV-2 to PRV-5 can be implemented in parallel in different files. Without them, recovery semantics, downloads, text uploads and adapters cannot compile independently.
-- **Prerequisites**: None. Read [recovery](../modules/providers.md#recovery), [contracts](../modules/providers.md#contracts) and [events and errors](../modules/providers.md#events-and-errors) of the [providers module specification](../modules/providers.md).
+- **Prerequisites**: None. Read [recovery](../../architecture/modules/providers.md#recovery), [contracts](../../architecture/modules/providers.md#contracts) and [events and errors](../../architecture/modules/providers.md#events-and-errors) of the [providers module specification](../../architecture/modules/providers.md).
 - **Files**:
   - Modify `crates/providers/src/contracts.rs`: types and traits.
   - Modify `crates/providers/src/providers.rs`: add `mod readonly;`.
@@ -1199,7 +1199,7 @@ Dependency edges between crates must follow the [migration rules](../AGENTS.md#w
 - **Prerequisites**: PRV-1.
 - **Files**: Modify `crates/providers/src/media.rs`; modify `crates/providers/tests/media_recovery.rs`; create `crates/providers/tests/media_download.rs`.
 - **Interfaces**:
-  - No new public signatures; behavior follows the specification's [download](../modules/providers.md#download) and [recovery](../modules/providers.md#recovery).
+  - No new public signatures; behavior follows the specification's [download](../../architecture/modules/providers.md#download) and [recovery](../../architecture/modules/providers.md#recovery).
   - Internal: `download_asset(client, task_id, asset, timeouts, cancel)`, `refresh_assets` (through the adapter recovery port), `detect_mime(bytes, hint)`, the `MEDIA_EXTENSIONS` whitelist.
 - **Steps**:
   1. `resume`: check `provider_id`; when `adapter_identity` or `connection_revision` differ, no longer return `InvalidConfig`, instead log `debug` and continue; an empty `adapter_identity` skips the comparison; `Prepared` with no remote ID and no assets returns `ResultUnknown`, not `NotSubmitted`.
@@ -1383,7 +1383,7 @@ Dependency edges between crates must follow the [migration rules](../AGENTS.md#w
 **Contract layer: ports, scopes, team model and error codes**
 
 - **Purpose**: Fix the contracts for `ModelResolver`, `ToolProvider`, `RemoteTeamPort`, `close_session`, the temporary session API and so on, so AG-3 to AG-9 can each be implemented independently.
-- **Prerequisites**: None. Read [contracts](../modules/agent.md#contracts) and [run assembly and tool scope](../modules/agent.md#run-assembly-and-tool-scopes) of the [agent module specification](../modules/agent.md).
+- **Prerequisites**: None. Read [contracts](../../architecture/modules/agent.md#contracts) and [run assembly and tool scope](../../architecture/modules/agent.md#run-assembly-and-tool-scopes) of the [agent module specification](../../architecture/modules/agent.md).
 - **Files**: Modify `crates/agent/src/contracts.rs`; modify `crates/agent/src/agent.rs` (re-exports).
 - **Interfaces**: Declare per the specification's contracts section: `ModelResolver`, `ModelResolveRequest`, `ToolProvider`, `ToolRequest`, `ToolScope`, `RemoteTeamPort`, `RemoteTeamRequest`, `RemoteTeamReply`, `TeamSummary`, `TeamCatalog::{list, write_resource}`, the extended `TeamDefinition` (entry point, members' delegation/tools/skills/knowledge, team-private tools, resource scope), `SessionListing`, the new return type of `SessionStore::list`, `AttachmentStore::snapshot_media`, `MentionMedia`, `ToolContext::{plan_active, progress}`, `ToolUpdate`, `ToolOutput::{details, usage}`, `SkillEntry::display_name`, `AgentRuntime::close_session`, the temporary session API (`create_temporary`, `run_temporary`, `control_temporary`, `submit_client_tool_result`) and its types, and the new error codes `agent.unsupported_reasoning_effort`, `agent.mention_invalid`, `agent.nothing_to_compact`; `AgentDependencies` replaces the static `tools` with `tool_provider`, `model_resolver` and `remote_teams`; `RunOutcome` has only one definition.
 - **Steps**:
@@ -1578,7 +1578,7 @@ Dependency edges between crates must follow the [migration rules](../AGENTS.md#w
 - **Purpose**: Provide in-memory temporary sessions for the `AssistantPort` of `previz` to use through `app`.
 - **Prerequisites**: AG-1, AG-2.
 - **Files**: Modify `crates/agent/src/temporary.rs`; create `crates/agent/tests/temporary.rs`.
-- **Interfaces**: `create_temporary`, `run_temporary`, `control_temporary`, `submit_client_tool_result` (see the specification's [temporary sessions](../modules/agent.md#temporary-sessions)).
+- **Interfaces**: `create_temporary`, `run_temporary`, `control_temporary`, `submit_client_tool_result` (see the specification's [temporary sessions](../../architecture/modules/agent.md#temporary-sessions)).
 - **Steps**:
   1. Session table (memory only); only one run is allowed at a time, and repeats return `agent.run_active`.
   2. Tool references are resolved through `ToolProvider` (the `Temporary` scope), rejecting duplicates wholesale; client tools have only definitions and, when executed, emit a `ClientTool` event and wait for `submit_client_tool_result`.
@@ -1809,7 +1809,7 @@ Dependency edges between crates must follow the [migration rules](../AGENTS.md#w
 - **Purpose**: Declare all public types, method stubs, adapter stubs and dependencies at once, so later tasks no longer modify shared files.
 - **Prerequisites**: None.
 - **Files**: Modify `crates/app/src/app.rs`, `crates/app/src/contracts.rs`, `crates/app/Cargo.toml`, root `Cargo.lock`; create `crates/app/src/{adapters,startup,directories,watcher,project_checks,operations,project_library,platform_entry,runtime,canvas_slot}.rs` and `crates/app/src/adapters/{connector_settings,connector_approvals,connector_tools,remote_team,browser_view,plugin_http,legacy_import,dialogs,file_manager,url_opener,project_export,project_clone,chat_image,session_store,attachment_store,skill_catalog,team_catalog,automation_store,clock,question_sink,execution_host,model_resolver,model_stream,run_admission,canvas_tools,tool_provider,task_checkpoint_sink,media_provider_plugin,file_cache,temporary_session,legacy_providers,media_checkpoint}.rs` (compilable stubs).
-- **Interfaces**: All new types and methods listed in the specification's [public interface](../modules/app.md#contracts), including `AppConfig::with_runtime`, `TaskHandle<T>`, `ApprovalRequest` (with `AgentCommand` and `AgentPatch` variants), `PendingApproval`, `ConnectorGrant`, the five ports of `PlatformPorts`, project library methods such as `create_project`, legacy route entry methods, the five connector methods, and `update_settings(expected, patch)`. All are additions or added parameters; the signature change of `update_settings` breaks existing callers (`tests/save_chain.rs` and `ui`).
+- **Interfaces**: All new types and methods listed in the specification's [public interface](../../architecture/modules/app.md#contracts), including `AppConfig::with_runtime`, `TaskHandle<T>`, `ApprovalRequest` (with `AgentCommand` and `AgentPatch` variants), `PendingApproval`, `ConnectorGrant`, the five ports of `PlatformPorts`, project library methods such as `create_project`, legacy route entry methods, the five connector methods, and `update_settings(expected, patch)`. All are additions or added parameters; the signature change of `update_settings` breaks existing callers (`tests/save_chain.rs` and `ui`).
 - **Steps**:
   1. Move the state, startup and watching code out of `app.rs` into the stub files by responsibility, leaving only declarations and re-exports in `app.rs`; behavior is unchanged.
   2. Declare all public types; method bodies in stubs return `app.unavailable`-style errors, without comments.
@@ -1854,7 +1854,7 @@ Dependency edges between crates must follow the [migration rules](../AGENTS.md#w
   1. Startup order: resolve the startup record directory, open the installation directory, `logging::init`, resolve the lock directory, read settings and restore projects, assemble modules.
   2. Logging failure: register the capability snapshot `app.logging_unavailable`, call `logging::record_startup_failure(startup_directory, app_version, error)` (file name and content specified by logging; write failures are only recorded in the snapshot).
   3. A lock directory failure only makes `open_project` return an error.
-  4. For the three-platform path rules see [project opening and locking](../modules/app.md#project-opening-and-locks).
+  4. For the three-platform path rules see [project opening and locking](../../architecture/modules/app.md#project-opening-and-locks).
 - **Caveats and pitfalls**: `DirectoryEnvironment` is a value snapshot and functions do not read `std::env`; missing variables, empty values and relative paths all return errors; file content contains no paths.
 - **Tests**: `lock_directory_per_platform`, `startup_directory_per_platform`, `logging_failure_degrades_and_writes_startup_file`, `lock_directory_failure_only_fails_open_project`.
 - **Completion criteria**: `cargo test -p app --locked --test startup --test directories` passes, plus the common completion criteria.
@@ -1890,7 +1890,7 @@ Dependency edges between crates must follow the [migration rules](../AGENTS.md#w
 - **Prerequisites**: APP-2.
 - **Files**: Modify `crates/app/src/{project_library,operations}.rs`, create `crates/app/tests/project_lifecycle.rs`.
 - **Interfaces**: `create_project`, `relocate_project`, `forget_project`, `close_project_discarding_unsaved`, `take_pending_agent_message`; error codes `app.project_not_empty`, `app.project_is_open`, `app.operation_in_progress`.
-- **Steps**: Implement per [project library operations](../modules/app.md#project-library-operations); the in-flight operation registry supports cancellation; closing waits up to 10 seconds, and non-cancellable writes continue to be awaited.
+- **Steps**: Implement per [project library operations](../../architecture/modules/app.md#project-library-operations); the in-flight operation registry supports cancellation; closing waits up to 10 seconds, and non-cancellable writes continue to be awaited.
 - **Caveats and pitfalls**: A new empty canvas is created exclusively and leaves no file on failure; `forget` does not delete files; after discarding, new operations must still be refused until closed.
 - **Tests**: `create_empty_non_empty_and_with_message`, `relocate_replaces_recent_entry`, `forget_keeps_files_and_rejects_open_project`, `leave_waits_and_cancels_in_flight_operations`, `discard_then_close`.
 - **Completion criteria**: `cargo test -p app --locked --test project_lifecycle` passes, plus the common completion criteria.
@@ -1905,7 +1905,7 @@ Dependency edges between crates must follow the [migration rules](../AGENTS.md#w
 - **Purpose**: Implement master's file, export, download and desktop entry points as `AppHandle` methods and `PlatformPorts` ports.
 - **Prerequisites**: APP-2, CN-5, and the project export ZIP and file operation interfaces of workspace.
 - **Files**: Modify `crates/app/src/platform_entry.rs`, `crates/app/src/adapters/{dialogs,file_manager,url_opener,project_export,project_clone,chat_image}.rs`, create `crates/app/tests/route_entrypoints.rs`.
-- **Interfaces**: See the [legacy route entry](../modules/app.md#legacy-route-entries) table of the app specification, including `SaveTarget`.
+- **Interfaces**: See the [legacy route entry](../../architecture/modules/app.md#legacy-route-entries) table of the app specification, including `SaveTarget`.
 - **Steps**: Implement the mapping table row by row; cloning and chat images go through `WebClient::download`, and export goes through `workspace`; the save location authorizes one write only.
 - **Caveats and pitfalls**: All paths go through `WorkspacePath` first; chat images are identified by magic bytes and SVG is rejected; clone directory naming follows the workspace specification.
 - **Tests**: Success, out-of-bounds paths, cancellation and failure for each entry point; use local fake services and temporary directories.
@@ -1922,7 +1922,7 @@ Dependency edges between crates must follow the [migration rules](../AGENTS.md#w
 - **Prerequisites**: APP-2, CN-2, CN-3, and `SettingsStore::revision` and `set_if` of workspace.
 - **Files**: Modify `crates/app/src/adapters/{connector_settings,connector_approvals}.rs`, create `crates/app/tests/connectors_integration.rs`.
 - **Interfaces**: `connector_settings`, `apply_connector_settings`, `start_connector_operation`, `connector_operation_result`; `ConnectorGrant`, `ApprovalRequest`, `PendingApproval`.
-- **Steps**: Implement per [connector authorization and approval](../modules/app.md#connector-grants-and-approvals); grant records are saved by `ApprovalDigest`, recomputed before dispatch and checked against the in-process revision; deleting a service deletes its grants too.
+- **Steps**: Implement per [connector authorization and approval](../../architecture/modules/app.md#connector-grants-and-approvals); grant records are saved by `ApprovalDigest`, recomputed before dispatch and checked against the in-process revision; deleting a service deletes its grants too.
 - **Caveats and pitfalls**: Reading settings and registering descriptions do not access the network or start processes; on conflict re-read instead of overwriting; `inspect`/`plan_install` are called in `spawn_blocking`.
 - **Tests**: `starts_offline_with_inert_legacy_settings`, `rejects_stale_configuration_and_approval`, `persists_grant_by_digest_and_invalidates_on_change`, `round_trips_opaque_settings_without_connecting`.
 - **Completion criteria**: `cargo test -p app --locked --test connectors_integration` passes, plus the common completion criteria.
@@ -1954,7 +1954,7 @@ Dependency edges between crates must follow the [migration rules](../AGENTS.md#w
 - **Prerequisites**: APP-7, CN-2.
 - **Files**: Modify `crates/app/src/adapters/legacy_import.rs`, create `crates/app/tests/legacy_import.rs` and `crates/app/tests/fixtures/legacy-connectors.json` (sanitized).
 - **Interfaces**: `ConnectorOperation::ImportLegacySettings`, `LegacyImportReport`, `RemoveLegacyBundleDirectory`.
-- **Steps**: Implement per the mapping table in [legacy connector settings import](../modules/app.md#legacy-connector-settings-import); submit with a single `set_if`, keep legacy keys, write the completion marker last, and deduplicate repeated executions.
+- **Steps**: Implement per the mapping table in [legacy connector settings import](../../architecture/modules/app.md#legacy-connector-settings-import); submit with a single `set_if`, keep legacy keys, write the completion marker last, and deduplicate repeated executions.
 - **Caveats and pitfalls**: All services are imported disabled, with empty approvals; `sse` entries are skipped and reported; remote teams re-fetch the Agent Card, and failures stay disabled.
 - **Tests**: `imports_legacy_settings_with_report` (assert the mapping table row by row, legacy keys preserved, repeated imports deduplicated).
 - **Completion criteria**: `cargo test -p app --locked --test legacy_import` passes, plus the common completion criteria.
@@ -1987,7 +1987,7 @@ Dependency edges between crates must follow the [migration rules](../AGENTS.md#w
 - **Purpose**　I2 and I3 of the `app` work order already assemble sessions, tools and media tasks; this task adds the adaptations introduced by the revised design that I2/I3 do not cover: file upload caching, temporary sessions, legacy provider inventory, legacy checkpoint blob restoration, and price and balance caching.
 - **Prerequisites**　APP-1 (stub files), APP-2, AG-9, PRV-2, PRV-3.
 - **Files**　Fill the scaffolding stubs `crates/app/src/adapters/{file_cache,temporary_session,legacy_providers,media_checkpoint}.rs`, create `crates/app/tests/agent_providers_ports.rs`. Do not modify shared files.
-- **Interfaces**　Implement `providers::FileCache` (a persisted cache; for keys and expiry see the [providers specification](../modules/providers.md)); the private directory and `AssistantPort` adaptation needed by `agent`'s `create_temporary`, `run_temporary`, `control_temporary` and `submit_client_tool_result`; the legacy TS provider inventory (file names, IDs, SHA-256s, configuration keys; deletion requires per-file confirmation); restoring legacy `media<sha>.bin` (at most 140 MiB) into task data before recovery; the price cache (500 entries, 30 seconds, 5 seconds for failures) and balance snapshots.
+- **Interfaces**　Implement `providers::FileCache` (a persisted cache; for keys and expiry see the [providers specification](../../architecture/modules/providers.md)); the private directory and `AssistantPort` adaptation needed by `agent`'s `create_temporary`, `run_temporary`, `control_temporary` and `submit_client_tool_result`; the legacy TS provider inventory (file names, IDs, SHA-256s, configuration keys; deletion requires per-file confirmation); restoring legacy `media<sha>.bin` (at most 140 MiB) into task data before recovery; the price cache (500 entries, 30 seconds, 5 seconds for failures) and balance snapshots.
 - **Steps**
   1. `file_cache.rs`: write uploaded file IDs into a cache file managed by `workspace` under the application data directory, with expiry per the providers specification.
   2. `temporary_session.rs`: create and delete private directories for temporary sessions (through the `workspace` private temporary root), calling `agent`'s temporary session API.

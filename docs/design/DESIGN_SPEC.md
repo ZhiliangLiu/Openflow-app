@@ -4,7 +4,9 @@ The design sources are [Openflow · Theme](https://www.figma.com/design/DoruiFxL
 
 This document owns token values and control measurements. Principles, derived colors, and motion tokens are in [Design Language](DESIGN_LANGUAGE.md); component selection and interaction states in [Interaction Guidelines](UX_GUIDELINES.md); shared component interfaces in [Component Interfaces](COMPONENTS.md); per-screen goals in [Screen Goals](SCREENS.md); the full design documentation and scenario-based lookup in [the design documentation index](README.md).
 
-[Tokens and palette](figma/themeTokens.png) · [Core components and states](figma/themeCore.png) · [Workspace composition preview](figma/themeWorkspace.png) · [Work plan](WORK_PLAN.md)
+Figma board exports (`figma/*.png`) referenced below are local reference exports not committed to Git.
+
+Tokens and palette (`figma/themeTokens.png`) · Core components and states (`figma/themeCore.png`) · Workspace composition preview (`figma/themeWorkspace.png`) · [Work plan](../migration/design-work-plan.md)
 
 ## Color Tokens and Rust Mapping
 
@@ -178,7 +180,7 @@ State priority is disabled, pressed, hover, default; selected is a persistent st
 | Danger | `status.danger` / `surface.canvas` | Base + `state.hover` | Base + `state.pressed` | Single commands have no selected state |
 | Link | Transparent / `accent.text` | Keeps a legible accent color and shows an underline | `accent.text` + `state.pressed` applied to the hit area | Navigation selection is handled by the owning navigation component |
 
-Font size, height, horizontal padding, icon, and gap read the Size table. Precision xs radius 4, others 6. Tactile xs 8, others 10. Focus ring uses 2 px `border.focus`; disabled rules are in the color notes above. Primary, Default, and Danger use Control elevation in the artwork and drop that layer when pressed. Icons and text use the same foreground color; adjacent segmented buttons share a border, and the outer edge keeps the radius. Extension interactions for Secondary, Danger, and Link come from the general state rules. Secondary actions that appear as `Default/Outline` in screen instances match the screen they appear on. [Sizes and variants](figma/familyButtons.png) · [Button states](figma/familyButtonStates.png) · [Component set](figma/variantsButton.png) · [Additional styles](figma/variantsButtonStyles.png)
+Font size, height, horizontal padding, icon, and gap read the Size table. Precision xs radius 4, others 6. Tactile xs 8, others 10. Focus ring uses 2 px `border.focus`; disabled rules are in the color notes above. Primary, Default, and Danger use Control elevation in the artwork and drop that layer when pressed. Icons and text use the same foreground color; adjacent segmented buttons share a border, and the outer edge keeps the radius. Extension interactions for Secondary, Danger, and Link come from the general state rules. Secondary actions that appear as `Default/Outline` in screen instances match the screen they appear on. Sizes and variants (`figma/familyButtons.png`) · Button states (`figma/familyButtonStates.png`) · Component set (`figma/variantsButton.png`) · Additional styles (`figma/variantsButtonStyles.png`)
 
 ### Inputs, Selection, and Folders
 
@@ -187,7 +189,7 @@ Font size, height, horizontal padding, icon, and gap read the Size table. Precis
 - **Select / Combobox**: same size as Input, chevron at the tail, flips direction when open and keeps the focus stroke. The dropdown aligns to the trigger's available width, `surface.raised`, 1 px `border.default`, Popover elevation, radius 6/10, padding 4, row gap 2. List rows take the step's row height, horizontal padding 8, group headings 11/15 muted, selection uses `state.selected` and a check mark. NumberInput's tail increment/decrement buttons, InputTag's internal tags, and remove buttons use the corresponding shared components, allowing content to shrink and wrap.
 - **Folder picker**: top label, description below, and the folder path and Choose on one row of equal height. The path slot fills elastically with a minimum width of 0, may visually ellipsize long paths, and the full value stays readable. Choose keeps its own width and moves to the next row when the width is too narrow; the action is disabled while submitting. Uses the existing system folder picker.
 
-[Input controls](figma/familyInput.png) · [Input states and multiline input](figma/familyInputStates.png) · [Input component set](figma/variantsInput.png) · [Select component set](figma/variantsSelect.png)
+Input controls (`figma/familyInput.png`) · Input states and multiline input (`figma/familyInputStates.png`) · Input component set (`figma/variantsInput.png`) · Select component set (`figma/variantsSelect.png`)
 
 ### Dialog / AlertDialog
 
@@ -196,7 +198,7 @@ Font size, height, horizontal padding, icon, and gap read the Size table. Precis
 - **New project A4**: outer width 440, border 1, padding 20, region gap 14, 16/20 title. Inner width 398 = 440 − 2×(20+1). The Folder row is 398: the example is 288 path + 8 gap + 102 Choose. Label and description are 12/17, in-region gap 6. The initial instruction input is 398 wide and 68 high; the footer has a 1 px `border.subtle`, with Cancel and Create right-aligned 8 apart. The A8 existing-content hint keeps the same hierarchy and optional actions.
 - **Implementation rules**: the preferred width comes from the corresponding board; the actual outer width is limited to `min(preferred width, available viewport width − 48px)`, and extremely narrow viewports reduce the safe margin according to the available area. Content and fields use `w_full().min_w_0()` inside the layer that has already subtracted padding. Input rows use a shrinkable path slot with a button that keeps its natural width. Long hints and labels wrap normally, and when the action area is too small the whole group wraps or stacks. When the dialog is too tall, the body scrolls and the title and actions stay in the viewport. Focus trapping, focus restoration after close, cancel, errors, and submitting states follow Kit.
 
-[Component samples](figma/familyDialogs.png) · [New project Light](figma/screenA4NewProjectLight.png) · [New project Dark](figma/screenA4NewProjectDark.png) · [Existing folder](figma/screenA8ExistingFolderDark.png) · [Document conflict](figma/screenC3SaveConflictDark.png)
+Component samples (`figma/familyDialogs.png`) · New project Light (`figma/screenA4NewProjectLight.png`) · New project Dark (`figma/screenA4NewProjectDark.png`) · Existing folder (`figma/screenA8ExistingFolderDark.png`) · Document conflict (`figma/screenC3SaveConflictDark.png`)
 
 ### Menus and Overlays
 
@@ -204,7 +206,7 @@ Font size, height, horizontal padding, icon, and gap read the Size table. Precis
 - **Positioning, operability**: mouse triggers anchor at the event position and flip or clamp inside the four window edges; toolbars, dropdowns, and submenus anchor to the trigger. Keep arrow navigation, Esc, outside-click dismissal, registered shortcuts, and focus return. The first column of the canvas empty-space menu is Add node / Undo / Redo, with icons and hints from existing actions; the selected node/edge menu follows the same spec. B2 is the search panel after Add node opens, and the context menu appearance comes from this component family.
 - **Tooltip**: 4×8 padding, radius 4/8, background `text.primary`, foreground `surface.canvas`, text 12/17. **Popover** example width 300, padding 12/16, region gap 10, radius 6/14. **Popconfirm** example width 260, padding 12, block gap 10, footer buttons follow confirmation semantics. Overlay anchoring and colors match menus; long body text wraps. Tooltip, headings, and dividers use the normal cursor.
 
-[Menu samples](figma/familyMenus.png) · [Menu component set](figma/variantsMenu.png) · [Tooltip / Popover / Popconfirm](figma/familyPopovers.png)
+Menu samples (`figma/familyMenus.png`) · Menu component set (`figma/variantsMenu.png`) · Tooltip / Popover / Popconfirm (`figma/familyPopovers.png`)
 
 ### Choices, Navigation, and Toolbars
 
@@ -215,7 +217,7 @@ Font size, height, horizontal padding, icon, and gap read the Size table. Precis
 - **Workspace tool layer**: B1 top bar 44 high, horizontal padding 14, item gap 12; document tab strip 34 high, horizontal padding 8; bottom bar 24 high, horizontal padding 10, item gap 16. All three use `surface.panel` with 1 px `border.subtle` layering. CanvasToolbar / RunBar are 34 high, 1 px border, radius 8, `surface.raised`; the former has padding 4 and item gap 2, the latter 10 on the left and item gap 8. ZoomBar 166×34, padding 4, radius 6; Minimap 168×104, radius 6. Tool toggle states use a selected mark, and the primary run action uses the accent color. The Tactile workspace composition follows the style's panel inset/gap/elevation.
 - **AI sidebar**: B1 width 400, panel background, Header 44 high / horizontal padding 12, message area padding and item gap 12, Composer uses sunken with a 1 px stroke. The bottom model selector and context readout are separated from the body, and body cards follow the message spec. Narrow windows may keep the current collapse and drag-to-resize split behavior.
 
-[Selection controls](figma/familyChoices.png) · [Checkbox](figma/variantsCheckbox.png) · [Radio](figma/variantsRadio.png) · [Switch](figma/variantsSwitch.png) · [Segmented](figma/variantsSegmented.png) · [Tabs samples](figma/familyTabs.png) · [Tabs component set](figma/variantsTabs.png) · [Sidebar and window bar](figma/familyShell.png) · [Workspace Light](figma/screenB1WorkspaceLight.png) · [Workspace Dark](figma/screenB1WorkspaceDark.png)
+Selection controls (`figma/familyChoices.png`) · Checkbox (`figma/variantsCheckbox.png`) · Radio (`figma/variantsRadio.png`) · Switch (`figma/variantsSwitch.png`) · Segmented (`figma/variantsSegmented.png`) · Tabs samples (`figma/familyTabs.png`) · Tabs component set (`figma/variantsTabs.png`) · Sidebar and window bar (`figma/familyShell.png`) · Workspace Light (`figma/screenB1WorkspaceLight.png`) · Workspace Dark (`figma/screenB1WorkspaceDark.png`)
 
 ### Cards, Tables, and Settings
 
@@ -225,22 +227,22 @@ Font size, height, horizontal padding, icon, and gap read the Size table. Precis
 - **Preference groups**: settings content column max width 720 (`SETTINGS_COLUMN_MAX_WIDTH`, or the available width in narrow windows), left-aligned under the page title; all cards, group boxes, table surfaces, and list/detail areas on the page fill that column (details below the table) and share left and right edges, with the page title's right-side actions aligned to the column's right edge. Card padding / group gap 12/16, group row padding 10×12, left/right gap 12, primary label and description 2 apart on the left, immediate setting on the right (example Select 150, number 80, Switch natural width). When narrower, descriptions wrap and controls may move below the text.
 - **Edit forms**: dialogs, long paths, and credentials use top labels (4–6 above the control), 12 between fields, description and error below the control. Compact advanced options may use the Form example's 84 px left label column, 12 px column gap, and a shrinkable ~298 px control column. Connectors D5 depicts the MCP table and A2A group, D9 depicts the add form. The existing browser path, Web Search, and Web Fetch settings use group cards with top labels, the same width as other cards on the page; single fields such as paths, keys, and provider selection fill the card width, short numeric fields such as max results and timeout split evenly side by side, and the group save sits after the field stack, aligned right, with errors left below their field. These three groups reuse GroupBox and are placement rules for existing functionality.
 
-[Form / GroupBox / Accordion](figma/familyForms.png) · [Tables](figma/familyTable.png) · [Table component set](figma/variantsTable.png) · [Settings components](figma/familySettings.png) · [Connectors](figma/screenD5ConnectorsDark.png) · [Add MCP](figma/screenD9AddMcpServerLight.png) · [Appearance](figma/screenD4AppearanceLight.png)
+Form / GroupBox / Accordion (`figma/familyForms.png`) · Tables (`figma/familyTable.png`) · Table component set (`figma/variantsTable.png`) · Settings components (`figma/familySettings.png`) · Connectors (`figma/screenD5ConnectorsDark.png`) · Add MCP (`figma/screenD9AddMcpServerLight.png`) · Appearance (`figma/screenD4AppearanceLight.png`)
 
 ### Feedback and Other Components
 
 | Component | Spec and artwork |
 | --- | --- |
-| Alert / Notification | Alert example width 380, padding 10×12, icon 10 away, radius 6/10. Base panel + hover, border and icon by semantic color. Notification example width 340, padding 12×14, radius 6/14, raised + border.default + Popover elevation, stacked top right, 14/20 text, semantic icon, and an actionable close button. [Feedback](figma/familyFeedback.png) · [Alert](figma/variantsAlert.png) |
-| Tag / Badge / Kbd | Tag vertical padding 2, horizontal by Size, radius 2/6. Neutral background pressed + secondary text; accent background panel + accent.subtle / accent.text; semantic variants use the light-emphasis background, with border and text in the corresponding state color. Badge number example minimum 14×14, radius 999, horizontal padding 4, danger background, `surface.canvas` text. Kbd keycap raised, radius 2, padding 1×5, 2 between keys, xs/sm text 10/13 Mono. Passive status items keep the arrow. [Tag family](figma/familyTags.png) · [Tag](figma/variantsTag.png) · [Kbd](figma/variantsKbd.png) |
-| Tree extras / Empty / Pagination | Empty example width 320, padding 24, item gap 8, radius 6/14, 40×40 hover-color icon container, title 14/20 medium, description 12/17 secondary. Page-level empty state height is decided by the parent; composition in [Interaction Guidelines · Empty, Loading, Error, and Success](UX_GUIDELINES.md#empty-loading-error-and-success). Pagination button gap 4, side length from the button size, current item uses Secondary, disabled follows the general rules. Scrollbar track low contrast, thumb by border.default / text.muted on hover, keeping existing scrolling. [Tree, pagination, empty state, and scrollbar](figma/familyTree.png) · [Empty projects](figma/screenA6EmptyProjectsLight.png) |
-| Slider / Progress / Spinner / Skeleton | Slider 4-high track, radius 2, pressed track, accent-color progress, 14 px thumb with raised base and 2 px accent border. Progress bar height 6, radius 3, normal accent / error danger, label gap 6. Spinner example diameter 16/24, ProgressCircle 40. Skeleton 10 high, radius 2, gap 8, background state.pressed. [Progress and loading](figma/familyProgress.png) |
-| Accordion / Separator | Accordion collapsed title has a chevron, border 1, radius 6/10, expanded content inside a group follows Form padding. Divider uses border.subtle or border.default inside GroupBox, thickness from divider_width or explicitly defined by the screen, no hit target. [Form family](figma/familyForms.png) |
-| ColorPicker / ImageViewer | Color panel example 200 wide, 10 padding/gap, raised with a stroke, swatches and Hex input. Image viewer uses scrim; example toolbar height 32, 4 padding, 2 gap, radius 6, raised, zoom and close have independent hit areas. [Color and images](figma/familyMediaTools.png) |
-| Message / Attachment / Mention / Command | User bubbles use accent.subtle; assistant body uses panel. The message area allows wrapping, attachments have an icon, name, and a removable action. Mention box example width 260, padding 4, item gap 2, raised, selectable rows marked with selected. Global command search references A7. [Messages and commands](figma/familyMessages.png) · [A7](figma/screenA7GlobalCommandDark.png) |
-| Agent / Canvas | Tool call, approval, and todo cards example width 376, padding 10, radius 8, sunken + border, compact row gaps 6/8/4. Canvas/Node example width 210, radius 6, node surface, ordinary 1 px border.default, selected 2 px border.focus, title 38 high, body padding 10; port outer diameter 9, stroke 1.5. Add node panel B2 width 420, inner result area padding 6, row gap 2, sm row height, bottom sunken guide bar. [Custom-drawn components](figma/familyCanvas.png) · [B2](figma/screenB2AddNodeLight.png) |
-| VideoPlayer / Media | Example 420×273, sunken shell, 1 px stroke, radius 6/14, canvas video area on top, panel control bar below; control area padding 8×10, gap 6, progress track 4 high, icon buttons, time, and speed marker stay in one group, narrow windows adapt with existing capabilities. [Media](figma/familyVideo.png) |
-| Icons | Lucide source component is 24×24; display size by control step and the corresponding artwork; stroke uses the current semantic foreground. Reuse the icon when the existing app icon library provides one with the same name. [Lucide icon page](figma/lucideIcons.png) |
+| Alert / Notification | Alert example width 380, padding 10×12, icon 10 away, radius 6/10. Base panel + hover, border and icon by semantic color. Notification example width 340, padding 12×14, radius 6/14, raised + border.default + Popover elevation, stacked top right, 14/20 text, semantic icon, and an actionable close button. Feedback (`figma/familyFeedback.png`) · Alert (`figma/variantsAlert.png`) |
+| Tag / Badge / Kbd | Tag vertical padding 2, horizontal by Size, radius 2/6. Neutral background pressed + secondary text; accent background panel + accent.subtle / accent.text; semantic variants use the light-emphasis background, with border and text in the corresponding state color. Badge number example minimum 14×14, radius 999, horizontal padding 4, danger background, `surface.canvas` text. Kbd keycap raised, radius 2, padding 1×5, 2 between keys, xs/sm text 10/13 Mono. Passive status items keep the arrow. Tag family (`figma/familyTags.png`) · Tag (`figma/variantsTag.png`) · Kbd (`figma/variantsKbd.png`) |
+| Tree extras / Empty / Pagination | Empty example width 320, padding 24, item gap 8, radius 6/14, 40×40 hover-color icon container, title 14/20 medium, description 12/17 secondary. Page-level empty state height is decided by the parent; composition in [Interaction Guidelines · Empty, Loading, Error, and Success](UX_GUIDELINES.md#empty-loading-error-and-success). Pagination button gap 4, side length from the button size, current item uses Secondary, disabled follows the general rules. Scrollbar track low contrast, thumb by border.default / text.muted on hover, keeping existing scrolling. Tree, pagination, empty state, and scrollbar (`figma/familyTree.png`) · Empty projects (`figma/screenA6EmptyProjectsLight.png`) |
+| Slider / Progress / Spinner / Skeleton | Slider 4-high track, radius 2, pressed track, accent-color progress, 14 px thumb with raised base and 2 px accent border. Progress bar height 6, radius 3, normal accent / error danger, label gap 6. Spinner example diameter 16/24, ProgressCircle 40. Skeleton 10 high, radius 2, gap 8, background state.pressed. Progress and loading (`figma/familyProgress.png`) |
+| Accordion / Separator | Accordion collapsed title has a chevron, border 1, radius 6/10, expanded content inside a group follows Form padding. Divider uses border.subtle or border.default inside GroupBox, thickness from divider_width or explicitly defined by the screen, no hit target. Form family (`figma/familyForms.png`) |
+| ColorPicker / ImageViewer | Color panel example 200 wide, 10 padding/gap, raised with a stroke, swatches and Hex input. Image viewer uses scrim; example toolbar height 32, 4 padding, 2 gap, radius 6, raised, zoom and close have independent hit areas. Color and images (`figma/familyMediaTools.png`) |
+| Message / Attachment / Mention / Command | User bubbles use accent.subtle; assistant body uses panel. The message area allows wrapping, attachments have an icon, name, and a removable action. Mention box example width 260, padding 4, item gap 2, raised, selectable rows marked with selected. Global command search references A7. Messages and commands (`figma/familyMessages.png`) · A7 (`figma/screenA7GlobalCommandDark.png`) |
+| Agent / Canvas | Tool call, approval, and todo cards example width 376, padding 10, radius 8, sunken + border, compact row gaps 6/8/4. Canvas/Node example width 210, radius 6, node surface, ordinary 1 px border.default, selected 2 px border.focus, title 38 high, body padding 10; port outer diameter 9, stroke 1.5. Add node panel B2 width 420, inner result area padding 6, row gap 2, sm row height, bottom sunken guide bar. Custom-drawn components (`figma/familyCanvas.png`) · B2 (`figma/screenB2AddNodeLight.png`) |
+| VideoPlayer / Media | Example 420×273, sunken shell, 1 px stroke, radius 6/14, canvas video area on top, panel control bar below; control area padding 8×10, gap 6, progress track 4 high, icon buttons, time, and speed marker stay in one group, narrow windows adapt with existing capabilities. Media (`figma/familyVideo.png`) |
+| Icons | Lucide source component is 24×24; display size by control step and the corresponding artwork; stroke uses the current semantic foreground. Reuse the icon when the existing app icon library provides one with the same name. Lucide icon page (`figma/lucideIcons.png`) |
 
 ### Home, Project, and Asset Layouts
 
@@ -256,80 +258,80 @@ PNGs are exported directly from Figma nodes. They provide visual reference at re
 
 | Component | Figma node | PNG |
 | --- | --- | --- |
-| Project/Card | `39:15172` | [Open](figma/projectCard.png) |
-| Project/TableRow | `39:15432` | [Open](figma/projectTableRow.png) |
-| Asset/GridItem | `39:17278` | [Open](figma/assetGridItem.png) |
-| Settings/ProviderRow | `39:17903` | [Open](figma/settingsProviderRow.png) |
-| Settings/ModelRow | `39:17955` | [Open](figma/settingsModelRow.png) |
-| Settings/LogRow | `39:19225` | [Open](figma/settingsLogRow.png) |
-| Agent/ToolCall | `39:24577` | [Open](figma/agentToolCall.png) |
-| Agent/PatchApproval | `39:24587` | [Open](figma/agentPatchApproval.png) |
-| Agent/Todo | `39:24602` | [Open](figma/agentTodo.png) |
-| Settings/MCP servers table | `39:28442` | [Open](figma/settingsMcpServers.png) |
-| Settings/Text model row | `45:37544` | [Open](figma/settingsTextModelRow.png) |
-| Settings/Media model row | `45:37729` | [Open](figma/settingsMediaModelRow.png) |
+| Project/Card | `39:15172` | `figma/projectCard.png` |
+| Project/TableRow | `39:15432` | `figma/projectTableRow.png` |
+| Asset/GridItem | `39:17278` | `figma/assetGridItem.png` |
+| Settings/ProviderRow | `39:17903` | `figma/settingsProviderRow.png` |
+| Settings/ModelRow | `39:17955` | `figma/settingsModelRow.png` |
+| Settings/LogRow | `39:19225` | `figma/settingsLogRow.png` |
+| Agent/ToolCall | `39:24577` | `figma/agentToolCall.png` |
+| Agent/PatchApproval | `39:24587` | `figma/agentPatchApproval.png` |
+| Agent/Todo | `39:24602` | `figma/agentTodo.png` |
+| Settings/MCP servers table | `39:28442` | `figma/settingsMcpServers.png` |
+| Settings/Text model row | `45:37544` | `figma/settingsTextModelRow.png` |
+| Settings/Media model row | `45:37729` | `figma/settingsMediaModelRow.png` |
 
 ### Theme / 05 · Screens
 
-A is home and projects, B is workspace, C is documents and assets, D is settings. The plugin marketplace, Previz, and some existing settings subpages have no dedicated screen boards; they reuse the corresponding shell and components. B2 depicts the add-node search, and the canvas context menu uses the [Menu component set](figma/variantsMenu.png). The folder field takes A4; standalone generic Tooltip, Tag, Empty, and other boards appear above.
+A is home and projects, B is workspace, C is documents and assets, D is settings. The plugin marketplace, Previz, and some existing settings subpages have no dedicated screen boards; they reuse the corresponding shell and components. B2 depicts the add-node search, and the canvas context menu uses the Menu component set (`figma/variantsMenu.png`). The folder field takes A4; standalone generic Tooltip, Tag, Empty, and other boards appear above.
 
 | Screen | Graphite Light | Graphite Dark |
 | --- | --- | --- |
-| A1 · Home | [Light](figma/screenA1HomeLight.png) (`39:20028`) | [Dark](figma/screenA1HomeDark.png) (`34:14089`) |
-| A2 · Projects · Grid | [Light](figma/screenA2ProjectGridLight.png) (`39:20882`) | [Dark](figma/screenA2ProjectGridDark.png) (`39:14983`) |
-| A3 · Projects · List | [Light](figma/screenA3ProjectListLight.png) (`39:21028`) | [Dark](figma/screenA3ProjectListDark.png) (`39:15230`) |
-| A4 · New project | [Light](figma/screenA4NewProjectLight.png) (`39:21204`) | [Dark](figma/screenA4NewProjectDark.png) (`39:15515`) |
-| A5 · Welcome | [Light](figma/screenA5WelcomeLight.png) (`39:21372`) | [Dark](figma/screenA5WelcomeDark.png) (`39:15658`) |
-| A6 · Projects · Empty state | [Light](figma/screenA6EmptyProjectsLight.png) (`39:21437`) | [Dark](figma/screenA6EmptyProjectsDark.png) (`39:15837`) |
-| A7 · Global command palette | [Light](figma/screenA7GlobalCommandLight.png) (`39:21527`) | [Dark](figma/screenA7GlobalCommandDark.png) (`39:16025`) |
-| A8 · Projects · Folder already has content | [Light](figma/screenA8ExistingFolderLight.png) (`41:29140`) | [Dark](figma/screenA8ExistingFolderDark.png) (`40:28599`) |
-| B1 · Workspace · Canvas + AI assistant | [Light](figma/screenB1WorkspaceLight.png) (`39:20219`) | [Dark](figma/screenB1WorkspaceDark.png) (`34:14284`) |
-| B2 · Workspace · Add node | [Light](figma/screenB2AddNodeLight.png) (`39:21744`) | [Dark](figma/screenB2AddNodeDark.png) (`37:14669`) |
-| B3 · Workspace · Run result awaiting review | [Light](figma/screenB3ReviewRunLight.png) (`41:30359`) | [Dark](figma/screenB3ReviewRunDark.png) (`41:29511`) |
-| C1 · Document · Rich text | [Light](figma/screenC1RichTextLight.png) (`39:22058`) | [Dark](figma/screenC1RichTextDark.png) (`39:16243`) |
-| C2 · Document and canvas split | [Light](figma/screenC2DocumentSplitLight.png) (`39:22193`) | [Dark](figma/screenC2DocumentSplitDark.png) (`39:16476`) |
-| C3 · Document · Save conflict | [Light](figma/screenC3SaveConflictLight.png) (`39:22445`) | [Dark](figma/screenC3SaveConflictDark.png) (`39:16801`) |
-| C4 · Asset library | [Light](figma/screenC4AssetLibraryLight.png) (`39:22712`) | [Dark](figma/screenC4AssetLibraryDark.png) (`39:17051`) |
-| C5 · Asset preview · Image | [Light](figma/screenC5ImagePreviewLight.png) (`39:22876`) | [Dark](figma/screenC5ImagePreviewDark.png) (`39:17346`) |
-| C6 · Asset preview · Video | [Light](figma/screenC6VideoPreviewLight.png) (`39:23062`) | [Dark](figma/screenC6VideoPreviewDark.png) (`39:17532`) |
-| C7 · Asset dragged into canvas | [Light](figma/screenC7DragAssetLight.png) (`39:23245`) | [Dark](figma/screenC7DragAssetDark.png) (`39:19456`) |
-| C8 · Document · Confirm overwriting the disk version | [Light](figma/screenC8OverwriteDocumentLight.png) (`41:29913`) | [Dark](figma/screenC8OverwriteDocumentDark.png) (`41:28714`) |
-| C9 · Asset · Added to canvas | [Light](figma/screenC9AssetAddedLight.png) (`41:31402`) | [Dark](figma/screenC9AssetAddedDark.png) (`41:30805`) |
-| C10 · Document · Saved | [Light](figma/screenC10DocumentSavedLight.png) (`41:31743`) | [Dark](figma/screenC10DocumentSavedDark.png) (`41:31146`) |
-| C11 · Document split · Disk version loaded | [Light](figma/screenC11DiskVersionLoadedLight.png) (`41:32315`) | [Dark](figma/screenC11DiskVersionLoadedDark.png) (`41:31999`) |
-| D1 · Settings · Text model overview | [Light](figma/screenD1ModelOverviewLight.png) (`39:23548`) | [Dark](figma/screenD1ModelOverviewDark.png) (`39:17715`) |
-| D2 · Settings · Edit provider | [Light](figma/screenD2EditProviderLight.png) (`39:23662`) | [Dark](figma/screenD2EditProviderDark.png) (`39:17982`) |
-| D3 · Settings · Edit model | [Light](figma/screenD3EditModelLight.png) (`39:23809`) | [Dark](figma/screenD3EditModelDark.png) (`39:18129`) |
-| D4 · Settings · Appearance | [Light](figma/screenD4AppearanceLight.png) (`39:20508`) | [Dark](figma/screenD4AppearanceDark.png) (`39:18279`) |
-| D5 · Settings · Connectors | [Light](figma/screenD5ConnectorsLight.png) (`39:23959`) | [Dark](figma/screenD5ConnectorsDark.png) (`39:18626`) |
-| D6 · Settings · Logs and diagnostics | [Light](figma/screenD6DiagnosticsLight.png) (`39:24055`) | [Dark](figma/screenD6DiagnosticsDark.png) (`39:19021`) |
-| D7 · Settings · Export diagnostics bundle | [Light](figma/screenD7ExportDiagnosticsLight.png) (`39:24174`) | [Dark](figma/screenD7ExportDiagnosticsDark.png) (`39:19286`) |
-| D8 · Settings · Diagnostics bundle exported | [Light](figma/screenD8DiagnosticsExportedLight.png) (`39:24316`) | [Dark](figma/screenD8DiagnosticsExportedDark.png) (`39:19732`) |
-| D9 · Settings · Add MCP server | [Light](figma/screenD9AddMcpServerLight.png) (`39:24446`) | [Dark](figma/screenD9AddMcpServerDark.png) (`39:19864`) |
-| D10 · Settings · Failed to fetch model list | [Light](figma/screenD10ModelFetchFailedLight.png) (`41:30226`) | [Dark](figma/screenD10ModelFetchFailedDark.png) (`41:29356`) |
-| D11 · Settings · Model list fetched | [Light](figma/screenD11ModelsFetchedLight.png) (`41:32740`) | [Dark](figma/screenD11ModelsFetchedDark.png) (`41:32631`) |
-| D12 · Settings · Text models | [Light](figma/screenD12TextModelsLight.png) (`45:37796`) | [Dark](figma/screenD12TextModelsDark.png) (`45:37417`) |
-| D13 · Settings · Media models | [Light](figma/screenD13MediaModelsLight.png) (`45:37963`) | [Dark](figma/screenD13MediaModelsDark.png) (`45:37596`) |
-| D14 · Settings · Text models · Edit V3 | [Light](figma/screenD14EditDeepSeekV3Light.png) (`45:41759`) | [Dark](figma/screenD14EditDeepSeekV3Dark.png) (`45:41283`) |
-| D15 · Settings · Text models · DeepSeek Flash | [Light](figma/screenD15DeepSeekFlashLight.png) (`45:39732`) | [Dark](figma/screenD15DeepSeekFlashDark.png) (`45:38181`) |
-| D16 · Settings · Text models · Saved | [Light](figma/screenD16TextModelSavedLight.png) (`45:39899`) | [Dark](figma/screenD16TextModelSavedDark.png) (`45:38348`) |
-| D17 · Settings · Media models · Image | [Light](figma/screenD17ImageModelsLight.png) (`45:40067`) | [Dark](figma/screenD17ImageModelsDark.png) (`45:38516`) |
-| D18 · Settings · Media models · Video | [Light](figma/screenD18VideoModelsLight.png) (`45:40228`) | [Dark](figma/screenD18VideoModelsDark.png) (`45:38677`) |
-| D19 · Settings · Media models · Audio | [Light](figma/screenD19AudioModelsLight.png) (`45:40398`) | [Dark](figma/screenD19AudioModelsDark.png) (`45:38847`) |
-| D20 · Settings · Media models · Configure video provider | [Light](figma/screenD20ConfigureVideoProviderLight.png) (`45:42001`) | [Dark](figma/screenD20ConfigureVideoProviderDark.png) (`45:41525`) |
-| D21 · Settings · Media models · Video configured | [Light](figma/screenD21VideoConfiguredLight.png) (`45:40559`) | [Dark](figma/screenD21VideoConfiguredDark.png) (`45:39008`) |
-| D22 · Settings · Media models · Image details | [Light](figma/screenD22ImageModelDetailsLight.png) (`45:40730`) | [Dark](figma/screenD22ImageModelDetailsDark.png) (`45:39179`) |
-| D23 · Settings · Media models · Audio details | [Light](figma/screenD23AudioModelDetailsLight.png) (`45:40911`) | [Dark](figma/screenD23AudioModelDetailsDark.png) (`45:39360`) |
-| D24 · Settings · Text models · Edit Flash | [Light](figma/screenD24EditDeepSeekFlashLight.png) (`45:41880`) | [Dark](figma/screenD24EditDeepSeekFlashDark.png) (`45:41404`) |
-| D25 · Settings · Media models · All (configured) | [Light](figma/screenD25AllMediaConfiguredLight.png) (`45:41092`) | [Dark](figma/screenD25AllMediaConfiguredDark.png) (`45:39541`) |
-| D26 · Settings · Media models · Configure provider | [Light](figma/screenD26ConfigureMediaProviderLight.png) (`45:42116`) | [Dark](figma/screenD26ConfigureMediaProviderDark.png) (`45:41640`) |
-| D27 · Settings · Text models · OpenRouter | [Light](figma/screenD27OpenRouterModelsLight.png) (`49:45917`) | [Dark](figma/screenD27OpenRouterModelsDark.png) (`49:45352`) |
-| D28 · Settings · Media models · OpenAI | [Light](figma/screenD28OpenAiMediaLight.png) (`49:46072`) | [Dark](figma/screenD28OpenAiMediaDark.png) (`49:45507`) |
-| D29 · Settings · Media models · Colab | [Light](figma/screenD29ColabMediaLight.png) (`49:46160`) | [Dark](figma/screenD29ColabMediaDark.png) (`49:45595`) |
-| D30 · Settings · Media models · MiniMax | [Light](figma/screenD30MiniMaxMediaLight.png) (`49:46251`) | [Dark](figma/screenD30MiniMaxMediaDark.png) (`49:45686`) |
-| D31 · Settings · Media models · Colab configured | [Light](figma/screenD31ColabConfiguredLight.png) (`49:46339`) | [Dark](figma/screenD31ColabConfiguredDark.png) (`49:45774`) |
-| D32 · Settings · Media models · Configure Colab | [Light](figma/screenD32ConfigureColabLight.png) (`49:47376`) | [Dark](figma/screenD32ConfigureColabDark.png) (`49:46686`) |
-| D33 · Settings · Text models · Configure OpenRouter | [Light](figma/screenD33ConfigureOpenRouterLight.png) (`49:47484`) | [Dark](figma/screenD33ConfigureOpenRouterDark.png) (`49:46794`) |
-| D35 · Settings · Media models · Configure OpenAI | [Light](figma/screenD35ConfigureOpenAiLight.png) (`49:47652`) | [Dark](figma/screenD35ConfigureOpenAiDark.png) (`49:46962`) |
-| D36 · Settings · Media models · Configure MiniMax | [Light](figma/screenD36ConfigureMiniMaxLight.png) (`49:47757`) | [Dark](figma/screenD36ConfigureMiniMaxDark.png) (`49:47067`) |
-| D37 · Settings · Text models · Edit OpenRouter model | [Light](figma/screenD37EditOpenRouterModelLight.png) (`49:48851`) | [Dark](figma/screenD37EditOpenRouterModelDark.png) (`49:47862`) |
+| A1 · Home | Light (`figma/screenA1HomeLight.png`) (`39:20028`) | Dark (`figma/screenA1HomeDark.png`) (`34:14089`) |
+| A2 · Projects · Grid | Light (`figma/screenA2ProjectGridLight.png`) (`39:20882`) | Dark (`figma/screenA2ProjectGridDark.png`) (`39:14983`) |
+| A3 · Projects · List | Light (`figma/screenA3ProjectListLight.png`) (`39:21028`) | Dark (`figma/screenA3ProjectListDark.png`) (`39:15230`) |
+| A4 · New project | Light (`figma/screenA4NewProjectLight.png`) (`39:21204`) | Dark (`figma/screenA4NewProjectDark.png`) (`39:15515`) |
+| A5 · Welcome | Light (`figma/screenA5WelcomeLight.png`) (`39:21372`) | Dark (`figma/screenA5WelcomeDark.png`) (`39:15658`) |
+| A6 · Projects · Empty state | Light (`figma/screenA6EmptyProjectsLight.png`) (`39:21437`) | Dark (`figma/screenA6EmptyProjectsDark.png`) (`39:15837`) |
+| A7 · Global command palette | Light (`figma/screenA7GlobalCommandLight.png`) (`39:21527`) | Dark (`figma/screenA7GlobalCommandDark.png`) (`39:16025`) |
+| A8 · Projects · Folder already has content | Light (`figma/screenA8ExistingFolderLight.png`) (`41:29140`) | Dark (`figma/screenA8ExistingFolderDark.png`) (`40:28599`) |
+| B1 · Workspace · Canvas + AI assistant | Light (`figma/screenB1WorkspaceLight.png`) (`39:20219`) | Dark (`figma/screenB1WorkspaceDark.png`) (`34:14284`) |
+| B2 · Workspace · Add node | Light (`figma/screenB2AddNodeLight.png`) (`39:21744`) | Dark (`figma/screenB2AddNodeDark.png`) (`37:14669`) |
+| B3 · Workspace · Run result awaiting review | Light (`figma/screenB3ReviewRunLight.png`) (`41:30359`) | Dark (`figma/screenB3ReviewRunDark.png`) (`41:29511`) |
+| C1 · Document · Rich text | Light (`figma/screenC1RichTextLight.png`) (`39:22058`) | Dark (`figma/screenC1RichTextDark.png`) (`39:16243`) |
+| C2 · Document and canvas split | Light (`figma/screenC2DocumentSplitLight.png`) (`39:22193`) | Dark (`figma/screenC2DocumentSplitDark.png`) (`39:16476`) |
+| C3 · Document · Save conflict | Light (`figma/screenC3SaveConflictLight.png`) (`39:22445`) | Dark (`figma/screenC3SaveConflictDark.png`) (`39:16801`) |
+| C4 · Asset library | Light (`figma/screenC4AssetLibraryLight.png`) (`39:22712`) | Dark (`figma/screenC4AssetLibraryDark.png`) (`39:17051`) |
+| C5 · Asset preview · Image | Light (`figma/screenC5ImagePreviewLight.png`) (`39:22876`) | Dark (`figma/screenC5ImagePreviewDark.png`) (`39:17346`) |
+| C6 · Asset preview · Video | Light (`figma/screenC6VideoPreviewLight.png`) (`39:23062`) | Dark (`figma/screenC6VideoPreviewDark.png`) (`39:17532`) |
+| C7 · Asset dragged into canvas | Light (`figma/screenC7DragAssetLight.png`) (`39:23245`) | Dark (`figma/screenC7DragAssetDark.png`) (`39:19456`) |
+| C8 · Document · Confirm overwriting the disk version | Light (`figma/screenC8OverwriteDocumentLight.png`) (`41:29913`) | Dark (`figma/screenC8OverwriteDocumentDark.png`) (`41:28714`) |
+| C9 · Asset · Added to canvas | Light (`figma/screenC9AssetAddedLight.png`) (`41:31402`) | Dark (`figma/screenC9AssetAddedDark.png`) (`41:30805`) |
+| C10 · Document · Saved | Light (`figma/screenC10DocumentSavedLight.png`) (`41:31743`) | Dark (`figma/screenC10DocumentSavedDark.png`) (`41:31146`) |
+| C11 · Document split · Disk version loaded | Light (`figma/screenC11DiskVersionLoadedLight.png`) (`41:32315`) | Dark (`figma/screenC11DiskVersionLoadedDark.png`) (`41:31999`) |
+| D1 · Settings · Text model overview | Light (`figma/screenD1ModelOverviewLight.png`) (`39:23548`) | Dark (`figma/screenD1ModelOverviewDark.png`) (`39:17715`) |
+| D2 · Settings · Edit provider | Light (`figma/screenD2EditProviderLight.png`) (`39:23662`) | Dark (`figma/screenD2EditProviderDark.png`) (`39:17982`) |
+| D3 · Settings · Edit model | Light (`figma/screenD3EditModelLight.png`) (`39:23809`) | Dark (`figma/screenD3EditModelDark.png`) (`39:18129`) |
+| D4 · Settings · Appearance | Light (`figma/screenD4AppearanceLight.png`) (`39:20508`) | Dark (`figma/screenD4AppearanceDark.png`) (`39:18279`) |
+| D5 · Settings · Connectors | Light (`figma/screenD5ConnectorsLight.png`) (`39:23959`) | Dark (`figma/screenD5ConnectorsDark.png`) (`39:18626`) |
+| D6 · Settings · Logs and diagnostics | Light (`figma/screenD6DiagnosticsLight.png`) (`39:24055`) | Dark (`figma/screenD6DiagnosticsDark.png`) (`39:19021`) |
+| D7 · Settings · Export diagnostics bundle | Light (`figma/screenD7ExportDiagnosticsLight.png`) (`39:24174`) | Dark (`figma/screenD7ExportDiagnosticsDark.png`) (`39:19286`) |
+| D8 · Settings · Diagnostics bundle exported | Light (`figma/screenD8DiagnosticsExportedLight.png`) (`39:24316`) | Dark (`figma/screenD8DiagnosticsExportedDark.png`) (`39:19732`) |
+| D9 · Settings · Add MCP server | Light (`figma/screenD9AddMcpServerLight.png`) (`39:24446`) | Dark (`figma/screenD9AddMcpServerDark.png`) (`39:19864`) |
+| D10 · Settings · Failed to fetch model list | Light (`figma/screenD10ModelFetchFailedLight.png`) (`41:30226`) | Dark (`figma/screenD10ModelFetchFailedDark.png`) (`41:29356`) |
+| D11 · Settings · Model list fetched | Light (`figma/screenD11ModelsFetchedLight.png`) (`41:32740`) | Dark (`figma/screenD11ModelsFetchedDark.png`) (`41:32631`) |
+| D12 · Settings · Text models | Light (`figma/screenD12TextModelsLight.png`) (`45:37796`) | Dark (`figma/screenD12TextModelsDark.png`) (`45:37417`) |
+| D13 · Settings · Media models | Light (`figma/screenD13MediaModelsLight.png`) (`45:37963`) | Dark (`figma/screenD13MediaModelsDark.png`) (`45:37596`) |
+| D14 · Settings · Text models · Edit V3 | Light (`figma/screenD14EditDeepSeekV3Light.png`) (`45:41759`) | Dark (`figma/screenD14EditDeepSeekV3Dark.png`) (`45:41283`) |
+| D15 · Settings · Text models · DeepSeek Flash | Light (`figma/screenD15DeepSeekFlashLight.png`) (`45:39732`) | Dark (`figma/screenD15DeepSeekFlashDark.png`) (`45:38181`) |
+| D16 · Settings · Text models · Saved | Light (`figma/screenD16TextModelSavedLight.png`) (`45:39899`) | Dark (`figma/screenD16TextModelSavedDark.png`) (`45:38348`) |
+| D17 · Settings · Media models · Image | Light (`figma/screenD17ImageModelsLight.png`) (`45:40067`) | Dark (`figma/screenD17ImageModelsDark.png`) (`45:38516`) |
+| D18 · Settings · Media models · Video | Light (`figma/screenD18VideoModelsLight.png`) (`45:40228`) | Dark (`figma/screenD18VideoModelsDark.png`) (`45:38677`) |
+| D19 · Settings · Media models · Audio | Light (`figma/screenD19AudioModelsLight.png`) (`45:40398`) | Dark (`figma/screenD19AudioModelsDark.png`) (`45:38847`) |
+| D20 · Settings · Media models · Configure video provider | Light (`figma/screenD20ConfigureVideoProviderLight.png`) (`45:42001`) | Dark (`figma/screenD20ConfigureVideoProviderDark.png`) (`45:41525`) |
+| D21 · Settings · Media models · Video configured | Light (`figma/screenD21VideoConfiguredLight.png`) (`45:40559`) | Dark (`figma/screenD21VideoConfiguredDark.png`) (`45:39008`) |
+| D22 · Settings · Media models · Image details | Light (`figma/screenD22ImageModelDetailsLight.png`) (`45:40730`) | Dark (`figma/screenD22ImageModelDetailsDark.png`) (`45:39179`) |
+| D23 · Settings · Media models · Audio details | Light (`figma/screenD23AudioModelDetailsLight.png`) (`45:40911`) | Dark (`figma/screenD23AudioModelDetailsDark.png`) (`45:39360`) |
+| D24 · Settings · Text models · Edit Flash | Light (`figma/screenD24EditDeepSeekFlashLight.png`) (`45:41880`) | Dark (`figma/screenD24EditDeepSeekFlashDark.png`) (`45:41404`) |
+| D25 · Settings · Media models · All (configured) | Light (`figma/screenD25AllMediaConfiguredLight.png`) (`45:41092`) | Dark (`figma/screenD25AllMediaConfiguredDark.png`) (`45:39541`) |
+| D26 · Settings · Media models · Configure provider | Light (`figma/screenD26ConfigureMediaProviderLight.png`) (`45:42116`) | Dark (`figma/screenD26ConfigureMediaProviderDark.png`) (`45:41640`) |
+| D27 · Settings · Text models · OpenRouter | Light (`figma/screenD27OpenRouterModelsLight.png`) (`49:45917`) | Dark (`figma/screenD27OpenRouterModelsDark.png`) (`49:45352`) |
+| D28 · Settings · Media models · OpenAI | Light (`figma/screenD28OpenAiMediaLight.png`) (`49:46072`) | Dark (`figma/screenD28OpenAiMediaDark.png`) (`49:45507`) |
+| D29 · Settings · Media models · Colab | Light (`figma/screenD29ColabMediaLight.png`) (`49:46160`) | Dark (`figma/screenD29ColabMediaDark.png`) (`49:45595`) |
+| D30 · Settings · Media models · MiniMax | Light (`figma/screenD30MiniMaxMediaLight.png`) (`49:46251`) | Dark (`figma/screenD30MiniMaxMediaDark.png`) (`49:45686`) |
+| D31 · Settings · Media models · Colab configured | Light (`figma/screenD31ColabConfiguredLight.png`) (`49:46339`) | Dark (`figma/screenD31ColabConfiguredDark.png`) (`49:45774`) |
+| D32 · Settings · Media models · Configure Colab | Light (`figma/screenD32ConfigureColabLight.png`) (`49:47376`) | Dark (`figma/screenD32ConfigureColabDark.png`) (`49:46686`) |
+| D33 · Settings · Text models · Configure OpenRouter | Light (`figma/screenD33ConfigureOpenRouterLight.png`) (`49:47484`) | Dark (`figma/screenD33ConfigureOpenRouterDark.png`) (`49:46794`) |
+| D35 · Settings · Media models · Configure OpenAI | Light (`figma/screenD35ConfigureOpenAiLight.png`) (`49:47652`) | Dark (`figma/screenD35ConfigureOpenAiDark.png`) (`49:46962`) |
+| D36 · Settings · Media models · Configure MiniMax | Light (`figma/screenD36ConfigureMiniMaxLight.png`) (`49:47757`) | Dark (`figma/screenD36ConfigureMiniMaxDark.png`) (`49:47067`) |
+| D37 · Settings · Text models · Edit OpenRouter model | Light (`figma/screenD37EditOpenRouterModelLight.png`) (`49:48851`) | Dark (`figma/screenD37EditOpenRouterModelDark.png`) (`49:47862`) |

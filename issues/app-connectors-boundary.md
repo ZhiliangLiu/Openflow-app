@@ -23,11 +23,11 @@ Plugins have no usable capability when they need HTTP or project package downloa
 
 ## Related
 
-- [connectors module specification](../docs/migration/modules/connectors.md#boundaries-what-this-module-does-not-do)
-- [connectors module specification](../docs/migration/modules/connectors.md#host-assembly-contract)
-- [app module specification](../docs/migration/modules/app.md#legacy-route-entries)
-- [plugins module specification](../docs/migration/modules/plugins.md)
-- [workspace module specification](../docs/migration/modules/workspace.md)
+- [connectors module specification](../docs/architecture/modules/connectors.md#boundaries-what-this-module-does-not-do)
+- [connectors module specification](../docs/architecture/modules/connectors.md#host-assembly-contract)
+- [app module specification](../docs/architecture/modules/app.md#legacy-route-entries)
+- [plugins module specification](../docs/architecture/modules/plugins.md)
+- [workspace module specification](../docs/architecture/modules/workspace.md)
 - [remediation CN-5](../docs/migration/tasks/remediation.md#cn-5)
 - [remediation APP-6](../docs/migration/tasks/remediation.md#app-6)
 - [remediation APP-8](../docs/migration/tasks/remediation.md#app-8)

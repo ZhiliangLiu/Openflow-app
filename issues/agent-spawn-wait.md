@@ -25,7 +25,7 @@ When several child agents must explore in parallel or modify different files, th
 
 ## Related
 
-- [agent module specification](../docs/migration/modules/agent.md)
+- [agent module specification](../docs/architecture/modules/agent.md)
 - [agent work order](../docs/migration/tasks/agent.md)
 - `crates/agent/src/builtin_tools.rs`
 - `crates/agent/tests/team.rs`

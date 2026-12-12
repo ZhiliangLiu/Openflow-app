@@ -24,6 +24,6 @@ Windows/Linux users may see different spacing, fonts or Kit component colors fro
 
 ## Related
 
-- [theme module specification](../docs/migration/modules/theme.md)
+- [theme module specification](../docs/architecture/modules/theme.md)
 - [theme work order](../docs/migration/tasks/theme.md#t10-example-window)
 - [Example](../library/theme/examples/gallery.rs)

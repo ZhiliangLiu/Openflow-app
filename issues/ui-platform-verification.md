@@ -20,6 +20,6 @@ Build and start on all three platforms per UI work order §7, and run release ch
 
 ## Related
 
-- [UI module specification](../docs/migration/modules/ui.md#acceptance-and-tests)
+- [UI module specification](../docs/architecture/modules/ui.md#acceptance-and-tests)
 - [UI work order](../docs/migration/tasks/ui.md#7-final-acceptance)
-- [Previz processes and windows](../docs/migration/modules/previz.md#process-and-window)
+- [Previz processes and windows](../docs/architecture/modules/previz.md#process-and-window)

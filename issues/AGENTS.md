@@ -7,7 +7,7 @@ This directory records capabilities in the migration that are not yet implemente
 - File names use `<module>-<slug>.md`, where `module` matches `crates/<module>` and `slug` describes the gap itself in kebab-case.
 - Multiple symptoms caused by the same root cause go in one file; different root causes are not merged, even when they come from the same module.
 - This directory holds unresolved gaps only. Do not write `status`, priority, dates or "fixed" markers; after a fix, move the file unchanged to `archive/issues/` at the repository root instead of changing its status or leaving it here.
-- This directory records gaps only; it does not contain module designs, task steps or change history. Design belongs in `docs/migration/modules/<module>.md`, and execution steps belong in `docs/migration/tasks/<module>.md`.
+- This directory records gaps only; it does not contain module designs, task steps or change history. Design belongs in `docs/architecture/modules/<module>.md`, and execution steps belong in `docs/migration/tasks/<module>.md`.
 
 ## File structure
 

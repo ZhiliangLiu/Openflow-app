@@ -16,15 +16,15 @@ Projects using the old Colab provider cannot generate images or video in the new
 
 ## Suggested next steps
 
-1. First update the provider world and `HostServices` in `docs/migration/modules/plugins.md`, and add `tasks/plugins.md`; the `providers` side of the contract (`remote_id: Option<String>`, `legacy_task_data`, per-instance bound configuration) is provided by [PRV-1](../docs/migration/tasks/remediation.md#prv-1).
+1. First update the provider world and `HostServices` in `docs/architecture/modules/plugins.md`, and add `tasks/plugins.md`; the `providers` side of the contract (`remote_id: Option<String>`, `legacy_task_data`, per-instance bound configuration) is provided by [PRV-1](../docs/migration/tasks/remediation.md#prv-1).
 2. Implement the Rust WIT component and the `app` adapter. Binary results are received by a host handle to avoid copying a 100 MiB video into the plugin's linear memory; the network permission allows only the configured local client origin, not all of localhost.
 3. Per [PRV-9](../docs/migration/tasks/remediation.md#prv-9), use a scripted fake in `providers` to reproduce the commit, poll, recovery, continue-after-save-failure (without cancelling the remote task), cancel-without-cancelling-remote and retry scenarios from the old `providers.test.mjs`, as the component's behavioral baseline.
 4. Closing condition: `cargo test -p providers --locked --test plugin_port` passes; the real Colab component passes the same scenarios in the `app` integration test.
 
 ## Related
 
-- [providers module specification](../docs/migration/modules/providers.md)
+- [providers module specification](../docs/architecture/modules/providers.md)
 - [providers work order](../docs/migration/tasks/providers.md)
 - [remediation work order PRV-1](../docs/migration/tasks/remediation.md#prv-1)
 - [remediation work order PRV-9](../docs/migration/tasks/remediation.md#prv-9)
-- [plugins module specification](../docs/migration/modules/plugins.md)
+- [plugins module specification](../docs/architecture/modules/plugins.md)

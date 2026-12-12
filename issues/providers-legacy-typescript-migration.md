@@ -22,7 +22,7 @@ Unmigrated custom providers are unavailable in the new application; there is no 
 
 ## Related
 
-- [providers module specification](../docs/migration/modules/providers.md)
+- [providers module specification](../docs/architecture/modules/providers.md)
 - [providers work order](../docs/migration/tasks/providers.md)
 - [remediation work order PRV-6](../docs/migration/tasks/remediation.md#prv-6)
-- [app module specification](../docs/migration/modules/app.md)
+- [app module specification](../docs/architecture/modules/app.md)

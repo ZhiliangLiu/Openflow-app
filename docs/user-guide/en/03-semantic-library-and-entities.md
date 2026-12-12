@@ -1,0 +1,147 @@
+# Semantic Library and Entities
+
+Openflow keeps characters, locations, props, visual styles, and voices consistent across scripts and shots by storing them as typed **semantic entities** under `entities/*.xml`. This chapter covers the `Library` tab, entity structure, Inspector editing, broken-link relinking, and the `@{...}` Semantic Reference Language.
+
+## The Semantic Library Tab
+
+Open the `Library` tab in the Workspace left panel (or run `Open library` from the Command Palette) to browse every semantic object in the current project.
+
+> **[Screenshot Placeholder: `semantic-library`]**
+>
+> - **Target path:** `docs/user-guide/assets/screenshots/en/semantic-library.png`
+> - **Capture method:** `cargo run -p ui --example ui_snapshot -- --routes semantic-library --locale en --modes light --size 1280x800`
+> - **What to show:** The Workspace with the left panel focused on the Library tab showing the Search by name or alias box, category filter pills (All, Characters, Locations, Props, Styles, Voices, Other entities, Nodes, Docs), New entity and Import image actions, and entity cards with thumbnails and IDs.
+> - **Replace this block with:** `![Semantic Library Tab](../assets/screenshots/en/semantic-library.png)`
+
+### Entity Kinds and Indexed Objects
+
+Every entity belongs to one of six **Entity Kinds**:
+
+| Entity Kind | Library Filter | Inspector Category | Typical Use |
+| :--- | :--- | :--- | :--- |
+| Character | `Characters` | `Character` | Recurring people or creatures with appearance, outfit variants, and reference portraits/turnarounds |
+| Location | `Locations` | `Location` | Environments, interiors, and exteriors with spatial layout and establishing shots |
+| Prop | `Props` | `Prop` | Story-critical objects with scale, material, and multi-angle reference sheets |
+| Style | `Styles` | `Style` | Project-wide art direction, color palette, lens texture, and style reference images |
+| Voice | `Voices` | `Voice` | Speaker timbre, pacing, delivery notes, and voice reference audio clips |
+| Other | `Other entities` | `Object` | Any custom recurring concept that does not fit the five primary kinds |
+
+In addition to entities, the `Library` tab also indexes `Nodes` (`Generation node`) and `Docs` (`Document`) so you can filter (`All`, `Characters`, `Locations`, `Props`, `Styles`, `Voices`, `Other entities`, `Nodes`, `Docs`) and drag any project object directly onto a canvas.
+
+### Creating Entities and Batch Image Import
+
+- **Create manually**: Click `New entity` (or run `New entity…` from the Command Palette), choose an entity kind, enter an `Entity name`, and optionally drop an image or press `Space` to pick one (`Drop an image, or press Space to choose one`), then click `Create`.
+- **Import images in batch**: Click `Import image` (or drop multiple image files) to queue them (`N images to import`). Openflow derives IDs from filenames, automatically suffixes any colliding ID (`ID conflict, suffixed`), tracks per-file status (`Ready`, `Importing`, `Created`, `Failed`), and provides a `Retry` button for failed items.
+
+### Searching and Filtering
+
+Type in `Search by name or alias` to match against display names, entity IDs, aliases, and Pinyin/fuzzy queries. Click `Clear filters` to reset active category pills or search terms.
+
+## Aliases, Variants, and Media Bindings
+
+Select any entity in `Library` or on a canvas to open it in the right-panel `Inspector` (or run `Open inspector` from the Command Palette).
+
+> **[Screenshot Placeholder: `semantic-inspector`]**
+>
+> - **Target path:** `docs/user-guide/assets/screenshots/en/semantic-inspector.png`
+> - **Capture method:** `cargo run -p ui --example ui_snapshot -- --routes semantic-inspector --locale en --modes light --size 1280x800`
+> - **What to show:** The Workspace right panel Inspector tab displaying an entity's Name, ID with Change ID action, Category selector, Aliases chips, Variant tabs (base variant and secondary variant), Description editor, ordered Media list with Primary badge, and Reference count.
+> - **Replace this block with:** `![Semantic Entity Inspector](../assets/screenshots/en/semantic-inspector.png)`
+
+### Aliases
+
+Aliases make entities easy to find in search and `@` autocomplete without changing their stable IDs (`Aliases help search and never change references.`).
+
+- Each object supports up to **8 aliases**.
+- Each alias must be **1 to 64 characters** with no control characters and cannot duplicate an existing alias on the same object.
+- Search and `@` mention pickers support fuzzy matching and Pinyin matching across names and aliases.
+
+### Variants
+
+Entities support multiple **variants** so a single character or location can carry different costumes, ages, weather states, or damage states without creating duplicate entities:
+
+- Every entity has a **base variant** (`default`) that stays first and cannot be deleted (`The base variant stays first and cannot be deleted.`).
+- Additional variants have their own `Variant name`, variant ID, `Description`, and media list, and can be deleted via `Delete variant`.
+- References can target either the entity as a whole (`@{lin}`) or a specific variant (`@{lin/raincoat}`).
+
+### Primary and Ordered Media Bindings
+
+Each variant holds an ordered list of bound media files (such as portraits, turnaround sheets, establishing shots, or voice clips):
+
+- The primary image is marked `Primary` and is used when a reference resolves `#image` without naming a specific media item.
+- Select one or more items in the `Media` section to open `Media actions`: `Set as primary image`, `Move up`, `Move down`, `Replace`, `Copy path`, or `Deselect`.
+- If a bound media file is missing on disk (`The media file is missing.`), the Inspector offers `Restore from trash` (if still within the 7-day Trash window) or `Replace` to bind a new file.
+
+## Inspector Editing, ID Rename, and Conflict Resolution
+
+### Editing and Reference Awareness
+
+The Inspector tracks live reference counts (`Referenced N times`), lists any validation issues under `Problems`, and provides:
+
+- **`Send to Assistant`**: Inserts the entity into the AI Assistant composer as a context reference.
+- **Safe deletion**: Hold the delete button (`Hold to delete <name> (referenced N times)`) to prevent accidental deletion; an inline `Undo` toast restores it immediately if needed.
+
+### Changing an Entity ID (`Change ID`)
+
+Because `@{...}` references bind by ID rather than display name, renaming an entity's display `Name` never breaks links. When you want to change the underlying ID itself:
+
+1. Click `Change ID` next to the `ID` field.
+2. Enter a `New ID` using lowercase ASCII characters: start with a letter, followed by letters, digits, hyphens (`-`), or underscores (`_`).
+3. Review the cross-file preview (`N references and the file <file> will change.`).
+4. Click `Change ID` to atomically rename the file and update every reference across documents, nodes, and canvases.
+
+The project ID and base variant ID (`default`) cannot be changed.
+
+### Disk Conflict Resolution
+
+If the AI Assistant or an external editor modifies the entity file while you have unsaved edits in the Inspector, Openflow flags `The assistant changed this file` and pauses overwriting:
+
+- Click `Compare` (`Hide comparison` to collapse) to inspect your draft alongside the latest disk version.
+- Click `Keep mine` to overwrite disk with your Inspector edits.
+- Click `Use disk version` to discard your local edits and load the disk version.
+
+## Broken-Link Relinker
+
+When an entity, node, or document has unresolved references, the Inspector displays a **Broken links** section.
+
+1. Click `Relink` next to a broken reference.
+2. Search for a replacement target (`Search by name, pinyin or ID`) grouped by `Entities`, `Nodes`, and `Docs`.
+3. Select the replacement target (`Link to <name> (<id>)`) and choose the scope:
+   - `Change only this card`: Updates only the selected card or file.
+   - `Change all references`: Updates every occurrence of that broken reference across the entire project.
+
+## The `@{...}` Semantic Reference Language
+
+Openflow uses a single unified reference syntax—`@{...}`—across generation prompts, Markdown scripts, storyboard tables, and canvas projections. References resolve at compile time against the live project model so changes to an entity automatically propagate downstream.
+
+### Reference Forms
+
+| Form | Syntax | Example | What It Targets |
+| :--- | :--- | :--- | :--- |
+| Symbol reference | `@{id}` | `@{lin}` | An entity, generation node, or document by its unique ID |
+| Member reference | `@{id/member}` | `@{lin/raincoat}` or `@{ep01/scene-2}` | A specific variant or named media member of an entity, or a section of a document |
+| Direct media (imports) | `@{media:imports/<path>}` | `@{media:imports/ref-alley.png}` | A file stored under `media/imports/` |
+| Direct media (outputs) | `@{media:outputs/<path>}` | `@{media:outputs/shot-01-take-2.mp4}` | A generated file stored under `media/outputs/` |
+
+### Selectors (`#...`)
+
+Append a `#selector` to extract a specific text field, image, output artifact, or video frame from a reference (for example, `@{lin/raincoat#image}` or `@{shot-01#last}`):
+
+| Selector | Output Kind | Description |
+| :--- | :--- | :--- |
+| `#name` | Text | Resolves to the display name of the target symbol or variant. |
+| `#summary` | Text | Resolves to the short summary of the target symbol. |
+| `#desc` | Text | Resolves to the full description text of the target entity or variant. |
+| `#image` | Image | Resolves to the primary image of the target entity or variant. |
+| `#output` | Media / Text | Resolves to the adopted output of a generation node (image, video, audio, or text). |
+| `#first` | Image (Frame) | Extracts the first frame of a video target (generation node output or direct media video). |
+| `#last` | Image (Frame) | Extracts the last frame of a video target, ideal for chaining shot continuity into the next shot's `First frame`. |
+| `#time(ms)` | Image (Frame) | Extracts the video frame at an exact timestamp in milliseconds (for example, `@{shot-01#time(2500)}`). |
+| `#frame(idx)` | Image (Frame) | Extracts the video frame at a specific zero-based frame index (for example, `@{shot-01#frame(48)}`). |
+| `#ratio(bps)` | Image (Frame) | Extracts the video frame at a proportional position expressed in basis points from `0` to `10000` (for example, `@{shot-01#ratio(5000)}` for 50% through the clip). |
+
+When a video frame selector (`#first`, `#last`, `#time(ms)`, `#frame(idx)`, or `#ratio(bps)`) is compiled for the first time, Openflow probes the video's media metadata and extracts the frame automatically.
+
+---
+
+[← Previous: Projects and Workspace](02-projects-and-workspace.md) | [Index](README.md) | [Next: Canvas and Generation →](04-canvas-and-generation.md)

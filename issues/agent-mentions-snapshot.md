@@ -4,7 +4,7 @@ Module: agent
 
 ## Background
 
-The old version, `master:apps/server/src/agent/runtime/mentions.ts`, validates mention structure, type and value, the `{{mention:<id>}}` markers in the body, and copies media and asset mentions into the workspace `assets/chat/` before writing a snapshot; video attachments and video mentions are loaded as video input at request time (`master:apps/server/src/agent/runtime/index.ts`). The [mentions, attachments and skill commands](../docs/migration/modules/agent.md#mentions-attachments-and-skill-commands) section of the module specification defines the native version.
+The old version, `master:apps/server/src/agent/runtime/mentions.ts`, validates mention structure, type and value, the `{{mention:<id>}}` markers in the body, and copies media and asset mentions into the workspace `assets/chat/` before writing a snapshot; video attachments and video mentions are loaded as video input at request time (`master:apps/server/src/agent/runtime/index.ts`). The [mentions, attachments and skill commands](../docs/architecture/modules/agent.md#mentions-attachments-and-skill-commands) section of the module specification defines the native version.
 
 ## Current gap
 
@@ -22,9 +22,9 @@ Invalid or forged mentions enter the model context; files referenced by media me
 
 ## Related
 
-- [agent module specification](../docs/migration/modules/agent.md)
+- [agent module specification](../docs/architecture/modules/agent.md)
 - [agent work order](../docs/migration/tasks/agent.md)
 - [remediation work order AG-1](../docs/migration/tasks/remediation.md#ag-1)
 - [remediation work order AG-6](../docs/migration/tasks/remediation.md#ag-6)
 - [remediation work order PRV-1](../docs/migration/tasks/remediation.md#prv-1)
-- [providers module specification](../docs/migration/modules/providers.md)
+- [providers module specification](../docs/architecture/modules/providers.md)

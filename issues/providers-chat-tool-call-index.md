@@ -4,7 +4,7 @@ Module: providers
 
 ## Background
 
-The old version handles text requests with `@earendil-works/pi-ai` 0.85.1 (`master:apps/server/package.json`). Its OpenAI Chat Completions stream (`dist/api/openai-completions.js`, `ensureToolCallBlock`) looks up a call by `index` first, then by call `id` when `index` is missing, and creates a new call only when neither is found. The [providers module specification](../docs/migration/modules/providers.md#text-protocol-acceptance-thresholds) requires Chat Completions to "associate call IDs by choice and tool index" and to "buffer chunks of interleaved calls independently".
+The old version handles text requests with `@earendil-works/pi-ai` 0.85.1 (`master:apps/server/package.json`). Its OpenAI Chat Completions stream (`dist/api/openai-completions.js`, `ensureToolCallBlock`) looks up a call by `index` first, then by call `id` when `index` is missing, and creates a new call only when neither is found. The [providers module specification](../docs/architecture/modules/providers.md#text-protocol-acceptance-thresholds) requires Chat Completions to "associate call IDs by choice and tool index" and to "buffer chunks of interleaved calls independently".
 
 `chat_stream` in `crates/providers/src/text.rs` uses `call.get("index").and_then(Value::as_u64).unwrap_or(0)` as the key into `ChatState::tools`. `chat_completions_assembles_interleaved_tool_arguments` in `crates/providers/tests/text_protocols.rs` covers only streams where every chunk carries `index`, so the branch that defaults to 0 has no case.
 
@@ -26,7 +26,7 @@ Only OpenAI-compatible services or gateways that omit `index` are affected. When
 
 ## Related
 
-- [providers module specification: text protocol acceptance threshold](../docs/migration/modules/providers.md#text-protocol-acceptance-thresholds)
+- [providers module specification: text protocol acceptance threshold](../docs/architecture/modules/providers.md#text-protocol-acceptance-thresholds)
 - [providers work order T3](../docs/migration/tasks/providers.md#t3-text-streams-and-model-catalog)
 - [Real provider protocol recordings and manual integration testing](providers-real-protocol-fixtures.md)
 - `crates/providers/src/text.rs`

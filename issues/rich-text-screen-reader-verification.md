@@ -24,6 +24,6 @@ Users who rely on screen readers may be unable to locate table cells, confirm se
 
 ## Related
 
-- [rich-text module specification › IME, layout and accessibility](../docs/migration/modules/rich-text.md#ime-layout-and-accessibility)
+- [rich-text module specification › IME, layout and accessibility](../docs/architecture/modules/rich-text.md#ime-layout-and-accessibility)
 - [rich-text work order task 11](../docs/migration/tasks/rich-text.md#task-11-complex-tables)
 - [rich-text work order task 12](../docs/migration/tasks/rich-text.md#task-12-examples-manual-acceptance-and-final-acceptance)

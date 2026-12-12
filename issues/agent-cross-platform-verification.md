@@ -28,7 +28,7 @@ Cross-process claiming may dispatch duplicates; after sleep, timers may be misse
 
 ## Related
 
-- [agent module specification](../docs/migration/modules/agent.md)
+- [agent module specification](../docs/architecture/modules/agent.md)
 - [agent work order](../docs/migration/tasks/agent.md)
 - `crates/agent/src/schedule.rs`
 - `crates/agent/src/automation.rs`

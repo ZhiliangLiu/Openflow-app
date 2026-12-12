@@ -1,11 +1,30 @@
 # Openflow
 
-Openflow is a native desktop app for Windows, macOS and Linux, written in Rust with GPUI.
+Openflow is a native desktop application for macOS, Windows, and Linux built with Rust and GPUI for AI-assisted visual storytelling.
 
-This branch (`rust`) is the rewrite. The previous TypeScript/Vue version lives on `master` and is the reference for behavior and data formats.
+It combines semantic project modeling, an infinite node canvas, a rich-text script editor, 3D Pose Studio, Creative Studio workflows, and multi-provider AI orchestration in a local-first workspace.
 
-* Plan, scope and decisions: [docs/migration/MIGRATION_PLAN.md](docs/migration/MIGRATION_PLAN.md)
-* Module specs and contracts: [docs/migration/modules/](docs/migration/modules/)
-* Rules for contributors and agents: [AGENTS.md](AGENTS.md), [docs/migration/AGENTS.md](docs/migration/AGENTS.md)
+This branch (`rust`) is the native Rust rewrite. The previous TypeScript/Vue version lives on `master` and serves as the reference for legacy behavior and data formats.
 
-License: [Apache-2.0](LICENSE)
+## Quick Start
+
+```sh
+# Launch the desktop application
+./scripts/run.sh
+
+# Run workspace tests
+cargo test
+```
+
+## Documentation
+
+* **User Guide**: [English](docs/user-guide/en/README.md) | [简体中文](docs/user-guide/zh-CN/README.md)
+* **Full Documentation Index**: [docs/README.md](docs/README.md)
+* **Architecture & Module Contracts**: [docs/architecture/README.md](docs/architecture/README.md)
+* **Design System**: [docs/design/README.md](docs/design/README.md)
+* **Migration Plan**: [docs/migration/MIGRATION_PLAN.md](docs/migration/MIGRATION_PLAN.md)
+* **Contributor & Agent Rules**: [AGENTS.md](AGENTS.md), [docs/AGENTS.md](docs/AGENTS.md), [docs/user-guide/AGENTS.md](docs/user-guide/AGENTS.md), [docs/migration/AGENTS.md](docs/migration/AGENTS.md)
+
+## License
+
+[Apache-2.0](LICENSE)

@@ -59,4 +59,4 @@ Regenerate `ui_snapshot` for the affected routes and overlays (Light and Dark, `
 | Building search, lists, multi-select, drag and drop, undo, shortcuts, tasks or errors | [PATTERNS.md](../../docs/design/PATTERNS.md) |
 | Writing copy, numbers or dates | [WRITING.md](../../docs/design/WRITING.md) |
 | Reviewing a UI diff | [REVIEW_CHECKLIST.md](../../docs/design/REVIEW_CHECKLIST.md) |
-| Checking the module contract | `docs/migration/modules/ui.md` |
+| Checking the module contract | `docs/architecture/modules/ui.md` |

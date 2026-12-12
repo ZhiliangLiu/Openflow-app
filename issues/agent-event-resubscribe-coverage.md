@@ -26,6 +26,6 @@ The UI may show duplicate text on resubscription, miss the final increment or lo
 
 ## Related
 
-- [agent module specification](../docs/migration/modules/agent.md)
+- [agent module specification](../docs/architecture/modules/agent.md)
 - [agent work order](../docs/migration/tasks/agent.md)
 - `crates/agent/src/runtime.rs`

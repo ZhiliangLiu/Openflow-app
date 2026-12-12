@@ -6,7 +6,7 @@ Module: agent
 
 `SessionStore::list` returns only a list of `SessionFile`; `AgentRuntime::list_sessions` calls `SessionStore::load` for each file and builds a `SessionSummary` after parsing the complete JSONL. The old `listAgentSessions` in `master:apps/server/src/agent/runtime/sessions.ts` also reads and parses each complete file one by one, and for unnamed sessions loads the complete session again to derive the name. The old version therefore had no header-only fast path, and this gap is an improvement goal for the new implementation rather than a regression.
 
-The module specification requires the list to hide subagents, list sessions written by `master` or in unsupported formats as `readonly` summaries, and cache summaries by (file, revision), see [session files](../docs/migration/modules/agent.md#session-files); today `SessionStore::list` returns only file names, without revision, modification time or size, and without a cache.
+The module specification requires the list to hide subagents, list sessions written by `master` or in unsupported formats as `readonly` summaries, and cache summaries by (file, revision), see [session files](../docs/architecture/modules/agent.md#session-files); today `SessionStore::list` returns only file names, without revision, modification time or size, and without a cache.
 
 ## Current gap
 
@@ -27,7 +27,7 @@ The history panel in a large workspace shows noticeable latency and memory spike
 
 ## Related
 
-- [agent module specification](../docs/migration/modules/agent.md)
+- [agent module specification](../docs/architecture/modules/agent.md)
 - [agent work order](../docs/migration/tasks/agent.md)
 - [remediation work order AG-1](../docs/migration/tasks/remediation.md#ag-1)
 - [remediation work order AG-4](../docs/migration/tasks/remediation.md#ag-4)

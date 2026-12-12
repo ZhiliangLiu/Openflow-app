@@ -15,7 +15,7 @@ The prompt is pasted text, not a repository document. Keep it to roughly one pag
 
 The implementation session must be able to finish without making design decisions. Check the module's documents before writing the prompt:
 
-- The module spec `docs/migration/modules/<name>.md` follows `docs/migration/modules/AGENTS.md`: responsibilities, boundaries, contracts, errors, data formats, concurrency, acceptance, and open questions.
+- The module spec `docs/architecture/modules/<name>.md` follows `docs/architecture/AGENTS.md`: responsibilities, boundaries, contracts, errors, data formats, concurrency, acceptance, and open questions.
 - The task breakdown `docs/migration/tasks/<name>.md` exists and follows `docs/migration/tasks/AGENTS.md`: every task has purpose, prerequisites, files, interfaces, steps, pitfalls, tests, and a runnable completion condition.
 - No two tasks edit the same file at the same time; a scaffolding task may create stubs that later tasks replace, and the breakdown says which task owns each file after the stub.
 - The stated baseline is true now: which crates and files exist, which are created by T1, which dependencies have landed, and the branch or commit the work starts from.
@@ -54,12 +54,12 @@ You are the implementation session for the `<module>` module. This prompt is the
 
 ## Required reading (in order)
 
-1. `docs/migration/modules/<name>.md` — module specification and contract, in full.
+1. `docs/architecture/modules/<name>.md` — module specification and contract, in full.
 2. `docs/migration/tasks/<name>.md` — work order, in full.
 3. `docs/migration/MIGRATION_PLAN.md` §<n> — <why read it>.
-4. `docs/migration/AGENTS.md`, `docs/migration/modules/AGENTS.md`, `docs/migration/tasks/AGENTS.md` — rules.
+4. `docs/migration/AGENTS.md`, `docs/architecture/AGENTS.md`, `docs/migration/tasks/AGENTS.md` — rules.
 5. `master` reference, read with `git show master:<path>`: <symbol> in <path>, keep <behavior/fields/boundaries>, discard <shell/platform code>.
-6. Related contracts: `docs/migration/modules/<other>.md` §contract, `crates/<other>/src/contracts.rs` — <what is consumed or provided>.
+6. Related contracts: `docs/architecture/modules/<other>.md` §contract, `crates/<other>/src/contracts.rs` — <what is consumed or provided>.
 
 ## Scope
 
@@ -189,7 +189,7 @@ After implementation: every task's completion condition ran, the final acceptanc
 
 ## Repository specifics
 
-- Module specs live in `docs/migration/modules/<name>.md`; task breakdowns in `docs/migration/tasks/<name>.md`. Their `AGENTS.md` files are normative.
+- Module specs live in `docs/architecture/modules/<name>.md`; task breakdowns in `docs/migration/tasks/<name>.md`. Their `AGENTS.md` files are normative.
 - Do all code changes in a git worktree, never in the primary checkout.
 - Code has no comments; production code avoids `unwrap`, `panic!`, `unsafe`, and `println!`; business crates log through `logging` and never produce UI strings.
 - After every code change, run the `code-review-skill` skill on the diff and address its findings before reporting back.

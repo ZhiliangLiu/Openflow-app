@@ -12,7 +12,7 @@ Write for all three. Anything left to "judgment" is a documentation defect.
 
 ## Working order
 
-1. Read the module specification in `../modules/<name>.md`, the `master` reference files it lists, and every contract the module consumes.
+1. Read the module specification in `../../architecture/modules/<name>.md`, the `master` reference files it lists, and every contract the module consumes.
 2. Write the work order: exact files, interfaces, steps, tests and acceptance commands. The implementer writes complete code from it.
 3. Keep code sketches short and comment-free when a signature or data shape is better shown than described. A work order does not require complete files or functions.
 4. State the commands the implementer must run and the expected results. Running them and recording actual results belongs to the implementation phase.
@@ -21,7 +21,7 @@ Write for all three. Anything left to "judgment" is a documentation defect.
 
 `tasks/<module>.md` contains, in this order:
 
-1. **Overview**: what the module is for, in three sentences, and a link to `../modules/<name>.md`.
+1. **Overview**: what the module is for, in three sentences, and a link to `../../architecture/modules/<name>.md`.
 2. **Implementer rules**: no comments in code, no new dependencies, modify only the listed files, no `unwrap`/`panic!`/`unsafe` outside tests, verify with the listed commands. Repeat these in every work order; the implementer may read only one file.
 3. **Dependency graph and parallelism**: see below.
 4. **Final file tree**: one line per file, stating what it is responsible for.

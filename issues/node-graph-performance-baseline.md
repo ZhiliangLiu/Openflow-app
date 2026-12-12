@@ -25,6 +25,6 @@ A large canvas may be noticeably slower in the new version than the old one, or 
 
 ## Related
 
-- [node-graph module specification › performance budget](../docs/migration/modules/node-graph.md#performance-budget)
+- [node-graph module specification › performance budget](../docs/architecture/modules/node-graph.md#performance-budget)
 - [node-graph work order T9](../docs/migration/tasks/node-graph.md#t9-large-graph-example-and-manual-acceptance)
 - [Migration plan §1.2](../docs/migration/MIGRATION_PLAN.md#12-metrics-measure-the-baseline-first-then-set-targets)

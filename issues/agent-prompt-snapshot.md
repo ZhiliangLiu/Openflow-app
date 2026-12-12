@@ -26,6 +26,6 @@ Prompt drift or wrong template conditions will not be caught by CI, and may chan
 
 ## Related
 
-- [agent module specification](../docs/migration/modules/agent.md)
+- [agent module specification](../docs/architecture/modules/agent.md)
 - [agent work order](../docs/migration/tasks/agent.md)
 - `crates/agent/src/runtime.rs`

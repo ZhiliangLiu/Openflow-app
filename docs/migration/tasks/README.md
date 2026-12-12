@@ -1,6 +1,6 @@
 # Task breakdown
 
-Each module's work order lives here, with the file name matching `../modules/<name>.md`. Work orders are written for an executor who follows them literally: they give exact files, interfaces, steps and acceptance commands. Design rationale lives in the module documents and is not repeated here. Known gaps for each module are recorded centrally in [`issues/README.md`](../../../issues/README.md); work orders do not repeat them.
+Each module's work order lives here, with the file name matching `../../architecture/modules/<name>.md`. Work orders are written for an executor who follows them literally: they give exact files, interfaces, steps and acceptance commands. Design rationale lives in the module documents and is not repeated here. Known gaps for each module are recorded centrally in [`issues/README.md`](../../../issues/README.md); work orders do not repeat them.
 
 | Module | Work order |
 |---|---|

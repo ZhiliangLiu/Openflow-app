@@ -2,9 +2,9 @@
 
 ## 1. Overview
 
-`app` holds the project lease and the sessions of open canvases. This work order implements headless open, edit, undo, save, reload and close, reusing the workspace write and canvas data interfaces. Public signatures, errors and behavior follow the [app module specification](../modules/app.md).
+`app` holds the project lease and the sessions of open canvases. This work order implements headless open, edit, undo, save, reload and close, reusing the workspace write and canvas data interfaces. Public signatures, errors and behavior follow the [app module specification](../../architecture/modules/app.md).
 
-This work order records the implementation steps delivered before the semantic cutover. Task 5A in the [project-model implementation plan](../modules/project-model.md#implementation-plan) replaces the legacy open-in-place and per-canvas save paths with project transactions: the application refuses legacy projects and canvases before any write, and the built-in AI migration guide moves legacy content into a new project. Current compatibility rules are in [MIGRATION_PLAN §4](../MIGRATION_PLAN.md#4-data-compatibility-and-performance-acceptance).
+This work order records the implementation steps delivered before the semantic cutover. Task 5A in the [project-model implementation plan](../../architecture/modules/project-model.md#implementation-plan) replaces the legacy open-in-place and per-canvas save paths with project transactions: the application refuses legacy projects and canvases before any write, and the built-in AI migration guide moves legacy content into a new project. Current compatibility rules are in [MIGRATION_PLAN §4](../MIGRATION_PLAN.md#4-data-compatibility-and-performance-acceptance).
 
 ## 2. Implementation conventions
 
@@ -24,13 +24,13 @@ This work order records the implementation steps delivered before the semantic c
 
 | File | Responsibility |
 |---|---|
-| `docs/migration/modules/app.md`, `docs/migration/tasks/app.md`, `docs/migration/tasks/README.md` | Public contract, work order and index |
+| `docs/architecture/modules/app.md`, `docs/migration/tasks/app.md`, `docs/migration/tasks/README.md` | Public contract, work order and index |
 | `crates/app/Cargo.toml`, `Cargo.lock` | Wire in dependencies and pin the resolution result |
 | `crates/app/src/contracts.rs` | Application public data, events and related business re-exports |
 | `crates/app/src/app.rs`, `crates/app/src/project.rs`, `crates/app/src/save.rs` | Lifecycle, project sessions and canvas saving |
 | `crates/app/tests/save_chain.rs` | Headless integration tests for old-data round trips and save behavior |
 | `crates/workspace/src/files.rs`, `crates/workspace/src/settings.rs` | Validated writes that bind directory-entry identity, and clearing the current project registration |
-| `crates/workspace/tests/`, `docs/migration/modules/workspace.md` | Workspace validation and its public contract |
+| `crates/workspace/tests/`, `docs/architecture/modules/workspace.md` | Workspace validation and its public contract |
 
 ## 5. Data flow
 
@@ -48,8 +48,8 @@ caller → AppHandle → CanvasSession → snapshot with edit revision
 
 - **Purpose** Settle the entry points delivered by this work order together with the rest of the business interface.
 - **Prerequisites** Read `scheduleCanvasSave`, `saveCanvas` and `flushCanvasSave` in `master:apps/web/src/pages/workspace/panels/canvas/index.vue`, `flushSave` and the leave guard in `master:apps/web/src/pages/workspace/index.vue`, `useWorkspaceStore` in `master:apps/web/src/stores/workspace.ts`, and the `expectedRevision` comparison in `master:apps/server/src/routes/workspaces/files/write.ts`.
-- **Files** Modify `docs/migration/modules/app.md`; add this work order and update `docs/migration/tasks/README.md`.
-- **Interfaces** See [Public API](../modules/app.md#provided). Confirm that `CanvasId` is an in-process session identifier and that `WorkspacePath` is the relative path used by persistent data.
+- **Files** Modify `docs/architecture/modules/app.md`; add this work order and update `docs/migration/tasks/README.md`.
+- **Interfaces** See [Public API](../../architecture/modules/app.md#provided). Confirm that `CanvasId` is an in-process session identifier and that `WorkspacePath` is the relative path used by persistent data.
 - **Steps** Record the 500 ms trailing save, saving before switching projects, in-place compatibility with old settings, and content revision comparison. Define a failed close as keeping the project and the edits and returning the original error.
 - **Caveats** A successful save confirms only the revision of that submission. Log structure and i18n codes are defined in the specification, and tests compare states and stable codes directly.
 - **Tests and completion criteria** Check the specification item by item against the previous version's source, then run `git diff --check`.
@@ -69,7 +69,7 @@ caller → AppHandle → CanvasSession → snapshot with edit revision
 - **Purpose** Provide project sessions, retryable close and subscribable save state.
 - **Prerequisites** The public signatures from T1 and the directory entry validation entry points from T2.
 - **Files** Modify `crates/app/src/app.rs`, `crates/app/src/contracts.rs` and `crates/app/Cargo.toml`; add the private modules `crates/app/src/project.rs` and `crates/app/src/save.rs`.
-- **Interfaces** Use `App`, `AppHandle`, `CanvasView`, `SaveResolution` and the events from the [Public API](../modules/app.md#provided). Reload publishes `CanvasReloaded { previous, canvas }` with the new session ID.
+- **Interfaces** Use `App`, `AppHandle`, `CanvasView`, `SaveResolution` and the events from the [Public API](../../architecture/modules/app.md#provided). Reload publishes `CanvasReloaded { previous, canvas }` with the new session ID.
 - **Steps** Merge project aliases by directory identity. Acquire the lease of the candidate project, stop accepting write commands for the old project and wait for saving to finish, and switch only after registration succeeds. Index open canvases by `WorkspaceEntryKey` and reuse `CanvasSession`. Dispatch writes for the same canvas serially, and repeated edits during a write update only the latest pending-save state. The watcher re-check compares state after that file's write completes, and drops old notifications once the project has switched. Snapshot reads, event sequence numbers and subscription registration happen within the same observation boundary.
 - **Caveats** Dispatched writes are still awaited after the caller stops waiting. Confirmed rebuilding of a missing target uses `CreateNew`. Verify the local edit revision before a reload succeeds. Overwrite performs a conditional write only against the previously observed disk revision. Log `info` on open and close and `warn` on conflicts, using error codes and structured state, avoiding file content and full paths. i18n is handled by the caller with the specification's stable codes.
 - **Tests and completion criteria** `cargo build -p app --locked` and the T4 integration tests pass.
@@ -107,7 +107,7 @@ Every command exits with 0. The local dependencies of `app` in this work order a
 
 ## 8. Provider and Agent assembly
 
-This batch is executed by the `app` owner after [providers](providers.md) and [agent](agent.md) pass their own acceptance. The conventions of §2 apply. Use only dependencies that have passed the acceptance of both work orders. The public interface follows the [app specification](../modules/app.md#provided).
+This batch is executed by the `app` owner after [providers](providers.md) and [agent](agent.md) pass their own acceptance. The conventions of §2 apply. Use only dependencies that have passed the acceptance of both work orders. The public interface follows the [app specification](../../architecture/modules/app.md#provided).
 
 **File ownership.** `crates/app/src/{app,contracts,adapters}.rs`, `crates/app/Cargo.toml` and the root `Cargo.lock` are edited only by the `APP-1` scaffolding task of the [remediation work order](remediation.md): it pre-declares every module and public type used by this section and the [connectors work order](connectors.md#t7-application-assembly-and-headless-acceptance), and creates each port adapter as a compilable stub at `crates/app/src/adapters/<port>.rs`. I1–I3 and connectors T7 fill only their own listed adapter files and tests, and must not modify shared files.
 
@@ -116,7 +116,7 @@ This batch is executed by the `app` owner after [providers](providers.md) and [a
 ### I1 Wire in application tasks and approvals
 
 - **Purpose** Give Agent runs and media generation the same task lifecycle, and ensure that a user reply affects only the operation it belongs to.
-- **Prerequisites** The terminal-state, cancellation and event contracts of both modules, and the snapshot and subscription boundaries from T3. Check the `AgentCommand` and `AgentPatch` variants in the [app specification](../modules/app.md#connector-grants-and-approvals).
+- **Prerequisites** The terminal-state, cancellation and event contracts of both modules, and the snapshot and subscription boundaries from T3. Check the `AgentCommand` and `AgentPatch` variants in the [app specification](../../architecture/modules/app.md#connector-grants-and-approvals).
 - **Files** Create (fill the scaffolding stubs) `crates/app/src/tasks.rs` and `crates/app/tests/task_integration.rs`. Do not modify shared files.
 - **Interfaces** Implement `AppHandle::{task,cancel,answer_question,answer_approval}` and `AppSnapshot::{tasks,pending_questions,pending_approvals}`.
 - **Steps** Register a task before consuming business events. Notify subscribers only after a question or approval is registered. Verify the project, run and request ID, and remove pending entries atomically at the end. `answer_approval` accepts only approve, deny and abort for Agent approvals, and returns `agent.approval_invalid` when the request has expired. A terminal state is readable through a new subscription after it is committed. Logging records task IDs and terminal-state categories. Localization is derived from `AppError` stable codes and task states.
@@ -127,7 +127,7 @@ This batch is executed by the `app` owner after [providers](providers.md) and [a
 - **Purpose** Put a run into the joint scope of project, session and task, so that canvas operations go through the existing editing and saving mechanisms.
 - **Prerequisites** I1, the `agent` run and storage ports, and the `providers` text client. Check `createCanvasContext` and `finishCanvasCall` in `master:apps/server/src/agent/bridge/canvas.ts` and `createQuestionContext` and `answerQuestion` in `bridge/question.ts`, keeping call ownership and waiting behavior.
 - **Files** Fill the scaffolding stubs `crates/app/src/adapters/{session_store,attachment_store,skill_catalog,team_catalog,automation_store,clock,question_sink,execution_host,model_resolver,model_stream,run_admission,canvas_tools,tool_provider}.rs`, and create `crates/app/tests/agent_integration.rs`. Do not modify shared files or `Cargo.toml`.
-- **Interfaces** Implement `AppHandle::{open_agent_session,subscribe_agent_session,send_agent_message,apply_agent_command}` (method bodies go in `impl AppHandle` blocks in the adapter files), the host ports defined by `agent` (including `QuestionSink::approve` and the macOS-only `ExecutionHost` and `WorkspaceFiles`, see the [app specification](../modules/app.md#agent-assembly)), `ModelResolver`, the per-run `ToolProvider` (aggregating canvas, workspace files (`read`, `ls`, `find`, `grep`, plus `write` and `edit` in non-read-only mode), media tools, with connectors (including the three MCP resource tools) and plugin tools supplied by their own tasks) and the model stream adapter for the real `TextClient`. Plain-text attachments are read by `app` (at most 400 000 bytes, 100 000 characters, BOM removed, illegal UTF-8 rejected) and then embedded in the user message. Use the existing `AppHandle::undo` and the save interface.
+- **Interfaces** Implement `AppHandle::{open_agent_session,subscribe_agent_session,send_agent_message,apply_agent_command}` (method bodies go in `impl AppHandle` blocks in the adapter files), the host ports defined by `agent` (including `QuestionSink::approve` and the macOS-only `ExecutionHost` and `WorkspaceFiles`, see the [app specification](../../architecture/modules/app.md#agent-assembly)), `ModelResolver`, the per-run `ToolProvider` (aggregating canvas, workspace files (`read`, `ls`, `find`, `grep`, plus `write` and `edit` in non-read-only mode), media tools, with connectors (including the three MCP resource tools) and plugin tools supplied by their own tasks) and the model stream adapter for the real `TextClient`. Plain-text attachments are read by `app` (at most 400 000 bytes, 100 000 characters, BOM removed, illegal UTF-8 rejected) and then embedded in the user message. Use the existing `AppHandle::undo` and the save interface.
 - **Steps** Obtain the pending handle, then bind project, session, canvas and run, and only then start the model stream. Host ports use `workspace` to validate paths, file identity and write revisions. Canvas calls are submitted after the application queue re-checks authorization. `execution_host.rs` computes protected paths (`.agent/` and all canvas files) from the canvas list of the current project at each run; `WorkspaceFiles` writes go through `workspace`'s atomic publication and revision comparison; `Scheduled` runs register no approvals; after a command ends, compare open canvases once for external changes. Switching projects or quitting the application cancels the associated runs and pending requests. Automation holds the data root lease in a separate namespace until finishing. Logging records only tasks, session identifiers and result categories. Localization reuses the module's stable codes.
 - **Tests and completion criteria** `cargo test -p app --locked --test agent_integration` passes. Using local streaming responses and a temporary old project, verify that neither sending nor start-class commands issue a model request before binding, thinking, canvas modification, undo, save and reopen, model streaming and cancelling a pending answer, subscription recovery, disk write conflicts, late calls and the scheduling lease. On macOS also test the three replies for command and patch approvals, cancellation and project switching invalidating approvals, rejection of writes outside the sandbox and to protected paths, the external change notice after a command modifies files, and the absence of a notice for patch writes; session files written by `master` are read-only in the list and opening them returns `agent.session_invalid`.
 
@@ -155,12 +155,12 @@ The existing save chain of the application and the three new integration tests a
 
 ## 9. UI support interfaces
 
-This section completes every support interface of the [app module specification](../modules/app.md) for `ui`: re-exports of public types, synchronous reads of pending interactions, 50 ms progress event coalescing, session/skill/automation/mention candidate queries, provider and model settings and balance queries, document sessions, project overview/rename/export of unopened projects/creating canvases and arrangement, conversion between the global asset library and canvas assets, canvas run orchestration/quoting and cost confirmation, the `test-support` test harness, project full-text search and replace, and personalization documents/local memory plus `agentNodeTools` permissions.
+This section completes every support interface of the [app module specification](../../architecture/modules/app.md) for `ui`: re-exports of public types, synchronous reads of pending interactions, 50 ms progress event coalescing, session/skill/automation/mention candidate queries, provider and model settings and balance queries, document sessions, project overview/rename/export of unopened projects/creating canvases and arrangement, conversion between the global asset library and canvas assets, canvas run orchestration/quoting and cost confirmation, the `test-support` test harness, project full-text search and replace, and personalization documents/local memory plus `agentNodeTools` permissions.
 
 ### Implementer rules
 
 - Work in a separate worktree and modify only the paths listed in the **Files** column of the assigned task; modifying files of other tasks is strictly forbidden.
-- All public signatures, type shapes, error codes and events follow the [app module specification](../modules/app.md#contracts); do not invent public APIs in a task that are not written in the specification.
+- All public signatures, type shapes, error codes and events follow the [app module specification](../../architecture/modules/app.md#contracts); do not invent public APIs in a task that are not written in the specification.
 - No comments (`//` or `/* */`) may appear in code; outside tests, `unwrap`, `expect`, `panic!`, `todo!`, `unimplemented!` and `unsafe` are strictly forbidden.
 - All user data and all disk writes to the project/data directories go through `workspace`; never bypass `workspace` and write user files directly with `std::fs` or `tokio::fs`.
 - `crates/app` must not depend on `gpui`, `ui` or `library/*`, and must produce no UI localization copy; all errors and states use `AppError` stable codes and `StageCode`.
@@ -231,9 +231,9 @@ ui ─AppHandle─▶ contracts / runtime
 ### U1 Scaffolding, re-exports and public contract
 
 - **Purpose** Establish all shared types, re-exports, lifecycle hooks and compilable module stubs in one pass, so that wave 2 tasks enter their own exclusive files in dependency order and can pass `cargo build -p app` independently.
-- **Prerequisites** §8 acceptance passed. Compare the re-exported symbols item by item against the [app module specification](../modules/app.md#contracts) and `crates/{types,workspace,canvas,agent,providers}/src/contracts.rs`.
+- **Prerequisites** §8 acceptance passed. Compare the re-exported symbols item by item against the [app module specification](../../architecture/modules/app.md#contracts) and `crates/{types,workspace,canvas,agent,providers}/src/contracts.rs`.
 - **Files**
-  - Modify: `crates/workspace/src/settings.rs` (implement `SettingsStore::set_many_if` and atomicity unit tests per the [workspace settings contract](../modules/workspace.md#settings-file-and-project-list)).
+  - Modify: `crates/workspace/src/settings.rs` (implement `SettingsStore::set_many_if` and atomicity unit tests per the [workspace settings contract](../../architecture/modules/workspace.md#settings-file-and-project-list)).
   - Modify: `crates/app/Cargo.toml`, `Cargo.lock` (add `tempfile = { version = "3", optional = true }` to `[dependencies]`, add `[features] test-support = ["dep:tempfile"]`, keep `[dev-dependencies]` compatible).
   - Modify: `crates/app/src/app.rs` (declare the new modules `agent_queries`, `asset_library`, `canvas_run`, `documents`, `personalization`, `project_overview`, `provider_settings`, `text_search` and `#[cfg(feature = "test-support")] pub mod test_support;`).
   - Modify: `crates/app/src/contracts.rs` (add all new `pub use` re-exports, extend `SettingsPatch` with `pub fn with_path(mut self, path: Vec<String>, value: Value) -> Self` and `pub fn paths(&self) -> &[(Vec<String>, Value)]`, add `pub fn as_u64(self) -> u64` and `impl std::fmt::Display` to `CanvasId` and `DocumentId`, add `pub output_id: Option<String>` and `pub fn with_output_id(mut self, output_id: String) -> Self` to `SaveToAssets`, add `Name`/`ModifiedNewest`/`Size` to `AssetSort`, accept `expected: SettingsRevision` by value in `apply_text_provider_settings` and `apply_media_provider_settings`, add `pub fn project_export_file_name(name: &str) -> String`, `ApprovalRequest::GenerationCost`, the new `AppEvent` variants `ProjectsChanged`/`DocumentSaved`/`DocumentSaveFailed`/`DocumentReloaded`/`NodeRunChanged`, `AppSnapshot::documents()`, `GenerationRequest::{with_target, target}`, and all new public structs and enums).
@@ -246,7 +246,7 @@ ui ─AppHandle─▶ contracts / runtime
   - Modify: `crates/app/src/adapters/media_provider_plugin.rs` (update `extract_provider_configs`: append top-level `mediaProviderConfigs` and `settings.mediaProviderConfigs` after the existing sources, so that the latter has the highest priority when `collect_provider_configs` merges).
   - Modify: `crates/app/src/tasks.rs` (only add `pub(crate)` stub method signatures `emit_node_run_progress` and `register_generation_cost_approval` plus empty `pending_question`/`pending_approval` stubs, ensuring that U2 and U8 in wave 2 do not block each other).
   - Create (compilable stubs): `crates/app/src/agent_queries.rs`, `crates/app/src/provider_settings.rs`, `crates/app/src/documents.rs` (provide `pub(crate)` stubs for `refresh_external_change`, `coordinate_entry_change` and `close_all_for_project` for U1's lifecycle wiring, preserving existing operation behavior with an empty document table), `crates/app/src/project_overview.rs`, `crates/app/src/asset_library.rs`, `crates/app/src/canvas_run.rs`, `crates/app/src/text_search.rs`, `crates/app/src/personalization.rs`, `crates/app/src/test_support.rs`.
-- **Interfaces** Declare in full, strictly per the [app module specification](../modules/app.md#provided), all public re-exports, `SettingsPatch::{with_path, paths}`, `CanvasId::{as_u64, Display}`, `DocumentId::{as_u64, Display}`, `SaveToAssets::{output_id, with_output_id}`, `AssetSort::Size`, the free function `project_export_file_name`, the new `AppHandle` method signatures (where `apply_text_provider_settings` and `apply_media_provider_settings` accept `expected: SettingsRevision` by value), all public structs/enums, the new `AppEvent` variants, `ApprovalRequest::GenerationCost` and `#[cfg(feature = "test-support")] pub mod test_support`. Mark every struct with public fields and every public enum that crosses a crate boundary as `#[non_exhaustive]`, and provide `new(...)` and chained builders for structs with public fields.
+- **Interfaces** Declare in full, strictly per the [app module specification](../../architecture/modules/app.md#provided), all public re-exports, `SettingsPatch::{with_path, paths}`, `CanvasId::{as_u64, Display}`, `DocumentId::{as_u64, Display}`, `SaveToAssets::{output_id, with_output_id}`, `AssetSort::Size`, the free function `project_export_file_name`, the new `AppHandle` method signatures (where `apply_text_provider_settings` and `apply_media_provider_settings` accept `expected: SettingsRevision` by value), all public structs/enums, the new `AppEvent` variants, `ApprovalRequest::GenerationCost` and `#[cfg(feature = "test-support")] pub mod test_support`. Mark every struct with public fields and every public enum that crosses a crate boundary as `#[non_exhaustive]`, and provide `new(...)` and chained builders for structs with public fields.
 - **Steps**
   1. Update `crates/app/Cargo.toml` to add the optional `tempfile` dependency and the `test-support` feature, and run `cargo metadata --no-deps` and `cargo check -p app --features test-support` to sync `Cargo.lock` (without changing other crate versions).
   2. Add all new re-exports, `SettingsPatch::{with_path, paths}`, `as_u64` / `Display` for `CanvasId` and `DocumentId`, `SaveToAssets::{output_id, with_output_id}`, `AssetSort::Size`, all type definitions/builders/accessors, `ApprovalRequest::GenerationCost` and the new `AppEvent` variants to `crates/app/src/contracts.rs`, and extend the `contracts_compile` unit test in `contracts.rs` with `Send + Sync` checks, builders, formatting and size checks for the new types.
@@ -381,7 +381,7 @@ ui ─AppHandle─▶ contracts / runtime
 ### U5 Document sessions
 
 - **Purpose** Implement session management for project text files other than canvases, providing strict encoding detection and write-back, concurrency-safe saving and conflict handling based on directory entry keys and content revisions, and coordination with the file watcher and file operations.
-- **Prerequisites** U1 complete. Read `master:apps/server/src/routes/workspaces/files/read.ts` (`snapshot`, `maxBytes`), `master:apps/web/src/lib/workspaceFiles.ts` (`readTextSnapshot`, `writeTextSnapshot`) and `master:apps/web/src/pages/workspace/panels/document/documentSession.ts` (`createDocumentSession`); check the [app specification document sessions](../modules/app.md#document-sessions) and the conflict handling model in `crates/app/src/save.rs`.
+- **Prerequisites** U1 complete. Read `master:apps/server/src/routes/workspaces/files/read.ts` (`snapshot`, `maxBytes`), `master:apps/web/src/lib/workspaceFiles.ts` (`readTextSnapshot`, `writeTextSnapshot`) and `master:apps/web/src/pages/workspace/panels/document/documentSession.ts` (`createDocumentSession`); check the [app specification document sessions](../../architecture/modules/app.md#document-sessions) and the conflict handling model in `crates/app/src/save.rs`.
 - **Files**
   - Modify (fill the stub): `crates/app/src/documents.rs`.
   - Create: `crates/app/tests/documents.rs`.
@@ -530,11 +530,11 @@ ui ─AppHandle─▶ contracts / runtime
 ### U9 UI test support
 
 - **Purpose** Under the `test-support` feature, provide `ui` integration tests with an offline application test harness that records calls and automatically isolates temporary directories, plus scripted text/media providers.
-- **Prerequisites** U1 complete. Check all signatures of `#[cfg(feature = "test-support")] pub mod test_support` in the [app module specification](../modules/app.md#provided), and the test assembly notes in the [ui module specification](../modules/ui.md#requirements-for-other-modules).
+- **Prerequisites** U1 complete. Check all signatures of `#[cfg(feature = "test-support")] pub mod test_support` in the [app module specification](../../architecture/modules/app.md#provided), and the test assembly notes in the [ui module specification](../../architecture/modules/ui.md#requirements-for-other-modules).
 - **Files**
   - Modify (fill the stub): `crates/app/src/test_support.rs`.
   - Create: `crates/app/tests/test_support_smoke.rs`.
-- **Interfaces** `RecordingPlatformPorts`, `ScriptedTextStep`, `ScriptedTextProvider`, `ScriptedMediaProvider` and `TestAppHarness` inside `#[cfg(feature = "test-support")] pub mod test_support`, plus the re-export `providers::{ProviderError, TextEvent, TextRequest}` (full signatures in the [app specification](../modules/app.md#provided)).
+- **Interfaces** `RecordingPlatformPorts`, `ScriptedTextStep`, `ScriptedTextProvider`, `ScriptedMediaProvider` and `TestAppHarness` inside `#[cfg(feature = "test-support")] pub mod test_support`, plus the re-export `providers::{ProviderError, TextEvent, TextRequest}` (full signatures in the [app specification](../../architecture/modules/app.md#provided)).
 - **Steps**
   1. Implement `RecordingPlatformPorts`: keep preset response queues or defaults for `select_directory`/`select_file`/`select_save_file`/`confirm`/`clipboard` in an internal `Arc<Mutex<...>>`, and record the arguments of every `reveal`, `open_url`, `notify`, `confirm` and `clipboard.write_text` call; `ports(&self) -> PlatformPorts` constructs the complete `PlatformPorts`.
   2. Implement `ScriptedTextProvider` and `ScriptedTextStep`: maintain a `VecDeque<ScriptedTextStep>` response queue, a configurable `Vec<DiscoveredModel>` and a record of received `TextRequest`s; for U1 to call in `adapters/model_stream.rs` and U4 in `provider_settings.rs` (under `#[cfg(feature = "test-support")]`).
@@ -555,7 +555,7 @@ ui ─AppHandle─▶ contracts / runtime
 ### U10 Project full-text search and replace
 
 - **Purpose** Give the document workspace literal substring full-text search over the current project's on-disk text (with skip rules, four hard limits and partial results on cancellation) and per-file revision-validated batch replace (including serial coordination with open document sessions).
-- **Prerequisites** U5 merged. Reuse the codec and document serial lock interfaces of `documents.rs`. Read `master:apps/web/src/pages/workspace/panels/document/components/workspaceSearch.vue` (`findMatches`, `search`, `replaceSelected`, `isCanvasText`) and `master:apps/web/src/pages/workspace/panels/document/index.vue` (`replaceSearchFile`); check the [app specification project full-text search and replace](../modules/app.md#project-full-text-search-and-replace).
+- **Prerequisites** U5 merged. Reuse the codec and document serial lock interfaces of `documents.rs`. Read `master:apps/web/src/pages/workspace/panels/document/components/workspaceSearch.vue` (`findMatches`, `search`, `replaceSelected`, `isCanvasText`) and `master:apps/web/src/pages/workspace/panels/document/index.vue` (`replaceSearchFile`); check the [app specification project full-text search and replace](../../architecture/modules/app.md#project-full-text-search-and-replace).
 - **Files**
   - Modify (fill the stub): `crates/app/src/text_search.rs`.
   - Create: `crates/app/tests/text_search.rs`.
@@ -625,10 +625,10 @@ ui ─AppHandle─▶ contracts / runtime
 
 - **Purpose** After merging the changes from U2–U11, verify cross-module cooperation, 100% consistency between the contract and the documentation, dependency boundaries and a warning-free build.
 - **Prerequisites** U2–U11 all complete and passing their own tests.
-- **Files** Review the whole worktree diff and, where necessary, add cross-task integration assertions in `crates/app/tests/` (without modifying any public contract unless `docs/migration/modules/app.md` is updated in the same change).
-- **Interfaces** No new public interface; compare `crates/app/src/contracts.rs` with the [app module specification](../modules/app.md#contracts) item by item.
+- **Files** Review the whole worktree diff and, where necessary, add cross-task integration assertions in `crates/app/tests/` (without modifying any public contract unless `docs/architecture/modules/app.md` is updated in the same change).
+- **Interfaces** No new public interface; compare `crates/app/src/contracts.rs` with the [app module specification](../../architecture/modules/app.md#contracts) item by item.
 - **Steps**
-  1. Merge the U2–U11 changes, confirm there are no file conflicts, and confirm that `crates/app/src/contracts.rs` and `docs/migration/modules/app.md` agree word for word on every re-export, method signature, enum variant, builder, error code and the `test-support` module.
+  1. Merge the U2–U11 changes, confirm there are no file conflicts, and confirm that `crates/app/src/contracts.rs` and `docs/architecture/modules/app.md` agree word for word on every re-export, method signature, enum variant, builder, error code and the `test-support` module.
   2. Verify the cross-task integration scenarios:
      - U3 + U7: `mention_candidates(MentionScope::Assets { .. })` and `resolve_mention(MentionCandidateRef::AssetFile { .. })` pass end to end.
      - U5 + U10: `replace_project_text` replacing an open document (including preservation of UTF-8 BOM and UTF-16 LE/BE encodings) goes through the same serial lock and publishes `ExternalChange`, protecting unsaved buffers.
@@ -640,7 +640,7 @@ ui ─AppHandle─▶ contracts / runtime
   - Both build and test configurations must be verified: default features and `--features test-support`, ensuring no feature gating is missed.
   - If a capability defect is found that cannot be fixed within the current change, record it in `issues/` per `issues/AGENTS.md`; do not leave placeholder markers in code or specifications.
 - **Logging** Spot-check the log output of the new integration tests to confirm that `info` and above carry no keys, no prompts, no document content and no full paths outside the workspace.
-- **i18n** Verify that every new `app.*` stable code and `StageCode` in `app` is registered in the [app module specification events and errors](../modules/app.md#events-and-errors), and confirm there is no hard-coded UI copy.
+- **i18n** Verify that every new `app.*` stable code and `StageCode` in `app` is registered in the [app module specification events and errors](../../architecture/modules/app.md#events-and-errors), and confirm there is no hard-coded UI copy.
 - **Tests** Run all of `app`'s unit and integration tests (default features and `--features test-support`).
 - **Completion criteria** All commands under **UI support overall acceptance** below exit with code 0.
 
@@ -662,7 +662,7 @@ Every command exits with 0. The direct workspace dependencies of `app` are still
 
 ## 10. Media and scene assembly
 
-`ui` operates authorized media, offscreen scenes and previz only through `AppHandle`. "Player and media tool assembly", "Offscreen scene preview and framing" and "Previz sessions and canvas assembly" in the [app module specification](../modules/app.md) define the security, task and submission boundaries; type signatures are in "Public API" of the same specification.
+`ui` operates authorized media, offscreen scenes and previz only through `AppHandle`. "Player and media tool assembly", "Offscreen scene preview and framing" and "Previz sessions and canvas assembly" in the [app module specification](../../architecture/modules/app.md) define the security, task and submission boundaries; type signatures are in "Public API" of the same specification.
 
 | Order | Task | Prerequisite |
 |---|---|---|
@@ -696,27 +696,27 @@ U14 and U15 modify their own files and can be merged independently. U16 does not
 ### U14 Player and media tool assembly
 
 - **Purpose** Wire C6 and media nodes to real playback, probing, waveform, processing, analysis and export; all files are authorized within the original workspace, and long tasks go through the existing task center.
-- **Prerequisites** U13, [media](media.md) M1–M3; reuse U7's asset/canvas mapping, U8's quoting and generation, and U9's test harness. Read the grouped results in `master:packages/nodes/frameAnalysisNode/src/resultNodes.ts` and the clip retake, subtitle and export tools in `master:packages/nodes/videoNode/src/index.vue`. Check [player and media tool assembly](../modules/app.md#player-and-media-tool-assembly).
+- **Prerequisites** U13, [media](media.md) M1–M3; reuse U7's asset/canvas mapping, U8's quoting and generation, and U9's test harness. Read the grouped results in `master:packages/nodes/frameAnalysisNode/src/resultNodes.ts` and the clip retake, subtitle and export tools in `master:packages/nodes/videoNode/src/index.vue`. Check [player and media tool assembly](../../architecture/modules/app.md#player-and-media-tool-assembly).
 - **Files**
   - Modify: `crates/app/src/media_view.rs`, implementing this task's methods, the player lease, domain type re-exports and the test double assembly under `test-support` only.
   - Create: `crates/app/tests/media_view.rs`, going through the same AppHandle for real authorization and submission.
 - **Interfaces** `open_media_player`, `media_probe`, `media_waveform`, `start_media_operation` and the corresponding app contracts. Test doubles are injected into this instance by `TestAppHarness::install_media_view_fake(&self, fake: Arc<MediaViewFake>)`; `MediaViewFake::new()` creates an independent fake device, `push_playback(&self, snapshot: PlayerSnapshot)` and `push_operation(&self, output: Result<MediaOperationOutput, AppError>)` provide scripted samples, and `take_calls(&self) -> Vec<MediaViewCall>` verifies actual control, cancellation and release.
 - **Steps**
-  1. Resolve the input and call U13's staging path or verified bytes; `MediaInput::NodeOutput` uses the bound output ID and the same version of node data, and raw URLs from the UI are forbidden. Validate player arguments, states and the FFmpeg compatibility path per the [media playback contract](../modules/media.md#playback). The handle holds the staging; on close, cancel the subscription and player control before releasing the staging.
+  1. Resolve the input and call U13's staging path or verified bytes; `MediaInput::NodeOutput` uses the bound output ID and the same version of node data, and raw URLs from the UI are forbidden. Validate player arguments, states and the FFmpeg compatibility path per the [media playback contract](../../architecture/modules/media.md#playback). The handle holds the staging; on close, cancel the subscription and player control before releasing the staging.
   2. Reuse U13's current session check and forward probing, waveform and typed operations. Media tool result file names accept only a single relative segment, and `workspace` verifies the regular file and format; sources must be authorized by U13, and subtitles are a multi-source operation. Map long operations to progress, cancellation and terminal states with the assigned `TaskId`, and batch-publish the already authorized output onto the original canvas of `with_canvas_target`.
   3. Frame analysis generates the report and required artifacts from the output types selected at the start, then publishes per the old grouping of every 12 scenes. AI assistance uses the already selected text provider, and on failure keeps the local report and error state. Limit errors, source invalidation and user cancellation trigger no model call.
   4. Transcription calls the already assembled local model, keeps the language argument and the original node, and creates a text node on the target canvas. Environments without a model verify a recoverable unavailable response; environments with an installation must accept real file transcription. Retake reuses `GenerationRequest::with_target`, quoting, cost confirmation and the result-unknown chain; bind the user-confirmed source and output, and never replay the submission.
   5. Let `app` hold the configured `MediaEngine` so that U16 can reuse FFmpeg discovery and mode settings; the preview video encoding wiring belongs to U16.
 - **Caveats and pitfalls** A player losing focus does not need to end a media tool task the user started independently; no result may be submitted after the project or canvas becomes invalid. When system FFmpeg is already available, the capability must not depend on the settings interface of UI-24.
 - **Logging** Track with `task_id`, operation kind, frame/artifact counts, stable codes and stages; never log source file paths, subtitles, text prompts or model keys.
-- **i18n** Stable codes and stages are defined by [media](../modules/media.md#events-and-errors), [local models](../modules/local-models.md#events-and-errors) and the existing generation states; new app contexts use `app.stale_edit`, `app.cancelled` or `app.capability_unavailable`.
+- **i18n** Stable codes and stages are defined by [media](../../architecture/modules/media.md#events-and-errors), [local models](../../architecture/modules/local-models.md#events-and-errors) and the existing generation states; new app contexts use `app.stale_edit`, `app.cancelled` or `app.capability_unavailable`.
 - **Tests** Cover playback states, slow consumers and late frames, releasing staging files after snapshotting, cancellation after a compatible preview, subtitle path escapes, refusal to export after a source revision change, a single submission against the original node, FFmpeg missing and available, transcription not ready, and retake submitting nothing without approval.
 - **Completion criteria** `cargo test -p app --features test-support --test media_view --locked` and `cargo build -p app --locked` exit with code 0; real module entry points additionally run controlled FFmpeg and audio device samples per the media work order.
 
 ### U15 Offscreen scene preview and framing
 
 - **Purpose** Bridge `scene`'s CPU RGBA previews and write actual framing results into the original canvas, without depending on the previz window.
-- **Prerequisites** U13, [scene](scene.md) S3; read the framing layout in `master:packages/nodes/imageNode/src/usePanoramaCapture.ts` and the [app slot conventions](../modules/app.md#runtime-and-canvas-slots).
+- **Prerequisites** U13, [scene](scene.md) S3; read the framing layout in `master:packages/nodes/imageNode/src/usePanoramaCapture.ts` and the [app slot conventions](../../architecture/modules/app.md#runtime-and-canvas-slots).
 - **Files**
   - Modify: `crates/app/src/scene_view.rs`, implementing lazy assembly of the offscreen device, scoped requests, framing publication and test doubles.
   - Create: `crates/app/tests/scene_view.rs`, verifying GPU availability and the real submission boundary.
@@ -727,7 +727,7 @@ U14 and U15 modify their own files and can be merged independently. U16 does not
   3. Have the framing task call `scene`'s `capture`, respecting the layout, view order and number of returned PNGs. Re-validate the frame output, original path and revision, reuse U13's batch publication, place the images near the original node and avoid existing nodes downward. Return the created node IDs.
 - **Caveats and pitfalls** Pixel data does not go into global events, avoiding filling the broadcast. A project switch must not wait for GPU readback to finish before releasing the caller; device-side resource recovery is managed by scene.
 - **Logging** Use the request size, duration, background result and stable code; never log file names, image content or scene content.
-- **i18n** From [scene](../modules/scene.md#events-and-errors) and `app.stale_edit`, localized by the UI.
+- **i18n** From [scene](../../architecture/modules/scene.md#events-and-errors) and `app.stale_edit`, localized by the UI.
 - **Tests** Use fake frames to verify valid results, a full queue, cancellation and late results after a project switch; verify that real U13 publication does not write to the wrong canvas, and that after a PNG output failure only this task's files are cleaned up.
 - **Completion criteria** `cargo test -p app --features test-support --test scene_view --locked` and `cargo build -p app --locked` exit with code 0.
 
@@ -747,7 +747,7 @@ U14 and U15 modify their own files and can be merged independently. U16 does not
   5. Publish `PrevizStudioChanged` after committing the session state, and expose a synchronous read by ID. Companion-initiated close, cancelled close and a crash all enter the corresponding terminal state or return `Ready`. Missing components, an unavailable GPU or a crash degrade with stable capability codes. App closes stdin and the process handle and waits within bounds; work and staging are reclaimed before the associated project exits.
 - **Caveats and pitfalls** Close/crash is different from delete; neither saving nor exporting may modify old references or write across projects. Ensure that the companion process lifecycle overlaps the workspace's original lease, rejecting "replay previously written content after a restart".
 - **Logging** Log session IDs, task IDs, lifecycle stages, result counts and error codes; never log dialogue, scripts, prompts, reference image content or absolute paths.
-- **i18n** Mapped from [previz stable error codes](../modules/previz.md#events-and-errors) and the existing app/Agent codes.
+- **i18n** Mapped from [previz stable error codes](../../architecture/modules/previz.md#events-and-errors) and the existing app/Agent codes.
 - **Tests** Cover empty/non-empty/invalid directories, opening old scenes and references, removal of a registration keeping files, re-opening reusing a session, cancelled close keeping edits, rejection of late cross-project events, save faults, crash recovery of the process, committing state before emitting the event, reading the session terminal state after subscription recovery, file export, preview encoding progress and cancellation, and batch publication to the original canvas.
 - **Completion criteria** `cargo test -p app --features test-support --test previz_studio --locked` and `cargo build -p app --locked` exit with code 0; check windows and reclamation against the real three-platform records of [Previz T1](previz.md).
 

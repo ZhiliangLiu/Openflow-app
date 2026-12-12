@@ -2,7 +2,7 @@
 
 Openflow is being rewritten as a native desktop app in Rust with GPUI. All Rust work lands on the
 `rust` branch; `master` holds the previous TypeScript/Vue version and is the reference for behavior
-and data formats. See [docs/migration/MIGRATION_PLAN.md](docs/migration/MIGRATION_PLAN.md).
+and data formats. See [docs/README.md](docs/README.md) and [docs/migration/MIGRATION_PLAN.md](docs/migration/MIGRATION_PLAN.md).
 
 Conventions for Rust code under `crates/` and `library/`, including GPUI usage, testing and build commands, live in [crates/AGENTS.md](crates/AGENTS.md).
 
@@ -15,6 +15,7 @@ UI work (anything that changes what the app looks like or how it is operated) re
 * Build output fills the disk fast: one worktree's `target/` reaches 50–70 GB. Delete `target/debug` as soon as that worktree's builds, tests and screenshots have been checked, remove merged worktrees right away instead of at the end of a run, and check free disk space before starting a build.
 * Split independent work across subagents instead of doing it sequentially; keep work that touches the same files in one agent.
 * After every code change, run the `code-review-skill` skill on the diff and address its findings before reporting back.
+* Whenever a new user-facing feature is added or an existing feature, UI flow, shortcut, or setting is modified, update the bilingual product user guide under `docs/user-guide/` (`en/` and `zh-CN/`) in the same change, following [docs/user-guide/AGENTS.md](docs/user-guide/AGENTS.md).
 
 # Asking questions
 

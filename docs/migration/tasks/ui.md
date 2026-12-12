@@ -2,15 +2,15 @@
 
 ## 1. Overview
 
-`ui` is the executable entry point and GPUI view layer of the Openflow desktop app. It owns the home page, projects, the global asset library, the workspace (canvas, documents, split view, AI assistant), full-page settings, the global command palette, native menus, localization, theme mounting, declarative plugin rendering and the `PlatformPorts` implementation. All business logic, file writes and settings persistence go through `app::AppHandle`; it does not depend on business crates directly, and does not use `std::fs` to read or write user data. Screen design, performance budgets, visual interaction constraints and interface contracts are defined by the [ui module specification](../modules/ui.md) and the [app module specification](../modules/app.md); this document covers only the step-by-step construction, file ownership and acceptance commands.
+`ui` is the executable entry point and GPUI view layer of the Openflow desktop app. It owns the home page, projects, the global asset library, the workspace (canvas, documents, split view, AI assistant), full-page settings, the global command palette, native menus, localization, theme mounting, declarative plugin rendering and the `PlatformPorts` implementation. All business logic, file writes and settings persistence go through `app::AppHandle`; it does not depend on business crates directly, and does not use `std::fs` to read or write user data. Screen design, performance budgets, visual interaction constraints and interface contracts are defined by the [ui module specification](../../architecture/modules/ui.md) and the [app module specification](../../architecture/modules/app.md); this document covers only the step-by-step construction, file ownership and acceptance commands.
 
-This work order records the implementation steps delivered before the semantic cutover. Task 5A in the [project-model implementation plan](../modules/project-model.md#implementation-plan) removes the legacy project and session paths from normal loading: opening a legacy project is refused before any write with the AI migration entry, and session files from `master` or the old `.agent/sessions` directory stay outside project session loading. Current compatibility rules are in [MIGRATION_PLAN §4](../MIGRATION_PLAN.md#4-data-compatibility-and-performance-acceptance).
+This work order records the implementation steps delivered before the semantic cutover. Task 5A in the [project-model implementation plan](../../architecture/modules/project-model.md#implementation-plan) removes the legacy project and session paths from normal loading: opening a legacy project is refused before any write with the AI migration entry, and session files from `master` or the old `.agent/sessions` directory stay outside project session loading. Current compatibility rules are in [MIGRATION_PLAN §4](../MIGRATION_PLAN.md#4-data-compatibility-and-performance-acceptance).
 
 Terms used in this document:
 
 | Term | Meaning |
 |---|---|
-| Prototype frame ID | The node ID of each screen's dark / light versions in the Figma file `Openflow` (`DoruiFxLIlXrBfCn0tEFkG`), `Theme / 05 · Screens`; the full index is in [ui specification › Prototypes and design sources](../modules/ui.md#prototype-and-design-source). |
+| Prototype frame ID | The node ID of each screen's dark / light versions in the Figma file `Openflow` (`DoruiFxLIlXrBfCn0tEFkG`), `Theme / 05 · Screens`; the full index is in [ui specification › Prototypes and design sources](../../architecture/modules/ui.md#prototype-and-design-source). |
 | Kit theme | `gpui_kit::component::Theme`; projected by `theme::install` and adjusted through `Theme::update` for `font_size` (which drives `window.rem_size()`). `Theme::global_mut` must not be modified directly. |
 | Workload counter | Deterministic statistics recorded by `crates/ui/src/perf.rs` (rebuilt node count, `GraphData::replace` call count, projection count, transcript refresh rows, session notification count), asserted by CI under `TestAppContext`. |
 | Detail level | `node-graph`'s `DetailLevel::{Full, Simplified}`, plus the color-block layer that `ui` further distinguishes under `Simplified` when `zoom < 0.25`. |
@@ -233,7 +233,7 @@ Pre-declare the following cross-wave `pub(crate)` stubs in the corresponding par
 ### UI-2 i18n foundation and error/stage mapping
 
 - **Purpose**　Establish `rust-i18n` language switching, `AppError` stable error code mapping, `StageCode` stage code mapping and `theme` handoff entries, ensuring that every visible string, error and progress bar in the application is neither hardcoded nor missing.
-- **Prerequisites**　`UI-1`; read [ui specification › Localization](../modules/ui.md#localization), [app specification › Events and errors](../modules/app.md#events-and-errors), [theme task specification › UI localization handoff](theme.md) and the "Events and errors" sections of each delivered business module (`types`, `workspace`, `canvas`, `providers`, `agent`, `connectors`, `logging`); use `git show master:packages/i18n/src/locales/{en,zhCn}.json` to check the reused legacy keys.
+- **Prerequisites**　`UI-1`; read [ui specification › Localization](../../architecture/modules/ui.md#localization), [app specification › Events and errors](../../architecture/modules/app.md#events-and-errors), [theme task specification › UI localization handoff](theme.md) and the "Events and errors" sections of each delivered business module (`types`, `workspace`, `canvas`, `providers`, `agent`, `connectors`, `logging`); use `git show master:packages/i18n/src/locales/{en,zhCn}.json` to check the reused legacy keys.
 - **Files**
 
 | Path | Action | Notes |
@@ -278,7 +278,7 @@ pub fn localize_palette_error(error: &theme::PaletteError) -> String;
   - `external_message` is untrusted remote text: never write it to logs, and render it in a secondary quotation style in the UI.
   - Three consecutive periods `...` are strictly forbidden; always use a single ellipsis `…`.
 - **Logging**　When an error code or stage code is not mapped, log `logging::warn!(code = %code, "missing i18n key")` the first time each unique code is seen (deduplicate with `Mutex<HashSet<String>>` to prevent flooding).
-- **i18n**　Write all error codes, stage codes and handoff keys in `crates/ui/locales/errors.yml`; the new critical `app.*` error codes and all stage codes follow (the remaining `workspace.*`/`canvas.*` reuse the table in [ui specification › Localization](../modules/ui.md#localization), and `providers.*`/`agent.*`/`connectors.*` are checked item by item against the "Events and errors" section of the corresponding module document):
+- **i18n**　Write all error codes, stage codes and handoff keys in `crates/ui/locales/errors.yml`; the new critical `app.*` error codes and all stage codes follow (the remaining `workspace.*`/`canvas.*` reuse the table in [ui specification › Localization](../../architecture/modules/ui.md#localization), and `providers.*`/`agent.*`/`connectors.*` are checked item by item against the "Events and errors" section of the corresponding module document):
 
 | Key | en | zh-CN | Reused legacy key |
 |---|---|---|---|
@@ -295,7 +295,7 @@ pub fn localize_palette_error(error: &theme::PaletteError) -> String;
 | `task.stage.app.text_search` | Searching workspace… | 正在搜索磁盘文件… | 正在搜索磁盘文件… |
 | `task.stage.app.text_replace` | Replacing text… | 正在替换文件… | — |
 
-- **Tests**　`crates/ui/tests/i18n.rs`: assert that the `en` and `zh-CN` key sets are exactly equal, the `%{...}` placeholder sets of each key are equal, no `...` remains and `en` translations contain no CJK characters; parse the stable error codes in `docs/migration/modules/{workspace,canvas,app,providers,agent,connectors}.md` and assert they all exist in `errors.yml`; test `localize_error` parameter substitution, `external_quote` passthrough, unknown code fallback and deduplication.
+- **Tests**　`crates/ui/tests/i18n.rs`: assert that the `en` and `zh-CN` key sets are exactly equal, the `%{...}` placeholder sets of each key are equal, no `...` remains and `en` translations contain no CJK characters; parse the stable error codes in `docs/architecture/modules/{workspace,canvas,app,providers,agent,connectors}.md` and assert they all exist in `errors.yml`; test `localize_error` parameter substitution, `external_quote` passthrough, unknown code fallback and deduplication.
 - **Completion conditions**　`cargo test -p ui --test i18n --locked` is fully green.
 
 ---
@@ -559,7 +559,7 @@ impl AppShell {
 ```
 
 - **Steps**
-  1. In `crates/ui/src/motion.rs` implement `MotionPolicy` and wrappers for all motion primitives: define the three duration tiers per [ui specification › Visual and interaction experience](../modules/ui.md#visual-and-interaction-experience) (`Fast = 100 ms` / `Normal = 180 ms` / `Emphasis = 260 ms`), the standard easing (`Easing::EaseOut` for enter / `Easing::EaseIn` for exit / `Easing::EaseInOut` for layout transitions, or `Easing::CubicBezier`), and wrap `Presence`, `MotionReveal::new(id, progress, child)` (driven by `Transition`/`Presence` with a normalized `progress: f32`), `Keyframes`, `Stagger` and `Transition`; `MotionPolicy::from_app(cx)` reads `cx.reduce_motion()` directly (automatically synchronized to the system reduce motion setting by `gpui_kit::init(cx)` and deterministic under the test scheduler), and when `reduced_motion == true` durations are zero and `allows_ambient() == false`; tests switch `MotionPolicy` and all Kit motion primitives through `gpui_kit::base::set_reduce_motion_preference` or `cx.set_reduce_motion(true)`.
+  1. In `crates/ui/src/motion.rs` implement `MotionPolicy` and wrappers for all motion primitives: define the three duration tiers per [ui specification › Visual and interaction experience](../../architecture/modules/ui.md#visual-and-interaction-experience) (`Fast = 100 ms` / `Normal = 180 ms` / `Emphasis = 260 ms`), the standard easing (`Easing::EaseOut` for enter / `Easing::EaseIn` for exit / `Easing::EaseInOut` for layout transitions, or `Easing::CubicBezier`), and wrap `Presence`, `MotionReveal::new(id, progress, child)` (driven by `Transition`/`Presence` with a normalized `progress: f32`), `Keyframes`, `Stagger` and `Transition`; `MotionPolicy::from_app(cx)` reads `cx.reduce_motion()` directly (automatically synchronized to the system reduce motion setting by `gpui_kit::init(cx)` and deterministic under the test scheduler), and when `reduced_motion == true` durations are zero and `allows_ambient() == false`; tests switch `MotionPolicy` and all Kit motion primitives through `gpui_kit::base::set_reduce_motion_preference` or `cx.set_reduce_motion(true)`.
   2. Define global GPUI `actions!` (`OpenCommandPalette`, `OpenSettings`, `NewProject`, `OpenProject`, `CloseTab`, `ReopenClosedTab`, `NextTab`, `PrevTab`, `ToggleLeftSidebar`, `ToggleAgentPanel`, `ToggleSplitMode`) and `bind_global_keys(cx)`, registering `key_context("AppShell")` and `on_action` handlers in `AppShell::new`.
   3. Implement startup route decisions: if `AppSnapshot::project()` has an opened project, enter `Route::Workspace`; otherwise if `list_projects` is empty, enter `Route::Projects` (showing A5 welcome); if there are recent projects, enter `Route::Home`. When entering `Settings`, remember the predecessor route and restore it on "Back"; entering settings again returns to the last visited `SettingsSection`.
   4. Build `HomeShell`: use `h_flex().items_stretch().size_full()` combining the `Sidebar` and the main content area `div().flex_1().min_w_0().min_h_0()`. The sidebar is 240 px wide; clicking the collapse button collapses it to 72 px through a `Transition` (180 ms `Easing::EaseOut`, instant when `reduced_motion`); the window auto-collapses when it is ≤ 900 px wide; switching navigation items scrolls the main content container back to the top.
@@ -1081,7 +1081,7 @@ impl CanvasProjection {
 ### UI-13 Canvas save state, conflict dialog and external changes
 
 - **Purpose**　Implement canvas save state display, the disk conflict dialog (reload / save copy / second confirmation overwrite), the external modification and removal banner and the manual reload entry when watching degrades, protecting canvas edit data from loss.
-- **Prerequisites**　`UI-5`, `UI-P`; read `docs/migration/modules/app.md#保存与冲突` and `master:apps/web/src/pages/workspace/panels/canvas/index.vue`. Compare against prototype frames: C3 `39:16801`/`39:22445`, C8 `41:28714`/`41:29913`, C10 `41:31146`/`41:31743`, C11 `41:31999`/`41:32315` (the conflict and overwrite interaction patterns are reused).
+- **Prerequisites**　`UI-5`, `UI-P`; read `docs/architecture/modules/app.md#保存与冲突` and `master:apps/web/src/pages/workspace/panels/canvas/index.vue`. Compare against prototype frames: C3 `39:16801`/`39:22445`, C8 `41:28714`/`41:29913`, C10 `41:31146`/`41:31743`, C11 `41:31999`/`41:32315` (the conflict and overwrite interaction patterns are reused).
 - **Files**
 
 | Path | Action | Notes |
@@ -1724,7 +1724,7 @@ pub struct MediaModelsPage { }
 ### UI-20 Connector settings (D5, D9) and authorization approval cards
 
 - **Purpose**　Implement the settings "Connectors" section (D5 MCP server table, connection details, A2A team connect/disconnect; D9 adding an MCP server with quick creation, JSON import, `.dxt`/`.mcpb` import and test connection) plus explicit authorization dialogs for the 5 types of connector `ApprovalRequest`.
-- **Prerequisites**　Wave 3c; MCP test/MCPB/A2A runtime operations merge with [`issues/app-connectors-integration.md`](../../../issues/app-connectors-integration.md), and the already implemented `connector_settings()` / `apply_connector_command` / `ImportMcpServers` / approvals go through the real implementation before merging; the page only reads `ConnectorSettingsSnapshot::view()` and modifies through typed `ConnectorSettingsCommand`, never assembling private JSON, and other operations show a clear unavailable explanation on `app.connector_operation_unavailable`. Read `master:apps/web/src/components/settings/panels/pluginMarket/mcpServers.vue`, `master:apps/web/src/components/settings/panels/pluginMarket/mcpImportForm.vue` and `docs/migration/modules/connectors.md`. Compare against prototype frames: D5 `39:18626`/`39:23959`, D9 `39:19864`/`39:24446`.
+- **Prerequisites**　Wave 3c; MCP test/MCPB/A2A runtime operations merge with [`issues/app-connectors-integration.md`](../../../issues/app-connectors-integration.md), and the already implemented `connector_settings()` / `apply_connector_command` / `ImportMcpServers` / approvals go through the real implementation before merging; the page only reads `ConnectorSettingsSnapshot::view()` and modifies through typed `ConnectorSettingsCommand`, never assembling private JSON, and other operations show a clear unavailable explanation on `app.connector_operation_unavailable`. Read `master:apps/web/src/components/settings/panels/pluginMarket/mcpServers.vue`, `master:apps/web/src/components/settings/panels/pluginMarket/mcpImportForm.vue` and `docs/architecture/modules/connectors.md`. Compare against prototype frames: D5 `39:18626`/`39:23959`, D9 `39:19864`/`39:24446`.
 - **Files**
 
 | Path | Action | Notes |
@@ -1778,7 +1778,7 @@ pub fn open_connector_approval_dialog(
 ### UI-21 Logs and diagnostics settings (D6–D8)
 
 - **Purpose**　Implement the settings "Logs & diagnostics" section (D6 time range/level/search filters with a virtualized `DataTable` and structured field row expansion; D7 diagnostics bundle export dialog and cancellation; D8 export completion dialog with "Show in Finder"), and ensure all SQLite queries run on background threads and never block the UI thread.
-- **Prerequisites**　Wave 3c; read `crates/logging/src/handle.rs` and `docs/migration/modules/logging.md`. Compare against prototype frames: D6 `39:19021`/`39:24055`, D7 `39:19286`/`39:24174`, D8 `39:19732`/`39:24316`.
+- **Prerequisites**　Wave 3c; read `crates/logging/src/handle.rs` and `docs/architecture/modules/logging.md`. Compare against prototype frames: D6 `39:19021`/`39:24055`, D7 `39:19286`/`39:24174`, D8 `39:19732`/`39:24316`.
 - **Files**
 
 | Path | Action | Notes |
@@ -1930,7 +1930,7 @@ impl AgentPanel {
 ### UI-F Frame compositing shared by video and offscreen preview
 
 - **Purpose**　Let C6 and the three offscreen preview tools display the latest frame through the same cross-platform GPUI path, ensuring the atlas can be reclaimed after frame changes and on close.
-- **Prerequisites**　`UI-1` has declared the `live_frame` module and locked GPUI Kit. Read the [frame compositing specification](../modules/ui.md#frame-composition-for-video-and-offscreen-previews) and the locked version's `RenderImage::new`, `Window::{on_next_frame, drop_image, has_image_atlas_entry}`.
+- **Prerequisites**　`UI-1` has declared the `live_frame` module and locked GPUI Kit. Read the [frame compositing specification](../../architecture/modules/ui.md#frame-composition-for-video-and-offscreen-previews) and the locked version's `RenderImage::new`, `Window::{on_next_frame, drop_image, has_image_atlas_entry}`.
 - **Files**
 
 | Path | Action | Notes |
@@ -1989,7 +1989,7 @@ pub struct AudioWaveformPlayer { }
 - **Cautions and pitfalls**
   - During playback refresh on the latest frame notification; when paused, accept only the single frame produced by a seek. Pause or close the session and release dynamic images when hidden, when switching away from the tab or when hover ends. Asset preview and node players reuse the same compositing implementation.
 - **Logging**　Log `logging::debug!(action = "media.play" | "media.extract_frame" | "media.frame_analysis")`, without media file paths.
-- **i18n**　Fill in `crates/ui/locales/media.yml`. Add `error.<code>` and `task.stage.<code>` keys for [media events and errors](../modules/media.md#events-and-errors) and the corresponding U14 capabilities, and test that the key sets and parameters of both languages match.
+- **i18n**　Fill in `crates/ui/locales/media.yml`. Add `error.<code>` and `task.stage.<code>` keys for [media events and errors](../../architecture/modules/media.md#events-and-errors) and the corresponding U14 capabilities, and test that the key sets and parameters of both languages match.
 
 | Key | en | zh-CN | Reused legacy key |
 |---|---|---|---|
@@ -2014,7 +2014,7 @@ pub struct AudioWaveformPlayer { }
 ### UI-23 Plugins page and declarative `UiTree` rendering
 
 - **Purpose**　After the `plugins` module and its `app` assembly are delivered, implement the local "Plugins" management page shared by the home page and settings, and the `plugin_ui` renderer that safely renders a plugin's declarative `UiTree` as GPUI Kit components.
-- **Prerequisites**　Wave 4b; the [plugins module specification](../modules/plugins.md) and its `app` assembly have passed acceptance. Read `master:apps/web/src/components/settings/panels/pluginMarket/index.vue`, `master:apps/web/src/components/settings/panels/pluginMarket/pluginConfigDialog.vue` and `master:apps/web/src/components/settings/panels/pluginMarket/skillEditorDialog.vue`.
+- **Prerequisites**　Wave 4b; the [plugins module specification](../../architecture/modules/plugins.md) and its `app` assembly have passed acceptance. Read `master:apps/web/src/components/settings/panels/pluginMarket/index.vue`, `master:apps/web/src/components/settings/panels/pluginMarket/pluginConfigDialog.vue` and `master:apps/web/src/components/settings/panels/pluginMarket/skillEditorDialog.vue`.
 - **Files**
 
 | Path | Action | Notes |
@@ -2066,7 +2066,7 @@ pub fn validate_and_render_ui_tree(
 ### UI-24 FFmpeg and local model settings
 
 - **Purpose**　After `media` and `local-models` and their `app` assembly are delivered, implement the FFmpeg and local model management UI under the settings "Plugins" tab, plus the live local model status at the bottom of the home sidebar and the voice input microphone entry.
-- **Prerequisites**　Wave 4b; [media](../modules/media.md) and [local-models](../modules/local-models.md) and their `app` assembly have passed acceptance. Read `master:apps/web/src/components/settings/panels/pluginMarket/ffmpeg.vue` and `master:apps/web/src/components/settings/panels/pluginMarket/localModels.vue`.
+- **Prerequisites**　Wave 4b; [media](../../architecture/modules/media.md) and [local-models](../../architecture/modules/local-models.md) and their `app` assembly have passed acceptance. Read `master:apps/web/src/components/settings/panels/pluginMarket/ffmpeg.vue` and `master:apps/web/src/components/settings/panels/pluginMarket/localModels.vue`.
 - **Files**
 
 | Path | Action | Notes |
@@ -2113,7 +2113,7 @@ pub struct LocalModelsSettingsTab { }
 ### UI-25a Panorama, lighting and multi-angle offscreen preview
 
 - **Purpose**　Wire interactive offscreen preview and panorama framing into the image node tool entries, ensuring the original image can still be viewed without a GPU.
-- **Prerequisites**　Waves 4b, `UI-F` and [app U15](app.md#u15-offscreen-scene-preview-and-framing). Read `master:packages/nodes/imageNode/src/{imagePanorama.ts,imageLighting.ts,imageMultiAngle.ts,usePanoramaCapture.ts}` and [scene](../modules/scene.md#device-and-preview-readback).
+- **Prerequisites**　Waves 4b, `UI-F` and [app U15](app.md#u15-offscreen-scene-preview-and-framing). Read `master:packages/nodes/imageNode/src/{imagePanorama.ts,imageLighting.ts,imageMultiAngle.ts,usePanoramaCapture.ts}` and [scene](../../architecture/modules/scene.md#device-and-preview-readback).
 - **Files**
 
 | Path | Action | Notes |
@@ -2130,7 +2130,7 @@ pub struct LocalModelsSettingsTab { }
   3. Capture calls `start_scene_capture`, showing progress and cancellation. Refresh nodes only after `app` completes file publication and the canvas batch; dimensions and counts are decided by the capture contract. When a GPU is unavailable, keep the original image, current parameters and scene data.
 - **Cautions and pitfalls**　Preview is read-only. Saving control changes and capture go through the existing canvas edit and new task interfaces respectively. The CPU frame path is used; Previz window state is irrelevant to this task.
 - **Logging**　Log the stable code of preview degradation and the capture elapsed time. Frame counts are `trace`, without logging pixels, paths or prompts.
-- **i18n**　`scene.gpu_unavailable` (en: 3D preview is unavailable on this GPU., zh-CN: 当前 GPU 无法提供 3D 预览。); `scene.capture` (en: Capture views, zh-CN: 截取视角); reuse the existing panorama, lighting and camera entries. Cover the [scene stable codes](../modules/scene.md#events-and-errors) in `scene.yml` and test that both languages match.
+- **i18n**　`scene.gpu_unavailable` (en: 3D preview is unavailable on this GPU., zh-CN: 当前 GPU 无法提供 3D 预览。); `scene.capture` (en: Capture views, zh-CN: 截取视角); reuse the existing panorama, lighting and camera entries. Cover the [scene stable codes](../../architecture/modules/scene.md#events-and-errors) in `scene.yml` and test that both languages match.
 - **Tests**　Verify the request shapes of the three tools, that rapid adjustments keep only the latest pending parameters, that late frames do not overwrite a new source, that shrinking or hiding cancels immediately, that busy and missing-frame states keep the previous frame, that an unavailable GPU keeps the original image, and that a successful capture refreshes the target canvas while a cancel adds no nodes.
 - **Completion conditions**　`cargo test -p ui --test scene_preview --locked` is fully green. Verify the three preview types, continuous adjustments and capture in a real window, and record resource usage per [real window performance](../../../issues/ui-real-window-performance.md).
 
@@ -2139,7 +2139,7 @@ pub struct LocalModelsSettingsTab { }
 ### UI-25b Previz entry
 
 - **Purpose**　Complete the launch, scene management and export integration of the real Previz editor from the home page and canvas, preserving legacy scenes and references.
-- **Prerequisites**　Wave 4b and [app U16](app.md#u16-previz-sessions-and-canvas-assembly). The Bevy companion program is accepted per the [Previz specification](../modules/previz.md#process-and-window). Read `createScene`, `renameScene` and `generate` in the legacy home page and `sceneFilePath`, `openEditor` and `writeSceneText` in the legacy scene node on `master`.
+- **Prerequisites**　Wave 4b and [app U16](app.md#u16-previz-sessions-and-canvas-assembly). The Bevy companion program is accepted per the [Previz specification](../../architecture/modules/previz.md#process-and-window). Read `createScene`, `renameScene` and `generate` in the legacy home page and `sceneFilePath`, `openEditor` and `writeSceneText` in the legacy scene node on `master`.
 - **Files**
 
 | Path | Action | Notes |
@@ -2156,7 +2156,7 @@ pub struct LocalModelsSettingsTab { }
   3. Subscribe to export task state. Distinguish previz MP4, shot table and storyboard results per U16, and refresh the original canvas only when the real task succeeds. Do not write old export results into a new canvas when switching projects; cancellations and abnormalities keep the draft.
 - **Cautions and pitfalls**　`ui` does not start Bevy and does not directly operate scene files and assets. When no companion program is available, show only a capability hint and do not count the degraded state as delivered.
 - **Logging**　Log entries, stable error codes, task identifiers and elapsed times. No scene paths, dialogue or prompts.
-- **i18n**　`home.previz.open_editor` (en: Open scene editor, zh-CN: 打开场景编辑器); `home.previz.unavailable` (en: The scene editor is unavailable., zh-CN: 场景编辑器暂不可用。); scene validation, save and export failures are mapped per [previz stable codes](../modules/previz.md#events-and-errors), kept in sync in both languages and parameters in `home.yml`.
+- **i18n**　`home.previz.open_editor` (en: Open scene editor, zh-CN: 打开场景编辑器); `home.previz.unavailable` (en: The scene editor is unavailable., zh-CN: 场景编辑器暂不可用。); scene validation, save and export failures are mapped per [previz stable codes](../../architecture/modules/previz.md#events-and-errors), kept in sync in both languages and parameters in `home.yml`.
 - **Tests**　Verify creation parameters, non-empty directory errors, registration removal preserving files, focusing an existing session, process failure and retry, export cancellation and original canvas ownership.
 - **Completion conditions**　`cargo test -p ui --test previz --locked` is fully green; the real companion program completes opening a legacy scene, saving, exporting to the specified canvas and process reclamation on all three platforms. When evidence for a target platform is missing, record it per [platform and release acceptance](../../../issues/ui-platform-verification.md).
 
@@ -2165,7 +2165,7 @@ pub struct LocalModelsSettingsTab { }
 ### UI-26 Native menus, window state, single instance, protocol links and the packaging/update UI
 
 - **Purpose**　Complete the native desktop integration: a cross-platform native menu bar (strictly `cx.set_menus` after `cx.bind_keys`), window geometry restoration and off-screen clamping, the close-unsaved prompt, single instance and `openflow://` cold/warm start queueing, and the app update UI per installation channel. Release scripts and signed artifacts are tracked by [release acceptance](../../../issues/ui-platform-verification.md).
-- **Prerequisites**　Wave 4b; first resolve the single-instance IPC choice in [UI specification open questions](../modules/ui.md#open-questions). Read `master:apps/desktop/src/{index.ts,protocol.ts}` and [migration plan §3.2](../MIGRATION_PLAN.md#32-distribution-and-legacy-data-directories).
+- **Prerequisites**　Wave 4b; first resolve the single-instance IPC choice in [UI specification open questions](../../architecture/modules/ui.md#open-questions). Read `master:apps/desktop/src/{index.ts,protocol.ts}` and [migration plan §3.2](../MIGRATION_PLAN.md#32-distribution-and-legacy-data-directories).
 - **Files**
 
 | Path | Action | Notes |
@@ -2272,7 +2272,7 @@ cargo run -p ui --release --example chat_bench -- --chars 1000000 --rate 6000 --
 git diff --check
 ```
 
-Completion conditions checklist (corresponding to [migration rules › Completion conditions](../AGENTS.md#completion-conditions-delivered-in-isolation) and [ui specification › Acceptance and tests](../modules/ui.md#acceptance-and-tests)):
+Completion conditions checklist (corresponding to [migration rules › Completion conditions](../AGENTS.md#completion-conditions-delivered-in-isolation) and [ui specification › Acceptance and tests](../../architecture/modules/ui.md#acceptance-and-tests)):
 
 | Acceptance dimension | Proving command or test |
 |---|---|
@@ -2288,4 +2288,4 @@ Completion conditions checklist (corresponding to [migration rules › Completio
 
 ## 8. Open questions
 
-This task specification does not repeat open design questions; pending items for the app store, API key storage, `cargo-packager` update artifacts and 3D texture sharing are maintained by [ui module specification › Open questions](../modules/ui.md#open-questions).
+This task specification does not repeat open design questions; pending items for the app store, API key storage, `cargo-packager` update artifacts and 3D texture sharing are maintained by [ui module specification › Open questions](../../architecture/modules/ui.md#open-questions).

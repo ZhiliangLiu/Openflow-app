@@ -1,0 +1,187 @@
+# AI Assistant, Skills, and Templates
+
+Openflow integrates a project-aware **AI assistant** directly into the Workspace right panel alongside reusable **Skills**, **Templates**, persistent **Memory**, **Background tasks**, and scheduled **Automations**.
+
+## The Assistant Panel
+
+Open the `Assistant` tab in the Workspace right panel (`Cmd/Ctrl+J` toggles the panel). On an empty session, starter suggestions help you begin immediately (`Write the opening shot for the current scene`, `Break this scene into a shot list`, `Check the story for plot holes`).
+
+> **[Screenshot Placeholder: `assistant-panel`]**
+>
+> - **Target path:** `docs/user-guide/assets/screenshots/en/assistant-panel.png`
+> - **Capture method:** Live app capture (1280×800 light mode, Workspace right panel focused on the Assistant tab showing an active conversation, `@` mention chip in the composer, model/reasoning selector, and Plan/Send controls)
+> - **What to show:** The Workspace right panel Assistant tab with a live conversation turn, an inline `@` mention chip in the composer, model and reasoning level selector, and header controls (New chat, Branch conversation, Compact context, Conversation history, Automations).
+> - **Replace this block with:** `![AI Assistant Panel with @ Mention Chip and Composer](../assets/screenshots/en/assistant-panel.png)`
+
+### Model and Reasoning Level Selector
+
+In the Assistant composer footer, choose `Default model` (configured in `Settings`) or override it with any connected text provider/model for the current conversation.
+
+For models that support extended reasoning (`Long thinking`), choose a reasoning level:
+
+| Level | UI Label |
+| :--- | :--- |
+| Off | `Reasoning off` |
+| Minimal | `Minimal reasoning` |
+| Low | `Low reasoning` |
+| Medium | `Medium reasoning` |
+| High | `High reasoning` |
+| Extra High | `Extra high reasoning` |
+| Maximum | `Maximum reasoning` |
+
+Active reasoning blocks show elapsed duration (`Thinking · N s` / `Thought for N s`) and can be collapsed or expanded.
+
+### Composer: `@` Mentions, `/` Skills, Context Chips, and Attachments
+
+The composer (`Continue… @ to mention nodes or files, / for skills`) supports rich structured context:
+
+- **`@` mentions (`Insert mention`)**: Reference `Project references` (entities, variants, documents, generation nodes) or `Browse context` across `Templates`, `Canvases` (`Current canvas`, `Other canvases`), and `Assets` (`Global assets`). Selected mentions appear as removable chips (`Remove <label>`).
+- **`/` skills**: Type `/` to invoke any built-in or project skill directly in the turn.
+- **Attachments**: Attach up to **20** files per message.
+- **Context gauge**: Displays current token usage (`Context N% of used/limit tokens`). Click `Jump to latest` to scroll back to the bottom of a long stream, or `Stop` to interrupt an active run.
+
+### Message Queue, Branching, Editing, and Compaction
+
+- **Message queue (`Steer` vs `Queue` / Follow-up)**: While the Assistant is actively running, you can submit another message as `Steer` (immediately redirects the in-flight turn) or `Queue` (queues a follow-up turn to run automatically once the current turn completes).
+- **Conversation controls**: Start a `New chat`, open `Conversation history` (past sessions may show `Readonly` if archived; delete with confirmation), copy messages (`Copy`), resend or delete messages, or click `Branch conversation` to fork the conversation from the current point and explore an alternate creative direction.
+- **Session compaction (`Compact context`)**: Summarizes older turns into a compact checkpoint when approaching the model's context limit while preserving essential project decisions.
+
+## Plan Mode and Goal Mode
+
+- **`Plan` Mode**: Toggle `Plan` in the Assistant to have the Assistant draft a structured execution plan before touching project files. When the plan is ready, a **Plan review** card appears with three choices:
+  - `Discuss`: Ask questions or debate trade-offs before changing the plan.
+  - `Keep planning`: Revise and refine the plan further.
+  - `Approve & run`: Execute the approved plan.
+- **Goal Mode**: Enables autonomous multi-round execution toward a multi-step creative objective (such as building entities, drafting shot tables, and wiring generation nodes), pausing automatically for any required approvals or user questions.
+
+## Approvals, Sandbox, and Interactive Questions
+
+Sensitive or cost-bearing actions pause execution and present an inline **Approval card** (which also surfaces under `Needs attention` on `Home`):
+
+| Approval Category | Prompt / Safeguard |
+| :--- | :--- |
+| MCP & external runtimes | `Allow launching the configured MCP process?`, `Allow a non-loopback HTTP connection?`, `Install this MCP bundle?`, `Remove this MCP bundle?`, `Probe the configured runtime?` |
+| Shell commands | `Run the requested command?` — shows the `Working directory` and `Reason`. On macOS, commands run inside the **macOS Seatbelt** sandbox by default; any unsandboxed command is explicitly flagged `Runs without sandbox`. |
+| File patches | `Approval needed · Modify N files` / `Apply the requested patch?` — previews affected files before applying. |
+| Generation cost | `Approve this generation cost?` — confirms estimated media spend before dispatching paid provider calls. |
+
+Every approval card offers `Approve`, `Reject`, or `Abort` (timed-out requests display `Expired`). Use `Node tool permissions…` in the Assistant menu to review tool permissions.
+
+When the Assistant needs a creative decision or clarification, it displays **The Assistant needs your input** with structured options or free-text fields and `Submit answer` / `Skip` actions.
+
+## Subagents and Teams (`storyboardTeam`)
+
+The Assistant can delegate specialized work to isolated **subagents**—when inspecting a subagent transcript, click `Back to parent Assistant` to return to the main thread.
+
+Openflow ships with the built-in **`storyboardTeam` (`Storyboard Team`)** multi-agent team:
+
+| Role | Responsibility |
+| :--- | :--- |
+| `director` (entry) | Defines creative boundaries, assigns writing and review tasks, delegates to `writer` and `reviewer`, and delivers a unified written storyboard plan. |
+| `writer` | Drafts the structured written storyboard from the plot, characters, and duration constraints. |
+| `reviewer` | Audits the storyboard against shared continuity rules (`continuity.md`) and story constraints before final handoff. |
+
+## Skills Tab
+
+Open the `Skills` tab in the Workspace left panel to inspect the skills available to the Assistant:
+
+| Skill Display Name | Skill ID | Purpose |
+| :--- | :--- | :--- |
+| `Video production workflow` | `workflow` | End-to-end production workflow from rough idea, novel, or script to asset sheets, storyboards, and video delivery |
+| `Asset design` | `asset-design` | Extracts, defines, and maintains reusable `entities/*.xml` assets, variants, and reference sheet nodes |
+| `Storyboard and shot design` | `storyboard-shot` | Breaks confirmed scripts into structured `docs/*.md` shot tables and materializes shot generation nodes |
+| `Video prompt syntax` | `video-prompting` | Applies model-specific video prompt structure and optical/physics constraints (including Seedance and MiniMax H3 formats) |
+| `Project migration guide` | `project-migration` | Guides supervised migration from a read-only legacy V1 project into a validated V2 semantic project |
+
+Openflow also supports **Protocol skills**—standardized skill packages stored in your workspace or global configuration that extend the Assistant with custom workflows and references.
+
+## Templates Tab
+
+Open the `Templates` tab in the Workspace left panel to browse reusable writing and prompt templates, filtered by kind (`All`, `Drafting`, `Fragment`) and search text (`Filter templates`).
+
+> **[Screenshot Placeholder: `templates-tab-preview`]**
+>
+> - **Target path:** `docs/user-guide/assets/screenshots/en/templates-tab-preview.png`
+> - **Capture method:** Live app capture (1280×800 light mode, Workspace left panel focused on the Templates tab with a template selected and `TemplatePreviewPanel` open showing Attach to chat, Copy & edit locally, and template body)
+> - **What to show:** The Workspace left panel Templates tab showing the Filter templates bar, All / Drafting / Fragment filter pills, Drafting templates and Fragment templates groups with scope badges, and the TemplatePreviewPanel open beside it.
+> - **Replace this block with:** `![Templates Tab and Template Preview Panel](../assets/screenshots/en/templates-tab-preview.png)`
+
+### Template Kinds and Scopes
+
+- **Kinds**:
+  - `Drafting` (`Drafting templates`): Full structural skeletons for entity descriptions, scripts, and storyboard tables.
+  - `Fragment` (`Fragment templates`): Reusable prompt blocks (framing, lighting, portrait, turnaround sheets) composed into generation prompts.
+- **Scopes**: `Built-in` (shipped with Openflow), `Global` (shared across all your projects), and `Project` (customized inside the current project).
+
+### Template Preview Panel (`TemplatePreviewPanel`)
+
+Select any template to open the `Template` preview pane with four actions:
+
+- `Attach to chat`: Inserts the template into the Assistant composer as a context reference.
+- `Edit in editor`: Opens a writable `Global` or `Project` template in your local text editor.
+- `Copy & edit locally`: Copies a read-only `Built-in` template to a writable local copy and opens it in your editor.
+- `Open in workspace`: Opens a project-scoped template directly inside the Openflow Document Editor.
+
+### All 14 Built-In Templates
+
+| Template Name | Kind | Path | Purpose |
+| :--- | :--- | :--- | :--- |
+| `Character profile` | `Drafting` | `character/profile.md` | Structured realistic character appearance and personality skeleton for entity `<desc>` |
+| `Character variant state` | `Drafting` | `character/variant-state.md` | Delta skeleton for costume, age, or injury variants of an existing character |
+| `Script scene` | `Drafting` | `doc/script-scene.md` | Standard screenplay scene format with visible actions and dialogue |
+| `Storyboard table` | `Drafting` | `doc/storyboard-table.md` | Structured shot breakdown table for `docs/*.md` |
+| `Location scene design` | `Drafting` | `location/scene-design.md` | Spatial layout, architecture, materials, and lighting skeleton for location entities |
+| `Prop design` | `Drafting` | `prop/design.md` | Shape, scale, material, and marking skeleton for story-critical prop entities |
+| `Global art direction` | `Drafting` | `style/art-direction.md` | Project-wide visual style skeleton for style entities |
+| `Voice profile` | `Drafting` | `voice/profile.md` | Speaker timbre, pacing, and delivery skeleton for voice entities |
+| `Location establishing shot` | `Fragment` | `framing/location-establishing.md` | 3/4 wide spatial establishing view preset for empty location reference images |
+| `Cinematic mood lighting` | `Fragment` | `lighting/cinematic-mood.md` | Directional key and rim lighting preset for narrative keyframes |
+| `Studio neutral lighting` | `Fragment` | `lighting/studio-neutral.md` | Even, color-accurate studio softbox lighting preset for asset references |
+| `Front portrait close-up` | `Fragment` | `portrait/front-closeup.md` | Clean front-facing head portrait framing preset for character reference images |
+| `Character turnaround sheet` | `Fragment` | `sheet/character-turnaround.md` | Horizontal four-view character reference sheet preset |
+| `Prop 2x2 reference sheet` | `Fragment` | `sheet/prop-2x2.md` | 2×2 multi-angle prop reference sheet preset |
+
+## Project and Global Memory
+
+The Assistant maintains persistent **Memory** entries at two scopes:
+
+- **Project Memory**: Stores project-specific continuity decisions, naming conventions, and creative rules scoped strictly to the active project.
+- **Global Memory**: Stores your cross-project preferences (such as default writing tone, prompt language, or preferred workflow habits) shared across workspaces.
+
+Relevant memory summaries are indexed automatically into new Assistant sessions so you do not have to repeat standing instructions.
+
+## Background Tasks (`Background tasks`)
+
+Click `Tasks` in the bottom status bar to open the **Background tasks** center (`TaskCenter`).
+
+> **[Screenshot Placeholder: `task-center`]**
+>
+> - **Target path:** `docs/user-guide/assets/screenshots/en/task-center.png`
+> - **Capture method:** `cargo run -p ui --example ui_snapshot -- --overlays task-center --locale en --modes light --size 1280x800`
+> - **What to show:** The Background tasks overlay showing active, queued, completed, and review-needed jobs (Image generation, Video generation, Canvas run, Assistant run) with progress states and Resume / Retry / Open result actions.
+> - **Replace this block with:** `![Background Tasks Center](../assets/screenshots/en/task-center.png)`
+
+`Background tasks` tracks every asynchronous job across Openflow: `Image generation`, `Video generation`, `Audio generation`, `Canvas run`, `Assistant run`, `Asset import`, `Project export`, `Project clone`, `Project search`, `Project replace`, `Price estimate`, `Provider setup`, and `App update`.
+
+- **States**: `Queued` (with queue position), `Running`, `Completed`, `Failed`, `Cancelled`, `Interrupted`, and `Result needs review`.
+- **Safe recovery**:
+  - `Resume`: For interrupted or `Result needs review` generation jobs, checks the provider for an already-submitted result without resubmitting or double-charging (`The request may already be submitted. Resume checks the provider without resubmitting.`).
+  - `Retry`: Re-runs a failed task.
+  - `Open result`: Opens the completed media output directly in the viewer.
+
+## Automations
+
+Click `Automations` in the Assistant panel header to configure scheduled Assistant runs for a project. Each automation combines a prompt with one of four schedule types:
+
+| Schedule Type | Behavior |
+| :--- | :--- |
+| **Once** | Executes once at a specific scheduled date and time. |
+| **Interval** | Repeats on a fixed time interval. |
+| **Daily** | Runs once per day at a configured local time and timezone. |
+| **Weekly** | Runs on selected days of the week at a configured local time and timezone. |
+
+From the `Automations` sheet, you can create, edit, manually trigger, pause, resume, cancel an active run, or delete any scheduled automation.
+
+---
+
+[← Previous: Documents and Scripts](05-documents-and-scripts.md) | [Index](README.md) | [Next: Creative Studio Workflows →](07-creative-studio-workflows.md)

@@ -62,7 +62,7 @@ External file drag-in, drag-out, and media-related targets are in [Media Present
 
 | Item | Rule |
 | --- | --- |
-| Scope | XML, Markdown and canvas changes inside a project share one session-level undo stack ([rules](../migration/modules/project-model.md#project-transactions-wal-and-session-undo)). While focus is inside a text editor, `Cmd/Ctrl+Z` undoes only that editor's own history (including IME composition); after focus leaves, that text edit counts as one step in the project stack. Controls outside the project (settings, dialog input fields) keep their own local history. |
+| Scope | XML, Markdown and canvas changes inside a project share one session-level undo stack ([rules](../architecture/modules/project-model.md#project-transactions-wal-and-session-undo)). While focus is inside a text editor, `Cmd/Ctrl+Z` undoes only that editor's own history (including IME composition); after focus leaves, that text edit counts as one step in the project stack. Controls outside the project (settings, dialog input fields) keep their own local history. |
 | Shortcuts | `Cmd/Ctrl+Z` undo; `Cmd/Ctrl+Shift+Z` redo; Windows / Linux additionally `Ctrl+Y` |
 | Menu label | States the action to be undone: "撤销 删除 3 个节点" (Undo delete 3 nodes); when not undoable, shows "无法撤销" (Can't undo) and is disabled |
 | Grouping | One user intent is one step: a node drag, a bulk delete, a "create and attach"; all file changes within one AI assistant turn merge into one step. |
@@ -216,7 +216,7 @@ A status dot and a count badge never appear on the same object at once; the conc
 | Category mark | 6 px `category()` color dot + text | Asset types, node types; never a full block of category-color background |
 | Link Chip | Same as mention Chip, hover `state.hover` | References to project objects in AI replies |
 
-Filter tags show at most three per row; the rest collapse to "+N" and expand in a Tooltip. Reference Chips in the editor and chat wrap naturally in document order, keeping every source range visible and selectable; behavior in [Reference sources and UI presentation](../migration/modules/project-model.md#reference-source-and-interface-presentation).
+Filter tags show at most three per row; the rest collapse to "+N" and expand in a Tooltip. Reference Chips in the editor and chat wrap naturally in document order, keeping every source range visible and selectable; behavior in [Reference sources and UI presentation](../architecture/modules/project-model.md#reference-source-and-interface-presentation).
 
 ## Identity Marks
 

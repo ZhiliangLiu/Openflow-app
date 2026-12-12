@@ -1,0 +1,161 @@
+# Canvas and Generation
+
+The Openflow Canvas is an infinite, pure-view visual workspace stored in `canvases/*.json`. It projects your project's semantic entities, documents, and generation nodes into a spatial graph where connections stay synchronized with your recipes and prompts.
+
+## Pure-View Canvas and Viewport Navigation
+
+Because `canvases/*.json` stores only visual layout, card placement, notes, groups, and viewport state, removing a card from the canvas (`Remove from canvas` or `Delete`/`Backspace`) only unmounts it from that canvas view—the underlying entity (`entities/*.xml`), generation node (`nodes/*.xml`), or document (`docs/*.md`) remains intact on disk.
+
+> **[Screenshot Placeholder: `semantic-canvas`]**
+>
+> - **Target path:** `docs/user-guide/assets/screenshots/en/semantic-canvas.png`
+> - **Capture method:** `cargo run -p ui --example ui_snapshot -- --routes semantic-canvas --locale en --modes light --size 1280x800`
+> - **What to show:** The Semantic Canvas in light mode at 1280×800 showing mounted entity reference cards, generation nodes with freshness badges, projected Input and Prompt edges, and the bottom canvas controls and Run Bar.
+> - **Replace this block with:** `![Openflow Semantic Canvas](../assets/screenshots/en/semantic-canvas.png)`
+
+### Navigation Controls
+
+| Interaction | Behavior |
+| :--- | :--- |
+| Select / Marquee | Click a card to select it, or drag across empty canvas space to marquee-select multiple cards (`N selected`). |
+| Pan | Hold `Space` and drag, or use middle-mouse / trackpad pan to move across the infinite canvas. |
+| Zoom (`0.2x`–`8.0x`) | Scroll or pinch to zoom continuously from **0.2x** (macro overview) to **8.0x** (close inspection). |
+| Level of Detail (LOD) | At low zoom levels, cards automatically simplify visual chrome so large graphs stay fast and legible. |
+| Grid Snap | Optional grid snapping aligns dragged cards cleanly on spatial coordinates. |
+| Minimap | Displays a bird's-eye overview of all mounted cards and the active viewport rectangle for rapid panning. |
+| Auto-Layout (`Arrange on canvas`) | Automatically arranges selected or mounted cards in **Horizontal**, **Vertical**, or **Grid** layouts. |
+
+## Canvas Node Types
+
+Press `Tab` or click `Add node` to open the node creation menu, or drag any entity, document, or node from the `Library` tab onto the canvas.
+
+> **[Screenshot Placeholder: `canvas-add-node-menu`]**
+>
+> - **Target path:** `docs/user-guide/assets/screenshots/en/canvas-add-node-menu.png`
+> - **Capture method:** `cargo run -p ui --example ui_snapshot -- --overlays canvas-add-node-menu --locale en --modes light --size 1280x800`
+> - **What to show:** The Canvas Add node menu open on the canvas displaying options for entities, Reference/Media/Note/Group/Previz cards, and Text, Image, Video, and Audio generation nodes.
+> - **Replace this block with:** `![Canvas Add Node Menu](../assets/screenshots/en/canvas-add-node-menu.png)`
+
+| Card / Node Type | Description |
+| :--- | :--- |
+| `Reference` | Mounts an existing project entity, document, or node onto the canvas without duplicating its source file. A reference card resolves only within its source project. |
+| `Media` | Displays a standalone imported image or media file. Dragging an image file from your OS onto the canvas opens `Image drop actions`, letting you create either a `Media node` or `New entity from image`. |
+| `Note` | Freeform canvas sticky note for director remarks, checklists, or section callouts. |
+| `Group` | Visual frame that groups related cards together (`Group` from the context menu). |
+| `Previz` | Scene/previz card mounted on the canvas for blocking and shot layout (full interactive scene editing on the card is not yet available). |
+| `Text generation` | Generates text (scripts, shot breakdowns, prompt expansions) using a configured text provider and model. |
+| `Image generation` | Generates still images (portraits, turnarounds, keyframes, concept art) from prompts and visual input slots. |
+| `Video generation` | Generates video clips from prompts, start/end frames, reference images, control maps, or reference audio/video. |
+| `Audio generation` | Generates audio in three modes: **Text-to-Speech (`tts`)**, **Music (`music`)**, and **Sound Effect (`sfx`)**. |
+
+## Automatic Edge Projection and Typed Input Roles
+
+Openflow does not maintain fragile manual-only wiring that drifts out of sync with your prompts. Instead, canvas edges are projected automatically from two sources inside each generation node (`nodes/*.xml`):
+
+- **`Input` edges**: Projected from explicit `<inputs>` role bindings on the generation node. Dragging a card onto a generation node lets you choose an accepting input role (or replace an existing single-slot binding).
+- **`Prompt` edges**: Projected automatically from `@{...}` references written inside the node's prompt text. Prompt edges are read-only on the canvas (`Prompt links are changed in the prompt editor.`), and dropping a card onto a node can also offer `Append this reference to the prompt`.
+
+### The 14 Typed `InputRole` Slots
+
+| UI Label | XML Role ID | Typical Use |
+| :--- | :--- | :--- |
+| `First frame` | `first-frame` | Starting keyframe image for image-to-video or shot continuation |
+| `Last frame` | `last-frame` | Ending keyframe image for start-to-end video interpolation |
+| `Reference image` | `reference-image` | Character, prop, or location visual anchor image |
+| `Style reference` | `style-reference` | Art direction or look-development image |
+| `Inpaint mask` | `inpaint-mask` | Binary/alpha mask defining the region to regenerate |
+| `Depth control` | `control-depth` | Depth map guiding spatial composition |
+| `Pose control` | `control-pose` | Skeleton or pose guide constraining character posture |
+| `Reference video` | `reference-video` | Motion, camera, or video-to-video source clip |
+| `Voice reference` | `voice-reference` | Speaker timbre sample for voice cloning or TTS |
+| `Audio reference` | `audio-reference` | General audio conditioning clip |
+| `Background audio` | `background-audio` | Ambience or score track layered under generation |
+| `Lip-sync audio` | `lip-sync-audio` | Dialogue track driving facial lip synchronization |
+| `System context` | `system-context` | System-level instructions or document context for text generation |
+| `Attachment` | `attachment` | General file or media attachment passed to a model |
+
+## Generation Recipe Editor (`Inspector`)
+
+Selecting a generation node opens the **Generation recipe** editor in the right-panel `Inspector`:
+
+- **`Provider` and `Model`**: Select the target provider and model. Changing the model automatically rechecks all parameters against the new model's schema and highlights any unsupported fields (`Not accepted by this model`) with a one-click `Remove incompatible parameters` fix.
+- **`Parameters`**: Generated dynamically from the selected model's schema, displaying `required` markers, `default` values, allowed enums (`one of`), numeric `range`, and character limits (`up to N characters`).
+- **`Prompt`**: Supports live `@` autocomplete for project entities, variants, nodes, documents, and `#selectors`.
+- **`Preview compiled result`**: Compiles the recipe without spending credits, showing the deterministic recipe fingerprint, number of bound slots, and whether media inputs are `content bound`, `content not yet bound`, or `Waiting for media facts`.
+- **`Apply recipe` (`Cmd/Ctrl+Enter`)**: Writes the updated recipe file atomically to `nodes/*.xml`.
+
+## Run Bar and Candidate Takes
+
+The **Generation run** bar coordinates planning, pricing, execution, and take selection across single nodes or entire upstream/downstream DAGs.
+
+> **[Screenshot Placeholder: `semantic-generation`]**
+>
+> - **Target path:** `docs/user-guide/assets/screenshots/en/semantic-generation.png`
+> - **Capture method:** `cargo run -p ui --example ui_snapshot -- --routes semantic-generation --locale en --modes light --size 1280x800`
+> - **What to show:** A generation node selected on the semantic canvas with the Generation recipe editor open in the Inspector, the Generation run bar showing planned layers and Automatic cascade / Step with gate buttons, and Candidate takes strip visible.
+> - **Replace this block with:** `![Generation Recipe, Run Bar, and Candidate Takes](../assets/screenshots/en/semantic-generation.png)`
+
+### Planning and Execution Modes
+
+1. Select one or more target generation nodes and click `Plan run`.
+2. Openflow collects required upstream prerequisites, groups nodes into topological layers (`Layer N · M nodes`), reports skipped nodes (`Skipped: reuse the current output`, `Skipped: locked`, `Skipped: output is up to date`), and summarizes estimated costs (`quoted` vs `unknown`, or `Waiting for upstream`).
+3. Choose an execution mode:
+   - **`Automatic cascade`**: Runs every planned layer sequentially without pausing until all targets finish.
+   - **`Step with gate`**: Pauses after each layer completes (`Layer N finished. Choose takes, then continue.`) so you can inspect and adopt candidate takes before clicking `Continue` to feed those adopted outputs into the next layer.
+
+If a provider's live price changes between planning and execution (`Price changed`: `The actual price differs from the plan`), the Run Bar pauses and asks you to click `Accept new price` or `Cancel run`.
+
+### Adopting Takes (`Candidate takes`)
+
+Every generation run stores its outputs in the node's **Candidate takes** strip (`CandidateStrip`):
+
+- Preview image, video, or audio takes with resolution and duration metadata.
+- Click `Adopt` to promote a take to the node's active `#output` (undoable via `Undo`).
+- If the recipe or an upstream input changed after a take was generated, Openflow warns you and offers `Adopt anyway`, marking the result `Stale`.
+- Superseded and unadopted takes move to `Trash` with 7-day retention (`N days left in trash`).
+
+## Node Freshness Statuses
+
+Every generation node displays one of seven freshness badges derived from its recipe fingerprint, upstream inputs, and lock state:
+
+| Status Badge | Meaning |
+| :--- | :--- |
+| `Up to date` | The adopted output matches the current recipe and all upstream inputs. Skipped during cascade runs. |
+| `Stale` | The recipe, prompt, parameters, or an upstream dependency changed after the adopted output was created (`The recipe changed; the old result can still be previewed`). |
+| `Unverified result` | An output exists on disk, but its provenance fingerprint has not been verified against the current recipe. |
+| `No result yet` | The node has not produced an adopted output yet. |
+| `Waiting for media facts` | A referenced video or media file is still being probed for metadata or frame extraction before compilation can finish. |
+| `Needs a fix` | The recipe has a blocking diagnostic (missing required parameter, broken reference, or incompatible model field). |
+| `Locked` | Explicitly locked by you; protected from cascade runs (`Protected by lock — skipped in cascade run`) and AI inline edits. |
+
+## Context Menu, Clipboard, and Inline AI Prompt (`Cmd/Ctrl+K`)
+
+Right-click any canvas card or multi-selection to open the canvas context menu:
+
+- `Copy address`: Copies the `@{...}` semantic reference address(es) to your clipboard.
+- `Arrange on canvas`: Applies Horizontal, Vertical, or Grid auto-layout.
+- `Group`: Wraps the selection in a `Group` frame.
+- `Remove from canvas`: Unmounts the selected card(s) from the current canvas view.
+
+> **[Screenshot Placeholder: `canvas-context-menu`]**
+>
+> - **Target path:** `docs/user-guide/assets/screenshots/en/canvas-context-menu.png`
+> - **Capture method:** `cargo run -p ui --example ui_snapshot -- --overlays canvas-context-menu --locale en --modes light --size 1280x800`
+> - **What to show:** The right-click context menu open over a selected canvas card showing Copy address, Arrange on canvas, Group, and Remove from canvas actions.
+> - **Replace this block with:** `![Canvas Context Menu](../assets/screenshots/en/canvas-context-menu.png)`
+
+### Clipboard and Undo/Redo
+
+- `Cmd/Ctrl+C` and `Cmd/Ctrl+V`: Copy and paste selected canvas cards.
+- `Cmd/Ctrl+Z` and `Cmd/Ctrl+Shift+Z` (or `Ctrl+Y`): Undo and redo canvas edits.
+
+### Canvas Inline AI Prompt (`Cmd/Ctrl+K`)
+
+Select one or more canvas nodes and press `Cmd/Ctrl+K` (while focus is on the Workspace canvas) to open the **Canvas Inline AI Prompt** bar (`Edit selected nodes with AI (Cmd/Ctrl+K)…`).
+
+- Type a natural-language edit instruction (for example, *"Shift all selected shots to warm sunset rim lighting"* or *"Tighten camera framing to medium close-up"*) and press `Enter` to send the targeted edit to the AI Assistant.
+- Locked nodes are automatically respected and excluded from edits; if every selected node is locked, Openflow alerts `All selected nodes are locked and protected from edits`.
+
+---
+
+[← Previous: Semantic Library and Entities](03-semantic-library-and-entities.md) | [Index](README.md) | [Next: Documents and Scripts →](05-documents-and-scripts.md)

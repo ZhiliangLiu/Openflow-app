@@ -4,7 +4,7 @@ Module: agent
 
 ## Background
 
-The old version, `master:apps/server/src/agent/runtime/automations.ts`, reads and writes `agentAutomations.json`, and the module specification requires verifying automation round trips with real old files. The repository has no real sample; `crates/agent/tests/fixtures/agent-automations.json` is synthesized from the old format. Session files written by `master` are not migrated, see the [agent specification](../docs/migration/modules/agent.md#session-files), and are outside this gap.
+The old version, `master:apps/server/src/agent/runtime/automations.ts`, reads and writes `agentAutomations.json`, and the module specification requires verifying automation round trips with real old files. The repository has no real sample; `crates/agent/tests/fixtures/agent-automations.json` is synthesized from the old format. Session files written by `master` are not migrated, see the [agent specification](../docs/architecture/modules/agent.md#session-files), and are outside this gap.
 
 ## Current gap
 
@@ -23,7 +23,7 @@ The tests can prove the format is self-consistent, but cannot prove that an old 
 
 ## Related
 
-- [agent module specification](../docs/migration/modules/agent.md)
+- [agent module specification](../docs/architecture/modules/agent.md)
 - [agent work order](../docs/migration/tasks/agent.md)
 - `crates/agent/tests/fixtures/README.md`
 - `crates/agent/src/automation.rs`

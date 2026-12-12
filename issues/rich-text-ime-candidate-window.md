@@ -24,6 +24,6 @@ Chinese users may see the candidate window drift or appear in the wrong place, a
 
 ## Related
 
-- [rich-text module specification › IME, layout and accessibility](../docs/migration/modules/rich-text.md#ime-layout-and-accessibility)
+- [rich-text module specification › IME, layout and accessibility](../docs/architecture/modules/rich-text.md#ime-layout-and-accessibility)
 - [rich-text work order task 8](../docs/migration/tasks/rich-text.md#task-8-input-methods)
 - [rich-text work order task 12](../docs/migration/tasks/rich-text.md#task-12-examples-manual-acceptance-and-final-acceptance)

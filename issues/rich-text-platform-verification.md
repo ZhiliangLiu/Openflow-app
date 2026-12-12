@@ -24,6 +24,6 @@ Windows/Linux users may be unable to type Chinese, see a misplaced candidate win
 
 ## Related
 
-- [rich-text module specification](../docs/migration/modules/rich-text.md)
+- [rich-text module specification](../docs/architecture/modules/rich-text.md)
 - [rich-text work order task 12](../docs/migration/tasks/rich-text.md#task-12-examples-manual-acceptance-and-final-acceptance)
 - [Editor example](../library/rich-text/examples/editor.rs)

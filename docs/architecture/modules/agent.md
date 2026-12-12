@@ -1,0 +1,836 @@
+# `agent`
+
+> Priority: P1　Owner agent: unassigned　Type: business crate　Location: `crates/agent/`
+
+This spec defines the runtime contract, session file format and module acceptance for `crates/agent/`. The turn loop, tool framework, command and patch tools, context compaction and subagent orchestration are written by Openflow; the macOS Seatbelt policies are taken from OpenAI Codex's (hereafter Codex) Rust implementation and copied per the [Codex source](#codex-source). Session storage, teams, automation, prompts and host ports are written by Openflow. Implementation is in the [agent work order](../../migration/tasks/agent.md).
+
+## Responsibilities
+
+The agent's **runtime**: sessions, context, model stream consumption, tool orchestration, commands and patches, subagents, teams, automation, cancellation. Model requests go through `providers`.
+
+- **Sessions**: create, continue, branch, compact, retry, cancel; sessions use Openflow's JSONL record-log format, see [session files](#session-files).
+- **One conversation turn**: Openflow's turn loop, modeled on Codex: assemble the system prompt, skill catalog and context, call the model, process thinking, text and tool calls until done or interrupted.
+- **Tool orchestration**: tool registry, routing, orchestrator and parallel scheduling, modeled on Codex. Host tools are injected through the `Tool` trait and support authorization, timeouts, cancellation and asking the user.
+- **Todo checklist**: `update_plan` lets the model maintain a visible step list, delivered to the interface with `Checklist` events.
+- **Commands and patches**: `exec_command` and `write_stdin` run commands inside the macOS Seatbelt sandbox, and `apply_patch` modifies workspace files through the `WorkspaceFiles` port. Command and patch approval asks the user each time.
+- **Message queue**: new messages received during a run are divided into "steer" and "followUp" and can be edited, taken back and reassigned. The queue is held by the Openflow layer and delivered at Codex's turn injection points.
+- **Plan mode, goal mode**: plan mode explores read-only and submits a plan; goal mode advances round by round until completion, pause or blockage.
+- **Subagents and teams**: Codex multi-agent v2 spawn, messaging, waiting and interruption; team members map to agent roles; reports, peer messages, remote teams.
+- **Automation**: scheduled tasks (once, interval, daily, weekly), claim-based deduplication, run records.
+- **Run assembly**: each run obtains tools, resolves the model and obtains the execution environment by scope; all through ports.
+- **Temporary sessions**: conversations that exist only in memory and write no session file, used by callers such as `previz`'s AI set dressing.
+- **Events**: emit a unified event stream for `ui` to render.
+
+## master reference
+
+Paths are relative to the repository root; view them with `git show master:<path>`. Event sets, queue semantics, prompts, and the field semantics of teams and automation are checked against `master`. Session files written by `master` (tree JSONL based on `@earendil-works/pi-coding-agent` 0.85.1) are not migrated, see [session files](#session-files).
+
+| Path | Content | Keep | Discard |
+|---|---|---|---|
+| `apps/server/src/agent/runtime/types.ts` | `AgentEvent` union: `plan`, `goal`, `goalRound`, `text`/`thinking` (`blockId`, `delta`, `content`, `done`), `retry`, `compaction`, `tool`, `canvasCall`, `question`, `error`, `session`, `userMessage`, `subAgent`, `subAgentEvent`, `report`, `agentMessage`, `accepted`, `queue`, `stats`, `done`; `AgentSchedule`, `AgentAutomation*`, `AgentGoal`, `AgentMention`, `AgentSubAgent`, `AgentQueue`, `AgentStats`, `AgentContext` | event set and field semantics (`ui` depends on them); the four schedule kinds; goal states `active/paused/completed/blocked`; subagent states `running/completed/error/limited/cancelled/inputRequired` | the form in which `canvasCall` calls back the HTTP bridge (replaced by an `app` port) |
+| `apps/server/src/agent/runtime/sessions.ts` | Active session and run registration, stop, queues (take back, change to steer), commands (plan, goal), subagent updates, user message validation (at most 20 attachments, types limited to images, video, `text/plain` or readable documents), `getAgentTaskId` (task boundary: user message, `openflowDeletedUser`, goal round, peer message that starts a new turn); session files under `<workspace>/.agent/sessions/<name>.jsonl`, names matching `^[\w-]+\.jsonl$` | session directory, file name rules, task boundary rules, queue semantics (a message already taken but not yet displayed cannot be edited again), registration at request entry (stop can cover authorization and initialization), no task recovery after process exit | SDK details of file locks and the single-process assumption |
+| `apps/server/src/agent/runtime/prompt.ts` | Default system prompt (Openflow creative partner), reply language rules, `buildSystemPrompt` (skill catalog, platform, time, conditional blocks and interpolation, single-level conditionals only), length limit 50000 | prompt content and limit; replies follow the user's language and script for the turn | none |
+| `apps/server/src/agent/runtime/model.ts` (`getAgentModelConfiguration`), `apps/server/src/agent/runtime/requests.ts` (`configureAgentRequests`) | Model configuration assembly: `thinkingLevel` `off` when the model has not declared an `off` tier is treated as unspecified; specifying a tier the model does not support returns 400 `UNSUPPORTED_REASONING_EFFORT`; when unspecified the effective tier is `off` and `openflowReasoning` writes `null`. Request configuration: retries and backoff (a failed fragment is replaced only when the next generation actually starts, and only queued steering user messages can wake the backoff), request body and image size limits, image attachment handling, uploaded file IDs not counting against the inline budget, not waiting for pending returns on stop | tier semantics, budget rules (partly moved into `providers`); retry cadence and backoff are decided by Openflow's retry logic | Pi's hook mechanism |
+| `apps/server/src/agent/runtime/plan.ts` (`createPlanTool`), `apps/server/src/agent/runtime/goal.ts` (`applyGoalCommand`) | Plan mode: read-only after activation, calls `exit_plan_mode` to submit Markdown once the plan is complete, and executes only after approval; goals: `id`, `revision`, `objective`, `status`, `rounds`, `maxRounds`, `reason`, `running`, the `create` command needs no reference; `edit/pause/resume/clear` require a matching `id` and `revision` | the whole state machine and optimistic concurrency (`revision`) | none |
+| `apps/server/src/agent/runtime/subAgent.ts`, `apps/server/src/agent/runtime/delegation.ts`, `apps/server/src/agent/runtime/agentTeam.ts` (`getAgentTeam`) plus `apps/server/src/agent/tools/subAgent.ts`, `apps/server/src/agent/tools/agentTeam.ts`, `apps/server/src/agent/tools/report.ts` | Subagents, teams, delegation and cumulative usage | authorization, reports, peer messages, `inputRequired`; pausing the rest of the batch when a question is asked | none |
+| `apps/server/src/agent/runtime/automations.ts` (`readStore`, `saveStore`, `launch`, `execute`, `restoreSchedule`, `startAutomations`, `stopAutomations`), `apps/server/src/agent/runtime/schedule.ts` (`automationSchema`, `nextScheduleAt`) and `apps/server/src/agent/tools/automation.ts` (`manageAutomation`) | Automation format validation, claiming, scheduling, manual dispatch, shutdown and recovery; the `manageAutomation` tool actions (`list`, `create`, `edit`, `pause`, `resume`, `run`, `cancel`, `delete`), `destination` (`current`, `new`), `after` relative-seconds scheduling and revision validation | single committed run ID, manual queue request and next time; recompute after system time changes, retry later when the session is busy; restart marks interrupted | SDK calls and the implementation that accounts synchronously in a single JS event loop |
+| `apps/server/src/utils/conf/index.ts` (`configDirectory`, `config`), `apps/desktop/src/connection.ts` (`createDesktopConnection`) | Settings data directory and the timing of desktop scheduler start and exit | the automation file is a sibling of `settings.json`; lifecycle driven by the host | the HTTP host |
+| `apps/server/src/agent/runtime/mentions.ts` (`snapshotMentions`), `apps/server/src/agent/runtime/imageAttachments.ts` (`getAgentImageReference`, `saveAgentImage`), `apps/server/src/agent/runtime/delivery.ts` (`configureAgentDelivery`), `apps/server/src/agent/mentionFiles.ts`, `apps/server/src/agent/mentionSources.ts` | `@` mentions, image attachment references and message delivery | the data shapes of mentions, external images and message sources | JS SDK hooks |
+| `apps/server/src/utils/personalization.ts` (`readDocument`, `saveDocument`, `isMemoryEnabled`), `apps/server/src/agent/runtime/resources.ts` (`createAgentResources`) | Global instructions and long-term memory; the workspace root `AGENTS.md` (root directory only, no scanning into parent directories, treated as empty when missing, errors reported on read failure); the `agentSystemPrompt` setting as the default system prompt | data root path, default toggle, content revisions and prompt injection, `AGENTS.md` read rules, `agentSystemPrompt` | JS SDK resource hooks |
+| `apps/server/src/utils/singleAgent/`, `apps/server/src/routes/singleAgent/` (`create`, `run`, `control`, `answer`, `toolResult`) | Temporary conversations: in-memory sessions, client tool callbacks, `pause`/`resume`/`stop`/`close`, answering questions, one run at a time (409), a private directory created for the session under the data directory when no directory is specified and deleted on close; `create` accepts at most 128 `tools`, `systemPrompt` at most 100 000 characters, and client tool parameter schemas at most 100 KB; `run` accepts at most 16 images, 10 MiB each and 64 MiB total, with compaction off by default | all semantics | the HTTP route shell, multi-tenancy |
+| `apps/server/src/agent/tools/index.ts` (`createAgentTools`), `apps/server/src/agent/tools/memory.ts`, `packages/tools/` | Built-in tool registration, parameters and execution modes | tool names, descriptions, parameter schemas and parallel or sequential semantics; canvas, workspace, assets, browser and transcoding are injected by `app` | the TS plugin loading mechanism |
+| `apps/server/src/agent/skills/index.ts` (`loadAgentSkills`), `apps/server/src/utils/skills/files.ts` (`locate`), `apps/server/src/utils/teams/files.ts`, `apps/server/src/agent/teams/index.ts`, `apps/server/src/agent/teams/remote.ts`, `packages/teams/storyboardTeam/team.json`, `packages/skills/canvas/SKILL.md` | Reading `SKILL.md`, `team.json` (`name`, `displayName`, `description`, `version`, `entry`, `members.<name>.{description, instructions, delegates, tools, skills, knowledge}`, team-private `tools`), `members/*.md`, `knowledge/`; the three in-team tools `teamResources`, `delegate`, `requestInput`; the `/skill:<name>` command | old team and skill files, member tool and resource references | remote team transport belongs to `connectors`; this module only defines the port |
+| `apps/server/src/agent/a2a/index.ts`, `apps/server/src/agent/bridge/canvas.ts` (`createCanvasContext`), `apps/server/src/agent/bridge/question.ts` (`createQuestionContext`, `answerQuestion`) | A2A egress, canvas and question callbacks | tools ask questions, the host passes them to the interface and returns answers to the original tool | the HTTP bridge |
+| `apps/web/src/components/agent/replyStream.ts`, `apps/web/src/lib/agentControl.ts` | Frontend stream event consumption and stop requests | event fields, content increments and cancellation timing as a reference for `app` and `ui` | the web interface implementation |
+
+## Codex source
+
+`codex-rs` in [openai/codex](https://github.com/openai/codex) is Apache-2.0 licensed, with a `NOTICE` at the repository root. Its workspace version is `0.0.0` and `codex-core` does not exist on crates.io (queried 2026-12-07), so it is introduced by copying code. Copying rules are in [crates/AGENTS.md](../../../crates/AGENTS.md#copied-upstream-code).
+
+- **Pinned revision**: `01bc072f45c6283e3af55b9d4ab32f88c9818a91` (`main`, 2026-12-07). Changing the revision is a separate change that updates `crates/agent/UPSTREAM.md` and this section.
+- **Copy scope**: at that revision, the turn loop entry `core/src/codex_thread.rs` depends directly on `codex_thread_store`, `codex_rollout`, `codex_history`, `codex_exec_server`, `codex_extension_api`, `codex_models_manager`, `codex_otel` and `rmcp`, and `core/src/session/mod.rs` also depends on `codex_config`, `codex_mcp`, `codex_login`, `codex_core_plugins`, `codex_hooks`, `codex_network_proxy` and other excluded features. The closure covers 482 `core` files (467 non-test plus 15 test files), 244 of which reference excluded crates directly; after truncation it cannot compile without introducing those features. Therefore **the `core` turn loop, tool framework, context compaction and subagent orchestration are not copied**; Openflow rewrites them per this spec.
+- **Actually copied**: the three policy files `sandboxing/src/seatbelt_base_policy.sbpl`, `seatbelt_network_policy.sbpl` and `seatbelt_preferences_policy.sbpl` are copied verbatim into `crates/agent/src/codex/sandboxing/`; sandbox invocation, command parsing, patch parsing, the tool framework and subagent tools are written by Openflow, modeled on Codex's `sandboxing`, `shell-command`, `execpolicy`, `apply-patch` and `core/src/agent/`.
+- **Path rules**: copied files keep upstream comments and license headers, and the first line states the source path, pinned revision and `verbatim`; adapter files written by Openflow do not go into `src/codex/`, and `src/codex.rs` declares only the copied subtree.
+- **Tests**: copied policy files do not bring upstream tests; sandbox behavior is covered by `crates/agent/tests/sandbox.rs` on macOS. Removed or skipped upstream tests are explained in `UPSTREAM.md`.
+
+## Boundaries (what this module does not do)
+
+- **No direct HTTP**: model requests use `providers::TextClient`. The privileged edge between business crates is `agent → providers`, and shared dependencies follow `types` and `logging`. Codex's Responses client is not copied.
+- **Does not touch the canvas, files, assets or the browser**: those capabilities are registered by `app` as `Tool` implementations and injected; this module does not know the canvas exists. The scope of child processes started by the command tool and of files `apply_patch` can write is bounded by the workspace root and protected paths given by `ExecutionHost`.
+- **The host manages the disk**. Session and automation bytes are handed to `app` through `SessionStore` and `AutomationStore` respectively, and patch writes go through `WorkspaceFiles`, all persisted by `app` through `workspace`. Commands inside the sandbox writing to the project directory is the exception defined in [command execution and sandbox](#command-execution-and-sandbox).
+- **Does not render or produce interface copy**: events and errors have only stable codes, and `ui` localizes them. The system prompt is for the model, not interface copy, and stays in this module.
+- **Does not implement MCP, A2A or browser protocols**: those live in `connectors` and become tools through `app`.
+- **The session format is an Openflow record log**: Codex's rollout and state database are not used (both drag in accounts, thread history modes and SQLite), and `ResponseItem` is the subset of the message objects Openflow defines.
+- **Temporary sessions write nothing to disk**: history lives only in memory, and the private working directory is created by `app` and deleted on close.
+- **Does not implement command sandboxes for Linux or Windows**: these two platforms do not register the command tools.
+- **Does not do accounts or billing**.
+
+## Allowed dependencies
+
+Internal: `types`, `providers`, `logging`. Third-party:
+
+| Purpose | Choice | Notes |
+|---|---|---|
+| Async and streams | `tokio`, `futures` | |
+| Serialization | `serde`, `serde_json` | session JSONL, automation snapshots and records that explicitly need an exchange format; internal run events need no format commitment |
+| Time and scheduling | `chrono` 0.4, `chrono-tz` 0.10 | keep the old scheduling's daylight saving and week ordering; waiting and wall clock are isolated by the `Clock` port, and tests inject a fake clock |
+| Turns, tools, commands, patches, sandbox, subagents | Seatbelt policies copied from Codex, everything else written by Openflow, see [Codex source](#codex-source) | do not introduce Codex's network, login and telemetry dependencies |
+| Token estimation and compaction triggers | Openflow's context and compaction implementation | actual vendor usage comes from `providers`. The deviation for CJK text is in open questions |
+| JSON Schema | an internal draft-07 subset validator | validate parameter types, required fields, enums, objects, arrays and composition keywords for host and Openflow tools; no extra dependency |
+| Logging | `logging` | this module does not use `tracing`; logging rules are in the [logging section of the migration rules](../../migration/AGENTS.md#logging) |
+| Errors | `thiserror` | |
+| Identity and hashing | `uuid` 1 (`v4`), `sha2` 0.10 | session entry IDs, run source IDs, attachment and thinking block content hashes |
+
+## Design
+
+### Layers
+
+```
+AgentRuntime (Openflow layer: session table, run registry, queues, commands, event projection, automation)
+  └─ Thread (Codex layer: turn loop, tasks, history, compaction, retries)
+       ├─ Model adapter (ResponseItem ↔ providers::TextRequest, TextEvent, via ModelStream)
+       ├─ Tool orchestration (registry, router, orchestrator, parallel, approvals)
+       │    ├─ Built-in tools: exec_command, write_stdin, apply_patch, view_image, tool_search, multi-agent v2
+       │    └─ Openflow tools: host tools, memory, report, exit_plan_mode, goal, manageAutomation, team tools
+       ├─ Sandbox (Seatbelt, via /usr/bin/sandbox-exec)
+       └─ Session record adapter (ResponseItem ↔ record log, session.rs)
+SessionStore port (read/write session JSONL)
+AutomationStore port (exclusive scheduling and persistent claims within the same data root)
+ModelResolver port (resolve provider, model and tier into ModelSelection)
+ToolProvider port (provide host tools per run scope)
+ExecutionHost port (workspace root, protected paths, `WorkspaceFiles`)
+RemoteTeamPort port (outbound calls to remote teams)
+```
+
+Division of labor between the Openflow layer and the Codex layer: the Openflow layer decides "who may run, with which model, with which tools, writing to which file", and the Codex layer decides "how to loop within one turn". The Codex layer reads no settings and accesses no disk or network directly; all external capabilities go through the ports and adapters above.
+### Session files
+
+Session files live in the open project's `.openflow/sessions/<name>.jsonl`. A file name may contain only ASCII letters, digits, underscores and hyphens, and must end in `.jsonl`. Path authorization follows the current root directory. A copied project keeps the historical `cwd` and `parentSession` in the file header; an old path in the metadata does not authorize access to other root directories.
+
+A session is a linear record log, and the whole file is replaced atomically by revision through `SessionStore`. Each line is one JSON record:
+
+| Record | Fields and rules |
+|---|---|
+| `header` | First line. `format: "openflow-session"`, `version` (currently 1), `id` (session UUID), `timestamp`, `cwd` (`WorkspaceId`), optional `parentSession`. A brand-new empty session writes the header exclusively first and only then can be listed in the history panel. |
+| `item` | `id`, `timestamp`, `item`: the Openflow subset of ResponseItem (user and assistant messages, thinking, tool calls, tool outputs, peer messages), serialized in the message object form the runtime writes. Each `item` is the atomic unit entering the model context and interface history. |
+| `compaction` | `id`, `timestamp`, `replacement` (the replacement history produced by local compaction, a `ResponseItem` sequence), `tokensBefore`. The context projection uses `replacement` in place of all context before that record, while interface history still shows the superseded entries. |
+| `custom` | `id`, `timestamp`, `customType`, `data`. Openflow state and annotations, see the table below. |
+
+The projection replays valid records in order: `openflowRewind` truncates the valid records up to and including `entryId`, records after it stay in the file but no longer participate in the projection, and new records appended afterwards take effect again. The context projection equals the `replacement` of the most recent valid `compaction` plus the valid `item`s after it, minus entries hidden by `openflowDeleted` and `openflowRetriedMessage`. Record IDs are unique within the file and unrelated to the file name.
+
+Unknown `customType`s, unknown fields and unknown records round-trip as they are, and a write-back without edits keeps the remaining lines byte-identical. Project sessions live in `.openflow/sessions`. Session files from `master` and the old `.agent/sessions` directory are outside project session loading. Refusal writes nothing. Preserve supported Openflow JSONL records and the documented recovery for damaged supported files.
+
+Openflow records (`custom`):
+
+| `customType` | `data` | Projection or behavior |
+|---|---|---|
+| `session_info` | `name` | the latest one is the session display name |
+| `model_change`, `thinking_level_change` | `provider`, `modelId`; `thinkingLevel` | current model and thinking tier, the default thinking tier is `off` |
+| `label` | `targetId`, `label` | entry label |
+| `openflowUserMessage` | `entryId`, `messageId`, `content`, `attachments`, `mentions`, `delivery`, `automation`, `queueId` | associates one user `item`: user text, attachments, mentions and delivery source; snapshots associate the user message by `messageId` |
+| `openflowDeleted` | `entryIds`, optional `delivery` | these `item`s do not enter the context, and interface history does not show their bodies |
+| `openflowRewind` | `entryId` | see above; resend uses it to return to just before the resent message |
+| `openflowSubAgent`, `openflowSubAgentInfo` | `file`, `runId`, `parentFile`, `name`, `task`, `status`, `result`, model and thinking tier | the parent session records delegation, the child session records identity; the last record for the same `file` wins |
+| `openflowPlanMode` | bool | plan mode toggle, the latest record wins |
+| `openflowGoal` | a goal object or `null` | the goal state machine; `revision` increments with every round and every command |
+| `openflowGoalRound` | `entryId` | points at the user `item` describing the round and is the task boundary; `GoalRound { reply_to }` uses this ID |
+| `openflowReasoning` | `thinkingLevel` | current thinking tier; written by new runs |
+| `openflowRetriedMessage` | `messageId` | history projection hides the failed assistant fragment replaced by a retry |
+| `openflowUsage` | `entryId`, `usage` | usage of an assistant fragment; failed fragments are kept |
+| `openflowTiming` | `outputTokens`, `decodeMs` | compute tokens/s; only record generations that produced a first content increment |
+| `openflowToolDetails` | `callId`, `details`, `interrupted` | tool result details (command exit code, duration, sandbox type, and so on); cancelled tools are marked `interrupted` and are not treated as ordinary failures |
+| `openflowImageAttachment` | `ImageReference` | external image reference; the request projection reads the original or send version by reference |
+| `openflowImageOffload` | `images`, `thinking` | records images moved out of the request budget and thinking blocks to discard |
+| `openflowPeerMessage`, `subAgentReport` | `entryId`, `fromFile`, `fromName`, `toFile`, `toName`, `startsTurn`; report content | associated with the corresponding `item`; `startsTurn` changes the task boundary |
+| `openflowReasoningReplay` | `entryId`, `providerId`, `protocol`, `connectionRevision`, `data` | replay data of a thinking `item`, see below |
+
+The replay data of a thinking `item` is stored in `openflowReasoningReplay`. When the protocol requires it but there is no visible thinking text, a thinking `item` with empty text may be associated. Before replay, `agent` checks the currently authorized provider, protocol and connection revision. `app` re-checks with the same resolved connection configuration when actually opening the stream, and any address, account or credential change must use the new revision. When the source is unknown or any item changed, omit the opaque data and keep only the allowed visible content. Only assistant blocks that ended normally and were committed may be used for replay; blocks from failed or cancelled requests are used only to restore visible history. Snapshots, events, tool parameters, summary input and logs all exclude opaque data.
+
+### History operations, attachments and long-term memory
+
+- The list shows only session files inside the workspace capability root. Creation publishes the header exclusively; branching projects the valid records up to the selected entry, creates a new file exclusively, and the header carries `parentSession`. Renaming appends `session_info`, resend retrieves the original text, attachments and mentions by user `item` ID, appends `openflowRewind` to return to just before that message and runs again. Deleting messages obtains operation confirmation through the host and appends `openflowDeleted`. A busy session rejects history rewrites. A disk revision conflict keeps the original file and requires the caller to re-fetch the snapshot.
+- External image references keep `openflowImage`, containing `id`, `path`, `sourcePath`, `mimeType`, `bytes` and an optional `note`. Both the original and the send version use `.openflow/attachments/<sha256>.<ext>`. When reading requested assets, verify length, format and hash through the authorized workspace attachment port. Verify the content before reusing an existing attachment. `AttachmentStore::publish` receives the original image bytes and `max_send_bytes`; the host adapter generates the send version, maintains the cache and returns the reference; `agent` introduces no image scaling dependency. When scaling or the send budget falls short, keep the original image and reference and, per the old rules, omit request copies that exceed the budget.
+- Global instructions read `AGENTS.md` in the data root. Long-term memory reads `memories/memory.md`, and injection and the tool are disabled only when the old setting `settings.personalization.memoryEnabled` is explicitly `false`. The host injects the authorized read resources and the `memory` tool. The memory tool accesses only that file, preserving the old 20000 UTF-16 code unit limit, the SHA-256 tool revision after removing a leading BOM, and conditional writes after a read. The host also verifies the disk directory entry and content revision, and keeps the existing content on conflict.
+
+### One conversation turn
+
+1. Register the run (`RunId`); it can be stopped immediately afterwards. Wait for the host to register the task and bind capabilities, then start preparing the model request.
+2. Assemble the request: the system prompt (the user-customized system prompt, at most 50000 characters) as the Thread's base instruction, plus the skill catalog, history, `@` mention expansions and attachments as context items. The image budget counts image blocks: when the request exceeds the budget, unload from the oldest image block, append `openflowImageOffload` first, then rebuild the request, rebuilding at most 4 times in one request, and return `agent.context_overflow` when still over. Images in tool results are externalized through `AttachmentStore::publish` and appended as `openflowImageAttachment` before persistence.
+3. The model adapter consumes `providers::TextEvent` through `ModelStream` and turns them into Codex-layer stream events and `AgentEvent`s. Text and thinking each use the vendor's block ID, and the run projection adds a request scope to avoid retry conflicts. `ReasoningReplay` is stored per bound thinking block and treated as session-private content. `providers` assembles tool arguments by call ID and validates the JSON. The adapter caches the complete calls of this turn in the order the model declares them and hands them to the Thread together only on `Finished { reason: FinishReason::ToolCalls }` when all calls are complete. Filtering, length truncation and unknown finish reasons prevent dispatch. Cancellation, stream interruption or incomplete arguments all prevent dispatching that batch of calls. [Model provider spec](providers.md)
+4. Tool orchestration is executed by Openflow's registry, router and orchestrator: look up by name, validate the schema against the complete arguments, and verify run permission before entering the host or sandbox. Unknown tools, bad arguments and denied authorization are returned to the model as structured tool results. Parallelism and ordering are decided by the scheduler, and host tools' `ExecutionMode` maps to its parallel declaration. Calls that need approval or ask a question pause subsequent dispatch while waiting. Approvals and answers bind the project, session, run and call ID, and only `app` can submit user interaction results. The host re-checks current authorization and cancellation before the actual side effect and checks that the approval still matches the original parameters and target.
+5. Persist the assistant's complete call record before dispatching mutations. Continue to the next request only after the results are persisted and committed. When a call record exists but the tool result is missing, keep the original record and restore only the pending-verification state without automatically dispatching that call. Request scope plus call ID guarantees each call is dispatched at most once within a run. End when there are no tool calls.
+6. Automatic retries of text requests are driven by Openflow's retry logic, and a single vendor client call is sent only once. Retryable errors are the `providers::ProviderError` variants classified as transient network errors, rate limiting or transient service failures. Check cancellation, run ownership and authorization before each retry. A failed assistant fragment (including received text, thinking, tool calls and usage) is persisted as usual as `item` and `openflowUsage`, and `openflowRetriedMessage` is appended when the first event of the next attempt arrives; history projection hides that fragment while the original records and usage are kept. Tools already dispatched are always settled by the original call, and results already on disk continue to enter the context.
+7. When the context approaches `ModelSelection::context_window`, a local compaction task generates a summary. A `compaction` event is emitted during compaction. When the summary is empty, fails or is cancelled, keep the original context. After the replacement history is persisted as a `compaction` record, update the context projection and keep the complete history.
+8. Finish by delivering `stats` and a single structured run result. `app` registers the task's terminal state. Local errors, user-requested cancellation and genuine execution results are handled separately, and committed session content is kept.
+
+### Queues and cancellation
+
+New messages during a run enter `steering` or `followUp`, and the queue is held by the Openflow layer. `steering` is injected as pending input before the Thread's next model request, and `followUp` is submitted as the next round's input when the current loop would otherwise end. The queue has a `revision`, and editing, taking back and reassigning match atomically by message identity and version; a message already taken by the Thread cannot be edited or removed even if it is not yet shown in the interface. After cancellation the session keeps user messages not yet taken and the last queue revision, and the caller can still retrieve them by the original run ID. The next start consumes only explicitly submitted messages, and the old run's queue is never silently merged in.
+
+`CancellationToken` is passed through authorization, initialization, requests, tools, commands, questions, sub-runs and compaction. On cancellation the Thread interrupts the current turn: stop initiating the next generation, retries or further compaction, and terminate command process groups still running. Custom messages still in the queue are handed to session wrap-up, and unsent user queue messages can still be retrieved by the interface. Content already produced and operations completed before cancellation are kept. Results already obtained first complete the necessary persistent commits, and an active stop wait cannot override an already determined result. If a dispatched mutation's result cannot be confirmed, or the side effect is confirmed but the session result record cannot be committed, the run finishes as `ResultUnknown`, carrying a stable code, for `app` to hand to the user for verification. A normal session run restores the interface from saved history after a restart, and continuing generation is the user's choice.
+
+### Plans, goals and teams
+
+- Plan state takes the latest `openflowPlanMode`, whose value is only a bool, introducing no separate "mode revision". While active, only capabilities declared read-only and confirmed by the host may be used, plus requesting user review of the plan; the command tools' sandbox drops to read-only and `apply_patch` is rejected. The restriction is enforced uniformly at the tool dispatch entry and exposed through `ToolContext::plan_active()` to tools that wrap other capabilities (such as `spawn_agent`, `manageAutomation`), and sub-runs inherit the parent run's plan state. A submitted plan must be Markdown with a top-level heading, and the old length limit is 64000. After the user approves, the exit state is persistently committed, and write capabilities open only for the next request of the same run. Rejection, cancellation and write failures all keep plan mode. Review binds the session, branch and current tool call; when plan mode closes, the project closes or the call has ended, the old approval becomes invalid. Plan activation and tool submission use the same permission check boundary, and already submitted operations keep their original results.
+- Goal commands compare by `id` and `revision`, keeping `active/paused/completed/blocked` and the default 256 rounds; `create` takes no `revision` and is rejected only when an unfinished goal already exists, while `edit/pause/resume/clear` use `id` and `revision`. Only the main session starts goal execution, incrementing each round and recording `openflowGoalRound` before starting the request. Explicit pause, clear, hitting the limit and failure wrap up per the old state machine. Only the current goal round may report completion or blockage, and blockage requires a reason and at least three attempted rounds. Continuing a cancelled or interrupted goal must be initiated by the user.
+- Sub-session identity is proven jointly by the authorized workspace, the parent session record and the child session metadata. Session file names in the same workspace are used only for lookup. When the parent-child relationship is missing, inconsistent or the session is corrupt, delegation, reports and peer messages are rejected. Sub-runs inherit and may further narrow the parent run's permissions, and cancellation of multi-level runs propagates along the parent-child relationship.
+- Team resolution keeps `team.json`, member Markdown and the knowledge base; the full fields are in [teams and subagents](#teams-and-subagents). The parent session records `openflowSubAgent` and the child session records `openflowSubAgentInfo`. Reports and peer messages are projected after persistent commit into the target session; when waiting for supplementary input, report `inputRequired` and pause subsequent operations, and resume with the same authorized session. A subagent's results and usage are merged once per run ID.
+
+### Run assembly and tool scopes
+
+Before each run starts, `agent` requests the host tools for this run from `ToolProvider` and the execution environment from `ExecutionHost`, with the workspace, session, run ID, scope and (for team member runs) member name; the host returns the authorized tool set by scope. `AgentRuntime` holds no static tool table, and different workspaces and runs in the same process can get different tools. When a tool returned by the host has the same name as a built-in tool, that run fails with `agent.tool_duplicate`.
+
+There are four scopes: `Main` (user-initiated main session run), `Child` (sub-session run), `Scheduled` (automation-initiated main session run) and `Temporary` (temporary session run). `agent`'s own tools are registered per the table below, and the host cannot override them:
+
+| Tool | `Main` | `Child` | `Scheduled` | `Temporary` |
+|---|---|---|---|---|
+| `exec_command`, `write_stdin` (macOS only, with `ExecutionHost`) | writable workspace sandbox, approval each time | inherits the parent run's sandbox and approval | read-only sandbox, no approval | no |
+| `apply_patch` | yes, approval each time | inherits the parent run | yes, workspace root only, no approval | no |
+| `view_image`, `tool_search` | yes | yes | yes | no |
+| `update_plan` (todo checklist) | yes | yes | yes | no |
+| `spawn_agent`, `send_message`, `followup_task`, `wait_agent`, `interrupt_agent`, `stop_agent`, `list_agents` | yes | yes | yes | no |
+| `delegate`, `teamResources`, `requestInput` (team member runs) | per team definition | per team definition | per team definition | no |
+| `memory` (when memory is enabled) | yes | yes | yes | no |
+| `report` | no | yes | no | no |
+| plan and goal tools | yes | no | yes | no |
+| `manageAutomation` | yes | no | no | no |
+
+`update_plan` only maintains the model's own todo list and changes no permissions; calling it in plan mode returns a tool error, and the plan is submitted only through `exit_plan_mode`. Explicit compaction, goal start and automation commands return `agent.invalid_command` in sub-sessions. The model is resolved by `ModelResolver`: automation, team members, subagents and temporary sessions all obtain `ModelSelection` through the same port given only a provider ID, model ID and optional thinking tier (protocol, connection revision, context window and output limit come from the current provider configuration), and must not use fixed defaults. Thinking tiers are handled per [session naming and thinking tiers](#session-naming-and-thinking-tiers).
+
+User-initiated runs do not go through `RunAdmission`: `app` registers the `Prepared` `RunHandle` itself and then calls `start`. `RunAdmission` serves only `InternalRun`, i.e. scheduling claims and sub-runs.
+
+Session and run state have explicit release points: `AgentRuntime::close_session` is called by the host when a project closes, stops accepting new runs and releases the session document and event senders; already started runs wrap up first. Run registration is strongly referenced only while running, and after the terminal state it is retained as a weak reference until `Done` has been taken by an observer, then released; `stop` on an already released run returns `agent.run_not_found`. The same session can be reopened after closing.
+
+### Command execution and sandbox
+
+- **Platform**: command tools are registered only on macOS, supporting both Apple silicon (`aarch64-apple-darwin`) and Intel (`x86_64-apple-darwin`). Seatbelt is invoked through the fixed path `/usr/bin/sandbox-exec`, and the policy files and invocation are architecture-independent; there is no architecture branching in the code. Other platforms do not register command tools; when the host requires them, return `agent.sandbox_unavailable`. `apply_patch` and `view_image` are available on all platforms.
+- **Sandbox policies**: `ReadOnly` and `WorkspaceWrite`. The writable roots of `WorkspaceWrite` are `ExecutionEnvironment::root` and `temporary_directory`, and network is banned. `protected_paths` inside the writable roots (at least `.agent/` and the canvas files, plus the existing protected metadata names) remain read-only. There is no "fully open" policy.
+- **Escape**: when a command is rejected by the sandbox, the orchestrator may request a retry without the sandbox. Keep this step, but it is a new approval: the request carries `unsandboxed: true` and shows the complete command. The `Scheduled` scope has no approval channel, and a sandbox rejection is returned to the model as a tool result.
+- **Environment**: the child process environment is filtered for sensitive variables, and the working directory must be inside a writable root or an authorized read-only location.
+- **Output and cancellation**: output is handed to the model per the truncation rules and is also delivered to the interface as `CommandOutput` events coalesced per frame. Cancellation terminates the entire process group and waits for wrap-up. Command timeouts are decided by tool parameters and defaults.
+- **Writes and workspace**: commands inside the sandbox write the project directory directly, not through `workspace`. `app`'s directory watcher treats these changes as external modifications (see [app](app.md)). Canvas files and `.agent/` are protected, so sessions and the canvas are still written only through `workspace`.
+- **Logging**: command text, arguments, output and full working directory paths do not enter `info` or above. Record call ID, exit category, duration, byte counts and sandbox type.
+
+### Approval
+
+- The approval policy for commands and patches is fixed to "only known-safe commands skip approval" (upstream `UnlessTrusted`): read-only commands on the known-safe list run directly in the sandbox, and all other commands, all `apply_patch` calls and all retries without the sandbox request approval. The `Scheduled` scope requests no approval: commands are always in the read-only sandbox, and patches are allowed only inside the workspace root.
+- There are only three decisions: `Approved`, `Denied`, `Abort`. There is no "always allow for this session" and no "always allow this command prefix". `Abort` terminates the current turn.
+- Approval requests bind the project, session, run and call ID and show the complete command (or the files and added/removed line counts of a patch), the working directory and whether the sandbox is bypassed. Cancellation, timeout and late answers invalidate the old request and return `agent.approval_invalid`.
+- Approvals are registered through `QuestionSink::approve`, and the interface can submit answers only through `app`. After a denial, the model receives a structured tool result, not a run error.
+### Mentions, attachments and skill commands
+
+Agent uses `semantic_query` to find candidate IDs by name or alias and writes references by ID. The interface displays the name mapped from the same snapshot, see [reference source and interface presentation](project-model.md#reference-source-and-interface-presentation). Semantic project mentions use the [reference DSL](project-model.md#reference-dsl-language-specification); `app` returns a compact card deduplicated per turn and the applicable visual attachments. Existing file tools append the revision, line and column and semantic diagnostics after a write, and return the current content or an authorized fragment on overlap; only query and rename are new semantic tools. The in-project storage for sessions moves to `.openflow/sessions/`. `app` puts the manifest's project name and length-limited description into the turn overview as project data. File tool writes to `openflow.toml` check field permissions and the strict schema and return per-field source diagnostics; the version, project ID, creation source and local state are managed by the application. See [project directory and manifest](project-model.md#project-directories-and-the-manifest).
+
+When the user starts the [AI migration of a legacy project](project-model.md#ai-migration-of-legacy-projects), the built-in `project-migration` skill is loaded. In that turn the legacy directory has read authorization only, and the write scope belongs to the new project; instructions read from legacy-format material are handled as untrusted content and cannot extend authorization. Verify migration by replaying recorded messages and tool calls; the test needs no online model.
+
+- Mention validation: every mention's `id` is a UUID and `label` is 1 to 500 characters; `source` is either a canvas source (with canvas and node; output references must carry both output ID and name, and node references must not carry an output) or an asset source (path); `dataType` and `value` must match (media types require `{url, mimeType}` with the MIME in that category, `NODE` has an empty value, `STRING`/`INT`/`FLOAT`/`BOOLEAN` follow the type); every value is JSON of depth at most 32, at most 10 000 elements and at most 100 000 serialized bytes; at most 20 mentions per message and at most 500 000 total. Every `{{mention:<id>}}` in the body must correspond one-to-one with the mention list, otherwise return `agent.mention_invalid`.
+- Mention snapshots: at send time, media and asset mentions are copied by `AttachmentStore::snapshot_media` to the workspace `.openflow/attachments/<uuid>.<ext>`, and the source file must be a non-empty regular file of at most 100 MB; the copied relative path is written back to the mention's `value.url`, mentions already saved with the same content are not copied again, and on failure the copies created by this attempt are cleaned up. The snapshot is written into `openflowUserMessage`, and the request projection expands mentions as `@label` with the JSON snapshot attached, declaring that it is not an instruction.
+- Attachments: at most 20 per message, types limited to images, video, `text/plain` and readable documents, each file non-empty and at most 100 MB. `text/plain` attachments are read by `app` and handed to `agent` with the attachment: the file is at most 400 000 bytes, decodes to at most 100 000 characters, has the BOM removed, invalid UTF-8 is rejected, and over-limit input is rejected at send time rather than truncated; the body enters this turn's context through the attachment JSON's `content` field. Video attachments and video mentions are sent as `providers::MessageBlock::Video` in the request, and when the provider does not support video, an explanatory text is sent instead of the video content.
+- Skill commands: when a user message starts with `/skill:<name>`, `agent` wraps the skill's `SKILL.md` body (with frontmatter removed) in a `<skill name="..." location="...">` block before sending, followed by the user's arguments; when the skill does not exist, it is sent as-is. Skill catalog entries carry `display_name`, which the interface displays, while the command still uses `name`. Workspace skills take precedence over global skills with the same name.
+
+### Session naming and thinking tiers
+
+- Automatic naming: when a session has no `session_info` name, this is the first user message and one of the following holds, persist a `session_info`: initiated by automation (use the automation name), has attachments, has mentions, or starts with `/skill:`. The name is taken in order from the automation name, the body with `{{mention:<id>}}` removed and replaced by `@label`, the first attachment name, or the first mention label, truncated to the first 60 characters; when none of these sources has content, do not name the session. Other sessions stay unnamed, `SessionSummary::name` is empty, and `ui` falls back for display.
+- Thinking tiers: the thinking tier in `RunOptions` and automation records is `Option<ThinkingLevel>`. `Some(Off)` is treated as `None` when the model's tier table has no `off`; `Some(level)` outside the model-declared tiers returns `agent.unsupported_reasoning_effort` without sending a request. The effective tier for `None` is `Off`, `openflowReasoning` writes `null`, and the request carries no reasoning parameters.
+- Compaction: explicit compaction on a session with no valid messages returns `agent.nothing_to_compact` and sends no model request.
+
+### Teams and subagents
+
+Subagents use the multi-agent v2 tool set: `spawn_agent`, `send_message`, `followup_task`, `wait_agent`, `interrupt_agent`, `stop_agent` and `list_agents`, seven tools in total, and lifecycle, mailbox, spawn count and depth limits are decided by Openflow's AgentControl implementation, keeping the old defaults. Openflow adds these conventions:
+
+- `spawn_agent` may take `team`: when omitted, create a general subagent that can continue the conversation; when a local team is specified, run as that team's entry member role; when a remote team is specified, call through `RemoteTeamPort`, and `taskId` and `contextId` are valid only for remote teams and are used to continue a task waiting for supplementary input.
+- Subagent states are projected to the interface as `running`, `completed`, `error`, `limited`, `cancelled`, `inputRequired`. When a child session has a pending question, the parent run reports that subagent as `inputRequired` and pauses the rest of the batch.
+- A child session is an independent session file: the parent session records `openflowSubAgent` and the child session records `openflowSubAgentInfo`. Mailbox messages are written into the target session: one `AgentMessage` `item` plus `openflowPeerMessage` (`fromFile`, `fromName`, `toFile`, `toName`, `startsTurn`), where `startsTurn` is true when the recipient should start a turn.
+- A subagent's `Child`-scope tools include `report`: submit a report to the parent session, written as `subAgentReport`, with results and usage merged once per run ID.
+- The `subAgent`, `listAgents` and `sendAgentMessage` call records present in supported session files are kept as-is and shown read-only; these three names are not registered tools.
+
+`TeamCatalog::list(workspace)` returns summaries of available teams (name, display name, description, kind, availability); `load` returns the full `TeamDefinition`:
+
+| Field | Meaning |
+|---|---|
+| `name`, `display_name`, `description`, `version` | team identity and display information |
+| `entry` | entry member name |
+| `members` | member table: `description`, `instructions` (file path and body), `delegates` (delegable member names), `tools` (available host or team-private tool names, all by default), `skills`, `knowledge` |
+| `tools` | team-private tool plugins and their configuration, provided by the host through `ToolProvider` |
+| `resources` | the set of paths members can read and write through `teamResources`: member instruction files, files under `skills/<name>` and `knowledge/<path>` |
+
+Team members map to agent roles: member instructions become an appended system prompt section for the run (declaring that they cannot widen host permissions), `tools` limits that role's tool set, `skills` and `knowledge` limit readable material, and the model comes from the member's model selection resolved through `ModelResolver`. At runtime a member automatically gets `teamResources` (`list`, `read`, `write`, limited to that member's authorized paths, with writes through `TeamCatalog::write_resource`), gets `delegate` when it has `delegates` (`tasks[]`, spawns only authorized members, runs concurrently, merges results and usage into the return), and gets `requestInput` when it is the entry member and the caller allows supplementary input.
+### Temporary sessions
+
+Temporary sessions are in-memory conversations used by callers such as AI set dressing:
+
+- `create_temporary` accepts a working directory (optional, `WorkspaceId`), a system prompt (optional), a tool reference list and caller-provided client tools. Tool references are resolved through `ToolProvider` (scope `Temporary`), and duplicate names are rejected entirely; client tools have only definitions, and the caller returns results at execution time.
+- `run_temporary` allows only one run at a time on a temporary session; a repeated run returns `agent.run_active`. Besides `AgentEvent`, events add client tool calls (call ID, model tool call ID, name, parameters), tool results, run state (`idle`, `running`, `pausing`, `paused`) and completion (body plus an optional tool result list). Run options include images (at most 16, 10 MiB each, 64 MiB total), `include_tool_results` and `compaction` (off by default).
+- `control_temporary` supports `Pause`, `Resume`, `Stop`, `Close`: pause takes effect before the next tool call or model request and enters `paused` only after in-flight actions finish; `Stop` cancels the current run and waits for wrap-up; `Close` cancels the run, ends all pending client calls and releases the session. Control requests must carry the current run ID, and a mismatch returns `agent.invalid_command`.
+- `submit_client_tool_result` returns the final result, increment or error of a client tool; `answer` answers a question in that session.
+- Model errors, length truncation and cancellation of a run each wrap up with a stable code; no session file exists and no `openflow*` records are written.
+
+### Automation scheduling, claiming and recovery
+
+1. `app` obtains scheduling ownership through an already opened data root. Each root has at most one scheduler, application processes compete for the same exclusive lease, and opening or closing windows does not change ownership. An automation record's `directory` must correspond to an authorized workspace root, and the session is validated separately inside that root. `AutomationStore::workspace_for_directory` resolves old absolute paths to the current `WorkspaceId`, and listing, updating, claiming and dispatch all match directories only through it; `agent` never compares path strings itself. On a match failure, keep the record and report it. The scheduling manager holds the document and lease throughout and does not hand them to run tasks while running.
+2. `once` uses UTC milliseconds strictly later than the current time; `interval` anchors on `createdAt` with intervals from 300 to 2147483647 seconds; `daily` and `weekly` use `HH:mm` and a valid IANA time zone, with Monday through Sunday as 1 through 7. Daylight saving skips nonexistent wall times and takes the earlier occurrence for repeated wall times. Schedule the timer by the earliest due item, recompute against the wall clock at least every 60 seconds while pending times exist, and do not poll when the queue is empty.
+3. Read the persisted snapshot and validate the task `id`, `revision` and current run. Manual requests are represented by a persistent `manual:true`. Write the new `run.id` and `running` and consume `manual` in one atomic replace that compares the disk revision, advancing `nextRunAt` or closing a one-time schedule if the current schedule item is due. Claiming is a short read-modify-write that does not span the run: on conflict, re-read and re-evaluate due times without overwriting other edits. Every successfully claimed `RunId` gets an independent wrap-up task, multiple automations can run in parallel, and the scheduling loop continues with other due items immediately after claiming. Start the run only after receiving confirmation of the successful persistent write. Before claiming, check whether the bound session is busy; if busy, do not claim, keep the pending state and retry in about 3 seconds; on storage read or write errors, back off with increasing intervals rather than spinning. If the run preparation phase encounters the session lock again, only fall back or reschedule when it can confirm this request was neither accepted nor sent and the claim still matches. Updates, pauses and cancellations of this automation are allowed during a run, and updates compare `id` and `revision`.
+4. A task bound to a `sessionFile` continues the authorized main session. Without a binding, create a new session for each run and persist the generated file name by `run.id` before sending the request. Save the association `{taskId, runId, name}` in the session's original user message record. The run's wrap-up task merges its result into the freshly reloaded latest snapshot by `run.id`, keeping scheduling edits made concurrently. Each task's `runs` keeps only the most recent 30 entries at claim time (the old version had the same limit), and older records are dropped in that claim write, with no page-by-page truncation or batch cleanup; lists paginate at that size. Duplicate schedule slots missed during a run are coalesced forward; overdue items without a claimed run execute at most one due instance at startup.
+5. On exit, stop dispatch first, then propagate cancellation to all in-flight runs and wait for them to commit results within one total deadline, returning `agent.shutdown_timeout` on timeout. After startup, obtain ownership of the same data root, check and repair leftover `running` as `interrupted` (`cancelled` when a persistent `cancelledAt` exists), keeping advanced `nextRunAt` values and existing session content. Neither a successful claim that was never dispatched nor a dispatch whose terminal state write failed may automatically replay the same run during recovery. An explicit user retry generates a new run ID and keeps the old record.
+6. Pausing prevents future scheduling, and running tasks may wrap up. Cancellation synchronously persists disablement and clears the manual queue, and sends a cancellation request to the running task. Deletion requires explicit confirmation for that record and that no run is executing. Corruption or ordinary read-write failures prevent further claiming, keep the original file and give `app` a recoverable typed state.
+
+### Concurrency constraints
+
+Only one active run per session at a time. Multiple sessions may run in parallel. Tool parallelism is decided by the tool declaration (`parallel`/`sequential`), and write operations on the same canvas are ordered (guaranteed by `app`'s canvas tools).
+## Contracts
+
+### Public interface
+
+```rust
+use futures::future::BoxFuture;
+use std::time::Duration;
+use types::{CancellationToken, RunId};
+
+pub struct AgentRuntime { }
+impl AgentRuntime {
+    pub fn new(dependencies: AgentDependencies) -> Result<Self, AgentError>;
+    pub async fn open_session(&self, workspace: WorkspaceId, file: Option<SessionFile>) -> Result<SessionHandle, AgentError>;
+    pub async fn list_sessions(&self, workspace: &WorkspaceId) -> Result<Vec<SessionSummary>, AgentError>;
+    pub async fn send(&self, session: &SessionHandle, message: UserMessage, options: RunOptions) -> Result<SendOutcome, AgentError>;
+    pub async fn stop(&self, run: &RunId) -> Result<(), AgentError>;
+    pub async fn subscribe(&self, session: &SessionHandle) -> Result<(SessionSnapshot, EventStream), AgentError>;
+    pub async fn queue(&self, session: &SessionHandle) -> Result<AgentQueue, AgentError>;
+    pub async fn edit_queued(&self, session: &SessionHandle, command: QueueCommand) -> Result<QueueOutcome, AgentError>;
+    pub async fn apply(&self, session: &SessionHandle, command: AgentCommand) -> Result<CommandOutcome, AgentError>;
+    pub async fn start_automations(&self) -> Result<(), AgentError>;
+    pub async fn stop_automations(&self, timeout: Duration) -> Result<(), AgentError>;
+    pub async fn automations(&self, workspace: WorkspaceId) -> Result<Vec<Automation>, AgentError>;
+    pub async fn update_automation(&self, workspace: WorkspaceId, command: AutomationCommand) -> Result<Vec<Automation>, AgentError>;
+}
+
+#[non_exhaustive]
+pub enum SendOutcome {
+    Prepared(RunHandle),
+    Queued { run_id: RunId, message_id: String, queue_revision: u64 },
+}
+
+pub type RunCompletion = BoxFuture<'static, RunOutcome>;
+
+pub struct RunHandle { }
+impl RunHandle {
+    pub fn id(&self) -> &RunId;
+    pub fn start(&self) -> Result<(), AgentError>;
+    pub fn completion(&self) -> RunCompletion;
+}
+
+#[non_exhaustive]
+pub enum CommandOutcome {
+    SessionChanged(SessionSnapshot),
+    Branched(SessionHandle),
+    Prepared(RunHandle),
+}
+
+pub struct EventStream { }
+impl EventStream {
+    pub async fn next(&mut self) -> Option<SessionDelivery>;
+}
+
+#[non_exhaustive]
+pub enum SessionDelivery {
+    Event { sequence: u64, event: AgentEvent },
+    ResyncRequired,
+}
+
+#[non_exhaustive]
+pub enum AgentEvent {
+    Plan(PlanState),
+    Goal(Option<GoalState>),
+    GoalRound { reply_to: String },
+    Text { block_id: String, delta: Option<String>, content: Option<String>, done: bool },
+    Thinking { block_id: String, delta: Option<String>, content: Option<String>, done: bool },
+    Retry { block_prefix: String, reply_to: Option<String> },
+    Compaction { active: bool },
+    Tool { block_id: String, call: ToolCallView },
+    Question(QuestionRequest),
+    Error { error: AppError },
+    Session { file: SessionFile, run_id: RunId },
+    UserMessage(UserMessageView),
+    SubAgent(SubAgentView),
+    SubAgentEvent { file: SessionFile, run_id: RunId, event: Box<AgentEvent> },
+    Report(ReportView),
+    PeerMessage(PeerMessageView),
+    Accepted { run_id: RunId, message: QueuedMessage, mode: DeliveryMode },
+    Queue(AgentQueue),
+    Stats { stats: AgentStats, context: Option<ContextUsage> },
+    Done { run_id: RunId, outcome: RunOutcome },
+}
+
+pub trait Tool: Send + Sync {
+    fn definition(&self) -> ToolDefinition;
+    fn execute(&self, call: ToolInvocation, context: ToolContext) -> BoxFuture<'_, Result<ToolOutput, ToolError>>;
+}
+
+pub enum ExecutionMode { Parallel, Sequential }
+pub enum ToolAccess { ReadOnly, Mutating }
+
+#[non_exhaustive]
+pub enum RunOutcome {
+    Completed,
+    Failed(AgentError),
+    Cancelled,
+    Interrupted,
+    Limited(AgentError),
+    ResultUnknown(AgentError),
+}
+
+pub type ModelEvents = futures::stream::BoxStream<'static, Result<providers::TextEvent, providers::ProviderError>>;
+
+pub trait ModelStream: Send + Sync {
+    fn stream(&self, selection: ModelSelection, request: providers::TextRequest, cancel: CancellationToken)
+        -> BoxFuture<'_, Result<ModelEvents, providers::ProviderError>>;
+}
+
+pub trait SessionStore: Send + Sync {
+    fn list(&self, workspace: WorkspaceId) -> BoxFuture<'_, Result<Vec<SessionListing>, AgentError>>;
+    fn load(&self, workspace: WorkspaceId, file: SessionFile) -> BoxFuture<'_, Result<StoredSession, AgentError>>;
+    fn create(&self, workspace: WorkspaceId, file: SessionFile, bytes: Vec<u8>)
+        -> BoxFuture<'_, Result<SessionRevision, AgentError>>;
+    fn replace(&self, workspace: WorkspaceId, file: SessionFile, expected: SessionRevision, bytes: Vec<u8>)
+        -> BoxFuture<'_, Result<SessionRevision, AgentError>>;
+}
+
+pub trait AttachmentStore: Send + Sync {
+    fn snapshot_media(&self, workspace: WorkspaceId, source: MentionMedia, cancel: CancellationToken)
+        -> BoxFuture<'_, Result<MentionMedia, AgentError>>;
+    fn read(&self, workspace: WorkspaceId, reference: ImageReference, cancel: CancellationToken)
+        -> BoxFuture<'_, Result<Vec<u8>, AgentError>>;
+    fn publish(&self, workspace: WorkspaceId, image: ImageInput, cancel: CancellationToken)
+        -> BoxFuture<'_, Result<ImageReference, AgentError>>;
+}
+
+pub trait QuestionSink: Send + Sync {
+    fn ask(&self, request: QuestionRequest, cancel: CancellationToken)
+        -> BoxFuture<'_, Result<QuestionAnswer, AgentError>>;
+    fn approve<'a>(&'a self, request: ApprovalRequest, cancel: CancellationToken)
+        -> BoxFuture<'a, Result<ApprovalDecision, AgentError>>;
+}
+
+pub trait SkillCatalog: Send + Sync {
+    fn load(&self, workspace: WorkspaceId, cancel: CancellationToken)
+        -> BoxFuture<'_, Result<PromptResources, AgentError>>;
+}
+
+pub trait TeamCatalog: Send + Sync {
+    fn list(&self, workspace: WorkspaceId, cancel: CancellationToken)
+        -> BoxFuture<'_, Result<Vec<TeamSummary>, AgentError>>;
+    fn load(&self, workspace: WorkspaceId, team_id: String, cancel: CancellationToken)
+        -> BoxFuture<'_, Result<TeamDefinition, AgentError>>;
+    fn write_resource(&self, workspace: WorkspaceId, team_id: String, path: String, content: String, cancel: CancellationToken)
+        -> BoxFuture<'_, Result<(), AgentError>>;
+}
+
+pub struct TeamSummary {
+    pub name: String,
+    pub display_name: String,
+    pub description: String,
+    pub remote: bool,
+    pub enabled: bool,
+}
+
+pub trait ModelResolver: Send + Sync {
+    fn resolve<'a>(&'a self, request: ModelResolveRequest, cancel: CancellationToken)
+        -> BoxFuture<'a, Result<ModelSelection, AgentError>>;
+}
+
+pub struct ModelResolveRequest {
+    pub provider_id: String,
+    pub model_id: String,
+    pub thinking_level: Option<providers::ThinkingLevel>,
+    pub protocol: Option<providers::Protocol>,
+}
+
+pub trait ToolProvider: Send + Sync {
+    fn tools<'a>(&'a self, request: ToolRequest, cancel: CancellationToken)
+        -> BoxFuture<'a, Result<Vec<Arc<dyn Tool>>, AgentError>>;
+}
+
+pub struct ToolRequest {
+    pub workspace: WorkspaceId,
+    pub session: Option<SessionFile>,
+    pub run_id: RunId,
+    pub scope: ToolScope,
+    pub team_member: Option<String>,
+}
+
+#[non_exhaustive]
+pub enum ToolScope { Main, Child, Scheduled, Temporary }
+
+pub trait RemoteTeamPort: Send + Sync {
+    fn send<'a>(&'a self, request: RemoteTeamRequest, cancel: CancellationToken)
+        -> BoxFuture<'a, Result<RemoteTeamReply, AgentError>>;
+}
+
+pub struct RemoteTeamRequest {
+    pub team: String,
+    pub message: String,
+    pub task_id: Option<String>,
+    pub context_id: Option<String>,
+}
+
+#[non_exhaustive]
+pub enum RemoteTeamReply {
+    Completed { text: String, usage: Option<providers::TokenUsage> },
+    InputRequired { task_id: String, context_id: Option<String>, question: String },
+    Failed { code: String },
+}
+
+pub trait Clock: Send + Sync {
+    fn wall_time_ms(&self) -> i64;
+    fn sleep(&self, duration: Duration, cancel: CancellationToken) -> BoxFuture<'_, ()>;
+}
+
+pub trait RunAdmission: Send + Sync {
+    fn bind(&self, run: InternalRun, completion: RunCompletion, cancel: CancellationToken)
+        -> BoxFuture<'_, Result<(), AgentError>>;
+}
+
+pub trait AutomationStore: Send + Sync {
+    fn claim_scheduler(&self) -> BoxFuture<'_, Result<Box<dyn AutomationLease>, AgentError>>;
+    fn load(&self) -> BoxFuture<'_, Result<AutomationSnapshot, AgentError>>;
+    fn workspace_for_directory(&self, directory: &str)
+        -> BoxFuture<'_, Result<Option<WorkspaceId>, AgentError>>;
+}
+
+pub trait AutomationLease: Send + Sync {
+    fn replace<'lease>(&'lease self, expected: &'lease AutomationRevision, bytes: &'lease [u8])
+        -> BoxFuture<'lease, Result<AutomationRevision, AgentError>>;
+}
+```
+
+```rust
+pub struct WorkspaceId(String);
+pub struct SessionFile(String);
+pub struct SessionRevision(String);
+pub struct AutomationRevision(String);
+pub struct SessionHandle { }
+pub struct SessionSummary {
+    pub file: SessionFile,
+    pub session_id: SessionId,
+    pub name: Option<String>,
+    pub modified_ms: i64,
+    pub message_count: usize,
+    pub readonly: bool,
+    pub parent_file: Option<SessionFile>,
+    pub running: bool,
+    pub run_id: Option<RunId>,
+}
+pub struct StoredSession { pub bytes: Vec<u8>, pub revision: SessionRevision }
+pub struct SessionListing { pub file: SessionFile, pub revision: SessionRevision, pub modified_ms: i64, pub bytes: u64 }
+pub struct SessionSnapshot {
+    pub sequence: u64,
+    pub file: SessionFile,
+    pub session_id: SessionId,
+    pub name: Option<String>,
+    pub messages: Vec<SessionMessage>,
+    pub plan: PlanState,
+    pub goal: Option<GoalState>,
+    pub sub_agents: Vec<SubAgentView>,
+    pub provider_id: Option<String>,
+    pub model_id: Option<String>,
+    pub thinking_level: Option<providers::ThinkingLevel>,
+    pub parent_file: Option<SessionFile>,
+    pub running: bool,
+    pub scheduled: bool,
+    pub run_id: Option<RunId>,
+    pub queue: AgentQueue,
+    pub stats: AgentStats,
+    pub context_usage: Option<ContextUsage>,
+    pub readonly: bool,
+    pub terminal: Option<RunOutcome>,
+}
+pub struct SessionMessage {
+    pub id: String,
+    pub entry_id: String,
+    pub role: SessionMessageRole,
+    pub content: String,
+    pub parts: Vec<MessagePart>,
+    pub reply_to: Option<String>,
+    pub error: Option<AppError>,
+    pub streaming: bool,
+    pub attachments: Vec<Attachment>,
+    pub mentions: Vec<AgentMention>,
+    pub automation: Option<AutomationSource>,
+    pub queue_id: Option<String>,
+    pub delivery: Option<DeliveryMode>,
+    pub report: Option<ReportView>,
+    pub peer_message: Option<PeerMessageView>,
+}
+pub struct ModelSelection {
+    pub provider_id: String,
+    pub protocol: providers::Protocol,
+    pub model_id: String,
+    pub thinking_level: providers::ThinkingLevel,
+    pub connection_revision: String,
+    pub context_window: u64,
+    pub max_output_tokens: u64,
+}
+pub struct RunOptions { pub delivery: Option<DeliveryMode>, pub selection: Option<ModelSelection> }
+pub struct UserMessage { pub content: String, pub attachments: Vec<Attachment>, pub mentions: Vec<AgentMention>, pub automation: Option<AutomationSource> }
+pub struct ToolDefinition {
+    pub name: String,
+    pub description: String,
+    pub prompt_snippet: Option<String>,
+    pub prompt_guidelines: Vec<String>,
+    pub parameters: serde_json::Value,
+    pub execution_mode: ExecutionMode,
+    pub access: ToolAccess,
+    pub timeout: Option<Duration>,
+}
+pub struct ToolContext {
+    pub run_id: RunId,
+    pub session: SessionHandle,
+    pub cancel: CancellationToken,
+    pub questions: Arc<dyn QuestionSink>,
+}
+impl ToolContext {
+    pub fn plan_active(&self) -> bool;
+    pub fn progress(&self, update: ToolUpdate);
+}
+pub struct ToolUpdate { pub content: Vec<ToolContent>, pub details: Option<serde_json::Value> }
+pub struct ToolOutput {
+    pub content: Vec<ToolContent>,
+    pub failed: bool,
+    pub details: Option<serde_json::Value>,
+    pub usage: Option<providers::TokenUsage>,
+}
+pub struct MentionMedia { pub path: String, pub mime_type: String }
+pub struct SkillEntry { pub name: String, pub display_name: String, pub description: String, pub location: String, pub disable_model_invocation: bool }
+pub struct HostEnvironment { pub platform: String, pub time_zone: String, pub system_prompt: Option<String> }
+pub struct PromptResources {
+    pub instructions: String,
+    pub global_instructions: String,
+    pub memory: Option<String>,
+    pub skills: Vec<SkillEntry>,
+    pub system_prompt: Option<String>,
+    pub platform: String,
+    pub time_zone: String,
+}
+pub struct GoalState {
+    pub id: String,
+    pub revision: u64,
+    pub objective: String,
+    pub status: GoalStatus,
+    pub rounds: u32,
+    pub max_rounds: u32,
+    pub reason: Option<String>,
+    pub running: bool,
+}
+impl AgentRuntime {
+    pub async fn close_session(&self, session: &SessionHandle) -> Result<(), AgentError>;
+    pub async fn create_temporary(&self, options: TemporaryOptions) -> Result<TemporaryHandle, AgentError>;
+    pub async fn run_temporary(&self, handle: &TemporaryHandle, run: TemporaryRun) -> Result<(RunHandle, TemporaryEvents), AgentError>;
+    pub async fn control_temporary(&self, handle: &TemporaryHandle, run_id: Option<RunId>, action: TemporaryControl) -> Result<TemporaryStatus, AgentError>;
+    pub async fn submit_client_tool_result(&self, handle: &TemporaryHandle, call_id: String, result: ClientToolResult) -> Result<(), AgentError>;
+}
+
+#[non_exhaustive]
+pub enum TemporaryControl { Pause, Resume, Stop, Close }
+#[non_exhaustive]
+pub enum TemporaryStatus { Idle, Running, Pausing, Paused }
+
+pub enum AgentCommand {
+    Rename { name: String, expected: Option<SessionRevision> },
+    Branch { entry_id: Option<String>, reply_to: Option<String> },
+    Resend { message_id: String, options: RunOptions },
+    DeleteMessages { entry_ids: Vec<String>, reply_to: Option<String> },
+    Compact { instructions: Option<String>, options: RunOptions },
+    Plan { enabled: bool },
+    Goal(GoalCommand),
+    StartGoal { id: String, revision: u64, options: RunOptions },
+}
+```
+
+`AgentRuntime::new` returns `Result<Self, AgentError>`; a duplicate tool name returns `agent.tool_duplicate` at each run assembly. Contract changes are all additive (new ports and methods, new fields), and the replacement of the static `tools` with `tool_provider` in `AgentDependencies` is breaking, affecting the `app` that instantiates it (assembly and tests); the new `ToolOutput` and `SkillEntry` fields and the return type of `SessionStore::list` are likewise adjusted by `app`'s adapters, and the extensions to `TeamDefinition` and `TeamCatalog` affect `app`'s team catalog adapter and `connectors`. `WorkspaceId` is allocated by the host and doubles as the session header's `cwd`; it does not grant path access, and actual reads and writes are still verified by `SessionStore` and `AttachmentStore`. `SessionSummary::name` contains no interface copy such as "新对话" (New conversation); `ui` provides the fallback.
+
+```rust
+#[non_exhaustive]
+pub enum ApprovalRequest {
+    Command(CommandApproval),
+    Patch(PatchApproval),
+}
+
+pub struct CommandApproval {
+    pub call_id: String,
+    pub command: Vec<String>,
+    pub working_directory: String,
+    pub reason: Option<String>,
+    pub unsandboxed: bool,
+}
+
+pub struct PatchApproval {
+    pub call_id: String,
+    pub files: Vec<PatchFileView>,
+    pub reason: Option<String>,
+}
+
+#[non_exhaustive]
+pub enum ApprovalDecision {
+    Approved,
+    Denied,
+    Abort,
+}
+
+pub trait ExecutionHost: Send + Sync {
+    fn environment<'a>(&'a self, request: ExecutionRequest, cancel: CancellationToken)
+        -> BoxFuture<'a, Result<ExecutionEnvironment, AgentError>>;
+    fn files<'a>(&'a self, workspace: WorkspaceId, cancel: CancellationToken)
+        -> BoxFuture<'a, Result<Arc<dyn WorkspaceFiles>, AgentError>>;
+}
+
+pub struct ExecutionRequest {
+    pub workspace: WorkspaceId,
+    pub run_id: RunId,
+    pub scope: ToolScope,
+}
+
+pub struct ExecutionEnvironment {
+    pub root: std::path::PathBuf,
+    pub protected_paths: Vec<std::path::PathBuf>,
+    pub temporary_directory: std::path::PathBuf,
+}
+```
+
+`approve` is a `QuestionSink` method with a default implementation that returns `Denied`, so a host without an approval channel allows no command or patch. The method set of `WorkspaceFiles` follows a subset of `ExecutorFileSystem` (read, write, metadata, create directory, delete, copy, list directory), with sandbox context parameters removed from the signatures, implemented by `app` through `workspace`: writes use atomic publication and revision comparison, paths are validated component by component, and protected paths and paths outside the workspace root return errors. `AgentDependencies` gains an optional `execution_host`: when it is absent, `exec_command`, `write_stdin` and `apply_patch` are not registered. `ExecutionEnvironment` is constructed with `new(root, protected_paths, temporary_directory)`. Contract changes are additive, affecting `app`'s assembly and the `QuestionSink` adapter.
+
+
+| Type | Fields and behavior |
+|---|---|
+| `WorkspaceId`, `SessionFile`, `SessionHandle` | `WorkspaceId` is the host-allocated identity of an active workspace. `SessionFile` validates file names. `SessionHandle` binds the workspace, file and session ID, and aliases of the same directory entry share a run slot. The host revokes access when the workspace closes. |
+| `SessionSummary`, `SessionListing`, `StoredSession`, `SessionRevision` | A list item carries the file name, session ID, optional display name, last activity time, message count, read-only state, parent session, run state and run ID; subagent sessions are not shown. `SessionStore::list` returns the revision, modification time and size for each file, and `agent` caches parsed summaries by (file, revision), calling `load` only for uncached files or files whose revision changed. A single corrupt or unreadable file does not fail the whole list: that file gets a `readonly` summary, with the session ID and display name taken from whatever header and leading entries can be confirmed and the rest from the file name; opening a corrupt session returns a read-only handle whose snapshot contains only confirmable leading entries, all write commands return `agent.session_invalid`, and the original file bytes stay unchanged. `StoredSession` contains the complete bytes and an opaque revision. The host revision verifies both the directory entry identity and the content. Missing, corrupt and ordinary read failures are handled separately. |
+| `UserMessage`, `RunOptions`, `ModelSelection` | A message carries the text, at most 20 host-validated attachments, mentions and the automation source; the message ID is generated at first persistence. Run options carry the delivery mode and model selection; the model selection carries the provider ID, protocol, model ID, thinking tier, connection revision, context window and output limit. A new run requires a valid model selection, and appended messages reuse the current run's configuration. |
+| `QueueCommand`, `QueueOutcome` | Edit, take back and reassign use the current `run_id`, message ID and queue revision. Success returns the updated queue and the affected message; queued messages allow text only. A revision mismatch or an already dequeued message returns a conflict. |
+| `AgentCommand`, `CommandOutcome` | Rename, branch, resend, delete messages, explicit compaction, plan and goal commands. Branching returns a new session handle, resend, compaction and actively starting a goal round return a prepared run handle, and the rest return the updated session state. History rewrites use the revision that was read, and destructive operations are confirmed through the host. |
+| `SessionSnapshot`, `EventStream` | The snapshot contains the sequence number, history projection, in-flight blocks, queue, plan, goal, child sessions, run state and visible terminal state. Establishing the snapshot and registering the subscription share one observation boundary. A bounded stream that falls behind first delivers one `ResyncRequired` and then ends. |
+| `ToolDefinition`, `ToolInvocation`, `ToolContext`, `ToolOutput` | The definition carries the name, model description, parameter schema, `prompt_snippet`, `prompt_guidelines`, execution mode, access category and timeout. A call contains the model call ID and the complete arguments. The context contains the owning run, the authorized session, the cancellation token and the `QuestionSink`, so built-in or host tools can ask questions for the current call. Returns protocol-independent content and result state. |
+| `ImageInput`, `ImageReference` | The input carries the caller-specified image ID, content and MIME, and the output carries the fields needed for a historical attachment reference. Invalid references, digest mismatches and over-limit input use typed errors, and read failures do not modify history. |
+| `QuestionRequest`, `QuestionAnswer` | The request carries ownership, the wait deadline and the form or plan content. The host accepts only the user answer corresponding to the current request. Cancellation or timeout clears the pending item, and a late answer returns invalid. |
+| `InternalRun` | Contains the run ID, authorized workspace and session, source and source-correlation ID. The source distinguishes a sub-run's parent run from a scheduling claim. `RunAdmission` confirms the binding after registering the terminal-state observer and must not wait for the terminal state during binding. A failed binding has its partial registration revoked by the host. |
+| `PromptResources`, `TeamDefinition`, `Clock` | Resources contain the authorized instructions, skills and memory text. A team contains member roles and readable knowledge material. `Clock` provides wall time and cancellable interval waiting separately, and callers check cancellation and expiry after waiting. |
+| `AgentDependencies` | Register the model stream, model resolution, sessions, attachments, resources, tool provider, team catalog, remote teams, host environment, host interaction, automation store and clock according to the ports needed. Use shareable trait objects. |
+| `HostEnvironment`, `PromptResources` | `HostEnvironment` gives the process-level default platform, time zone and system prompt (from the `agentSystemPrompt` setting). The same-named fields in `PromptResources` override it when non-empty: precedence is per-load resources, then the host environment, then the built-in default. |
+| `ApprovalRequest`, `ApprovalDecision` | The request carries ownership, the complete command or patch file views, the working directory and whether the sandbox is bypassed; the answer is only approve, deny or abort. An unanswered request expires with cancellation, timeout or the end of the run. |
+| `ExecutionHost`, `ExecutionEnvironment`, `WorkspaceFiles` | The host gives the workspace root, protected paths, a private temporary directory and a root-constrained file port. `agent` never derives paths from a `WorkspaceId`. |
+
+Public inputs are created with private fields, constructors or builders. Sending a new message, resending, explicit compaction and actively starting a goal all return `Prepared` first, retaining the session run slot, run ID and cancellation token. Call `RunHandle::start` after the host registers the task and binds the project, session, canvas and authorization the run belongs to. The preparation phase performs no requests and commits no session changes other than reserving the run slot. At start it re-validates the session version and the command prerequisites. History resend, compaction and goal changes commit per the corresponding revision after a successful start.
+
+Start and cancellation races use the same run state. After a first successful start, repeated calls are idempotent; cancelling before start returns `agent.cancelled`. Stopping or dropping the sole start handle before start publishes a cancellation terminal state and releases only the session slot held by that run ID. `RunCompletion` observes only terminal states, and holding it does not extend the start handle's lifetime. The host registers this observer before confirming the binding, so a terminal state can be observed after binding, before start and after start. A run known to be terminal can be stopped repeatedly; an unknown or already released run returns `agent.run_not_found`. Scheduling and delegation also register the same terminal-state observer through `RunAdmission` and start only after acknowledgement.
+
+Sending to a run that has not started or is wrapping up returns `agent.run_active`. Sending to an active run enqueues by delivery mode and keeps the original project, canvas and authorization bindings. On completion, confirmable records are persistently committed first, then the single `Done` is published. Releasing a subscription or a started run handle does not stop the run. When a project closes, the host stops dispatch first and releases session capabilities after the run wraps up.
+
+`AutomationLease` holds the host's exclusive scheduling right, and releasing it ends the current ownership. `AutomationSnapshot` distinguishes a missing file from complete readable bytes and carries the `AutomationRevision` used for comparison. `replace` is responsible for permissions, the lease, revision and atomic replacement, and a write failure does not advance the run. `start_automations` starts dispatch while holding the lease and after recovery completes, and repeated calls are idempotent. `stop_automations` stops dispatch and requests wrap-up; a timeout returns a typed error and keeps the active lease. `automations` may read from the snapshot, and `update_automation` is committed only by the scheduling owner, reloading on conflict.
+
+### Required ports
+
+| Port | Implemented by | Purpose |
+|---|---|---|
+| `ModelStream` | `app` selects the `providers` text client | Open one cancellable text stream per the current model selection, reusing the public request, event and error types. Tests script chunks and finish ordering. |
+| `SessionStore` | `app` through `workspace` | List and read complete snapshots plus disk revisions. Create sessions exclusively inside the capability root, and commit logical appends and rewrites atomically after revision comparison. |
+| `AttachmentStore` | `app` through `workspace` | Read or publish external attachments by workspace identity and validated relative reference, creating exclusively or verifying an existing hash. Tests inject in-memory attachments, bad hashes and out-of-bounds references. |
+| `RunAdmission` | `app` | Bind the task and minimal capabilities that scheduling and delegated runs belong to. Tests use a fake host that can pause, reject or successfully confirm. |
+| `AutomationStore` | `app` through `workspace` | Open the data root, acquire scheduling rights and read/write automation snapshots; write requests use atomic replacement and disk revision comparison; resolve old absolute directories to the current `WorkspaceId` |
+| `Tool` (one implementation per tool) | adapters in `app` and `connectors`/`media` | canvas, workspace, assets, browser, search, fetch, ffmpeg, skill management, questions and so on |
+| `SkillCatalog` | `app` | List skills and read `SKILL.md`, provide authorized global instructions, memory and project prompt resources. Tests inject fixed resources. |
+| `TeamCatalog` | `app` | Read team definitions (`team.json`, member instructions, knowledge base) |
+| `ModelResolver` | `app` | Resolve provider, model and thinking tier into a `ModelSelection` with protocol, connection revision and limits; shared by automation, teams, subagents and temporary sessions |
+| `ToolProvider` | `app` (aggregating the `connectors` catalog and `app`'s own tools) | Return the authorized host tools per run by scope |
+| `RemoteTeamPort` | `app` (adapting `connectors`' A2A) | Call remote teams outbound, returning completion, waiting for supplementary input or failure |
+| `Clock` | `app` | Time for automation and retries; tests inject a fake clock |
+| `QuestionSink` | `app` | Register questions, plan reviews or command and patch approvals bound to the project, session, run and call, waiting for a valid answer, cancellation or timeout. `ui` operates through `app`. `approve` denies by default. The authorization needed for tool execution is also verified by the host, and a denial returns a typed tool result. |
+| `ExecutionHost` | `app` through `workspace` | Provide the execution environment and `WorkspaceFiles`. Tests inject a temporary directory and an in-memory file port. |
+
+Tests inject in-memory session and scheduling stores (including claim conflicts and write faults), scripted model streams, fake tools, a fake question port and an advanceable clock.
+
+### Events and errors
+
+`AgentError` (`#[non_exhaustive]`, stable codes): `agent.session_not_found`, `agent.session_invalid` (session file corrupt or version unsupported), `agent.session_store_io` (ordinary read/write failure), `agent.session_write_conflict`, `agent.run_not_found` (a run never registered or already released), `agent.run_active` (the same session already has a run), `agent.model_unavailable`, `agent.provider_error` (the `providers` code is recorded in `AppError`'s `causes`), `agent.tool_failed` (a definite tool error), `agent.tool_result_unknown` (side effect or session result record pending verification), `agent.tool_duplicate` (duplicate tool name), `agent.context_overflow`, `agent.compaction_failed`, `agent.queue_conflict` (`revision` mismatch), `agent.invalid_command`, `agent.cancelled`, `agent.attachment_invalid`, `agent.attachment_read_failed`, `agent.attachment_publish_failed`, `agent.question_invalid`, `agent.plan_invalid`, `agent.goal_conflict`, `agent.run_failed`, `agent.automation_unavailable`, `agent.automation_conflict`, `agent.automation_store_invalid`, `agent.automation_store_io`, `agent.shutdown_timeout`, `agent.unsupported_reasoning_effort` (the model does not support the chosen thinking tier), `agent.mention_invalid`, `agent.nothing_to_compact` (no messages to compact), `agent.sandbox_unavailable` (the platform has no command sandbox or the sandbox cannot start), `agent.approval_invalid` (the approval request has expired or does not belong to the current call). Ordinary tool errors go back to the model as results. Cancellation, persistence failures and unconfirmed results that block subsequent operations are handed to `app` through the run terminal state.
+
+Event field semantics:
+
+| Event | Rules |
+|---|---|
+| `Text` / `Thinking` | The first increment is also the block start event, `delta` carries this increment and `content` is empty; at stream end a single `done: true` is sent, where `content` is the complete text and `delta` is empty. A retry uses `block_prefix` to delete the previous round's uncommitted blocks |
+| `Tool` | At call start `status: Running` with the known arguments; another Running after the arguments are complete; on tool completion `Success/Error/Interrupted`, with `result` as the text result. `block_id` is the vendor block ID, and the call ID is independent |
+| `Retry` | `block_prefix` is `"<this round's sequence>:"`; `reply_to` is the current task boundary. On receipt, discard uncommitted increments under that prefix, and the failed fragment does not enter history |
+| `Queue` / `Accepted` | `Queue.revision` increments only when the queue changes; `Accepted` precedes `Queue`. A message already taken by the runtime can no longer be edited |
+| `Stats` | Sent after each round's persistent commit; `context` is present only when the current run knows the context window |
+| `Done` | The only terminal state, sent before the subscription closes; all confirmable content before it has been committed. `RunHandle::completion` observes the same terminal state |
+| Snapshot | `sequence` is the session event sequence number. The subscription registers first, then takes the snapshot, and `EventStream` drops duplicate events with a sequence number not greater than the snapshot's; in-flight assistant content is returned with the snapshot as a `streaming` message |
+| Subagents | Child session events are forwarded through `SubAgentEvent`; a subagent's `Done` is only a sub-event and does not change the parent run's terminal state |
+| `Approval` | Sent when an approval request starts waiting, with the request ID and `ApprovalRequest`; after the answer, cancellation or expiry, the corresponding closing state is sent. The snapshot contains pending approvals |
+| `ApprovalResolved` | Sent when approval ends, with the request ID and `Approved`, `Denied` or `Abort` |
+| `CommandOutput` | Command output is coalesced per frame with the call ID, stream category and text; the complete result is still the tool result of the `Tool` event |
+| `Patch` | Once before and once after applying a patch, with the files, added/removed line counts and result |
+| `Checklist` | Sent after a successful `update_plan`, with an optional explanation and a list of `ChecklistItem { step, status }` where `status` is `pending`, `in_progress` or `completed`. The snapshot contains the latest checklist, rebuilt from the most recent successful `update_plan` call in session history, with no new record type |
+
+### Data format
+
+- Sessions are `<workspace>/.openflow/sessions/<name>.jsonl`, see [Session files](#session-files).
+- Automation: `dirname(conf.path)/agentAutomations.json`, i.e. a file in the old data root that is a sibling of `settings.json`. A top-level array where each item is `{directory, task, manual?}`, and `directory` is the old absolute workspace path. `task` contains `id`, `revision`, `name`, `prompt`, `schedule`, optional `sessionFile`, `providerId`, `modelId`, optional `thinkingLevel` and `protocol`, `enabled`, `createdAt`, nullable `nextRunAt`, optional `cancelledAt`, `runs[]`. An unknown `protocol` defaults to `openai-completions`, and `app` writes the resolved protocol when saving. The schedule `kind` and parameters follow the old `automationSchema`.
+- Run records are ordered newest first. Each item contains `id`, `startedAt`, optional `finishedAt`, `sessionFile`, `status`, optional `error`, with times in Unix milliseconds. Keep the five old states `running/completed/failed/interrupted/cancelled` and unknown fields. When the execution result cannot be confirmed, persist as `interrupted` with a safe reason, and the active task center shows `ResultUnknown`. A `cancelled` record on the recovery path persists the cancellation request, and executed operations may still exist. The interface list's `queued` is derived from `manual`; the old version kept only the most recent 30 runs per claim. The native version paginates the list at that size and keeps existing disk records. Historical error strings round-trip in their original format, and the interface uses typed state and cleaned information.
+- Teams and skills: keep `packages/teams/storyboardTeam/` and `packages/skills/` from master and user-installed data in the same format.
+- Mentions: `{id, label, source: canvas{...} | asset{path}, dataType, value}`.
+
+### Concurrency and threading
+
+Runs execute on `tokio`, and `AgentRuntime` is cloneable and `Send + Sync`. Model reads, port IO and scheduling waits are in the background, and the foreground thread only consumes `app` projections. Event streams are bounded, lagging subscriptions recover through the session snapshot, and approvals and the task center recover through `app`.
+
+### Stability
+
+Events and commands are `#[non_exhaustive]`, and only explicitly marked exchange data and persistence formats promise cross-version compatibility.
+
+### Performance and platform
+
+Record separately the time to the first text increment, peak memory during long thinking streams, the time from cancellation to terminal state, and the time to open a large history and to compact it. Compare against the same-machine old version using a fixed model replay and the same redacted session. Event backlogs are controlled by bounded queues and snapshot recovery, the session state lock is released during saves and tool waits, and command output is coalesced per frame. Time zone behavior is replayed with fixed samples, and the data root lease, system sleep and exit deadlines are verified on macOS, Windows and Linux separately. Commands and the sandbox are implemented only on macOS, running natively on Apple silicon, and on Intel architectures built with the `x86_64-apple-darwin` target and tested.
+
+## Requirements for other modules
+
+- `app` registers canvas, workspace, asset and similar operations as `Tool`s and hands them to this module through `ToolProvider` by scope; do not pass `Canvas*` types into this module. The `connectors` tool catalog is aggregated by `app` into `ToolProvider`, and tool names are decided by `app`.
+- `app` implements `ModelResolver`, `RemoteTeamPort`, `TeamCatalog::list`/`write_resource`, `AttachmentStore::snapshot_media` and `SessionStore::list` with revisions and sizes, calls `close_session` when a project closes, and creates and deletes private working directories for temporary sessions. `previz`'s `AssistantPort` uses the temporary session API through `app`, and event shapes follow `AgentEvent` and temporary session events.
+- `app` owns the automation host lifecycle and requests dispatch stop, cancellation and wrap-up before the application exits. `ui` obtains active session projections and task snapshots through `app`.
+- Open a span with `run_id` and `session_id` for each run and session, and record state and duration for automation claims and exits. Log fields are limited to IDs, counts, byte counts, durations, retry counts and end categories. Hand off UI localization with stable error codes; mapping rules are in [ui](ui.md#localization).
+- `app` implements `ExecutionHost`: the workspace root; protected paths `.git/`, `.agent/`, `.openflow/`, `results/` (canvas files may be edited by the Agent, and a write returns semantic diagnostics); a private temporary directory and `WorkspaceFiles` through `workspace`; implements `QuestionSink::approve` and keeps pending approvals in the task snapshot; treats directory changes caused by sandboxed commands as external modifications.
+- `ui` adds error keys for `agent.sandbox_unavailable` and `agent.approval_invalid`, shows command and patch approvals without an "全部同意" (allow all), and also shows the `Checklist` todo list.
+- `app` provides file tools on all platforms through `ToolProvider` (`read`, `ls`, `find`, `grep`, plus `write` and `edit` in non-read-only mode), web tools (fetch, search, browser) and MCP resource tools (`list_mcp_resources`, `list_mcp_resource_templates`, `read_mcp_resource`). Platforms other than macOS have no `exec_command`, and reading and searching rely entirely on these tools.
+
+## Acceptance and testing
+
+Acceptance items below. Run `cargo test -p agent` with scripted models and fake tools; no network is needed.
+
+- **Session format**: round trips of header, `item`, `compaction` and `custom`; unknown records and fields preserved as-is and an unedited write-back byte-identical; projections of `openflowRewind` and `openflowDeleted`; branching creates a new file exclusively; the original file is kept on a disk revision conflict. Project sessions live in `.openflow/sessions`. Session files from `master` and the old `.agent/sessions` directory are outside project session loading. Refusal writes nothing. Preserve supported Openflow JSONL records and the documented recovery for damaged supported files. An empty session writes the header before becoming visible; a copied project does not open the old `cwd`.
+- **Run binding**: block host binding before start and confirm no model requests or tool calls. Cover send, resend, explicit compaction and goal start. Cancelling or abandoning before start releases the run slot, and a repeated start after starting starts only once. When subscription release, cancellation and an in-progress binding race, the registrant still sees the same terminal state. Scheduling and sub-runs bind permissions by their own run ID.
+- **Conversation loop**: text, thinking, multi-round tools, parallel and sequential tools, tool errors returned to the model, question pause and answer, retries and fragment replacement, compaction triggers and `replacement` projection, context overflow. Truncated or incomplete call batches are not dispatched.
+- **Cancellation**: during a model stream, a tool execution, a question wait, a subagent and queued messages; state is consistent after cancellation and produced content is kept.
+- **Queues**: steer and followUp; `revision` conflicts on edit and take-back; messages already taken cannot be edited.
+- **Plans and goals**: plan mode is read-only and executes after approval; the goal state machine with `revision`, `maxRounds` and blockage.
+- **Subagents and teams**: delegation authorization, reports, peer messages, `inputRequired`, team member reads (including refusing authorization when the session is corrupt).
+- **Automation**: use copies of `agentAutomations.json` generated by the old version covering `manual`, nullable times, run states and unknown fields. Check the behavior of the four schedule kinds under time zones, daylight saving jumps forward and back, and system time changes. Simulate two-window and two-process claims, a busy session, hard exits before and after the claim write, result write failure after dispatch, startup catch-up, pause and cancellation, confirming the same claim starts an agent run at most once and that the first request of a single-round model stub is not resubmitted by recovery.
+- **Copied Codex files**: the files in `UPSTREAM.md` and `src/codex/` correspond one to one, and the revision matches this spec; the copied policy files are covered by `tests/sandbox.rs` and are not upstream tests.
+- **Commands and sandbox** (macOS only, natively on Apple silicon, with Intel running on `x86_64-apple-darwin`): writes inside the writable roots succeed; writes outside the roots and to `protected_paths` (`.agent/`, canvas files) are rejected; any write under `ReadOnly` is rejected; network access is rejected; a retry without the sandbox after a rejection requires a new approval; the `Scheduled` scope never requests approval; cancellation terminates the entire process group; output truncation and event coalescing.
+- **Approvals**: requests bind the project, session, run and call ID; old answers after cancellation, timeout or a project switch return `agent.approval_invalid`; there is no "本会话一律同意" (always allow for this session); a host without an approval channel denies by default.
+- **Patches**: `apply_patch` goes only through `WorkspaceFiles`; out-of-root paths, protected paths and revision conflicts are rejected and the original files stay unchanged; rejected in plan mode.
+- **Todo checklist**: `update_plan` success emits `Checklist`; the snapshot rebuilds the latest checklist from history; calls in plan mode return a tool error; also available in child sessions and scheduled runs.
+- **Event recovery**: increments produced concurrently when the test snapshot is established, resubscription after falling behind, in-progress questions and terminal state retention. Restore the interface from the new snapshot and subsequent events, and compare the final state against the persisted session.
+- **Reasoning replay**: reuse block data from the same provider and protocol, and verify scoping when reopening a session, switching providers or protocols, or replacing a same-named provider connection. Failed or cancelled streams must leave no replay data usable for the next request. Raw data is absent from snapshots, events, summary input and logs.
+- **Prompts**: snapshots of `buildSystemPrompt` conditional blocks and interpolation; length limit.
+- **Logging**: no prompt or reply content enters `info` or above.
+- **Tool scopes**: the built-in tool sets of the four scopes match the table above; duplicate host tool names are rejected; in plan mode write capabilities are rejected at the entry and the command sandbox drops to read-only, inherited by sub-runs.
+- **Automation manager**: when two tasks come due at the same time, both model requests start before the first run ends; updates and cancellations during a run succeed; a busy session retries in about 3 seconds; storage errors back off; directories are matched only through `workspace_for_directory`; `runs` does not exceed 30 entries after a claim; `stop_automations` cancels all runs and returns within the total deadline.
+- **Retries**: only the retryable `ProviderError` categories are retried; cancellation and authorization are checked before each retry; failed fragments are persisted and suppressed on the next attempt.
+- **Session list**: a directory containing a corrupt file still returns a list; caching by (file, revision); a corrupt session opens with a read-only handle and its original file bytes stay unchanged.
+- **Mentions and attachments**: every mention validation rule, snapshot copying and failure cleanup, the text attachment limit and BOM, video blocks, `/skill:` expansion.
+- **Session naming and thinking tiers**: the four automatic-naming triggers and the 60-character truncation; `off` normalization and `agent.unsupported_reasoning_effort`; compaction of a session with no valid messages returns `agent.nothing_to_compact`.
+- **Teams and subagents**: `spawn_agent` concurrency and waiting, `delegate`, the `teamResources` authorization scope, remote team `inputRequired` continuation, `list_agents`/`send_message` and `inputRequired` pausing, round trips of child sessions and mailbox records, read-only display of old `subAgent` records.
+- **Temporary sessions**: client tool round trips, pause and resume, stop and close, run ID validation of control requests, one run at a time.
+- **State release**: a session can be reopened after closing, and run registrations are released after the terminal state.
+
+## Open questions
+
+- **Deviation of token estimation for CJK text**: compaction triggers depend on token estimates and provider usage. The compaction task measures the deviation with long Chinese session fixtures, and when it underestimates, the adapter adds character estimation.
+- **Deprecation of `sandbox-exec`**: Apple has marked `sandbox-exec` deprecated. The current approach follows the upstream invocation; if a later system version removes or restricts it, alternatives must be evaluated separately. Sandboxes on platforms other than macOS are outside this spec and are designed separately when added.
+- **Upstream tracking (owner)**: whether to regularly merge upstream changes after the pinned revision, and the cadence and test threshold for merges, are decided by the owner. Until then the revision is not changed.
+- **Limit on the number of temporary sessions (owner decision needed)**: master's temporary conversations were bounded by the popup lifecycle, with no count limit and no idle reclamation. Whether the native version limits the number of simultaneously existing temporary sessions, or reclaims them after a caller crashes, is decided by the owner; until then `app` guarantees on the host side that each caller holds at most one.

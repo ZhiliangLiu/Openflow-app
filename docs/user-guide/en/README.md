@@ -1,0 +1,23 @@
+# Openflow User Guide
+
+Openflow is a local-first desktop studio for turning ideas, novels, and scripts into consistent visual assets, storyboards, and generated media on an infinite canvas. This guide covers every workspace surface, semantic workflow, and AI capability in Openflow.
+
+For the Simplified Chinese edition, see [简体中文用户指南](../zh-CN/README.md).
+
+## Chapters
+
+| Chapter | Topic | What You Will Learn |
+| :--- | :--- | :--- |
+| [01. Getting Started](01-getting-started.md) | Onboarding & Navigation | Supported platforms, First-Run Welcome Wizard, Global Sidebar, and Home screen workflows |
+| [02. Projects and Workspace](02-projects-and-workspace.md) | Project Lifecycle & Safety | Projects directory, V2 folder anatomy, legacy migration, Workspace layout, Undo/Redo, Version history, and Trash |
+| [03. Semantic Library and Entities](03-semantic-library-and-entities.md) | Entities & References | Entity kinds, aliases, variants, media bindings, broken-link relinking, Inspector editing, and `@{...}` syntax |
+| [04. Canvas and Generation](04-canvas-and-generation.md) | Visual Graph & Media Runs | Viewport controls, node types, 14 input roles, Generation recipe editor, Run Bar modes, freshness states, and Inline AI Prompt |
+| [05. Documents and Scripts](05-documents-and-scripts.md) | Writing & Script Sync | Rich text / Source / Preview modes, front matter, tables, `@` reference picker, Outline, Workspace search, and Script-Canvas Sync |
+| [06. AI Assistant, Skills, and Templates](06-ai-assistant-skills-and-templates.md) | Agentic Collaboration | Assistant panel, reasoning levels, Plan and Goal modes, approvals, Subagents & Teams, Skills, Templates, Memory, Background tasks, and Automations |
+| [07. Creative Studio Workflows](07-creative-studio-workflows.md) | Production Tooling | Matrix Shoot, Synced Take Triage, Rough-Cut & Animatic Strip, Audio-First Timing, Visual Continuity Linter, and Budget Guardrails |
+
+## Conventions Used in This Guide
+
+- **UI labels** appear in inline code or bold text matching the exact English interface strings (for example, `New project…`, `Automatic cascade`, `Version history`).
+- **Keyboard shortcuts** list the macOS key first and the Windows/Linux key second (for example, `Cmd/Ctrl+K`).
+- **Project paths** are shown relative to your project root folder (for example, `openflow.toml`, `entities/`, `nodes/`, `docs/`, `canvases/`, `media/`).

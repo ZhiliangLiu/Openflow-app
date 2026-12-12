@@ -13,7 +13,7 @@ This directory defines the delivery boundaries for the plugin kernel, custom med
 - [Sprint B: Custom Media Providers](02-custom-media-provider.md) specifies templates, Wasm adapters, and semantic generation recovery.
 - [Sprint C: Google Flow Bridge](03-google-flow-bridge.md) specifies the validation gate, managed browser, and delivery flow.
 
-Core module contracts live in [plugins](../../migration/modules/plugins.md), [providers](../../migration/modules/providers.md), [connectors](../../migration/modules/connectors.md), [app](../../migration/modules/app.md), [ui](../../migration/modules/ui.md), and [workspace](../../migration/modules/workspace.md). Interaction requirements are in the [Google Flow proposal](../google-flow-bridge.md). The decisions below govern execution across all sprints.
+Core module contracts live in [plugins](../../architecture/modules/plugins.md), [providers](../../architecture/modules/providers.md), [connectors](../../architecture/modules/connectors.md), [app](../../architecture/modules/app.md), [ui](../../architecture/modules/ui.md), and [workspace](../../architecture/modules/workspace.md). Interaction requirements are in the [Google Flow proposal](google-flow-bridge-requirements.md). The decisions below govern execution across all sprints.
 
 ## Repository Owner Decisions
 

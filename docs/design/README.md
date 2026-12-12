@@ -16,7 +16,7 @@ This directory is the design specification for the Openflow desktop app. Start w
 | [Copy and Formatting](WRITING.md) | Tone, glossary, button / error / empty state / confirmation copy, punctuation, data formats, Chinese-English differences | To write any visible text or format data |
 | [Component Interfaces](COMPONENTS.md) | The unified interface of shared components, each component's API and the legacy code it replaces, new theme tokens and their projection to gpui-kit | To confirm which shared component to use before writing code |
 | [Screen Goals](SCREENS.md) | Acceptance goals for every route and overlay, archetype and expressiveness placement | To change a specific screen or run screenshot acceptance |
-| [Work Plan](WORK_PLAN.md) | Work packages for landing the design, and their acceptance | To schedule work |
+| [Work Plan](../migration/design-work-plan.md) | Work packages for landing the design, and their acceptance | To schedule work |
 | [Review Checklist](REVIEW_CHECKLIST.md) | The item-by-item checklist for reviewing any interface diff, each item linking to the rule it checks; marks machine-checkable items | Code review after every interface change |
 
 Priority between documents: numbers follow the [Design Spec](DESIGN_SPEC.md); rules follow the document that owns the topic, and other documents only reference them. Screenshot acceptance uses `ui_snapshot` (`crates/ui/README.md`), and screen names match the route and overlay slugs.

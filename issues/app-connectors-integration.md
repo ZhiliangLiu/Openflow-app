@@ -26,9 +26,9 @@ Users cannot configure or use connectors, and the agent cannot obtain MCP, searc
 
 ## Related
 
-- [connectors module specification](../docs/migration/modules/connectors.md#host-assembly-contract)
+- [connectors module specification](../docs/architecture/modules/connectors.md#host-assembly-contract)
 - [connectors work order](../docs/migration/tasks/connectors.md#t7-application-assembly-and-headless-acceptance)
-- [app module specification](../docs/migration/modules/app.md#connector-grants-and-approvals)
+- [app module specification](../docs/architecture/modules/app.md#connector-grants-and-approvals)
 - [remediation APP-7](../docs/migration/tasks/remediation.md#app-7)
 - [remediation APP-8](../docs/migration/tasks/remediation.md#app-8)
 - [remediation APP-9](../docs/migration/tasks/remediation.md#app-9)

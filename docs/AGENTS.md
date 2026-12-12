@@ -10,7 +10,7 @@ The following must not appear in a document in any form:
 
 * The document's own date, version, edition, readiness or review status, or a status label that describes the document itself rather than its subject.
 * A changelog, revision history, or a before-and-after comparison of two designs.
-* Placeholders, commented-out text, or empty sections kept as promises.
+* Placeholders, commented-out text, or empty sections kept as promises. Scoped exception: `docs/user-guide/` is governed by [`user-guide/AGENTS.md`](user-guide/AGENTS.md), which defines the allowed screenshot placeholder format until screenshots are captured.
 
 Git is the history. If a reader needs to know how something changed, `git log` answers; the document answers what is true now.
 
@@ -44,7 +44,7 @@ Some subjects are themselves historical, and the document must describe them:
 
 ## Language
 
-* Document content uses English prose and English identifiers, consistent with the existing documents. Quote headings and labels only when they are themselves the subject. Use the same name for the same thing everywhere; define a term at first use.
+* Document content uses English prose and English identifiers, consistent with the existing documents. Scoped exception: `docs/user-guide/` is a bilingual user-facing documentation tree (`en/` and `zh-CN/`) governed by [`user-guide/AGENTS.md`](user-guide/AGENTS.md). Quote headings and labels only when they are themselves the subject. Use the same name for the same thing everywhere; define a term at first use.
 * Write for a reader who owns the repository but did not take part in the discussions behind the document: no first person, no references to what was said or agreed earlier.
 * Name things after what they are, not after new or old. If compatibility requires referring to an old version or format, define it once and use the same name throughout.
 * Prefer concrete nouns and numbers. When a list is incomplete, state what it covers.

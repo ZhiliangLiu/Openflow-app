@@ -22,6 +22,6 @@ Enterprise proxies, self-signed or enterprise root certificates and connection s
 
 ## Related
 
-- [providers module specification](../docs/migration/modules/providers.md)
+- [providers module specification](../docs/architecture/modules/providers.md)
 - [providers work order](../docs/migration/tasks/providers.md)
 - [remediation work order PRV-7](../docs/migration/tasks/remediation.md#prv-7)

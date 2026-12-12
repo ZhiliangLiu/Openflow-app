@@ -2,15 +2,15 @@
 
 ## 1. Overview
 
-`theme` is the single source of appearance for the desktop interface: it composes a visual style (`StyleTokens`), a palette (two `ColorTokens` sets, Light and Dark, in `ColorPalette`) and a light/dark mode (`ResolvedMode`) into an immutable `AppTheme`, mounts it as GPUI global state, and projects it onto the GPUI Kit component theme. `ui`, `library/node-graph` and `library/rich-text` read colors, radii, spacing, font sizes and shadows only from here and do not define their own. Interfaces, values, contracts and acceptance follow the [theme module spec](../modules/theme.md); this document only explains how to build it; anything the spec leaves out is listed in [§8 Open questions](#8-open-questions), and implementers must not invent interfaces.
+`theme` is the single source of appearance for the desktop interface: it composes a visual style (`StyleTokens`), a palette (two `ColorTokens` sets, Light and Dark, in `ColorPalette`) and a light/dark mode (`ResolvedMode`) into an immutable `AppTheme`, mounts it as GPUI global state, and projects it onto the GPUI Kit component theme. `ui`, `library/node-graph` and `library/rich-text` read colors, radii, spacing, font sizes and shadows only from here and do not define their own. Interfaces, values, contracts and acceptance follow the [theme module spec](../../architecture/modules/theme.md); this document only explains how to build it; anything the spec leaves out is listed in [§8 Open questions](#8-open-questions), and implementers must not invent interfaces.
 
 Terms used in this document:
 
 | Term | Meaning |
 |---|---|
 | Token name | The path of a Figma variable name after removing the first segment prefix, such as `surface/canvas` or `text/muted`. External palette files, contrast rules and `PaletteError` all use it to refer to colors. |
-| Token order | The order of the 30 token names from top to bottom in the [spec › semantic colors](../modules/theme.md#semantic-colors) table, pinned by T4's `COLOR_TOKEN_NAMES`. |
-| Contrast rule table | The table with the three columns "foreground, background, minimum ratio" in [spec › acceptance and tests](../modules/theme.md#acceptance-and-tests), pinned by T5's `CONTRAST_RULES`. |
+| Token order | The order of the 30 token names from top to bottom in the [spec › semantic colors](../../architecture/modules/theme.md#semantic-colors) table, pinned by T4's `COLOR_TOKEN_NAMES`. |
+| Contrast rule table | The table with the three columns "foreground, background, minimum ratio" in [spec › acceptance and tests](../../architecture/modules/theme.md#acceptance-and-tests), pinned by T5's `CONTRAST_RULES`. |
 | Kit theme | `gpui_kit::component::Theme` (source `gpui-component-0.12.0/src/theme/mod.rs` line 162), not `gpui_kit::base::Theme`. See the pitfalls in T9. |
 
 ## 2. Implementer rules
@@ -207,7 +207,7 @@ This package has no ports, no fake implementations and no adapters: the system a
 
   `src/contracts.rs` has only seven lines of glob re-exports: `pub use crate::{app_theme::*, appearance::*, contrast::*, kit::*, palette::*, registry::*, style::*};` (it may be split into seven lines). `color` is no longer exported, as it contains only in-crate items.
 
-  Type definitions in each file are copied from [spec › contracts](../modules/theme.md#contracts), with the derives and implementations needed for compilation added:
+  Type definitions in each file are copied from [spec › contracts](../../architecture/modules/theme.md#contracts), with the derives and implementations needed for compilation added:
 
   | File | Definitions | Additions relative to the spec |
   |---|---|---|
@@ -230,9 +230,9 @@ This package has no ports, no fake implementations and no adapters: the system a
   pub struct CanvasStyleTokens { pub grid_size: Pixels, pub grid_dot: Pixels, pub edge_width: Pixels, pub edge_active_width: Pixels }
   ```
 
-  The fields correspond one to one with the `Rust field` column of [spec › value comparison](../modules/theme.md#value-reference), in the same order as the table.
+  The fields correspond one to one with the `Rust field` column of [spec › value comparison](../../architecture/modules/theme.md#value-reference), in the same order as the table.
 
-  `apply_to_kit` assigns field by field per the complete mapping table in [spec › contracts](../modules/theme.md#contracts), leaving chart colors and base colors not listed at the Kit defaults. `install` runs `cx.set_global(theme.clone())`, then `Theme::change(mode, None, cx)`, then `Theme::update(cx, |kit| apply_to_kit(&theme, kit))`; `ThemeMode` is imported from `gpui_kit::component::ThemeMode`. Color fields live on `ThemeColor`, written directly through `Theme`'s `DerefMut` as `kit.background = ...`.
+  `apply_to_kit` assigns field by field per the complete mapping table in [spec › contracts](../../architecture/modules/theme.md#contracts), leaving chart colors and base colors not listed at the Kit defaults. `install` runs `cx.set_global(theme.clone())`, then `Theme::change(mode, None, cx)`, then `Theme::update(cx, |kit| apply_to_kit(&theme, kit))`; `ThemeMode` is imported from `gpui_kit::component::ThemeMode`. Color fields live on `ThemeColor`, written directly through `Theme`'s `DerefMut` as `kit.background = ...`.
 
 - **Steps**
   1. Sync the latest `Cargo.lock` on the `rust` branch.
@@ -309,7 +309,7 @@ This package has no ports, no fake implementations and no adapters: the system a
 - **Prerequisites**　T1's `StyleTheme`, `StyleTokens` and the eight substructures.
 - **Files**　Modify `library/theme/src/style.rs` (append after T1's definitions); create `library/theme/tests/style.rs`; `insta` generates `library/theme/tests/snapshots/style__style_tokens_match_spec_tables.snap`.
 - **Interfaces**
-  - `static PRECISION: StyleTokens` and `static TACTILE: StyleTokens` (module-private), with each field taken from the Precision and Tactile columns of [spec › value comparison](../modules/theme.md#value-reference), in pixels, using `gpui_kit::px` (`const fn`). `default_size`: `Size::Small` for Precision and `Size::Medium` for Tactile (`gpui_kit::component::Size`), corresponding to the default tiers `sm` and `md` in [spec › size tiers](../modules/theme.md#size-tiers).
+  - `static PRECISION: StyleTokens` and `static TACTILE: StyleTokens` (module-private), with each field taken from the Precision and Tactile columns of [spec › value comparison](../../architecture/modules/theme.md#value-reference), in pixels, using `gpui_kit::px` (`const fn`). `default_size`: `Size::Small` for Precision and `Size::Medium` for Tactile (`gpui_kit::component::Size`), corresponding to the default tiers `sm` and `md` in [spec › size tiers](../../architecture/modules/theme.md#size-tiers).
   - `impl StyleTokens { pub fn for_style(style: StyleTheme) -> &'static StyleTokens }`: an exhaustive `match` returning `&PRECISION` for `Precision` and `&TACTILE` for `Tactile`. Callers: T7, T8, `ui`, node-graph, rich-text.
 
   ```rust
@@ -359,7 +359,7 @@ This package has no ports, no fake implementations and no adapters: the system a
 
 - **Steps**
   1. Write `COLOR_TOKEN_NAMES`, `from_values` and `token`.
-  2. Write one module-private `const [u32; 30]` per each of the six palette modes, with elements `0xRRGGBBAA` taken from the three tables in [spec › semantic colors](../modules/theme.md#semantic-colors), in token order.
+  2. Write one module-private `const [u32; 30]` per each of the six palette modes, with elements `0xRRGGBBAA` taken from the three tables in [spec › semantic colors](../../architecture/modules/theme.md#semantic-colors), in token order.
   3. Write a private function that converts `[u32; 30]` through `gpui_kit::rgba(value).into()` to `[Hsla; 30]` and calls `from_values`, plus `graphite()` and `builtin_palettes()`.
   4. Write the unit tests below, run them to generate snapshots, and review line by line against the spec's three tables before committing.
 - **Caveats and pitfalls**
@@ -413,7 +413,7 @@ This package has no ports, no fake implementations and no adapters: the system a
   |---|---|
   | `rule_names_exist_in_token_table` | Every name in the rule table is in `COLOR_TOKEN_NAMES`. |
   | `builtin_palettes_pass_contrast_rules` | `contrast_failures` returns empty for the Light and Dark of all three palettes. |
-  | `builtin_key_ratios_match_spec` | All 24 values in the [spec › contrast](../modules/theme.md#contrast) table match one by one (compared after rounding to two decimals): `text/primary` against `surface/panel`; `text/muted` against the minimum of the five surfaces; `text/on_accent` against `accent/default`; `canvas/edge` against `surface/canvas`. |
+  | `builtin_key_ratios_match_spec` | All 24 values in the [spec › contrast](../../architecture/modules/theme.md#contrast) table match one by one (compared after rounding to two decimals): `text/primary` against `surface/panel`; `text/muted` against the minimum of the five surfaces; `text/on_accent` against `accent/default`; `canvas/edge` against `surface/canvas`. |
   | `failures_list_every_failing_pair` | Take Graphite Light and change `text.muted` to `#FFFFFF`: the result has exactly 5 items, all with foreground `text/muted`, backgrounds being the five surfaces of rule ① in order, `minimum` 4.5 and `mode` `Light`. Also change `text.primary` to `#1A1A1A40` (25% opaque) and check the result includes failures for foreground `text/primary`. |
 
 - **Completion criteria**　`cargo test -p theme --lib contrast::tests` reports 4 passed, 0 failed; `cargo build -p theme` exits 0 (the `dead_code` warnings described in §3 are allowed).
@@ -484,7 +484,7 @@ This package has no ports, no fake implementations and no adapters: the system a
 
   `resolve`:
   1. `colors` takes a clone of `palette.light` or `palette.dark`, `style` takes a clone of `StyleTokens::for_style(style)`, `style_theme` takes the parameter, the `palette` field takes a clone of `palette.id`, and `mode` takes the parameter.
-  2. When `accent_override` is `Some(c)`, first set `c`'s alpha to 1, then rewrite per [spec › accent override](../modules/theme.md#accent-override): `accent.default` is `c`; `accent.hover` is `mix_srgb(c, black, 0.8)` (Light) or `mix_srgb(c, white, 0.8)` (Dark); `accent.subtle` is `c` with alpha 0.10 (Light) or 0.16 (Dark); `state.selected` is `c` with the alpha of the palette's original `state.selected`; `accent.text` is `raise_contrast(c, the five surfaces, 4.5, mode)`, where the five surfaces are `surface.panel`, `surface.canvas`, `surface.node`, `surface.raised` and `surface.sunken`; `border.focus` is `raise_contrast(c, [panel, sunken], 3.0, mode)`; `canvas.edge_active` is `raise_contrast(c, [canvas], 3.0, mode)`; `text.on_accent` is the candidate among white, black, `surface.canvas` and `surface.panel` with the highest minimum contrast against `accent.default` and `accent.hover`, with white winning ties.
+  2. When `accent_override` is `Some(c)`, first set `c`'s alpha to 1, then rewrite per [spec › accent override](../../architecture/modules/theme.md#accent-override): `accent.default` is `c`; `accent.hover` is `mix_srgb(c, black, 0.8)` (Light) or `mix_srgb(c, white, 0.8)` (Dark); `accent.subtle` is `c` with alpha 0.10 (Light) or 0.16 (Dark); `state.selected` is `c` with the alpha of the palette's original `state.selected`; `accent.text` is `raise_contrast(c, the five surfaces, 4.5, mode)`, where the five surfaces are `surface.panel`, `surface.canvas`, `surface.node`, `surface.raised` and `surface.sunken`; `border.focus` is `raise_contrast(c, [panel, sunken], 3.0, mode)`; `canvas.edge_active` is `raise_contrast(c, [canvas], 3.0, mode)`; `text.on_accent` is the candidate among white, black, `surface.canvas` and `surface.panel` with the highest minimum contrast against `accent.default` and `accent.hover`, with white winning ties.
   3. Emit the log, then return.
 
   `shadow`: take the blur, vertical offset and spread of that elevation from `style.elevation` (`Node` and `Control` have no spread token, so spread is 0), with horizontal offset always 0, color `colors.effect.shadow` and `inset` `false`. When blur, offset and spread are all 0, do not add this item. Then, if `top_highlight()` is `Some`, append it. Return order: outer shadows first, the inset highlight last.
@@ -704,7 +704,7 @@ Completion checklist (from [`../AGENTS.md`](../AGENTS.md#completion-conditions-d
 
 | Condition | Evidence |
 |---|---|
-| Contracts match the code | Compare [spec › contracts](../modules/theme.md#contracts) item by item with the re-exports of `src/contracts.rs`: type names, fields, derives and signatures match; the only additions relative to the spec are the derives and `Display` listed in the T1 and T6 tables. |
+| Contracts match the code | Compare [spec › contracts](../../architecture/modules/theme.md#contracts) item by item with the re-exports of `src/contracts.rs`: type names, fields, derives and signatures match; the only additions relative to the spec are the derives and `Display` listed in the T1 and T6 tables. |
 | fmt, Clippy and tests pass | the commands above. |
 | Token completeness | T4 `token_names_map_to_distinct_fields`, `builtin_palettes_define_every_token`; T3 `style_tokens_match_spec_tables`. |
 | Contrast | T5 `builtin_palettes_pass_contrast_rules`, `builtin_key_ratios_match_spec`; external palettes T8 `low_contrast_palette_is_rejected`. |
@@ -754,4 +754,4 @@ This package produces no copy. The following keys are handed to the `ui` work or
 4. **Allowed values of an external palette `id`.** The spec only forbids duplicate built-in names and does not restrict the empty string, length or character set. T8 accepts any string.
 5. **Where `System` "cannot be obtained" comes from.** GPUI 0.3.15's `App::window_appearance` and `Window::appearance` both return a non-optional `WindowAppearance`, so "the system did not report" cannot be distinguished. When `ui` passes `None` must be decided in the `ui` work order.
 
-The spec's existing "external palette location and discovery" and "font size and `fontScale`" items do not affect this package's implementation and are still tracked in [spec › open questions](../modules/theme.md#open-questions).
+The spec's existing "external palette location and discovery" and "font size and `fontScale`" items do not affect this package's implementation and are still tracked in [spec › open questions](../../architecture/modules/theme.md#open-questions).

@@ -4,7 +4,7 @@ Module: workspace
 
 ## Background
 
-`workspace`'s paths, exclusive publication, leases and ACLs depend on platform primitives. The [platform primitives](../docs/migration/modules/workspace.md#platform-primitives) table lists the choices and verified sources for the three platforms. Current code has only a Unix implementation (`platform.rs` and `lease.rs` use `rustix`, with no `cfg(windows)` branch), and tests run only on macOS's default case-insensitive APFS.
+`workspace`'s paths, exclusive publication, leases and ACLs depend on platform primitives. The [platform primitives](../docs/architecture/modules/workspace.md#platform-primitives) table lists the choices and verified sources for the three platforms. Current code has only a Unix implementation (`platform.rs` and `lease.rs` use `rustix`, with no `cfg(windows)` branch), and tests run only on macOS's default case-insensitive APFS.
 
 ## Current gap
 
@@ -24,7 +24,7 @@ On Windows, projects cannot be opened or saved; on unsupported primitives, opera
 
 ## Related
 
-- [workspace module specification](../docs/migration/modules/workspace.md#platform-primitives)
+- [workspace module specification](../docs/architecture/modules/workspace.md#platform-primitives)
 - [workspace work order](../docs/migration/tasks/workspace.md)
 - [remediation work order WS-9](../docs/migration/tasks/remediation.md#ws-9)
 - [Platform implementation](../crates/workspace/src/platform.rs)

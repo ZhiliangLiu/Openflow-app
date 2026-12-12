@@ -23,7 +23,7 @@ Other platforms may fail to create the log database, leak log directory permissi
 
 ## Related
 
-- [logging module specification](../docs/migration/modules/logging.md#acceptance-and-testing)
+- [logging module specification](../docs/architecture/modules/logging.md#acceptance-and-testing)
 - [logging work order](../docs/migration/tasks/logging.md)
 - Fix task: [LOG-8](../docs/migration/tasks/remediation.md#log-8)
 - [Startup failure file gap](../archive/issues/logging-startup-failure-file.md)

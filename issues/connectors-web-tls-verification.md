@@ -23,7 +23,7 @@ Peer verification under TLS may be ineffective or bypassable, and there is no co
 
 ## Related
 
-- [connectors module specification](../docs/migration/modules/connectors.md#web-search-and-page-reading)
+- [connectors module specification](../docs/architecture/modules/connectors.md#web-search-and-page-reading)
 - [connectors work order](../docs/migration/tasks/connectors.md#t6-web-search-and-page-reading)
 - [remediation CN-10](../docs/migration/tasks/remediation.md#cn-10)
 - `crates/connectors/src/web.rs`

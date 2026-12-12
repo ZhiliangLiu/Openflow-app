@@ -29,7 +29,7 @@ Sessions containing tool images or user images may reload duplicates, be billed 
 
 ## Related
 
-- [agent module specification](../docs/migration/modules/agent.md)
+- [agent module specification](../docs/architecture/modules/agent.md)
 - [agent work order](../docs/migration/tasks/agent.md)
 - [remediation work order AG-6](../docs/migration/tasks/remediation.md#ag-6)
 - `master:apps/server/src/agent/runtime/imageAttachments.ts`

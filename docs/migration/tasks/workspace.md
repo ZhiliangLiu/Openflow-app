@@ -2,7 +2,7 @@
 
 ## 1. Overview
 
-`workspace` provides project directory capabilities, atomic reads and writes, editing leases and change hints. The first path opens a legacy project, edits, undoes, saves and reopens through `app`, followed by the other file operations, settings, project registration and ZIP publishing. The public contract and acceptance of this task sheet follow the [workspace module spec](../modules/workspace.md).
+`workspace` provides project directory capabilities, atomic reads and writes, editing leases and change hints. The first path opens a legacy project, edits, undoes, saves and reopens through `app`, followed by the other file operations, settings, project registration and ZIP publishing. The public contract and acceptance of this task sheet follow the [workspace module spec](../../architecture/modules/workspace.md).
 
 ## 2. Implementation rules
 
@@ -11,7 +11,7 @@
 3. Use the dependencies and features fixed by T1. When a dependency addition, a lockfile change or a contract change is needed, hand it to the module owner.
 4. Before implementing, read the legacy symbols listed for each task with `git show master:<path>`. Migrate only desktop behavior and data formats. All disk tests use temporary directories, and every compatibility fixture is first stripped of real paths, credentials and user content.
 5. IO is dispatched by `app`'s Tokio runtime to the blocking thread pool. Acquire permits before submitting background IO, release and re-resolve when waiting conditions change, and perform operations on safely opened handles.
-6. Logging goes through the interface exported by `logging`, and blocking closures inherit the caller's span. Apart from the events listed per task, errors are logged once by the handler. Convert stable error codes through `types::AppError`; interface text is in [UI localization](../modules/ui.md#localization).
+6. Logging goes through the interface exported by `logging`, and blocking closures inherit the caller's span. Apart from the events listed per task, errors are logged once by the handler. Convert stable error codes through `types::AppError`; interface text is in [UI localization](../../architecture/modules/ui.md#localization).
 7. For each task run `cargo build -p workspace --locked` and that task's tests. T1 runs one build without `--locked` the first time it resolves the manifest.
 
 ## 3. Dependency graph and parallel batches
@@ -72,7 +72,7 @@
 - **Purpose** Pin dependencies, module interfaces and file ownership.
 - **Prerequisites** T0's verified platform primitives and dependencies. `types` provides the three public items above.
 - **Files** Modify the root `Cargo.lock`, `crates/workspace/Cargo.toml`, `crates/workspace/src/workspace.rs` and `crates/workspace/src/contracts.rs`; create the remaining `src/` files in the final file tree.
-- **Interfaces** `workspace.rs` uses private module declarations, keeps `pub mod contracts;` and `pub use contracts::*;`. `contracts.rs` re-exports [all public types of the module spec](../modules/workspace.md#provided) from the files that own them.
+- **Interfaces** `workspace.rs` uses private module declarations, keeps `pub mod contracts;` and `pub use contracts::*;`. `contracts.rs` re-exports [all public types of the module spec](../../architecture/modules/workspace.md#provided) from the files that own them.
 - **Steps**
 
   1. Keep the current `types` and `logging` path dependencies. Reuse the lockfile versions of the already pinned `tokio`, `uuid`, `serde_json`, `thiserror` and the test-only `tempfile`; enable `preserve_order` for `serde_json`, use `rt`, `sync`, `time` and `macros` for `tokio` and additionally `rt-multi-thread` for tests, and `v4` for `uuid`. The platform wrapper uses `cap-std` / `cap-fs-ext` 4.0.3 and `rustix` 1.1.6 (`fs`); `sha2` 0.11.3, `notify` 9.0.0 and `zip` 9.9.0 use `default-features = false` with `deflate-flate2-zlib-rs`.

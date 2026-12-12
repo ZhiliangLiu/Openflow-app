@@ -23,7 +23,7 @@ There is no evidence about platform-specific child process leaks, launch failure
 
 ## Related
 
-- [connectors module specification](../docs/migration/modules/connectors.md#acceptance-and-testing)
+- [connectors module specification](../docs/architecture/modules/connectors.md#acceptance-and-testing)
 - [connectors work order](../docs/migration/tasks/connectors.md#t2-implement-mcp-connections-catalogs-and-calls)
 - [connectors work order](../docs/migration/tasks/connectors.md#t5-browser-tools-and-live-view)
 - [remediation CN-8](../docs/migration/tasks/remediation.md#cn-8)

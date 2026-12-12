@@ -1,0 +1,232 @@
+# `node-graph`
+
+> Priority: P1 (track A)　Owning agent: unassigned　Type: library (custom control)　Location: `library/node-graph/`
+
+## Responsibilities
+
+A GPUI infinite canvas **control**: viewport (pan, zoom), layout hosting for nodes and edges, marquee selection, hit testing, edge drawing and drag-to-connect, minimap, virtualization. It contains no node business logic and does not know the Openflow data format.
+
+- **Viewport**: world-to-screen coordinate conversion, panning, zoom around the cursor, fit to content, range limits.
+- **Node hosting**: nodes are GPUI elements provided by the caller; the control handles positioning, size measurement callbacks, dragging, resize handles and layering.
+- **Edges**: port (handle) positions, Bezier and polyline paths, drag-to-create edges, edge hit testing, selection and highlighting; connection validity is decided by the caller's validation callback.
+- **Selection**: click select, marquee select, additive select, dragging the whole multi-selection; selection state can be controlled by the caller.
+- **Virtualization**: nodes and edges outside the viewport create no elements and are not drawn; frame time on large canvases (5k nodes) is the primary metric.
+- **Minimap and background grid**.
+
+Used by: `ui` (`app` does not depend on it).
+
+## master reference
+
+Paths are relative to the repository root; view them with `git show master:<path>`. The old version uses Vue Flow.
+
+| Path | Content | Keep | Drop |
+|---|---|---|---|
+| `patches/vueFlowCore.patch` | `createHandleIndex` indexes only handles with valid size and position; `getClosestHandle` queries nearby handles | Port direction, connection validity and stable order at equal distance. Hit queries scale with the number of nearby candidates | The Vue Flow implementation |
+| `patches/vueFlowMinimap.patch` | Minimap: nodes rendered by slot or default rectangle, with `color`, `stroke-color`, `border-radius`, click and double-click, hover events | Minimap interaction (clicking and double-clicking nodes, hovering) | Vue rendering |
+| `apps/web/src/pages/workspace/panels/canvas/canvasHost.vue` | Canvas host: opened canvases are kept until the workspace is exited (background node tasks are not unmounted); with many canvases, they can be reclaimed by task reference; renaming and moving a canvas includes undo history and conservatively merges case, and moves are rejected while node resources are still held by the runtime | The principle of decoupling view state (viewport) from node lifecycle (belongs to `ui` and `app`; this package only guarantees that "hidden is not destroyed" is feasible) | Vue lifecycle |
+| `panOnDrag`, `persistentNodes`, `pastePosition` in `apps/web/src/pages/workspace/panels/canvas/index.vue`; `arrangeSelection` in `apps/web/src/pages/workspace/panels/canvas/arrangeSelection.ts` | Panning, marquee selection, drag and drop, layout, clipboard positioning | Zoom range `0.2–8`, 16×16 snapping when enabled, partial intersection selects, move/hand/select modes and their modifiers | Vue Flow state and DOM; layout and clipboard are handled jointly by `canvas`, `ui` and `app` |
+| `apps/web/src/pages/workspace/panels/canvas/components/canvasControls.vue`, `apps/web/src/pages/workspace/panels/canvas/components/selectionToolbar.vue` | Viewport and selection tools | Viewport controls, floating toolbar positioning and behavior | Vue views |
+
+## Boundaries (what this does not do)
+
+- **Does not know node types, port semantics or the canvas file format**: node content is provided by the caller as GPUI elements; data lives in `canvas`, assembly in `ui`.
+- **Does not modify data**: all changes (move, connect, delete) are reported as **events**, the caller converts them to `CanvasCommand`, and the control redraws after receiving new state; the control holds only transient interaction state internally (dragging, marquee rectangle, connection preview).
+- **Does not do undo** (`canvas`) and does not do automatic layout (`canvas`).
+- Does not depend on `crates/` or `types` (rule 6); does not depend on `logging` and uses `tracing`.
+
+## Allowed dependencies
+
+Internal: [theme](theme.md), which provides tokens for the canvas grid, edges, ports and node surfaces. Third-party:
+
+| Purpose | Choice | Notes |
+|---|---|---|
+| UI | Use the GPUI Kit GPUI source shared with [ui](ui.md) | The control and `ui` exchange GPUI types from the same source |
+| Geometry | Built-in lightweight `Point`, `Rect` (`f32`) | No extra library |
+| Logging | `tracing` | Logs only creation and degradation; high-frequency events use `trace` |
+
+## Design
+
+### Implementation reference
+
+This package is custom-built and does not depend on a third-party graph control. Reference open source implementations and license rules are in [migration plan §3.3](../../migration/MIGRATION_PLAN.md#33-reference-projects-for-in-house-controls); behavior follows the master reference and contract in this file.
+
+### Coordinates and viewport
+
+World coordinates are `f32`; the viewport holds an offset and a zoom value. The Openflow adapter sets the legacy zoom range `0.2–8` and a 16 logical-unit grid when snapping is enabled. The world position under the cursor anchor stays fixed across zooming. Node positions use world coordinates; sizes come from measurement.
+
+### Controlled mode
+
+The caller holds the confirmed persistent graph projection and submits node, port or edge updates as the canvas changes. The viewport, selection and edge presentation (`EdgePresentation`) are passed in separately each frame. Panning, zooming, marquee selection and edge presentation updates reuse that projection, the world coordinate index and unchanged edge geometry, and never trigger `GraphData::replace` or an index rebuild. Dragging previews with a local offset and emits one final position event on release; a rejection resets it. Double-clicking empty canvas (`CanvasDoubleClicked`) and node hover changes (`NodeHovered`) are likewise reported as events and the caller decides the response. The caller submits events as `CanvasCommand` through `app`, and [canvas](canvas.md) manages business data and undo.
+
+### Virtualization and hit testing
+
+- Nodes and edges go into a world coordinate spatial index; panning and zooming query only items intersecting the viewport and do not trigger graph projection, index or edge geometry rebuilds. After graph geometry changes, only the affected index items are updated.
+- Port hit testing uses a separate port grid (corresponding to `createHandleIndex` in the legacy patch); while dragging an edge it queries only ports within the radius, with a stable order at equal distance. The connection snap radius is converted to world coordinates as `connection_radius / zoom`, so the on-screen snap distance does not change with zoom; grid queries clamp the world radius to 1024 units, so an abnormal configuration cannot traverse a huge number of cells.
+- Edge hit testing uses a bounding box from path sampling plus a distance threshold; when there are very many edges, only edges intersecting the viewport are tested.
+- Caching: path geometry is recomputed only when endpoints change.
+
+### Rendering
+
+Node elements are built by the caller; the control draws the background grid, edges and selection box with one custom GPUI element (drawing paths directly in the `paint` phase), and positions node elements by the world-to-screen transform. Drag and resize previews apply to node frames, port dots and edge endpoints at the same time. When zoomed far out (below a threshold) the caller can switch to "simplified nodes" (a `LevelOfDetail` callback).
+
+The edge presentation is controlled frame by frame by the caller through `EdgePresentation`:
+
+- **Active edge determination**: an edge is active when the edge itself is selected, when either endpoint node is selected or in a drag/resize preview, or when the edge ID is in `highlighted_edges`.
+- **Visibility and focus de-emphasis**: when `visible` is `false`, drawing and hit testing of inactive edges are skipped, and active edges always stay visible and hittable. When the selection is non-empty, a node drag/resize preview is active, or `highlighted_edges` is non-empty and `visible` is `true`, inactive edges are drawn with reduced opacity to emphasize the visual focus, and active edges are drawn above inactive edges.
+- **Active edge color**: when `active_color` is `Some(color)` it overrides the stroke color of active edges; when `None`, `AppTheme::colors.canvas.edge_active` is used.
+- **Dashed flow animation and the zero-idle-repaint invariant**: advance the flow phase of visible active edges only, in steps of screen pixels. Animation frame requests (`request_animation_frame`) are emitted strictly only when `animated && !reduced_motion && !is_viewport_moving && has_visible_active_edges` all hold; during pan, zoom, drag, marquee or connection gestures and within a short settle window after viewport changes the animation pauses and falls back to solid drawing, keeping pan and zoom within the 16.7 ms budget for a 1000-node/3000-edge scene; when `reduced_motion` is enabled or idle with no visible active edges, zero frames are requested.
+
+### Performance budget
+
+For a canvas with 5k nodes and 20k edges: record pan and zoom frame time and port query time, and compare with the legacy baseline on the same machine (targets in [migration plan §1.2](../../migration/MIGRATION_PLAN.md#12-metrics-measure-the-baseline-first-then-set-targets)). Verify that hit testing, layout and view building scale with the visible range and nearby candidates.
+
+## Contracts
+
+### Provided
+
+```rust
+#[non_exhaustive]
+pub struct NodeGraph { }
+
+impl NodeGraph {
+    pub fn new(id: impl Into<ElementId>, graph: Entity<GraphData>) -> Self;
+    pub fn selection(self, selection: &Selection) -> Self;
+    pub fn viewport(self, viewport: Viewport) -> Self;
+    pub fn config(self, config: GraphConfig) -> Self;
+    pub fn edge_presentation(self, presentation: EdgePresentation) -> Self;
+    pub fn on_event(self, handler: impl Fn(GraphEvent, &mut Window, &mut App) + 'static) -> Self;
+    pub fn validate_connection(self, validator: impl Fn(&PortRef, &PortRef) -> bool + 'static) -> Self;
+    pub fn detail_level(self, resolver: impl Fn(f32) -> DetailLevel + 'static) -> Self;
+    pub fn node_renderer(self, renderer: impl Fn(&NodeId, DetailLevel, &mut Window, &mut App) -> AnyElement + 'static) -> Self;
+}
+
+#[non_exhaustive]
+pub struct EdgePresentation { }
+impl Default for EdgePresentation { }
+impl EdgePresentation {
+    pub fn new() -> Self;
+    pub fn with_visible(self, visible: bool) -> Self;
+    pub fn with_active_color(self, color: Option<Hsla>) -> Self;
+    pub fn with_highlighted_edges(self, edges: Arc<HashSet<EdgeId>>) -> Self;
+    pub fn with_animated(self, animated: bool) -> Self;
+    pub fn with_reduced_motion(self, reduced_motion: bool) -> Self;
+    pub fn visible(&self) -> bool;
+    pub fn active_color(&self) -> Option<Hsla>;
+    pub fn highlighted_edges(&self) -> &Arc<HashSet<EdgeId>>;
+    pub fn animated(&self) -> bool;
+    pub fn reduced_motion(&self) -> bool;
+}
+
+pub struct GraphData { }
+impl GraphData {
+    pub fn new(nodes: Vec<GraphNode>, edges: Vec<GraphEdge>) -> Self;
+    pub fn replace(&mut self, nodes: Vec<GraphNode>, edges: Vec<GraphEdge>);
+}
+
+pub struct GraphNode { pub id: NodeId, pub position: Point, pub size: Option<Size>, pub layer: i32, pub ports: Vec<GraphPort>, pub resizable: bool, pub draggable: bool }
+pub struct GraphPort { pub id: PortId, pub side: PortSide, pub direction: PortDirection, pub offset: f32, pub offset_from_end: bool }
+pub struct GraphEdge { pub id: EdgeId, pub from: PortRef, pub to: PortRef, pub style: EdgeStyle }
+pub struct PortRef { pub node: NodeId, pub port: PortId }
+pub struct Viewport { pub offset: Point, pub zoom: f32 }
+pub struct Selection { }
+
+#[non_exhaustive]
+pub enum GraphEvent {
+    NodesMoved(Vec<(NodeId, Point)>),
+    NodeResized(NodeId, Size),
+    NodeMeasured(NodeId, Size),
+    Connected { from: PortRef, to: PortRef },
+    ConnectionDropped { from: PortRef, position: Point },
+    EdgeRemoveRequested(Vec<EdgeId>),
+    SelectionChanged(Selection),
+    ViewportChanged(Viewport),
+    NodeActivated(NodeId),
+    EdgeActivated(EdgeId),
+    NodeHovered(Option<NodeId>),
+    CanvasDoubleClicked { position: Point },
+    ContextMenu { target: GraphTarget, position: Point },
+    Drop { position: Point, payload: DropPayload },
+    MiniMapNodeClicked(NodeId),
+    MiniMapNodeActivated(NodeId),
+    MiniMapNodeHovered(Option<NodeId>),
+}
+
+pub struct GraphController { }
+impl GraphController {
+    pub fn new() -> Self;
+    pub fn fit(&self, nodes: Option<&[NodeId]>, padding: f32, window: &mut Window);
+    pub fn fit_with_max_zoom(&self, nodes: Option<&[NodeId]>, padding: f32, max_zoom: f32, window: &mut Window);
+    pub fn center_on(&self, point: Point, zoom: Option<f32>, window: &mut Window);
+    pub fn screen_to_world(&self, point: Point) -> Point;
+    pub fn world_to_screen(&self, point: Point) -> Point;
+}
+
+impl NodeGraph {
+    pub fn controller(self, controller: &GraphController) -> Self;
+}
+
+pub struct MiniMap { }
+impl MiniMap {
+    pub fn new(id: impl Into<ElementId>, graph: Entity<GraphData>, controller: &GraphController) -> Self;
+}
+pub struct GraphConfig { pub min_zoom: f32, pub max_zoom: f32, pub snap: Option<f32>, pub grid: GridStyle, pub connection_radius: f32, pub tool: GraphTool }
+```
+
+- `NodeId`, `PortId` and `EdgeId` are this package's own string newtypes; `ui` converts between them and the IDs used by `ui` and `canvas`.
+- `GraphData::new` builds the projection for each opened graph, and `replace` commits only when confirmed graph data changes, reusing the index and geometry of unchanged items.
+- When the caller passes duplicate IDs, or references to ports or edges that do not exist, the control ignores the item and logs it at `warn` (once per reason per session) without panicking.
+- All event handlers are called on the foreground thread.
+- `GraphPort.direction` is `Input` or `Output`; the validity of `Connect` is decided by the validation callback, and when the callback does not judge direction the control allows any direction.
+- `GraphConfig.tool` is `Select`, `Pan` or `Marquee`, defaulting to `Select`. The caller passes the current tool each frame; `Space`, modifier keys and tool switch keys are handled by `ui`, and `Shift`/`Cmd` additive selection is handled by the control from event modifier keys.
+- When the selection contains edges, pressing `Delete` or `Backspace` emits one `EdgeRemoveRequested`; other delete, copy and undo shortcuts are handled by `ui`.
+- `GraphController::new` creates a copyable handle that is attached to the canvas through `NodeGraph::controller`; `screen_to_world` and `world_to_screen` use window coordinates. The `padding` of `fit` follows the legacy ratio semantics and clamps the computed zoom to `[config.min_zoom, config.max_zoom]`; `fit_with_max_zoom` clamps zoom to `[config.min_zoom, max_zoom.min(config.max_zoom)]` (falling back to `config.max_zoom` when `max_zoom` is non-finite or `<= 0`, and clamping to `config.min_zoom` when it is below it), and `fit` delegates to it with `config.max_zoom`. When no controller is attached, conversions use the origin and the default viewport, and `fit`, `fit_with_max_zoom` and `center_on` emit no events.
+- All `EdgePresentation` fields are private, it derives `Clone, Debug, PartialEq`, and the defaults are `visible = true`, `active_color = None`, an empty `highlighted_edges` set, `animated = false` and `reduced_motion = false`. The caller passes it each frame through `NodeGraph::edge_presentation`, which does not trigger `GraphData::replace` or a spatial index rebuild.
+- `GraphEvent::NodeHovered(Option<NodeId>)` is emitted once only when the hovered node ID actually changes and never repeats with pointer movement inside the same node; the pointer leaving the canvas hit area or the window, the start of a drag/pan/marquee/connection/resize gesture, or the hovered node being removed from `GraphData` clears it and emits `None`.
+- `GraphEvent::CanvasDoubleClicked { position }` is emitted on a left-button double-click on empty canvas, and `position` is in world coordinates.
+- `MiniMap::new` receives the canvas entity and the controller. A single click centers, dragging pans and the wheel zooms; clicking a node also emits `MiniMapNodeClicked`, double-clicking emits `MiniMapNodeActivated`, and hover enter and leave emit `MiniMapNodeHovered`. The minimap does not call the node rendering callback.
+
+### Required ports
+
+None (callbacks are the extension points). Tests replace `ui` with a scripted event receiver.
+
+### Events and errors
+
+No error type: the control does not return `Result`; invalid input is ignored and logged. Interaction events are as above. No long-running tasks.
+
+### Data formats
+
+No persistence format; saving the viewport and selection is decided by the caller (the legacy canvas keeps its fields when saving the viewport).
+
+### Concurrency and threading
+
+Used on the foreground thread only; the spatial index is updated incrementally when data changes and never fully rebuilt during rendering; no background threads are started.
+
+### Stability
+
+`GraphEvent`, `GraphConfig`, `EdgePresentation` and `NodeGraph` are `#[non_exhaustive]`, so new events and configuration items are backward compatible.
+
+## Requirements for other modules
+
+- `ui` converts `GraphEvent` into `CanvasCommand` and maintains `GraphData` from confirmed `CanvasDocument` changes. Heavy node content degrades by zoom in the detail-level callback.
+- Logging (`tracing`): control creation, degradation (index rebuild taking longer than the threshold) and invalid input; high-frequency events such as dragging, zooming and hit testing are `trace` only.
+- i18n: the control has no text; accessibility labels are provided by the caller through node elements.
+
+## Acceptance and tests
+
+The acceptance items follow. Run the control tests with `cargo test -p node-graph`; host interaction acceptance runs the same behavior set in `ui`. GPUI tests use `TestAppContext` or `VisualTestContext`, and timing uses the GPUI executor.
+
+- **Coordinates**: screen and world round trips, zoom anchored at the cursor without drift, range clamping.
+- **Hit testing**: the port index and a brute-force scan produce identical results on random data (including stable order at equal distance); edge hit testing; marquee intersection and containment rules.
+- **Interaction**: dragging a node emits `NodesMoved` once only on release; dragging a multi-selection as a whole; dragging an edge through and rejected by validation; clicking empty space clears the selection; right-click and node/edge/empty-canvas double-click events (including `CanvasDoubleClicked` in world coordinates); node hover emits `NodeHovered` only when the hovered ID changes and clears to `None` on leave or when a drag starts.
+- **Edge presentation and controller**: `EdgePresentation` keeps active edges visible while hiding inactive ones and skips hit testing of hidden edges, reduces inactive edge opacity when focus is active, and overrides the active edge color; updating `EdgePresentation` produces zero projections, zero index rebuilds and zero path recomputation; the dashed flow animation requests animation frames only when `animated && !reduced_motion && !is_viewport_moving && has_visible_active_edges` holds, pauses during pan/zoom/drag and when `reduced_motion` is enabled, and requests zero frames when idle; `GraphController::fit_with_max_zoom` clamps zoom to `[config.min_zoom, max_zoom.min(config.max_zoom)]` and keeps `fit` semantics compatible.
+- **Controlled**: when the caller does not apply an event, the control returns to its original position; invalid data passed in is ignored with a `warn`.
+- **Virtualization**: in a 5k-node scene assert that only elements inside the viewport or overscan are created. Count pure viewport updates and assert zero full-graph projections, zero index rebuilds and zero recomputation of unchanged paths; after moving one node, verify that the index entries for related nodes, ports and edges update correctly.
+- **Performance and dependencies**: measure pan, zoom and port queries in 2k and 5k node scenes on the same machine and compare with the legacy baseline. Check input and rendering with real macOS, Windows and Linux windows, and use `cargo metadata --locked` to rule out resolving two copies of GPUI at once.
+- **Legacy comparison**: use a small canvas with a fixed set of coordinates to compare snap radius and selection rules with the legacy version (baseline values recorded in phase 0).
+
+## Open questions
+
+- **Edge drawing approach**: the curve accuracy and performance of GPUI `paint_path`; very large edge counts may require merged paths or a custom shader (verified in phase 0).
+- **Timing of node element measurement callbacks**: avoid layout loops; the recommendation is "use the hint size on the first frame and update on the next frame after measurement".
+- **Automatic edge panning**: the legacy Vue Flow automatically pans the viewport when dragging nodes or edges near the edge; this is not implemented currently and whether to add it depends on performance measurement results.
+- **Incremental projection of complex graph data**: `replace` currently compares item by item; whether the diff algorithm is sufficient for very large graphs depends on 5k-node timing results.

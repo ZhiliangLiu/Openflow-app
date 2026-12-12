@@ -23,12 +23,13 @@ The interface layer may expose dangling references, unauthorized cross-project p
 
 ## Related
 
-- [canvas module specification](../docs/migration/modules/canvas.md#acceptance-and-testing)
+- [canvas module specification](../docs/architecture/modules/canvas.md#acceptance-and-testing)
 - [canvas work order](../docs/migration/tasks/canvas.md)
 - [remediation work order CV-4](../docs/migration/tasks/remediation.md#cv-4)
-- [app module specification](../docs/migration/modules/app.md)
+- [app module specification](../docs/architecture/modules/app.md)
 - [app work order §9](../docs/migration/tasks/app.md#9-ui-support-interfaces)
-- [ui module specification](../docs/migration/modules/ui.md)
+- [ui module specification](../docs/architecture/modules/ui.md)
 - [ui work order](../docs/migration/tasks/ui.md)
 - [canvas clipboard implementation](../crates/canvas/src/clipboard.rs)
-- [app save chain tests](../crates/app/tests/save_chain.rs)
+- [app semantic canvas tests](../crates/app/tests/semantic_canvas_api.rs)
+- [app semantic transaction tests](../crates/app/tests/semantic_transactions.rs)

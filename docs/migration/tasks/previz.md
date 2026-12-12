@@ -2,7 +2,7 @@
 
 ## 1. Overview
 
-`previz` provides blockout scene data, an editor and export, and the desktop app supervises a separate Bevy window. The host connects through [app U16](app.md#u16-previz-sessions-and-canvas-assembly) to [UI-25b](ui.md#ui-25b-previz-entry). Product behavior, the private protocol and the boundaries are defined by the [Previz specification](../modules/previz.md).
+`previz` provides blockout scene data, an editor and export, and the desktop app supervises a separate Bevy window. The host connects through [app U16](app.md#u16-previz-sessions-and-canvas-assembly) to [UI-25b](ui.md#ui-25b-previz-entry). Product behavior, the private protocol and the boundaries are defined by the [Previz specification](../../architecture/modules/previz.md).
 
 ## 2. Implementer rules
 
@@ -32,9 +32,9 @@ Adding the `previz-studio` attribution, installation path and removal acceptance
 ### T1 Bevy companion process and bidirectional pipe
 
 - **Purpose**　Verify the window lifecycle and failure boundaries of two event loops, and avoid calling Bevy as a background thread of GPUI.
-- **Prerequisites**　Build the companion program prototype per [Process and window](../modules/previz.md#process-and-window) and prepare desktop environments for macOS, Windows and Linux. Prototype verification may come first; production assembly is gated on owner confirmation and three-platform evidence. Read `openEditor` and `closeEditor` in the legacy scene node on `master` and confirm that the standalone prototype still lets the main app own the session.
+- **Prerequisites**　Build the companion program prototype per [Process and window](../../architecture/modules/previz.md#process-and-window) and prepare desktop environments for macOS, Windows and Linux. Prototype verification may come first; production assembly is gated on owner confirmation and three-platform evidence. Read `openEditor` and `closeEditor` in the legacy scene node on `master` and confirm that the standalone prototype still lets the main app own the session.
 - **Files**　Update the Cargo manifest, crate root and contracts from §4; create `studio.rs`, `protocol.rs`, `main.rs` and the two T1 test files. Pre-place empty modules and the entry stubs needed to compile for T2–T4.
-- **Interface**　Implement `StudioConfig`, `Studio::run`, `StudioHandle::{take_events,focus,request_save,close}` and `StudioEvent` from the [specification](../modules/previz.md#public-interface), plus the [private pipe protocol](../modules/previz.md#private-pipe-protocol). Use a fixed minimal scene as the fixture before T2.
+- **Interface**　Implement `StudioConfig`, `Studio::run`, `StudioHandle::{take_events,focus,request_save,close}` and `StudioEvent` from the [specification](../../architecture/modules/previz.md#public-interface), plus the [private pipe protocol](../../architecture/modules/previz.md#private-pipe-protocol). Use a fixed minimal scene as the fixture before T2.
 - **Steps**
   1. Verify and lock the Bevy/winit, glTF, navigation and avoidance combination. In `Cargo.toml` put Bevy and the rendering plugins behind the `studio` feature, and set `required-features = ["studio"]` on `[[bin]] name = "previz-studio"`. Pure model and host library builds must not need Bevy in the default build.
   2. In `main.rs` create the window on the Bevy main thread; feed pipe results received in the background into a bounded queue, wake the window, and process them on the main thread. On the parent side, `studio.rs` starts the fixed binary and supervises replies and child restarts.

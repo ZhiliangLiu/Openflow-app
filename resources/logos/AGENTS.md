@@ -47,8 +47,6 @@ Except for the app icon and Web PNG icons, all files have a transparent backgrou
 | `linux/hicolor/` | freedesktop icon theme directory layout: `<N>x<N>/apps/openflow.png` and `scalable/apps/openflow.svg` |
 | `web/` | `favicon.ico` (16, 32, 48), `favicon.svg` (universal), `favicon-<N>.png`, `apple-touch-icon.png` (180), `icon-192.png`, `icon-512.png`, `icon-512-maskable.png` |
 
-`docs/images/logo.png` is a copy of `mark/logo-universal-1024.png` for the README; update both when the logo changes.
-
 ## Size rules
 
 The logo geometry is determined by the arch height `H` (in pixels), with `u = H / 76`. The top of the arch is a semicircle with radius half the arch width; the center of the light point is 65.4% of the arch width from the arch's left edge and at the same height as the semicircle's center; the connecting line rises vertically from 36.5% of the arch width from the left edge at the arch base and curves with a cubic Bézier to directly below the light point.

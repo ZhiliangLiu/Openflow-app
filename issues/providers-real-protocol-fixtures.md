@@ -23,6 +23,6 @@ Real provider field differences, proxy behavior, rate-limit responses and stream
 
 ## Related
 
-- [providers module specification](../docs/migration/modules/providers.md)
+- [providers module specification](../docs/architecture/modules/providers.md)
 - [providers work order](../docs/migration/tasks/providers.md)
 - [remediation work order PRV-8](../docs/migration/tasks/remediation.md#prv-8)

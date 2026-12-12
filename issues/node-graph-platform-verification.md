@@ -24,6 +24,6 @@ Windows/Linux users may encounter reversed wheel direction, ineffective pinch, o
 
 ## Related
 
-- [node-graph module specification](../docs/migration/modules/node-graph.md)
+- [node-graph module specification](../docs/architecture/modules/node-graph.md)
 - [node-graph work order](../docs/migration/tasks/node-graph.md#t9-large-graph-example-and-manual-acceptance)
 - [Large graph example](../library/node-graph/examples/large_graph.rs)

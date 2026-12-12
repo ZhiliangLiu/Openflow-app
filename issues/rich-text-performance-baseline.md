@@ -25,6 +25,6 @@ A long document may stutter on first open, drop frames while scrolling or show n
 
 ## Related
 
-- [rich-text module specification › acceptance and testing](../docs/migration/modules/rich-text.md#acceptance-and-tests)
+- [rich-text module specification › acceptance and testing](../docs/architecture/modules/rich-text.md#acceptance-and-tests)
 - [rich-text work order task 12](../docs/migration/tasks/rich-text.md#task-12-examples-manual-acceptance-and-final-acceptance)
 - [Migration plan §1.2](../docs/migration/MIGRATION_PLAN.md#12-metrics-measure-the-baseline-first-then-set-targets)

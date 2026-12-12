@@ -21,8 +21,8 @@ Team sessions cannot let members communicate directly, so the user must relay me
 
 ## Suggested next steps
 
-1. In AGX-10 of the [agent work order](../docs/migration/tasks/agent.md), register the copied `list_agents`, `send_message` and `followup_task`, appearing in the main session, child sessions and scheduled runs per the specification's [scope table](../docs/migration/modules/agent.md#run-assembly-and-tool-scopes), and keep parent-child session identity checks.
-2. Write one `AgentMessage` `item` and an `openflowPeerMessage` (`entryId`, `fromFile`, `fromName`, `toFile`, `toName`, `startsTurn`) in the target session, see [teams and subagents](../docs/migration/modules/agent.md#teams-and-subagents).
+1. In AGX-10 of the [agent work order](../docs/migration/tasks/agent.md), register the copied `list_agents`, `send_message` and `followup_task`, appearing in the main session, child sessions and scheduled runs per the specification's [scope table](../docs/architecture/modules/agent.md#run-assembly-and-tool-scopes), and keep parent-child session identity checks.
+2. Write one `AgentMessage` `item` and an `openflowPeerMessage` (`entryId`, `fromFile`, `fromName`, `toFile`, `toName`, `startsTurn`) in the target session, see [teams and subagents](../docs/architecture/modules/agent.md#teams-and-subagents).
 3. When a child session has a pending question, the parent run reports that child agent as `inputRequired` and pauses the rest of the batch; reuse the semantics of the old `hasPendingAgentQuestion`.
 4. For reading team definitions and member materials, see [agent-team-definition](agent-team-definition.md).
 5. Use a fake team directory, a fake question port and a scripted model to cover member listing, peer message round trips, `inputRequired` recovery and rejection of forged parent-child relationships.
@@ -30,7 +30,7 @@ Team sessions cannot let members communicate directly, so the user must relay me
 
 ## Related
 
-- [agent module specification](../docs/migration/modules/agent.md)
+- [agent module specification](../docs/architecture/modules/agent.md)
 - [agent work order](../docs/migration/tasks/agent.md)
 - `master:apps/server/src/agent/runtime/agentTeam.ts`
 - `master:apps/server/src/agent/tools/agentTeam.ts`

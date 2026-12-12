@@ -2,7 +2,7 @@
 
 ## 1. Overview
 
-Implement the protocol boundary for text and media providers: three-protocol text streams for `agent` to consume, and media tasks, checkpoints and adapter ports for `app` to assemble. The public contract is defined by the [providers specification](../modules/providers.md) and `crates/providers/src/contracts.rs`.
+Implement the protocol boundary for text and media providers: three-protocol text streams for `agent` to consume, and media tasks, checkpoints and adapter ports for `app` to assemble. The public contract is defined by the [providers specification](../../architecture/modules/providers.md) and `crates/providers/src/contracts.rs`.
 
 ## 2. Implementation conventions
 

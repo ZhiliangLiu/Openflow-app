@@ -23,7 +23,7 @@ Multi-line canvases or tall components may overlap, have excessive row spacing o
 
 ## Related
 
-- [canvas module specification](../docs/migration/modules/canvas.md#open-questions)
+- [canvas module specification](../docs/architecture/modules/canvas.md#open-questions)
 - [canvas work order](../docs/migration/tasks/canvas.md)
 - [remediation work order CV-7](../docs/migration/tasks/remediation.md#cv-7)
 - [layout implementation](../crates/canvas/src/layout.rs)
