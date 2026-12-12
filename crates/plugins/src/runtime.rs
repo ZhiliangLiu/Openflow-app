@@ -24,6 +24,8 @@ use crate::ui_schema::{UiEvent, UiEventKind, UiEventValue, UiSnapshot, UiTree};
 const HOSTCALL_FUEL: usize = 262_144;
 const MAX_COMPONENT_HANDLES: usize = 4_096;
 const MAX_TABLE_ELEMENTS: usize = 10_000;
+const FAULT_LIMIT: usize = 3;
+const FAULT_WINDOW: Duration = Duration::from_secs(600);
 
 mod interactive_abi {
     wasmtime::component::bindgen!({
@@ -559,96 +561,23 @@ impl PluginHost {
             scope,
             services,
         });
-        let mut store = self.new_store(meta.clone())?;
-        let activation_cancel = CancellationToken::new();
-        let call = CallContext::new(
-            meta.manifest.id().clone(),
-            meta.digest.clone(),
-            generation,
-            CallPurpose::Activate,
-            Instant::now() + self.config.activation_timeout,
-            activation_cancel,
-        );
-        store.data_mut().begin_call(call.clone());
-        store.set_epoch_deadline(1);
-
-        let instance = match world {
-            PluginWorld::Interactive => {
-                let pre = self
-                    .interactive_linker
-                    .instantiate_pre(&component)
-                    .map_err(|_| incompatible_version())?;
-                let pre = interactive_abi::InteractivePluginPre::new(pre)
-                    .map_err(|_| incompatible_version())?;
-                let instantiated = pre.instantiate_async(&mut store).await;
-                let bindings = match instantiated {
-                    Ok(bindings) => bindings,
-                    Err(error) => {
-                        let exceeded = store.data().limits.exceeded();
-                        return Err(classify_call_error(&error, &call, exceeded));
-                    }
-                };
-                reset_fuel(&mut store, self.config.max_call_fuel);
-                let activated = tokio::time::timeout(
-                    self.config.activation_timeout,
-                    bindings
-                        .openflow_plugin_guest_lifecycle()
-                        .call_activate(&mut store),
-                )
-                .await;
-                store.data_mut().call = None;
-                match activated {
-                    Err(_) => return Err(timeout_error()),
-                    Ok(Ok(Ok(()))) => {}
-                    Ok(Ok(Err(failure))) => {
-                        return Err(guest_failure(meta.as_ref(), interactive_failure(failure)));
-                    }
-                    Ok(Err(error)) => {
-                        let exceeded = store.data().limits.exceeded();
-                        return Err(classify_call_error(&error, &call, exceeded));
-                    }
-                }
-                WorldInstance::Interactive(bindings)
-            }
-            PluginWorld::MediaProvider => {
-                let pre = self
-                    .media_linker
-                    .instantiate_pre(&component)
-                    .map_err(|_| incompatible_version())?;
-                let pre = media_abi::MediaProviderPluginPre::new(pre)
-                    .map_err(|_| incompatible_version())?;
-                let instantiated = pre.instantiate_async(&mut store).await;
-                let bindings = match instantiated {
-                    Ok(bindings) => bindings,
-                    Err(error) => {
-                        let exceeded = store.data().limits.exceeded();
-                        return Err(classify_call_error(&error, &call, exceeded));
-                    }
-                };
-                reset_fuel(&mut store, self.config.max_call_fuel);
-                let activated = tokio::time::timeout(
-                    self.config.activation_timeout,
-                    bindings
-                        .openflow_plugin_guest_lifecycle()
-                        .call_activate(&mut store),
-                )
-                .await;
-                store.data_mut().call = None;
-                match activated {
-                    Err(_) => return Err(timeout_error()),
-                    Ok(Ok(Ok(()))) => {}
-                    Ok(Ok(Err(failure))) => {
-                        return Err(guest_failure(meta.as_ref(), media_failure(failure)));
-                    }
-                    Ok(Err(error)) => {
-                        let exceeded = store.data().limits.exceeded();
-                        return Err(classify_call_error(&error, &call, exceeded));
-                    }
-                }
-                WorldInstance::Media(bindings)
-            }
-            PluginWorld::Browser => return Err(capability_unavailable()),
-        };
+        let world_store = activate_world(
+            &self.engine,
+            &self.interactive_linker,
+            &self.media_linker,
+            &self.config,
+            &component,
+            meta.clone(),
+        )
+        .await?;
+        let reactivator = Arc::new(Reactivator {
+            engine: self.engine.clone(),
+            interactive_linker: self.interactive_linker.clone(),
+            media_linker: self.media_linker.clone(),
+            component,
+            config: self.config.clone(),
+            live_stores: self.live_stores.clone(),
+        });
 
         let (sender, receiver) = mpsc::channel(self.config.max_queued_calls.max(1));
         let shared = Arc::new(HandleShared {
@@ -656,6 +585,7 @@ impl PluginHost {
             state: Mutex::new(PluginState::Active),
             cancel: CancellationToken::new(),
             draining: AtomicBool::new(false),
+            faults: Mutex::new(Vec::new()),
             sender,
             inflight: self.inflight.clone(),
             general_timeout: self.config.general_timeout,
@@ -666,10 +596,13 @@ impl PluginHost {
             shared: shared.clone(),
             task: Arc::new(Mutex::new(None)),
         };
-        let task =
-            self.config
-                .runtime
-                .spawn(run_actor(store, instance, shared, receiver, store_permit));
+        let task = self.config.runtime.spawn(run_actor(
+            Some(world_store),
+            Some(store_permit),
+            reactivator,
+            shared,
+            receiver,
+        ));
         *handle.lock_task() = Some(task);
         {
             let mut state = self.lock_state();
@@ -760,37 +693,6 @@ impl PluginHost {
         let mut state = self.lock_state();
         state.next_generation += 1;
         PluginGeneration::new(state.next_generation)
-    }
-
-    fn new_store(&self, meta: Arc<PluginMeta>) -> Result<Store<StoreData>, PluginError> {
-        let data = StoreData {
-            meta,
-            call: None,
-            limits: MemoryLimiter::new(self.config.max_memory_bytes),
-        };
-        let mut store = Store::new(&self.engine, data);
-        store.limiter(|data| data.limiter());
-        store
-            .set_fuel(self.config.max_call_fuel)
-            .map_err(|_| capability_unavailable())?;
-        store.set_hostcall_fuel(HOSTCALL_FUEL);
-        store.set_max_component_handles(MAX_COMPONENT_HANDLES);
-        store
-            .fuel_async_yield_interval(Some(1_000_000))
-            .map_err(|_| capability_unavailable())?;
-        store.set_epoch_deadline(u64::MAX / 2);
-        store.epoch_deadline_callback(|mut context| {
-            let data = context.data_mut();
-            match data.call.as_ref() {
-                Some(call)
-                    if call.cancellation().is_cancelled() || Instant::now() >= call.deadline() =>
-                {
-                    Ok(UpdateDeadline::Interrupt)
-                }
-                _ => Ok(UpdateDeadline::Continue(1)),
-            }
-        });
-        Ok(store)
     }
 
     fn component(&self, verified: &VerifiedPackage) -> Result<Arc<Component>, PluginError> {
@@ -896,6 +798,7 @@ struct HandleShared {
     state: Mutex<PluginState>,
     cancel: CancellationToken,
     draining: AtomicBool,
+    faults: Mutex<Vec<Instant>>,
     sender: mpsc::Sender<Command>,
     inflight: Arc<Semaphore>,
     general_timeout: Duration,
@@ -911,6 +814,179 @@ struct PluginMeta {
     world: PluginWorld,
     scope: PluginScope,
     services: Arc<dyn HostServices>,
+}
+
+struct WorldStore {
+    world: WorldInstance,
+    store: Store<StoreData>,
+}
+
+struct Reactivator {
+    engine: Engine,
+    interactive_linker: Linker<StoreData>,
+    media_linker: Linker<StoreData>,
+    component: Arc<Component>,
+    config: HostConfig,
+    live_stores: Arc<Semaphore>,
+}
+
+impl Reactivator {
+    async fn activate(
+        &self,
+        meta: Arc<PluginMeta>,
+    ) -> Result<(WorldStore, OwnedSemaphorePermit), PluginError> {
+        let store_permit = match tokio::time::timeout(
+            self.config.activation_timeout,
+            self.live_stores.clone().acquire_owned(),
+        )
+        .await
+        {
+            Err(_) => return Err(timeout_error()),
+            Ok(Err(_)) => return Err(capability_unavailable()),
+            Ok(Ok(permit)) => permit,
+        };
+        let world_store = activate_world(
+            &self.engine,
+            &self.interactive_linker,
+            &self.media_linker,
+            &self.config,
+            &self.component,
+            meta,
+        )
+        .await?;
+        Ok((world_store, store_permit))
+    }
+}
+
+fn new_store(
+    engine: &Engine,
+    config: &HostConfig,
+    meta: Arc<PluginMeta>,
+) -> Result<Store<StoreData>, PluginError> {
+    let data = StoreData {
+        meta,
+        call: None,
+        limits: MemoryLimiter::new(config.max_memory_bytes),
+    };
+    let mut store = Store::new(engine, data);
+    store.limiter(|data| data.limiter());
+    store
+        .set_fuel(config.max_call_fuel)
+        .map_err(|_| capability_unavailable())?;
+    store.set_hostcall_fuel(HOSTCALL_FUEL);
+    store.set_max_component_handles(MAX_COMPONENT_HANDLES);
+    store
+        .fuel_async_yield_interval(Some(1_000_000))
+        .map_err(|_| capability_unavailable())?;
+    store.set_epoch_deadline(u64::MAX / 2);
+    store.epoch_deadline_callback(|mut context| {
+        let data = context.data_mut();
+        match data.call.as_ref() {
+            Some(call)
+                if call.cancellation().is_cancelled() || Instant::now() >= call.deadline() =>
+            {
+                Ok(UpdateDeadline::Interrupt)
+            }
+            _ => Ok(UpdateDeadline::Continue(1)),
+        }
+    });
+    Ok(store)
+}
+
+async fn activate_world(
+    engine: &Engine,
+    interactive_linker: &Linker<StoreData>,
+    media_linker: &Linker<StoreData>,
+    config: &HostConfig,
+    component: &Component,
+    meta: Arc<PluginMeta>,
+) -> Result<WorldStore, PluginError> {
+    let mut store = new_store(engine, config, meta.clone())?;
+    let call = CallContext::new(
+        meta.manifest.id().clone(),
+        meta.digest.clone(),
+        meta.generation,
+        CallPurpose::Activate,
+        Instant::now() + config.activation_timeout,
+        CancellationToken::new(),
+    );
+    store.data_mut().begin_call(call.clone());
+    store.set_epoch_deadline(1);
+
+    let world = match meta.world {
+        PluginWorld::Interactive => {
+            let pre = interactive_linker
+                .instantiate_pre(component)
+                .map_err(|_| incompatible_version())?;
+            let pre = interactive_abi::InteractivePluginPre::new(pre)
+                .map_err(|_| incompatible_version())?;
+            let bindings = match pre.instantiate_async(&mut store).await {
+                Ok(bindings) => bindings,
+                Err(error) => {
+                    let exceeded = store.data().limits.exceeded();
+                    return Err(classify_call_error(&error, &call, exceeded));
+                }
+            };
+            reset_fuel(&mut store, config.max_call_fuel);
+            let activated = tokio::time::timeout(
+                config.activation_timeout,
+                bindings
+                    .openflow_plugin_guest_lifecycle()
+                    .call_activate(&mut store),
+            )
+            .await;
+            store.data_mut().call = None;
+            match activated {
+                Err(_) => return Err(timeout_error()),
+                Ok(Ok(Ok(()))) => {}
+                Ok(Ok(Err(failure))) => {
+                    return Err(guest_failure(meta.as_ref(), interactive_failure(failure)));
+                }
+                Ok(Err(error)) => {
+                    let exceeded = store.data().limits.exceeded();
+                    return Err(classify_call_error(&error, &call, exceeded));
+                }
+            }
+            WorldInstance::Interactive(bindings)
+        }
+        PluginWorld::MediaProvider => {
+            let pre = media_linker
+                .instantiate_pre(component)
+                .map_err(|_| incompatible_version())?;
+            let pre =
+                media_abi::MediaProviderPluginPre::new(pre).map_err(|_| incompatible_version())?;
+            let bindings = match pre.instantiate_async(&mut store).await {
+                Ok(bindings) => bindings,
+                Err(error) => {
+                    let exceeded = store.data().limits.exceeded();
+                    return Err(classify_call_error(&error, &call, exceeded));
+                }
+            };
+            reset_fuel(&mut store, config.max_call_fuel);
+            let activated = tokio::time::timeout(
+                config.activation_timeout,
+                bindings
+                    .openflow_plugin_guest_lifecycle()
+                    .call_activate(&mut store),
+            )
+            .await;
+            store.data_mut().call = None;
+            match activated {
+                Err(_) => return Err(timeout_error()),
+                Ok(Ok(Ok(()))) => {}
+                Ok(Ok(Err(failure))) => {
+                    return Err(guest_failure(meta.as_ref(), media_failure(failure)));
+                }
+                Ok(Err(error)) => {
+                    let exceeded = store.data().limits.exceeded();
+                    return Err(classify_call_error(&error, &call, exceeded));
+                }
+            }
+            WorldInstance::Media(bindings)
+        }
+        PluginWorld::Browser => return Err(capability_unavailable()),
+    };
+    Ok(WorldStore { store, world })
 }
 
 impl PluginHandle {
@@ -1126,6 +1202,27 @@ impl HandleShared {
         if *state == PluginState::Draining {
             *state = PluginState::Faulted;
         }
+    }
+
+    fn lock_faults(&self) -> MutexGuard<'_, Vec<Instant>> {
+        match self.faults.lock() {
+            Ok(faults) => faults,
+            Err(poisoned) => poisoned.into_inner(),
+        }
+    }
+
+    fn record_fault(&self) -> bool {
+        let now = Instant::now();
+        let latched = {
+            let mut faults = self.lock_faults();
+            faults.retain(|recorded| now.saturating_duration_since(*recorded) < FAULT_WINDOW);
+            faults.push(now);
+            faults.len() >= FAULT_LIMIT
+        };
+        if latched && !self.draining.load(Ordering::Relaxed) {
+            self.mark_faulted();
+        }
+        latched
     }
 
     fn mark_disabled(&self) {
@@ -1350,11 +1447,11 @@ struct GuestFailure {
 }
 
 async fn run_actor(
-    mut store: Store<StoreData>,
-    world: WorldInstance,
+    mut active: Option<WorldStore>,
+    mut store_permit: Option<OwnedSemaphorePermit>,
+    reactivator: Arc<Reactivator>,
     shared: Arc<HandleShared>,
     mut receiver: mpsc::Receiver<Command>,
-    store_permit: OwnedSemaphorePermit,
 ) {
     let mut revision: u64 = 0;
     let mut last_tree: Option<UiTree> = None;
@@ -1363,7 +1460,12 @@ async fn run_actor(
             biased;
             () = shared.cancel.cancelled() => {
                 drain_queue(&mut receiver);
-                shutdown_actor(&mut store, &world, &shared).await;
+                match active.as_mut() {
+                    Some(world_store) => {
+                        shutdown_actor(&mut world_store.store, &world_store.world, &shared).await;
+                    }
+                    None => shared.mark_disabled(),
+                }
                 break 'actor;
             }
             command = receiver.recv() => match command {
@@ -1379,19 +1481,56 @@ async fn run_actor(
             command.reject(error);
             continue;
         }
+        if active.is_none() {
+            match reactivator.activate(shared.meta.clone()).await {
+                Ok((world_store, permit)) => {
+                    active = Some(world_store);
+                    store_permit = Some(permit);
+                }
+                Err(error) => {
+                    let draining = shared.draining.load(Ordering::Relaxed);
+                    let latched = !draining && shared.record_fault();
+                    command.reject(error);
+                    drain_queue(&mut receiver);
+                    if draining {
+                        shared.mark_disabled();
+                        break 'actor;
+                    }
+                    if latched {
+                        break 'actor;
+                    }
+                    continue;
+                }
+            }
+            if shared.draining.load(Ordering::Relaxed) {
+                command.reject(cancelled_error());
+                continue;
+            }
+            if let Err(error) = command.context().check() {
+                command.reject(error);
+                continue;
+            }
+        }
+        let mut drop_store = false;
+        let mut stop = false;
+        let Some(world_store) = active.as_mut() else {
+            continue;
+        };
+        let store = &mut world_store.store;
+        let world = &world_store.world;
         match command {
             Command::RenderSettings { context, reply } => {
-                let WorldInstance::Interactive(bindings) = &world else {
+                let WorldInstance::Interactive(bindings) = world else {
                     send_reply(reply, Err(capability_unavailable()));
                     continue;
                 };
-                start_call(&mut store, &shared, context.clone());
+                start_call(store, &shared, context.clone());
                 let outcome = race_call(
                     &shared,
                     &context,
                     bindings
                         .openflow_plugin_guest_ui()
-                        .call_render_settings(&mut store),
+                        .call_render_settings(store),
                     interactive_failure,
                 )
                 .await;
@@ -1411,27 +1550,28 @@ async fn run_actor(
                     CallOutcome::Guest(Err(error)) => {
                         let exceeded = store.data().limits.exceeded();
                         let error = classify_call_error(&error, &context, exceeded);
-                        shared.mark_faulted();
+                        if error.code() != PluginErrorCode::Cancelled {
+                            stop = shared.record_fault();
+                        }
+                        drop_store = true;
                         drain_queue(&mut receiver);
                         send_reply(reply, Err(error));
-                        break 'actor;
                     }
                     CallOutcome::Cancelled => {
-                        shared.mark_faulted();
+                        drop_store = true;
                         drain_queue(&mut receiver);
                         send_reply(reply, Err(cancelled_error()));
-                        break 'actor;
                     }
                     CallOutcome::TimedOut => {
-                        shared.mark_faulted();
+                        drop_store = true;
+                        stop = shared.record_fault();
                         drain_queue(&mut receiver);
                         send_reply(reply, Err(timeout_error()));
-                        break 'actor;
                     }
                     CallOutcome::Stopped => {
+                        stop = true;
                         drain_queue(&mut receiver);
                         send_reply(reply, Err(cancelled_error()));
-                        break 'actor;
                     }
                 }
             }
@@ -1440,7 +1580,7 @@ async fn run_actor(
                 event,
                 reply,
             } => {
-                let WorldInstance::Interactive(bindings) = &world else {
+                let WorldInstance::Interactive(bindings) = world else {
                     send_reply(reply, Err(capability_unavailable()));
                     continue;
                 };
@@ -1463,13 +1603,13 @@ async fn run_actor(
                         continue;
                     }
                 };
-                start_call(&mut store, &shared, context.clone());
+                start_call(store, &shared, context.clone());
                 let outcome = race_call(
                     &shared,
                     &context,
                     bindings
                         .openflow_plugin_guest_ui()
-                        .call_on_settings_event(&mut store, &event_json),
+                        .call_on_settings_event(store, &event_json),
                     interactive_failure,
                 )
                 .await;
@@ -1489,27 +1629,28 @@ async fn run_actor(
                     CallOutcome::Guest(Err(error)) => {
                         let exceeded = store.data().limits.exceeded();
                         let error = classify_call_error(&error, &context, exceeded);
-                        shared.mark_faulted();
+                        if error.code() != PluginErrorCode::Cancelled {
+                            stop = shared.record_fault();
+                        }
+                        drop_store = true;
                         drain_queue(&mut receiver);
                         send_reply(reply, Err(error));
-                        break 'actor;
                     }
                     CallOutcome::Cancelled => {
-                        shared.mark_faulted();
+                        drop_store = true;
                         drain_queue(&mut receiver);
                         send_reply(reply, Err(cancelled_error()));
-                        break 'actor;
                     }
                     CallOutcome::TimedOut => {
-                        shared.mark_faulted();
+                        drop_store = true;
+                        stop = shared.record_fault();
                         drain_queue(&mut receiver);
                         send_reply(reply, Err(timeout_error()));
-                        break 'actor;
                     }
                     CallOutcome::Stopped => {
+                        stop = true;
                         drain_queue(&mut receiver);
                         send_reply(reply, Err(cancelled_error()));
-                        break 'actor;
                     }
                 }
             }
@@ -1519,7 +1660,7 @@ async fn run_actor(
                 input,
                 reply,
             } => {
-                let WorldInstance::Interactive(bindings) = &world else {
+                let WorldInstance::Interactive(bindings) = world else {
                     send_reply(reply, Err(capability_unavailable()));
                     continue;
                 };
@@ -1557,12 +1698,12 @@ async fn run_actor(
                 let media_type = interactive_media_type(input.media_type());
                 let action_input =
                     interactive_abi::openflow::plugin::types::ActionInput { node, media_type };
-                start_call(&mut store, &shared, context.clone());
+                start_call(store, &shared, context.clone());
                 let outcome = race_call(
                     &shared,
                     &context,
                     bindings.openflow_plugin_guest_node_actions().call_invoke(
-                        &mut store,
+                        store,
                         &action_id,
                         &action_input,
                     ),
@@ -1578,27 +1719,28 @@ async fn run_actor(
                     CallOutcome::Guest(Err(error)) => {
                         let exceeded = store.data().limits.exceeded();
                         let error = classify_call_error(&error, &context, exceeded);
-                        shared.mark_faulted();
+                        if error.code() != PluginErrorCode::Cancelled {
+                            stop = shared.record_fault();
+                        }
+                        drop_store = true;
                         drain_queue(&mut receiver);
                         send_reply(reply, Err(error));
-                        break 'actor;
                     }
                     CallOutcome::Cancelled => {
-                        shared.mark_faulted();
+                        drop_store = true;
                         drain_queue(&mut receiver);
                         send_reply(reply, Err(cancelled_error()));
-                        break 'actor;
                     }
                     CallOutcome::TimedOut => {
-                        shared.mark_faulted();
+                        drop_store = true;
+                        stop = shared.record_fault();
                         drain_queue(&mut receiver);
                         send_reply(reply, Err(timeout_error()));
-                        break 'actor;
                     }
                     CallOutcome::Stopped => {
+                        stop = true;
                         drain_queue(&mut receiver);
                         send_reply(reply, Err(cancelled_error()));
-                        break 'actor;
                     }
                 }
             }
@@ -1607,17 +1749,17 @@ async fn run_actor(
                 event,
                 reply,
             } => {
-                start_call(&mut store, &shared, context.clone());
+                start_call(store, &shared, context.clone());
                 let outcome = race_call(
                     &shared,
                     &context,
                     async {
-                        match &world {
+                        match world {
                             WorldInstance::Interactive(bindings) => {
                                 let event = interactive_host_event(event);
                                 bindings
                                     .openflow_plugin_guest_lifecycle()
-                                    .call_on_host_event(&mut store, &event)
+                                    .call_on_host_event(store, &event)
                                     .await
                                     .map(|result| result.map_err(interactive_failure))
                             }
@@ -1625,7 +1767,7 @@ async fn run_actor(
                                 let event = media_host_event(event);
                                 bindings
                                     .openflow_plugin_guest_lifecycle()
-                                    .call_on_host_event(&mut store, &event)
+                                    .call_on_host_event(store, &event)
                                     .await
                                     .map(|result| result.map_err(media_failure))
                             }
@@ -1643,27 +1785,28 @@ async fn run_actor(
                     CallOutcome::Guest(Err(error)) => {
                         let exceeded = store.data().limits.exceeded();
                         let error = classify_call_error(&error, &context, exceeded);
-                        shared.mark_faulted();
+                        if error.code() != PluginErrorCode::Cancelled {
+                            stop = shared.record_fault();
+                        }
+                        drop_store = true;
                         drain_queue(&mut receiver);
                         send_reply(reply, Err(error));
-                        break 'actor;
                     }
                     CallOutcome::Cancelled => {
-                        shared.mark_faulted();
+                        drop_store = true;
                         drain_queue(&mut receiver);
                         send_reply(reply, Err(cancelled_error()));
-                        break 'actor;
                     }
                     CallOutcome::TimedOut => {
-                        shared.mark_faulted();
+                        drop_store = true;
+                        stop = shared.record_fault();
                         drain_queue(&mut receiver);
                         send_reply(reply, Err(timeout_error()));
-                        break 'actor;
                     }
                     CallOutcome::Stopped => {
+                        stop = true;
                         drain_queue(&mut receiver);
                         send_reply(reply, Err(cancelled_error()));
-                        break 'actor;
                     }
                 }
             }
@@ -1673,7 +1816,7 @@ async fn run_actor(
                 binding,
                 reply,
             } => {
-                let WorldInstance::Media(bindings) = &world else {
+                let WorldInstance::Media(bindings) = world else {
                     send_reply(reply, Err(capability_unavailable()));
                     continue;
                 };
@@ -1686,13 +1829,13 @@ async fn run_actor(
                         provider_id,
                         settings_json: binding.settings_json().to_owned(),
                     };
-                start_call(&mut store, &shared, context.clone());
+                start_call(store, &shared, context.clone());
                 let outcome = race_call(
                     &shared,
                     &context,
                     bindings
                         .openflow_plugin_guest_media_provider()
-                        .call_bind(&mut store, &guest_binding),
+                        .call_bind(store, &guest_binding),
                     media_failure,
                 )
                 .await;
@@ -1707,27 +1850,28 @@ async fn run_actor(
                     CallOutcome::Guest(Err(error)) => {
                         let exceeded = store.data().limits.exceeded();
                         let error = classify_call_error(&error, &context, exceeded);
-                        shared.mark_faulted();
+                        if error.code() != PluginErrorCode::Cancelled {
+                            stop = shared.record_fault();
+                        }
+                        drop_store = true;
                         drain_queue(&mut receiver);
                         send_reply(reply, Err(error));
-                        break 'actor;
                     }
                     CallOutcome::Cancelled => {
-                        shared.mark_faulted();
+                        drop_store = true;
                         drain_queue(&mut receiver);
                         send_reply(reply, Err(cancelled_error()));
-                        break 'actor;
                     }
                     CallOutcome::TimedOut => {
-                        shared.mark_faulted();
+                        drop_store = true;
+                        stop = shared.record_fault();
                         drain_queue(&mut receiver);
                         send_reply(reply, Err(timeout_error()));
-                        break 'actor;
                     }
                     CallOutcome::Stopped => {
+                        stop = true;
                         drain_queue(&mut receiver);
                         send_reply(reply, Err(cancelled_error()));
-                        break 'actor;
                     }
                 }
             }
@@ -1736,7 +1880,7 @@ async fn run_actor(
                 request,
                 reply,
             } => {
-                let WorldInstance::Media(bindings) = &world else {
+                let WorldInstance::Media(bindings) = world else {
                     send_reply(reply, Err(capability_unavailable()));
                     continue;
                 };
@@ -1778,13 +1922,13 @@ async fn run_actor(
                         references,
                         reference_order: request.reference_order().to_vec(),
                     };
-                start_call(&mut store, &shared, context.clone());
+                start_call(store, &shared, context.clone());
                 let outcome = race_call(
                     &shared,
                     &context,
                     bindings
                         .openflow_plugin_guest_media_provider()
-                        .call_generate(&mut store, &guest_request),
+                        .call_generate(store, &guest_request),
                     media_failure,
                 )
                 .await;
@@ -1799,27 +1943,28 @@ async fn run_actor(
                     CallOutcome::Guest(Err(error)) => {
                         let exceeded = store.data().limits.exceeded();
                         let error = classify_call_error(&error, &context, exceeded);
-                        shared.mark_faulted();
+                        if error.code() != PluginErrorCode::Cancelled {
+                            stop = shared.record_fault();
+                        }
+                        drop_store = true;
                         drain_queue(&mut receiver);
                         send_reply(reply, Err(error));
-                        break 'actor;
                     }
                     CallOutcome::Cancelled => {
-                        shared.mark_faulted();
+                        drop_store = true;
                         drain_queue(&mut receiver);
                         send_reply(reply, Err(cancelled_error()));
-                        break 'actor;
                     }
                     CallOutcome::TimedOut => {
-                        shared.mark_faulted();
+                        drop_store = true;
+                        stop = shared.record_fault();
                         drain_queue(&mut receiver);
                         send_reply(reply, Err(timeout_error()));
-                        break 'actor;
                     }
                     CallOutcome::Stopped => {
+                        stop = true;
                         drain_queue(&mut receiver);
                         send_reply(reply, Err(cancelled_error()));
-                        break 'actor;
                     }
                 }
             }
@@ -1828,18 +1973,18 @@ async fn run_actor(
                 task,
                 reply,
             } => {
-                let WorldInstance::Media(bindings) = &world else {
+                let WorldInstance::Media(bindings) = world else {
                     send_reply(reply, Err(capability_unavailable()));
                     continue;
                 };
                 let guest_task = media_task_data(task);
-                start_call(&mut store, &shared, context.clone());
+                start_call(store, &shared, context.clone());
                 let outcome = race_call(
                     &shared,
                     &context,
                     bindings
                         .openflow_plugin_guest_media_provider()
-                        .call_resume(&mut store, &guest_task),
+                        .call_resume(store, &guest_task),
                     media_failure,
                 )
                 .await;
@@ -1854,27 +1999,28 @@ async fn run_actor(
                     CallOutcome::Guest(Err(error)) => {
                         let exceeded = store.data().limits.exceeded();
                         let error = classify_call_error(&error, &context, exceeded);
-                        shared.mark_faulted();
+                        if error.code() != PluginErrorCode::Cancelled {
+                            stop = shared.record_fault();
+                        }
+                        drop_store = true;
                         drain_queue(&mut receiver);
                         send_reply(reply, Err(error));
-                        break 'actor;
                     }
                     CallOutcome::Cancelled => {
-                        shared.mark_faulted();
+                        drop_store = true;
                         drain_queue(&mut receiver);
                         send_reply(reply, Err(cancelled_error()));
-                        break 'actor;
                     }
                     CallOutcome::TimedOut => {
-                        shared.mark_faulted();
+                        drop_store = true;
+                        stop = shared.record_fault();
                         drain_queue(&mut receiver);
                         send_reply(reply, Err(timeout_error()));
-                        break 'actor;
                     }
                     CallOutcome::Stopped => {
+                        stop = true;
                         drain_queue(&mut receiver);
                         send_reply(reply, Err(cancelled_error()));
-                        break 'actor;
                     }
                 }
             }
@@ -1883,18 +2029,18 @@ async fn run_actor(
                 task,
                 reply,
             } => {
-                let WorldInstance::Media(bindings) = &world else {
+                let WorldInstance::Media(bindings) = world else {
                     send_reply(reply, Err(capability_unavailable()));
                     continue;
                 };
                 let guest_task = media_task_data(task);
-                start_call(&mut store, &shared, context.clone());
+                start_call(store, &shared, context.clone());
                 let outcome = race_call(
                     &shared,
                     &context,
                     bindings
                         .openflow_plugin_guest_media_provider()
-                        .call_cancel(&mut store, &guest_task),
+                        .call_cancel(store, &guest_task),
                     media_failure,
                 )
                 .await;
@@ -1909,27 +2055,28 @@ async fn run_actor(
                     CallOutcome::Guest(Err(error)) => {
                         let exceeded = store.data().limits.exceeded();
                         let error = classify_call_error(&error, &context, exceeded);
-                        shared.mark_faulted();
+                        if error.code() != PluginErrorCode::Cancelled {
+                            stop = shared.record_fault();
+                        }
+                        drop_store = true;
                         drain_queue(&mut receiver);
                         send_reply(reply, Err(error));
-                        break 'actor;
                     }
                     CallOutcome::Cancelled => {
-                        shared.mark_faulted();
+                        drop_store = true;
                         drain_queue(&mut receiver);
                         send_reply(reply, Err(cancelled_error()));
-                        break 'actor;
                     }
                     CallOutcome::TimedOut => {
-                        shared.mark_faulted();
+                        drop_store = true;
+                        stop = shared.record_fault();
                         drain_queue(&mut receiver);
                         send_reply(reply, Err(timeout_error()));
-                        break 'actor;
                     }
                     CallOutcome::Stopped => {
+                        stop = true;
                         drain_queue(&mut receiver);
                         send_reply(reply, Err(cancelled_error()));
-                        break 'actor;
                     }
                 }
             }
@@ -1938,7 +2085,7 @@ async fn run_actor(
                 request,
                 reply,
             } => {
-                let WorldInstance::Media(bindings) = &world else {
+                let WorldInstance::Media(bindings) = world else {
                     send_reply(reply, Err(capability_unavailable()));
                     continue;
                 };
@@ -1949,13 +2096,13 @@ async fn run_actor(
                         parameters_json: request.parameters_json().to_owned(),
                         reference_metadata_json: request.reference_metadata_json().to_owned(),
                     };
-                start_call(&mut store, &shared, context.clone());
+                start_call(store, &shared, context.clone());
                 let outcome = race_call(
                     &shared,
                     &context,
                     bindings
                         .openflow_plugin_guest_media_provider()
-                        .call_price(&mut store, &guest_request),
+                        .call_price(store, &guest_request),
                     media_failure,
                 )
                 .await;
@@ -1968,42 +2115,43 @@ async fn run_actor(
                     CallOutcome::Guest(Err(error)) => {
                         let exceeded = store.data().limits.exceeded();
                         let error = classify_call_error(&error, &context, exceeded);
-                        shared.mark_faulted();
+                        if error.code() != PluginErrorCode::Cancelled {
+                            stop = shared.record_fault();
+                        }
+                        drop_store = true;
                         drain_queue(&mut receiver);
                         send_reply(reply, Err(error));
-                        break 'actor;
                     }
                     CallOutcome::Cancelled => {
-                        shared.mark_faulted();
+                        drop_store = true;
                         drain_queue(&mut receiver);
                         send_reply(reply, Err(cancelled_error()));
-                        break 'actor;
                     }
                     CallOutcome::TimedOut => {
-                        shared.mark_faulted();
+                        drop_store = true;
+                        stop = shared.record_fault();
                         drain_queue(&mut receiver);
                         send_reply(reply, Err(timeout_error()));
-                        break 'actor;
                     }
                     CallOutcome::Stopped => {
+                        stop = true;
                         drain_queue(&mut receiver);
                         send_reply(reply, Err(cancelled_error()));
-                        break 'actor;
                     }
                 }
             }
             Command::ProviderBalance { context, reply } => {
-                let WorldInstance::Media(bindings) = &world else {
+                let WorldInstance::Media(bindings) = world else {
                     send_reply(reply, Err(capability_unavailable()));
                     continue;
                 };
-                start_call(&mut store, &shared, context.clone());
+                start_call(store, &shared, context.clone());
                 let outcome = race_call(
                     &shared,
                     &context,
                     bindings
                         .openflow_plugin_guest_media_provider()
-                        .call_balance(&mut store),
+                        .call_balance(store),
                     media_failure,
                 )
                 .await;
@@ -2016,30 +2164,39 @@ async fn run_actor(
                     CallOutcome::Guest(Err(error)) => {
                         let exceeded = store.data().limits.exceeded();
                         let error = classify_call_error(&error, &context, exceeded);
-                        shared.mark_faulted();
+                        if error.code() != PluginErrorCode::Cancelled {
+                            stop = shared.record_fault();
+                        }
+                        drop_store = true;
                         drain_queue(&mut receiver);
                         send_reply(reply, Err(error));
-                        break 'actor;
                     }
                     CallOutcome::Cancelled => {
-                        shared.mark_faulted();
+                        drop_store = true;
                         drain_queue(&mut receiver);
                         send_reply(reply, Err(cancelled_error()));
-                        break 'actor;
                     }
                     CallOutcome::TimedOut => {
-                        shared.mark_faulted();
+                        drop_store = true;
+                        stop = shared.record_fault();
                         drain_queue(&mut receiver);
                         send_reply(reply, Err(timeout_error()));
-                        break 'actor;
                     }
                     CallOutcome::Stopped => {
+                        stop = true;
                         drain_queue(&mut receiver);
                         send_reply(reply, Err(cancelled_error()));
-                        break 'actor;
                     }
                 }
             }
+        }
+        if drop_store {
+            active = None;
+            store_permit = None;
+            last_tree = None;
+        }
+        if stop {
+            break 'actor;
         }
     }
     drop(store_permit);

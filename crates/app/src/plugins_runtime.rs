@@ -501,10 +501,18 @@ impl PluginCoordinator {
             {
                 Ok(Ok(())) => {}
                 Ok(Err(error)) => {
+                    let dropped_store = plugin_call_dropped_store(error.code());
+                    let error = AppError::from(error);
                     logging::warn!(
                         error = %error.code().as_str(),
                         "plugin node cancellation failed"
                     );
+                    if let Ok(app) = self.handle() {
+                        self.mark_runtime_fault(&app, &handle, &error);
+                    }
+                    if dropped_store {
+                        self.invalidate_settings_cache(handle.id()).await;
+                    }
                 }
                 Err(_) => {}
             }
@@ -564,6 +572,63 @@ impl PluginCoordinator {
         Ok(PluginInventory::new(state.generation, plugins))
     }
 
+    fn plugin_call_error(
+        &self,
+        handle: &AppHandle,
+        plugin_handle: &plugins::PluginHandle,
+        error: plugins::PluginError,
+    ) -> AppError {
+        let error = AppError::from(error);
+        self.mark_runtime_fault(handle, plugin_handle, &error);
+        error
+    }
+
+    fn mark_runtime_fault(
+        &self,
+        handle: &AppHandle,
+        plugin_handle: &plugins::PluginHandle,
+        error: &AppError,
+    ) {
+        if plugin_handle.state() != plugins::PluginState::Faulted {
+            return;
+        }
+        let changed = {
+            let mut state = self.state_mut();
+            let Some(record) = state.plugins.get_mut(plugin_handle.id()) else {
+                return;
+            };
+            if record.handle.as_ref().map(|handle| handle.generation())
+                != Some(plugin_handle.generation())
+            {
+                return;
+            }
+            if matches!(record.status, PluginRuntimeStatus::Faulted { .. }) {
+                return;
+            }
+            record.status = PluginRuntimeStatus::Faulted {
+                error: error.clone(),
+            };
+            true
+        };
+        if changed {
+            let generation = self.bump_inventory();
+            emit_plugins_changed(handle, generation);
+        }
+    }
+
+    async fn invalidate_settings_cache(&self, plugin: &plugins::PluginId) {
+        let settings = self
+            .state()
+            .plugins
+            .get(plugin)
+            .and_then(|record| record.settings.clone());
+        if let Some(settings) = settings {
+            let mut state = settings.lock().await;
+            state.loaded = false;
+            state.tree = None;
+        }
+    }
+
     pub(crate) fn node_actions(
         &self,
         handle: &AppHandle,
@@ -594,6 +659,9 @@ impl PluginCoordinator {
             let Some(handle) = &record.handle else {
                 continue;
             };
+            if handle.state() != plugins::PluginState::Active {
+                continue;
+            }
             let Some(binding) = &record.binding else {
                 continue;
             };
@@ -2079,7 +2147,20 @@ impl PluginCoordinator {
         let snapshot = plugin_handle.render_settings(cancel).await;
         let mut state = settings.lock().await;
         state.in_flight = false;
-        let snapshot = snapshot?;
+        let snapshot = match snapshot {
+            Ok(snapshot) => snapshot,
+            Err(error) => {
+                let dropped_store = plugin_call_dropped_store(error.code());
+                let error = AppError::from(error);
+                if dropped_store {
+                    state.loaded = false;
+                    state.tree = None;
+                }
+                drop(state);
+                self.mark_runtime_fault(handle, &plugin_handle, &error);
+                return Err(error);
+            }
+        };
         let tree = Arc::new(snapshot.tree().clone());
         state.loaded = true;
         state.locale = query.locale().to_owned();
@@ -2122,7 +2203,20 @@ impl PluginCoordinator {
             .await;
         let mut state = settings.lock().await;
         state.in_flight = false;
-        let snapshot = snapshot?;
+        let snapshot = match snapshot {
+            Ok(snapshot) => snapshot,
+            Err(error) => {
+                let dropped_store = plugin_call_dropped_store(error.code());
+                let error = AppError::from(error);
+                if dropped_store {
+                    state.loaded = false;
+                    state.tree = None;
+                }
+                drop(state);
+                self.mark_runtime_fault(handle, &plugin_handle, &error);
+                return Err(error);
+            }
+        };
         let tree = Arc::new(snapshot.tree().clone());
         state.loaded = true;
         state.revision = snapshot.revision();
@@ -2397,7 +2491,17 @@ impl PluginCoordinator {
         };
         emit_status_events(handle, statuses);
         *lease_cell.lock().unwrap_or_else(|error| error.into_inner()) = None;
-        outcome.map_err(AppError::from)
+        match outcome {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                let dropped_store = plugin_call_dropped_store(error.code());
+                let error = self.plugin_call_error(handle, &plugin_handle, error);
+                if dropped_store {
+                    self.invalidate_settings_cache(plugin_handle.id()).await;
+                }
+                Err(error)
+            }
+        }
     }
 
     fn cancel_action(&self, handle: &AppHandle, lease: &PluginNodeLease) -> Result<(), AppError> {
@@ -2639,6 +2743,17 @@ fn ensure_available(handle: &AppHandle) -> Result<(), plugins::PluginError> {
         .state()
         .available()
         .map_err(|_| plugins::PluginError::new(plugins::PluginErrorCode::Cancelled))
+}
+
+fn plugin_call_dropped_store(error: plugins::PluginErrorCode) -> bool {
+    matches!(
+        error,
+        plugins::PluginErrorCode::Trap
+            | plugins::PluginErrorCode::Timeout
+            | plugins::PluginErrorCode::ResourceLimit
+            | plugins::PluginErrorCode::Cancelled
+            | plugins::PluginErrorCode::StaleHandle
+    )
 }
 
 fn validate_node_binding(

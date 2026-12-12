@@ -135,6 +135,18 @@ fn activation_trap_upgrade_package(id: &str, version: &str, node_types: &[&str])
     )
 }
 
+fn trapping_settings_action_package(id: &str, version: &str, node_types: &[&str]) -> Vec<u8> {
+    let manifest = format!(
+        "schema_version = 1\nid = \"{id}\"\nname = \"Example Failures\"\nversion = \"{version}\"\nworld = \"interactive-plugin\"\nwit_version = \"1.0.0\"\n\n[permissions]\nnode_read = true\nnode_status = true\n\n[contributions]\nsettings_page = true\n\n[[contributions.node_actions]]\nid = \"run\"\nlabel_key = \"action.run\"\nnode_types = [\"{}\" ]\n\n[config.fields.mode]\ntype = \"string\"\ndefault = \"trap\"\n",
+        node_types.join("\", \"")
+    );
+    test_support::package(
+        &manifest,
+        &test_support::interactive_limits(),
+        &[("en", EN_LOCALE)],
+    )
+}
+
 async fn install_result(
     handle: &AppHandle,
     temp: &tempfile::TempDir,
@@ -734,6 +746,46 @@ async fn settings_page_rejects_stale_revisions_and_keeps_last_tree() {
         .await
         .expect("cached view");
     assert_eq!(latest.revision(), 2);
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn latched_fault_is_surfaced_and_hides_node_actions() {
+    let temp = tempfile::tempdir().expect("temp");
+    let (mut app, handle) = common::start_app(&temp).await;
+    let _ = common::create_semantic_project(&handle, &temp, "faults").await;
+    write_generation_node(&handle).await;
+    let (node, media) = generation_node(&handle);
+    let package = trapping_settings_action_package("example.faults", "1.0.0", &[media_name(media)]);
+    let record = install_bytes(&handle, &temp, "faults.ofplugin", &package).await;
+    assert!(matches!(record.status(), app::PluginRuntimeStatus::Active));
+    let actions = handle
+        .plugin_node_actions(&node, "en")
+        .expect("node actions");
+    assert!(actions.iter().any(|action| action.action() == "run"));
+    let query = PluginSettingsQuery::new(
+        record.plugin().clone(),
+        record.generation(),
+        "en".to_owned(),
+    );
+    for _ in 0..3 {
+        let error = handle
+            .plugin_settings_view(query.clone(), CancellationToken::new())
+            .await
+            .expect_err("settings render traps");
+        assert_eq!(error.code().as_str(), "plugins.trap");
+    }
+    let inventory = inventory(&handle);
+    assert!(matches!(
+        installed(&inventory, "example.faults").status(),
+        app::PluginRuntimeStatus::Faulted { .. }
+    ));
+    assert!(
+        handle
+            .plugin_node_actions(&node, "en")
+            .expect("node actions")
+            .is_empty()
+    );
     app.shutdown().await.expect("shutdown");
 }
 
