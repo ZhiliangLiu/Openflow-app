@@ -963,7 +963,9 @@ impl Render for RunBar {
                                 .child(t!("node.run_bar.planning")),
                             )
                         })
-                        .when_some(planned_body, |bar, body| bar.child(scrollable_body(body)))
+                        .when_some(planned_body, |bar, body| {
+                            bar.child(scrollable_body("run-bar-plan-scroll", body))
+                        })
                         .when(self.phase == RunBarPhase::Planned, |bar| {
                             bar.child(
                                 h_flex()
@@ -1054,11 +1056,19 @@ impl Render for RunBar {
                                         layer = crate::format::integer(gate.layer as i64 + 1)
                                     )),
                                 )
-                                .children(
-                                    gate.strips
-                                        .iter()
-                                        .map(|strip| strip.clone().into_any_element()),
-                                )
+                                .child(scrollable_body(
+                                    "run-bar-gate-scroll",
+                                    v_flex()
+                                        .w_full()
+                                        .min_w_0()
+                                        .gap(theme.style.space.control_gap)
+                                        .children(
+                                            gate.strips
+                                                .iter()
+                                                .map(|strip| strip.clone().into_any_element()),
+                                        )
+                                        .into_any_element(),
+                                ))
                                 .child(
                                     h_flex()
                                         .w_full()
@@ -1096,7 +1106,7 @@ impl Render for RunBar {
                                         count = crate::format::integer(count as i64)
                                     )),
                                 )
-                                .child(scrollable_body(body))
+                                .child(scrollable_body("run-bar-plan-scroll", body))
                                 .child(
                                     h_flex()
                                         .w_full()
@@ -1122,6 +1132,7 @@ impl Render for RunBar {
                             })
                         })
                         .when(self.phase == RunBarPhase::Finished, |bar| {
+                            let count = outcomes.len();
                             bar.child(
                                 typography(
                                     div(),
@@ -1132,10 +1143,18 @@ impl Render for RunBar {
                                 .text_color(theme.colors.text.secondary)
                                 .child(t!(
                                     "node.run_bar.finished",
-                                    count = crate::format::integer(outcomes.len() as i64)
+                                    count = crate::format::integer(count as i64)
                                 )),
                             )
-                            .children(outcomes)
+                            .child(scrollable_body(
+                                "run-bar-outcomes-scroll",
+                                v_flex()
+                                    .w_full()
+                                    .min_w_0()
+                                    .gap(theme.style.space.control_gap)
+                                    .children(outcomes)
+                                    .into_any_element(),
+                            ))
                         })
                         .when_some(self.error.clone(), |bar, error| {
                             bar.child(
@@ -1147,9 +1166,9 @@ impl Render for RunBar {
     }
 }
 
-fn scrollable_body(body: AnyElement) -> AnyElement {
+fn scrollable_body(id: &'static str, body: AnyElement) -> AnyElement {
     div()
-        .id("run-bar-plan-scroll")
+        .id(id)
         .w_full()
         .min_w_0()
         .max_h(px(RUN_BAR_BODY_MAX_HEIGHT))

@@ -3342,10 +3342,10 @@ impl SemanticCanvasPanel {
             .on_action(cx.listener(|this, _: &SemanticCanvasDelete, window, cx| {
                 this.delete_selection(window, cx);
             }))
-            .drag_over::<SemanticLibraryDrag>(|style, _, _, cx| drop_highlight(style, cx))
+            .drag_over::<SemanticLibraryDrag>(|style, _, _, cx| canvas_drop_highlight(style, cx))
             .drag_over::<ExternalPaths>(|style, paths, _, cx| {
                 if accepted_image_paths(paths.paths()).is_some() {
-                    drop_highlight(style, cx)
+                    canvas_drop_highlight(style, cx)
                 } else {
                     style
                 }
@@ -4083,6 +4083,10 @@ fn drop_highlight(style: StyleRefinement, cx: &App) -> StyleRefinement {
         .border_color(theme.colors.accent.default)
         .rounded(theme.style.radius.md)
         .bg(theme.colors.accent.subtle)
+}
+
+fn canvas_drop_highlight(style: StyleRefinement, cx: &App) -> StyleRefinement {
+    drop_highlight(style, cx).border_dashed()
 }
 
 fn image_drop_menu(panel: WeakEntity<SemanticCanvasPanel>) -> AppMenu {
