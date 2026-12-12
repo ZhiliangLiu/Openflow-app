@@ -14,10 +14,12 @@ use gpui::{
     ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled as _,
     UniformListScrollHandle, Window, div, list, px, uniform_list,
 };
-use theme::{AppTheme, FocusRingPlacement, TypographyRole};
+use theme::{AppTheme, FocusRingPlacement, StyleTokens, TypographyRole};
 
 use super::cache::{DecodeTier, ThumbnailCache, ThumbnailPresentation, ThumbnailRequest};
-use super::card::{Density, MediaCard};
+use super::card::{
+    Density, MediaCard, media_card_caption_height, media_card_height, selection_chrome_for_style,
+};
 use super::extract::ExtractionService;
 use super::frame::{MediaFit, MediaItem, type_label};
 use super::playback::{PlaybackKind, PlaybackState};
@@ -183,15 +185,36 @@ pub(crate) fn range_selection(
     }
 }
 
-pub(crate) fn row_index_at(rows: &[JustifiedRow], offset: f32) -> usize {
+pub(crate) fn row_index_at(heights: &[Pixels], offset: f32) -> usize {
     let mut top = 0.;
-    for (index, row) in rows.iter().enumerate() {
-        if top + row.height > offset {
+    for (index, height) in heights.iter().enumerate() {
+        let height = height.as_f32();
+        if top + height > offset {
             return index;
         }
-        top += row.height;
+        top += height;
     }
-    rows.len().saturating_sub(1)
+    heights.len().saturating_sub(1)
+}
+
+pub(crate) fn grid_row_height(card_width: Pixels, density: Density, style: &StyleTokens) -> Pixels {
+    media_card_height(card_width, density.aspect(), density, style) + density.gap_for_style(style)
+}
+
+fn rows_row_height(row: &JustifiedRow, density: Density, style: &StyleTokens) -> Pixels {
+    let inset = selection_chrome_for_style(style).inset();
+    px(row.height)
+        + inset
+        + inset
+        + style.space.control_gap
+        + media_card_caption_height(Density::Compact, style)
+        + density.gap_for_style(style)
+}
+
+fn rows_row_heights(rows: &[JustifiedRow], density: Density, style: &StyleTokens) -> Vec<Pixels> {
+    rows.iter()
+        .map(|row| rows_row_height(row, density, style))
+        .collect()
 }
 
 pub(crate) fn arrow_target(
@@ -530,18 +553,21 @@ impl RenderOnce for MediaGrid {
         let gap = density.gap(&theme);
         let columns = column_count(viewport, density, gap);
         let available = (viewport - gap * (columns.saturating_sub(1) as f32)).as_f32();
-        let card_width = (available / columns as f32).max(density.minimum_width().as_f32());
+        let card_width = (available / columns as f32).max(1.);
         let aspects: Vec<f32> = items
             .iter()
             .map(|item| extent_aspect(item).unwrap_or(density.aspect()))
             .collect();
         let rows = justify_rows(&aspects, viewport.as_f32(), gap.as_f32());
+        let row_height = grid_row_height(px(card_width), density, &theme.style);
+        let rows_heights = rows_row_heights(&rows, density, &theme.style);
         let root_id = ElementId::NamedChild(Arc::new(self.id.clone()), "root".into());
         let focus_handle = state.read(cx).root_focus();
         let handle_for_interest = {
             let state = state.downgrade();
             let items = items.clone();
             let row_layout = rows.clone();
+            let row_heights = rows_heights.clone();
             move |bounds: Vec<Bounds<Pixels>>, window: &mut Window, cx: &mut App| {
                 if let Some(state) = state.upgrade() {
                     state.read(cx).publish_rasters();
@@ -575,7 +601,7 @@ impl RenderOnce for MediaGrid {
                     MediaView::List => 1,
                     _ => column_count(first.size.width, density, gap).max(1),
                 };
-                let row_height = match view {
+                let row_advance = match view {
                     MediaView::List => LIST_ROW_HEIGHT,
                     MediaView::Grid => first.size.height.as_f32().max(1.),
                     MediaView::Rows => 1.,
@@ -590,8 +616,8 @@ impl RenderOnce for MediaGrid {
                     .unwrap_or(px(0.))
                     .as_f32();
                 let first_row = match view {
-                    MediaView::Rows => row_index_at(&row_layout, offset_y),
-                    _ => (offset_y.max(0.) / row_height).floor() as usize,
+                    MediaView::Rows => row_index_at(&row_heights, offset_y),
+                    _ => (offset_y.max(0.) / row_advance).floor() as usize,
                 };
                 let rendered_rows = bounds.len().max(1);
                 let (start, end) = match view {
@@ -642,7 +668,6 @@ impl RenderOnce for MediaGrid {
                     .enumerate()
                     .flat_map(|(row_offset, bound)| {
                         let row_index = first_row + row_offset;
-                        let cell_width = bound.size.width.as_f32() / columns as f32;
                         let row_items: Vec<MediaItem> = match view {
                             MediaView::Grid => items
                                 .iter()
@@ -656,8 +681,9 @@ impl RenderOnce for MediaGrid {
                                 .unwrap_or_default(),
                             MediaView::List => items.get(row_index).cloned().into_iter().collect(),
                         };
+                        let count = row_items.len();
                         let widths: Vec<f32> = match view {
-                            MediaView::Grid => vec![cell_width; row_items.len()],
+                            MediaView::Grid => vec![card_width; row_items.len()],
                             MediaView::Rows => row_layout
                                 .get(row_index)
                                 .map(|row| row.widths.clone())
@@ -668,12 +694,16 @@ impl RenderOnce for MediaGrid {
                         row_items
                             .into_iter()
                             .zip(widths)
-                            .map(move |(item, width)| {
+                            .enumerate()
+                            .map(move |(index, (item, width))| {
                                 let origin = gpui::Point {
                                     x,
                                     y: bound.origin.y,
                                 };
                                 x += px(width);
+                                if index + 1 < count {
+                                    x += gap;
+                                }
                                 (
                                     item.id().clone(),
                                     Bounds {
@@ -873,8 +903,12 @@ impl RenderOnce for MediaGrid {
                             for row in range {
                                 let start = row * columns;
                                 let end = ((row + 1) * columns).min(items_for_render.len());
-                                let row_element = h_flex().w_full().gap(gap).children(
-                                    items_for_render[start..end].iter().map(|item| {
+                                let row_element = h_flex()
+                                    .w_full()
+                                    .h(row_height)
+                                    .items_start()
+                                    .gap(gap)
+                                    .children(items_for_render[start..end].iter().map(|item| {
                                         let card = grid_card(
                                             item,
                                             &items_for_render,
@@ -890,14 +924,12 @@ impl RenderOnce for MediaGrid {
                                             window,
                                             cx,
                                         );
-                                        gpui::div().flex_1().min_w_0().child(map_item(
-                                            item.id(),
-                                            card,
-                                            window,
-                                            cx,
-                                        ))
-                                    }),
-                                );
+                                        gpui::div()
+                                            .w(px(card_width))
+                                            .flex_shrink_0()
+                                            .min_w_0()
+                                            .child(map_item(item.id(), card, window, cx))
+                                    }));
                                 rendered.push(row_element.into_any_element());
                             }
                             rendered
@@ -928,6 +960,7 @@ impl RenderOnce for MediaGrid {
                 }
                 let items_for_render = items.clone();
                 let row_descriptors = rows.clone();
+                let row_heights_for_render = rows_heights.clone();
                 let state_for_render = state.clone();
                 let selected_for_render = selected.clone();
                 let open = open.clone();
@@ -936,10 +969,14 @@ impl RenderOnce for MediaGrid {
                     let Some(row) = row_descriptors.get(index) else {
                         return gpui::div().into_any_element();
                     };
+                    let row_height = row_heights_for_render
+                        .get(index)
+                        .copied()
+                        .unwrap_or_else(|| px(row.height));
                     h_flex()
                         .w_full()
                         .gap(gap)
-                        .h(px(row.height))
+                        .h(row_height)
                         .items_start()
                         .children(row.widths.iter().enumerate().filter_map(|(offset, width)| {
                             items_for_render.get(row.start + offset).map(|item| {
@@ -1488,6 +1525,9 @@ pub(crate) fn selection_after_click(
 
 #[cfg(test)]
 mod tests {
+    use super::super::card::{
+        media_card_caption_height, media_card_height, selection_chrome_for_style,
+    };
     use super::super::frame::{MediaSource, MediaState};
     use super::*;
 
@@ -1609,6 +1649,39 @@ mod tests {
         assert_eq!(column_count(px(900.), Density::Comfortable, px(16.)), 3);
         assert_eq!(column_count(px(0.), Density::Standard, px(12.)), 1);
         assert_eq!(column_count(px(10.), Density::Comfortable, px(16.)), 1);
+    }
+
+    #[test]
+    fn grid_row_height_includes_the_caption_and_row_gap() {
+        let style = theme::StyleTokens::for_style(theme::StyleTheme::Precision);
+        let width = px(180.);
+        let card = media_card_height(width, Density::Standard.aspect(), Density::Standard, &style);
+        let row = grid_row_height(width, Density::Standard, &style);
+        assert_eq!(row, card + Density::Standard.gap_for_style(&style));
+        let chrome = selection_chrome_for_style(&style);
+        let inset = chrome.inset();
+        let stroke = chrome.stroke;
+        let thumbnail =
+            (width - inset - inset - stroke - stroke) * (1. / Density::Standard.aspect());
+        assert!(
+            card > thumbnail
+                + style.space.control_gap
+                + media_card_caption_height(Density::Standard, &style),
+            "the card reserves a row for the file name and the type and size metadata"
+        );
+    }
+
+    #[test]
+    fn justified_rows_reserve_the_card_caption_below_the_thumbnail() {
+        let style = theme::StyleTokens::for_style(theme::StyleTheme::Precision);
+        let rows = justify_rows(&aspects(3), 840., 12.);
+        let heights = rows_row_heights(&rows, Density::Compact, &style);
+        assert_eq!(heights.len(), rows.len());
+        let caption = media_card_caption_height(Density::Compact, &style);
+        assert!(
+            heights[0] > px(rows[0].height) + caption,
+            "the equal-height row includes the caption under the justified thumbnail"
+        );
     }
 
     #[test]

@@ -42,7 +42,7 @@ use crate::design::media::frame::{
 use crate::design::media::grid::{MediaGrid, MediaGridState, MediaSortColumn, MediaView};
 use crate::design::media::info::MediaInfo;
 use crate::design::media::viewer::{MediaViewer, ViewerOpenResult, ViewerOrigin};
-use crate::design::overlay_panel::claim_right_details;
+use crate::design::overlay_panel::{OverlayHeader, claim_right_details};
 use crate::design::toast::Toast;
 use crate::design::{
     AppDialog, AppMenu, AppMenuItem, AppSplit, ArtTone, DialogActions, DialogSize, DialogVariant,
@@ -120,6 +120,46 @@ const FILTERS: [Option<AssetType>; 7] = [
     Some(AssetType::Model3d),
     Some(AssetType::Other),
 ];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TypeFilterTone {
+    Selected,
+    Muted,
+    Available,
+}
+
+fn type_filter_tone(count: usize, selected: bool) -> TypeFilterTone {
+    if selected {
+        TypeFilterTone::Selected
+    } else if count == 0 {
+        TypeFilterTone::Muted
+    } else {
+        TypeFilterTone::Available
+    }
+}
+
+fn type_filter_id(filter: Option<AssetType>) -> ElementId {
+    let suffix = match filter {
+        None => "all",
+        Some(AssetType::Image) => "image",
+        Some(AssetType::Video) => "video",
+        Some(AssetType::Audio) => "audio",
+        Some(AssetType::Document) => "document",
+        Some(AssetType::Model3d) => "model3d",
+        Some(AssetType::Directory) => "directory",
+        Some(AssetType::Other) => "other",
+        Some(_) => "other",
+    };
+    ElementId::from(SharedString::from(format!("assets-type-{suffix}")))
+}
+
+fn view_mode_id(view: MediaView) -> &'static str {
+    match view {
+        MediaView::Grid => "assets-view-grid",
+        MediaView::Rows => "assets-view-rows",
+        MediaView::List => "assets-view-list",
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct AssetPreferences {
@@ -2538,99 +2578,146 @@ impl AssetLibraryView {
 
     fn render_type_strip(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.global::<AppTheme>().clone();
+        let size = theme.style.default_size;
         let counts = self.counts.clone();
         let selected = self.filter;
-        let items = FILTERS.iter().copied().map(|filter| {
-            let view = cx.weak_entity();
-            let category = match filter {
-                None => None,
-                Some(asset_type) => asset_type_icon(asset_type).1,
-            };
-            let dot = category
-                .map(|category| theme.category(category))
-                .unwrap_or(theme.colors.text.muted);
-            action_button(
-                ElementId::from(SharedString::from(format!(
-                    "assets-type-{}",
-                    filter.map_or("all", |asset_type| match asset_type {
-                        AssetType::Image => "image",
-                        AssetType::Video => "video",
-                        AssetType::Audio => "audio",
-                        AssetType::Document => "document",
-                        AssetType::Model3d => "model3d",
-                        AssetType::Other => "other",
-                        AssetType::Directory => "directory",
-                        _ => "other",
+        let chips = FILTERS
+            .iter()
+            .copied()
+            .map(|filter| {
+                let view = cx.weak_entity();
+                let count = counts.count(filter);
+                let tone = type_filter_tone(count, selected == filter);
+                let category = match filter {
+                    None => None,
+                    Some(asset_type) => asset_type_icon(asset_type).1,
+                };
+                let dot_color = category
+                    .map(|category| theme.category(category))
+                    .unwrap_or(theme.colors.text.muted);
+                let (background, border, text_color, dot_color) = match tone {
+                    TypeFilterTone::Selected => (
+                        theme.colors.accent.subtle,
+                        theme.colors.accent.default,
+                        theme.colors.text.primary,
+                        dot_color,
+                    ),
+                    TypeFilterTone::Muted => (
+                        theme.colors.surface.raised.alpha(0.),
+                        theme.colors.border.subtle,
+                        theme.colors.text.muted,
+                        theme.colors.text.muted,
+                    ),
+                    TypeFilterTone::Available => (
+                        theme.colors.surface.raised,
+                        theme.colors.border.subtle,
+                        theme.colors.text.secondary,
+                        dot_color,
+                    ),
+                };
+                let label = SharedString::from(format!(
+                    "{} {}",
+                    filter_label(filter),
+                    format::integer(count as i64)
+                ));
+                action_button(type_filter_id(filter), true, cx)
+                    .ghost()
+                    .xsmall()
+                    .rounded(theme.style.radius.full)
+                    .border(theme.style.border.width)
+                    .border_color(border)
+                    .bg(background)
+                    .text_color(text_color)
+                    .selected(tone == TypeFilterTone::Selected)
+                    .toggled(tone == TypeFilterTone::Selected)
+                    .accessibility_label(label.clone())
+                    .tooltip(label.clone())
+                    .child(
+                        h_flex()
+                            .min_w_0()
+                            .items_center()
+                            .gap(theme.style.space.control_gap)
+                            .child(
+                                div()
+                                    .size(px(6.))
+                                    .flex_shrink_0()
+                                    .rounded(theme.style.radius.full)
+                                    .bg(dot_color),
+                            )
+                            .child(
+                                crate::design::typography(
+                                    div().min_w_0().truncate(),
+                                    TypographyRole::Control,
+                                    ControlSize::XSmall,
+                                    cx,
+                                )
+                                .child(label),
+                            ),
+                    )
+                    .on_click(move |_, _, cx| {
+                        if let Some(view) = view.upgrade() {
+                            apply_to_view(&view, cx, |view, cx| view.set_filter(filter, cx));
+                        }
                     })
-                ))),
-                true,
-                cx,
-            )
-            .ghost()
-            .xsmall()
-            .selected(selected == filter)
-            .icon(Icon::new(IconName::Circle).size(px(6.)).text_color(dot))
-            .label(SharedString::from(format!(
-                "{} {}",
-                filter_label(filter),
-                format::integer(counts.count(filter) as i64)
-            )))
-            .on_click(move |_, _, cx| {
-                if let Some(view) = view.upgrade() {
-                    apply_to_view(&view, cx, |view, cx| view.set_filter(filter, cx));
-                }
             })
-        });
+            .collect::<Vec<_>>();
+        let count = self.count_label();
         h_flex()
             .w_full()
             .min_w_0()
-            .flex_wrap()
-            .gap(theme_control_gap(cx))
-            .children(items)
-            .when(self.incomplete_results(), |row| {
-                row.child(
-                    crate::design::typography(
-                        div().min_w_0().truncate(),
-                        TypographyRole::Metadata,
-                        theme.style.default_size,
-                        cx,
-                    )
-                    .text_color(theme.colors.text.muted)
-                    .child(SharedString::from(t!("assets.count.loaded").into_owned())),
-                )
+            .items_center()
+            .gap(theme.style.space.section_gap)
+            .child(self.render_breadcrumb(cx))
+            .when(!self.show_folders() || self.sidebar, |row| {
+                row.child(self.render_folders_menu(cx))
             })
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(theme_control_gap(cx))
+                    .children(chips),
+            )
+            .child(
+                v_flex()
+                    .flex_shrink_0()
+                    .items_end()
+                    .gap(theme.style.space.control_gap)
+                    .child(
+                        crate::design::typography(
+                            div().min_w_0().truncate(),
+                            TypographyRole::Metadata,
+                            size,
+                            cx,
+                        )
+                        .text_color(theme.colors.text.muted)
+                        .child(count),
+                    )
+                    .when(self.incomplete_results(), |column| {
+                        column.child(
+                            crate::design::typography(
+                                div().min_w_0().truncate(),
+                                TypographyRole::Metadata,
+                                size,
+                                cx,
+                            )
+                            .text_color(theme.colors.text.muted)
+                            .child(SharedString::from(t!("assets.count.loaded").into_owned())),
+                        )
+                    }),
+            )
             .into_any_element()
     }
 
-    fn type_menu(&self, cx: &mut Context<Self>) -> DropdownBuilder {
-        let view = cx.weak_entity();
-        let counts = self.counts.clone();
-        let selected = self.filter;
-        Box::new(move |menu, window, cx| {
-            let entries = FILTERS
-                .iter()
-                .copied()
-                .fold(AppMenu::new(), |app_menu, filter| {
-                    let view = view.clone();
-                    let label = SharedString::from(format!(
-                        "{} ({})",
-                        filter_label(filter),
-                        format::integer(counts.count(filter) as i64)
-                    ));
-                    app_menu.item(
-                        AppMenuItem::new(label)
-                            .checked(selected == filter)
-                            .on_select(move |_, _, cx| {
-                                if let Some(view) = view.upgrade() {
-                                    apply_to_view(&view, cx, |view, cx| {
-                                        view.set_filter(filter, cx)
-                                    });
-                                }
-                            }),
-                    )
-                });
-            entries.build_in(menu, window, cx)
-        })
+    fn count_label(&self) -> SharedString {
+        let key = if self.matched_count == 1 {
+            "assets.count.items_one"
+        } else {
+            "assets.count.items"
+        };
+        SharedString::from(t!(key, count = format::integer(self.matched_count as i64)).into_owned())
     }
 
     fn sort_menu(&self, cx: &mut Context<Self>) -> DropdownBuilder {
@@ -2694,53 +2781,20 @@ impl AssetLibraryView {
         let size = theme.style.default_size;
         let reading = theme.style.layout.reading_width;
         let narrow = self.body_width < reading;
-        let type_trigger = action_button("assets-type-filter", true, cx)
-            .outline()
-            .label(filter_label(self.filter))
-            .dropdown_caret(true)
-            .dropdown_menu(self.type_menu(cx));
+        let sort_label = sort_label(self.sort_column);
+        let sort_tooltip =
+            SharedString::from(t!("assets.sort.tooltip", column = sort_label.clone()).into_owned());
         let sort_trigger = action_button("assets-sort", true, cx)
-            .outline()
-            .label(sort_label(self.sort_column))
+            .ghost()
+            .label(sort_label)
+            .tooltip(sort_tooltip)
             .dropdown_caret(true)
             .dropdown_menu(self.sort_menu(cx));
-        let view = SegmentedControl::new("assets-view", self.view)
-            .item(SegmentedItem::icon(
-                MediaView::Grid,
-                Icon::new(IconName::LayoutGrid),
-                t!("assets.view.grid"),
-            ))
-            .item(SegmentedItem::icon(
-                MediaView::Rows,
-                Icon::new(IconName::GalleryVerticalEnd),
-                t!("assets.view.rows"),
-            ))
-            .item(SegmentedItem::icon(
-                MediaView::List,
-                Icon::new(IconName::List),
-                t!("assets.view.list"),
-            ))
-            .on_change(cx.listener(|view, value: &MediaView, _, cx| {
-                view.set_view(*value, cx);
-            }));
-        let density = action_button("assets-density", true, cx)
-            .ghost()
-            .icon(Icon::new(IconName::ChevronsUpDown))
-            .label(density_label(self.density))
-            .dropdown_menu(self.density_menu(cx));
         let search = SearchField::new(&self.query).clearable(true);
         let filters = h_flex()
             .gap(theme.style.space.control_gap)
-            .child(type_trigger)
             .child(sort_trigger);
-        let select = action_button("assets-select", true, cx)
-            .outline()
-            .icon(Icon::new(IconName::MousePointer2))
-            .label(t!("assets.action.select"))
-            .on_click(cx.listener(|view, _, _, cx| {
-                view.selection_mode = true;
-                cx.notify();
-            }));
+        let controls = self.render_view_controls(size, cx);
         if narrow {
             v_flex()
                 .w_full()
@@ -2756,36 +2810,88 @@ impl AssetLibraryView {
                         .w_full()
                         .justify_end()
                         .gap(theme.style.space.control_gap)
-                        .child(select)
-                        .child(view)
-                        .child(density)
-                        .child(self.render_details_action(size, cx)),
+                        .child(controls),
                 )
                 .into_any_element()
         } else {
             FilterBar::new("assets-filter-bar")
                 .search(search)
                 .filters(filters)
-                .view(
-                    h_flex()
-                        .gap(theme.style.space.control_gap)
-                        .child(select)
-                        .child(view)
-                        .child(density)
-                        .child(self.render_details_action(size, cx)),
-                )
+                .view(controls)
                 .into_any_element()
         }
+    }
+
+    fn render_view_controls(&self, size: ControlSize, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.global::<AppTheme>().clone();
+        let view = SegmentedControl::new("assets-view", self.view)
+            .with_size(size)
+            .item(
+                SegmentedItem::icon(
+                    MediaView::Grid,
+                    Icon::new(IconName::LayoutGrid),
+                    t!("assets.view.grid"),
+                )
+                .id(view_mode_id(MediaView::Grid)),
+            )
+            .item(
+                SegmentedItem::icon(
+                    MediaView::Rows,
+                    Icon::new(IconName::GalleryVerticalEnd),
+                    t!("assets.view.rows"),
+                )
+                .id(view_mode_id(MediaView::Rows)),
+            )
+            .item(
+                SegmentedItem::icon(
+                    MediaView::List,
+                    Icon::new(IconName::List),
+                    t!("assets.view.list"),
+                )
+                .id(view_mode_id(MediaView::List)),
+            )
+            .on_change(cx.listener(|view, value: &MediaView, _, cx| {
+                view.set_view(*value, cx);
+            }));
+        let density_tooltip = SharedString::from(t!("assets.density.label").into_owned());
+        let density = action_button("assets-density", true, cx)
+            .ghost()
+            .icon(Icon::new(IconName::ChevronsUpDown))
+            .label(density_label(self.density))
+            .tooltip(density_tooltip)
+            .dropdown_menu(self.density_menu(cx));
+        let select = action_button("assets-select", true, cx)
+            .ghost()
+            .icon(Icon::new(IconName::MousePointer2))
+            .label(t!("assets.action.select"))
+            .on_click(cx.listener(|view, _, _, cx| {
+                view.selection_mode = true;
+                cx.notify();
+            }));
+        h_flex()
+            .items_center()
+            .gap(theme.style.space.control_gap)
+            .child(select)
+            .child(toolbar_separator(cx))
+            .child(view)
+            .child(density)
+            .when(!self.split, |row| {
+                row.child(toolbar_separator(cx))
+                    .child(self.render_details_action(size, cx))
+            })
+            .into_any_element()
     }
 
     fn render_details_action(&self, _size: ControlSize, cx: &mut Context<Self>) -> AnyElement {
         if self.split {
             return div().into_any_element();
         }
+        let tooltip = SharedString::from(t!("assets.action.show_details").into_owned());
         action_button("assets-details", true, cx)
             .ghost()
             .icon(Icon::new(concept(Concept::AssetLibrary)))
             .label(t!("assets.action.show_details"))
+            .tooltip(tooltip)
             .on_click(cx.listener(|view, _, window, cx| view.open_details(window, cx)))
             .into_any_element()
     }
@@ -2905,45 +3011,6 @@ impl AssetLibraryView {
                 cx.notify();
             }
         }
-    }
-
-    fn render_breadcrumb_band(&self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.global::<AppTheme>().clone();
-        let size = theme.style.default_size;
-        let matched_count = self.matched_count;
-        h_flex()
-            .w_full()
-            .min_w_0()
-            .items_center()
-            .gap(theme.style.space.panel_gap)
-            .child(self.render_breadcrumb(cx))
-            .when(!self.show_folders() || self.sidebar, |row| {
-                row.child(self.render_folders_menu(cx))
-            })
-            .child(div().flex_1())
-            .child(
-                crate::design::typography(
-                    div().min_w_0().truncate(),
-                    TypographyRole::Caption,
-                    size,
-                    cx,
-                )
-                .text_color(theme.colors.text.secondary)
-                .child(SharedString::from(if matched_count == 1 {
-                    t!(
-                        "assets.count.items_one",
-                        count = format::integer(matched_count as i64)
-                    )
-                    .into_owned()
-                } else {
-                    t!(
-                        "assets.count.items",
-                        count = format::integer(matched_count as i64)
-                    )
-                    .into_owned()
-                })),
-            )
-            .into_any_element()
     }
 
     fn render_breadcrumb(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -3480,9 +3547,10 @@ impl AssetLibraryView {
         let inner_height = (self.content_height
             - theme.style.space.panel_padding
             - theme.style.space.panel_padding
-            - theme.style.focus_ring_width()
-            - theme.style.focus_ring_width())
-        .max(px(0.));
+            - theme.style.border.width
+            - theme.style.border.width)
+            .max(px(0.));
+        let empty = self.view_model.is_empty();
         let view = cx.weak_entity();
         let skipped_view = cx.weak_entity();
         let collection = v_flex()
@@ -3519,6 +3587,17 @@ impl AssetLibraryView {
             .gap(theme.style.space.control_gap)
             .child(
                 DropZone::new("assets-drop")
+                    .frameless()
+                    .p(theme.style.space.panel_padding)
+                    .rounded(theme.style.radius.md)
+                    .bg(theme.colors.surface.panel)
+                    .border(theme.style.border.width)
+                    .border_color(if empty {
+                        theme.colors.border.subtle
+                    } else {
+                        theme.colors.border.subtle.alpha(0.)
+                    })
+                    .when(empty, |zone| zone.border_dashed())
                     .accepts(vec![
                         AssetType::Image,
                         AssetType::Video,
@@ -3647,10 +3726,12 @@ impl AssetLibraryView {
 
     fn render_sidebar(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.global::<AppTheme>().clone();
+        let details_tooltip = SharedString::from(t!("assets.action.show_details").into_owned());
         let details = action_button("assets-details", true, cx)
             .ghost()
             .icon(Icon::new(concept(Concept::AssetLibrary)))
             .label(t!("assets.action.show_details"))
+            .tooltip(details_tooltip)
             .on_click(cx.listener(|view, _, window, cx| view.open_details(window, cx)));
         div()
             .id("assets-sidebar-view")
@@ -3723,6 +3804,7 @@ impl AssetLibraryView {
         let dismiss = cx.weak_entity();
         let exit = cx.weak_entity();
         OverlayPanel::new(id, Side::Right)
+            .header(OverlayHeader::Close)
             .width(self.detail_width)
             .present(self.detail_open)
             .focus_handle(self.detail_focus.clone())
@@ -3974,7 +4056,6 @@ impl AssetLibraryView {
             } else {
                 self.render_filter_bar(cx)
             })
-            .child(self.render_breadcrumb_band(cx))
             .into_any_element()
     }
 }
@@ -3998,6 +4079,17 @@ fn apply_to_view(
 
 fn theme_control_gap(cx: &App) -> Pixels {
     cx.global::<AppTheme>().style.space.control_gap
+}
+
+fn toolbar_separator(cx: &App) -> AnyElement {
+    let theme = cx.global::<AppTheme>();
+    let size = theme.style.default_size;
+    div()
+        .w(theme.style.border.width)
+        .h(theme.style.size_metrics(size).icon)
+        .flex_shrink_0()
+        .bg(theme.colors.border.subtle)
+        .into_any_element()
 }
 
 fn open_failure_dialog(failures: Vec<(String, String)>, window: &mut Window, cx: &mut App) {
@@ -4385,6 +4477,44 @@ mod tests {
             assert!(view.entries.is_empty());
             assert!(view.view_model.is_empty());
         });
+        window.update(|window, cx| {
+            window.resize(size(px(960.), px(700.)));
+            window.bounds_changed(cx);
+        });
+        for _ in 0..4 {
+            window.update(|window, cx| {
+                window.activate_window();
+                window.render_frame(cx);
+            });
+            window.run_until_parked();
+        }
+        window.update(|window, _| {
+            for control in [
+                "assets-type-all",
+                "assets-type-image",
+                "assets-type-video",
+                "assets-type-audio",
+                "assets-type-document",
+                "assets-type-model3d",
+                "assets-type-other",
+                "assets-sort",
+                "assets-select",
+                "assets-view-grid",
+                "assets-view-rows",
+                "assets-view-list",
+                "assets-density",
+                "assets-details",
+            ] {
+                assert!(
+                    window.try_find(control).is_some(),
+                    "toolbar control {control} is missing"
+                );
+            }
+            assert!(
+                window.try_find("assets-type-filter").is_none(),
+                "the type dropdown duplicates the type chip strip"
+            );
+        });
         runtime.block_on(harness.shutdown()).expect("shutdown");
     }
 
@@ -4458,6 +4588,32 @@ mod tests {
         ]);
         assert_eq!(appended.count(None), 5);
         assert_eq!(appended.count(Some(AssetType::Audio)), 1);
+    }
+
+    #[test]
+    fn zero_count_type_filters_are_muted_unless_selected() {
+        assert_eq!(type_filter_tone(0, false), TypeFilterTone::Muted);
+        assert_eq!(type_filter_tone(2, false), TypeFilterTone::Available);
+        assert_eq!(type_filter_tone(0, true), TypeFilterTone::Selected);
+    }
+
+    #[test]
+    fn type_and_view_controls_keep_stable_ids() {
+        let ids: Vec<ElementId> = FILTERS.iter().copied().map(type_filter_id).collect();
+        for (index, id) in ids.iter().enumerate() {
+            assert!(
+                ids[index + 1..].iter().all(|other| other != id),
+                "duplicate type filter id"
+            );
+        }
+        assert_eq!(type_filter_id(None), id("assets-type-all"));
+        assert_eq!(
+            type_filter_id(Some(AssetType::Image)),
+            id("assets-type-image")
+        );
+        assert_eq!(view_mode_id(MediaView::Grid), "assets-view-grid");
+        assert_eq!(view_mode_id(MediaView::Rows), "assets-view-rows");
+        assert_eq!(view_mode_id(MediaView::List), "assets-view-list");
     }
 
     #[test]

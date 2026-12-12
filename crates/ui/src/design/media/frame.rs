@@ -12,7 +12,7 @@ use gpui::{
     StatefulInteractiveElement as _, Styled as _, StyledImage as _, Window, div, img, px,
 };
 use rust_i18n::t;
-use theme::{AppTheme, MediaBackdrop, TypographyRole};
+use theme::{AppTheme, Interaction, MediaBackdrop, TypographyRole};
 
 use super::cache::{ImageMetadata, ThumbnailPresentation};
 use crate::design::icons::{Concept, asset_type, concept};
@@ -244,10 +244,10 @@ pub(crate) fn type_label(asset_type: AssetType) -> SharedString {
     .into()
 }
 
-fn state_copy(state: &MediaState) -> Option<SharedString> {
+fn state_copy(state: &MediaState, asset_type: AssetType) -> Option<SharedString> {
     let copy = match state {
         MediaState::Broken => t!("media.frame.broken"),
-        MediaState::PosterUnavailable => return None,
+        MediaState::PosterUnavailable => return Some(type_label(asset_type)),
         MediaState::Missing => t!("media.frame.missing"),
         MediaState::Unsupported(_) => t!("media.frame.unsupported"),
         MediaState::TooLarge => t!("media.frame.too_large"),
@@ -256,6 +256,35 @@ fn state_copy(state: &MediaState) -> Option<SharedString> {
         MediaState::Loading | MediaState::Ready => return None,
     };
     Some(copy.into_owned().into())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ThumbnailChrome {
+    skeleton: bool,
+    dashed: bool,
+}
+
+fn thumbnail_chrome(state: &MediaState) -> ThumbnailChrome {
+    match state {
+        MediaState::Loading => ThumbnailChrome {
+            skeleton: true,
+            dashed: false,
+        },
+        MediaState::Missing => ThumbnailChrome {
+            skeleton: false,
+            dashed: true,
+        },
+        MediaState::Ready
+        | MediaState::PosterUnavailable
+        | MediaState::Broken
+        | MediaState::Unsupported(_)
+        | MediaState::TooLarge
+        | MediaState::NoPermission
+        | MediaState::RemoteBlocked => ThumbnailChrome {
+            skeleton: false,
+            dashed: false,
+        },
+    }
 }
 
 pub(crate) fn normalized_aspect(aspect: Option<f32>) -> f32 {
@@ -521,14 +550,13 @@ impl RenderOnce for MediaFrame {
         {
             badges.push(badge);
         }
-        let state_copy = state_copy(&state);
+        let state_copy = state_copy(&state, self.asset_type);
+        let chrome = thumbnail_chrome(&state);
         let icon = if self.show_state_icon && image.is_none() {
             state_icon(&theme, self.asset_type, &state)
         } else {
             None
         };
-        let missing = state == MediaState::Missing;
-        let placeholder = image.is_none();
         let target_opacity = if image.is_some() { 1. } else { 0. };
         let fade = reveal_fade(presentation.as_ref(), image.is_some(), window);
         let opacity = motion::transition(
@@ -550,17 +578,30 @@ impl RenderOnce for MediaFrame {
             .relative()
             .overflow_hidden()
             .rounded(radius)
-            .bg(base)
-            .when(missing, |frame| {
-                frame.border_dashed().border(theme.style.border.width)
+            .bg(if chrome.skeleton {
+                theme.colors.surface.sunken.into()
+            } else {
+                base
             })
-            .when(placeholder && !missing, |frame| {
-                frame.border(theme.style.border.width)
+            .border(theme.style.border.width)
+            .when(chrome.dashed, |frame| frame.border_dashed())
+            .border_color(if chrome.dashed {
+                theme.colors.border.default
+            } else {
+                theme.colors.border.subtle
             })
-            .border_color(theme.colors.border.default)
             .when(alpha && image.is_some(), |frame| {
                 frame.bg(theme.media_checker(checker_cell))
             });
+        if chrome.skeleton {
+            frame = frame.child(
+                div()
+                    .absolute()
+                    .inset(theme.style.space.control_gap)
+                    .rounded(theme.style.radius.xs)
+                    .bg(theme.state_layer(theme.colors.surface.sunken, Interaction::Hover)),
+            );
+        }
         frame = if self.fill_container {
             frame.w_full().h_full()
         } else if let Some(size) = paint_size {
@@ -859,6 +900,40 @@ mod tests {
         assert_eq!(normalized_aspect(Some(-2.)), 1.);
         assert_eq!(normalized_aspect(Some(f32::NAN)), 1.);
         assert_eq!(normalized_aspect(Some(4. / 3.)), 4. / 3.);
+    }
+
+    #[test]
+    fn loading_thumbnails_use_a_skeleton_and_missing_thumbnails_keep_a_label() {
+        assert_eq!(
+            thumbnail_chrome(&MediaState::Loading),
+            ThumbnailChrome {
+                skeleton: true,
+                dashed: false,
+            }
+        );
+        assert_eq!(
+            thumbnail_chrome(&MediaState::Ready),
+            ThumbnailChrome {
+                skeleton: false,
+                dashed: false,
+            }
+        );
+        assert_eq!(
+            thumbnail_chrome(&MediaState::Missing),
+            ThumbnailChrome {
+                skeleton: false,
+                dashed: true,
+            }
+        );
+        assert_eq!(
+            state_copy(&MediaState::Missing, AssetType::Image),
+            Some(SharedString::from(t!("media.frame.missing").into_owned()))
+        );
+        assert_eq!(
+            state_copy(&MediaState::PosterUnavailable, AssetType::Directory),
+            Some(type_label(AssetType::Directory))
+        );
+        assert_eq!(state_copy(&MediaState::Loading, AssetType::Image), None);
     }
 
     #[test]

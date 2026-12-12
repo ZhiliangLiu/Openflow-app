@@ -89,6 +89,9 @@ assets.sort.type:
 assets.sort.extent:
   en: 'Dimensions'
   zh-CN: '尺寸'
+assets.sort.tooltip:
+  en: 'Sort by %{column}'
+  zh-CN: '按%{column}排序'
 assets.view.grid:
   en: 'Grid'
   zh-CN: '网格'

@@ -15,7 +15,7 @@ use gpui::{
     SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, div,
     px, relative,
 };
-use theme::{AppTheme, Elevation, FocusRingPlacement, TypographyRole};
+use theme::{AppTheme, Elevation, FocusRingPlacement, StyleTokens, TypographyRole};
 
 use super::cache::ThumbnailPresentation;
 use super::extract::ScrubFrames;
@@ -49,12 +49,55 @@ impl Density {
     }
 
     pub(crate) fn gap(self, theme: &AppTheme) -> Pixels {
+        self.gap_for_style(&theme.style)
+    }
+
+    pub(crate) fn gap_for_style(self, style: &StyleTokens) -> Pixels {
         match self {
-            Self::Compact => theme.style.layout.grid_gutter_compact,
-            Self::Standard => theme.style.space.section_gap,
-            Self::Comfortable => theme.style.layout.grid_gutter,
+            Self::Compact => style.layout.grid_gutter_compact,
+            Self::Standard => style.space.section_gap,
+            Self::Comfortable => style.layout.grid_gutter,
         }
     }
+
+    pub(crate) fn caption_lines(self) -> usize {
+        match self {
+            Self::Compact | Self::Standard => 2,
+            Self::Comfortable => 3,
+        }
+    }
+}
+
+pub(crate) fn media_card_caption_height(density: Density, style: &StyleTokens) -> Pixels {
+    let size = style.default_size;
+    let gap = style.space.control_gap;
+    let name = style.typography(TypographyRole::Body, size).line_height;
+    let type_size = style.typography(TypographyRole::Caption, size).line_height;
+    let extent = style.typography(TypographyRole::Metadata, size).line_height;
+    let mut height = name + type_size + gap;
+    if density.caption_lines() == 3 {
+        height += extent + gap;
+    }
+    height
+}
+
+pub(crate) fn media_card_height(
+    width: Pixels,
+    aspect: f32,
+    density: Density,
+    style: &StyleTokens,
+) -> Pixels {
+    let chrome = selection_chrome_for_style(style);
+    let inset = chrome.inset();
+    let inner = (width - inset - inset - chrome.stroke - chrome.stroke).max(px(0.));
+    let thumbnail = inner * (1. / aspect.max(0.01));
+    inset
+        + inset
+        + chrome.stroke
+        + chrome.stroke
+        + thumbnail
+        + style.space.control_gap
+        + media_card_caption_height(density, style)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -505,33 +548,25 @@ impl RenderOnce for MediaCard {
                 }
             });
         content = content.child(raster_wrapper);
-        if density != Density::Compact {
-            content = content.child(
-                typography(div().min_w_0().truncate(), TypographyRole::Body, size, cx)
-                    .text_color(if disabled {
-                        theme.colors.text.muted
-                    } else {
-                        theme.colors.text.primary
-                    })
-                    .child(self.entry.label().clone()),
-            );
-        }
-        let details = match density {
-            Density::Compact => None,
-            Density::Standard | Density::Comfortable => Some(type_size_copy(&self.entry)),
-        };
-        if let Some(details) = details {
-            content = content.child(
-                typography(
-                    div().min_w_0().truncate(),
-                    TypographyRole::Caption,
-                    size,
-                    cx,
-                )
-                .text_color(theme.colors.text.secondary)
-                .child(details),
-            );
-        }
+        content = content.child(
+            typography(div().min_w_0().truncate(), TypographyRole::Body, size, cx)
+                .text_color(if disabled {
+                    theme.colors.text.muted
+                } else {
+                    theme.colors.text.primary
+                })
+                .child(self.entry.label().clone()),
+        );
+        content = content.child(
+            typography(
+                div().min_w_0().truncate(),
+                TypographyRole::Caption,
+                size,
+                cx,
+            )
+            .text_color(theme.colors.text.secondary)
+            .child(type_size_copy(&self.entry)),
+        );
         if density == Density::Comfortable
             && let Some(extent) = extent_copy(self.entry.metadata_ref())
         {
@@ -849,5 +884,49 @@ mod tests {
     fn density_thresholds_are_ordered() {
         assert!(Density::Compact.minimum_width() < Density::Standard.minimum_width());
         assert!(Density::Standard.minimum_width() < Density::Comfortable.minimum_width());
+    }
+
+    #[test]
+    fn card_height_reserves_the_caption_and_metadata_rows() {
+        let style = theme::StyleTokens::for_style(theme::StyleTheme::Precision);
+        let body = style
+            .typography(TypographyRole::Body, style.default_size)
+            .line_height;
+        let caption = style
+            .typography(TypographyRole::Caption, style.default_size)
+            .line_height;
+        let metadata = style
+            .typography(TypographyRole::Metadata, style.default_size)
+            .line_height;
+        let gap = style.space.control_gap;
+        assert_eq!(
+            media_card_caption_height(Density::Compact, &style),
+            body + caption + gap
+        );
+        assert_eq!(
+            media_card_caption_height(Density::Standard, &style),
+            body + caption + gap
+        );
+        assert_eq!(
+            media_card_caption_height(Density::Comfortable, &style),
+            body + caption + metadata + gap + gap
+        );
+        let width = px(180.);
+        let chrome = selection_chrome_for_style(&style);
+        let inset = chrome.inset();
+        let aspect = 4. / 3.;
+        let thumbnail = (width - inset - inset - chrome.stroke - chrome.stroke) * (1. / aspect);
+        let height = media_card_height(width, aspect, Density::Standard, &style);
+        assert_eq!(
+            height,
+            inset
+                + inset
+                + chrome.stroke
+                + chrome.stroke
+                + thumbnail
+                + gap
+                + media_card_caption_height(Density::Standard, &style)
+        );
+        assert!(height > thumbnail + inset + inset);
     }
 }
