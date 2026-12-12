@@ -77,6 +77,8 @@ const LIMITS_GROW: &str = "\"grow\"";
 const LIMITS_TRAP: &str = "\"trap\"";
 const LIMITS_HANG: &str = "\"hang\"";
 const LIMITS_DEACTIVATE_TRAP_A: &str = "\"deactivateTrap\":true";
+const LIMITS_ACTIVATE_TRAP_A: &str = "\"activateTrap\":true";
+const LIMITS_ACTIVATE_TRAP_B: &str = "\"activateTrap\": true";
 const LIMITS_DEACTIVATE_TRAP_B: &str = "\"deactivateTrap\": true";
 const LIMITS_URL: &str = "https://api.example.com/fixture";
 
@@ -293,6 +295,8 @@ fn interactive_limits_wat() -> String {
     let hang_marker = layout.add(LIMITS_HANG);
     let deactivate_a = layout.add(LIMITS_DEACTIVATE_TRAP_A);
     let deactivate_b = layout.add(LIMITS_DEACTIVATE_TRAP_B);
+    let activate_trap_a = layout.add(LIMITS_ACTIVATE_TRAP_A);
+    let activate_trap_b = layout.add(LIMITS_ACTIVATE_TRAP_B);
     let url = layout.add(LIMITS_URL);
     let imports = r#"  (import "openflow:plugin/host-core@1.0.0" "get-config" (func $get-config (param i32)))
   (import "openflow:plugin/host-http@1.0.0" "send" (func $http-send (param i32 i32 i32 i32 i32 i32 i32 i32 i32 i32)))
@@ -306,6 +310,19 @@ fn interactive_limits_wat() -> String {
         (then (br $again))))
     (i32.const 1))
   (func (export "openflow:plugin/guest-lifecycle@1.0.0#activate") (result i32)
+    (call $get-config (i32.const {scratch}))
+    (if (i32.eqz (i32.load8_u (i32.const {scratch})))
+      (then
+        (if (i32.or
+              (call $contains
+                (i32.load (i32.const {config_json_pointer}))
+                (i32.load (i32.const {config_json_length}))
+                (i32.const {activate_trap_a_pointer}) (i32.const {activate_trap_a_length}))
+              (call $contains
+                (i32.load (i32.const {config_json_pointer}))
+                (i32.load (i32.const {config_json_length}))
+                (i32.const {activate_trap_b_pointer}) (i32.const {activate_trap_b_length})))
+          (then (unreachable)))))
     (i32.store8 (i32.const {result}) (i32.const 0))
     (i32.const {result}))
   (func (export "openflow:plugin/guest-lifecycle@1.0.0#deactivate")
@@ -397,6 +414,10 @@ fn interactive_limits_wat() -> String {
         deactivate_a_length = deactivate_a.length,
         deactivate_b_pointer = deactivate_b.pointer,
         deactivate_b_length = deactivate_b.length,
+        activate_trap_a_pointer = activate_trap_a.pointer,
+        activate_trap_a_length = activate_trap_a.length,
+        activate_trap_b_pointer = activate_trap_b.pointer,
+        activate_trap_b_length = activate_trap_b.length,
         url_pointer = url.pointer,
         url_length = url.length,
         contains = STRLEN_AND_CONTAINS,

@@ -123,14 +123,14 @@ fn action_package(id: &str, version: &str, node_types: &[&str], grant: bool) -> 
     )
 }
 
-fn invalid_upgrade_package(id: &str, version: &str, node_types: &[&str]) -> Vec<u8> {
+fn activation_trap_upgrade_package(id: &str, version: &str, node_types: &[&str]) -> Vec<u8> {
     let manifest = format!(
-        "schema_version = 1\nid = \"{id}\"\nname = \"Example Actions\"\nversion = \"{version}\"\nworld = \"interactive-plugin\"\nwit_version = \"1.0.0\"\n\n[permissions]\nnode_read = true\nnode_status = true\n\n[contributions]\nsettings_page = false\n\n[[contributions.node_actions]]\nid = \"run\"\nlabel_key = \"action.run\"\nnode_types = [\"{}\" ]\n\n[config.fields.required_value]\ntype = \"string\"\nrequired = true\n",
+        "schema_version = 1\nid = \"{id}\"\nname = \"Example Actions\"\nversion = \"{version}\"\nworld = \"interactive-plugin\"\nwit_version = \"1.0.0\"\n\n[permissions]\nnode_read = true\nnode_status = true\n\n[contributions]\nsettings_page = false\n\n[[contributions.node_actions]]\nid = \"run\"\nlabel_key = \"action.run\"\nnode_types = [\"{}\" ]\n\n[config.fields.activateTrap]\ntype = \"boolean\"\ndefault = true\n",
         node_types.join("\", \"")
     );
     test_support::package(
         &manifest,
-        &test_support::interactive_minimal(),
+        &test_support::interactive_limits(),
         &[("en", EN_LOCALE)],
     )
 }
@@ -344,14 +344,11 @@ async fn failed_upgrade_activation_preserves_previous_generation_config_and_leas
     std::fs::write(&config_path, "{\"future\":\"x\"}").expect("config");
     let config_before = std::fs::read(&config_path).expect("config before");
     let generation_before = installed.generation();
-    let invalid = invalid_upgrade_package("example.actions", "2.0.0", &[media_name(media)]);
-    let failed = install_result(&handle, &temp, "v2.ofplugin", &invalid)
+    let trap = activation_trap_upgrade_package("example.actions", "2.0.0", &[media_name(media)]);
+    let failed = install_result(&handle, &temp, "v2.ofplugin", &trap)
         .await
         .expect_err("upgrade must fail");
-    assert!(
-        failed.code().as_str() == "plugins.invalid_package"
-            || failed.code().as_str() == "plugins.trap"
-    );
+    assert_eq!(failed.code().as_str(), "plugins.trap");
     let after = std::fs::read(handle.storage_paths().data().join("plugins/registry.json"))
         .expect("registry after");
     assert_eq!(registry_before, after);
