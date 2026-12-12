@@ -10,10 +10,10 @@ use gpui_kit::{
     StyleRefinement, Styled, TestSupportExt as _, Window, WindowId, div, px, relative,
 };
 use rust_i18n::t;
-use theme::{AppTheme, Elevation};
+use theme::{AppTheme, Elevation, TypographyRole};
 
-use super::icon_button;
 use super::icons::{Concept, concept};
+use super::{icon_button, typography};
 use crate::motion::{MotionChannel, transition_asymmetric};
 
 type DismissHandler = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -43,6 +43,14 @@ pub(crate) fn claim_right_details(
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum OverlayHeader {
+    #[default]
+    Close,
+    Title(SharedString),
+    None,
+}
+
 #[derive(IntoElement)]
 pub struct OverlayPanel {
     id: SharedString,
@@ -53,6 +61,10 @@ pub struct OverlayPanel {
     restore: Option<FocusHandle>,
     on_dismiss: Option<DismissHandler>,
     on_exited: Option<DismissHandler>,
+    header: OverlayHeader,
+    header_meta: Option<SharedString>,
+    header_trailing: Option<AnyElement>,
+    elevated: bool,
     style: StyleRefinement,
     children: Vec<AnyElement>,
 }
@@ -68,6 +80,10 @@ impl OverlayPanel {
             restore: None,
             on_dismiss: None,
             on_exited: None,
+            header: OverlayHeader::default(),
+            header_meta: None,
+            header_trailing: None,
+            elevated: false,
             style: StyleRefinement::default(),
             children: Vec::new(),
         }
@@ -80,6 +96,26 @@ impl OverlayPanel {
 
     pub fn present(mut self, present: bool) -> Self {
         self.present = present;
+        self
+    }
+
+    pub fn header(mut self, header: OverlayHeader) -> Self {
+        self.header = header;
+        self
+    }
+
+    pub fn header_meta(mut self, meta: impl Into<SharedString>) -> Self {
+        self.header_meta = Some(meta.into());
+        self
+    }
+
+    pub fn header_trailing(mut self, trailing: impl IntoElement) -> Self {
+        self.header_trailing = Some(trailing.into_any_element());
+        self
+    }
+
+    pub fn elevated(mut self, elevated: bool) -> Self {
+        self.elevated = elevated;
         self
     }
 
@@ -132,12 +168,22 @@ fn dismiss(
 
 impl RenderOnce for OverlayPanel {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let id = self.id;
-        let side = self.side;
-        let present = self.present;
-        let focus = self.focus;
-        let restore = self.restore;
-        let on_dismiss = self.on_dismiss;
+        let Self {
+            id,
+            side,
+            width,
+            present,
+            focus,
+            restore,
+            on_dismiss,
+            on_exited,
+            header,
+            header_meta,
+            header_trailing,
+            elevated,
+            style,
+            children,
+        } = self;
         let motion_id = ElementId::from((ElementId::Name(id.clone()), "overlay-panel"));
         let opacity_id = ElementId::from((motion_id.clone(), "opacity"));
         let offset_id = ElementId::from((motion_id.clone(), "offset"));
@@ -158,7 +204,7 @@ impl RenderOnce for OverlayPanel {
         if !present && progress <= 0. && spatial <= 0. {
             return div()
                 .id(id)
-                .when_some(self.on_exited, |panel, handler| {
+                .when_some(on_exited, |panel, handler| {
                     panel.on_prepaint(move |_, window, cx| {
                         let handler = handler.clone();
                         window.defer(cx, move |window, cx| handler(window, cx));
@@ -167,10 +213,24 @@ impl RenderOnce for OverlayPanel {
                 .into_any_element();
         }
         let theme = cx.global::<AppTheme>();
+        let panel_padding = theme.style.space.panel_padding;
+        let control_gap = theme.style.space.control_gap;
+        let section_gap = theme.style.space.section_gap;
+        let size = theme.style.default_size;
         let offset = if cx.reduce_motion() {
             px(0.)
         } else {
             theme.style.motion.distance_medium * (1. - spatial)
+        };
+        let background = if elevated {
+            theme.colors.surface.raised
+        } else {
+            theme.colors.surface.panel
+        };
+        let shadow = if elevated {
+            theme.floating_shadow(Elevation::Popover)
+        } else {
+            theme.shadow(Elevation::Panel)
         };
         let key_dismiss = on_dismiss.clone();
         let key_restore = restore.clone();
@@ -178,38 +238,110 @@ impl RenderOnce for OverlayPanel {
         let click_restore = restore.clone();
         let close_dismiss = on_dismiss.clone();
         let close_restore = restore.clone();
+        let close = on_dismiss.as_ref().map(|_| {
+            icon_button(
+                format!("{id}-close"),
+                concept(Concept::Close),
+                t!("design.overlay.close"),
+                present,
+                cx,
+            )
+            .when(present, |button| {
+                button.on_click(move |_, window, cx| {
+                    dismiss(close_dismiss.as_ref(), close_restore.as_ref(), window, cx);
+                })
+            })
+            .into_any_element()
+        });
+        let header = match header {
+            OverlayHeader::None => None,
+            OverlayHeader::Close => close.map(|close| {
+                h_flex()
+                    .w_full()
+                    .flex_shrink_0()
+                    .justify_end()
+                    .px(panel_padding)
+                    .py(control_gap)
+                    .child(close)
+                    .into_any_element()
+            }),
+            OverlayHeader::Title(title) => Some(
+                v_flex()
+                    .w_full()
+                    .flex_shrink_0()
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(control_gap)
+                            .px(panel_padding)
+                            .py(control_gap)
+                            .child(
+                                h_flex()
+                                    .items_center()
+                                    .min_w_0()
+                                    .gap(control_gap)
+                                    .child(
+                                        typography(
+                                            div().min_w_0(),
+                                            TypographyRole::PanelTitle,
+                                            size,
+                                            cx,
+                                        )
+                                        .child(title),
+                                    )
+                                    .when_some(header_meta, |row, meta| {
+                                        row.child(
+                                            typography(
+                                                div().flex_shrink_0(),
+                                                TypographyRole::Metadata,
+                                                size,
+                                                cx,
+                                            )
+                                            .text_color(theme.colors.text.muted)
+                                            .child(meta),
+                                        )
+                                    }),
+                            )
+                            .child(
+                                h_flex()
+                                    .items_center()
+                                    .flex_shrink_0()
+                                    .gap(control_gap)
+                                    .children(header_trailing)
+                                    .children(close),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .h(theme.style.border.divider_width)
+                            .bg(theme.colors.border.subtle),
+                    )
+                    .into_any_element(),
+            ),
+        };
+        let body = v_flex()
+            .w_full()
+            .flex_1()
+            .min_h_0()
+            .p(panel_padding)
+            .gap(section_gap)
+            .children(children);
         let mut panel = v_flex()
             .id(id.clone())
             .test_support()
             .absolute()
             .top_0()
             .bottom_0()
-            .w(self.width)
+            .w(width)
             .occlude()
-            .bg(theme.colors.surface.panel)
+            .bg(background)
             .border_color(theme.colors.border.default)
-            .shadow(theme.floating_shadow(Elevation::Popover))
-            .p(theme.style.space.panel_padding)
-            .gap(theme.style.space.section_gap)
+            .shadow(shadow)
             .opacity(progress)
-            .when_some(on_dismiss.as_ref(), |panel, _| {
-                panel.child(
-                    h_flex().w_full().justify_end().child(
-                        icon_button(
-                            format!("{id}-close"),
-                            concept(Concept::Close),
-                            t!("design.overlay.close"),
-                            present,
-                            cx,
-                        )
-                        .when(present, |button| {
-                            button.on_click(move |_, window, cx| {
-                                dismiss(close_dismiss.as_ref(), close_restore.as_ref(), window, cx);
-                            })
-                        }),
-                    ),
-                )
-            })
+            .children(header)
+            .child(body)
             .when(present, |panel| {
                 panel.on_key_down(
                     move |event: &KeyDownEvent, window: &mut Window, cx: &mut App| {
@@ -221,7 +353,6 @@ impl RenderOnce for OverlayPanel {
                     },
                 )
             })
-            .children(self.children)
             .when(!present, |panel| {
                 panel.child(div().absolute().inset_0().occlude())
             })
@@ -239,7 +370,7 @@ impl RenderOnce for OverlayPanel {
                 .right(px(-f32::from(offset)))
                 .border_l(theme.style.border.width),
         };
-        let panel = panel.refine_style(&self.style);
+        let panel = panel.refine_style(&style);
         match focus {
             Some(focus) if present => panel
                 .track_focus(&focus)
@@ -336,17 +467,18 @@ mod tests {
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
         AppContext as _, Context, FocusHandle, InteractiveElement as _, IntoElement,
-        ParentElement as _, Render, Styled as _, TestAppContext, TestSupportExt as _,
+        ParentElement as _, Render, SharedString, Styled as _, TestAppContext, TestSupportExt as _,
         VisualTestContext, Window, div, px,
     };
-    use theme::{ThemePreference, ThemeRegistry};
+    use theme::{AppTheme, ThemePreference, ThemeRegistry};
 
-    use super::{OverlayPanel, claim_right_details};
+    use super::{OverlayHeader, OverlayPanel, claim_right_details};
 
     struct Harness {
         trigger: FocusHandle,
         panel: FocusHandle,
         dismissed: Rc<Cell<usize>>,
+        header: OverlayHeader,
     }
 
     impl Render for Harness {
@@ -365,9 +497,25 @@ mod tests {
                 .child(
                     OverlayPanel::new("details", Side::Right)
                         .width(px(300.))
+                        .header(self.header.clone())
+                        .header_meta("Overlay meta")
+                        .header_trailing(
+                            div()
+                                .id("overlay-trailing")
+                                .test_support()
+                                .w(px(12.))
+                                .h(px(12.)),
+                        )
                         .focus_handle(self.panel.clone())
                         .restore_focus(self.trigger.clone())
                         .on_dismiss(move |_, _| dismissed.set(dismissed.get() + 1))
+                        .child(
+                            div()
+                                .id("overlay-body-child")
+                                .test_support()
+                                .w_full()
+                                .h(px(20.)),
+                        )
                         .child(
                             crate::design::action_button("panel-action", true, cx)
                                 .label("Panel action"),
@@ -392,6 +540,18 @@ mod tests {
         FocusHandle,
         FocusHandle,
     ) {
+        open_panel_with_header(cx, OverlayHeader::Close)
+    }
+
+    fn open_panel_with_header(
+        cx: &mut TestAppContext,
+        header: OverlayHeader,
+    ) -> (
+        &mut VisualTestContext,
+        Rc<Cell<usize>>,
+        FocusHandle,
+        FocusHandle,
+    ) {
         cx.update(install_theme);
         cx.update(|cx| cx.set_reduce_motion(true));
         let dismissed = Rc::new(Cell::new(0));
@@ -406,6 +566,7 @@ mod tests {
                     trigger,
                     panel,
                     dismissed,
+                    header,
                 });
                 Root::new(view, window, cx)
             }
@@ -444,6 +605,78 @@ mod tests {
             assert!(trigger.is_focused(window));
         });
         assert_eq!(dismissed.get(), 1);
+    }
+
+    #[gpui_kit::test]
+    fn titled_overlay_header_closes_once_from_the_close_button(cx: &mut TestAppContext) {
+        let (window, dismissed, trigger, _) =
+            open_panel_with_header(cx, OverlayHeader::Title(SharedString::from("Details")));
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("overlay-trailing").is_some());
+            trigger.focus(window, cx);
+            window.click("details-close", cx);
+        });
+        assert_eq!(dismissed.get(), 1);
+    }
+
+    #[gpui_kit::test]
+    fn titled_overlay_header_closes_once_on_escape(cx: &mut TestAppContext) {
+        let (window, dismissed, trigger, panel) =
+            open_panel_with_header(cx, OverlayHeader::Title(SharedString::from("Details")));
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            trigger.focus(window, cx);
+            panel.focus(window, cx);
+            window.render_frame(cx);
+            window.press("escape", cx);
+            assert!(trigger.is_focused(window));
+        });
+        assert_eq!(dismissed.get(), 1);
+    }
+
+    #[gpui_kit::test]
+    fn titled_overlay_header_closes_once_on_an_outside_click(cx: &mut TestAppContext) {
+        let (window, dismissed, trigger, _) =
+            open_panel_with_header(cx, OverlayHeader::Title(SharedString::from("Details")));
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            trigger.focus(window, cx);
+            window.click("details", cx);
+        });
+        assert_eq!(dismissed.get(), 0);
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            window.click("overlay-trigger", cx);
+            assert!(trigger.is_focused(window));
+        });
+        assert_eq!(dismissed.get(), 1);
+    }
+
+    #[gpui_kit::test]
+    fn headerless_overlay_panel_renders_no_close_control(cx: &mut TestAppContext) {
+        let (window, _, _, _) = open_panel_with_header(cx, OverlayHeader::None);
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("details-close").is_none());
+            assert!(window.try_find("overlay-trailing").is_none());
+        });
+    }
+
+    #[gpui_kit::test]
+    fn overlay_panel_body_applies_one_panel_padding(cx: &mut TestAppContext) {
+        let (window, _, _, _) = open_panel_with_header(cx, OverlayHeader::None);
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            let panel = window.find("details").bounds();
+            let child = window.find("overlay-body-child").bounds();
+            let theme = cx.global::<AppTheme>();
+            let padding = theme.style.space.panel_padding;
+            let border = theme.style.border.width;
+            assert_eq!(child.left() - panel.left(), padding + border);
+            assert_eq!(panel.right() - child.right(), padding);
+            assert_eq!(child.top() - panel.top(), padding);
+        });
     }
 
     #[gpui_kit::test]
