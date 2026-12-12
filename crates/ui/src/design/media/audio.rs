@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use app::playback::{PlaybackError, PlaybackSnapshot, PlaybackStatus, SeekMode, SessionId};
+use gpui::base::motion::TransitionState;
 use gpui::component::button::ButtonVariants as _;
 use gpui::component::{Sizable as _, h_flex};
 use gpui::prelude::FluentBuilder as _;
@@ -26,6 +27,7 @@ use crate::design::{
     FloatingToolbar, InlineAlert, StatusTone, action_button, icon_button, typography,
 };
 use crate::format;
+use crate::motion::{MotionChannel, MotionDuration, MotionEasing, transition_policy};
 
 type Handler = dyn Fn(&mut Window, &mut App);
 
@@ -35,6 +37,7 @@ pub struct AudioPlayer {
     session: Option<SessionId>,
     source: PlaybackSource,
     snapshot: PlaybackSnapshot,
+    interpolate_playhead: bool,
     peaks: Arc<[f32]>,
     focus: FocusHandle,
     on_return: Option<Rc<Handler>>,
@@ -82,6 +85,7 @@ impl AudioPlayer {
             session: Some(session),
             source,
             snapshot: PlaybackSnapshot::default(),
+            interpolate_playhead: false,
             peaks: Arc::from(Vec::new()),
             focus,
             on_return: None,
@@ -148,6 +152,7 @@ impl AudioPlayer {
                 .update(cx, |runtime, cx| runtime.close(session, cx));
         }
         self.snapshot = PlaybackSnapshot::default();
+        self.interpolate_playhead = false;
         self.command_error = None;
         cx.notify();
     }
@@ -165,10 +170,17 @@ impl AudioPlayer {
         let Some((snapshot, command_error)) = info else {
             self.session = None;
             self.snapshot = PlaybackSnapshot::default();
+            self.interpolate_playhead = false;
             self.command_error = None;
             cx.notify();
             return;
         };
+        if snapshot.position != self.snapshot.position
+            || snapshot.revision != self.snapshot.revision
+            || snapshot.status != self.snapshot.status
+        {
+            self.interpolate_playhead = advances_playhead(&self.snapshot, &snapshot);
+        }
         self.snapshot = snapshot;
         self.command_error = command_error;
         self.apply_return_action(cx);
@@ -241,6 +253,7 @@ impl AudioPlayer {
         self.command_error = None;
         self.snapshot = PlaybackSnapshot::default();
         self.snapshot.status = PlaybackStatus::Loading;
+        self.interpolate_playhead = false;
         cx.notify();
     }
 
@@ -278,32 +291,37 @@ impl AudioPlayer {
     }
 
     fn seek_fraction(&mut self, fraction: f32, cx: &mut Context<Self>) {
-        let Some(session) = self.session else {
-            return;
-        };
         let duration = self.duration().unwrap_or_default();
         let nanos = duration.as_secs_f64() * f64::from(fraction.clamp(0., 1.)) * 1_000_000_000.;
         let target = Duration::from_nanos(nanos.round().clamp(0., u64::MAX as f64) as u64);
-        self.runtime.update(cx, |runtime, cx| {
-            runtime.seek(session, target, SeekMode::Accurate, cx)
-        });
-        cx.notify();
+        self.seek_to(target, cx);
     }
 
     fn seek_by(&mut self, forward: bool, cx: &mut Context<Self>) {
-        let Some(session) = self.session else {
-            return;
-        };
         let target = seek_target(
             self.snapshot.position,
             Duration::new(5, 0),
             forward,
             self.duration(),
         );
-        self.runtime.update(cx, |runtime, cx| {
-            runtime.seek(session, target, SeekMode::Accurate, cx)
-        });
-        cx.notify();
+        self.seek_to(target, cx);
+    }
+
+    fn seek_to(&mut self, target: Duration, cx: &mut Context<Self>) {
+        let Some(session) = self.session else {
+            return;
+        };
+        if self
+            .runtime
+            .update(cx, |runtime, cx| {
+                runtime.seek(session, target, SeekMode::Accurate, cx)
+            })
+            .is_some()
+        {
+            self.snapshot.position = target;
+            self.interpolate_playhead = false;
+            cx.notify();
+        }
     }
 
     fn retry(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -524,6 +542,7 @@ impl Render for AudioPlayer {
             .enabled(self.duration().is_some())
             .viewer_height()
             .progress(self.progress())
+            .playhead(self.interpolate_playhead)
             .on_seek(cx.listener(|this, fraction, _, cx| {
                 this.seek_fraction(*fraction, cx);
             }));
@@ -564,44 +583,59 @@ impl Render for AudioPlayer {
     }
 }
 
+fn advances_playhead(previous: &PlaybackSnapshot, current: &PlaybackSnapshot) -> bool {
+    previous.status == PlaybackStatus::Playing
+        && current.status == PlaybackStatus::Playing
+        && previous.revision == current.revision
+        && current.position > previous.position
+}
+
 pub struct MiniPlayer {
     runtime: Entity<PlaybackRuntime>,
     focus: FocusHandle,
-    last: MiniPlayerKey,
+    present: bool,
+    last_active: Option<MiniPlayerContent>,
     _observe: Subscription,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct MiniPlayerKey {
-    session: Option<SessionId>,
-    status: Option<PlaybackStatus>,
+#[derive(Clone, PartialEq, Eq)]
+struct MiniPlayerContent {
+    status: PlaybackStatus,
     second: u64,
+    duration: Option<Duration>,
+    label: SharedString,
 }
 
-fn mini_player_key(runtime: &PlaybackRuntime) -> MiniPlayerKey {
-    runtime
-        .current_kind(PlaybackKind::Audio)
-        .map(|session| MiniPlayerKey {
-            session: Some(session.id()),
-            status: Some(session.snapshot().status),
-            second: session.snapshot().position.as_secs(),
-        })
-        .unwrap_or(MiniPlayerKey {
-            session: None,
-            status: None,
-            second: 0,
-        })
+fn mini_player_content(runtime: &PlaybackRuntime) -> Option<MiniPlayerContent> {
+    let session = runtime.current_kind(PlaybackKind::Audio)?;
+    let snapshot = session.snapshot();
+    matches!(
+        snapshot.status,
+        PlaybackStatus::Playing | PlaybackStatus::Paused | PlaybackStatus::Ended
+    )
+    .then(|| MiniPlayerContent {
+        status: snapshot.status,
+        second: snapshot.position.as_secs(),
+        duration: snapshot
+            .metadata
+            .as_ref()
+            .and_then(|metadata| metadata.duration),
+        label: session.source().label_ref().clone(),
+    })
 }
 
 impl MiniPlayer {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let runtime = PlaybackState::ensure(cx);
-        let observed = runtime.clone();
-        let last = mini_player_key(runtime.read(cx));
-        let observe = cx.observe(&observed, |this, runtime, cx| {
-            let key = mini_player_key(runtime.read(cx));
-            if key != this.last {
-                this.last = key;
+        let last_active = mini_player_content(runtime.read(cx));
+        let observe = cx.observe(&runtime, |this, runtime, cx| {
+            let current = mini_player_content(runtime.read(cx));
+            let present = current.is_some();
+            if this.present != present || (present && current != this.last_active) {
+                this.present = present;
+                if present {
+                    this.last_active = current;
+                }
                 cx.notify();
             }
         });
@@ -609,7 +643,8 @@ impl MiniPlayer {
         Self {
             runtime,
             focus,
-            last,
+            present: last_active.is_some(),
+            last_active,
             _observe: observe,
         }
     }
@@ -618,16 +653,8 @@ impl MiniPlayer {
         &self.focus
     }
 
-    pub fn visible(&self, cx: &App) -> bool {
-        self.runtime
-            .read(cx)
-            .current_kind(PlaybackKind::Audio)
-            .is_some_and(|session| {
-                matches!(
-                    session.snapshot().status,
-                    PlaybackStatus::Playing | PlaybackStatus::Paused | PlaybackStatus::Ended
-                )
-            })
+    pub fn visible(&self, _cx: &App) -> bool {
+        self.last_active.is_some()
     }
 
     pub fn resume(&mut self, cx: &mut Context<Self>) {
@@ -681,40 +708,83 @@ impl MiniPlayer {
 }
 
 impl Render for MiniPlayer {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.global::<AppTheme>().clone();
-        let current = self
-            .runtime
+        let present = self.present;
+        let presence = window.use_keyed_state("media-mini-player-presence", cx, |window, cx| {
+            let state = TransitionState::default();
+            state.sample(
+                0.,
+                transition_policy(
+                    MotionDuration::Instant,
+                    MotionEasing::Linear,
+                    MotionChannel::Opacity,
+                    cx,
+                ),
+                window,
+                cx,
+            );
+            state
+        });
+        let policy = transition_policy(
+            if !window.is_window_active() {
+                MotionDuration::Instant
+            } else if present {
+                MotionDuration::Normal
+            } else {
+                MotionDuration::Fast
+            },
+            if present {
+                MotionEasing::Enter
+            } else {
+                MotionEasing::Exit
+            },
+            MotionChannel::Opacity,
+            cx,
+        );
+        let progress = presence
             .read(cx)
-            .current_kind(PlaybackKind::Audio)
-            .map(|session| {
-                (
-                    session.snapshot().clone(),
-                    session.source().label_ref().clone(),
-                )
-            });
-        let Some((snapshot, label)) = current else {
+            .clone()
+            .sample(if present { 1. } else { 0. }, policy, window, cx)
+            .value;
+        let Some(content) = &self.last_active else {
             return div().hidden().into_any_element();
         };
-        if !matches!(
-            snapshot.status,
-            PlaybackStatus::Playing | PlaybackStatus::Paused | PlaybackStatus::Ended
-        ) {
-            return div().hidden().into_any_element();
+        if !present && progress <= 0. {
+            let entity = cx.entity().downgrade();
+            return div()
+                .h_0()
+                .on_children_prepainted(move |_, window, cx| {
+                    let entity = entity.clone();
+                    window.defer(cx, move |_, cx| {
+                        if let Some(entity) = entity.upgrade() {
+                            entity.update(cx, |this, cx| {
+                                if !this.present && this.last_active.take().is_some() {
+                                    cx.notify();
+                                }
+                            });
+                        }
+                    });
+                })
+                .into_any_element();
         }
-        let playing = snapshot.status == PlaybackStatus::Playing;
-        let duration = snapshot
-            .metadata
-            .as_ref()
-            .and_then(|metadata| metadata.duration);
+        let playing = content.status == PlaybackStatus::Playing;
+        let duration = content.duration;
+        let position = Duration::from_secs(content.second);
+        let label = content.label.clone();
+        let offset = if cx.reduce_motion() {
+            gpui::Pixels::ZERO
+        } else {
+            theme.style.motion.distance_medium * (1. - progress)
+        };
         let time: SharedString = match duration {
             Some(duration) => format!(
                 "{} / {}",
-                format::media_duration(snapshot.position),
+                format::media_duration(position),
                 format::media_duration(duration)
             )
             .into(),
-            None => format::media_duration(snapshot.position).into(),
+            None => format::media_duration(position).into(),
         };
         let play_label: SharedString = if playing {
             t!("media.player.pause").into_owned().into()
@@ -723,6 +793,9 @@ impl Render for MiniPlayer {
         };
         h_flex()
             .id("media-mini-player")
+            .relative()
+            .top(offset)
+            .opacity(progress)
             .h(theme.style.space.row_height)
             .w_full()
             .items_center()
@@ -737,14 +810,14 @@ impl Render for MiniPlayer {
                         concept(Concept::Run)
                     },
                     play_label,
-                    true,
+                    present,
                     cx,
                 )
                 .xsmall()
                 .on_click(cx.listener(|this, _, _, cx| this.resume(cx))),
             )
             .child(
-                action_button("media-mini-player-name", true, cx)
+                action_button("media-mini-player-name", present, cx)
                     .ghost()
                     .label(label)
                     .tooltip(t!("media.player.return_to_source").into_owned())
@@ -768,7 +841,7 @@ impl Render for MiniPlayer {
                     "media-mini-player-close",
                     concept(Concept::Close),
                     t!("media.player.close_mini").into_owned(),
-                    true,
+                    present,
                     cx,
                 )
                 .xsmall()
@@ -796,6 +869,7 @@ mod tests {
     use gpui::AppContext as _;
     use gpui::TestAppContext;
     use gpui::px;
+    use gpui::test::TestWindowExt as _;
 
     #[test]
     fn waveform_seeks_and_paint_reuses_peaks() {
@@ -833,6 +907,21 @@ mod tests {
 
     struct AudioHost {
         player: Entity<AudioPlayer>,
+    }
+
+    #[test]
+    fn playhead_interpolates_only_forward_reports_during_playback() {
+        let mut previous = PlaybackSnapshot::default();
+        previous.status = PlaybackStatus::Playing;
+        let mut current = previous.clone();
+        current.position = Duration::from_secs(1);
+        assert!(advances_playhead(&previous, &current));
+        assert!(!advances_playhead(&current, &previous));
+        current.revision += 1;
+        assert!(!advances_playhead(&previous, &current));
+        current.revision = previous.revision;
+        current.status = PlaybackStatus::Paused;
+        assert!(!advances_playhead(&previous, &current));
     }
 
     impl Render for AudioHost {
@@ -881,6 +970,7 @@ mod tests {
 
     #[gpui_kit::test]
     fn paused_mini_player_resumes_and_closes(cx: &mut TestAppContext) {
+        cx.update(test_support::install_theme);
         let (runtime, fake) = cx.update(test_support::install);
         let mut source = PlaybackSource::new("/media/voice.wav");
         source = source.origin(super::super::playback::PlaybackOrigin::Audio);
@@ -899,7 +989,15 @@ mod tests {
         cx.run_until_parked();
         cx.update(|cx| runtime.update(cx, |runtime, cx| runtime.pause(session, cx)));
         cx.run_until_parked();
-        let mini = cx.new(MiniPlayer::new);
+        let (mini, mut window) = cx.add_window_view(|_, cx| MiniPlayer::new(cx));
+        window.update(|window, cx| {
+            window.activate_window();
+            window.render_frame(cx);
+        });
+        window.run_until_parked();
+        let motion = cx.update(|cx| cx.global::<AppTheme>().style.motion);
+        cx.background_executor.advance_clock(motion.normal);
+        window.update(|window, cx| window.render_frame(cx));
         assert!(cx.update(|cx| mini.read(cx).visible(cx)));
         mini.update(cx, |mini, cx| mini.resume(cx));
         cx.run_until_parked();
@@ -913,6 +1011,11 @@ mod tests {
         mini.update(cx, |mini, cx| mini.close(cx));
         cx.run_until_parked();
         assert!(cx.update(|cx| runtime.read(cx).session(session).is_none()));
+        assert!(cx.update(|cx| mini.read(cx).visible(cx)));
+        window.update(|window, cx| window.render_frame(cx));
+        cx.background_executor.advance_clock(motion.fast);
+        window.update(|window, cx| window.render_frame(cx));
+        cx.run_until_parked();
         assert!(!cx.update(|cx| mini.read(cx).visible(cx)));
     }
 }

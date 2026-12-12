@@ -3,6 +3,7 @@ extern crate gpui_kit as gpui;
 use std::cell::Cell;
 use std::rc::Rc;
 
+use gpui::base::motion::{Spring, spring};
 use gpui::component::{h_flex, v_flex};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -18,6 +19,7 @@ use super::cache::{ImageMetadata, ThumbnailPresentation};
 use super::frame::{MediaFit, MediaFrame, MediaItem};
 use crate::design::{InlineAlert, StatusTone, typography};
 use crate::format;
+use crate::motion::{self, MotionSpring};
 
 const DIVIDER_WIDTH: f32 = 2.;
 const HANDLE_SIZE: f32 = 24.;
@@ -52,6 +54,7 @@ struct PlaneRect {
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct CompareSnapshot {
     ratio: f32,
+    animate_ratio: bool,
     multiplier: f32,
     offset: Point<f32>,
     before_viewport: Option<Bounds<Pixels>>,
@@ -61,6 +64,7 @@ struct CompareSnapshot {
 pub struct CompareState {
     focus: FocusHandle,
     ratio: f32,
+    animate_ratio: bool,
     multiplier: f32,
     offset: Point<f32>,
     dragging: bool,
@@ -73,6 +77,7 @@ impl CompareState {
         Self {
             focus: cx.focus_handle(),
             ratio: 0.5,
+            animate_ratio: false,
             multiplier: 1.,
             offset: Point::default(),
             dragging: false,
@@ -88,6 +93,7 @@ impl CompareState {
     fn snapshot(&self) -> CompareSnapshot {
         CompareSnapshot {
             ratio: self.ratio,
+            animate_ratio: self.animate_ratio,
             multiplier: self.multiplier,
             offset: self.offset,
             before_viewport: self.before_viewport,
@@ -130,26 +136,34 @@ impl CompareState {
             && self.multiplier == 1.
             && self.offset == Point::default()
             && !self.dragging
-            && self.before_viewport.is_none()
-            && self.after_viewport.is_none()
         {
             return;
         }
         self.ratio = 0.5;
+        self.animate_ratio = true;
         self.multiplier = 1.;
         self.offset = Point::default();
         self.dragging = false;
-        self.before_viewport = None;
-        self.after_viewport = None;
         cx.notify();
     }
 
     fn set_ratio(&mut self, ratio: f32, cx: &mut Context<Self>) {
+        self.update_ratio(ratio, false, cx);
+    }
+
+    pub fn snap_ratio(&mut self, ratio: f32, cx: &mut Context<Self>) {
+        if !self.dragging {
+            self.update_ratio(ratio, true, cx);
+        }
+    }
+
+    fn update_ratio(&mut self, ratio: f32, animate: bool, cx: &mut Context<Self>) {
         let ratio = clamped_ratio(ratio);
-        if ratio == self.ratio {
+        if ratio == self.ratio && animate == self.animate_ratio {
             return;
         }
         self.ratio = ratio;
+        self.animate_ratio = animate;
         cx.notify();
     }
 
@@ -270,14 +284,14 @@ impl CompareState {
     }
 
     fn handle_key(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
-        let ratio = match key {
-            "left" => self.ratio - RATIO_STEP,
-            "right" => self.ratio + RATIO_STEP,
-            "home" => 0.,
-            "end" => 1.,
+        match key {
+            "left" => self.set_ratio(self.ratio - RATIO_STEP, cx),
+            "right" => self.set_ratio(self.ratio + RATIO_STEP, cx),
+            "home" => self.snap_ratio(0., cx),
+            "space" => self.snap_ratio(0.5, cx),
+            "end" => self.snap_ratio(1., cx),
             _ => return false,
-        };
-        self.set_ratio(ratio, cx);
+        }
         true
     }
 }
@@ -653,7 +667,19 @@ impl RenderOnce for CompareView {
                 let viewport_width = viewport
                     .map(|viewport| viewport.size.width.as_f32())
                     .unwrap_or(0.);
-                let clip = clip_width(viewport_width, snapshot.ratio);
+                let spring_id = (self.id.clone(), "ratio");
+                let displayed_ratio = if snapshot.animate_ratio && window.is_window_active() {
+                    motion::spring(spring_id, snapshot.ratio, MotionSpring::Control, window, cx)
+                } else {
+                    spring(
+                        spring_id,
+                        snapshot.ratio,
+                        Spring::new(theme.style.motion.instant).with_travel(false),
+                        window,
+                        cx,
+                    )
+                };
+                let clip = clip_width(viewport_width, displayed_ratio);
                 let center = handle_center(clip, viewport_width, HANDLE_SIZE / 2.);
                 let focus = self.state.read(cx).focus_handle();
                 let percent =
@@ -701,6 +727,11 @@ impl RenderOnce for CompareView {
                             }
                             drag_start.update(cx, |state, cx| {
                                 state.focus.focus(window, cx);
+                                if event.click_count == 2 {
+                                    state.end_drag(cx);
+                                    state.snap_ratio(0.5, cx);
+                                    return;
+                                }
                                 state.begin_drag(cx);
                                 if let Some(ratio) = state.ratio_for_pointer(event.position.x) {
                                     state.set_ratio(ratio, cx);
@@ -1031,7 +1062,7 @@ fn pane_id(id: &ElementId, name: &'static str) -> ElementId {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::point;
+    use gpui::{AppContext as _, TestAppContext, point};
 
     fn extent(width: f32, height: f32) -> Size<f32> {
         Size { width, height }
@@ -1039,6 +1070,26 @@ mod tests {
 
     fn position(x: f32, y: f32) -> Point<f32> {
         Point { x, y }
+    }
+
+    #[gpui_kit::test]
+    fn dragging_interrupts_a_snap_and_release_keeps_the_pointer_ratio(cx: &mut TestAppContext) {
+        let state = cx.new(CompareState::new);
+        state.update(cx, |state, cx| {
+            assert!(state.handle_key("end", cx));
+            assert_eq!(state.ratio, 1.);
+            assert!(state.animate_ratio);
+
+            state.begin_drag(cx);
+            state.set_ratio(0.75, cx);
+            state.end_drag(cx);
+            assert_eq!(state.ratio, 0.75);
+            assert!(!state.animate_ratio);
+
+            state.reset(cx);
+            assert_eq!(state.ratio, 0.5);
+            assert!(state.animate_ratio);
+        });
     }
 
     #[test]
@@ -1094,6 +1145,7 @@ mod tests {
         let viewport = extent(600., 600.);
         let snapshot = CompareSnapshot {
             ratio: 0.5,
+            animate_ratio: false,
             multiplier: 2.,
             offset: position(0.1, 0.1),
             before_viewport: None,

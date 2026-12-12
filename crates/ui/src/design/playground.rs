@@ -14,7 +14,7 @@ use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{Disableable as _, Icon, IndexPath, Selectable as _, Sizable as _, Size};
 use gpui_kit::{
     AnyElement, App, AppContext as _, ClickEvent, Context, ElementId, Entity, FocusHandle,
-    Focusable as _, IntoElement, ParentElement as _, Render, SharedString, Styled as _,
+    Focusable as _, IntoElement, ParentElement as _, Render, RenderImage, SharedString, Styled as _,
     Subscription, Window, WindowAppearance, div, point, px, size,
 };
 use project_model::{SemanticUpdate, SourceFile, parse_source, update_snapshot};
@@ -25,7 +25,9 @@ use theme::{
 
 use super::dialog::AppDialogWindowExt as _;
 use super::icons::{Concept, concept};
-use super::media::frame::{MediaFit, MediaFrame, MediaSource, MediaState};
+use super::media::cache::ThumbnailPresentation;
+use super::media::compare::{CompareMode, CompareState, CompareView};
+use super::media::frame::{MediaFit, MediaFrame, MediaItem, MediaSource, MediaState};
 use super::toast::{Toast, ToastLayer};
 use super::{
     ActionState, AppDialog, AppMenu, AppMenuItem, AppSidebar, AppSplit, ArtTone, BrandBackdrop,
@@ -151,6 +153,7 @@ pub enum StoryId {
     Dialog,
     OverlayPanel,
     MediaFrame,
+    CompareView,
     HeroAndBrand,
     GenerativeAndCelebration,
     Icons,
@@ -473,6 +476,15 @@ pub const CATALOG: &[StoryEntry] = &[
         origin: ComponentOrigin::Custom,
         module_path: "design::media::frame::MediaFrame",
         summary: "Media viewport for all placeholder states, fit modes, backdrops and filmstrip/viewer styles.",
+        icon: Concept::Image,
+    },
+    StoryEntry {
+        id: StoryId::CompareView,
+        name: "CompareView",
+        category: StoryCategory::MediaAndBrand,
+        origin: ComponentOrigin::Custom,
+        module_path: "design::media::compare::CompareView",
+        summary: "Drag the divider, double-click it to center it, or select a split point.",
         icon: Concept::Image,
     },
     StoryEntry {
@@ -815,6 +827,8 @@ pub struct ComponentGalleryView {
     demo_select: Entity<SelectState<Vec<SelectDemoChoice>>>,
     split_state_h: Entity<ResizableState>,
     split_state_v: Entity<ResizableState>,
+    compare_state: Entity<CompareState>,
+    compare_images: Vec<(MediaItem, ThumbnailPresentation)>,
     overlay_focus: FocusHandle,
     mention_candidates: Vec<MentionCandidate>,
     mention_state: MentionState,
@@ -861,7 +875,24 @@ impl ComponentGalleryView {
                 cx,
             )
         });
+        let compare_state = cx.new(CompareState::new);
+        let compare_images = crate::bench_fixtures::snapshot_media_items(2)
+            .into_iter()
+            .filter_map(|item| {
+                let MediaSource::Encoded(bytes) = item.source() else {
+                    return None;
+                };
+                let image = image::load_from_memory(bytes)
+                    .inspect_err(|error| logging::warn!(reason = %error, "invalid compare fixture"))
+                    .ok()?
+                    .into_rgba8();
+                let (width, height) = image.dimensions();
+                let image = Arc::new(RenderImage::new(vec![image::Frame::new(image)]));
+                Some((item, ThumbnailPresentation::extracted(image, width, height)))
+            })
+            .collect();
         let subscriptions = vec![
+            cx.observe(&compare_state, |_, _, cx| cx.notify()),
             cx.observe_window_appearance(window, |this, window, cx| {
                 this.system = Some(system_mode(window.appearance()));
                 this.apply_theme(cx);
@@ -926,6 +957,8 @@ impl ComponentGalleryView {
             demo_select,
             split_state_h: cx.new(|_| ResizableState::default()),
             split_state_v: cx.new(|_| ResizableState::default()),
+            compare_state,
+            compare_images,
             overlay_focus: cx.focus_handle(),
             mention_candidates,
             mention_state,
@@ -952,6 +985,9 @@ impl ComponentGalleryView {
 
     fn reset_props(&mut self, cx: &mut Context<Self>) {
         self.props = PlaygroundProps::default();
+        if self.active == StoryId::CompareView {
+            self.compare_state.update(cx, CompareState::reset);
+        }
         self.refresh_mentions(cx);
     }
 
@@ -2358,6 +2394,26 @@ impl ComponentGalleryView {
                     .paint_size(Some(tile_size))
                     .into_any_element()
             }
+            StoryId::CompareView => {
+                let [(before, before_image), (after, after_image)] = self.compare_images.as_slice()
+                else {
+                    return div().into_any_element();
+                };
+                div()
+                    .w_full()
+                    .h(theme.style.space.row_height * 8.)
+                    .child(
+                        CompareView::new(
+                            "demo-compare",
+                            before.clone(),
+                            after.clone(),
+                            self.compare_state.clone(),
+                        )
+                        .mode(CompareMode::Slider)
+                        .presentations(before_image.clone(), after_image.clone()),
+                    )
+                    .into_any_element()
+            }
             StoryId::HeroAndBrand => {
                 let mut hero = HeroHeader::new("demo-hero", "Welcome back to Openflow")
                     .variant(p.hero_variant)
@@ -3342,6 +3398,21 @@ impl ComponentGalleryView {
                     p.media_viewer = v;
                 }),
             ],
+            StoryId::CompareView => vec![self.prop_row(
+                "Split point",
+                h_flex().gap(theme.style.space.control_gap).children(
+                    [(0, 0.), (50, 0.5), (100, 1.)].map(|(percent, ratio)| {
+                        action_button(("prop-compare-anchor", percent), true, cx)
+                            .small()
+                            .outline()
+                            .label(crate::format::percentage(percent))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.compare_state
+                                    .update(cx, |state, cx| state.snap_ratio(ratio, cx));
+                            }))
+                    }),
+                ),
+            )],
             StoryId::HeroAndBrand => vec![
                 self.prop_row(
                     "HeroHeaderVariant",

@@ -478,7 +478,7 @@ All components live in **NEW** `crates/ui/src/design/media/`. Rules are in [Medi
 | --- | --- |
 | Purpose | Full-screen media viewing and before/after comparison |
 | API | `MediaViewer::open(items: Vec<MediaItem>, index, origin: Option<Bounds<Pixels>>, window, cx)`; `CompareView::new(id, before, after).mode(CompareMode::{SideBySide, Slider})` |
-| Behavior | Open / close transitions are a moving image drawn by the viewer itself (`origin` → Contain target frame, `motion.slow`); zoom, pan, and keyboard in [Media Presentation · Preview and Viewer](MEDIA.md#preview-and-viewer) |
+| Behavior | Open / close transitions are a moving image drawn by the viewer itself (`origin` → Contain target frame, `motion.slow`). The slider follows the pointer directly. `CompareState::reset()`, double-clicking the divider, and `Home` / `Space` / `End` (0% / 50% / 100%) settle with `MotionSpring::Control`. Reduced Motion places the divider immediately. See [Media Presentation · Preview and Viewer](MEDIA.md#preview-and-viewer) for zoom and pan. |
 | Logic and tests | Unit-test the zoom and pan constraints, stopping at the ends, and the slider clip width as pure functions |
 | Replaces | `ImageViewer`, `open_image_viewer`, and `open_video_viewer` in `home/asset_viewer.rs` |
 
@@ -489,6 +489,7 @@ All components live in **NEW** `crates/ui/src/design/media/`. Rules are in [Medi
 | Purpose | Placeholder and seven states for AI generation results |
 | API | `GenerationFrame::new(id, aspect).status(GenerationStatus).elapsed(Duration).progress(Option<f32>).on_cancel(…).on_retry(…)`; `GenerationStatus` maps one-to-one to `crates/app/src/media_generation.rs:40-48` |
 | Tokens | Kit `Shimmer`; `accent_gradient()` progress fill; `status.danger_surface`; generation reveal and glow-tier celebration |
+| Behavior | A visible Running frame keeps a static copy of its loading layer while that layer fades out. The result fades in as its height clip opens downward, with one pulse of the accent border. A result displayed after mounting starts fully revealed. Reduced Motion uses a fast cross-fade with the clip open and the glow omitted. |
 
 #### VideoPlayer, Waveform, AudioPlayer, MiniPlayer
 
@@ -497,6 +498,7 @@ All components live in **NEW** `crates/ui/src/design/media/`. Rules are in [Medi
 | Purpose | Video and audio display, control, and cross-page playback ([Decided #13, #14, #19](DESIGN_LANGUAGE.md#decided)) |
 | API | `VideoPlayer::new(id, source).autoplay_muted(bool).loop_(bool)`; `Waveform::new(id, peaks: Arc<[f32]>).progress(f32).on_seek(…)`; `AudioPlayer::new(id, source)`; `MiniPlayer` (reads the global `PlaybackState`) |
 | Implementation | Depends only on the Openflow playback interface, never calling platform media APIs directly ([Media Presentation · Playback Backends](MEDIA.md#playback-backends)); macOS video frames use `surface()` (`gpui-pre-0.3.15/src/elements/surface.rs:36`), Linux and Windows use per-frame `RenderImage` and release old frames with `window.drop_image` (`window.rs:5697`); the waveform uses `canvas()` + `paint_quad` |
+| Motion | The mini player slides in with `motion.normal` and Enter easing and fades out with `motion.fast` and Exit easing. During exit, it retains the last track and time and disables its buttons. The waveform playhead interpolates forward playback reports with `motion.fast` and Linear easing. Pause and seek place it immediately. Reduced Motion keeps a fast mini-player fade and places the playhead immediately. |
 | Location | `crates/ui/src/design/media/{video,waveform,audio}.rs`; ownership of `PlaybackState` is decided by the playback interface design task |
 
 #### AttachmentChip and MediaInfo

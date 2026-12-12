@@ -1,5 +1,6 @@
 extern crate gpui_kit as gpui;
 
+use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -7,6 +8,7 @@ use std::time::Duration;
 use gpui::component::button::Button;
 use gpui::component::shimmer::ShimmerText;
 use gpui::component::{Disableable, Icon, Sizable, Size, v_flex};
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     Animation, AnimationExt as _, AnyElement, App, ClickEvent, ElementId, InteractiveElement as _,
     IntoElement, ParentElement as _, RenderOnce, SharedString, Styled as _, Window, div, px,
@@ -377,10 +379,16 @@ impl RenderOnce for GenerationFrame {
         let progress = clamp_progress(progress);
         let shows_result = status == GenerationStatus::Succeeded && result.is_some();
         let active = window.is_window_active();
+        let observation = window.use_keyed_state((id.clone(), "observed-running"), cx, |_, _| {
+            Rc::new(Cell::new(None::<RunningLayer>))
+        });
+        let observation = observation.read(cx).clone();
+        let previous = observation.get().filter(|_| active);
+        let revealing = shows_result && previous.is_some();
         let result_opacity = motion::transition(
-            ElementId::NamedChild(Arc::new(id.clone()), "result-fade".into()),
+            (id.clone(), "result-fade"),
             if shows_result { 1. } else { 0. },
-            if active {
+            if revealing {
                 MotionDuration::Slow
             } else {
                 MotionDuration::Instant
@@ -391,26 +399,72 @@ impl RenderOnce for GenerationFrame {
             cx,
         );
         let placeholder_opacity = motion::transition(
-            ElementId::NamedChild(Arc::new(id.clone()), "placeholder-fade".into()),
+            (id.clone(), "placeholder-fade"),
             if shows_result { 0. } else { 1. },
-            if shows_result {
+            if revealing {
                 MotionDuration::Fast
             } else {
                 MotionDuration::Instant
             },
-            if shows_result {
-                MotionEasing::Exit
-            } else {
-                MotionEasing::Enter
-            },
+            MotionEasing::Exit,
             MotionChannel::Opacity,
             window,
             cx,
         );
+        let reveal = motion::transition(
+            (id.clone(), "result-reveal"),
+            if shows_result { 1. } else { 0. },
+            if revealing {
+                MotionDuration::Slow
+            } else {
+                MotionDuration::Instant
+            },
+            MotionEasing::Enter,
+            MotionChannel::Spatial,
+            window,
+            cx,
+        );
+        let smooth_progress = progress
+            .filter(|_| status == GenerationStatus::Running)
+            .map(|target| {
+                motion::transition(
+                    (id.clone(), "progress-fill"),
+                    target,
+                    if active {
+                        MotionDuration::Normal
+                    } else {
+                        MotionDuration::Instant
+                    },
+                    MotionEasing::Move,
+                    MotionChannel::Spatial,
+                    window,
+                    cx,
+                )
+                .clamp(0., 1.)
+            });
         let content: AnyElement = match status {
             GenerationStatus::Succeeded => result.map_or_else(
                 || placeholder_icon(&theme).into_any_element(),
-                |result| result.into_any_element(),
+                |result| {
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .w_full()
+                        .h(gpui::relative(0.92 + 0.08 * reveal))
+                        .overflow_hidden()
+                        .opacity(result_opacity)
+                        .child(
+                            div()
+                                .absolute()
+                                .top_0()
+                                .left_0()
+                                .w_full()
+                                .aspect_ratio(aspect)
+                                .child(result),
+                        )
+                        .into_any_element()
+                },
             ),
             GenerationStatus::Queued => {
                 if ambient {
@@ -486,27 +540,19 @@ impl RenderOnce for GenerationFrame {
                 .into_any_element(),
             GenerationStatus::Cancelled => placeholder_icon(&theme).into_any_element(),
         };
-        let fills_frame =
-            matches!(status, GenerationStatus::Queued | GenerationStatus::Running) && ambient;
-        let content = if shows_result {
-            div()
-                .size_full()
-                .opacity(result_opacity)
-                .child(content)
-                .into_any_element()
-        } else if fills_frame {
-            div()
-                .size_full()
-                .opacity(placeholder_opacity)
-                .child(content)
-                .into_any_element()
-        } else {
-            div()
-                .opacity(placeholder_opacity)
-                .child(content)
-                .into_any_element()
-        };
-        let mut area = div()
+        let retired =
+            previous.filter(|_| status == GenerationStatus::Succeeded && placeholder_opacity > 0.);
+        let next_observation = observed_running(
+            status,
+            RunningLayer {
+                seed,
+                ambient,
+                progress: smooth_progress,
+            },
+            previous,
+            !shows_result || result_opacity < 1. || reveal < 1.,
+        );
+        let area = div()
             .id(id.clone())
             .relative()
             .w_full()
@@ -520,41 +566,26 @@ impl RenderOnce for GenerationFrame {
             .flex()
             .items_center()
             .justify_center()
-            .child(content);
-        if status == GenerationStatus::Running
-            && let Some(value) = progress
-        {
-            let target = value.clamp(0.0, 1.0);
-            let smooth_progress = if active {
-                motion::transition(
-                    ElementId::NamedChild(Arc::new(id.clone()), "progress-fill".into()),
-                    target,
-                    MotionDuration::Normal,
-                    MotionEasing::Move,
-                    MotionChannel::Spatial,
-                    window,
-                    cx,
+            .when_some(retired, |area, old| {
+                area.child(old.render(placeholder_opacity, &theme, size, cx))
+            })
+            .when(retired.is_none() || shows_result, |area| {
+                area.child(content)
+            })
+            .when_some(smooth_progress, |area, progress| {
+                area.child(progress_fill(progress, &theme))
+            })
+            .when(revealing && reveal > 0. && reveal < 1., |area| {
+                area.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .rounded(theme.style.radius.sm)
+                        .border(theme.style.focus_ring_width())
+                        .border_color(theme.accent_glow())
+                        .opacity(1. - (2. * reveal - 1.).abs()),
                 )
-                .clamp(0.0, 1.0)
-            } else {
-                target
-            };
-            area = area.child(
-                div()
-                    .absolute()
-                    .left(px(0.))
-                    .right(px(0.))
-                    .bottom(px(0.))
-                    .h(px(4.))
-                    .bg(theme.colors.surface.sunken)
-                    .child(
-                        div()
-                            .h_full()
-                            .w(gpui::relative(smooth_progress))
-                            .bg(theme.accent_gradient()),
-                    ),
-            );
-        }
+            });
         let mut footer = v_flex()
             .w_full()
             .gap(theme.style.space.control_gap)
@@ -608,12 +639,90 @@ impl RenderOnce for GenerationFrame {
         let mut frame = v_flex()
             .w_full()
             .gap(theme.style.space.control_gap)
+            .on_children_prepainted(move |bounds, window, _| {
+                let visible = active
+                    && bounds
+                        .first()
+                        .is_some_and(|area| area.intersects(&window.content_mask().bounds));
+                observation.set(if visible { next_observation } else { None });
+            })
             .child(area);
         if status != GenerationStatus::Succeeded || has_actions {
             frame = frame.child(footer);
         }
         frame
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct RunningLayer {
+    seed: u64,
+    ambient: bool,
+    progress: Option<f32>,
+}
+
+impl RunningLayer {
+    fn render(self, opacity: f32, theme: &AppTheme, size: Size, cx: &App) -> gpui::Div {
+        div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .opacity(opacity)
+            .when(self.ambient, |layer| {
+                layer.child(
+                    div().absolute().inset_0().opacity(0.26).child(
+                        GenerativeArt::new(self.seed)
+                            .tone(ArtTone::Soft)
+                            .size_full(),
+                    ),
+                )
+            })
+            .child(caption_text(
+                theme,
+                size,
+                cx,
+                rust_i18n::t!("media.generation.running").into_owned(),
+            ))
+            .when_some(self.progress, |layer, progress| {
+                layer.child(progress_fill(progress, theme))
+            })
+    }
+}
+
+fn observed_running(
+    status: GenerationStatus,
+    running: RunningLayer,
+    previous: Option<RunningLayer>,
+    reveal_pending: bool,
+) -> Option<RunningLayer> {
+    match status {
+        GenerationStatus::Running => Some(running),
+        GenerationStatus::Succeeded if reveal_pending => previous,
+        GenerationStatus::Queued
+        | GenerationStatus::Succeeded
+        | GenerationStatus::Failed
+        | GenerationStatus::Cancelled
+        | GenerationStatus::Interrupted
+        | GenerationStatus::ResultUnknown => None,
+    }
+}
+
+fn progress_fill(progress: f32, theme: &AppTheme) -> gpui::Div {
+    div()
+        .absolute()
+        .left_0()
+        .right_0()
+        .bottom_0()
+        .h(theme.style.border.width * 4.)
+        .bg(theme.colors.surface.sunken)
+        .child(
+            div()
+                .h_full()
+                .w(gpui::relative(progress))
+                .bg(theme.accent_gradient()),
+        )
 }
 
 fn caption_text(
@@ -671,6 +780,33 @@ mod tests {
         theme::install(
             ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None),
             cx,
+        );
+    }
+
+    #[test]
+    fn queued_or_unmounted_results_have_no_running_layer_to_reveal() {
+        let running = RunningLayer {
+            seed: 7,
+            ambient: true,
+            progress: Some(0.8),
+        };
+        let queued = observed_running(GenerationStatus::Queued, running, None, false);
+        assert_eq!(
+            observed_running(GenerationStatus::Succeeded, running, queued, true),
+            None
+        );
+        let observed = observed_running(GenerationStatus::Running, running, None, false);
+        assert_eq!(
+            observed_running(GenerationStatus::Succeeded, running, observed, true),
+            Some(running)
+        );
+        assert_eq!(
+            observed_running(GenerationStatus::Succeeded, running, observed, false),
+            None
+        );
+        assert_eq!(
+            observed_running(GenerationStatus::Failed, running, observed, true),
+            None
         );
     }
 
