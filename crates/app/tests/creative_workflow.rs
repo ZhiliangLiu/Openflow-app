@@ -17,7 +17,8 @@ use project_model::{
 };
 use providers::{
     KeyBalance, MediaCancel, MediaPoll, MediaProviderPlugin, MediaRequest, MediaSubmission,
-    ModelParameterSchema, PluginContext, PriceRequest, ProviderError, ProviderTaskData,
+    ModelParameterSchema, ParameterSpec, ParameterValueType, PluginContext, PriceRequest,
+    ProviderError, ProviderTaskData,
 };
 use types::CancellationToken;
 
@@ -275,12 +276,21 @@ impl MediaProviderPlugin for ScriptedCreativeProvider {
 
     fn parameter_schema(&self, model_id: &str) -> Option<ModelParameterSchema> {
         if model_id == CREATIVE_MODEL {
-            Some(ModelParameterSchema::new(
-                CREATIVE_PROVIDER,
-                CREATIVE_MODEL,
-                "scripted",
-                MediaType::Image,
-            ))
+            Some(
+                ModelParameterSchema::new(
+                    CREATIVE_PROVIDER,
+                    CREATIVE_MODEL,
+                    "scripted",
+                    MediaType::Image,
+                )
+                .with_parameter(ParameterSpec::new(
+                    "seed",
+                    ParameterValueType::Integer {
+                        minimum: None,
+                        maximum: None,
+                    },
+                )),
+            )
         } else {
             None
         }
