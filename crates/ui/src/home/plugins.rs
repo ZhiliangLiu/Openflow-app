@@ -26,6 +26,9 @@ use crate::shell::root::{Navigate, Route, SettingsSection};
 use crate::state::app_state::PluginAvailability;
 use crate::state::{AppState, AppStateEvent, ErrorCenter};
 
+const PLUGIN_AUTHORING_GUIDE: &str =
+    "https://github.com/OpenflowAI/Openflow/blob/master/docs/plugins/authoring.md";
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OpenPluginSettings(pub app::PluginId);
 
@@ -75,13 +78,15 @@ impl PluginsView {
                 |this, _, event: &AppStateEvent, cx| match event {
                     AppStateEvent::PluginsChanged => {
                         this.sync_card_focus(cx);
-                        this.busy.retain(|id| {
-                            this.app_state
-                                .read(cx)
-                                .plugins()
-                                .iter()
-                                .any(|plugin| plugin.plugin() == id)
-                        });
+                        let plugin_ids = this
+                            .app_state
+                            .read(cx)
+                            .plugins()
+                            .iter()
+                            .map(|plugin| plugin.plugin().clone())
+                            .collect::<Vec<_>>();
+                        this.busy
+                            .retain(|id| plugin_ids.iter().any(|plugin| plugin == id));
                         cx.notify();
                     }
                     AppStateEvent::PluginSettingsChanged { .. }
@@ -148,6 +153,7 @@ impl PluginsView {
         }
         self.installing = true;
         self.error = None;
+        cx.notify();
         let receiver = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -166,21 +172,17 @@ impl PluginsView {
                                 logging::warn!(reason = ?error, "plugin inspect window unavailable");
                             }
                         } else {
-                            if let Err(error) = this.update(cx, |view, cx| {
+                            this.update(cx, |view, cx| {
                                 view.installing = false;
                                 cx.notify();
-                            }) {
-                                logging::warn!(reason = ?error, "plugin picker window unavailable");
-                            }
+                            });
                         }
                     }
                     Ok(Ok(None)) => {
-                        if let Err(error) = this.update(cx, |view, cx| {
+                        this.update(cx, |view, cx| {
                             view.installing = false;
                             cx.notify();
-                        }) {
-                            logging::warn!(reason = ?error, "plugin picker window unavailable");
-                        }
+                        });
                     }
                     Ok(Err(_)) | Err(_) => {
                         if let Err(error) = this.update_in(cx, |view, window, cx| {
@@ -220,6 +222,7 @@ impl PluginsView {
                                 source_name,
                                 view.app_state.clone(),
                                 view.install_focus.clone(),
+                                view.region.clone(),
                                 window,
                                 cx,
                             );
@@ -284,7 +287,7 @@ impl PluginsView {
             return Err("plugin support is unavailable".to_owned());
         }
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../plugins/tests/fixtures/settings_page.ofplugin");
+            .join("../plugins/tests/fixtures/example.preferences.ofplugin");
         self.inspect_path(path, window, cx);
         Ok(())
     }
@@ -305,6 +308,7 @@ impl PluginsView {
             plugin,
             self.app_state.clone(),
             self.redirect_focus(&plugin),
+            self.region.clone(),
             window,
             cx,
         );
@@ -327,6 +331,7 @@ impl PluginsView {
             plugin,
             self.app_state.clone(),
             self.focus_for_menu(&plugin),
+            self.region.clone(),
             window,
             cx,
         );
@@ -348,10 +353,11 @@ impl PluginsView {
     }
 
     fn render_header(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let available = !matches!(
-            self.app_state.read(cx).plugin_availability(),
-            PluginAvailability::Unavailable(_) | PluginAvailability::Loading
-        );
+        let availability = self.app_state.read(cx).plugin_availability().clone();
+        if matches!(&availability, PluginAvailability::Unavailable(_)) {
+            return h_flex().into_any_element();
+        }
+        let available = !matches!(&availability, PluginAvailability::Loading);
         let install = button_state(
             action_button("plugins-install", available, cx)
                 .primary()
@@ -428,9 +434,9 @@ impl PluginsView {
         let enabled = plugin.enabled();
         let busy = self.busy.contains(&plugin_id);
         let switch_label = if enabled {
-            t!("plugins.card.enable", name = plugin.name())
-        } else {
             t!("plugins.card.disable", name = plugin.name())
+        } else {
+            t!("plugins.card.enable", name = plugin.name())
         };
         let switch_id = ElementId::NamedChild(
             Arc::new(ElementId::NamedChild(
@@ -484,6 +490,7 @@ impl PluginsView {
         let menu_plugin = plugin.clone();
         let menu_app_state = self.app_state.clone();
         let menu_restore = menu_focus.clone().unwrap_or_else(|| self.region.clone());
+        let menu_fallback = self.region.clone();
         let mut menu = action_button(menu_id, true, cx)
             .ghost()
             .icon(Icon::new(concept(Concept::More)))
@@ -496,6 +503,7 @@ impl PluginsView {
             let plugin = menu_plugin.clone();
             let app_state = menu_app_state.clone();
             let restore = menu_restore.clone();
+            let fallback = menu_fallback.clone();
             AppMenu::new()
                 .item(
                     AppMenuItem::new(t!("plugins.card.uninstall"))
@@ -506,6 +514,7 @@ impl PluginsView {
                                 plugin.clone(),
                                 app_state.clone(),
                                 restore.clone(),
+                                fallback.clone(),
                                 window,
                                 cx,
                             );
@@ -601,8 +610,10 @@ impl PluginsView {
                     })
                     .unwrap_or_default();
                 let name = SharedString::from(entry.name().to_owned());
-                let guide_id =
-                    ElementId::Name(format!("plugins-legacy-guide-{}", entry.name()).into());
+                let guide_id = ElementId::NamedChild(
+                    Arc::new(ElementId::Name("plugins-legacy-guide".into())),
+                    entry.name().to_owned().into(),
+                );
                 let handle = self.app_state.read(cx).handle().clone();
                 h_flex()
                     .w_full()
@@ -634,7 +645,9 @@ impl PluginsView {
                             .on_click(move |_, _, cx| {
                                 let handle = handle.clone();
                                 cx.spawn(async move |cx| {
-                                    if let Err(error) = handle.open_plugin_authoring_guide().await {
+                                    if let Err(error) =
+                                        handle.open_url(PLUGIN_AUTHORING_GUIDE).await
+                                    {
                                         cx.update(|cx| {
                                             ErrorCenter::report(
                                                 "plugins.authoring_guide",
@@ -730,7 +743,7 @@ impl Render for PluginsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.global::<AppTheme>().clone();
         let availability = self.app_state.read(cx).plugin_availability().clone();
-        let plugins = self.app_state.read(cx).plugins().to_vec();
+        let mut plugins = self.app_state.read(cx).plugins().to_vec();
         let count = plugins.len();
         let count_label = if count == 1 {
             t!("plugins.count_one", count = count).into_owned()
@@ -767,7 +780,7 @@ impl Render for PluginsView {
                             .when_some(error.external_quote, |alert, quote| alert.detail(quote)),
                     );
                 }
-                if plugins.is_empty() && self.legacy.is_empty() {
+                if plugins.is_empty() {
                     let install = action_button("plugins-empty-install", true, cx)
                         .primary()
                         .icon(Icon::new(concept(Concept::Add)))
@@ -785,16 +798,20 @@ impl Render for PluginsView {
                         .action(install),
                     );
                 } else {
+                    plugins.sort_by(|left, right| {
+                        left.name()
+                            .to_lowercase()
+                            .cmp(&right.name().to_lowercase())
+                            .then_with(|| left.plugin().cmp(right.plugin()))
+                    });
                     let cards = plugins
                         .iter()
                         .map(|plugin| self.render_card(plugin, window, cx))
                         .collect::<Vec<_>>();
-                    if !cards.is_empty() {
-                        body = body.child(self.measured_grid("plugins-grid", cards, window, cx));
-                    }
-                    if let Some(legacy) = self.render_legacy(cx) {
-                        body = body.child(legacy);
-                    }
+                    body = body.child(self.measured_grid("plugins-grid", cards, window, cx));
+                }
+                if let Some(legacy) = self.render_legacy(cx) {
+                    body = body.child(legacy);
                 }
             }
         }

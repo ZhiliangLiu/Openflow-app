@@ -1,4 +1,5 @@
 use std::cell::{Cell, RefCell};
+use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -36,6 +37,20 @@ fn start_app() -> (tokio::runtime::Runtime, TestAppHarness) {
         .expect("test runtime");
     let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
     (runtime, harness)
+}
+
+fn plugin_fixture(name: &str) -> Vec<u8> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../plugins/tests/fixtures")
+        .join(format!("{name}.ofplugin"));
+    std::fs::read(&path)
+        .unwrap_or_else(|error| panic!("failed to read {}: {error}", path.display()))
+}
+
+fn install_fixture(runtime: &tokio::runtime::Runtime, harness: &TestAppHarness, name: &str) {
+    runtime
+        .block_on(harness.install_plugin_package(plugin_fixture(name)))
+        .expect("installed fixture");
 }
 
 fn pump(runtime: &tokio::runtime::Runtime, window: &mut VisualTestContext, rounds: usize) {
@@ -105,9 +120,7 @@ fn settings_plugins_open_page_button_navigates_to_the_home_plugins_route(cx: &mu
 fn plugins_changed_event_refreshes_the_cached_list(cx: &mut TestAppContext) {
     install_theme(cx);
     let (runtime, harness) = start_app();
-    runtime
-        .block_on(harness.install_plugin_fixture("example.preferences"))
-        .expect("installed fixture");
+    install_fixture(&runtime, &harness, "example.preferences");
     let handle = harness.handle();
     let state = cx.update(|cx| cx.new(|cx| AppState::new(handle, cx)));
     let initial = cx.update(|cx| {
@@ -141,9 +154,7 @@ impl Render for PluginsHost {
 fn plugin_card_configure_opens_the_plugin_settings_page(cx: &mut TestAppContext) {
     install_theme(cx);
     let (runtime, harness) = start_app();
-    runtime
-        .block_on(harness.install_plugin_fixture("example.preferences"))
-        .expect("installed fixture");
+    install_fixture(&runtime, &harness, "example.preferences");
     let handle = harness.handle();
     let opened = Rc::new(Cell::new(0));
     let captured = opened.clone();
@@ -171,5 +182,66 @@ fn plugin_card_configure_opens_the_plugin_settings_page(cx: &mut TestAppContext)
         window.click(configure, cx);
     });
     assert_eq!(opened.get(), 1);
+    runtime.block_on(harness.shutdown()).expect("test shutdown");
+}
+
+#[gpui_kit::test]
+fn plugins_unavailable_action_opens_connectors(cx: &mut TestAppContext) {
+    install_theme(cx);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("test runtime");
+    let harness = runtime
+        .block_on(TestAppHarness::start_with_plugin_capability_unavailable())
+        .expect("test app");
+    let handle = harness.handle();
+    let navigated = Rc::new(RefCell::new(Vec::new()));
+    let captured = navigated.clone();
+    let (_, mut window) = cx.add_window_view(|window, cx| {
+        let app_state = cx.new(|cx| AppState::new(handle.clone(), cx));
+        let view = cx.new(|cx| PluginsView::new(app_state, window, cx));
+        let subscription = cx.subscribe(&view, move |_, _, event: &Navigate, _| {
+            captured.borrow_mut().push(event.0);
+        });
+        Root::new(
+            PluginsHost {
+                view,
+                _subscription: subscription,
+            },
+            window,
+            cx,
+        )
+    });
+    pump(&runtime, &mut window, 2);
+    window.update(|window, cx| {
+        window.render_frame(cx);
+        window.click("plugins-connectors", cx);
+    });
+    assert_eq!(
+        *navigated.borrow(),
+        vec![Route::Settings(SettingsSection::Connectors)]
+    );
+    runtime.block_on(harness.shutdown()).expect("test shutdown");
+}
+
+#[gpui_kit::test]
+fn settings_plugins_unavailable_hides_the_open_page_button(cx: &mut TestAppContext) {
+    install_theme(cx);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("test runtime");
+    let harness = runtime
+        .block_on(TestAppHarness::start_with_plugin_capability_unavailable())
+        .expect("test app");
+    let handle = harness.handle();
+    let settings = runtime.block_on(handle.settings()).expect("settings");
+    let (_shell, mut window) = open_settings(cx, handle, settings);
+    window.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("settings-plugins-unavailable").is_some());
+        assert!(window.try_find("settings-plugins-open").is_none());
+    });
     runtime.block_on(harness.shutdown()).expect("test shutdown");
 }

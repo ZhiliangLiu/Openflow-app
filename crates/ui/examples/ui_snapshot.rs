@@ -417,6 +417,14 @@ fn is_plugin_overlay(overlay: SnapshotOverlay) -> bool {
     )
 }
 
+fn plugin_fixture_package(name: &str) -> Result<Vec<u8>, String> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../plugins/tests/fixtures")
+        .join(format!("{name}.ofplugin"));
+    std::fs::read(&path)
+        .map_err(|error| format!("failed to read plugin fixture {}: {error}", path.display()))
+}
+
 fn is_semantic_fixture(fixture: FixtureState) -> bool {
     matches!(
         fixture,
@@ -2934,8 +2942,9 @@ fn run_snapshot(options: SnapshotOptions) -> Result<(), String> {
             .any(|overlay| is_plugin_overlay(*overlay));
     if plugins_fixture {
         for fixture in ["example.preferences", "example.captions"] {
+            let bytes = plugin_fixture_package(fixture)?;
             runtime
-                .block_on(harness.install_plugin_fixture(fixture))
+                .block_on(harness.install_plugin_package(bytes))
                 .map_err(|error| format!("failed to install {fixture}: {error:?}"))?;
         }
     }
@@ -2959,6 +2968,7 @@ fn run_snapshot(options: SnapshotOptions) -> Result<(), String> {
                 SnapshotOverlay::CanvasContextMenu
                     | SnapshotOverlay::CanvasNodeContextMenu
                     | SnapshotOverlay::CanvasAddNodeMenu
+                    | SnapshotOverlay::CanvasPluginNodeMenu
             )
         })
         || options

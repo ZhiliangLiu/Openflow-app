@@ -1308,8 +1308,11 @@ impl AppShell {
                 }
                 if let Some(id) = self.pending_plugin_settings.take() {
                     let restore = settings.read(cx).page_focus();
-                    settings.update(cx, |settings, cx| {
-                        settings.open_plugin_settings(id, restore, window, cx);
+                    let settings = settings.clone();
+                    window.defer(cx, move |window, cx| {
+                        settings.update(cx, |settings, cx| {
+                            settings.open_plugin_settings(id, restore, window, cx);
+                        });
                     });
                 }
                 settings.into()

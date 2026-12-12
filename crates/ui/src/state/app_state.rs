@@ -237,7 +237,7 @@ impl AppState {
                 false
             }
             AppEvent::CapabilityUnavailable(error) => {
-                if error.code().as_str() == "plugins.capability_unavailable" {
+                if self.handle.plugin_capability_error().is_some() {
                     self.plugin_availability = PluginAvailability::Unavailable(error.clone());
                 }
                 self.last_error = Some(error);
@@ -445,6 +445,27 @@ impl AppState {
             .plugin_node_actions(node, rust_i18n::locale().as_ref())
     }
 
+    pub fn plugin_action_destinations(&self, action: &app::PluginNodeAction) -> Vec<String> {
+        self.installed_plugins
+            .iter()
+            .find(|plugin| plugin.plugin() == action.plugin())
+            .map(|plugin| {
+                plugin
+                    .permissions()
+                    .iter()
+                    .filter_map(|permission| {
+                        permission
+                            .strip_prefix("network_origin:")
+                            .or_else(|| permission.strip_prefix("browser_control_origin:"))
+                            .or_else(|| permission.strip_prefix("browser_external_origin:"))
+                            .or_else(|| permission.strip_prefix("browser_signin_origin:"))
+                            .map(str::to_owned)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     pub fn refresh_plugins(&mut self, cx: &mut gpui_kit::Context<Self>) {
         let locale = rust_i18n::locale().to_string();
         let canvas = self.active_canvas();
@@ -461,12 +482,11 @@ impl AppState {
                 self.installed_plugins.clear();
                 self.plugin_statuses.clear();
                 self.plugin_locale = locale;
-                self.plugin_availability =
-                    if error.code().as_str() == "plugins.capability_unavailable" {
-                        PluginAvailability::Unavailable(error)
-                    } else {
-                        PluginAvailability::Failed(error)
-                    };
+                self.plugin_availability = if self.handle.plugin_capability_error().is_some() {
+                    PluginAvailability::Unavailable(error)
+                } else {
+                    PluginAvailability::Failed(error)
+                };
             }
         }
         cx.emit(AppStateEvent::PluginsChanged);

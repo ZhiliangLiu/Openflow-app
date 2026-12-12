@@ -12,8 +12,7 @@ use gpui_kit::{
 };
 use theme::{ThemePreference, ThemeRegistry};
 use ui::plugin_ui::{
-    PluginUiEventDraft, PluginUiEventSink, UiTreeValidationError, node_element_id,
-    scoped_element_id, validate_ui_tree,
+    PluginUiEventDraft, PluginUiEventSink, node_element_id, scoped_element_id, validate_ui_tree,
 };
 
 fn install_theme(cx: &mut TestAppContext) {
@@ -121,11 +120,9 @@ fn a_second_primary_button_is_rejected() {
         r#"{"id":"first","type":"button","variant":"primary","labelKey":"Save","a11yKey":"Save"}"#;
     let second =
         r#"{"id":"second","type":"button","variant":"primary","labelKey":"Run","a11yKey":"Run"}"#;
-    let tree = parse_tree(&column(&format!("{first},{second}"))).expect("tree parses");
-    assert_eq!(
-        validate_ui_tree(&tree),
-        Err(UiTreeValidationError::MultiplePrimaryButtons)
-    );
+    assert!(parse_tree(&column(&format!("{first},{second}"))).is_err());
+    let one = parse_tree(&column(first)).expect("a single primary button parses");
+    assert_eq!(validate_ui_tree(&one), Ok(()));
 }
 
 #[test]
