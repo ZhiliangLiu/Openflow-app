@@ -380,3 +380,36 @@ error.workspace.stale_cursor:
 error.scene.invalid_image:
   en: 'The pose image could not be prepared.'
   zh-CN: '无法准备姿态图片。'
+error.app.migration_target_changed:
+  en: 'The active project is no longer the migration target. Reopen the migrated project before finishing.'
+  zh-CN: '当前活动的项目已不是迁移目标。请重新打开迁移后的项目再完成。'
+error.app.migration_omissions_unconfirmed:
+  en: 'The migration report or its sources have items that need your confirmation. Review them before finishing.'
+  zh-CN: '迁移报告或其来源中有需要你确认的项目。请检查后再完成。'
+error.app.migration_run_incomplete:
+  en: 'The migration turn did not complete successfully. Resume it or rerun the migration before finishing.'
+  zh-CN: '迁移回合没有成功完成。请继续该会话或重新迁移后再完成。'
+error.app.migration_report_missing:
+  en: 'The migration turn ended without a report.'
+  zh-CN: '迁移回合结束时没有生成报告。'
+error.app.migration_report_unreadable:
+  en: 'The migration report could not be read from the session.'
+  zh-CN: '无法从会话中读取迁移报告。'
+error.app.migration_report_invalid:
+  en: 'The adopted-output block in the migration report is malformed.'
+  zh-CN: '迁移报告中的采纳输出区块格式有误。'
+error.app.migration_no_output:
+  en: 'The migration turn did not write any project files.'
+  zh-CN: '迁移回合没有写入任何项目文件。'
+error.app.migration_canvas_unreported:
+  en: 'This legacy canvas is not mentioned in the migration report.'
+  zh-CN: '迁移报告没有提到这个旧版画布。'
+error.app.migration_source_scan_incomplete:
+  en: 'The legacy project scan stopped before checking every entry, so some files may be missing from the migration inventory.'
+  zh-CN: '旧版项目扫描在检查完全部条目之前停止，迁移清单可能缺少一些文件。'
+error.app.migration_source_unreadable:
+  en: 'A migrated project file could not be read, so its media references could not be verified.'
+  zh-CN: '无法读取迁移后项目中的一个文件，因此无法核对其中的媒体引用。'
+error.app.migration_source_invalid:
+  en: 'A migrated project file is not valid JSON, so its media references could not be verified.'
+  zh-CN: '迁移后项目中的一个文件不是有效的 JSON，因此无法核对其中的媒体引用。'
