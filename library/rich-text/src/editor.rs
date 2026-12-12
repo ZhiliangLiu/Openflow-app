@@ -85,6 +85,7 @@ pub struct RichTextEditor {
     focus_handle: FocusHandle,
     list_state: ListState,
     rendered: Rc<Vec<RenderedBlock>>,
+    content_sized: bool,
     geometry: HashMap<u64, LeafGeometry>,
     dragging: bool,
     active_reference: Option<ActiveReference>,
@@ -230,6 +231,7 @@ impl RichTextEditor {
                 focus_handle,
                 list_state,
                 rendered: Rc::new(rendered),
+                content_sized: false,
                 geometry: HashMap::new(),
                 dragging: false,
                 active_reference: None,
@@ -253,6 +255,14 @@ impl RichTextEditor {
 
     pub fn edited_source(&self) -> Option<&str> {
         self.session.edited_source()
+    }
+
+    pub fn set_content_sized(&mut self, content_sized: bool, cx: &mut Context<Self>) {
+        if self.content_sized == content_sized {
+            return;
+        }
+        self.content_sized = content_sized;
+        cx.notify();
     }
 
     pub fn set_read_only(&mut self, read_only: bool, cx: &mut Context<Self>) {
@@ -2190,6 +2200,36 @@ impl Focusable for RichTextEditor {
     }
 }
 
+fn render_block(
+    block: &RenderedBlock,
+    render_context: &RenderContext,
+    theme: &AppTheme,
+    editor: &gpui_kit::WeakEntity<RichTextEditor>,
+    table_selection: &Option<(BlockId, Vec<u32>)>,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    match block {
+        RenderedBlock::Kit { id, node, flow } => {
+            node.render_with_id(("rich-text-block", id.0), *flow, render_context, window, cx)
+        }
+        RenderedBlock::Table {
+            id,
+            grid,
+            paragraphs,
+        } => {
+            let leaves: &[u32] = match table_selection {
+                Some((block, leaves)) if block == id => leaves,
+                _ => &[],
+            };
+            table_view::render_table(grid, paragraphs, *id, leaves, render_context, window, cx)
+        }
+        RenderedBlock::TaskList { id, items } => {
+            render_task_list(*id, items, render_context, theme, editor, window, cx)
+        }
+    }
+}
+
 impl Render for RichTextEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let sources = self.requested_image_sources();
@@ -2210,50 +2250,51 @@ impl Render for RichTextEditor {
         let rendered = self.rendered.clone();
         let selected_cells = Rc::new(selected_cells);
         let table_selection = selected_cells.clone();
-        let content = list(self.list_state.clone(), move |index, window, cx| {
-            let Some(block) = rendered.get(index) else {
-                return div().into_any_element();
-            };
-            match block {
-                RenderedBlock::Kit { id, node, flow } => node.render_with_id(
-                    ("rich-text-block", id.0),
-                    *flow,
+        let content = if self.content_sized {
+            let mut column = div().w_full().flex().flex_col();
+            for block in rendered.iter() {
+                column = column.child(render_block(
+                    block,
                     &render_context,
+                    &theme,
+                    &weak,
+                    table_selection.as_ref(),
                     window,
                     cx,
-                ),
-                RenderedBlock::Table {
-                    id,
-                    grid,
-                    paragraphs,
-                } => {
-                    let leaves: &[u32] = match table_selection.as_ref() {
-                        Some((block, leaves)) if block == id => leaves,
-                        _ => &[],
-                    };
-                    table_view::render_table(
-                        grid,
-                        paragraphs,
-                        *id,
-                        leaves,
-                        &render_context,
-                        window,
-                        cx,
-                    )
-                }
-                RenderedBlock::TaskList { id, items } => {
-                    render_task_list(*id, items, &render_context, &theme, &weak, window, cx)
-                }
+                ));
             }
-        })
-        .size_full();
+            column.into_any_element()
+        } else {
+            let listed = rendered.clone();
+            let list_context = render_context.clone();
+            let list_theme = theme.clone();
+            let list_weak = weak.clone();
+            let list_selection = table_selection.clone();
+            list(self.list_state.clone(), move |index, window, cx| {
+                let Some(block) = listed.get(index) else {
+                    return div().into_any_element();
+                };
+                render_block(
+                    block,
+                    &list_context,
+                    &list_theme,
+                    &list_weak,
+                    &list_selection,
+                    window,
+                    cx,
+                )
+            })
+            .size_full()
+            .into_any_element()
+        };
         div()
             .id("rich-text-editor")
             .key_context("RichTextEditor")
             .track_focus(&self.focus_handle)
             .role(Role::MultilineTextInput)
             .aria_label("Rich text editor")
-            .size_full()
+            .w_full()
+            .when(!self.content_sized, |editor| editor.size_full())
             .on_key_down(cx.listener(Self::handle_key_down))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::handle_mouse_down))
             .on_mouse_move(cx.listener(Self::handle_mouse_move))

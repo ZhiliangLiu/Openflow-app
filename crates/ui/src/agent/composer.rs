@@ -314,7 +314,10 @@ pub struct Composer {
 impl Composer {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let input = match RichTextEditor::open("", window, cx) {
-            Ok(editor) => Some(editor),
+            Ok(editor) => {
+                editor.update(cx, |editor, cx| editor.set_content_sized(true, cx));
+                Some(editor)
+            }
             Err(error) => {
                 logging::warn!(reason = ?error, "composer editor unavailable");
                 None
@@ -1314,6 +1317,56 @@ impl Render for Composer {
         let pending_mentions = self.render_pending_mentions(cx);
         let measured = self.input_height;
         let composer = cx.weak_entity();
+        let frame = v_flex()
+            .relative()
+            .w_full()
+            .min_h(minimum_height)
+            .when_some(height, |frame, height| frame.h(height))
+            .overflow_hidden()
+            .rounded(theme.style.radius.md)
+            .bg(colors.surface.sunken)
+            .border(theme.style.border.width)
+            .border_color(composer_border)
+            .when(focused, |composer| {
+                composer.shadow(theme.focus_ring(FocusRingPlacement::Inset, colors.surface.sunken))
+            })
+            .when(empty, |composer| {
+                composer.child(
+                    div()
+                        .id("agent-composer-placeholder")
+                        .absolute()
+                        .top(theme.style.space.control_padding_x)
+                        .left(theme.style.space.control_padding_x)
+                        .on_click(cx.listener(|composer, _, window, cx| composer.focus(window, cx)))
+                        .child(
+                            typography(div(), TypographyRole::Control, size, cx)
+                                .text_color(colors.text.muted)
+                                .child(t!("agent.composer.placeholder").into_owned()),
+                        ),
+                )
+            })
+            .when_some(self.input.clone(), |frame, input| {
+                frame.child(div().w_full().flex_shrink_0().child(input))
+            })
+            .on_children_prepainted(move |children, window, cx| {
+                let Some(height) = children.last().map(|child| child.size.height) else {
+                    return;
+                };
+                if measured == Some(height) || height <= Pixels::ZERO {
+                    return;
+                }
+                let composer = composer.clone();
+                window.defer(cx, move |_, cx| {
+                    if let Some(composer) = composer.upgrade() {
+                        composer.update(cx, |composer, cx| {
+                            composer.input_height = Some(height);
+                            cx.notify();
+                        });
+                    }
+                });
+            })
+            .id("agent-composer-frame")
+            .test_support();
         v_flex()
             .id("agent-composer")
             .w_full()
@@ -1333,60 +1386,7 @@ impl Render for Composer {
                 },
             ))
             .when_some(pending_mentions, |column, tray| column.child(tray))
-            .child(
-                v_flex()
-                    .relative()
-                    .w_full()
-                    .min_h(minimum_height)
-                    .when_some(height, |frame, height| frame.h(height))
-                    .overflow_hidden()
-                    .rounded(theme.style.radius.md)
-                    .bg(colors.surface.sunken)
-                    .border(theme.style.border.width)
-                    .border_color(composer_border)
-                    .when(focused, |composer| {
-                        composer.shadow(
-                            theme.focus_ring(FocusRingPlacement::Inset, colors.surface.sunken),
-                        )
-                    })
-                    .when(empty, |composer| {
-                        composer.child(
-                            div()
-                                .id("agent-composer-placeholder")
-                                .absolute()
-                                .top(theme.style.space.control_padding_x)
-                                .left(theme.style.space.control_padding_x)
-                                .on_click(
-                                    cx.listener(|composer, _, window, cx| {
-                                        composer.focus(window, cx)
-                                    }),
-                                )
-                                .child(
-                                    typography(div(), TypographyRole::Control, size, cx)
-                                        .text_color(colors.text.muted)
-                                        .child(t!("agent.composer.placeholder").into_owned()),
-                                ),
-                        )
-                    })
-                    .when_some(self.input.clone(), |frame, input| frame.child(input))
-                    .on_children_prepainted(move |children, window, cx| {
-                        let Some(height) = children.last().map(|child| child.size.height) else {
-                            return;
-                        };
-                        if measured == Some(height) || height <= Pixels::ZERO {
-                            return;
-                        }
-                        let composer = composer.clone();
-                        window.defer(cx, move |_, cx| {
-                            if let Some(composer) = composer.upgrade() {
-                                composer.update(cx, |composer, cx| {
-                                    composer.input_height = Some(height);
-                                    cx.notify();
-                                });
-                            }
-                        });
-                    }),
-            )
+            .child(frame)
             .when_some(picker, |column, picker| column.child(picker))
             .child(
                 h_flex()
@@ -1432,9 +1432,12 @@ fn reasoning_label(level: app::ThinkingLevel) -> SharedString {
 mod tests {
     use std::cell::RefCell;
     use std::rc::Rc;
+    use std::time::Duration;
 
+    use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
-        AppContext, Context, Entity, IntoElement, Render, Subscription, TestAppContext, Window,
+        AppContext, Context, Entity, IntoElement, ParentElement as _, Pixels, Render, Styled as _,
+        Subscription, TestAppContext, VisualTestContext, Window, div, px,
     };
 
     use theme::{ThemePreference, ThemeRegistry};
@@ -1826,5 +1829,131 @@ mod tests {
             assert_eq!(composer.value(cx).as_ref(), "first draft\n\nsecond draft");
             assert_eq!(composer.pending_mentions().len(), 1);
         });
+    }
+
+    struct AssistantWidthHost {
+        composer: Entity<Composer>,
+    }
+
+    impl Render for AssistantWidthHost {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            gpui_kit::base::v_flex()
+                .size_full()
+                .w(px(360.))
+                .child(div().flex_1())
+                .child(self.composer.clone())
+        }
+    }
+
+    fn assistant_width_composer(
+        cx: &mut TestAppContext,
+    ) -> (Entity<Composer>, &mut VisualTestContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::install(
+                ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None),
+                cx,
+            );
+        });
+        let (host, window) = cx.add_window_view(|window, cx| {
+            let composer = cx.new(|cx| Composer::new(window, cx));
+            AssistantWidthHost { composer }
+        });
+        let composer = host.read_with(window, |host, _| host.composer.clone());
+        (composer, window)
+    }
+
+    fn draw(window: &mut VisualTestContext) {
+        window.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+        window.run_until_parked();
+    }
+
+    fn settle(window: &mut VisualTestContext) {
+        draw(window);
+        draw(window);
+        window
+            .background_executor
+            .advance_clock(Duration::from_secs(2));
+        draw(window);
+        draw(window);
+    }
+
+    fn height_of(window: &mut VisualTestContext, id: &'static str) -> Pixels {
+        window.update(|window, _| window.find(id).bounds().size.height)
+    }
+
+    fn measured_input_height(
+        composer: &Entity<Composer>,
+        window: &mut VisualTestContext,
+    ) -> Pixels {
+        composer.read_with(window, |composer, _| {
+            composer.input_height.unwrap_or(Pixels::ZERO)
+        })
+    }
+
+    #[gpui_kit::test]
+    fn composer_frame_grows_and_shrinks_with_wrapped_text(cx: &mut TestAppContext) {
+        let (composer, window) = assistant_width_composer(cx);
+        settle(window);
+        assert!(
+            height_of(window, "rich-text-editor") > Pixels::ZERO,
+            "the empty editor keeps a line box"
+        );
+
+        composer.update_in(window, |composer, window, cx| {
+            composer.set_value("one line", window, cx);
+        });
+        settle(window);
+        let one_line_frame = height_of(window, "agent-composer-frame");
+        let one_line_measured = measured_input_height(&composer, window);
+        let one_line_editor = height_of(window, "rich-text-editor");
+        assert!(
+            one_line_editor > Pixels::ZERO,
+            "the editor renders its line"
+        );
+        assert!(
+            one_line_measured >= one_line_editor,
+            "the frame measures the whole editor: {one_line_measured:?} vs {one_line_editor:?}"
+        );
+
+        let long_text = "The rain kept falling over the inn while the lanterns swayed across \
+            the wet street and the character waited in the doorway. "
+            .repeat(3);
+        composer.update_in(window, |composer, window, cx| {
+            composer.set_value(long_text.clone(), window, cx);
+        });
+        settle(window);
+        let wrapped_frame = height_of(window, "agent-composer-frame");
+        let wrapped_measured = measured_input_height(&composer, window);
+        let wrapped_editor = height_of(window, "rich-text-editor");
+        assert!(
+            wrapped_measured > one_line_measured + px(48.),
+            "wrapped text grows the measured height: {wrapped_measured:?} vs {one_line_measured:?}"
+        );
+        assert!(
+            wrapped_frame > one_line_frame + px(48.),
+            "wrapped text grows the composer frame: {wrapped_frame:?} vs {one_line_frame:?}"
+        );
+        assert!(
+            wrapped_editor > one_line_editor + px(48.),
+            "wrapped text grows the visible editor: {wrapped_editor:?} vs {one_line_editor:?}"
+        );
+
+        composer.update_in(window, |composer, window, cx| {
+            composer.set_value("one line", window, cx);
+        });
+        settle(window);
+        let shrunk_frame = height_of(window, "agent-composer-frame");
+        assert!(
+            shrunk_frame < wrapped_frame,
+            "deleting back to one line shrinks the composer frame: {shrunk_frame:?} vs \
+             {wrapped_frame:?}"
+        );
+        assert!(
+            (shrunk_frame - one_line_frame).abs() <= px(1.),
+            "the composer returns to its one-line height: {shrunk_frame:?} vs {one_line_frame:?}"
+        );
     }
 }
