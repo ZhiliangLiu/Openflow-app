@@ -346,11 +346,11 @@ mod tests {
     use super::{
         SegmentedControl, SegmentedItem, equal_widths, indicator_id, selected_surface_border,
     };
-    use gpui_kit::component::{Icon, IconName, v_flex};
+    use gpui_kit::component::{Icon, IconName, h_flex, v_flex};
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
         App, Context, ElementId, IntoElement, ParentElement as _, Render, Styled as _,
-        TestAppContext, Window, div, px,
+        TestAppContext, Window, px,
     };
     use theme::{AppTheme, StyleTheme, ThemePreference, ThemeRegistry};
 
@@ -377,7 +377,7 @@ mod tests {
                 .size_full()
                 .gap_4()
                 .child(
-                    div().w(px(320.)).child(
+                    h_flex().w(px(320.)).child(
                         SegmentedControl::new("segmented-full", 1)
                             .full_width(true)
                             .item(SegmentedItem::text(0, "Short").id("full-one"))
@@ -385,7 +385,7 @@ mod tests {
                     ),
                 )
                 .child(
-                    div().w(px(320.)).child(
+                    h_flex().w(px(320.)).child(
                         SegmentedControl::new("segmented-fit", 0)
                             .item(SegmentedItem::text(0, "Short").id("fit-one"))
                             .item(SegmentedItem::text(1, "A much longer label").id("fit-two")),
