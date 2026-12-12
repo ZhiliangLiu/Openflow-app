@@ -245,7 +245,14 @@ fn settings_plugins_unavailable_hides_the_open_page_button(cx: &mut TestAppConte
     let (_shell, mut window) = open_settings(cx, handle, settings);
     window.update(|window, cx| {
         window.render_frame(cx);
-        assert!(window.try_find("settings-plugins-unavailable").is_some());
+        assert!(
+            window
+                .try_find(ElementId::NamedChild(
+                    Arc::new(ElementId::Name("settings-plugins-unavailable".into())),
+                    "message".into(),
+                ))
+                .is_some()
+        );
         assert!(window.try_find("settings-plugins-open").is_none());
     });
     runtime.block_on(harness.shutdown()).expect("test shutdown");
@@ -256,7 +263,7 @@ fn open_plugins_view(
     handle: AppHandle,
 ) -> (Entity<PluginsView>, VisualTestContext) {
     let mut slot = None;
-    let (_, window) = cx.add_window_view(|window, cx| {
+    let (_, mut window) = cx.add_window_view(|window, cx| {
         let app_state = cx.new(|cx| AppState::new(handle.clone(), cx));
         let view = cx.new(|cx| PluginsView::new(app_state, window, cx));
         slot = Some(view.clone());
@@ -266,6 +273,7 @@ fn open_plugins_view(
             _subscription: subscription,
         }
     });
+    window.update(|window, cx| window.render_frame(cx));
     (slot.expect("plugins view"), window)
 }
 

@@ -2942,13 +2942,13 @@ fn run_snapshot(options: SnapshotOptions) -> Result<(), String> {
             .any(|overlay| is_plugin_overlay(*overlay));
     let mut plugin_install_path = None;
     if plugins_fixture {
-        let preferences = runtime
+        runtime
             .block_on(harness.install_plugin_fixture("example.preferences"))
             .map_err(|error| format!("failed to install example.preferences: {error:?}"))?;
-        plugin_install_path = Some(installed_package_path(&harness, &preferences));
-        runtime
+        let captions = runtime
             .block_on(harness.install_plugin_fixture("example.captions"))
             .map_err(|error| format!("failed to install example.captions: {error:?}"))?;
+        plugin_install_path = Some(installed_package_path(&harness, &captions));
     }
     let project_directory = harness.data_directory().join(SAMPLE_PROJECT_DIRECTORY);
     std::fs::create_dir_all(&project_directory).map_err(|error| {
