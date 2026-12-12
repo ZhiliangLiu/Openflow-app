@@ -716,6 +716,58 @@ fn stage_checkpoint_blob(directory: &tempfile::TempDir, relative_path: &str) {
         .expect("write index");
 }
 
+fn head_tree(directory: &tempfile::TempDir) -> String {
+    let repository =
+        gix::open_opts(directory.path(), gix::open::Options::isolated()).expect("open repository");
+    let head = repository.head_id().expect("head").detach();
+    repository
+        .find_commit(head)
+        .expect("head commit")
+        .tree_id()
+        .expect("head tree")
+        .detach()
+        .to_string()
+}
+
+fn index_entries(directory: &tempfile::TempDir) -> std::collections::BTreeMap<String, String> {
+    let repository =
+        gix::open_opts(directory.path(), gix::open::Options::isolated()).expect("open repository");
+    let index = repository.open_index().expect("open index");
+    let state: &gix::index::State = &index;
+    state
+        .entries()
+        .iter()
+        .filter_map(|entry| {
+            entry
+                .path(state)
+                .to_str()
+                .ok()
+                .map(|path| (path.to_owned(), entry.id.to_string()))
+        })
+        .collect()
+}
+
+fn write_checkpoint_marker(
+    directory: &tempfile::TempDir,
+    head_before: &str,
+    head_after: &str,
+    tree: &str,
+    index_before: &[u8],
+) {
+    let marker = serde_json::json!({
+        "version": 1,
+        "head_before": head_before,
+        "head_after": head_after,
+        "tree": tree,
+        "index_before": blake3::hash(index_before).to_hex().to_string(),
+    });
+    std::fs::write(
+        directory.path().join(".git/openflow-checkpoint"),
+        serde_json::to_vec(&marker).expect("checkpoint marker"),
+    )
+    .expect("write checkpoint marker");
+}
+
 #[tokio::test]
 async fn staged_changes_block_the_checkpoint() {
     let (directory, workspace) = temporary_project().await;
@@ -743,24 +795,100 @@ async fn interrupted_index_update_is_repaired() {
     write_disk(&directory, "openflow.toml", b"schema_version = 2\n");
     let entries = managed_entries(&["openflow.toml"]);
     let initial = initialize(&workspace, &entries).await;
+    let index_before = std::fs::read(directory.path().join(".git/index")).expect("index");
 
     write_disk(&directory, "openflow.toml", b"schema_version = 3\n");
-    stage_checkpoint_blob(&directory, "openflow.toml");
-    std::fs::write(
-        directory.path().join(".git/openflow-checkpoint"),
-        b"pending",
+    let committed = checkpoint(
+        &workspace,
+        "Checkpoint: committed",
+        &entries,
+        Some(initial.commit().clone()),
     )
-    .expect("checkpoint marker");
-    workspace
+    .await
+    .expect("checkpoint");
+    let tree = head_tree(&directory);
+    write_checkpoint_marker(
+        &directory,
+        initial.commit().as_str(),
+        committed.commit().as_str(),
+        &tree,
+        &index_before,
+    );
+    std::fs::write(directory.path().join(".git/index"), &index_before)
+        .expect("restore interrupted index");
+
+    let repaired = checkpoint(
+        &workspace,
+        "Checkpoint: repaired",
+        &entries,
+        Some(committed.commit().clone()),
+    )
+    .await;
+    assert!(repaired.is_none());
+    assert!(!directory.path().join(".git/openflow-checkpoint").exists());
+    let repository =
+        gix::open_opts(directory.path(), gix::open::Options::isolated()).expect("open repository");
+    let expected = repository
+        .write_blob(b"schema_version = 3\n")
+        .expect("expected blob")
+        .detach()
+        .to_string();
+    assert_eq!(
+        index_entries(&directory).get("openflow.toml"),
+        Some(&expected)
+    );
+}
+
+#[tokio::test]
+async fn staged_changes_after_an_interrupted_checkpoint_are_preserved() {
+    let (directory, workspace) = temporary_project().await;
+    write_disk(&directory, "openflow.toml", b"schema_version = 2\n");
+    let entries = managed_entries(&["openflow.toml"]);
+    let initial = initialize(&workspace, &entries).await;
+    let index_before = std::fs::read(directory.path().join(".git/index")).expect("index");
+
+    write_disk(&directory, "openflow.toml", b"schema_version = 3\n");
+    let committed = checkpoint(
+        &workspace,
+        "Checkpoint: committed",
+        &entries,
+        Some(initial.commit().clone()),
+    )
+    .await
+    .expect("checkpoint");
+    let tree = head_tree(&directory);
+    write_checkpoint_marker(
+        &directory,
+        initial.commit().as_str(),
+        committed.commit().as_str(),
+        &tree,
+        &index_before,
+    );
+    std::fs::write(directory.path().join(".git/index"), &index_before)
+        .expect("restore interrupted index");
+    stage_checkpoint_blob(&directory, "openflow.toml");
+
+    let error = workspace
         .checkpoint_tree(
-            CheckpointRequest::new("Checkpoint: repaired")
+            CheckpointRequest::new("Checkpoint: staged after crash")
                 .with_entries(entries)
-                .with_expected_head(Some(initial.commit().clone())),
+                .with_expected_head(Some(committed.commit().clone())),
             &cancel(),
         )
         .await
-        .expect("interrupted index is rebuilt");
-    assert!(!directory.path().join(".git/openflow-checkpoint").exists());
+        .expect_err("staged change must block");
+    assert!(matches!(error, WorkspaceError::Conflict), "{error:?}");
+    let repository =
+        gix::open_opts(directory.path(), gix::open::Options::isolated()).expect("open repository");
+    let staged = repository
+        .write_blob(b"staged\n")
+        .expect("staged blob")
+        .detach()
+        .to_string();
+    assert_eq!(
+        index_entries(&directory).get("openflow.toml"),
+        Some(&staged)
+    );
 }
 
 #[tokio::test]

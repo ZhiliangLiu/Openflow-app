@@ -574,7 +574,7 @@ async fn an_incomplete_multi_file_journal_replays_when_the_project_reopens() {
         .publish_batch(batch, &CancellationToken::new())
         .await
         .expect_err("injected crash");
-    assert_eq!(error.code().as_str(), "workspace.io");
+    assert_eq!(error.code().as_str(), "workspace.recovery_required");
     handle
         .open_semantic_project(app::ProjectLocation::new(directory.clone()))
         .await
@@ -593,6 +593,65 @@ async fn an_incomplete_multi_file_journal_replays_when_the_project_reopens() {
         .map(|entries| entries.count())
         .unwrap_or_default();
     assert_eq!(records, 0);
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn edits_after_a_partial_journal_apply_wait_for_recovery() {
+    let temp = tempfile::tempdir().expect("temp");
+    let (mut app, handle) = common::start_app(&temp).await;
+    let (_, directory) = create_semantic_project(&handle, &temp, "blocked-edits").await;
+    let root = WorkspaceRoot::open(&directory).await.expect("root");
+    let failing = Workspace::new(root).with_journal_fault(JournalFault::Apply { change: 1 });
+    let first = WorkspacePath::parse("docs/partial-a.md").expect("path");
+    let second = WorkspacePath::parse("docs/partial-b.md").expect("path");
+    let batch = ProjectWriteBatch::new()
+        .with(ProjectChange::create(first, b"first".to_vec()))
+        .with(ProjectChange::create(second, b"second".to_vec()));
+    let error = failing
+        .publish_batch(batch, &CancellationToken::new())
+        .await
+        .expect_err("injected crash");
+    assert_eq!(error.code().as_str(), "workspace.recovery_required");
+
+    let blocked = WorkspacePath::parse("docs/after-crash.md").expect("path");
+    let error = handle
+        .commit_project_edit(
+            ProjectTransaction::new(handle.project_epoch().expect("epoch")).with_patch(
+                ProjectPatch::write(blocked.clone(), b"after".to_vec(), None),
+            ),
+            CancellationToken::new(),
+        )
+        .await
+        .expect_err("editing is blocked until recovery");
+    assert_eq!(error.code().as_str(), "project_model.recovery_required");
+    assert!(!directory.join("docs/after-crash.md").exists());
+
+    handle.close_project().await.expect("close");
+    handle
+        .open_semantic_project(app::ProjectLocation::new(directory.clone()))
+        .await
+        .expect("reopen recovered project");
+    assert_eq!(
+        std::fs::read(directory.join("docs/partial-b.md")).expect("second"),
+        b"second"
+    );
+    let snapshot = handle.semantic_snapshot().expect("snapshot");
+    assert!(snapshot.text("docs/partial-b.md").is_some());
+    let records = std::fs::read_dir(directory.join(".openflow/journal"))
+        .map(|entries| entries.count())
+        .unwrap_or_default();
+    assert_eq!(records, 0);
+
+    let receipt = handle
+        .commit_project_edit(
+            ProjectTransaction::new(handle.project_epoch().expect("epoch"))
+                .with_patch(ProjectPatch::write(blocked, b"after".to_vec(), None)),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("writes resume");
+    assert_eq!(receipt.paths().len(), 1);
     app.shutdown().await.expect("shutdown");
 }
 

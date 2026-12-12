@@ -2512,22 +2512,65 @@ impl AppHandle {
         semantic.history.note_activity();
         match change {
             WorkspaceChange::PathChanged(path) => {
-                match workspace.stat(path).await {
+                let state = match workspace.stat(path).await {
                     Ok(Some(info)) if info.entry_type() == EntryType::Directory => {
                         semantic.forget_file_revisions_below(path);
+                        PathWatchState::Directory
                     }
-                    Ok(Some(info)) => semantic.forget_stale_file_revision(path, Some(&info)),
+                    Ok(Some(info)) => {
+                        semantic.forget_stale_file_revision(path, Some(&info));
+                        PathWatchState::File
+                    }
                     Ok(None) | Err(WorkspaceError::NotFound) => {
                         semantic.forget_file_revisions_below(path);
+                        PathWatchState::Missing
                     }
                     Err(error) => return Err(error.into()),
-                }
-                if source_kind(path).is_some() {
-                    self.rescan_semantic(&workspace, &semantic, Some(vec![path.clone()]))
-                        .await?;
-                } else if is_media_path(path) {
-                    let change = semantic.touch_snapshot();
-                    self.publish_snapshot_change(&semantic, &change, vec![path.clone()]);
+                };
+                let known = || {
+                    semantic
+                        .snapshot_state()
+                        .sources
+                        .keys()
+                        .cloned()
+                        .collect::<Vec<_>>()
+                };
+                match state {
+                    PathWatchState::Directory => {
+                        let paths = source_paths_below(&workspace, &known(), path).await?;
+                        if !paths.is_empty() {
+                            self.rescan_semantic(&workspace, &semantic, Some(paths))
+                                .await?;
+                        }
+                    }
+                    PathWatchState::File => {
+                        if source_kind(path).is_some() {
+                            self.rescan_semantic(&workspace, &semantic, Some(vec![path.clone()]))
+                                .await?;
+                        } else if is_media_path(path) {
+                            let change = semantic.touch_snapshot();
+                            self.publish_snapshot_change(&semantic, &change, vec![path.clone()]);
+                        }
+                    }
+                    PathWatchState::Missing => {
+                        if source_kind(path).is_some() {
+                            self.rescan_semantic(&workspace, &semantic, Some(vec![path.clone()]))
+                                .await?;
+                        } else {
+                            let paths = source_paths_below(&workspace, &known(), path).await?;
+                            if !paths.is_empty() {
+                                self.rescan_semantic(&workspace, &semantic, Some(paths))
+                                    .await?;
+                            } else if is_media_path(path) {
+                                let change = semantic.touch_snapshot();
+                                self.publish_snapshot_change(
+                                    &semantic,
+                                    &change,
+                                    vec![path.clone()],
+                                );
+                            }
+                        }
+                    }
                 }
             }
             WorkspaceChange::RescanRequired => {
@@ -4159,6 +4202,51 @@ pub(crate) fn source_kind(path: &WorkspacePath) -> Option<SemanticSourceKind> {
     }
 }
 
+enum PathWatchState {
+    Directory,
+    File,
+    Missing,
+}
+
+fn is_source_directory(path: &WorkspacePath) -> bool {
+    let text = path.as_str();
+    SOURCE_DIRECTORIES.iter().any(|directory| {
+        text.strip_prefix(*directory)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+    })
+}
+
+async fn source_paths_below(
+    workspace: &Workspace,
+    known: &[String],
+    directory: &WorkspacePath,
+) -> Result<Vec<WorkspacePath>, AppError> {
+    let prefix = format!("{}/", directory.as_str());
+    let mut paths = known
+        .iter()
+        .filter(|path| path.starts_with(prefix.as_str()))
+        .filter_map(|path| WorkspacePath::parse(path.as_str()).ok())
+        .collect::<Vec<_>>();
+    if !is_source_directory(directory) {
+        return Ok(paths);
+    }
+    let mut queue = vec![(directory.clone(), 0_u32)];
+    while let Some((current, depth)) = queue.pop() {
+        if depth > MAXIMUM_SOURCE_DEPTH {
+            continue;
+        }
+        let entries = match workspace.list(&current).await {
+            Ok(entries) => entries,
+            Err(WorkspaceError::NotFound | WorkspaceError::UnsupportedEntry) => continue,
+            Err(error) => return Err(error.into()),
+        };
+        collect_entries(entries, depth, &mut paths, &mut queue);
+    }
+    paths.sort_by(|left, right| left.as_str().cmp(right.as_str()));
+    paths.dedup();
+    Ok(paths)
+}
+
 async fn discover_paths(workspace: &Workspace) -> Result<Vec<WorkspacePath>, AppError> {
     let mut paths = Vec::new();
     let manifest = WorkspacePath::parse(MANIFEST_PATH_TEXT)?;
@@ -4355,6 +4443,36 @@ mod tests {
         let bounded = bounded_description(&description);
         assert!(bounded.len() <= 512);
         assert!(bounded.is_char_boundary(bounded.len()));
+    }
+
+    #[tokio::test]
+    async fn directory_changes_scan_the_whole_subtree() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir_all(directory.path().join("entities/moved")).expect("entities");
+        std::fs::write(
+            directory.path().join("entities/moved/a.xml"),
+            b"<entity id=\"a\"/>",
+        )
+        .expect("entity");
+        std::fs::write(
+            directory.path().join("entities/moved/notes.txt"),
+            b"ignored",
+        )
+        .expect("text");
+        let root = WorkspaceRoot::open(directory.path()).await.expect("root");
+        let workspace = Workspace::new(root);
+        let known = vec!["entities/moved/gone.xml".to_owned()];
+        let changed = WorkspacePath::parse("entities").expect("path");
+        let paths = source_paths_below(&workspace, &known, &changed)
+            .await
+            .expect("subtree paths");
+        assert_eq!(
+            paths,
+            vec![
+                WorkspacePath::parse("entities/moved/a.xml").expect("path"),
+                WorkspacePath::parse("entities/moved/gone.xml").expect("path"),
+            ]
+        );
     }
 
     #[test]
