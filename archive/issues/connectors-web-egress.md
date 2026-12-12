@@ -18,12 +18,12 @@ Users behind Fake-IP or a required proxy cannot fetch web pages; project cloning
 
 ## Suggested next steps
 
-1. Implement per [page reading](../../docs/migration/modules/connectors.md#page-reading) and [search and read contract](../../docs/migration/modules/connectors.md#search-and-read-contract), implemented by [remediation `CN-5`](../../docs/migration/tasks/remediation.md#cn-5).
+1. Implement per [page reading](../../docs/architecture/modules/connectors.md#page-reading) and [search and read contract](../../docs/architecture/modules/connectors.md#search-and-read-contract), implemented by [remediation `CN-5`](../../docs/migration/tasks/remediation.md#cn-5).
 2. Closing condition: `cargo test -p connectors --locked --test web` covers `direct` and `system_proxy`, `download` limits and `https_only`, and `request`'s host list and redirects leaving the list.
 
 ## Related
 
-- [connectors module specification](../../docs/migration/modules/connectors.md#page-reading)
+- [connectors module specification](../../docs/architecture/modules/connectors.md#page-reading)
 - [connectors work order](../../docs/migration/tasks/connectors.md#t6-web-search-and-page-reading)
 - [remediation CN-5](../../docs/migration/tasks/remediation.md#cn-5)
 - [app-connectors-boundary](../../issues/app-connectors-boundary.md)

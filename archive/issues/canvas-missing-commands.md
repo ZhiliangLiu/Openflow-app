@@ -4,7 +4,7 @@ Module: canvas
 
 ## Background
 
-The old `duplicateNodes`, `startDragCopy`, partial node data updates and `changeGroupColor` all went through canvas history. The [canvas module specification](../../docs/migration/modules/canvas.md#commands-and-undo) defines three new commands: `DuplicateNodes` (duplicate IDs supplied by the caller, data patches shallow-merged, offset is "selection tree bounding box width + 64", an incoming-edge option, `expected_content_revision`), `PatchNodeData` (changes only top-level keys of `data`) and `SetNodeStyle` (a group's `--groupColor`, `--groupOpacity`). `CanvasCommand` in `crates/canvas/src/session.rs` has none of these variants.
+The old `duplicateNodes`, `startDragCopy`, partial node data updates and `changeGroupColor` all went through canvas history. The [canvas module specification](../../docs/architecture/modules/canvas.md#commands-and-undo) defines three new commands: `DuplicateNodes` (duplicate IDs supplied by the caller, data patches shallow-merged, offset is "selection tree bounding box width + 64", an incoming-edge option, `expected_content_revision`), `PatchNodeData` (changes only top-level keys of `data`) and `SetNodeStyle` (a group's `--groupColor`, `--groupOpacity`). `CanvasCommand` in `crates/canvas/src/session.rs` has none of these variants.
 
 ## Current gap
 
@@ -23,7 +23,7 @@ Duplicates, partial updates and group styles cannot enter the undo stack, and ca
 
 ## Related
 
-- [canvas module specification](../../docs/migration/modules/canvas.md#commands-and-undo)
+- [canvas module specification](../../docs/architecture/modules/canvas.md#commands-and-undo)
 - [canvas work order](../../docs/migration/tasks/canvas.md)
 - [remediation work order CV-5](../../docs/migration/tasks/remediation.md#cv-5)
 - [session.rs](../../crates/canvas/src/session.rs)

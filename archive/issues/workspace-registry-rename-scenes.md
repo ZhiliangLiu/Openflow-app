@@ -4,7 +4,7 @@ Module: workspace
 
 ## Background
 
-The old `useWorkspaceStore` provided `renameProject`, `addScene`, `renameScene` and `removeScene`. The [workspace module specification](../../docs/migration/modules/workspace.md#settings-file-and-project-list) defines `ProjectRegistry::rename`, `scenes`, `register_scene`, `rename_scene`, `forget_scene` and `InvalidName`. `ProjectRegistry` in `crates/workspace/src/settings.rs` only has registration, removal, movement and recent use.
+The old `useWorkspaceStore` provided `renameProject`, `addScene`, `renameScene` and `removeScene`. The [workspace module specification](../../docs/architecture/modules/workspace.md#settings-file-and-project-list) defines `ProjectRegistry::rename`, `scenes`, `register_scene`, `rename_scene`, `forget_scene` and `InvalidName`. `ProjectRegistry` in `crates/workspace/src/settings.rs` only has registration, removal, movement and recent use.
 
 ## Current gap
 
@@ -23,7 +23,7 @@ The old `useWorkspaceStore` provided `renameProject`, `addScene`, `renameScene` 
 
 ## Related
 
-- [workspace module specification](../../docs/migration/modules/workspace.md#settings-file-and-project-list)
+- [workspace module specification](../../docs/architecture/modules/workspace.md#settings-file-and-project-list)
 - [workspace work order](../../docs/migration/tasks/workspace.md)
 - [remediation work order WS-7](../../docs/migration/tasks/remediation.md#ws-7)
 - [settings.rs](../../crates/workspace/src/settings.rs)

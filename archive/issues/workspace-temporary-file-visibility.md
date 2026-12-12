@@ -4,7 +4,7 @@ Module: workspace
 
 ## Background
 
-The [workspace module specification](../../docs/migration/modules/workspace.md#workspaces-and-paths) requires `.openflow-<UUID>.tmp`, `.openflow-<UUID>.stage` and `.write-<UUID>.tmp` left by legacy crashes to be invisible to `list`, `list_page`, `watch`, export and project copying, with leftovers cleaned up by `remove_stale_temporaries` (which must hold the edit lease and exceed the retention period). Today enumeration and watching in `crates/workspace/src/files.rs` return these names, and there is no cleanup interface.
+The [workspace module specification](../../docs/architecture/modules/workspace.md#workspaces-and-paths) requires `.openflow-<UUID>.tmp`, `.openflow-<UUID>.stage` and `.write-<UUID>.tmp` left by legacy crashes to be invisible to `list`, `list_page`, `watch`, export and project copying, with leftovers cleaned up by `remove_stale_temporaries` (which must hold the edit lease and exceed the retention period). Today enumeration and watching in `crates/workspace/src/files.rs` return these names, and there is no cleanup interface.
 
 ## Current gap
 
@@ -24,7 +24,7 @@ Files that are not user data appear in the interface; garbage accumulates in the
 
 ## Related
 
-- [workspace module specification](../../docs/migration/modules/workspace.md#workspaces-and-paths)
+- [workspace module specification](../../docs/architecture/modules/workspace.md#workspaces-and-paths)
 - [workspace work order](../../docs/migration/tasks/workspace.md)
 - [remediation work order WS-2](../../docs/migration/tasks/remediation.md#ws-2)
 - [files.rs](../../crates/workspace/src/files.rs)

@@ -18,12 +18,12 @@ Users cannot create a project, repair a lost project or clean up the recent list
 
 ## Suggested next steps
 
-1. Per [project library operations](../../docs/migration/modules/app.md#project-library-operations), implemented by [remediation `APP-5`](../../docs/migration/tasks/remediation.md#app-5).
+1. Per [project library operations](../../docs/architecture/modules/app.md#project-library-operations), implemented by [remediation `APP-5`](../../docs/migration/tasks/remediation.md#app-5).
 2. Closing condition: `cargo test -p app --locked --test project_lifecycle` covers create (empty/non-empty/with message), relocate, remove without deleting files, wait and cancel on leave, and close after discard.
 
 ## Related
 
-- [app module specification](../../docs/migration/modules/app.md#project-library-operations)
+- [app module specification](../../docs/architecture/modules/app.md#project-library-operations)
 - [app work order](../../docs/migration/tasks/app.md)
 - [remediation APP-5](../../docs/migration/tasks/remediation.md#app-5)
 - `crates/app/src/project.rs`

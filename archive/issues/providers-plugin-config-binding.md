@@ -22,7 +22,7 @@ After a user changes a secret or address, old checkpoints still look matching, o
 
 ## Related
 
-- [providers module specification](../../docs/migration/modules/providers.md)
+- [providers module specification](../../docs/architecture/modules/providers.md)
 - [providers work order](../../docs/migration/tasks/providers.md)
 - [remediation work order PRV-1](../../docs/migration/tasks/remediation.md#prv-1)
-- [plugins module specification](../../docs/migration/modules/plugins.md)
+- [plugins module specification](../../docs/architecture/modules/plugins.md)

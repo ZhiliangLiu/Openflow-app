@@ -22,7 +22,7 @@ A page can make a popup issue a top-level request outside the policy, with a win
 
 ## Related
 
-- [connectors module specification](../../docs/migration/modules/connectors.md#browser-and-live-view)
+- [connectors module specification](../../docs/architecture/modules/connectors.md#browser-and-live-view)
 - [connectors work order](../../docs/migration/tasks/connectors.md#t5-browser-tools-and-live-view)
 - [remediation CN-7](../../docs/migration/tasks/remediation.md#cn-7)
 - `crates/connectors/src/browser.rs`

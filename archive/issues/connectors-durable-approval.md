@@ -23,8 +23,8 @@ Every startup requires re-approving all stdio servers, or the implementer invent
 
 ## Related
 
-- [connectors module specification](../../docs/migration/modules/connectors.md#durable-approval)
-- [app module specification](../../docs/migration/modules/app.md#connector-grants-and-approvals)
+- [connectors module specification](../../docs/architecture/modules/connectors.md#durable-approval)
+- [app module specification](../../docs/architecture/modules/app.md#connector-grants-and-approvals)
 - [connectors work order](../../docs/migration/tasks/connectors.md#t2-implement-mcp-connections-catalogs-and-calls)
 - [remediation CN-2](../../docs/migration/tasks/remediation.md#cn-2)
 - [remediation APP-7](../../docs/migration/tasks/remediation.md#app-7)

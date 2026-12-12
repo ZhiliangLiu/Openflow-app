@@ -22,6 +22,6 @@ The form copy for built-in providers does not go through `ui`'s localization key
 
 ## Related
 
-- [providers module specification](../../docs/migration/modules/providers.md)
+- [providers module specification](../../docs/architecture/modules/providers.md)
 - [providers work order](../../docs/migration/tasks/providers.md)
 - [remediation work order PRV-5](../../docs/migration/tasks/remediation.md#prv-5)

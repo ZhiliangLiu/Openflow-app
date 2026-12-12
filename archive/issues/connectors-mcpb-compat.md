@@ -23,7 +23,7 @@ MCP packages that legacy users installed with 0.1 or 0.2 manifests cannot be rei
 
 ## Related
 
-- [connectors module specification](../../docs/migration/modules/connectors.md#mcpb-local-server-bundles)
+- [connectors module specification](../../docs/architecture/modules/connectors.md#mcpb-local-server-bundles)
 - [connectors work order](../../docs/migration/tasks/connectors.md#t3-implement-mcpb-package-preflight-configuration-and-publication-handoff)
 - [remediation CN-3](../../docs/migration/tasks/remediation.md#cn-3)
 - `crates/connectors/src/mcp_bundle.rs`

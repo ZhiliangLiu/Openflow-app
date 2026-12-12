@@ -4,7 +4,7 @@ Module: workspace
 
 ## Background
 
-The old `export.ts` exported a project directory as a ZIP (at most 10 000 entries, 1 GiB, rejecting `\` and `:`, links and special files, and comparing device number and inode after opening), and `clone.ts` named the target directory as a sanitized name plus a random suffix. The [workspace module specification](../../docs/migration/modules/workspace.md#project-export) defines `export_project_archive`, `ExportOptions`, `ExportSummary`, `ArchiveProgress` and `project_directory_name`. `crates/workspace/src/archive.rs` only stages in the read direction.
+The old `export.ts` exported a project directory as a ZIP (at most 10 000 entries, 1 GiB, rejecting `\` and `:`, links and special files, and comparing device number and inode after opening), and `clone.ts` named the target directory as a sanitized name plus a random suffix. The [workspace module specification](../../docs/architecture/modules/workspace.md#project-export) defines `export_project_archive`, `ExportOptions`, `ExportSummary`, `ArchiveProgress` and `project_directory_name`. `crates/workspace/src/archive.rs` only stages in the read direction.
 
 ## Current gap
 
@@ -24,7 +24,7 @@ Users cannot export projects; cloned project directory names may be illegal or c
 
 ## Related
 
-- [workspace module specification](../../docs/migration/modules/workspace.md#project-export)
+- [workspace module specification](../../docs/architecture/modules/workspace.md#project-export)
 - [workspace work order](../../docs/migration/tasks/workspace.md)
 - [remediation work order WS-8](../../docs/migration/tasks/remediation.md#ws-8)
 - Old implementation reference: `master:apps/server/src/routes/workspaces/files/export.ts`, `master:apps/server/src/routes/workspaces/clone.ts`

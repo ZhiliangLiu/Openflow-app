@@ -27,7 +27,7 @@ The UI's tokens/s statistic is unavailable, and performance acceptance cannot be
 
 ## Related
 
-- [agent module specification](../../docs/migration/modules/agent.md)
+- [agent module specification](../../docs/architecture/modules/agent.md)
 - [agent work order](../../docs/migration/tasks/agent.md)
 - [remediation work order AG-5](../../docs/migration/tasks/remediation.md#ag-5)
 - `master:apps/server/src/agent/runtime/sessions.ts`

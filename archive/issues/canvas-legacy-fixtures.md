@@ -23,7 +23,7 @@ A legacy project may contain shapes the synthetic fixtures do not: failure to op
 
 ## Related
 
-- [canvas module specification](../../docs/migration/modules/canvas.md#acceptance-and-testing)
+- [canvas module specification](../../docs/architecture/modules/canvas.md#acceptance-and-testing)
 - [canvas work order](../../docs/migration/tasks/canvas.md)
 - [remediation work order CV-8](../../docs/migration/tasks/remediation.md#cv-8)
 - [canvas fixtures](../../crates/canvas/tests/fixtures)

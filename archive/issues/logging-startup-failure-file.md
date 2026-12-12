@@ -4,7 +4,7 @@ Module: logging
 
 ## Background
 
-When `init` fails before installing the subscriber, there are no logs to inspect, and Windows GUI programs have no visible stderr. The old Windows launcher wrote `app.log` on failure and showed a message box (`master:apps/desktop/native/startupLauncher.cs`). The module specification decides that when logging initialization fails, the app degrades and continues starting, and writes a startup failure file in a fixed user directory; see [startup failure file](../../docs/migration/modules/logging.md#startup-failure-file).
+When `init` fails before installing the subscriber, there are no logs to inspect, and Windows GUI programs have no visible stderr. The old Windows launcher wrote `app.log` on failure and showed a message box (`master:apps/desktop/native/startupLauncher.cs`). The module specification decides that when logging initialization fails, the app degrades and continues starting, and writes a startup failure file in a fixed user directory; see [startup failure file](../../docs/architecture/modules/logging.md#startup-failure-file).
 
 ## Current gap
 
@@ -24,7 +24,7 @@ When user directory permissions are abnormal or the log directory is occupied, t
 
 ## Related
 
-- [logging module specification › startup failure file](../../docs/migration/modules/logging.md#startup-failure-file)
+- [logging module specification › startup failure file](../../docs/architecture/modules/logging.md#startup-failure-file)
 - [logging work order](../../docs/migration/tasks/logging.md)
 - Fix tasks: [LOG-1](../../docs/migration/tasks/remediation.md#log-1), [LOG-3](../../docs/migration/tasks/remediation.md#log-3)
 - [Initialization implementation](../../crates/logging/src/handle.rs)

@@ -4,7 +4,7 @@ Module: providers
 
 ## Background
 
-The old version handed task checkpoint persistence to the host and did not resubmit on recovery (`master:apps/server/src/utils/media/generation.ts`, `tasks.ts`). The [recovery](../../docs/migration/modules/providers.md#recovery) section of the module specification states: a task in `Prepared` without a remote ID is treated as having an unknown result; changes to identity or connection revision only forbid resubmission, without preventing recovery using saved artifacts or a remote ID; legacy records missing `adapterIdentity` can be recovered; save failures have only three timing-based treatments; when the artifact list mixes bytes, `assets` is not written; `ProviderTaskData.remote_id` may be empty.
+The old version handed task checkpoint persistence to the host and did not resubmit on recovery (`master:apps/server/src/utils/media/generation.ts`, `tasks.ts`). The [recovery](../../docs/architecture/modules/providers.md#recovery) section of the module specification states: a task in `Prepared` without a remote ID is treated as having an unknown result; changes to identity or connection revision only forbid resubmission, without preventing recovery using saved artifacts or a remote ID; legacy records missing `adapterIdentity` can be recovered; save failures have only three timing-based treatments; when the artifact list mixes bytes, `assets` is not written; `ProviderTaskData.remote_id` may be empty.
 
 ## Current gap
 
@@ -32,7 +32,7 @@ If the process crashes during submission, the user may be guided to resubmit and
 
 ## Related
 
-- [providers module specification](../../docs/migration/modules/providers.md)
+- [providers module specification](../../docs/architecture/modules/providers.md)
 - [providers work order](../../docs/migration/tasks/providers.md)
 - [remediation work order PRV-1](../../docs/migration/tasks/remediation.md#prv-1)
 - [remediation work order PRV-2](../../docs/migration/tasks/remediation.md#prv-2)

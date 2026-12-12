@@ -34,10 +34,10 @@ Profile directories hold the cookies and site storage of isolated browser sessio
 
 ## Related
 
-- [connectors module specification](../../docs/migration/modules/connectors.md#browser-contract)
+- [connectors module specification](../../docs/architecture/modules/connectors.md#browser-contract)
 - [connectors work order](../../docs/migration/tasks/connectors.md#t5-browser-tools-and-live-view)
 - [remediation CN-7](../../docs/migration/tasks/remediation.md#cn-7)
 - [remediation APP-8](../../docs/migration/tasks/remediation.md#app-8)
-- [workspace module specification: data directory, asset library and private temporary root](../../docs/migration/modules/workspace.md#data-directory-asset-library-and-private-temporary-root)
+- [workspace module specification: data directory, asset library and private temporary root](../../docs/architecture/modules/workspace.md#data-directory-asset-library-and-private-temporary-root)
 - `crates/connectors/src/browser.rs`
 - `crates/app/src/adapters/browser_view.rs`

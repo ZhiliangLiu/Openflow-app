@@ -4,7 +4,7 @@ Module: types
 
 ## Background
 
-Text values in `ExternalMessage` and `AppError::params` come from external systems and are displayed next to localized sentences. The module specification requires removing `Cc`, line and paragraph separators, bidirectional controls, zero-width and invisible format characters and tag characters; see [text sanitization](../../docs/migration/modules/types.md#text-sanitization). The old version had no such sanitization (`master:apps/server/src/lib/responseFormat.ts` passed messages straight to the interface).
+Text values in `ExternalMessage` and `AppError::params` come from external systems and are displayed next to localized sentences. The module specification requires removing `Cc`, line and paragraph separators, bidirectional controls, zero-width and invisible format characters and tag characters; see [text sanitization](../../docs/architecture/modules/types.md#text-sanitization). The old version had no such sanitization (`master:apps/server/src/lib/responseFormat.ts` passed messages straight to the interface).
 
 ## Current gap
 
@@ -24,7 +24,7 @@ Text returned by an external provider or script can reverse display order, hide 
 
 ## Related
 
-- [types module specification › text sanitization](../../docs/migration/modules/types.md#text-sanitization)
+- [types module specification › text sanitization](../../docs/architecture/modules/types.md#text-sanitization)
 - [types work order](../../docs/migration/tasks/types.md)
 - Fix task: [TYP-2](../../docs/migration/tasks/remediation.md#typ-2)
 - [Error implementation](../../crates/types/src/error.rs)

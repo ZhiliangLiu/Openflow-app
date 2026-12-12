@@ -4,7 +4,7 @@ Module: logging
 
 ## Background
 
-The `runs` table stores `panic_observed_at` and `gpu_backend`, and the diagnostic bundle exports them. The module specification defines `PreviousRun::panic_observed()` and `LogHandle::set_gpu_backend(GpuBackend)`; see [contract](../../docs/migration/modules/logging.md#public-interface). A run may capture a panic first and later shut down normally, with both pieces of evidence present.
+The `runs` table stores `panic_observed_at` and `gpu_backend`, and the diagnostic bundle exports them. The module specification defines `PreviousRun::panic_observed()` and `LogHandle::set_gpu_backend(GpuBackend)`; see [contract](../../docs/architecture/modules/logging.md#public-interface). A run may capture a panic first and later shut down normally, with both pieces of evidence present.
 
 ## Current gap
 
@@ -24,7 +24,7 @@ The `runs` table stores `panic_observed_at` and `gpu_backend`, and the diagnosti
 
 ## Related
 
-- [logging module specification › contract](../../docs/migration/modules/logging.md#public-interface)
+- [logging module specification › contract](../../docs/architecture/modules/logging.md#public-interface)
 - [logging work order](../../docs/migration/tasks/logging.md)
 - Fix tasks: [LOG-1](../../docs/migration/tasks/remediation.md#log-1), [LOG-3](../../docs/migration/tasks/remediation.md#log-3), [LOG-4](../../docs/migration/tasks/remediation.md#log-4)
 - [Run evidence implementation](../../crates/logging/src/contracts.rs)

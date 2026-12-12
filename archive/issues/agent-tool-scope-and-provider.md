@@ -4,7 +4,7 @@ Module: agent
 
 ## Background
 
-The old `master:apps/server/src/agent/runtime/index.ts` registered tools by session kind: `report` only in sub-sessions, plan and goal tools only in the main session, `manageAutomation` only in the main session and not in scheduled runs, and team messaging and `subAgent` in every non-command run; host tools were recreated per workspace on each run. The module specification's [run assembly and tool scopes](../../docs/migration/modules/agent.md#run-assembly-and-tool-scopes) writes this as a `ToolProvider` port plus a scope table.
+The old `master:apps/server/src/agent/runtime/index.ts` registered tools by session kind: `report` only in sub-sessions, plan and goal tools only in the main session, `manageAutomation` only in the main session and not in scheduled runs, and team messaging and `subAgent` in every non-command run; host tools were recreated per workspace on each run. The module specification's [run assembly and tool scopes](../../docs/architecture/modules/agent.md#run-assembly-and-tool-scopes) writes this as a `ToolProvider` port plus a scope table.
 
 ## Current gap
 
@@ -26,7 +26,7 @@ Without scope-based registration, a subagent may make its own plan, change goals
 
 ## Related
 
-- [agent module specification](../../docs/migration/modules/agent.md)
+- [agent module specification](../../docs/architecture/modules/agent.md)
 - [agent work order](../../docs/migration/tasks/agent.md)
 - [remediation work order AG-1](../../docs/migration/tasks/remediation.md#ag-1)
 - [remediation work order AG-7](../../docs/migration/tasks/remediation.md#ag-7)

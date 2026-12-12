@@ -23,7 +23,7 @@ stdio tests differ from how real MCP subprocesses are started, and there is no e
 
 ## Related
 
-- [connectors module specification](../../docs/migration/modules/connectors.md#mcp-client)
+- [connectors module specification](../../docs/architecture/modules/connectors.md#mcp-client)
 - [connectors work order](../../docs/migration/tasks/connectors.md#t2-implement-mcp-connections-catalogs-and-calls)
 - [remediation CN-8](../../docs/migration/tasks/remediation.md#cn-8)
 - `crates/connectors/tests/mcp.rs`

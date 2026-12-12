@@ -4,7 +4,7 @@ Module: canvas
 
 ## Background
 
-In the old version, the node `copy` event returned data patches from each node hook (`undefined` deletes a key), covering text, Previz (its scene snapshot and path fields) and frame analysis (`frameAnalysis`) nodes; copying and creating a duplicate shared the same mechanism. The [canvas module specification](../../docs/migration/modules/canvas.md#clipboard) requires `ClipboardPayload::copy` to accept `data_patches`, and `has_workspace_references` to accept reference keys supplied by the caller. Today `copy` in `crates/canvas/src/clipboard.rs` takes `text_snapshots: &HashMap<NodeId, String>`, and `has_workspace_references` takes no arguments and only recognizes text paths.
+In the old version, the node `copy` event returned data patches from each node hook (`undefined` deletes a key), covering text, Previz (its scene snapshot and path fields) and frame analysis (`frameAnalysis`) nodes; copying and creating a duplicate shared the same mechanism. The [canvas module specification](../../docs/architecture/modules/canvas.md#clipboard) requires `ClipboardPayload::copy` to accept `data_patches`, and `has_workspace_references` to accept reference keys supplied by the caller. Today `copy` in `crates/canvas/src/clipboard.rs` takes `text_snapshots: &HashMap<NodeId, String>`, and `has_workspace_references` takes no arguments and only recognizes text paths.
 
 ## Current gap
 
@@ -24,7 +24,7 @@ Copying a Previz or frame analysis node loses the snapshot or carries a project-
 
 ## Related
 
-- [canvas module specification](../../docs/migration/modules/canvas.md#clipboard)
+- [canvas module specification](../../docs/architecture/modules/canvas.md#clipboard)
 - [canvas work order](../../docs/migration/tasks/canvas.md)
 - [remediation work order CV-4](../../docs/migration/tasks/remediation.md#cv-4)
 - [clipboard.rs](../../crates/canvas/src/clipboard.rs)

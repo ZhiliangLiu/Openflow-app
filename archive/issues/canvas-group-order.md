@@ -4,7 +4,7 @@ Module: canvas
 
 ## Background
 
-The old canvas stored nodes in a flat array, with grouping expressed through `parentNode`; after a node changed parent, the old `finishGroupDrag` used `getSelectionTree` to reorder the whole array as "parent before child, depth-first"; `mergeGroups` inserted the merged group before its first child node. The [canvas module specification](../../docs/migration/modules/canvas.md#commands-and-undo) already states these two rules as current requirements. `FinishGroupDrag` in `crates/canvas/src/session.rs` only updates group and child coordinates and parents, without reordering.
+The old canvas stored nodes in a flat array, with grouping expressed through `parentNode`; after a node changed parent, the old `finishGroupDrag` used `getSelectionTree` to reorder the whole array as "parent before child, depth-first"; `mergeGroups` inserted the merged group before its first child node. The [canvas module specification](../../docs/architecture/modules/canvas.md#commands-and-undo) already states these two rules as current requirements. `FinishGroupDrag` in `crates/canvas/src/session.rs` only updates group and child coordinates and parents, without reordering.
 
 ## Current gap
 
@@ -24,7 +24,7 @@ The draw order when nodes overlap, the serialization order and traversal over th
 
 ## Related
 
-- [canvas module specification](../../docs/migration/modules/canvas.md#commands-and-undo)
+- [canvas module specification](../../docs/architecture/modules/canvas.md#commands-and-undo)
 - [canvas work order](../../docs/migration/tasks/canvas.md)
 - [remediation work order CV-3](../../docs/migration/tasks/remediation.md#cv-3)
 - [session.rs](../../crates/canvas/src/session.rs)

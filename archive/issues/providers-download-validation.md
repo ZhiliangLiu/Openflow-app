@@ -4,7 +4,7 @@ Module: providers
 
 ## Background
 
-The old version validated the 100 MB limit when downloading artifacts, detected MIME by magic number, accepted only whitelisted extensions and distinguished expired addresses (`downloadAsset` and `assetBytes` in `master:apps/server/src/utils/media/generation.ts`). The [download](../../docs/migration/modules/providers.md#download) section of the module specification writes these rules into the contract together with `MediaTimeouts.download`, redirects and progress codes.
+The old version validated the 100 MB limit when downloading artifacts, detected MIME by magic number, accepted only whitelisted extensions and distinguished expired addresses (`downloadAsset` and `assetBytes` in `master:apps/server/src/utils/media/generation.ts`). The [download](../../docs/architecture/modules/providers.md#download) section of the module specification writes these rules into the contract together with `MediaTimeouts.download`, redirects and progress codes.
 
 ## Current gap
 
@@ -28,7 +28,7 @@ Providers using redirecting CDNs cannot download results; hanging downloads are 
 
 ## Related
 
-- [providers module specification](../../docs/migration/modules/providers.md)
+- [providers module specification](../../docs/architecture/modules/providers.md)
 - [providers work order](../../docs/migration/tasks/providers.md)
 - [remediation work order PRV-2](../../docs/migration/tasks/remediation.md#prv-2)
 - [providers-signed-url-refresh](providers-signed-url-refresh.md)

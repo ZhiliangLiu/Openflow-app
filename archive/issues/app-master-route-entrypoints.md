@@ -4,7 +4,7 @@ Module: app
 
 ## Background
 
-master's `routes/workspaces/{check,clone}.ts`, `routes/workspaces/files/{export,reveal,link,stream,importImage,copy,mkdir}.ts` and `routes/desktop/{openUrl,saveFile,selectSaveFile,providerFile}` were provided by HTTP routes. The specification maps them to `AppHandle` methods and `PlatformPorts` ports (see [legacy route entries](../../docs/migration/modules/app.md#legacy-route-entries)). Today `crates/app` has only project and canvas saving, and `PlatformPorts` is an empty type.
+master's `routes/workspaces/{check,clone}.ts`, `routes/workspaces/files/{export,reveal,link,stream,importImage,copy,mkdir}.ts` and `routes/desktop/{openUrl,saveFile,selectSaveFile,providerFile}` were provided by HTTP routes. The specification maps them to `AppHandle` methods and `PlatformPorts` ports (see [legacy route entries](../../docs/architecture/modules/app.md#legacy-route-entries)). Today `crates/app` has only project and canvas saving, and `PlatformPorts` is an empty type.
 
 ## Current gap
 
@@ -23,8 +23,8 @@ The UI cannot export projects, clone project bundles, import chat images, copy f
 
 ## Related
 
-- [app module specification](../../docs/migration/modules/app.md#legacy-route-entries)
+- [app module specification](../../docs/architecture/modules/app.md#legacy-route-entries)
 - [app work order](../../docs/migration/tasks/app.md)
 - [remediation APP-6](../../docs/migration/tasks/remediation.md#app-6)
-- [workspace module specification](../../docs/migration/modules/workspace.md)
+- [workspace module specification](../../docs/architecture/modules/workspace.md)
 - [app-connectors-boundary](../../issues/app-connectors-boundary.md)

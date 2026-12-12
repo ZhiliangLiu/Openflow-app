@@ -23,8 +23,8 @@ Assembly tasks will modify shared files at the same time and conflict, the publi
 
 ## Related
 
-- [app module specification](../../docs/migration/modules/app.md#contracts)
+- [app module specification](../../docs/architecture/modules/app.md#contracts)
 - [app work order](../../docs/migration/tasks/app.md)
-- [connectors module specification](../../docs/migration/modules/connectors.md#host-assembly-contract)
+- [connectors module specification](../../docs/architecture/modules/connectors.md#host-assembly-contract)
 - [remediation APP-1](../../docs/migration/tasks/remediation.md#app-1)
 - `crates/app/src/contracts.rs`

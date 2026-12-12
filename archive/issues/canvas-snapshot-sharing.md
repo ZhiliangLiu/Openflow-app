@@ -4,7 +4,7 @@ Module: canvas
 
 ## Background
 
-The [canvas module specification](../../docs/migration/modules/canvas.md#shared-snapshot) requires `CanvasSession` to hold `Arc<CanvasDocument>`, `shared_document()` to return a shared snapshot in O(1), node and edge fields to be shared ownership, raw bytes to be `Arc<[u8]>`, and edits to copy-on-write while a snapshot is alive. Today `document()` in `session.rs` returns a reference, and `app` clones the whole `CanvasDocument` to refresh views and save, with raw bytes as `Vec<u8>`.
+The [canvas module specification](../../docs/architecture/modules/canvas.md#shared-snapshot) requires `CanvasSession` to hold `Arc<CanvasDocument>`, `shared_document()` to return a shared snapshot in O(1), node and edge fields to be shared ownership, raw bytes to be `Arc<[u8]>`, and edits to copy-on-write while a snapshot is alive. Today `document()` in `session.rs` returns a reference, and `app` clones the whole `CanvasDocument` to refresh views and save, with raw bytes as `Vec<u8>`.
 
 ## Current gap
 
@@ -24,7 +24,7 @@ Every view refresh or save of a large canvas deep-copies the whole graph and blo
 
 ## Related
 
-- [canvas module specification](../../docs/migration/modules/canvas.md#shared-snapshot)
+- [canvas module specification](../../docs/architecture/modules/canvas.md#shared-snapshot)
 - [canvas work order](../../docs/migration/tasks/canvas.md)
 - [remediation work order CV-6](../../docs/migration/tasks/remediation.md#cv-6)
 - [document.rs](../../crates/canvas/src/document.rs)

@@ -4,7 +4,7 @@ Module: canvas
 
 ## Background
 
-`canvas` round-trips legacy canvas files in place. To avoid changing the number shape of `serde_json`'s `to_value` across the whole workspace, `crates/canvas/Cargo.toml` enables only `preserve_order`, not `arbitrary_precision`. The [canvas module specification](../../docs/migration/modules/canvas.md#number-representation) defines the compatibility baseline as the values JavaScript reads: enable `float_roundtrip` so decimals round correctly per IEEE 754, integers beyond `u64` round to `f64`, `-0` is written as `-0.0`, overflow literals such as `1e400` make the whole file return a `Json` error, and `1e-400` becomes `0.0`.
+`canvas` round-trips legacy canvas files in place. To avoid changing the number shape of `serde_json`'s `to_value` across the whole workspace, `crates/canvas/Cargo.toml` enables only `preserve_order`, not `arbitrary_precision`. The [canvas module specification](../../docs/architecture/modules/canvas.md#number-representation) defines the compatibility baseline as the values JavaScript reads: enable `float_roundtrip` so decimals round correctly per IEEE 754, integers beyond `u64` round to `f64`, `-0` is written as `-0.0`, overflow literals such as `1e400` make the whole file return a `Json` error, and `1e-400` becomes `0.0`.
 
 ## Current gap
 
@@ -24,7 +24,7 @@ Coordinates, sizes or custom node data in a legacy canvas change precision or re
 
 ## Related
 
-- [canvas module specification](../../docs/migration/modules/canvas.md#number-representation)
+- [canvas module specification](../../docs/architecture/modules/canvas.md#number-representation)
 - [canvas work order](../../docs/migration/tasks/canvas.md)
 - [remediation work order CV-2](../../docs/migration/tasks/remediation.md#cv-2)
 - [canvas manifest](../../crates/canvas/Cargo.toml)

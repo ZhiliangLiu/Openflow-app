@@ -4,7 +4,7 @@ Module: agent
 
 ## Background
 
-In the old version, runs are driven by the turn loop of `@earendil-works/pi-agent-core` 0.85.1 (`master:apps/server/package.json`; the loop is in that package's `dist/agent-loop.js`): after each turn it re-reads the interjection queue, keeps requesting the model while interjections remain, and only then takes follow-up messages; when there are none, the run ends. The [agent module specification](../../docs/migration/modules/agent.md#queues-and-cancellation) states that new messages during a run enter `steering` or `followUp`: `steering` is injected before the next model request, and `followUp` is submitted when the current loop would otherwise end; after cancellation, messages not yet taken are retained by the session and the caller can still retrieve them by the original run ID.
+In the old version, runs are driven by the turn loop of `@earendil-works/pi-agent-core` 0.85.1 (`master:apps/server/package.json`; the loop is in that package's `dist/agent-loop.js`): after each turn it re-reads the interjection queue, keeps requesting the model while interjections remain, and only then takes follow-up messages; when there are none, the run ends. The [agent module specification](../../docs/architecture/modules/agent.md#queues-and-cancellation) states that new messages during a run enter `steering` or `followUp`: `steering` is injected before the next model request, and `followUp` is submitted when the current loop would otherwise end; after cancellation, messages not yet taken are retained by the session and the caller can still retrieve them by the original run ID.
 
 The current implementation in `crates/agent/src/runtime.rs` decides "message accepted" and "will the run still take from the queue" separately:
 
@@ -36,8 +36,8 @@ Messages the user interjects at the end of an answer, sends at the instant a run
 
 ## Related
 
-- [agent module specification: queues and cancellation](../../docs/migration/modules/agent.md#queues-and-cancellation)
-- [agent module specification: one conversation turn](../../docs/migration/modules/agent.md#one-conversation-turn)
+- [agent module specification: queues and cancellation](../../docs/architecture/modules/agent.md#queues-and-cancellation)
+- [agent module specification: one conversation turn](../../docs/architecture/modules/agent.md#one-conversation-turn)
 - [agent work order AGX-9](../../docs/migration/tasks/agent.md#agx-9-turn-loop-and-runtime)
 - [Run snapshot and event resubscription lack concurrency cases](agent-event-resubscribe-coverage.md)
 - `crates/agent/src/runtime.rs`

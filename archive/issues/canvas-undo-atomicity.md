@@ -4,7 +4,7 @@ Module: canvas
 
 ## Background
 
-The [canvas module specification](../../docs/migration/modules/canvas.md#commands-and-undo) requires `undo` and `redo` to pre-check all operations in the top history record first, and to apply only if the pre-check passes; on failure they return `HistoryConflict` and keep the document, both stacks and the revision unchanged. `CanvasSession::content_revision()` is public, for `app`'s view cache and the `expected_content_revision` of copy commands. `undo` and `redo` in `crates/canvas/src/session.rs` return `Option<CanvasChange>`, and `content_revision` is `pub(crate)`.
+The [canvas module specification](../../docs/architecture/modules/canvas.md#commands-and-undo) requires `undo` and `redo` to pre-check all operations in the top history record first, and to apply only if the pre-check passes; on failure they return `HistoryConflict` and keep the document, both stacks and the revision unchanged. `CanvasSession::content_revision()` is public, for `app`'s view cache and the `expected_content_revision` of copy commands. `undo` and `redo` in `crates/canvas/src/session.rs` return `Option<CanvasChange>`, and `content_revision` is `pub(crate)`.
 
 ## Current gap
 
@@ -25,7 +25,7 @@ When history and the document are out of sync (for example, leftover records aft
 
 ## Related
 
-- [canvas module specification](../../docs/migration/modules/canvas.md#commands-and-undo)
+- [canvas module specification](../../docs/architecture/modules/canvas.md#commands-and-undo)
 - [canvas work order](../../docs/migration/tasks/canvas.md)
 - [remediation work order CV-1](../../docs/migration/tasks/remediation.md#cv-1)
 - [session.rs](../../crates/canvas/src/session.rs)

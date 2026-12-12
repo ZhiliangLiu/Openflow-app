@@ -28,7 +28,7 @@ Nodes in legacy projects that use multi-reference video cannot submit; users see
 
 ## Related
 
-- [providers module specification](../../docs/migration/modules/providers.md)
+- [providers module specification](../../docs/architecture/modules/providers.md)
 - [providers work order](../../docs/migration/tasks/providers.md)
 - [remediation work order PRV-1](../../docs/migration/tasks/remediation.md#prv-1)
 - [remediation work order PRV-3](../../docs/migration/tasks/remediation.md#prv-3)

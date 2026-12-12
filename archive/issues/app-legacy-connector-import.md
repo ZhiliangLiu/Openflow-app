@@ -17,13 +17,13 @@ Legacy users' connector configuration loses visibility and must be re-entered by
 
 ## Suggested next steps
 
-1. Per [legacy connector settings import](../../docs/migration/modules/app.md#legacy-connector-settings-import), implemented by [remediation `APP-9`](../../docs/migration/tasks/remediation.md#app-9), depending on `McpImportOutcome` from [`CN-2`](../../docs/migration/tasks/remediation.md#cn-2).
+1. Per [legacy connector settings import](../../docs/architecture/modules/app.md#legacy-connector-settings-import), implemented by [remediation `APP-9`](../../docs/migration/tasks/remediation.md#app-9), depending on `McpImportOutcome` from [`CN-2`](../../docs/migration/tasks/remediation.md#cn-2).
 2. Closing condition: `cargo test -p app --locked --test connectors_integration imports_legacy_settings_with_report` passes with redacted legacy settings fixtures, and the legacy keys are still preserved as-is after the import.
 
 ## Related
 
-- [app module specification](../../docs/migration/modules/app.md#legacy-connector-settings-import)
-- [connectors module specification](../../docs/migration/modules/connectors.md#mcp-client)
+- [app module specification](../../docs/architecture/modules/app.md#legacy-connector-settings-import)
+- [connectors module specification](../../docs/architecture/modules/connectors.md#mcp-client)
 - [connectors work order](../../docs/migration/tasks/connectors.md#t7-application-assembly-and-headless-acceptance)
 - [remediation APP-9](../../docs/migration/tasks/remediation.md#app-9)
 - [connectors-mcp-host-contract](connectors-mcp-host-contract.md)

@@ -4,7 +4,7 @@ Module: logging
 
 ## Background
 
-The module specification requires the filter rule priority to be a valid `OPENFLOW_LOG`, then `LogConfig::with_filter`, then defaults; while the environment variable is in effect, `set_filter` returns `FilterPinned`; an invalid environment variable is ignored and reported; see [filter rule precedence](../../docs/migration/modules/logging.md#filter-rule-precedence). The old version had no filter settings.
+The module specification requires the filter rule priority to be a valid `OPENFLOW_LOG`, then `LogConfig::with_filter`, then defaults; while the environment variable is in effect, `set_filter` returns `FilterPinned`; an invalid environment variable is ignored and reported; see [filter rule precedence](../../docs/architecture/modules/logging.md#filter-rule-precedence). The old version had no filter settings.
 
 ## Current gap
 
@@ -24,7 +24,7 @@ A typo in the environment variable makes the app run with no logging; rules pinn
 
 ## Related
 
-- [logging module specification › filter rule precedence](../../docs/migration/modules/logging.md#filter-rule-precedence)
+- [logging module specification › filter rule precedence](../../docs/architecture/modules/logging.md#filter-rule-precedence)
 - [logging work order](../../docs/migration/tasks/logging.md)
 - Fix tasks: [LOG-1](../../docs/migration/tasks/remediation.md#log-1), [LOG-3](../../docs/migration/tasks/remediation.md#log-3)
 - [Initialization implementation](../../crates/logging/src/handle.rs)

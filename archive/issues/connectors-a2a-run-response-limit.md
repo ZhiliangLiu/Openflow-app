@@ -18,12 +18,12 @@ A malicious or misbehaving remote can make the app process allocate huge memory 
 
 ## Suggested next steps
 
-1. Per [bounded transport](../../docs/migration/modules/connectors.md#bounded-transport), implement `BoundedA2aTransport` in `crates/connectors/src/a2a.rs`, implemented by [remediation `CN-4`](../../docs/migration/tasks/remediation.md#cn-4).
+1. Per [bounded transport](../../docs/architecture/modules/connectors.md#bounded-transport), implement `BoundedA2aTransport` in `crates/connectors/src/a2a.rs`, implemented by [remediation `CN-4`](../../docs/migration/tasks/remediation.md#cn-4).
 2. Closing condition: `cargo test -p connectors --locked --test a2a` passes `rejects_oversized_response_and_event`, asserting that after exceeding the limit `GetTask` is issued only once and the user message is sent only once.
 
 ## Related
 
-- [connectors module specification](../../docs/migration/modules/connectors.md#a2a-remote-teams)
+- [connectors module specification](../../docs/architecture/modules/connectors.md#a2a-remote-teams)
 - [connectors work order](../../docs/migration/tasks/connectors.md#t4-implement-the-a2a-remote-team-client)
 - [remediation CN-4](../../docs/migration/tasks/remediation.md#cn-4)
 - `crates/connectors/src/a2a.rs`

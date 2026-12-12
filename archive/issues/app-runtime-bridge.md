@@ -18,12 +18,12 @@ When the desktop app calls these from the GPUI executor, opening, saving and edi
 
 ## Suggested next steps
 
-1. Rework per [runtime and canvas slots](../../docs/migration/modules/app.md#runtime-and-canvas-slots), implemented by [remediation `APP-2`](../../docs/migration/tasks/remediation.md#app-2); the scaffolding [`APP-1`](../../docs/migration/tasks/remediation.md#app-1) adds `with_runtime` first.
+1. Rework per [runtime and canvas slots](../../docs/architecture/modules/app.md#runtime-and-canvas-slots), implemented by [remediation `APP-2`](../../docs/migration/tasks/remediation.md#app-2); the scaffolding [`APP-1`](../../docs/migration/tasks/remediation.md#app-1) adds `with_runtime` first.
 2. Closing condition: `cargo test -p app --locked --test runtime_bridge` calls every async `AppHandle` method with `futures::executor::block_on` without panicking.
 
 ## Related
 
-- [app module specification](../../docs/migration/modules/app.md#runtime-and-canvas-slots)
+- [app module specification](../../docs/architecture/modules/app.md#runtime-and-canvas-slots)
 - [app work order](../../docs/migration/tasks/app.md)
 - [remediation APP-2](../../docs/migration/tasks/remediation.md#app-2)
 - [app-canvas-lock-latency](app-canvas-lock-latency.md)

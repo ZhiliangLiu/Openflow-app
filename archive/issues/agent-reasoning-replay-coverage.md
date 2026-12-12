@@ -26,7 +26,7 @@ Reasoning signatures or encrypted data may be replayed on the wrong connection, 
 
 ## Related
 
-- [agent module specification](../../docs/migration/modules/agent.md)
+- [agent module specification](../../docs/architecture/modules/agent.md)
 - [agent work order](../../docs/migration/tasks/agent.md)
 - `crates/agent/src/runtime.rs`
 - `crates/agent/src/session.rs`

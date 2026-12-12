@@ -4,7 +4,7 @@ Module: workspace
 
 ## Background
 
-`workspace` uses structural permits to make rename, copy and delete mutually exclusive for intersecting paths. `lock_structure` replaces existing path segments with the actual on-disk names through parent directory enumeration, but keeps the caller's spelling for a target leaf that does not exist yet. The [concurrency](../../docs/migration/modules/workspace.md#concurrency) section requires: a non-existent path segment is registered by "the identity of the deepest existing ancestor directory", and any two structural operations under the same ancestor that contain non-existent path segments are mutually exclusive.
+`workspace` uses structural permits to make rename, copy and delete mutually exclusive for intersecting paths. `lock_structure` replaces existing path segments with the actual on-disk names through parent directory enumeration, but keeps the caller's spelling for a target leaf that does not exist yet. The [concurrency](../../docs/architecture/modules/workspace.md#concurrency) section requires: a non-existent path segment is registered by "the identity of the deepest existing ancestor directory", and any two structural operations under the same ancestor that contain non-existent path segments are mutually exclusive.
 
 ## Current gap
 
@@ -22,7 +22,7 @@ Copy, rename or delete on the same directory entry may execute concurrently, byp
 
 ## Related
 
-- [workspace module specification](../../docs/migration/modules/workspace.md#concurrency)
+- [workspace module specification](../../docs/architecture/modules/workspace.md#concurrency)
 - [workspace work order](../../docs/migration/tasks/workspace.md)
 - [remediation work order WS-3](../../docs/migration/tasks/remediation.md#ws-3)
 - [Structural permit implementation](../../crates/workspace/src/access.rs)

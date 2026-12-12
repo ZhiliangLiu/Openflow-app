@@ -4,7 +4,7 @@ Module: logging
 
 ## Background
 
-The [migration specification](../../docs/migration/AGENTS.md#hard-constraints) requires `logging` to write log files and diagnostic bundles only inside the given log directory. The module specification fixes export to `<log directory>/exports/`, with a range of `from`, `to` and `run`, a record limit and a cancellation callback, and has `app` and `ui` reveal the result in the file manager; see [diagnostics export](../../docs/migration/modules/logging.md#diagnostics-export). The old version had no diagnostics export.
+The [migration specification](../../docs/migration/AGENTS.md#hard-constraints) requires `logging` to write log files and diagnostic bundles only inside the given log directory. The module specification fixes export to `<log directory>/exports/`, with a range of `from`, `to` and `run`, a record limit and a cancellation callback, and has `app` and `ui` reveal the result in the file manager; see [diagnostics export](../../docs/architecture/modules/logging.md#diagnostics-export). The old version had no diagnostics export.
 
 ## Current gap
 
@@ -28,7 +28,7 @@ A caller can make the logging module write outside the log directory, violating 
 
 ## Related
 
-- [logging module specification › diagnostics export](../../docs/migration/modules/logging.md#diagnostics-export)
+- [logging module specification › diagnostics export](../../docs/architecture/modules/logging.md#diagnostics-export)
 - [logging work order](../../docs/migration/tasks/logging.md)
 - Fix tasks: [LOG-1](../../docs/migration/tasks/remediation.md#log-1), [LOG-3](../../docs/migration/tasks/remediation.md#log-3), [LOG-5](../../docs/migration/tasks/remediation.md#log-5)
 - [Diagnostics export implementation](../../crates/logging/src/diagnostics.rs)

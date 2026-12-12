@@ -17,12 +17,12 @@ While an agent is active, this produces many pointless reads and revision compar
 
 ## Suggested next steps
 
-1. Per the watch scope rules in [project opening and locks](../../docs/migration/modules/app.md#project-opening-and-locks), implemented by [remediation `APP-4`](../../docs/migration/tasks/remediation.md#app-4).
+1. Per the watch scope rules in [project opening and locks](../../docs/architecture/modules/app.md#project-opening-and-locks), implemented by [remediation `APP-4`](../../docs/migration/tasks/remediation.md#app-4).
 2. Closing condition: `cargo test -p app --locked --test project_scope` asserts that `.agent` changes do not trigger canvas reads, paths differing in case are equivalent, and only a rescan refreshes everything.
 
 ## Related
 
-- [app module specification](../../docs/migration/modules/app.md#saving-and-conflicts)
+- [app module specification](../../docs/architecture/modules/app.md#saving-and-conflicts)
 - [app work order](../../docs/migration/tasks/app.md)
 - [remediation APP-4](../../docs/migration/tasks/remediation.md#app-4)
 - `crates/app/src/project.rs`

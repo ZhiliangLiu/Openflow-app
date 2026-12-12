@@ -23,7 +23,7 @@ If any code holding these locks panics (including copied upstream code or a defe
 
 ## Related
 
-- [agent module specification](../../docs/migration/modules/agent.md#concurrency-constraints)
+- [agent module specification](../../docs/architecture/modules/agent.md#concurrency-constraints)
 - [agent work order AGX-9](../../docs/migration/tasks/agent.md#agx-9-turn-loop-and-runtime)
 - [Rust conventions](../../crates/AGENTS.md#rust-coding-guidelines)
 - `crates/agent/src/runtime.rs`

@@ -4,7 +4,7 @@ Module: logging
 
 ## Background
 
-The `logs.project_id` column and `LogRecord::project_id()` already exist, and `project_id` in events and spans is written to that column. The module specification defines `LogQuery::with_project_id`; see [contract](../../docs/migration/modules/logging.md#public-interface).
+The `logs.project_id` column and `LogRecord::project_id()` already exist, and `project_id` in events and spans is written to that column. The module specification defines `LogQuery::with_project_id`; see [contract](../../docs/architecture/modules/logging.md#public-interface).
 
 ## Current gap
 
@@ -22,7 +22,7 @@ The log panel cannot show only the current project's logs; when multiple project
 
 ## Related
 
-- [logging module specification › contract](../../docs/migration/modules/logging.md#public-interface)
+- [logging module specification › contract](../../docs/architecture/modules/logging.md#public-interface)
 - [logging work order](../../docs/migration/tasks/logging.md)
 - Fix tasks: [LOG-1](../../docs/migration/tasks/remediation.md#log-1), [LOG-4](../../docs/migration/tasks/remediation.md#log-4)
 - [Query implementation](../../crates/logging/src/database.rs)

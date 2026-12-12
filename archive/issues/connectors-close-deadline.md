@@ -23,7 +23,7 @@ When the app exits or switches projects, multiple poorly behaved MCP servers can
 
 ## Related
 
-- [connectors module specification](../../docs/migration/modules/connectors.md#mcp-client)
+- [connectors module specification](../../docs/architecture/modules/connectors.md#mcp-client)
 - [connectors work order](../../docs/migration/tasks/connectors.md#t2-implement-mcp-connections-catalogs-and-calls)
 - [remediation CN-6](../../docs/migration/tasks/remediation.md#cn-6)
 - `crates/connectors/src/mcp.rs`

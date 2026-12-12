@@ -22,7 +22,7 @@ Project file watching, project export and `.agent` reads and writes would involv
 
 ## Related
 
-- [app module specification](../../docs/migration/modules/app.md#project-opening-and-locks)
+- [app module specification](../../docs/architecture/modules/app.md#project-opening-and-locks)
 - [app work order](../../docs/migration/tasks/app.md)
 - [remediation APP-4](../../docs/migration/tasks/remediation.md#app-4)
 - `crates/app/src/project.rs`

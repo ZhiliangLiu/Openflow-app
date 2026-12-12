@@ -22,7 +22,7 @@ Requirements such as "remind me in ten minutes" spoken by the user in a conversa
 
 ## Related
 
-- [agent module specification](../../docs/migration/modules/agent.md)
+- [agent module specification](../../docs/architecture/modules/agent.md)
 - [agent work order](../../docs/migration/tasks/agent.md)
 - [remediation work order AG-3](../../docs/migration/tasks/remediation.md#ag-3)
 - [remediation work order AG-7](../../docs/migration/tasks/remediation.md#ag-7)

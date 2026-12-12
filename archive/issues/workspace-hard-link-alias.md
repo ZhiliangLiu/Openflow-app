@@ -4,7 +4,7 @@ Module: workspace
 
 ## Background
 
-To avoid `unsafe` and platform FFI, `workspace` obtains the actual on-disk name through parent directory enumeration and `(device, inode)` identity matching (`actual_name_for_identity` in `crates/workspace/src/platform.rs`). Case and Unicode aliases map to the on-disk name; when the same inode has multiple hard links and the requested name is not the on-disk spelling, the corresponding directory entry cannot be determined. The [concurrency](../../docs/migration/modules/workspace.md#concurrency) section accepts this limitation: return the stable code `workspace.ambiguous_alias`, and have `app` retry with the on-disk spelling returned by `list`.
+To avoid `unsafe` and platform FFI, `workspace` obtains the actual on-disk name through parent directory enumeration and `(device, inode)` identity matching (`actual_name_for_identity` in `crates/workspace/src/platform.rs`). Case and Unicode aliases map to the on-disk name; when the same inode has multiple hard links and the requested name is not the on-disk spelling, the corresponding directory entry cannot be determined. The [concurrency](../../docs/architecture/modules/workspace.md#concurrency) section accepts this limitation: return the stable code `workspace.ambiguous_alias`, and have `app` retry with the on-disk spelling returned by `list`.
 
 ## Current gap
 
@@ -25,7 +25,7 @@ Users who use hard links get a misleading "filesystem not supported" message whe
 
 ## Related
 
-- [workspace module specification](../../docs/migration/modules/workspace.md#concurrency)
+- [workspace module specification](../../docs/architecture/modules/workspace.md#concurrency)
 - [workspace work order](../../docs/migration/tasks/workspace.md)
 - [remediation work order WS-6](../../docs/migration/tasks/remediation.md#ws-6)
 - [Platform name resolution](../../crates/workspace/src/platform.rs)

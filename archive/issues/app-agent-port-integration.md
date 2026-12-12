@@ -19,14 +19,14 @@ The old `master:apps/server/src/agent/bridge/canvas.ts` and `bridge/question.ts`
 
 ## Suggested next steps
 
-1. Prerequisites: (1) `agent`'s `ToolProvider`, `ModelResolver`, remote team ports and `close_session` are delivered (see the [agent specification](../../docs/migration/modules/agent.md)); (2) `app`'s runtime bridge and `CanvasSlot` are complete ([remediation `APP-2`](../../docs/migration/tasks/remediation.md#app-2)); (3) the scaffolding [`APP-1`](../../docs/migration/tasks/remediation.md#app-1) has declared `adapters/<port>.rs`; (4) task center I1 is complete.
+1. Prerequisites: (1) `agent`'s `ToolProvider`, `ModelResolver`, remote team ports and `close_session` are delivered (see the [agent specification](../../docs/architecture/modules/agent.md)); (2) `app`'s runtime bridge and `CanvasSlot` are complete ([remediation `APP-2`](../../docs/migration/tasks/remediation.md#app-2)); (3) the scaffolding [`APP-1`](../../docs/migration/tasks/remediation.md#app-1) has declared `adapters/<port>.rs`; (4) task center I1 is complete.
 2. Per the [app work order I2](../../docs/migration/tasks/app.md#i2-assemble-agent-sessions-and-tools), fill in the adapter files and write `tests/agent_integration.rs`.
 3. Closing condition: `cargo test -p app --locked --test agent_integration` passes, covering pre-start binding, cancellation, pending questions, canvas tools, save and reopen, subscription recovery and disk revision conflicts, and records the protocol coverage of the real `providers` text adapter.
 
 ## Related
 
-- [agent module specification](../../docs/migration/modules/agent.md)
-- [app module specification](../../docs/migration/modules/app.md)
+- [agent module specification](../../docs/architecture/modules/agent.md)
+- [app module specification](../../docs/architecture/modules/app.md)
 - [app work order](../../docs/migration/tasks/app.md)
 - [remediation APP-1](../../docs/migration/tasks/remediation.md#app-1)
 - [remediation APP-2](../../docs/migration/tasks/remediation.md#app-2)

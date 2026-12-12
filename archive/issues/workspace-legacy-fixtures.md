@@ -4,7 +4,7 @@ Module: workspace
 
 ## Background
 
-`master` does not track users' `settings.json` or project directories. `workspace`'s legacy-format tests use `crates/workspace/tests/fixtures/legacy-settings.json` and `legacy-project.zip`, both redacted samples synthesized from `master`'s `conf` format and project layout, and [acceptance](../../docs/migration/modules/workspace.md#acceptance-and-tests) is written against them.
+`master` does not track users' `settings.json` or project directories. `workspace`'s legacy-format tests use `crates/workspace/tests/fixtures/legacy-settings.json` and `legacy-project.zip`, both redacted samples synthesized from `master`'s `conf` format and project layout, and [acceptance](../../docs/architecture/modules/workspace.md#acceptance-and-tests) is written against them.
 
 ## Current gap
 
@@ -22,7 +22,7 @@ Real user settings or project bundles may contain shapes the synthetic fixtures 
 
 ## Related
 
-- [workspace module specification](../../docs/migration/modules/workspace.md#acceptance-and-tests)
+- [workspace module specification](../../docs/architecture/modules/workspace.md#acceptance-and-tests)
 - [workspace work order](../../docs/migration/tasks/workspace.md)
 - [remediation work order WS-10](../../docs/migration/tasks/remediation.md#ws-10)
 - [Legacy settings fixture](../../crates/workspace/tests/fixtures/legacy-settings.json)

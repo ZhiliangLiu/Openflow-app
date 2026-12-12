@@ -22,6 +22,6 @@ Providers that need POST polling, signing algorithms, query-parameter authentica
 
 ## Related
 
-- [providers module specification](../../docs/migration/modules/providers.md)
+- [providers module specification](../../docs/architecture/modules/providers.md)
 - [providers work order](../../docs/migration/tasks/providers.md)
 - [remediation work order PRV-4](../../docs/migration/tasks/remediation.md#prv-4)

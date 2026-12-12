@@ -28,7 +28,7 @@ When one line of a session file is corrupted, the user cannot view the existing 
 
 ## Related
 
-- [agent module specification](../../docs/migration/modules/agent.md)
+- [agent module specification](../../docs/architecture/modules/agent.md)
 - [agent work order](../../docs/migration/tasks/agent.md)
 - [remediation work order AG-4](../../docs/migration/tasks/remediation.md#ag-4)
 - [remediation work order AG-7](../../docs/migration/tasks/remediation.md#ag-7)

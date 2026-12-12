@@ -4,7 +4,7 @@ Module: agent
 
 ## Background
 
-The old retry was driven by Pi: a single wait was limited by `maxRetryDelayMs` (60000 by default in 0.85.1's `settings-manager.js`), and the run stopped waiting beyond that; only queued steering user messages woke the backoff (`wakeRetryForSteering` in `master:apps/server/src/agent/runtime/requests.ts`), after which Pi started a new request with the latest context including the steering message. Item 6 of the module specification's [one conversation turn](../../docs/migration/modules/agent.md#one-conversation-turn) states the native rule.
+The old retry was driven by Pi: a single wait was limited by `maxRetryDelayMs` (60000 by default in 0.85.1's `settings-manager.js`), and the run stopped waiting beyond that; only queued steering user messages woke the backoff (`wakeRetryForSteering` in `master:apps/server/src/agent/runtime/requests.ts`), after which Pi started a new request with the latest context including the steering message. Item 6 of the module specification's [one conversation turn](../../docs/architecture/modules/agent.md#one-conversation-turn) states the native rule.
 
 ## Current gap
 
@@ -22,7 +22,7 @@ A rate-limiting provider may leave the run unresponsive for a long time; after t
 
 ## Related
 
-- [agent module specification](../../docs/migration/modules/agent.md)
+- [agent module specification](../../docs/architecture/modules/agent.md)
 - [agent work order](../../docs/migration/tasks/agent.md)
 - [remediation work order AG-5](../../docs/migration/tasks/remediation.md#ag-5)
 - [agent-retry-fragment-persistence](agent-retry-fragment-persistence.md)

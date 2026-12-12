@@ -4,7 +4,7 @@ Module: workspace
 
 ## Background
 
-The [workspace module specification](../../docs/migration/modules/workspace.md#data-directory-asset-library-and-private-temporary-root) defines: `WorkspaceRoot::open_or_create`, `Workspace::create_private_directory`, `open_directory_root`, `read_limited`, `list_page` (`DirectoryPageRequest`, `DirectoryCursor`, `StaleCursor`), `PrivateTemporaryRoot` (including `sweep_abandoned`) and `prepare_deletion_expecting`. In the old version, creating the data directory, reading and writing the global asset library with paged retrieval, and the browser profile directory all relied on these interfaces from `app` and `connectors`. The existing `WorkspaceRoot::open` in `crates/workspace/src/` requires the directory to exist, has no paged enumeration and no private temporary root.
+The [workspace module specification](../../docs/architecture/modules/workspace.md#data-directory-asset-library-and-private-temporary-root) defines: `WorkspaceRoot::open_or_create`, `Workspace::create_private_directory`, `open_directory_root`, `read_limited`, `list_page` (`DirectoryPageRequest`, `DirectoryCursor`, `StaleCursor`), `PrivateTemporaryRoot` (including `sweep_abandoned`) and `prepare_deletion_expecting`. In the old version, creating the data directory, reading and writing the global asset library with paged retrieval, and the browser profile directory all relied on these interfaces from `app` and `connectors`. The existing `WorkspaceRoot::open` in `crates/workspace/src/` requires the directory to exist, has no paged enumeration and no private temporary root.
 
 ## Current gap
 
@@ -26,7 +26,7 @@ The [workspace module specification](../../docs/migration/modules/workspace.md#d
 
 ## Related
 
-- [workspace module specification](../../docs/migration/modules/workspace.md#data-directory-asset-library-and-private-temporary-root)
+- [workspace module specification](../../docs/architecture/modules/workspace.md#data-directory-asset-library-and-private-temporary-root)
 - [workspace work order](../../docs/migration/tasks/workspace.md)
 - [remediation work order WS-4](../../docs/migration/tasks/remediation.md#ws-4)
-- [connectors module specification](../../docs/migration/modules/connectors.md)
+- [connectors module specification](../../docs/architecture/modules/connectors.md)

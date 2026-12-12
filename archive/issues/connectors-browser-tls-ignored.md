@@ -22,7 +22,7 @@ HTTPS sites visited by the agent or user through the browser give no warning und
 
 ## Related
 
-- [connectors module specification](../../docs/migration/modules/connectors.md#browser-and-live-view)
+- [connectors module specification](../../docs/architecture/modules/connectors.md#browser-and-live-view)
 - [connectors work order](../../docs/migration/tasks/connectors.md#t5-browser-tools-and-live-view)
 - [remediation CN-1](../../docs/migration/tasks/remediation.md#cn-1)
 - `crates/connectors/src/browser.rs`

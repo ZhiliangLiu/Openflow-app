@@ -4,7 +4,7 @@ Module: workspace
 
 ## Background
 
-The old `conf` re-read the disk on every read and watched for external changes. The [workspace module specification](../../docs/migration/modules/workspace.md#settings-file-and-project-list) requires `SettingsStore::revision`, `set_if(expected, …)` and `watch` (`SettingsWatcher`, `SettingsChange::{Reloaded, ReloadFailed}`). The `connectors` approval digest and the `app` settings queue use `set_if` to combine the observed revision with a disk comparison into a single check. Today `settings.rs` has only `reload` and `set`, and external changes surface only as `Conflict` on the next write.
+The old `conf` re-read the disk on every read and watched for external changes. The [workspace module specification](../../docs/architecture/modules/workspace.md#settings-file-and-project-list) requires `SettingsStore::revision`, `set_if(expected, …)` and `watch` (`SettingsWatcher`, `SettingsChange::{Reloaded, ReloadFailed}`). The `connectors` approval digest and the `app` settings queue use `set_if` to combine the observed revision with a disk comparison into a single check. Today `settings.rs` has only `reload` and `set`, and external changes surface only as `Conflict` on the next write.
 
 ## Current gap
 
@@ -24,7 +24,7 @@ After the user edits `settings.json` externally, the interface shows old values 
 
 ## Related
 
-- [workspace module specification](../../docs/migration/modules/workspace.md#settings-file-and-project-list)
+- [workspace module specification](../../docs/architecture/modules/workspace.md#settings-file-and-project-list)
 - [workspace work order](../../docs/migration/tasks/workspace.md)
 - [remediation work order WS-7](../../docs/migration/tasks/remediation.md#ws-7)
 - [settings.rs](../../crates/workspace/src/settings.rs)

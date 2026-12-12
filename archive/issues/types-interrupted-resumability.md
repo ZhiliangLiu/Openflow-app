@@ -4,7 +4,7 @@ Module: types
 
 ## Background
 
-The old version's media task `snapshot` and `status` returned both `resumable` and a `result` with a reason for `interrupted`: when the task record does not exist, `resumable: false` (404); when recovery credentials are missing, 409 with an explanation that the provider task status must be confirmed first (`status`, `resumable` in `master:apps/server/src/utils/media/tasks.ts`). The module specification requires `Interrupted { task_id, resumable, error }`; see [task protocol](../../docs/migration/modules/types.md#task-protocol).
+The old version's media task `snapshot` and `status` returned both `resumable` and a `result` with a reason for `interrupted`: when the task record does not exist, `resumable: false` (404); when recovery credentials are missing, 409 with an explanation that the provider task status must be confirmed first (`status`, `resumable` in `master:apps/server/src/utils/media/tasks.ts`). The module specification requires `Interrupted { task_id, resumable, error }`; see [task protocol](../../docs/architecture/modules/types.md#task-protocol).
 
 ## Current gap
 
@@ -22,7 +22,7 @@ The `app` task center cannot distinguish a resumable interruption from one that 
 
 ## Related
 
-- [types module specification](../../docs/migration/modules/types.md#task-protocol)
+- [types module specification](../../docs/architecture/modules/types.md#task-protocol)
 - [types work order](../../docs/migration/tasks/types.md)
 - Fix task: [TYP-1](../../docs/migration/tasks/remediation.md#typ-1)
 - [Task protocol implementation](../../crates/types/src/task.rs)
