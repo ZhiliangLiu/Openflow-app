@@ -377,7 +377,7 @@ The event JSON has the form `{"revision":1,"id":"settings.save","kind":"click","
 | `set-status(node, label-key, cancellable)` | `permissions.node_status = true`; only during a node action; `label-key` must be an exact key in `i18n/en.json` |
 | `clear-status(node)` | `permissions.node_status = true`; only during a node action |
 
-`set-status` resolves `label-key` with an exact, case-sensitive lookup in `en.json`; it has no literal fallback. A value that is not a key in `en.json` returns `plugins.permission_denied` and no status is stored. Locale keys are limited to 128 Unicode characters, so a status key cannot exceed that; the runtime has no separate byte limit for this argument. The `label_key` field in `[[contributions.node_actions]]` is a different value and is limited to 1–128 ASCII bytes. Status text is localized at display time with the interface locale, then the base language, then `en`, so use fixed dictionary keys. Dynamic text such as a configuration value cannot be a status label.
+`set-status` resolves `label-key` with an exact, case-sensitive lookup in `en.json`; it has no literal fallback. A value that is not a key in `en.json` returns `plugins.permission_denied` and no status is stored. Locale keys are limited to 128 Unicode characters, so a status key cannot exceed that; the runtime has no separate byte limit for this argument. The `label_key` field in `[[contributions.node_actions]]` is a different value and is limited to 1–128 ASCII bytes. Status text is localized at display time with the interface locale, then the base language, then `en`, so use fixed dictionary keys. A status label is always a fixed `i18n/en.json` key in this release; configuration values and other dynamic text can never appear in it.
 
 A status with `cancellable = true` shows a cancel button on the node card. Cancelling revokes the host-side lease and interrupts the running call; the host then attempts to deliver `node-cancelled` for the same lease. Cancelling destroys the store and the action is not replayed, but the generation stays enabled: the next call creates a fresh store and runs `activate` again. Because the cancellation event arrives under a different call purpose, clear or change status only inside `invoke`, never inside `on-host-event`. Host calls attempted after cancellation return `plugins.cancelled` or `plugins.stale_handle`; treat both from `clear-status`, `read-input`, and `set-status` as a normal cancellation, return `Ok(())`, and do not issue another status call.
 
@@ -530,7 +530,7 @@ Field names are camelCase. A field that is not listed for a component in this ta
 | `variant` | `primary`, `secondary`, `danger` | `secondary` |
 | `disabled` | boolean | `false` |
 | `switch.value` | boolean | `false` |
-| `textInput.value` | string, at most 4096 characters | empty string |
+| `textInput.value` | string, at most 4096 characters (a stored configuration string is separately capped at 4096 bytes) | empty string |
 | `progress.value` | `null` or a finite number in `0.0..=1.0` | `null` |
 
 `labelKey`, `a11yKey`, and `placeholderKey` are non-empty strings of at most 4096 characters. `placeholderKey` is accepted but not displayed. The host resolves each key against the package localization for the interface locale, then the base language, then `en`. An unresolved key is displayed as literal text only when it contains a space or starts with an uppercase letter; any other unresolved `labelKey` or `a11yKey` prevents the settings page from displaying, and the host accepts `placeholderKey` but does not display a placeholder in this release. A literal fallback is not localized, as described in [Localization](#localization). Add every label and accessibility key to `i18n/en.json`. All text-bearing components (`heading`, `text`, `badge`, `callout`, `button`, `switch`, `textInput`) require `labelKey`. All interactive components (`button`, `switch`, `textInput`) require `a11yKey`. `column`, `row`, `divider`, and `progress` do not require either key.
@@ -549,6 +549,9 @@ Field names are camelCase. A field that is not listed for a component in this ta
 An empty container is valid. A tree may use any node as its root; a root `column` is the usual choice.
 
 The UI schema counts `labelKey`, `a11yKey`, `placeholderKey`, and `textInput.value` in Unicode characters, with a limit of 4096 characters. `placeholderKey` is not rendered in this release.
+
+Configuration strings have a separate byte limit. Each string field is at most 4096 UTF-8 bytes and the whole configuration object is at most 64 KiB; `set-config` rejects either violation with `plugins.invalid_package`. A `textInput` therefore accepts up to 4096 Unicode characters in the tree, but a string stored in configuration must also fit in 4096 bytes, so a non-ASCII value can reach the configuration cap first. The settingsPage example enforces this with `value.len() > 4096` before it stores the input and reports a `settings.error` callout instead of sending an oversized configuration.
+
 ### Events and Revisions
 
 The host owns revisions. The first accepted tree has revision 1 and every accepted `on-settings-event` response increments it by one. The guest receives the revision of the tree the event belongs to; it never chooses a revision and never needs to store one for validation, because the host drops events for older trees before calling the guest.
@@ -770,7 +773,7 @@ During development, either bump the patch version for each package or uninstall 
 | Faults before the generation latches | 3 within 10 minutes |
 | HTTP request and response | 2 MiB each |
 | UI JSON, nodes, depth | 256 KiB, 512 nodes, 16 levels |
-| Configuration object and strings | 64 KiB and 4096 bytes |
+| Configuration object and each string field | 64 KiB and 4096 UTF-8 bytes; a `textInput` may hold up to 4096 characters before the stricter configuration cap applies |
 
 Any call that traps, times out, or is cancelled destroys the store. While the generation remains usable, the next call creates a fresh store and runs `activate` again. Cancellation does not count as a fault. A generation faults permanently after three counted faults within ten minutes; until then it remains usable. Disabling and enabling the plugin, or upgrading it, starts a new generation with a fresh fault count. Calls are never replayed automatically.
 
