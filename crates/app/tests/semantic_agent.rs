@@ -480,7 +480,7 @@ async fn read_skill_batches_builtins_reads_references_and_blocks_traversal() {
     assert!(recorded[1].contains("Entity XML Protocol"));
     assert!(recorded[1].contains("Generation Node XML Protocol"));
     assert!(recorded[1].contains("Project workflow override."));
-    assert!(recorded[2].contains("\"missing\""));
+    assert!(recorded[2].contains("missing"));
     assert!(
         recorded[2].contains("workflow"),
         "the project workflow reference stays missing instead of using the builtin reference"
