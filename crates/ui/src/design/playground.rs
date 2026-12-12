@@ -12,6 +12,7 @@ use gpui_kit::component::menu::DropdownMenu as _;
 use gpui_kit::component::select::{Select, SelectEvent, SelectItem, SelectState};
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{Disableable as _, Icon, IndexPath, Selectable as _, Sizable as _, Size};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, ClickEvent, Context, ElementId, Entity, FocusHandle,
     Focusable as _, IntoElement, ParentElement as _, Render, RenderImage, SharedString,
@@ -1885,12 +1886,12 @@ impl ComponentGalleryView {
                             .child(caption("The feature card spans two columns.", cx)),
                     );
                 }
-                let mut scroller = HorizontalScroller::new("demo-horizontal-scroller")
+                let scroller = HorizontalScroller::new("demo-horizontal-scroller")
                     .item_width(px(160.))
-                    .children(strip_cards);
-                if p.feature_fade {
-                    scroller = scroller.fade_color(theme.home_background());
-                }
+                    .children(strip_cards)
+                    .when(p.feature_fade, |scroller| {
+                        scroller.fade_color(theme.home_background())
+                    });
                 v_flex()
                     .w_full()
                     .gap(theme.style.space.section_gap)
@@ -2550,30 +2551,27 @@ impl ComponentGalleryView {
                         .failed(p.stage_failed.then_some(p.stage_index)),
                 )
                 .into_any_element(),
-            StoryId::DropZone => {
-                let mut zone = DropZone::new("demo-drop-zone")
-                    .label("Drop image or video files")
-                    .accepts(vec![AssetType::Image, AssetType::Video])
-                    .child(
-                        Surface::new()
-                            .variant(SurfaceVariant::Card)
-                            .w(px(280.))
-                            .h(px(110.))
-                            .items_center()
-                            .justify_center()
-                            .child(caption("Drag files over this DropZone", cx)),
-                    );
-                if p.drop_zone_frameless {
-                    zone = zone
-                        .frameless()
+            StoryId::DropZone => DropZone::new("demo-drop-zone")
+                .label("Drop image or video files")
+                .accepts(vec![AssetType::Image, AssetType::Video])
+                .child(
+                    Surface::new()
+                        .variant(SurfaceVariant::Card)
+                        .w(px(280.))
+                        .h(px(110.))
+                        .items_center()
+                        .justify_center()
+                        .child(caption("Drag files over this DropZone", cx)),
+                )
+                .when(p.drop_zone_frameless, |zone| {
+                    zone.frameless()
                         .p(theme.style.space.panel_padding)
                         .rounded(theme.style.radius.md)
                         .bg(theme.colors.surface.panel)
                         .border(theme.style.border.width)
-                        .border_color(theme.colors.border.strong);
-                }
-                zone.into_any_element()
-            }
+                        .border_color(theme.colors.border.strong)
+                })
+                .into_any_element(),
             StoryId::Toast => {
                 let tone = p.toast_tone;
                 let autohide = p.toast_autohide;
