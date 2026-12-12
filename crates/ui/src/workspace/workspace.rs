@@ -3816,6 +3816,32 @@ impl WorkspaceShell {
             None => (None, 0),
         };
         let snapshot = self.app_state.read(cx).semantic_snapshot().cloned();
+        if let Some(snapshot) = snapshot.as_ref() {
+            let mut documents = BTreeMap::new();
+            let mut known_nodes = BTreeSet::new();
+            for row in snapshot.core().symbols() {
+                match row.category() {
+                    project_model::SymbolCategory::Document => {
+                        if let Some(text) = snapshot.core().text(row.file()) {
+                            documents.insert(row.file().to_owned(), text.to_owned());
+                        }
+                    }
+                    project_model::SymbolCategory::GenerationNode => {
+                        known_nodes.insert(row.root().as_str().to_owned());
+                    }
+                    _ => {}
+                }
+            }
+            self.creative_studio.update(cx, |panel, cx| {
+                panel.state_mut().script_canvas_index =
+                    app::CreativeWorkflowService::build_script_canvas_index(
+                        &documents,
+                        &known_nodes,
+                    );
+                cx.notify();
+            });
+        }
+        let from_document = document_path.is_some();
         let path = document_path.or_else(|| {
             snapshot.as_ref().and_then(|snapshot| {
                 snapshot
@@ -3827,6 +3853,18 @@ impl WorkspaceShell {
         });
         let Some(path) = path else {
             return;
+        };
+        let offset = if !from_document {
+            self.creative_studio
+                .read(cx)
+                .state()
+                .script_canvas_index
+                .anchors()
+                .iter()
+                .find(|anchor| anchor.doc_path == path)
+                .map_or(offset, |anchor| anchor.byte_range.start)
+        } else {
+            offset
         };
         self.creative_studio.update(cx, |panel, cx| {
             panel.state_mut().sync_from_script_cursor(&path, offset);
