@@ -44,11 +44,11 @@ Each type of surface has a fixed expressiveness tier. The tier decides which exp
 | E2 | 2 |
 | E3 | 3 |
 
-Expressive elements counted toward the budget: the `hero_wash()` background, an `accent_gradient()` button, generated graphics, a `Display` / `Hero` heading, a running celebration, a feature row or cross-column card, `accent_glow()` outer glow (the glow of active connections as a whole counts as one). The work itself (thumbnails, cover images, media, node category colors, generation result images) does not count.
+Expressive elements counted toward the budget: the `hero_wash()` background, an `accent_gradient()` button, generated graphics, a `Display` / `Hero` heading, a running celebration, a feature row or cross-column card, `accent_glow()` outer glow (the glow of active connections as a whole counts as one). The work itself (thumbnails, cover images, media, node category colors, generation result images) does not count. The solid `home_background()` is a page canvas, not an expressive background, and does not count.
 
 ### Expressiveness Tools
 
-All procedural tools are driven by theme tokens and adapt to palette, style, and appearance; curated E1/E3 showcase surfaces (`Welcome`, `CoverArt`, page-level `EmptyState`, and the AI empty banner) may additionally use pre-sized Light/Dark studio art from `resources/art/` (≤ 1 MiB total budget). `CoverArt`, page-level `EmptyState`, and the Welcome hero keep a `GenerativeArt` decode fallback underneath.
+All procedural tools are driven by theme tokens and adapt to palette, style, and appearance; curated E1/E3 showcase surfaces (`Welcome`, `CoverArt`, page-level `EmptyState`, and the AI empty banner) may additionally use pre-sized Light/Dark studio art from `resources/art/` (≤ 1 MiB total budget). `CoverArt`, page-level `EmptyState`, and the Welcome hero keep a `GenerativeArt` decode fallback underneath. The Welcome hero shows its studio arch uncropped at `4:3` and blends the artwork edges into the page canvas.
 
 | Tool | Token / API | Usage | GPUI basis |
 | --- | --- | --- | --- |
@@ -120,6 +120,7 @@ The custom palette import format requires exactly 30 tokens (`library/theme/src/
 | **NEW** `border.strong` | `border.default` mixed 35% toward `text.muted` | Interactive card hover border, switch off-state track border, segmented control track border |
 | **NEW** `border.hairline` | `text.primary` at Light 7% / Dark 8% opacity | Row dividers inside a surface, table header bottom line |
 | **NEW** `accent.glow` | `accent.default` at 14% opacity | Glow under active canvas connections, outer glow of selected nodes |
+| **NEW** `AppTheme::home_background() -> Hsla` | Solid `surface.canvas` mixed 65% toward `surface.panel` in Light; mixed 20% toward `surface.raised` in Dark | Populated Home page background; shell panels, node cards, and the workspace canvas keep `surface.panel`, `surface.node`, and `surface.canvas` |
 | **NEW** `surface.scrim_soft` | `surface.scrim` opacity × 0.6 | Non-blocking centered overlays such as the command palette and quick open |
 | **NEW** `status.danger_surface` | `status.danger` at Light 10% / Dark 16% opacity | Icon container of dangerous confirmations, fill of hold-to-confirm |
 | **NEW** category colors `category(Category)` | Fixed hue, saturation and lightness by appearance (table below) | Node types, asset types |
@@ -144,7 +145,7 @@ GPUI provides only linear gradients `linear_gradient(angle, from, to)` (`gpui-pr
 | Name | Definition | Where it appears |
 | --- | --- | --- |
 | **NEW** `AppTheme::cover_gradient(seed: u64)` | Picks two adjacent hues from the project ID hash (28°–44° apart), Light L 82%→72% S 45%, Dark L 30%→22% S 40%, angle 135° | Theme palette previews; `CoverArt` uses `curated_cover_gradient` ([CoverArt](COMPONENTS.md#coverart)) |
-| **NEW** `AppTheme::hero_wash()` | `accent.default` 8% → transparent, angle 160°; second layer `category(Language)` 6% → transparent, angle 220° | Welcome page, About brand card, AI assistant empty state ([BrandBackdrop](COMPONENTS.md#brandbackdrop)) |
+| **NEW** `AppTheme::hero_wash()` | `accent.default` 8% → transparent, angle 160°; second layer `category(Language)` 6% → transparent, angle 220° | About brand card, AI assistant empty state ([BrandBackdrop](COMPONENTS.md#brandbackdrop)) |
 
 ## Typography
 
@@ -213,7 +214,7 @@ Nesting rule: inner radius = max(0, outer radius − inner padding), rounded to 
 | `layout.page_padding_x` | 48 | Page left and right padding |
 | `layout.page_padding_bottom` | 40 | Page bottom padding |
 | `layout.section_gap` | 28 | Page section spacing |
-| `layout.reading_width` | 720 | Reading column: settings, form pages, Previz |
+| `layout.reading_width` | 720 | Reading column: settings, form pages, Previz; Home quick-start four- or two-column breakpoint |
 | `layout.wide_width` | 1080 | Wide column: projects, assets, plugins, home main column |
 | `layout.sidebar_width` | 232 | Default navigation sidebar width |
 | `layout.sidebar_min_width` / `sidebar_max_width` | 180 / 320 | Drag-to-resize bounds |
@@ -222,6 +223,8 @@ Nesting rule: inner radius = max(0, outer radius − inner padding), rounded to 
 | `layout.agent_panel_width` | 400 | Default AI sidebar width |
 | `layout.dialog_sm` / `dialog_md` / `dialog_lg` | 360 / 440 / 560 | Three dialog widths |
 | `layout.overlay_edge_margin` | 24 | Minimum distance between an overlay and the window edge |
+
+Sidebar groups use the component spacing token `space.section_gap` 12 / 16 above later titled groups; `layout.section_gap` 28 remains page-level only.
 
 ## Icons
 

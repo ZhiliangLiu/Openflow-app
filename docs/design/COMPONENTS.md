@@ -18,7 +18,7 @@ Shared components follow the shape of the gpui-kit component family: a `#[derive
 | Callbacks | Commands: `on_click(impl Fn(&ClickEvent, &mut Window, &mut App) + 'static)`; values: `on_change(impl Fn(&T, &mut Window, &mut App) + 'static)`; only `on_confirm` and `on_cancel` are allowed otherwise. Callbacks are stored as `Rc<dyn Fn…>` |
 | Theme | Read `cx.global::<AppTheme>()` only inside `render`. Colors, radii, spacing, fonts, shadows, and motion all come from `AppTheme` tokens; no literals, and no state colors composed outside the component |
 | State overlays | `hover` / `active` are set only by shared components. GPUI can set `hover` only once per element (`gpui-pre-0.3.15/src/elements/div.rs:866-871`), and callers must not stack another outside the shared component |
-| Style pass-through | Only layout containers (`Surface`, `PageScaffold`, `FormSection`) implement `Styled`, and only for size, outer margin, and flex; never to override colors |
+| Style pass-through | Only layout containers (`Surface`, `PageScaffold`, `FormSection`) and `DropZone` used frameless implement `Styled`, and only for size, outer margin, and flex; never to override colors, borders, or fills |
 | Motion | Read `style.motion` through `crate::motion` (see below) and declare reduced-motion behavior per channel; never construct a `Duration` directly |
 | Copy | Components take `SharedString` and never generate visible copy themselves; built-in component copy (such as DialogActions' "取消" (Cancel)) goes through `t!` |
 | Accessibility | Icon buttons and icon-only segmented items must be given an accessible name at construction |
@@ -190,7 +190,7 @@ Each component lists the tokens it reads, its states and motion, and the existin
 | Purpose | Hero area of E3 pages: home greeting, welcome page first step, empty project |
 | API | `HeroHeader::new(id, title).subtitle(…).art(Option<GenerativeArt>).wash(bool).child(…)` (`child` holds the input or primary action) |
 | Tokens | `TypographyRole::Display` or `Hero`; `hero_atmosphere()`; under Short height the title drops to `PageTitle` ([Page Layout · Height Classes](LAYOUT.md#height-classes)) |
-| Rules | One per screen; counts toward the expressive element budget ([Design Language · Expressiveness Tiers](DESIGN_LANGUAGE.md#expressiveness-tiers)); the first-reveal motion plays only the first time it appears in a session |
+| Rules | One per screen; counts toward the expressive element budget ([Design Language · Expressiveness Tiers](DESIGN_LANGUAGE.md#expressiveness-tiers)); the first-reveal motion plays only the first time it appears in a session. The Home greeting does not call `.wash(true)`; its E3 expression comes from the greeting and the page's `home_background()` |
 | Replaces | `home/home.rs` greeting area, `home/welcome.rs` title area |
 
 #### FilterBar and SelectionBar
@@ -236,8 +236,8 @@ Each component lists the tokens it reads, its states and motion, and the existin
 | Item | Content |
 | --- | --- |
 | Purpose | Feature rows that break the default grid (one large, four small) and horizontally scrolling rows |
-| API | `FeatureRow::new(id).feature(…).items(Vec<…>)`; `HorizontalScroller::new(id).item_width(px).children(…)` |
-| Implementation | `grid_cols(4)` + `col_span(2)` / `row_span(2)` (`gpui-pre-0.3.15/src/styled.rs:752`, `:836`, `:878`); 24-wide fade masks on both ends of horizontal rows (linear gradient to `surface.canvas`) |
+| API | `FeatureRow::new(id).feature(…).items(Vec<…>)`; `HorizontalScroller::new(id).item_width(px).fade_color(Hsla).children(…)` (**NEW** `.fade_color`) |
+| Implementation | `grid_cols(4)` + `col_span(2)` / `row_span(2)` (`gpui-pre-0.3.15/src/styled.rs:752`, `:836`, `:878`); 24-wide fade masks on both ends of horizontal rows. The fade color defaults to `surface.canvas`; `.fade_color(Hsla)` sets it to the containing surface, such as `AppTheme::home_background()` for the Compact Home row, so the masks disappear into the backdrop |
 | Rules | Appearance conditions in [Page Layout · Breaking the Default Grid](LAYOUT.md#breaking-the-default-grid); FeatureRow degrades to a regular grid under Compact |
 
 ### Buttons and Controls
@@ -344,7 +344,8 @@ Replaces: the text segmented control and accent color text buttons in `settings/
 | Item | Content |
 | --- | --- |
 | Purpose | Global sidebar, settings sidebar, workspace file panel top switch |
-| API | `AppSidebar::new(id).collapsed(bool).header(…).footer(…).section(NavSection)`; `NavItem::new(id, icon, label).count(usize).status(StatusTone).selected(bool).on_click(…)` |
+| API | `AppSidebar::new(id).collapsed(bool).header(…).footer(…).section(NavSection)`; `NavSection::new(id).title(…).item(…).hide_when_collapsed(bool)`; `NavItem::new(id, icon, label).count(usize).status(StatusTone).selected(bool).on_click(…)` |
+| Caption | A section title is `Caption` in `text.muted`, aligned to the row label text (row horizontal padding plus icon and gap). No extra gap precedes the first group; each later titled group has `space.section_gap` above it. The caption is hidden on the 52 rail, while `hide_when_collapsed` still controls the section itself. Captions do not restyle or re-indent rows. |
 | Implementation | Based on Kit `Sidebar` (`collapsible`, `collapsed`, `gpui-component-0.12.0/src/sidebar/mod.rs:276,282`), width tokens `layout.sidebar_width` / `rail_width` |
 | Motion | The selected background slides vertically with `MotionSpring::Move` between equal-height rows of the same `NavSection`. Between sections each indicator fades at its own row position. The icon rail uses the same indicator. Reduced Motion snaps the position and caps fades at `motion.fast`. Document tabs switch instantly. |
 | Replaces | `shell/root.rs:1087` sidebar assembly, `settings/shell_and_general.rs:1770-1802` hand-written settings sidebar |
@@ -449,10 +450,10 @@ Use for short state labels such as the workspace save indicator and the RunBar p
 | Item | Content |
 | --- | --- |
 | Purpose | Target highlight for external file and in-app drag and drop |
-| API | `DropZone::new(id).accepts(Vec<AssetType>).label(…).on_drop_paths(…).on_drop_assets(…).child(…)` |
-| Implementation | `drag_over::<ExternalPaths>` + `on_drop` (the existing form in `home/home.rs:688-691`); outer frame `border_dashed` (`gpui-pre-0.3.15/src/styled.rs:500`) |
-| Tokens | 2 px `accent.default` dashed border, `accent.subtle` background, centered `Caption` |
-| Rules | [Media Presentation · Drag and Drop](MEDIA.md#drag-and-drop), [Common Patterns · Drag and Drop](PATTERNS.md#drag-and-drop) |
+| API | `DropZone::new(id).accepts(Vec<AssetType>).label(…).on_drop_paths(…).on_drop_assets(…).frameless().child(…)` (**NEW** `.frameless()` and `Styled` for outer size, margin, and flex) |
+| Implementation | `drag_over::<ExternalPaths>` + `on_drop`; the default zone draws the outer frame with `border_dashed` (`gpui-pre-0.3.15/src/styled.rs:500`). `frameless()` suppresses the zone frame and background and applies the drag highlight to the wrapped child's one border and fill |
+| Tokens | Default: 2 px `accent.default` dashed border, `accent.subtle` background, centered `Caption`. Frameless: the child keeps one border; drag over sets an `accent.default` border and `accent.subtle` fill |
+| Rules | [Media Presentation · Drag and Drop](MEDIA.md#drag-and-drop), [Common Patterns · Drag and Drop](PATTERNS.md#drag-and-drop). The Home composer uses a frameless zone so it draws one border and keeps its focus shadow; the default rendering is unchanged |
 
 #### StageProgress
 
@@ -485,6 +486,7 @@ All components live in **NEW** `crates/ui/src/design/media/`. Rules are in [Medi
 | --- | --- |
 | Purpose | Every media frame: ratio, fit, neutral background, transparent checkerboard, loading / error states, badges |
 | API | `MediaFrame::new(id, source: MediaSource).fit(MediaFit::{Cover, Contain}).aspect(Option<f32>).focal(Option<Point<f32>>).badge(…).state(MediaState).corner_radius(Pixels).fill_container()`; `MediaState::{Loading, Ready, Broken, Missing, Unsupported(ext), TooLarge, NoPermission}` |
+| Rendering | The image, scrims, badges, and state overlays clip to the frame's actual measured bounds and resolved corner radius; a scrim never extends past the image or paints square corners |
 | Tokens | `media_backdrop()`, `media_checker()`, `radius.sm`; loading fade-in `motion.fast` |
 | Logic and tests | Unit-test the decode size steps, Cover / Contain target pixel calculation, and EXIF orientation as pure functions |
 | Replaces | `canvas/node_card.rs:433` `thumbnail`, the image area in `home/assets.rs:1160-1176`, the cover image in `home/projects.rs:800-820` |
@@ -568,7 +570,7 @@ All components live in **NEW** `crates/ui/src/design/media/`. Rules are in [Medi
 | --- | --- |
 | Purpose | Project card cover: shows the image when a cover exists; otherwise shows one of four curated light/dark JPEG covers over a `GenerativeArt` loading fallback |
 | API | `CoverArt::new(project_id: &str, name: SharedString).image(Option<ImageSource>).status(Option<StatusBadge>)` |
-| Rendering | `CoverArt` keeps a `4:3` frame; the curated asset is selected by `cover_art_path(seed, mode)` and cropped with `ObjectFit::Cover`; `GenerativeArt::new(cover_fallback_seed(seed)).tone(Soft)` (aligned to the curated cover's color family to prevent load-time color flash) stays underneath as the decode fallback; a bottom `cover_scrim()` protects the first-character monogram (`text.primary`, 88%) and a top `cover_top_scrim()` protects the status badge. The same project has the same seed in the project card, home "Continue creating", and recent opened |
+| Rendering | `CoverArt` keeps a `4:3` frame; the curated asset is selected by `cover_art_path(seed, mode)` and cropped with `ObjectFit::Cover`; `GenerativeArt::new(cover_fallback_seed(seed)).tone(Soft)` (aligned to the curated cover's color family to prevent load-time color flash) stays underneath as the decode fallback; a bottom `cover_scrim()` protects the first-character monogram (`text.primary`, 88%) and a top `cover_top_scrim()` protects the status badge. The cover image and both scrims clip to the actual frame bounds and resolved corner radius. The same project has the same seed in the project card, home "Continue creating", and recent opened |
 | Logic and tests | Unit-test the seed-to-cover-slot mapping and curated art asset registration: the same ID is stable, light and dark variants exist for every slot, and the 18 curated assets stay within 1 MiB |
 | Replaces | The cover area in `home/projects.rs:800-820` (`:817` folder icon placeholder) |
 
@@ -576,7 +578,7 @@ All components live in **NEW** `crates/ui/src/design/media/`. Rules are in [Medi
 
 | Item | Content |
 | --- | --- |
-| Purpose | At most one branded atmosphere per screen: welcome page, About brand card, AI assistant empty state |
+| Purpose | At most one branded atmosphere per screen: About brand card, AI assistant empty state |
 | API | `BrandBackdrop::new().child(…)` |
 | Rendering | `hero_atmosphere()` three-layer linear gradient plus an Arch & Rising Flow `canvas()` watermark, built once in prepaint and painted with `PathBuilder::stroke`; the arch scales to the available width and height, so it reads in both the tall AI sidebar and the short About card; static, not following the pointer |
 
@@ -627,7 +629,7 @@ All new tokens live in `library/theme/src/` and do not change the palette file f
 | `app_theme.rs` | `media_backdrop(MediaBackdrop) -> Background`, `enum MediaBackdrop { Dark, Light, Gray, Checker }`; `media_checker(size: f32) -> Background` | Fixed neutral values, independent of palette ([Media Presentation · Background](MEDIA.md#background-transparency-and-color)); the checkerboard uses `checkerboard` (`gpui-pre-0.3.15/src/color.rs:841`) |
 
 | `app_theme.rs` `Elevation` | `Overlay` | Reads `overlay_*` |
-| `app_theme.rs` `AppTheme` | `border_strong()`, `border_hairline()`, `accent_glow()`, `scrim_soft()`, `danger_surface()` | [Design Language · Derived Colors](DESIGN_LANGUAGE.md#derived-colors) |
+| `app_theme.rs` `AppTheme` | `border_strong()`, `border_hairline()`, `accent_glow()`, `scrim_soft()`, `danger_surface()`, `home_background() -> Hsla` | [Design Language · Derived Colors](DESIGN_LANGUAGE.md#derived-colors) |
 | `app_theme.rs` | `category(Category) -> Hsla`, `enum Category { Text, Language, Image, Video, Audio, Tool }` | Same as above |
 | `app_theme.rs` | `state_layer(base: Hsla, state: Interaction) -> Hsla`, `enum Interaction { Rest, Hover, Pressed, Selected, SelectedHover }` | Composites `state.*` onto the base with `composite_over` (`color.rs:4`) |
 | `app_theme.rs` | `focus_ring(placement: FocusRingPlacement, gap: Hsla) -> Vec<BoxShadow>`, `enum FocusRingPlacement { Outset, Inset }` | Outset: first a 2 px `gap` color ring, then a 2 px `border.focus` ring; Inset: a single 2 px inner shadow |

@@ -8,8 +8,8 @@ Each screen's composition archetype is in [Page Layout · Page Archetypes](LAYOU
 
 | Screen | Archetype | Tier | Personality source | Expressive elements (≤ cap) |
 | --- | --- | --- | --- | --- |
-| `home` | A Home | E3 / E2 / E1 | Greeting hero area + input; "继续创作" (Continue creating) cover feature row | HeroHeader (`hero_wash` + `Display`), FeatureRow, input focus glow |
-| `welcome` | H Wizard | E3 | Vivid generated graphic filling the right half + `Hero` title | GenerativeArt, `Hero` |
+| `home` | A Home | E3 / E2 / E1 | Greeting + input; "继续创作" (Continue creating) cover feature row | `Display` greeting, FeatureRow, input focus glow |
+| `welcome` | H Wizard | E3 | Single inset with centered text and an uncropped 4:3 studio arch + `Hero` title | Curated studio art, `Hero` |
 | `projects` | B Browse | E1 | First-screen "最近打开" (Recently opened) feature row, cover-led cards | FeatureRow |
 | `assets` | B Browse | E1 | Type count strip (category dots) + media-first grid, switchable equal-height rows | Type count strip |
 | `plugins` | B Browse | E1 | Standard header, deliberately plain | 0 |
@@ -26,6 +26,7 @@ Each screen's composition archetype is in [Page Layout · Page Archetypes](LAYOU
 | --- | --- |
 | Sidebar selection changes to `state.selected` background + `accent.text`, no longer a large saturated block; nav items and recently opened items align their icon column and text start to the same left edge | NavItem, AppSidebar |
 | The sidebar can collapse to a 52-wide icon rail, reachable by shortcut and command palette command, with persisted state | AppSidebar, `layout.rail_width` |
+| A section caption is muted `Caption` text aligned with the nav row labels; a later titled group is preceded by `space.section_gap`, and captions hide on the icon rail while rows keep their existing styling | NavSection, AppSidebar |
 | Add a circular avatar mark to the bottom workspace row, with the same padding as nav items | NavItem |
 | Settings pages and the main interface use the same sidebar component, settings sections have icons, and the top is a "返回" (Back) row | AppSidebar |
 | Buttons and menu items no longer show the pointing-hand cursor | Remove `design.rs:296` `clickable` |
@@ -41,16 +42,15 @@ Each screen's composition archetype is in [Page Layout · Page Archetypes](LAYOU
 
 | Goal | Component / token |
 | --- | --- |
-| Greeting area is an E3 hero area: greeting in `Display`, subline `Body` `text.secondary`, `hero_wash()` behind; the command palette button is vertically centered with the title line; under Short height the greeting drops to `PageTitle` | HeroHeader |
+| When at least one project is registered, Home paints its page with the solid `AppTheme::home_background()`; the shell panels and the workspace canvas keep their existing surfaces | `AppTheme::home_background()` |
+| Greeting area is an E3 hero area: greeting in `Display`, subline `Body` `text.secondary`, no `hero_wash()`; the command palette button is vertically centered with the title line; under Short height the greeting drops to `PageTitle` | HeroHeader |
 | Under the Composer add "试试：" (Try:) suggestion chips (3–4, click to fill); the bottom toolbar's attachment, project, and model controls share a height, and "开始创作" (Start creating) matches their height | Kit `Tag` as chips, `size_metrics` |
-| When the Composer is focused it is the only hero element on the screen: the stroke changes to `border.focus` plus an `accent.glow` outer glow | `accent_glow()` |
-| The four quick-start cards change to icon on top, title and one-line description below, description elided to one line, all four equal height | Surface Interactive, `category()` colored icons |
-| The first quick-start card spans two columns, the rest are small; the composition differs from "Continue creating" | `col_span(2)`, [Page Layout · Breaking the Default Grid](LAYOUT.md#breaking-the-default-grid) |
-| Continue creating is a feature row: recent project large cover spanning 2 × 2, three small cards on the right; with one project only the large card shows; under Compact it becomes a horizontally scrolling row | FeatureRow, CoverArt, HorizontalScroller |
-| The top of the activity column is a "开始使用" (Get started) checklist (connect model, create project, first generation), disappearing when all are done or dismissed; under Compact the activity column moves below the main column | [Common Patterns · First Run](PATTERNS.md#first-run-and-empty-projects) |
+| The Composer draws one border; focus keeps that border at `border.focus` and adds the composer focus shadow, and a file drag highlights the same border and background through a frameless `DropZone` with no second dashed ring | `composer_focus_shadow()`, `DropZone::frameless()` |
+| The four quick-start cards are equal: icon on top, title and one-line description below, description elided to one line, all four equal height. The grid uses four equal columns when the measured main column width is at least `layout.reading_width`, otherwise two; under Compact always two, and no card spans two columns | Surface Interactive, `category()` colored icons, `container_query` |
+| Continue creating sits below Quick start in the main column: recent project large cover spanning 2 × 2, three small cards on the right; with one project only the large card shows; under Compact it becomes a horizontally scrolling row whose fade color matches `home_background()` | FeatureRow, CoverArt, HorizontalScroller |
+| The activity column starts with the "开始使用" (Get started) checklist (connect model, create project, first generation), disappearing when all are done or dismissed. Assistant activity is its own bordered, padded panel that hugs its content, like the checklist, with a title and "全部 / 需处理" (All / Needs attention) filter header, inline empty state and actions, and rows; under Compact the activity column moves below the main column | Surface, EmptyState Inline, Row, SegmentedControl, [Common Patterns · First Run](PATTERNS.md#first-run-and-empty-projects) |
 | Attachments show as AttachmentChip, images with a 56 thumbnail | AttachmentChip |
-| Right activity column: when tasks and activity are empty, use an Inline empty state with actions ("新建项目" (New project), "打开示例" (Open sample)), not a large blank; hint cards become ordinary card faces + a 3 px color bar on the left | EmptyState Inline, Surface |
-| "全部 / 需处理" (All / Needs attention) uses SegmentedControl with a clearly distinguishable selection | SegmentedControl |
+| When the activity panel is empty, use an Inline empty state with actions ("新建项目" (New project), "打开示例" (Open sample)), not a large blank; hint cards become ordinary card faces + a 3 px color bar on the left | EmptyState Inline, Surface |
 | Blocks stagger in on first paint | First reveal pattern |
 
 ### `projects` Projects
@@ -71,10 +71,12 @@ Each screen's composition archetype is in [Page Layout · Page Archetypes](LAYOU
 
 | Goal | Component / token |
 | --- | --- |
-| Wizard archetype first step: content column on the left (Logo 48, `Hero` title, one sentence of value, New project Primary, Open folder Outline), Vivid generated graphic on the right half; under Compact the generated graphic recedes behind the content as a background | HeroHeader, GenerativeArt, `TypographyRole::Hero` |
-| Subsequent steps: connect a model provider (skippable) → create the first project or open a sample; one primary action per step, "跳过" (Skip) at the top right | [Page Layout · Wizard and Onboarding](LAYOUT.md#h-wizard-and-onboarding) |
+| Wizard archetype first step: a single inset with centered content (Logo 48, `Hero` title, one sentence of value, New project Primary, Open folder Outline). The 4:3 themed studio arch is shown uncropped inside the inset and blends into the page canvas at its edges; under Compact the artwork recedes behind the content. The inset clears the step toolbar above it by `space.section_gap` | `Surface` `Inset`, HeroHeader, curated studio art (`resources/art/welcome-*.jpg`), `TypographyRole::Hero` |
+| Subsequent steps: connect a model provider (skippable) → create the first project or open a sample; one primary action per step, "跳过" (Skip) as an Outline button at the top right | [Page Layout · Wizard and Onboarding](LAYOUT.md#h-wizard-and-onboarding), Outline `Button` |
 | When the sidebar already has recent projects, the welcome card's third action is "继续上次的项目" (Continue the last project) | NavItem data |
-| The language switch shares the baseline with the sidebar brand row, `Control` size | Kit `DropdownMenu` |
+| The language switch is an Outline dropdown labelled with the current language, uses `Control` size, and shares the top-right toolbar row with `Skip` | Kit `DropdownMenu`, Outline `Button` |
+
+The three steps, Skip and Back targets, language switching, and continue-last-project behavior are unchanged by the inset layout.
 
 ### `workspace` Workspace Shell
 
