@@ -286,10 +286,10 @@ mod tests {
             window.activate_window();
             window.render_frame(cx);
         });
+        window.run_until_parked();
         let render = |window: &mut VisualTestContext, present| {
             target.set(present);
             window.update(|window, cx| {
-                window.activate_window();
                 window.refresh();
                 window.render_frame(cx);
             });
