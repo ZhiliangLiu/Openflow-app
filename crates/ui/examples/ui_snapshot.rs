@@ -2256,6 +2256,9 @@ fn capture_all_snapshots(
             )?;
         }
         if !options.galleries.is_empty() {
+            let gallery_style = options
+                .style
+                .unwrap_or_else(|| cx.update(|cx| preferences.read(cx).theme_preference().style));
             cx.update(|cx| cx.set_reduce_motion(false));
             for spec in &options.galleries {
                 let (gallery_handle, gallery_view) = open_gallery_window(
@@ -2284,11 +2287,13 @@ fn capture_all_snapshots(
                     .map_err(|error| format!("failed to reactivate snapshot window: {error}"))?;
             }
             cx.update(|cx| cx.set_reduce_motion(true));
-            cx.update(|cx| {
-                preferences.update(cx, |preferences, cx| {
-                    preferences.set_theme_style(StyleTheme::Precision, cx);
-                });
-            });
+            apply_snapshot_mode(
+                &preferences,
+                *mode,
+                Some(gallery_style),
+                options.palette,
+                cx,
+            )?;
         }
     }
     for mode in &options.modes {
@@ -3288,10 +3293,24 @@ mod tests {
         }
         assert!(parse_palette("graphite,paper").is_err());
         assert!(parse_style("precision,tactile").is_err());
+        for flag in ["--palette", "--style"] {
+            assert!(
+                parse_arguments(["--out".to_owned(), "/tmp/out".to_owned(), flag.to_owned(),])
+                    .is_err()
+            );
+            assert!(
+                parse_arguments([
+                    "--out".to_owned(),
+                    "/tmp/out".to_owned(),
+                    format!("{flag}="),
+                ])
+                .is_err()
+            );
+        }
     }
 
     #[test]
-    fn keeps_home_activity_route_opt_in() {
+    fn keeps_home_activity_route_opt_in_and_ordered() {
         assert!(
             !default_routes()
                 .iter()
@@ -3301,13 +3320,20 @@ mod tests {
             "--out".to_owned(),
             "/tmp/out".to_owned(),
             "--routes".to_owned(),
-            "home-activity".to_owned(),
+            "home-activity,welcome,home".to_owned(),
             "--overlays".to_owned(),
             "none".to_owned(),
         ]);
         assert!(parsed.is_ok());
         if let Ok(options) = parsed {
-            assert_eq!(options.routes.len(), 1);
+            assert_eq!(
+                options
+                    .routes
+                    .iter()
+                    .map(|spec| spec.slug)
+                    .collect::<Vec<_>>(),
+                vec!["home-activity", "welcome", "home"]
+            );
             if let Some(spec) = options.routes.first() {
                 assert_eq!(spec.slug, "home-activity");
                 assert_eq!(spec.route, Route::Home);
