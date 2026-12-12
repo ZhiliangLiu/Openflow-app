@@ -4,8 +4,8 @@ use gpui_kit::component::{Disableable, Icon, IconName, Selectable, Sizable, Size
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, ClickEvent, Div, ElementId, FocusHandle, FontWeight, InteractiveElement as _,
-    IntoElement, ParentElement as _, Pixels, RenderOnce, SharedString, Styled as _, TextAlign,
-    Window, div,
+    IntoElement, ParentElement as _, Pixels, RenderOnce, SharedString, Styled as _,
+    TestSupportExt as _, TextAlign, Window, div,
 };
 use theme::{AppTheme, TypographyRole};
 
@@ -230,14 +230,16 @@ fn column_align_text(align: ColumnAlign) -> TextAlign {
 fn cell_box(
     width: ColumnWidth,
     align: ColumnAlign,
-    pad_x: Pixels,
+    inset_left: Pixels,
+    inset_right: Pixels,
     content: impl IntoElement,
 ) -> Div {
     let width = width.normalized();
     let mut cell = div()
         .flex()
         .items_center()
-        .px(pad_x)
+        .pl(inset_left)
+        .pr(inset_right)
         .text_align(column_align_text(align));
     cell = match width {
         ColumnWidth::Fixed(width) => cell.w(width).flex_shrink_0(),
@@ -249,6 +251,30 @@ fn cell_box(
         ColumnAlign::End => cell.justify_end(),
     };
     cell.child(content)
+}
+
+fn header_divider_edges(flush: bool, theme: &AppTheme) -> (Pixels, Pixels) {
+    let width = theme.style.border.width;
+    (if flush { width } else { Pixels::ZERO }, width)
+}
+
+fn column_insets(
+    index: usize,
+    count: usize,
+    chevron_gutter: bool,
+    inset: Pixels,
+) -> (Pixels, Pixels) {
+    let left = if index == 0 && !chevron_gutter {
+        inset
+    } else {
+        Pixels::ZERO
+    };
+    let right = if index + 1 == count {
+        inset
+    } else {
+        Pixels::ZERO
+    };
+    (left, right)
 }
 
 fn chevron_gutter(metrics: theme::SizeMetrics, expanded: Option<bool>) -> Div {
@@ -280,42 +306,60 @@ impl RenderOnce for SimpleTable {
         let metrics = theme.style.size_metrics(size);
         let flush = self.flush;
         let row_count = self.rows.len();
-        let pad_x = if flush {
+        let inset = if flush {
             theme.style.space.panel_padding
         } else {
             metrics.gap
         };
         let columns = self.columns;
+        let column_count = columns.len();
         let any_expandable = reserves_chevron_gutter(&self.rows);
         let is_empty = self.rows.is_empty();
         let empty = self.empty;
         let mut focus_targets: Vec<(FocusHandle, bool)> = Vec::new();
         let mut rendered_rows = Vec::new();
+        let (header_top, header_bottom) = header_divider_edges(flush, &theme);
 
         let header = h_flex()
             .h(metrics.table_row_height)
             .gap(metrics.gap)
             .bg(theme.colors.surface.sunken)
-            .border_b(theme.style.border.width)
+            .border_t(header_top)
+            .border_b(header_bottom)
             .border_color(theme.border_hairline())
             .when(any_expandable, |header| {
-                header.child(div().w(metrics.icon).flex_shrink_0())
+                header.child(
+                    div()
+                        .id(ElementId::Name(
+                            format!("{}-header-chevron", self.id).into(),
+                        ))
+                        .w(metrics.icon)
+                        .flex_shrink_0()
+                        .ml(inset)
+                        .test_support(),
+                )
             })
-            .children(columns.iter().map(|column| {
+            .children(columns.iter().enumerate().map(|(index, column)| {
+                let (left, right) = column_insets(index, column_count, any_expandable, inset);
                 cell_box(
                     column.width,
                     column.align,
-                    pad_x,
+                    left,
+                    right,
                     styled_text(div(), TypographyRole::Caption, size, cx)
+                        .id(ElementId::from((column.key.clone(), "label")))
                         .text_color(theme.colors.text.secondary)
                         .truncate()
-                        .child(column.title.clone()),
+                        .child(column.title.clone())
+                        .test_support(),
                 )
                 .id(column.key.clone())
+                .test_support()
             }));
 
         for (row_index, row) in self.rows.into_iter().enumerate() {
             let last_row = row_index + 1 == row_count;
+            let row_id = row.id.clone();
             let handle = window
                 .use_keyed_state(
                     ElementId::Name(format!("{}-table-focus-{}", self.id, row.id).into()),
@@ -349,12 +393,13 @@ impl RenderOnce for SimpleTable {
                         .truncate()
                         .child(MISSING_CELL),
                 };
-                cell_elements.push(cell_box(width, align, pad_x, content));
+                let (left, right) = column_insets(index, column_count, any_expandable, inset);
+                cell_elements.push(cell_box(width, align, left, right, content));
             }
 
             let detail = row.expanded;
             let expandable = row.expandable;
-            let row_element = Row::new(row.id.clone())
+            let row_element = Row::new(row_id.clone())
                 .selected(row.selected)
                 .disabled(row.disabled)
                 .region_focused(self.region_focused)
@@ -363,10 +408,14 @@ impl RenderOnce for SimpleTable {
                     row.on_click(move |event, window, cx| (handler.as_ref())(event, window, cx))
                 })
                 .when(any_expandable, |row| {
-                    row.leading(chevron_gutter(
-                        metrics,
-                        expandable.then_some(detail.is_some()),
-                    ))
+                    row.leading(
+                        chevron_gutter(metrics, expandable.then_some(detail.is_some()))
+                            .id(ElementId::Name(
+                                format!("{}-chevron-{}", self.id, row_id).into(),
+                            ))
+                            .ml(inset)
+                            .test_support(),
+                    )
                 })
                 .children(cell_elements);
 
@@ -439,6 +488,7 @@ impl RenderOnce for SimpleTable {
                 })
             })
             .children(rendered_rows)
+            .test_support()
     }
 }
 
@@ -449,25 +499,48 @@ mod tests {
     use super::ColumnWidth;
     use super::reserves_chevron_gutter;
     use super::{
-        ColumnAlign, SIMPLE_TABLE_ROW_LIMIT, SimpleTable, TableColumn, TableRow,
-        exceeds_simple_table_limit,
+        ColumnAlign, SIMPLE_TABLE_ROW_LIMIT, SimpleTable, TableColumn, TableRow, column_insets,
+        exceeds_simple_table_limit, header_divider_edges,
     };
     use gpui_kit::component::v_flex;
     use gpui_kit::px;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
-        App, Context, IntoElement, ParentElement as _, Render, Styled as _, TestAppContext, Window,
+        App, Context, ElementId, IntoElement, ParentElement as _, Pixels, Render, Styled as _,
+        TestAppContext, Window,
     };
     use std::cell::Cell;
     use std::rc::Rc;
-    use theme::{ThemePreference, ThemeRegistry};
+    use theme::{AppTheme, ThemePreference, ThemeRegistry};
+
+    fn theme() -> AppTheme {
+        ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None)
+    }
 
     fn install_theme(cx: &mut App) {
         gpui_kit::init(cx);
-        theme::install(
-            ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None),
-            cx,
-        );
+        theme::install(theme(), cx);
+    }
+
+    struct TableGeometryHost {
+        flush: bool,
+        expandable: bool,
+    }
+
+    impl Render for TableGeometryHost {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let mut row = TableRow::new("row").cell("Alpha").cell("one");
+            if self.expandable {
+                row = row.expandable(true);
+            }
+            v_flex().w(px(600.)).child(
+                SimpleTable::new("geometry")
+                    .flush(self.flush)
+                    .column(TableColumn::new("name", "Name"))
+                    .column(TableColumn::new("kind", "Kind").align(ColumnAlign::End))
+                    .row(row),
+            )
+        }
     }
 
     struct TableHost {
@@ -551,6 +624,80 @@ mod tests {
     fn large_collections_select_virtual_table_at_call_site() {
         assert!(!exceeds_simple_table_limit(SIMPLE_TABLE_ROW_LIMIT));
         assert!(exceeds_simple_table_limit(SIMPLE_TABLE_ROW_LIMIT + 1));
+    }
+
+    #[test]
+    fn flush_table_header_adds_a_top_divider() {
+        let theme = theme();
+        let width = theme.style.border.width;
+        assert_eq!(header_divider_edges(true, &theme), (width, width));
+        assert_eq!(header_divider_edges(false, &theme), (Pixels::ZERO, width));
+    }
+
+    #[test]
+    fn only_outer_columns_receive_the_alignment_inset() {
+        let inset = px(12.);
+        assert_eq!(column_insets(0, 3, false, inset), (inset, Pixels::ZERO));
+        assert_eq!(
+            column_insets(1, 3, false, inset),
+            (Pixels::ZERO, Pixels::ZERO)
+        );
+        assert_eq!(column_insets(2, 3, false, inset), (Pixels::ZERO, inset));
+        assert_eq!(
+            column_insets(0, 3, true, inset),
+            (Pixels::ZERO, Pixels::ZERO)
+        );
+        assert_eq!(column_insets(0, 1, false, inset), (inset, inset));
+    }
+
+    #[gpui_kit::test]
+    fn flush_table_pads_the_header_from_the_card_edge(cx: &mut TestAppContext) {
+        cx.update(install_theme);
+        let theme = theme();
+        let (_, window) = cx.add_window_view(|_, _| TableGeometryHost {
+            flush: true,
+            expandable: false,
+        });
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            let table = window.find("geometry").bounds();
+            let first_label = window
+                .find(ElementId::from((ElementId::from("name"), "label")))
+                .bounds();
+            let last_label = window
+                .find(ElementId::from((ElementId::from("kind"), "label")))
+                .bounds();
+            assert_eq!(
+                first_label.origin.x - table.origin.x,
+                theme.style.space.panel_padding
+            );
+            assert_eq!(
+                table.origin.x + table.size.width - last_label.origin.x - last_label.size.width,
+                theme.style.space.panel_padding
+            );
+        });
+    }
+
+    #[gpui_kit::test]
+    fn expandable_rows_share_the_header_chevron_inset(cx: &mut TestAppContext) {
+        cx.update(install_theme);
+        let theme = theme();
+        let (_, window) = cx.add_window_view(|_, _| TableGeometryHost {
+            flush: true,
+            expandable: true,
+        });
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            let table = window.find("geometry").bounds();
+            let header_chevron = window.find("geometry-header-chevron").bounds();
+            let row_chevron = window.find("geometry-chevron-row").bounds();
+            assert_eq!(
+                header_chevron.origin.x - table.origin.x,
+                theme.style.space.panel_padding
+            );
+            assert_eq!(header_chevron.origin.x, row_chevron.origin.x);
+            assert_eq!(header_chevron.size.width, row_chevron.size.width);
+        });
     }
 
     #[gpui_kit::test]

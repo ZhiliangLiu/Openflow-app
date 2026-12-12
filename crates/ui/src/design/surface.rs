@@ -1,9 +1,9 @@
 use gpui_kit::base::{Disableable, Selectable, StyledExt as _};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    AnyElement, App, ClickEvent, ElementId, Hsla, InteractiveElement as _, IntoElement,
-    ParentElement, Pixels, RenderOnce, Role, StatefulInteractiveElement as _, StyleRefinement,
-    Styled, TestSupportExt as _, Window, div,
+    AnyElement, App, ClickEvent, ElementId, Hsla, InteractiveElement as _, IntoElement, Overflow,
+    ParentElement, Pixels, Point, RenderOnce, Role, StatefulInteractiveElement as _,
+    StyleRefinement, Styled, TestSupportExt as _, Window, div,
 };
 use theme::{AppTheme, Elevation, FocusRingPlacement, Interaction};
 
@@ -87,17 +87,45 @@ impl RenderOnce for Surface {
             SurfaceShadow::Floating(elevation) => theme.floating_shadow(elevation),
         };
         let padding = self.padding.unwrap_or(theme.style.space.panel_padding);
-        div()
-            .flex()
-            .flex_col()
-            .p(padding)
-            .bg(surface.background)
-            .rounded(surface.radius)
-            .border(surface.border)
-            .border_color(surface.border_color)
-            .shadow(shadow)
-            .children(self.children)
-            .refine_style(&layout_style(self.style))
+        let clips = clips_surface_content(padding, &self.style);
+        let style = self.style;
+        if clips {
+            let outer = div()
+                .bg(surface.background)
+                .rounded(surface.radius)
+                .border(surface.border)
+                .border_color(surface.border_color)
+                .shadow(shadow)
+                .refine_style(&outer_layout_style(style.clone()));
+            #[cfg(test)]
+            let outer = outer.debug_selector(|| "surface-outer".into());
+            let inner = div()
+                .flex()
+                .flex_col()
+                .size_full()
+                .min_w_0()
+                .min_h_0()
+                .rounded(surface.radius)
+                .overflow_hidden()
+                .p(padding)
+                .children(self.children)
+                .refine_style(&inner_layout_style(style));
+            #[cfg(test)]
+            let inner = inner.debug_selector(|| "surface-inner".into());
+            outer.child(inner)
+        } else {
+            div()
+                .flex()
+                .flex_col()
+                .p(padding)
+                .bg(surface.background)
+                .rounded(surface.radius)
+                .border(surface.border)
+                .border_color(surface.border_color)
+                .shadow(shadow)
+                .children(self.children)
+                .refine_style(&layout_style(style))
+        }
     }
 }
 
@@ -186,41 +214,89 @@ impl RenderOnce for InteractiveSurface {
         };
         let enabled = !self.disabled;
         let clickable = self.on_click.is_some();
-        div()
-            .id(self.id)
-            .cursor_default()
-            .flex()
-            .flex_col()
-            .p(self.padding.unwrap_or(theme.style.space.panel_padding))
-            .bg(surface.background)
-            .rounded(surface.radius)
-            .border(border_width)
-            .border_color(border_color)
-            .shadow(shadow)
-            .when(enabled && clickable, |element| {
-                element
-                    .role(Role::Button)
-                    .tab_index(0)
-                    .focus_visible(move |style| style.shadow(focus_ring))
-                    .when(!window.last_input_was_keyboard(), |element| {
-                        element.hover(move |style| {
-                            style
-                                .bg(hover_bg)
-                                .border_color(hover_border)
-                                .shadow(hover_shadow)
+        let padding = self.padding.unwrap_or(theme.style.space.panel_padding);
+        let clips = clips_surface_content(padding, &self.style);
+        let style = self.style;
+        if clips {
+            let outer = div()
+                .id(self.id)
+                .cursor_default()
+                .bg(surface.background)
+                .rounded(surface.radius)
+                .border(border_width)
+                .border_color(border_color)
+                .shadow(shadow)
+                .when(enabled && clickable, |element| {
+                    element
+                        .role(Role::Button)
+                        .tab_index(0)
+                        .focus_visible(move |style| style.shadow(focus_ring))
+                        .when(!window.last_input_was_keyboard(), |element| {
+                            element.hover(move |style| {
+                                style
+                                    .bg(hover_bg)
+                                    .border_color(hover_border)
+                                    .shadow(hover_shadow)
+                            })
                         })
-                    })
-                    .active(move |style| style.bg(pressed))
-            })
-            .when_some(self.on_click.filter(|_| enabled), |element, handler| {
-                element.on_click(handler)
-            })
-            .when(!enabled, |element| {
-                element.opacity(theme.style.disabled_opacity())
-            })
-            .children(self.children)
-            .refine_style(&layout_style(self.style))
-            .test_support()
+                        .active(move |style| style.bg(pressed))
+                })
+                .when_some(self.on_click.filter(|_| enabled), |element, handler| {
+                    element.on_click(handler)
+                })
+                .when(!enabled, |element| {
+                    element.opacity(theme.style.disabled_opacity())
+                })
+                .refine_style(&outer_layout_style(style.clone()));
+            let inner = div()
+                .flex()
+                .flex_col()
+                .size_full()
+                .min_w_0()
+                .min_h_0()
+                .rounded(surface.radius)
+                .overflow_hidden()
+                .p(padding)
+                .children(self.children)
+                .refine_style(&inner_layout_style(style));
+            outer.child(inner).test_support()
+        } else {
+            div()
+                .id(self.id)
+                .cursor_default()
+                .flex()
+                .flex_col()
+                .p(padding)
+                .bg(surface.background)
+                .rounded(surface.radius)
+                .border(border_width)
+                .border_color(border_color)
+                .shadow(shadow)
+                .when(enabled && clickable, |element| {
+                    element
+                        .role(Role::Button)
+                        .tab_index(0)
+                        .focus_visible(move |style| style.shadow(focus_ring))
+                        .when(!window.last_input_was_keyboard(), |element| {
+                            element.hover(move |style| {
+                                style
+                                    .bg(hover_bg)
+                                    .border_color(hover_border)
+                                    .shadow(hover_shadow)
+                            })
+                        })
+                        .active(move |style| style.bg(pressed))
+                })
+                .when_some(self.on_click.filter(|_| enabled), |element, handler| {
+                    element.on_click(handler)
+                })
+                .when(!enabled, |element| {
+                    element.opacity(theme.style.disabled_opacity())
+                })
+                .children(self.children)
+                .refine_style(&layout_style(style))
+                .test_support()
+        }
     }
 }
 
@@ -236,6 +312,7 @@ pub(super) fn layout_style(style: StyleRefinement) -> StyleRefinement {
         align_content: style.align_content,
         justify_content: style.justify_content,
         gap: style.gap,
+        overflow: style.overflow,
         flex_direction: style.flex_direction,
         flex_wrap: style.flex_wrap,
         flex_basis: style.flex_basis,
@@ -243,6 +320,44 @@ pub(super) fn layout_style(style: StyleRefinement) -> StyleRefinement {
         flex_shrink: style.flex_shrink,
         ..StyleRefinement::default()
     }
+}
+
+fn outer_layout_style(style: StyleRefinement) -> StyleRefinement {
+    StyleRefinement {
+        size: style.size,
+        min_size: style.min_size,
+        max_size: style.max_size,
+        aspect_ratio: style.aspect_ratio,
+        margin: style.margin,
+        align_self: style.align_self,
+        flex_basis: style.flex_basis,
+        flex_grow: style.flex_grow,
+        flex_shrink: style.flex_shrink,
+        ..StyleRefinement::default()
+    }
+}
+
+fn inner_layout_style(style: StyleRefinement) -> StyleRefinement {
+    StyleRefinement {
+        align_items: style.align_items,
+        align_content: style.align_content,
+        justify_content: style.justify_content,
+        gap: style.gap,
+        overflow: style.overflow,
+        flex_direction: style.flex_direction,
+        flex_wrap: style.flex_wrap,
+        ..StyleRefinement::default()
+    }
+}
+
+fn clips_surface_content(padding: Pixels, style: &StyleRefinement) -> bool {
+    padding == Pixels::ZERO || clips_overflow(style.overflow)
+}
+
+fn clips_overflow(overflow: Option<Point<Overflow>>) -> bool {
+    overflow.is_some_and(|overflow| {
+        matches!(overflow.x, Overflow::Hidden) || matches!(overflow.y, Overflow::Hidden)
+    })
 }
 
 #[derive(Clone, Copy)]
@@ -298,5 +413,115 @@ fn surface_styles(theme: &AppTheme, variant: SurfaceVariant) -> SurfaceStyles {
             radius: theme.style.radius.overlay,
             shadow: SurfaceShadow::Floating(Elevation::Overlay),
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate gpui_kit as gpui;
+
+    use super::{
+        Surface, SurfaceShadow, SurfaceVariant, clips_surface_content, inner_layout_style,
+        layout_style, outer_layout_style, surface_styles,
+    };
+    use gpui_kit::component::v_flex;
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{
+        App, Context, IntoElement, Overflow, ParentElement as _, Pixels, Point, Render,
+        StyleRefinement, Styled as _, TestAppContext, Window, px,
+    };
+    use theme::{AppTheme, Elevation, ThemePreference, ThemeRegistry};
+
+    fn theme() -> AppTheme {
+        ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None)
+    }
+
+    fn install_theme(cx: &mut App) {
+        gpui_kit::init(cx);
+        theme::install(theme(), cx);
+    }
+
+    struct SurfaceHost;
+
+    impl Render for SurfaceHost {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            v_flex().size_full().p(px(24.)).child(
+                Surface::new()
+                    .variant(SurfaceVariant::Overlay)
+                    .padding(Pixels::ZERO)
+                    .w_full()
+                    .h(px(120.))
+                    .child(div().w_full().h(px(40.))),
+            )
+        }
+    }
+
+    #[test]
+    fn clipped_surfaces_are_detected_from_padding_or_overflow() {
+        assert!(clips_surface_content(
+            Pixels::ZERO,
+            &StyleRefinement::default()
+        ));
+        assert!(!clips_surface_content(px(12.), &StyleRefinement::default()));
+        assert!(clips_surface_content(
+            px(12.),
+            &StyleRefinement::default().overflow_hidden()
+        ));
+        assert!(clips_surface_content(
+            px(12.),
+            &StyleRefinement::default().overflow_x_hidden()
+        ));
+    }
+
+    #[test]
+    fn layout_style_preserves_overflow() {
+        let refined = layout_style(StyleRefinement::default().overflow_hidden());
+        assert_eq!(
+            refined.overflow,
+            Some(Point {
+                x: Overflow::Hidden,
+                y: Overflow::Hidden
+            })
+        );
+    }
+
+    #[test]
+    fn overlay_zero_padding_keeps_its_shadow_on_the_outer_layer() {
+        let theme = theme();
+        let surface = surface_styles(&theme, SurfaceVariant::Overlay);
+        assert!(matches!(
+            surface.shadow,
+            SurfaceShadow::Floating(Elevation::Overlay)
+        ));
+        assert_eq!(surface.radius, theme.style.radius.overlay);
+        let style = StyleRefinement::default().overflow_hidden();
+        let outer = outer_layout_style(style.clone());
+        let inner = inner_layout_style(style);
+        assert_eq!(outer.overflow, None);
+        assert_eq!(
+            inner.overflow,
+            Some(Point {
+                x: Overflow::Hidden,
+                y: Overflow::Hidden
+            })
+        );
+    }
+
+    #[gpui_kit::test]
+    fn overlay_zero_padding_clips_inside_the_shadowed_layer(cx: &mut TestAppContext) {
+        cx.update(install_theme);
+        let surface = surface_styles(&theme(), SurfaceVariant::Overlay);
+        let (_, window) = cx.add_window_view(|_, _| SurfaceHost);
+        window.update(|window, cx| window.render_frame(cx));
+        let outer = window.debug_bounds("surface-outer");
+        let inner = window.debug_bounds("surface-inner");
+        assert!(outer.is_some(), "outer surface layer");
+        assert!(inner.is_some(), "inner clipped layer");
+        if let (Some(outer), Some(inner)) = (outer, inner) {
+            assert_eq!(inner.origin.x, outer.origin.x + surface.border);
+            assert_eq!(inner.origin.y, outer.origin.y + surface.border);
+            assert_eq!(inner.size.width, outer.size.width - surface.border * 2.);
+            assert_eq!(inner.size.height, outer.size.height - surface.border * 2.);
+        }
     }
 }
