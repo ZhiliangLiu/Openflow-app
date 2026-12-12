@@ -192,6 +192,7 @@ pub struct GenerationFrame {
     position: Option<u32>,
     result: Option<MediaFrame>,
     ambient: bool,
+    compact: bool,
     reason: Option<SharedString>,
     disabled: bool,
     size: Option<Size>,
@@ -215,6 +216,7 @@ impl GenerationFrame {
             position: None,
             result: None,
             ambient: false,
+            compact: false,
             reason: None,
             disabled: false,
             size: None,
@@ -259,6 +261,11 @@ impl GenerationFrame {
 
     pub fn ambient(mut self, ambient: bool) -> Self {
         self.ambient = ambient;
+        self
+    }
+
+    pub fn compact(mut self, compact: bool) -> Self {
+        self.compact = compact;
         self
     }
 
@@ -361,6 +368,7 @@ impl RenderOnce for GenerationFrame {
             position,
             result,
             ambient,
+            compact,
             reason,
             disabled,
             size,
@@ -647,7 +655,7 @@ impl RenderOnce for GenerationFrame {
                 observation.set(if visible { next_observation } else { None });
             })
             .child(area);
-        if status != GenerationStatus::Succeeded || has_actions {
+        if !compact && (status != GenerationStatus::Succeeded || has_actions) {
             frame = frame.child(footer);
         }
         frame

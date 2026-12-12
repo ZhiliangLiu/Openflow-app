@@ -514,9 +514,10 @@ All components live in **NEW** `crates/ui/src/design/media/`. Rules are in [Medi
 | Item | Content |
 | --- | --- |
 | Purpose | Placeholder and seven states for AI generation results |
-| API | `GenerationFrame::new(id, aspect).status(GenerationStatus).elapsed(Duration).progress(Option<f32>).on_cancel(…).on_retry(…)`; `GenerationStatus` maps one-to-one to `crates/app/src/media_generation.rs:40-48` |
+| API | `GenerationFrame::new(id, aspect).status(GenerationStatus).elapsed(Duration).progress(Option<f32>).compact(bool).on_cancel(…).on_retry(…)`; `GenerationStatus` maps one-to-one to `crates/app/src/media_generation.rs:40-48` |
 | Tokens | Kit `Shimmer`; `accent_gradient()` progress fill; `status.danger_surface`; generation reveal and glow-tier celebration |
-| Behavior | A visible Running frame keeps a static copy of its loading layer while that layer fades out. The result fades in as its height clip opens downward, with one pulse of the accent border. A result displayed after mounting starts fully revealed. Reduced Motion uses a fast cross-fade with the clip open and the glow omitted. |
+| Behavior | A visible Running frame keeps a static copy of its loading layer while that layer fades out. The result fades in as its height clip opens downward, with one pulse of the accent border. A result displayed after mounting starts fully revealed. Reduced Motion uses a fast cross-fade with the clip open and the glow omitted. Compact frames omit the caption and action footer. |
+| Location | Semantic canvas node cards (`crates/ui/src/canvas/nodes/semantic.rs`): the 16:9 media preview slot shows the Running frame while a scheduled image generation runs and reveals the adopted image when it lands. Text, video and audio nodes, and failed or cancelled runs, keep the status row. |
 
 #### VideoPlayer, Waveform, AudioPlayer, MiniPlayer
 
