@@ -13,7 +13,7 @@ Each screen's composition archetype is in [Page Layout · Page Archetypes](LAYOU
 | `projects` | B Browse | E1 | First-screen "最近打开" (Recently opened) feature row, cover-led cards | FeatureRow |
 | `assets` | B Browse | E1 | Type count strip (category dots) + media-first grid, switchable equal-height rows | Type count strip |
 | `plugins` | B Browse | E1 | Standard header, deliberately plain | 0 |
-| `truman-map` | F Canvas (preview-first) | E2 | Preview image at the selected aspect ratio dominates | Preview image (artwork, not counted), generate button `accent_gradient()` |
+| `previz` | F Canvas (preview-first) | E2 | Preview image at the selected aspect ratio dominates | Preview image (artwork, not counted), generate button `accent_gradient()` |
 | Workspace canvas | F Canvas | E2 | Category-colored nodes, active glow; empty canvas is an E3 empty state | Active glow, generate button; GenerativeArt when empty |
 | Workspace documents | E Editor | E1 | Centered reading column | 0 |
 | AI assistant | Side panel | E1; empty conversation E3 | Empty conversation brand atmosphere | BrandBackdrop (empty conversation only) |
@@ -32,7 +32,7 @@ Each screen's composition archetype is in [Page Layout · Page Archetypes](LAYOU
 | Modifier symbols are unified per platform (macOS `⌘`, others `Ctrl`), never mixed on one screen | Kit `Kbd` |
 | The narrow-window threshold changes from 900 to 1100 (the current value is below the minimum window width, so automatic collapse never triggers); under Compact the sidebar is an icon rail that overlays the content when expanded | `crate::layout` WindowClass, [Page Layout · Window Sizes](LAYOUT.md#window-sizes) |
 | The bottom of the sidebar shows a task entry when background tasks exist, and a mini player when audio is playing | TaskCenterButton, MiniPlayer |
-| Concept icons unified: asset library `Images`, plugins `Puzzle`, Previs `Box`; settings sections "文本模型" (Text models) changes to `Cpu`, "媒体模型" (Media models) to `Clapperboard` | ConceptIcon, [Icons and Illustrations · Concepts and Icons](ICONOGRAPHY.md#concepts-and-icons) |
+| Concept icons unified: asset library `Images`, plugins `Puzzle`, Previz `Box`; settings sections "文本模型" (Text models) changes to `Cpu`, "媒体模型" (Media models) to `Clapperboard` | ConceptIcon, [Icons and Illustrations · Concepts and Icons](ICONOGRAPHY.md#concepts-and-icons) |
 | `F6` / `Shift+F6` cycle focus between regions; selected items in non-focused regions show as inactive selection | [Page Layout · Multi-Panel Focus](LAYOUT.md#multi-panel-focus) |
 
 ## Routes
@@ -141,7 +141,7 @@ Each screen's composition archetype is in [Page Layout · Page Archetypes](LAYOU
 | Remove the hard-coded 402-high empty box; when unavailable in this build, show an InlineAlert Info explaining the reason and the available alternative (the connectors page) | InlineAlert, PageScaffold |
 | Keep the standard header and regular grid (minimum card width 280), with no feature row: the plugins page is the plain page among E1, contrasting with projects and assets | PageScaffold `Wide` |
 
-### `truman-map` Previs
+### `previz` Previz
 
 | Goal | Component / token |
 | --- | --- |

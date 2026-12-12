@@ -17,7 +17,7 @@ Each module's work order lives here, with the file name matching `../modules/<na
 | rich-text | [`rich-text.md`](rich-text.md) |
 | media | [`media.md`](media.md) |
 | scene | [`scene.md`](scene.md) |
-| trumanmap | [`trumanmap.md`](trumanmap.md) |
+| previz | [`previz.md`](previz.md) |
 | ui | [`ui.md`](ui.md) |
 | Design revision (cross-module) | [`remediation.md`](remediation.md) |
 

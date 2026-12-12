@@ -90,7 +90,7 @@ One concept maps to exactly one icon, consistently across the app. The "Current 
 | Image (type) | `Image` | — |
 | Video (type) | `Film` | Currently uses `Play` (`home/assets.rs:169`, `canvas/nodes.rs:30`), which conflicts with the "play / run" action |
 | Audio (type) | `AudioLines` | Currently uses `Mic` (`home/assets.rs:170`, `canvas/nodes.rs:31`); `Mic` means voice input only |
-| 3D / scene / Previs | `Box` | — |
+| 3D / scene / Previz | `Box` | — |
 | Group | `Frame` | — |
 | Auto arrange | `LayoutGrid` | — |
 | Snap to grid | `Magnet` | — |

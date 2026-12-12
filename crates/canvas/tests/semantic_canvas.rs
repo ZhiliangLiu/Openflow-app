@@ -1,7 +1,7 @@
 use canvas::{
     ArrangeScope, CanvasClipboard, CanvasDocumentV2, CanvasError, CanvasNode, CanvasNodeData,
     CanvasNodeType, CanvasPatch, CanvasSessionV2, GroupContent, GroupStyle, MediaContent, NodeId,
-    NoteContent, Point, ProjectionLine, ProjectionPurpose, ReferenceView, Size, TrumanMapContent,
+    NoteContent, Point, PrevizContent, ProjectionLine, ProjectionPurpose, ReferenceView, Size,
     ViewPatch, Viewport,
 };
 use serde_json::{Map, Value, json};
@@ -61,8 +61,8 @@ fn full_document() -> CanvasDocumentV2 {
     );
     let scene = CanvasNode::new(
         id("t1"),
-        CanvasNodeData::TrumanMap(
-            TrumanMapContent::new("scenes/street/scene.json".to_owned())
+        CanvasNodeData::Previz(
+            PrevizContent::new("scenes/street/scene.json".to_owned())
                 .unwrap()
                 .with_name("Street".to_owned())
                 .unwrap(),
@@ -102,7 +102,7 @@ fn version_two_round_trips_with_all_node_kinds() {
     assert!(text.contains("\"type\": \"media\""));
     assert!(text.contains("\"type\": \"note\""));
     assert!(text.contains("\"type\": \"group\""));
-    assert!(text.contains("\"type\": \"trumanmap\""));
+    assert!(text.contains("\"type\": \"previz\""));
     assert!(!text.contains("\"viewport\""));
     assert!(!text.contains("\"edges\""));
 
@@ -186,8 +186,8 @@ fn node_kinds_expose_their_data() {
     assert_eq!(content.text(), "remember the rain");
 
     let scene = document.node(&id("t1")).unwrap();
-    let CanvasNodeData::TrumanMap(content) = scene.data() else {
-        panic!("trumanmap node");
+    let CanvasNodeData::Previz(content) = scene.data() else {
+        panic!("previz node");
     };
     assert_eq!(content.src(), "scenes/street/scene.json");
     assert_eq!(content.name(), Some("Street"));
@@ -564,7 +564,7 @@ fn identity_validation_rejects_invalid_aliases_and_names() {
         Err(CanvasError::InvalidDocument("data"))
     ));
     assert!(matches!(
-        TrumanMapContent::new("scenes/street/other.json".to_owned()),
+        PrevizContent::new("scenes/street/other.json".to_owned()),
         Err(CanvasError::InvalidDocument("data"))
     ));
     assert!(matches!(

@@ -8,7 +8,7 @@ Panorama, lighting and multi-angle preview are provided by the image-gen Inspect
 
 ## Responsibilities
 
-The **3D auxiliary preview** inside image nodes: it provides wgpu rendering and parameter models for the "panorama", "lighting" and "multi-angle" nodes, and outputs preview frames and framing images. It does not include TrumanMap (the separate `trumanmap` module).
+The **3D auxiliary preview** inside image nodes: it provides wgpu rendering and parameter models for the "panorama", "lighting" and "multi-angle" nodes, and outputs preview frames and framing images. It does not include Previz (the separate `previz` module).
 
 - **Panorama preview and framing**: viewing panoramic images in spherical and cylindrical projections (`sphere`, `cylinder`); capturing 1, 4 or 12 views by yaw and pitch.
 - **Lighting preview**: key light and rim light (azimuth, elevation, brightness, color), eight presets; a lighting indication on a reference model or plane.
@@ -32,7 +32,7 @@ Paths are relative to the repository root; view them with `git show master:<path
 
 ## Boundaries (what this module does not do)
 
-- **No TrumanMap** (`trumanmap`, Bevy).
+- **No Previz** (`previz`, Bevy).
 - **No AI inference or generation**: smart-mode generation and normal prediction live in `providers` and `local-models`.
 - `scene` owns the offscreen rendering device and queue; `ui` owns the window and compositing.
 - **Does not save node data**: parameters are values; saving is done by `canvas` (node `data`) and `app`.

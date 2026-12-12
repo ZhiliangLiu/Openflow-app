@@ -18,7 +18,7 @@ The agent's **runtime**: sessions, context, model stream consumption, tool orche
 - **Subagents and teams**: Codex multi-agent v2 spawn, messaging, waiting and interruption; team members map to agent roles; reports, peer messages, remote teams.
 - **Automation**: scheduled tasks (once, interval, daily, weekly), claim-based deduplication, run records.
 - **Run assembly**: each run obtains tools, resolves the model and obtains the execution environment by scope; all through ports.
-- **Temporary sessions**: conversations that exist only in memory and write no session file, used by callers such as `trumanmap`'s AI set dressing.
+- **Temporary sessions**: conversations that exist only in memory and write no session file, used by callers such as `previz`'s AI set dressing.
 - **Events**: emit a unified event stream for `ui` to render.
 
 ## master reference
@@ -790,7 +790,7 @@ Record separately the time to the first text increment, peak memory during long 
 ## Requirements for other modules
 
 - `app` registers canvas, workspace, asset and similar operations as `Tool`s and hands them to this module through `ToolProvider` by scope; do not pass `Canvas*` types into this module. The `connectors` tool catalog is aggregated by `app` into `ToolProvider`, and tool names are decided by `app`.
-- `app` implements `ModelResolver`, `RemoteTeamPort`, `TeamCatalog::list`/`write_resource`, `AttachmentStore::snapshot_media` and `SessionStore::list` with revisions and sizes, calls `close_session` when a project closes, and creates and deletes private working directories for temporary sessions. `trumanmap`'s `AssistantPort` uses the temporary session API through `app`, and event shapes follow `AgentEvent` and temporary session events.
+- `app` implements `ModelResolver`, `RemoteTeamPort`, `TeamCatalog::list`/`write_resource`, `AttachmentStore::snapshot_media` and `SessionStore::list` with revisions and sizes, calls `close_session` when a project closes, and creates and deletes private working directories for temporary sessions. `previz`'s `AssistantPort` uses the temporary session API through `app`, and event shapes follow `AgentEvent` and temporary session events.
 - `app` owns the automation host lifecycle and requests dispatch stop, cancellation and wrap-up before the application exits. `ui` obtains active session projections and task snapshots through `app`.
 - Open a span with `run_id` and `session_id` for each run and session, and record state and duration for automation claims and exits. Log fields are limited to IDs, counts, byte counts, durations, retry counts and end categories. Hand off UI localization with stable error codes; mapping rules are in [ui](ui.md#localization).
 - `app` implements `ExecutionHost`: the workspace root; protected paths `.git/`, `.agent/`, `.openflow/`, `results/` (canvas files may be edited by the Agent, and a write returns semantic diagnostics); a private temporary directory and `WorkspaceFiles` through `workspace`; implements `QuestionSink::approve` and keeps pending approvals in the task snapshot; treats directory changes caused by sandboxed commands as external modifications.

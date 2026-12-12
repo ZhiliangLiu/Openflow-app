@@ -1144,7 +1144,7 @@ impl AppHandle {
             let mut nodes = Vec::new();
             for node in entry.2.nodes() {
                 let data = match node.data() {
-                    CanvasNodeData::Reference(_) | CanvasNodeData::TrumanMap(_) => {
+                    CanvasNodeData::Reference(_) | CanvasNodeData::Previz(_) => {
                         return Err(app_error("app.clipboard_project_mismatch"));
                     }
                     CanvasNodeData::Note(_) | CanvasNodeData::Group(_) => node.data().clone(),

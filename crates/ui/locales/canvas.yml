@@ -59,9 +59,9 @@ canvas.semantic.card.note:
 canvas.semantic.card.group:
   en: 'Group'
   zh-CN: '分组'
-canvas.semantic.card.truman_map:
-  en: 'Scene'
-  zh-CN: '场景'
+canvas.semantic.card.previz:
+  en: 'Previz'
+  zh-CN: '白模预演'
 canvas.semantic.generation.text:
   en: 'Text generation'
   zh-CN: '文本生成'

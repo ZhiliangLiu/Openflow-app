@@ -90,7 +90,7 @@ Cursors follow [Design Language · Cursors](DESIGN_LANGUAGE.md#cursors): Kit 0.1
 
 **Acceptance** Browser paths, Web Search, and Web Fetch each form their own group; top labels and width-capped controls occupy their own column, and save sits after the field block, aligned right. Controls of different heights, errors, and descriptions align, and result notifications are distinguishable. After scrolling the same page, content and navigation stay reachable, and modals, list details, and action areas work at narrow widths and with long copy, errors, and loading states. Model and connector read/write, test connection, log filtering, and export still go through the original actions.
 
-## 7. App Shell, Home, Projects, Assets, Plugins, Welcome, and Previs
+## 7. App Shell, Home, Projects, Assets, Plugins, Welcome, and Previz
 
 **Goal** Unify the sidebar, content layers, cards, empty states, and page entries outside the workspace, covering existing pages that were not drawn separately.
 
@@ -102,9 +102,9 @@ Cursors follow [Design Language · Cursors](DESIGN_LANGUAGE.md#cursors): Kit 0.1
 
 **Prerequisites and Handoffs** Depends on P1 and P2. Calls P3's new-project and asset-preview entries and P4's command palette; keeps `control_size`, `brand_header`, routing, and the back convention for P5/P6. This package owns the appearance of project rename, asset delete, in-shell inline confirmations, and in-page menus.
 
-**Matches** [A1 Home](figma/screenA1HomeDark.png), [A2 Project grid](figma/screenA2ProjectGridLight.png), [A3 Project list](figma/screenA3ProjectListDark.png), [A5 Welcome](figma/screenA5WelcomeLight.png), [A6 Empty state](figma/screenA6EmptyProjectsDark.png), [C4 Asset library](figma/screenC4AssetLibraryLight.png), [C9 Asset added](figma/screenC9AssetAddedDark.png), plus [Project card](figma/projectCard.png), [Project table row](figma/projectTableRow.png), and [Asset grid item](figma/assetGridItem.png). Plugins and Previs take their existing content and apply the same shell, components, and empty states.
+**Matches** [A1 Home](figma/screenA1HomeDark.png), [A2 Project grid](figma/screenA2ProjectGridLight.png), [A3 Project list](figma/screenA3ProjectListDark.png), [A5 Welcome](figma/screenA5WelcomeLight.png), [A6 Empty state](figma/screenA6EmptyProjectsDark.png), [C4 Asset library](figma/screenC4AssetLibraryLight.png), [C9 Asset added](figma/screenC9AssetAddedDark.png), plus [Project card](figma/projectCard.png), [Project table row](figma/projectTableRow.png), and [Asset grid item](figma/assetGridItem.png). Plugins and Previz take their existing content and apply the same shell, components, and empty states.
 
-**Acceptance** The sidebar and main surface are layered, and navigation selection, project list/grid switching, asset selection, and button states follow the spec. The home composer, recent projects, and activity area keep their own hierarchy, and welcome and empty states have a clear primary action. The plugins page and Previs keep their current entry and content. Opening a project, browsing assets, the file-already-exists prompt, language switching, and app notifications remain operable.
+**Acceptance** The sidebar and main surface are layered, and navigation selection, project list/grid switching, asset selection, and button states follow the spec. The home composer, recent projects, and activity area keep their own hierarchy, and welcome and empty states have a clear primary action. The plugins page and Previz keep their current entry and content. Opening a project, browsing assets, the file-already-exists prompt, language switching, and app notifications remain operable.
 
 ## Integration Order
 

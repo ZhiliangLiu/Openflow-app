@@ -54,7 +54,7 @@ The composition root, with no GPUI: it holds application state, assembles all bu
 
 ## Allowed dependencies
 
-Async work uses Tokio. All business crates are allowed (`types`, `logging`, `canvas`, `workspace`, `agent`, `providers`, `media`, `local-models`, `text`, `connectors`, `plugins`, `scene`, `trumanmap`). `scene` provides offscreen rendering, and `trumanmap` provides scene interfaces and consumer ports. `app`'s dependency graph is isolated from GPUI, `ui` and the general widget packages. Third-party dependencies are below.
+Async work uses Tokio. All business crates are allowed (`types`, `logging`, `canvas`, `workspace`, `agent`, `providers`, `media`, `local-models`, `text`, `connectors`, `plugins`, `scene`, `previz`). `scene` provides offscreen rendering, and `previz` provides scene interfaces and consumer ports. `app`'s dependency graph is isolated from GPUI, `ui` and the general widget packages. Third-party dependencies are below.
 
 | Purpose | Choice | Notes |
 |---|---|---|
@@ -86,11 +86,11 @@ ui ◀─AppEvent(event stream)──────── app ◀── task event
 | `RunAdmission` (`agent`) | Register sub-agent and automation runs | Check the parent run and its authorization, or the persistent claim and project permission. Bind the run to the application task and register `RunCompletion` before confirming the binding. Clean up the temporary registration on failure. |
 | `MediaProviderPlugin`, `TaskCheckpointSink` (`providers`) | Plugin providers, task checkpoints | `plugins`'s provider world; the checkpoint of each `TaskId` is written atomically through `workspace`, failures are passed back to the provider, and observed remote IDs are kept in-process. |
 | `FileCache` (`providers`) | File upload ID cache for text requests | Cache files live in the data directory and are read and written through `workspace`; the key includes the provider connection revision and stores no keys; expiry and invalidation retry rules are in [providers](providers.md) |
-| Temporary sessions (`agent`'s `create_temporary` etc.) | One-off conversations without project files, used by entry points such as AI staging | Create a private directory for each temporary session through `PrivateTemporaryRoot::create_directory` and clean it up at the end; `trumanmap`'s `AssistantPort` calls it, and the owner ID is assigned by `app`. |
+| Temporary sessions (`agent`'s `create_temporary` etc.) | One-off conversations without project files, used by entry points such as AI staging | Create a private directory for each temporary session through `PrivateTemporaryRoot::create_directory` and clean it up at the end; `previz`'s `AssistantPort` calls it, and the owner ID is assigned by `app`. |
 | `ModelStore` (`local-models`) | Model file storage | Through the data directory of `workspace` |
 | `HostServices`, `PluginStorage` (`plugins`) | Plugin host capabilities and storage | Files and storage go through `workspace`; HTTP goes through `connectors::WebClient::request`, restricted to the hosts declared in the plugin manifest's `network` permission |
 | Approvals (`app`'s own, not a port) | Confirmations for launching external programs, non-loopback plaintext HTTP, MCPB installation and removal, and so on | Register the [pending approval](#connector-grants-and-approvals) with its owning object, then notify `ui`. Only the currently valid request can be resolved. `connectors` defines no port and does not call back. |
-| `SceneStorage`, `AssistantPort`, `VideoExporter` (`trumanmap`) | Scene persistence, AI staging, video export | Through `workspace`, save the scene and assets first, then update the canvas references. A failed save keeps the old references and originals. The assistant and export use `agent` and `media`. |
+| `SceneStorage`, `AssistantPort`, `VideoExporter` (`previz`) | Scene persistence, AI staging, video export | Through `workspace`, save the scene and assets first, then update the canvas references. A failed save keeps the old references and originals. The assistant and export use `agent` and `media`. |
 | Scene preview (`scene`) | Preview rendering and compositing | `app` passes the size and camera input to `scene`'s offscreen renderer and hands the preview frames to `ui` for compositing. See [scene](scene.md) for details. |
 | Plugin interface (`plugins`) | Declarative description and interaction | `app` delivers the declarative interface tree and updates to `ui`, and forwards interface events to the plugin host. See [plugins](plugins.md) for details. |
 
@@ -346,15 +346,15 @@ Cross-process decoding uses a private session directory opened by `PrivateTempor
 
 `render_scene_preview` checks the preview type against the open canvas and node. The panorama source comes from that node's currently authorized image output; limited image bytes are read by file revision, and external or parent-relative paths are not accepted. Lighting and multi-angle use the corresponding `scene` types. A shared device is created lazily in the background, and requests for the same preview are processed serially by canvas, node and input revision. Results are discarded after cancellation, a node change, or the canvas being replaced or closed; budgets, byte formats and GPU errors follow the contract of [scene](scene.md#device-and-preview-readback). What is handed to the UI is the `PreviewFrame` of one request, with no platform texture, queue or window handle. A device failure degrades the scene preview capability, and the rest of the UI and media playback keep working.
 
-`start_scene_capture` uses `scene` to compute a fixed 1280×720 1-, 4- or 12-cell framing and the chosen collage layout. After the PNGs are produced in the background, it verifies the original canvas, source nodes and source revision, and finds positions for the whole group of results near the original node following the legacy avoidance rules. It publishes exclusively through `workspace` and creates image nodes with one `CanvasCommand::Batch`, applying the same cancellation and cleanup boundaries as the player assembly. The result returns only node IDs and does not put rendered bytes into the task center. Preview alone needs no white-model preview to be opened, and needs no media or Bevy runtime.
+`start_scene_capture` uses `scene` to compute a fixed 1280×720 1-, 4- or 12-cell framing and the chosen collage layout. After the PNGs are produced in the background, it verifies the original canvas, source nodes and source revision, and finds positions for the whole group of results near the original node following the legacy avoidance rules. It publishes exclusively through `workspace` and creates image nodes with one `CanvasCommand::Batch`, applying the same cancellation and cleanup boundaries as the player assembly. The result returns only node IDs and does not put rendered bytes into the task center. Preview alone needs no previz session, and needs no media or Bevy runtime.
 
-### White-model preview sessions and canvas assembly
+### Previz sessions and canvas assembly
 
-The home page list is managed directly through `ProjectRegistry::{scenes,register_scene,rename_scene,forget_scene}`. Renaming changes only the display name in the list; removal only unregisters. Explicit creation or generation uses the chosen empty folder; `WorkspaceRoot::open` binds the directory identity and a session-specific edit lease, and the same directory cannot become two editing sessions at once. An existing scene only reads and parses `白模预演.json` (white-model preview.json); a corrupted file returns `trumanmap.invalid_scene` and keeps the original. The generation path hands the validated description, aspect ratio, duration and reference images to the existing Agent assembly, publishing an empty scene exclusively before registering it to avoid registering an empty shell. Any failed step reports the files already written exclusively; a retry first validates the existing files and refuses to overwrite foreign modifications. Attached images are validated at 4 images, 10 MiB each and 20 MiB per round, with actual formats limited to PNG/JPEG/WebP/GIF; the suggestion text and the legacy model/reasoning tier use the existing provider configuration.
+The home page list is managed directly through `ProjectRegistry::{scenes,register_scene,rename_scene,forget_scene}`. Renaming changes only the display name in the list; removal only unregisters. Explicit creation or generation uses the chosen empty folder; `WorkspaceRoot::open` binds the directory identity and a session-specific edit lease, and the same directory cannot become two editing sessions at once. An existing scene only reads and parses `白模预演.json` (previz.json); a corrupted file returns `previz.invalid_scene` and keeps the original. The generation path hands the validated description, aspect ratio, duration and reference images to the existing Agent assembly, publishing an empty scene exclusively before registering it to avoid registering an empty shell. Any failed step reports the files already written exclusively; a retry first validates the existing files and refuses to overwrite foreign modifications. Attached images are validated at 4 images, 10 MiB each and 20 MiB per round, with actual formats limited to PNG/JPEG/WebP/GIF; the suggestion text and the legacy model/reasoning tier use the existing provider configuration.
 
-`open_truman_studio` starts the companion program shipped with the application through the [TrumanMap process protocol](trumanmap.md#process-and-window). Only the fixed executable validated against the installation root is allowed. Opening the same session again activates the existing window. For a canvas source, it binds the original project edit lease, `CanvasId`, node ID and scene directory entry; saving publishes the validated assets through `SceneStorage` first, then saves the scene atomically by revision, and finally submits the old-field reference update in the same original canvas session. A failed save keeps the unsaved edits and the original reference; a failed canvas commit allows a safe retry against the same saved scene. A home page source only updates the scene directory and has no right to export into any currently open canvas. The cover is read only from the fixed `truman-cover.png` in the committed scene directory; an in-node scene uses `assets/<node ID>/truman-cover.png`. `app` reads the existing 320×180 PNG through `workspace` validation, returns `None` when the cover is missing, and neither starts the editor nor depends on scene.
+`open_previz_studio` starts the companion program shipped with the application through the [Previz process protocol](previz.md#process-and-window). Only the fixed executable validated against the installation root is allowed. Opening the same session again activates the existing window. For a canvas source, it binds the original project edit lease, `CanvasId`, node ID and scene directory entry; saving publishes the validated assets through `SceneStorage` first, then saves the scene atomically by revision, and finally submits the old-field reference update in the same original canvas session. A failed save keeps the unsaved edits and the original reference; a failed canvas commit allows a safe retry against the same saved scene. A home page source only updates the scene directory and has no right to export into any currently open canvas. The cover is read only from the fixed `previz-cover.png` in the committed scene directory; an in-node scene uses `assets/<node ID>/previz-cover.png`. `app` reads the existing 320×180 PNG through `workspace` validation, returns `None` when the cover is missing, and neither starts the editor nor depends on scene.
 
-On close, project switch or exit, the application asks the companion program to close and waits for a normal save or a user cancel; on cancel or save failure the original session is kept. When the companion process crashes, only the last committed scene is restored, the invalidation is recorded and this session's staging is cleaned up, without automatically replaying the save or restarting. Shutdown is bounded, and the scene-specific lease is released only after the child process and pipes have been reclaimed. When the companion program is not shipped or the GPU is unavailable, only white-model preview is degraded.
+On close, project switch or exit, the application asks the companion program to close and waits for a normal save or a user cancel; on cancel or save failure the original session is kept. When the companion process crashes, only the last committed scene is restored, the invalidation is recorded and this session's staging is cleaned up, without automatically replaying the save or restarting. Shutdown is bounded, and the scene-specific lease is released only after the child process and pipes have been reclaimed. When the companion program is not shipped or the GPU is unavailable, only previz is degraded.
 
 Export is divided into saving to a user-chosen `SaveTarget` and explicitly exporting from a canvas node source into the original canvas. Formats are validated separately: PNG, MP4, UTF-8 Markdown or HTML; exporting to a canvas uses only supported image, video and text nodes and does not treat HTML as an executable interface. Temporary output is verified by `app` and published through `workspace`. Batch export to a canvas uses a layout of a scene overview column with one row per shot, avoiding existing nodes next to the target original node, following the single submission and failure cleanup of [Player and media tool assembly](#player-and-media-tool-assembly). A verified standalone scene file can only be exported to a user-chosen save target.
 
@@ -1395,7 +1395,7 @@ pub enum AppEvent {
     DocumentSaveFailed { document: DocumentId, error: AppError },
     DocumentReloaded { previous: DocumentId, document: DocumentId },
     NodeRunChanged { canvas: CanvasId, node: NodeId, state: NodeRunState },
-    TrumanStudioChanged { studio: TrumanStudioId, state: TrumanStudioState },
+    PrevizStudioChanged { studio: PrevizStudioId, state: PrevizStudioState },
 }
 ```
 
@@ -1419,7 +1419,7 @@ pub enum AppEvent {
 - `personalization_document`, `save_personalization_document` and `delete_local_memory` do not require an open project and all execute through `workspace` on the data directory root. More than 20 000 characters returns `app.document_too_large`, illegal UTF-8 returns `app.invalid_utf8`, a save revision mismatch returns `app.conflict`, and a symbolic link or non-regular file returns a `workspace.*` error; `delete_local_memory` returns `Ok(())` idempotently for a missing file.
 - The `test_support` module is compiled only when the `test-support` feature is enabled and exposes no test doubles or temporary directory dependencies to production builds.
 
-`AppHandle` is at the crate root; the corresponding data types come from `app::media_view`, `app::scene_view` and `app::truman_studio` respectively. Only the following values without path authority are re-exported directly: from `media`, `PlayerOptions`, `PlayerState`, `PlayerSnapshot`, `PlayerEvents`, `VideoFrame`, `MediaInfo`, `FramePosition`, `FrameAnalysisOptions`, `FrameAnalysisReport` and `SubtitleAnchor`; from `scene`, `PreviewSize`, `PreviewFrame`, `PanoramaMode`, `PanoramaView`, `PanoramaCount`, `PanoramaLayout`, `LightingSettings`, `MultiAngleSettings` and `OrbitCamera`. TrumanMap's `ExportRequest` is re-exported as `TrumanExportRequest`.
+`AppHandle` is at the crate root; the corresponding data types come from `app::media_view`, `app::scene_view` and `app::previz_studio` respectively. Only the following values without path authority are re-exported directly: from `media`, `PlayerOptions`, `PlayerState`, `PlayerSnapshot`, `PlayerEvents`, `VideoFrame`, `MediaInfo`, `FramePosition`, `FrameAnalysisOptions`, `FrameAnalysisReport` and `SubtitleAnchor`; from `scene`, `PreviewSize`, `PreviewFrame`, `PanoramaMode`, `PanoramaView`, `PanoramaCount`, `PanoramaLayout`, `LightingSettings`, `MultiAngleSettings` and `OrbitCamera`. Previz's `ExportRequest` is re-exported as `PrevizExportRequest`.
 
 ```rust
 #[non_exhaustive]
@@ -1510,11 +1510,11 @@ impl RegisteredScene {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct TrumanStudioId { }
+pub struct PrevizStudioId { }
 
 #[derive(Clone, Debug)]
 #[non_exhaustive]
-pub enum TrumanStudioState {
+pub enum PrevizStudioState {
     Ready,
     Closing,
     Closed,
@@ -1522,32 +1522,32 @@ pub enum TrumanStudioState {
 }
 
 #[non_exhaustive]
-pub enum TrumanSource {
+pub enum PrevizSource {
     Registered(RegisteredScene),
     CanvasNode { canvas: CanvasId, node: NodeId },
 }
 
-pub struct TrumanPrompt { }
-impl TrumanPrompt {
+pub struct PrevizPrompt { }
+impl PrevizPrompt {
     pub fn new(description: String, aspect_ratio: String) -> Self;
     pub fn with_duration(self, seconds: u16) -> Self;
     pub fn with_model(self, model: String, reasoning_effort: Option<String>) -> Self;
-    pub fn with_reference_images(self, images: Vec<TrumanReferenceImage>) -> Self;
+    pub fn with_reference_images(self, images: Vec<PrevizReferenceImage>) -> Self;
 }
 
-pub struct TrumanReferenceImage { }
-impl TrumanReferenceImage {
+pub struct PrevizReferenceImage { }
+impl PrevizReferenceImage {
     pub fn new(bytes: Vec<u8>, mime_type: String) -> Self;
 }
 
 #[non_exhaustive]
-pub enum TrumanExportTarget {
+pub enum PrevizExportTarget {
     Save(SaveTarget),
     SourceCanvas,
 }
 
-pub struct TrumanExportOutput { }
-impl TrumanExportOutput {
+pub struct PrevizExportOutput { }
+impl PrevizExportOutput {
     pub fn nodes(&self) -> &[NodeId];
 }
 
@@ -1560,21 +1560,21 @@ impl AppHandle {
     pub async fn render_scene_preview(&self, request: ScenePreviewRequest, cancel: CancellationToken) -> Result<PreviewFrame, AppError>;
     pub fn start_scene_capture(&self, request: SceneCaptureRequest) -> Result<TaskHandle<SceneCaptureOutput>, AppError>;
 
-    pub async fn truman_scenes(&self) -> Result<Vec<RegisteredScene>, AppError>;
-    pub async fn truman_cover(&self, source: TrumanSource, cancel: CancellationToken) -> Result<Option<Vec<u8>>, AppError>;
-    pub async fn create_truman_scene(&self, directory: PathBuf, prompt: Option<TrumanPrompt>) -> Result<TrumanStudioId, AppError>;
-    pub async fn rename_truman_scene(&self, scene: RegisteredScene, name: String) -> Result<RegisteredScene, AppError>;
-    pub async fn forget_truman_scene(&self, scene: RegisteredScene) -> Result<(), AppError>;
-    pub async fn open_truman_studio(&self, source: TrumanSource) -> Result<TrumanStudioId, AppError>;
-    pub async fn close_truman_studio(&self, studio: TrumanStudioId) -> Result<(), AppError>;
-    pub fn truman_studio_state(&self, studio: &TrumanStudioId) -> Option<TrumanStudioState>;
-    pub fn start_truman_export(&self, studio: TrumanStudioId, request: TrumanExportRequest, target: TrumanExportTarget) -> Result<TaskHandle<TrumanExportOutput>, AppError>;
+    pub async fn previz_scenes(&self) -> Result<Vec<RegisteredScene>, AppError>;
+    pub async fn previz_cover(&self, source: PrevizSource, cancel: CancellationToken) -> Result<Option<Vec<u8>>, AppError>;
+    pub async fn create_previz_scene(&self, directory: PathBuf, prompt: Option<PrevizPrompt>) -> Result<PrevizStudioId, AppError>;
+    pub async fn rename_previz_scene(&self, scene: RegisteredScene, name: String) -> Result<RegisteredScene, AppError>;
+    pub async fn forget_previz_scene(&self, scene: RegisteredScene) -> Result<(), AppError>;
+    pub async fn open_previz_studio(&self, source: PrevizSource) -> Result<PrevizStudioId, AppError>;
+    pub async fn close_previz_studio(&self, studio: PrevizStudioId) -> Result<(), AppError>;
+    pub fn previz_studio_state(&self, studio: &PrevizStudioId) -> Option<PrevizStudioState>;
+    pub fn start_previz_export(&self, studio: PrevizStudioId, request: PrevizExportRequest, target: PrevizExportTarget) -> Result<TaskHandle<PrevizExportOutput>, AppError>;
 }
 ```
 
-`MediaAnalysis`, `RegisteredScene` and `TrumanStudioId` can only be obtained from a valid result. Even with a handle, subsequent operations still verify the current root, session identity, asset revision and granted permissions. A media operation that creates output nodes must specify `with_canvas_target`, and a retake must also verify that the request matches that node. Cancellation still uses the existing task or session token; real-time previews do not register long tasks. TrumanMap export `Save` uses a one-time file grant, and `SourceCanvas` can only be bound to a session that came from a canvas node.
+`MediaAnalysis`, `RegisteredScene` and `PrevizStudioId` can only be obtained from a valid result. Even with a handle, subsequent operations still verify the current root, session identity, asset revision and granted permissions. A media operation that creates output nodes must specify `with_canvas_target`, and a retake must also verify that the request matches that node. Cancellation still uses the existing task or session token; real-time previews do not register long tasks. Previz export `Save` uses a one-time file grant, and `SourceCanvas` can only be bound to a session that came from a canvas node.
 
-After a successful open, register `Ready` first, then emit `TrumanStudioChanged`. The user closing the companion window directly also goes `Closing` → `Closed`; a cancel or save failure keeps the session and restores `Ready`. An abnormal exit commits `Failed` and then emits the event; each session publishes a terminal state only once, and the most recent 32 terminal states are kept in-process. When a subscription lags, `truman_studio_state` synchronously reads the given session's latest state, and an unknown or evicted session returns `None` without I/O.
+After a successful open, register `Ready` first, then emit `PrevizStudioChanged`. The user closing the companion window directly also goes `Closing` → `Closed`; a cancel or save failure keeps the session and restores `Ready`. An abnormal exit commits `Failed` and then emits the event; each session publishes a terminal state only once, and the most recent 32 terminal states are kept in-process. When a subscription lags, `previz_studio_state` synchronously reads the given session's latest state, and an unknown or evicted session returns `None` without I/O.
 
 ### Required ports
 
@@ -1594,7 +1594,7 @@ After a successful open, register `Ready` first, then emit `TrumanStudioChanged`
 | `app.logging_unavailable`, `app.worker_failed` | Logging initialization failed (the application degrades and continues, recorded in the capability snapshot), or an asynchronous task owned by the application could not complete |
 | `app.workspace_watcher_unavailable` | Project file change watching is unavailable; manual reload and save conflict checks remain |
 | `app.invalid_project_archive` | The project package has no openable canvas |
-| `media.*`, `scene.*`, `trumanmap.*`, `local_models.*` | Propagate the stable codes of the corresponding modules through `app`; see [media](media.md#events-and-errors), [offscreen scene](scene.md#events-and-errors), [white-model preview](trumanmap.md#events-and-errors) and [local models](local-models.md#events-and-errors) |
+| `media.*`, `scene.*`, `previz.*`, `local_models.*` | Propagate the stable codes of the corresponding modules through `app`; see [media](media.md#events-and-errors), [offscreen scene](scene.md#events-and-errors), [previz](previz.md#events-and-errors) and [local models](local-models.md#events-and-errors) |
 | `workspace.project_in_use` | Another Openflow process is editing the same project |
 | `app.last_canvas` | The deletion would remove the project's last openable canvas |
 | `app.clipboard_expired`, `app.clipboard_project_mismatch` | The token has expired, or the snapshot still references files of another project |
@@ -1700,10 +1700,10 @@ Dialogs, notifications and the `openflow://` protocol registration are accepted 
 
 Headless overall acceptance of providers and the Agent must use the real `providers`, `agent`, `canvas` and `workspace`, with local fake providers controlling protocol responses and submission counts. Optional external capabilities are injected as test doubles through their ports. The executed items are in the [assembly work order](../tasks/app.md#8-provider-and-agent-assembly) and the [UI support interfaces work order](../tasks/app.md#9-ui-support-interfaces).
 
-Media and scene assembly additionally runs the real adapters and scripted host acceptance of [app work order §10](../tasks/app.md#10-media-and-scene-assembly). It must cover unauthorized bad paths, stale source file revisions, late results after closing or switching projects, task cancellation, batch atomic boundaries, white-model preview process or save failures, and that degraded capabilities do not block each other.
+Media and scene assembly additionally runs the real adapters and scripted host acceptance of [app work order §10](../tasks/app.md#10-media-and-scene-assembly). It must cover unauthorized bad paths, stale source file revisions, late results after closing or switching projects, task cancellation, batch atomic boundaries, previz process or save failures, and that degraded capabilities do not block each other.
 
 ## Open questions
 
 - Location and format of the **recovery copy of unsaved content**: it is user data, and writing it must go through `workspace`; the recommendation is the project's `.openflow/recovery/` (directory convention pending owner confirmation). Recovery copies are not yet part of this specification's data formats or any save semantics.
 - **Protocol link `openflow://`**: platform registration, startup argument forwarding and the entry queue before the home page is ready are handled by `ui`. The business validation and confirmation of plugin installation links are provided by `app` with plugin assembly.
-- **How TrumanMap is assembled with the main application** is described in the [TrumanMap window plan](trumanmap.md#process-and-window).
+- **How Previz is assembled with the main application** is described in the [Previz window plan](previz.md#process-and-window).

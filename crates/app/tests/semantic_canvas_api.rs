@@ -409,7 +409,7 @@ async fn image_drop_as_media_nodes_is_one_undo_step() {
             CanvasNodeData::Reference(_)
             | CanvasNodeData::Note(_)
             | CanvasNodeData::Group(_)
-            | CanvasNodeData::TrumanMap(_) => None,
+            | CanvasNodeData::Previz(_) => None,
             _ => None,
         })
         .collect::<Vec<_>>();
