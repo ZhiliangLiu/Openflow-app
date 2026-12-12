@@ -752,6 +752,7 @@ impl CreativeStudioPanel {
                                             .asset_type(media_asset_type(
                                                 shot.visual_path.as_deref().unwrap_or_default(),
                                             ))
+                                            .state(MediaState::PosterUnavailable)
                                             .fit(MediaFit::Cover)
                                             .aspect(Some(LIGHTBOX_MEDIA_ASPECT)),
                                     ),
@@ -1072,6 +1073,7 @@ impl CreativeStudioPanel {
                                     .child(
                                         MediaFrame::new(media_id, media_source)
                                             .asset_type(asset_type)
+                                            .state(MediaState::PosterUnavailable)
                                             .fit(MediaFit::Cover)
                                             .aspect(Some(LIGHTBOX_MEDIA_ASPECT)),
                                     )
@@ -2617,6 +2619,7 @@ fn cut_side_block(
             div().w_full().child(
                 MediaFrame::new(SharedString::from(id_prefix), media_source)
                     .asset_type(asset_type)
+                    .state(MediaState::PosterUnavailable)
                     .fit(MediaFit::Cover)
                     .aspect(Some(LIGHTBOX_MEDIA_ASPECT)),
             ),
