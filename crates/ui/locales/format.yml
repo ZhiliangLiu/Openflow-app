@@ -26,6 +26,9 @@ format.media_duration.minutes_seconds:
 format.media_duration.hours:
   en: '%{hours}:%{minutes}:%{seconds}'
   zh-CN: '%{hours}:%{minutes}:%{seconds}'
+format.elapsed.under_second:
+  en: '<1 s'
+  zh-CN: '<1 秒'
 format.elapsed.seconds:
   en: '%{count} s'
   zh-CN: '%{count} 秒'
