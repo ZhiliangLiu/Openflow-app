@@ -2558,13 +2558,13 @@ impl WorkspaceShell {
                 }));
                 tab_style(Tab::new(), size, true, cx)
                     .group(tab_group.clone())
-                    .prefix(
-                        h_flex()
-                            .items_center()
-                            .gap(theme.style.space.control_gap)
-                            .child(Icon::new(icon).with_size(size)),
-                    )
-                    .label(label)
+                    .aria_label(label.clone())
+                    .child(workspace_tab_title(
+                        icon,
+                        SharedString::from(label),
+                        size,
+                        &theme,
+                    ))
                     .selected(active)
                     .suffix(
                         h_flex()
@@ -4607,6 +4607,20 @@ fn creative_drawer_inset(
     px((drawer_width.as_f32() - visible).max(0.))
 }
 
+fn workspace_tab_title(
+    icon: IconName,
+    label: SharedString,
+    size: ControlSize,
+    theme: &AppTheme,
+) -> impl IntoElement {
+    h_flex()
+        .min_w_0()
+        .items_center()
+        .gap(theme.style.space.control_gap)
+        .child(Icon::new(icon).with_size(size).flex_shrink_0())
+        .child(div().min_w_0().truncate().child(label))
+}
+
 fn save_status_tone(state: WorkspaceSaveState, highlight: bool) -> StatusTone {
     match state {
         WorkspaceSaveState::Saved if highlight => StatusTone::Success,
@@ -5343,6 +5357,25 @@ mod tests {
         let source = include_str!("workspace.rs");
         let selection = concat!("SegmentedControl::new(\"workspace-mode\", ", "self.mode)");
         assert_eq!(source.matches(selection).count(), 1);
+    }
+
+    #[test]
+    fn workspace_tab_title_composes_icon_and_label_with_the_control_gap() {
+        let source = include_str!("workspace.rs");
+        let marker = concat!("fn workspace_tab_", "title(");
+        let helper = source
+            .split(marker)
+            .nth(1)
+            .and_then(|rest| rest.split("\n}\n").next())
+            .expect("workspace tab title helper");
+        assert!(helper.contains(".gap(theme.style.space.control_gap)"));
+        assert!(helper.contains(".child(Icon::new(icon).with_size(size)"));
+        assert!(helper.contains(".truncate()"));
+        assert!(helper.contains(".child(label)"));
+        let call = concat!(".child(workspace_tab_", "title(");
+        assert_eq!(source.matches(call).count(), 1);
+        let old_label = concat!(".label(", "label)");
+        assert_eq!(source.matches(old_label).count(), 0);
     }
 
     #[test]

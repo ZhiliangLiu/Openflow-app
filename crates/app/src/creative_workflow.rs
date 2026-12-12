@@ -800,16 +800,11 @@ impl AppHandle {
             .plan;
         let target_node = plan.target_node;
         let cells = filter_selected_matrix_cells(plan.cells, selection);
-        let total_estimated_cost_cents = matrix_cells_cost(&cells);
         let reserved_cents = budget_reservations(&self.local_project_state()?)
             .iter()
             .map(|reservation| reservation.cost_cents)
             .fold(0u64, u64::saturating_add);
-        if enforce_budget_cap
-            && is_budget_exceeded(&ledger.evaluate_planned_run(
-                reserved_cents.saturating_add(total_estimated_cost_cents),
-            ))
-        {
+        if matrix_budget_exceeded(&ledger, reserved_cents, &cells, enforce_budget_cap) {
             return Err(app_error("creative.budget_exceeded"));
         }
 
@@ -1209,6 +1204,20 @@ fn matrix_cells_cost(cells: &[MatrixCell]) -> u64 {
         .fold(0u64, u64::saturating_add)
 }
 
+fn matrix_budget_exceeded(
+    ledger: &ProjectBudgetLedger,
+    reserved_cents: u64,
+    cells: &[MatrixCell],
+    enforce_budget_cap: bool,
+) -> bool {
+    if !enforce_budget_cap {
+        return false;
+    }
+    is_budget_exceeded(&ledger.evaluate_planned_run(
+        reserved_cents.saturating_add(matrix_cells_cost(cells)),
+    ))
+}
+
 fn matrix_dispatch_without_generation(
     created_nodes: Vec<String>,
     batch_id: String,
@@ -1537,6 +1546,29 @@ mod tests {
         );
         assert_eq!(matrix_cells_cost(&subset), 400);
         assert!(filter_selected_matrix_cells(Vec::new(), &[0]).is_empty());
+    }
+
+    #[test]
+    fn matrix_selection_filters_budget_cells_and_honors_the_cap() {
+        let cells = vec![
+            matrix_cell(0, 800),
+            matrix_cell(1, 800),
+            matrix_cell(2, 800),
+        ];
+        let ledger = ProjectBudgetLedger::new(BudgetPolicy {
+            per_run_soft_cap_cents: Some(2_000),
+            project_soft_cap_cents: Some(10_000),
+            warn_threshold_percent: 80,
+        });
+        let all = filter_selected_matrix_cells(cells.clone(), &[]);
+        let subset = filter_selected_matrix_cells(cells, &[0, 2]);
+        assert_eq!(matrix_cells_cost(&all), 2_400);
+        assert_eq!(matrix_cells_cost(&subset), 1_600);
+        assert!(matrix_budget_exceeded(&ledger, 0, &all, true));
+        assert!(!matrix_budget_exceeded(&ledger, 0, &subset, true));
+        assert!(!matrix_budget_exceeded(&ledger, 0, &all, false));
+        assert!(matrix_budget_exceeded(&ledger, 500, &subset, true));
+        assert!(!matrix_budget_exceeded(&ledger, 500, &subset, false));
     }
 
     #[test]
