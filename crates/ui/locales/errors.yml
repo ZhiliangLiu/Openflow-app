@@ -44,6 +44,9 @@ error.project_model.revision_conflict:
 error.project_model.stale_plan:
   en: 'The history changed. Preview the restore again.'
   zh-CN: '版本历史已变化，请重新预览恢复。'
+error.project_model.undo_stale:
+  en: 'This edit is no longer the latest change, so it cannot be undone from this notification.'
+  zh-CN: '该次编辑之后又有新的改动，无法再从这条通知撤销。'
 error.project_model.git_conflict:
   en: 'Git has an unfinished operation. Finish it outside Openflow and try again.'
   zh-CN: 'Git 仍有未完成的操作，请在 Openflow 外完成后再试。'

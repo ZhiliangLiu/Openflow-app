@@ -72,6 +72,7 @@ struct SourceStamp {
 #[derive(Default)]
 struct ItemEntry {
     duration: Option<Duration>,
+    metadata_probed: bool,
     poster: Option<Arc<RenderImage>>,
     poster_bytes: usize,
     frames: Option<ScrubFrames>,
@@ -343,7 +344,7 @@ impl ExtractionService {
             return false;
         };
         match kind {
-            ExtractionKind::Metadata => entry.duration.is_some(),
+            ExtractionKind::Metadata => entry.metadata_probed,
             ExtractionKind::Poster => entry.poster.is_some(),
             ExtractionKind::Frames => entry.frames.is_some(),
             ExtractionKind::Waveform => entry.peaks.is_some(),
@@ -446,13 +447,19 @@ impl ExtractionService {
     fn apply(&mut self, key: ItemKey, result: ExtractionResult, cx: &mut Context<Self>) {
         let touched = self.touch();
         let mut replaced_images = Vec::new();
+        let mut changed = false;
         let (old_bytes, new_bytes) = {
             let entry = self.entries.entry(key).or_default();
             let old_bytes = entry.bytes;
             match result {
-                ExtractionResult::Metadata(metadata) => entry.duration = metadata.duration,
+                ExtractionResult::Metadata(metadata) => {
+                    changed = !entry.metadata_probed || entry.duration != metadata.duration;
+                    entry.metadata_probed = true;
+                    entry.duration = metadata.duration;
+                }
                 ExtractionResult::Poster(_, frame) => {
                     if let Some((image, bytes)) = render_frame(frame) {
+                        changed = true;
                         if let Some(previous) = entry.poster.replace(image) {
                             replaced_images.push(previous);
                         }
@@ -469,6 +476,7 @@ impl ExtractionService {
                         }
                     }
                     if !images.is_empty() {
+                        changed = true;
                         if let Some(previous) = entry.frames.replace(Arc::from(images)) {
                             replaced_images.extend(previous.iter().map(|(_, image)| image.clone()));
                         }
@@ -476,6 +484,7 @@ impl ExtractionService {
                     }
                 }
                 ExtractionResult::Waveform(peaks) => {
+                    changed = entry.peaks.as_deref() != Some(&*peaks);
                     entry.peaks_bytes = peaks.len().saturating_mul(4);
                     entry.peaks = Some(peaks);
                 }
@@ -487,6 +496,9 @@ impl ExtractionService {
             entry.touched = touched;
             (old_bytes, entry.bytes)
         };
+        if !changed {
+            return;
+        }
         self.bytes = self
             .bytes
             .saturating_sub(old_bytes)
@@ -867,6 +879,52 @@ mod tests {
         });
         cx.run_until_parked();
         assert_eq!(fake.extraction_ids().len(), 1);
+    }
+
+    #[gpui_kit::test]
+    fn unknown_duration_is_terminal_and_does_not_request_again(cx: &mut TestAppContext) {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let path = directory.path().join("clip.webm");
+        std::fs::write(&path, b"fixture").expect("fixture");
+        let (_runtime, fake) = cx.update(test_support::install);
+        let service = cx.update(|cx| ExtractionService::ensure(cx, None));
+        let item = MediaItem::new(
+            "extract-unknown-duration",
+            "clip.webm",
+            AssetType::Video,
+            MediaSource::LocalFile(path),
+        );
+        cx.update(|cx| {
+            service.update(cx, |service, cx| {
+                service.request_items(std::slice::from_ref(&item), cx);
+            });
+        });
+        cx.run_until_parked();
+        let ids = fake.extraction_ids();
+        assert_eq!(ids.len(), 2, "metadata and poster are requested");
+        fake.complete_extraction(
+            ids[0],
+            Ok(ExtractionResult::Metadata(PlaybackMetadata::default())),
+        );
+        cx.run_until_parked();
+        let ids = fake.extraction_ids();
+        assert_eq!(ids.len(), 1, "the poster is still queued");
+        fake.complete_extraction(
+            ids[0],
+            Ok(ExtractionResult::Poster(Duration::ZERO, frame(2, 2))),
+        );
+        cx.run_until_parked();
+        assert!(fake.extraction_ids().is_empty());
+        cx.update(|cx| {
+            service.update(cx, |service, cx| {
+                service.request_items(std::slice::from_ref(&item), cx);
+            });
+        });
+        cx.run_until_parked();
+        assert!(
+            fake.extraction_ids().is_empty(),
+            "a probed file without a duration is not requested again"
+        );
     }
 
     #[test]

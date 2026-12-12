@@ -208,3 +208,32 @@ async fn trash_refuses_a_file_changed_after_an_uncached_listing() {
     assert!(directory.join("media/imports/changed.bin").exists());
     app.shutdown().await.expect("shutdown");
 }
+
+#[tokio::test]
+async fn trash_rejects_a_request_bound_to_a_previous_project_epoch() {
+    let temp = tempfile::tempdir().expect("temp");
+    let (mut app, handle) = common::start_app(&temp).await;
+    let (_, directory) = common::create_semantic_project(&handle, &temp, "trash-epoch").await;
+    let media_path = path("media/imports/source.bin");
+    std::fs::create_dir_all(directory.join("media/imports")).expect("media directory");
+    std::fs::write(directory.join("media/imports/source.bin"), b"source").expect("media");
+    let listed = handle
+        .project_file_source(&media_path)
+        .await
+        .expect("listed media");
+    let info = listed.info().clone();
+    let epoch = handle.project_epoch().expect("epoch");
+    common::create_semantic_project(&handle, &temp, "trash-epoch-target").await;
+    let error = handle
+        .trash_media(
+            MediaTrashRequest::new()
+                .with_candidate(MediaTrashCandidate::from_listing(info, TrashReason::Manual))
+                .with_epoch(epoch),
+            CancellationToken::new(),
+        )
+        .await
+        .expect_err("a request from another project must not run");
+    assert_eq!(error.code().as_str(), "project_model.stale_plan");
+    assert!(directory.join("media/imports/source.bin").exists());
+    app.shutdown().await.expect("shutdown");
+}

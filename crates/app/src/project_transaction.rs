@@ -545,14 +545,14 @@ pub(crate) struct UndoStack {
 }
 
 impl UndoStack {
-    pub(crate) fn record(&mut self, files: Vec<StepFile>) {
+    pub(crate) fn record(&mut self, transaction: &str, files: Vec<StepFile>) {
         if files.is_empty() {
             return;
         }
         self.redo_bytes = 0;
         self.redo.clear();
         self.push_undo(UndoStep {
-            id: TransactionId::new().as_str().to_owned(),
+            id: transaction.to_owned(),
             segments: vec![files],
         });
     }
@@ -2052,13 +2052,27 @@ impl AppHandle {
 
     pub async fn undo_project(&self) -> Result<Option<TransactionReceipt>, AppError> {
         let handle = self.clone();
-        self.on_runtime(async move { handle.history_inner(false).await })
+        self.on_runtime(async move { handle.history_inner(false, None).await })
             .await
+    }
+
+    pub async fn undo_project_transaction(
+        &self,
+        epoch: ProjectEpoch,
+        transaction: TransactionId,
+    ) -> Result<Option<TransactionReceipt>, AppError> {
+        let handle = self.clone();
+        self.on_runtime(async move {
+            handle
+                .history_inner(false, Some((epoch, transaction)))
+                .await
+        })
+        .await
     }
 
     pub async fn redo_project(&self) -> Result<Option<TransactionReceipt>, AppError> {
         let handle = self.clone();
-        self.on_runtime(async move { handle.history_inner(true).await })
+        self.on_runtime(async move { handle.history_inner(true, None).await })
             .await
     }
 
@@ -2386,11 +2400,27 @@ impl AppHandle {
         Ok((receipt, outcome.snapshot))
     }
 
-    async fn history_inner(&self, redo: bool) -> Result<Option<TransactionReceipt>, AppError> {
-        let (project_id, workspace, semantic) = self.transaction_target(None)?;
+    async fn history_inner(
+        &self,
+        redo: bool,
+        expected: Option<(ProjectEpoch, TransactionId)>,
+    ) -> Result<Option<TransactionReceipt>, AppError> {
+        let (project_id, workspace, semantic) =
+            self.transaction_target(expected.as_ref().map(|(epoch, _)| epoch))?;
         let _lane = semantic.lane.lock().await;
+        self.validate_epoch(&semantic, expected.as_ref().map(|(epoch, _)| epoch))?;
         if semantic.identity_changed() {
             return Err(app_error("project_model.manifest.identity_changed"));
+        }
+        if let Some((_, transaction)) = &expected {
+            let head = if redo {
+                semantic.redo_step()
+            } else {
+                semantic.undo_step()
+            };
+            if head.as_ref().map(|step| step.id.as_str()) != Some(transaction.as_str()) {
+                return Err(app_error("project_model.undo_stale"));
+            }
         }
         semantic.history.note_activity();
         let step = if redo {
@@ -3107,10 +3137,10 @@ mod tests {
             moved_from: None,
         };
         let mut stack = UndoStack::default();
-        stack.record(vec![step(oversized)]);
+        stack.record("transaction-oversized", vec![step(oversized)]);
         assert!(!stack.can_undo());
         let small: Arc<[u8]> = Arc::from(vec![0_u8; 16]);
-        stack.record(vec![step(small)]);
+        stack.record("transaction-small", vec![step(small)]);
         assert!(stack.can_undo());
     }
 

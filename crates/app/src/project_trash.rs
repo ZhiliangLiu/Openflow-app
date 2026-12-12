@@ -302,6 +302,7 @@ pub struct MediaTrashRequest {
     candidates: Vec<MediaTrashCandidate>,
     active_inputs: Vec<WorkspacePath>,
     record_history: bool,
+    epoch: Option<ProjectEpoch>,
 }
 
 impl Default for MediaTrashRequest {
@@ -310,6 +311,7 @@ impl Default for MediaTrashRequest {
             candidates: Vec::new(),
             active_inputs: Vec::new(),
             record_history: true,
+            epoch: None,
         }
     }
 }
@@ -329,6 +331,11 @@ impl MediaTrashRequest {
         self
     }
 
+    pub fn with_epoch(mut self, epoch: ProjectEpoch) -> Self {
+        self.epoch = Some(epoch);
+        self
+    }
+
     pub fn without_undo(mut self) -> Self {
         self.record_history = false;
         self
@@ -340,6 +347,10 @@ impl MediaTrashRequest {
 
     pub fn active_inputs(&self) -> &[WorkspacePath] {
         &self.active_inputs
+    }
+
+    pub fn epoch(&self) -> Option<&ProjectEpoch> {
+        self.epoch.as_ref()
     }
 
     pub fn records_history(&self) -> bool {
@@ -622,8 +633,15 @@ impl AppHandle {
         if cancel.is_cancelled() {
             return Err(app_error("app.cancelled"));
         }
-        let (workspace, semantic) = self.semantic_workspace()?;
+        let (workspace, semantic) = match request.epoch() {
+            Some(epoch) => {
+                let (_, workspace, semantic) = self.transaction_target(Some(epoch))?;
+                (workspace, semantic)
+            }
+            None => self.semantic_workspace()?,
+        };
         let _lane = semantic.lane.lock().await;
+        self.validate_epoch(&semantic, request.epoch())?;
         if journal_pending(&workspace).await? {
             return Err(app_error("app.media_reference_pending"));
         }

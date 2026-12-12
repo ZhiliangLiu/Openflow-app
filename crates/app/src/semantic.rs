@@ -1480,7 +1480,7 @@ impl SemanticProject {
             HistoryOutcome::Record => {
                 let version = data.history_version.saturating_add(1);
                 data.history_version = version;
-                data.undo.record(files.to_vec());
+                data.undo.record(&transaction, files.to_vec());
                 version
             }
             HistoryOutcome::Publish | HistoryOutcome::Agent => data.history_version,
@@ -1837,6 +1837,7 @@ impl AppHandle {
                     path,
                     receipt.snapshot_version(),
                     nodes,
+                    receipt.transaction().clone(),
                 )
             });
             Ok((receipts, canvas))
