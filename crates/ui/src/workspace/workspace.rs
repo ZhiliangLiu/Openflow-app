@@ -675,6 +675,29 @@ impl WorkspaceShell {
         cx.notify();
     }
 
+    fn create_canvas(&mut self, cx: &mut Context<Self>) {
+        let handle = self.app_state.read(cx).handle().clone();
+        let project_key = self.project_key(cx);
+        let name = t!("canvas.default_name").into_owned();
+        cx.spawn(async move |this, cx| {
+            let result = create_canvas_document(&handle, &name).await;
+            let Some(this) = this.upgrade() else {
+                return;
+            };
+            this.update(cx, |workspace, cx| {
+                if workspace.project_key(cx) != project_key {
+                    return;
+                }
+                match result {
+                    Ok(view) => workspace.install_loaded_canvas(view.path().clone(), view, cx),
+                    Err(error) => ErrorCenter::report("canvas.semantic.create", error, cx),
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
     fn restore_canvas(&mut self, cx: &mut Context<Self>) {
         let last = self
             .local_state
@@ -2368,7 +2391,7 @@ impl WorkspaceShell {
             .child(tab_style(Tab::new(), size, true, cx).label(t!("workspace.mode.split")))
     }
 
-    fn center(&self, cx: &App) -> AnyElement {
+    fn center(&self, cx: &mut Context<Self>) -> AnyElement {
         if self.show_search {
             return self.search.clone().cached(full_size()).into_any_element();
         }
@@ -2384,6 +2407,12 @@ impl WorkspaceShell {
                         t!("canvas.empty.no_canvas"),
                     )
                     .variant(EmptyStateVariant::Page)
+                    .action(
+                        action_button("canvas-create", true, cx)
+                            .label(t!("canvas.action.create"))
+                            .icon(Icon::new(concept(Concept::Add)).xsmall())
+                            .on_click(cx.listener(|this, _, _, cx| this.create_canvas(cx))),
+                    )
                     .artwork(empty_art_path(
                         EmptyArtScene::Canvas,
                         cx.global::<AppTheme>().mode,
@@ -3593,6 +3622,47 @@ fn canvas_file_missing(error: &app::AppError) -> bool {
     )
 }
 
+async fn create_canvas_document(
+    handle: &app::AppHandle,
+    name: &str,
+) -> Result<app::SemanticCanvasView, app::AppError> {
+    let directory = app::WorkspacePath::parse("canvases")?;
+    let entries = handle.list_project_entries(&directory).await?;
+    let existing = entries
+        .iter()
+        .filter_map(|entry| leaf_name(entry.path().as_str()).map(str::to_owned))
+        .collect::<Vec<_>>();
+    let (path, id) = canvas_creation_target(&existing).ok_or_else(|| {
+        app::AppError::builder(app::ErrorCode::from_static("app.conflict")).build()
+    })?;
+    let creation = app::SemanticCanvasCreation::new(path, id, name);
+    handle
+        .create_semantic_canvas(creation, Default::default())
+        .await
+}
+
+fn leaf_name(path: &str) -> Option<&str> {
+    path.rsplit('/').next()
+}
+
+fn canvas_creation_target(existing: &[String]) -> Option<(app::WorkspacePath, String)> {
+    for index in 1..=99 {
+        let id = if index == 1 {
+            "canvas".to_owned()
+        } else {
+            format!("canvas-{index}")
+        };
+        let file = format!("{id}.json");
+        if existing.iter().any(|name| name == &file) {
+            continue;
+        }
+        if let Ok(path) = app::WorkspacePath::parse(&format!("canvases/{file}")) {
+            return Some((path, id));
+        }
+    }
+    None
+}
+
 fn document_type_key(path: &str) -> &'static str {
     match path.rsplit('.').next() {
         Some("md") | Some("markdown") => "workspace.status.type_markdown",
@@ -4033,6 +4103,20 @@ mod tests {
                 })
                 .child(self.editor.clone())
         }
+    }
+
+    #[test]
+    fn canvas_creation_target_picks_the_first_free_canvas_name() {
+        let (path, id) = super::canvas_creation_target(&[]).expect("first canvas");
+        assert_eq!(path.as_str(), "canvases/canvas.json");
+        assert_eq!(id, "canvas");
+        let (path, id) = super::canvas_creation_target(&[
+            "canvas.json".to_owned(),
+            "canvas-2.json".to_owned(),
+        ])
+        .expect("next canvas");
+        assert_eq!(path.as_str(), "canvases/canvas-3.json");
+        assert_eq!(id, "canvas-3");
     }
 
     #[test]
