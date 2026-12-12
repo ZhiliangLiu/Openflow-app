@@ -165,6 +165,26 @@ async fn install_bytes(
         .expect("install")
 }
 
+async fn write_generation_node(handle: &AppHandle) {
+    let path = app::WorkspacePath::parse("nodes/plugin_action.xml").expect("node path");
+    let epoch = handle.project_epoch().expect("epoch");
+    let body = r#"<image-gen id="plugin_action" name="Plugin Action">
+  <prompt>paint a plugin action node</prompt>
+</image-gen>
+"#;
+    handle
+        .commit_project_edit(
+            app::ProjectTransaction::new(epoch).with_patch(app::ProjectPatch::write(
+                path,
+                body.as_bytes().to_vec(),
+                None,
+            )),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("write generation node");
+}
+
 fn inventory(handle: &AppHandle) -> PluginInventory {
     handle.plugin_inventory().expect("inventory")
 }
@@ -290,6 +310,14 @@ async fn failed_upgrade_activation_preserves_previous_generation_config_and_leas
     let registry_before =
         std::fs::read(handle.storage_paths().data().join("plugins/registry.json"))
             .expect("registry");
+    let config_directory = handle
+        .storage_paths()
+        .data()
+        .join("plugins/config/example.actions");
+    std::fs::create_dir_all(&config_directory).expect("config directory");
+    let config_path = config_directory.join(format!("{}.json", installed.digest().to_hex()));
+    std::fs::write(&config_path, "{\"future\":\"x\"}").expect("config");
+    let config_before = std::fs::read(&config_path).expect("config before");
     let generation_before = installed.generation();
     let invalid = invalid_upgrade_package("example.actions", "2.0.0", &[media_name(media)]);
     let failed = install_result(&handle, &temp, "v2.ofplugin", &invalid)
@@ -302,6 +330,10 @@ async fn failed_upgrade_activation_preserves_previous_generation_config_and_leas
     let after = std::fs::read(handle.storage_paths().data().join("plugins/registry.json"))
         .expect("registry after");
     assert_eq!(registry_before, after);
+    assert_eq!(
+        std::fs::read(&config_path).expect("config after"),
+        config_before
+    );
     assert_eq!(generation_of(&handle, "example.actions"), generation_before);
     let actions = handle
         .plugin_node_actions(&node, "en")
@@ -330,10 +362,10 @@ async fn plugin_operations_leave_global_settings_and_unknown_fields_untouched() 
         &handle,
         &temp,
         "settings.ofplugin",
-        &settings_package("1.0.0"),
+        &action_package("example.actions", "1.0.0", &["image"], true),
     )
     .await;
-    let id = plugin_id("example.preferences");
+    let id = plugin_id("example.actions");
     let generation = inventory(&handle).generation();
     handle
         .set_plugin_enabled(PluginEnableRequest::new(id.clone(), generation, false))
@@ -427,7 +459,7 @@ async fn legacy_plugin_inventory_is_read_only_and_honors_disabled_markers() {
     assert!(entries.iter().all(|entry| entry.name() != "link"));
     assert!(entries.iter().all(|entry| entry.name() != "dir"));
     assert_eq!(before, legacy_snapshot(&data));
-    let _ = app.shutdown().await;
+    app.shutdown().await.expect("shutdown");
 }
 
 #[cfg(unix)]
@@ -509,7 +541,7 @@ async fn install_grants_and_package_bytes_persist_in_temporary_data_directory() 
 async fn revoked_plugin_requires_reinstall_confirmation_before_enable() {
     let temp = tempfile::tempdir().expect("temp");
     let (mut app, handle) = common::start_app(&temp).await;
-    let bytes = settings_package("1.0.0");
+    let bytes = action_package("example.actions", "1.0.0", &["image"], true);
     let installed = install_bytes(&handle, &temp, "revoke.ofplugin", &bytes).await;
     let id = installed.plugin().clone();
     let revoked = handle
@@ -542,6 +574,8 @@ async fn uninstall_retains_data_and_permanent_delete_requires_stale_checked_appr
     let installed = install_bytes(&handle, &temp, "retain.ofplugin", &bytes).await;
     let id = installed.plugin().clone();
     let data = handle.storage_paths().data().to_path_buf();
+    let package_directory = data.join("plugins/packages/example.preferences");
+    let package_path = package_directory.join(format!("{}.ofplugin", installed.digest().to_hex()));
     let config_directory = data.join("plugins/config/example.preferences");
     std::fs::create_dir_all(&config_directory).expect("config directory");
     let config_path = config_directory.join(format!("{}.json", installed.digest().to_hex()));
@@ -554,10 +588,12 @@ async fn uninstall_retains_data_and_permanent_delete_requires_stale_checked_appr
         .await
         .expect("uninstall");
     assert!(config_path.exists());
-    let package_path = data
-        .join("plugins/packages/example.preferences")
-        .join(format!("{}.ofplugin", installed.digest().to_hex()));
     assert!(package_path.exists());
+    app.shutdown().await.expect("shutdown after uninstall");
+    let (mut app, handle) = common::start_app_at_data_directory(&temp, data.clone()).await;
+    assert!(config_path.exists());
+    assert!(package_path.exists());
+    assert!(inventory(&handle).plugins().is_empty());
     let reinstall_source = temp.path().join("retain-again.ofplugin");
     std::fs::write(&reinstall_source, &bytes).expect("source");
     let inspection = handle
@@ -584,12 +620,25 @@ async fn uninstall_retains_data_and_permanent_delete_requires_stale_checked_appr
         .expect("uninstall again");
     let target = handle.plugin_deletion_target(&id).await.expect("target");
     assert!(!target.packages().is_empty());
+    let extra_package = package_directory.join(format!("{}.ofplugin", "0".repeat(64)));
+    std::fs::write(&extra_package, b"unexpected").expect("extra package");
+    let stale = handle
+        .delete_plugin_data(target.confirmed_by_user())
+        .await
+        .expect_err("stale deletion approval");
+    assert_eq!(stale.code().as_str(), "plugins.stale_handle");
+    assert!(extra_package.exists());
+    let target = handle
+        .plugin_deletion_target(&id)
+        .await
+        .expect("refreshed target");
     handle
         .delete_plugin_data(target.confirmed_by_user())
         .await
         .expect("delete");
     assert!(!config_path.exists());
     assert!(!package_path.exists());
+    assert!(!extra_package.exists());
     app.shutdown().await.expect("shutdown");
     let (mut restarted, restarted_handle) =
         common::start_app_at_data_directory(&temp, data.clone()).await;
@@ -646,15 +695,15 @@ async fn settings_page_rejects_stale_revisions_and_keeps_last_tree() {
         1,
         plugins::UiEvent::new(1, id, kind, value),
     );
-    let updated = handle
-        .plugin_settings_event(event.clone(), CancellationToken::new())
-        .await
-        .expect("event");
+    let (first, second) = tokio::join!(
+        handle.plugin_settings_event(event.clone(), CancellationToken::new()),
+        handle.plugin_settings_event(event, CancellationToken::new())
+    );
+    let (updated, repeated) = match (first, second) {
+        (Ok(updated), Err(repeated)) | (Err(repeated), Ok(updated)) => (updated, repeated),
+        _ => panic!("exactly one concurrent settings event must win"),
+    };
     assert_eq!(updated.revision(), 2);
-    let repeated = handle
-        .plugin_settings_event(event, CancellationToken::new())
-        .await
-        .expect_err("repeated revision");
     assert_eq!(repeated.code().as_str(), "plugins.stale_handle");
     let latest = handle
         .plugin_settings_view(query, CancellationToken::new())

@@ -116,6 +116,12 @@ struct PluginConfigState {
     bound: bool,
 }
 
+impl ActivationBinding {
+    fn effective_grants(&self) -> plugins::PermissionGrants {
+        self.grants.intersect(self.manifest.permissions())
+    }
+}
+
 #[derive(Default)]
 struct SettingsPageState {
     revision: u64,
@@ -589,7 +595,7 @@ impl PluginCoordinator {
             if binding.status.load(Ordering::SeqCst) != BINDING_PUBLISHED {
                 continue;
             }
-            if !binding.grants.allows_node_read(media) {
+            if !binding.effective_grants().allows_node_read(media) {
                 continue;
             }
             for contribution in binding.manifest.contributions().node_actions() {
@@ -683,11 +689,15 @@ impl PluginCoordinator {
         Ok(binding)
     }
 
-    pub(crate) fn grants_for_call(
+    pub(crate) fn http_grants_for_call(
         &self,
         call: &plugins::CallContext,
-    ) -> Result<plugins::PermissionGrants, plugins::PluginError> {
-        Ok(self.binding_for_call(call)?.grants.clone())
+    ) -> Result<(plugins::PermissionGrants, plugins::PermissionSet), plugins::PluginError> {
+        let binding = self.binding_for_call(call)?;
+        Ok((
+            binding.grants.clone(),
+            binding.manifest.permissions().clone(),
+        ))
     }
 
     pub(crate) async fn get_config_for_call(
@@ -791,13 +801,15 @@ impl PluginCoordinator {
             ));
         }
         let binding = self.binding_for_call(call)?;
-        validate_node_binding(handle, node)?;
-        if !binding.grants.allows_node_read(node.media_type()) {
+        let scope = validate_node_binding(handle, node)?;
+        if !binding
+            .effective_grants()
+            .allows_node_read(node.media_type())
+        {
             return Err(plugins::PluginError::new(
                 plugins::PluginErrorCode::PermissionDenied,
             ));
         }
-        let scope = handle.capture_semantic_scope().map_err(|_| stale_error())?;
         let symbol = SymbolId::parse(node.symbol()).map_err(|_| stale_error())?;
         let cancel = call.cancellation().clone();
         let prepared = match tokio::time::timeout(
@@ -812,6 +824,10 @@ impl PluginCoordinator {
                 return Err(plugins::PluginError::new(plugins::PluginErrorCode::Timeout));
             }
         };
+        let current_session = handle.project_epoch().ok().map(|epoch| epoch.session());
+        if current_session != Some(node.epoch()) || cancel.is_cancelled() {
+            return Err(stale_error());
+        }
         match prepared {
             PreparedSemanticGeneration::Ready(prepared) => {
                 let prompt = compiled_prompt(prepared.plan()).text().to_owned();
@@ -839,7 +855,10 @@ impl PluginCoordinator {
         let binding = self.binding_for_call(call)?;
         validate_node_binding(handle, node)?;
         validate_node_canvas(handle, node).await?;
-        if !binding.grants.allows_node_status(node.media_type()) {
+        if !binding
+            .effective_grants()
+            .allows_node_status(node.media_type())
+        {
             return Err(plugins::PluginError::new(
                 plugins::PluginErrorCode::PermissionDenied,
             ));
@@ -902,7 +921,10 @@ impl PluginCoordinator {
         let binding = self.binding_for_call(call)?;
         validate_node_binding(handle, node)?;
         validate_node_canvas(handle, node).await?;
-        if !binding.grants.allows_node_status(node.media_type()) {
+        if !binding
+            .effective_grants()
+            .allows_node_status(node.media_type())
+        {
             return Err(plugins::PluginError::new(
                 plugins::PluginErrorCode::PermissionDenied,
             ));
@@ -938,10 +960,19 @@ impl PluginCoordinator {
             let digest = entry.digest().map_err(AppError::from)?;
             let version = entry.version().map_err(AppError::from)?;
             let grants = entry.grants();
-            let bytes = storage
-                .read_package(&plugin, &digest, &cancel)
-                .await
-                .map_err(AppError::from)?;
+            let bytes = match storage.read_package(&plugin, &digest, &cancel).await {
+                Ok(bytes) => bytes,
+                Err(error) => {
+                    if let Some(host) = self.host.get() {
+                        for record in records.values() {
+                            if let Some(handle) = record.handle.clone() {
+                                unload_bounded(host, &record.plugin, handle.generation()).await;
+                            }
+                        }
+                    }
+                    return Err(error.into());
+                }
+            };
             let metadata = bytes
                 .as_ref()
                 .and_then(|bytes| plugins::VerifiedPackage::parse(bytes).ok())
@@ -1016,6 +1047,10 @@ impl PluginCoordinator {
                     .await
                 {
                     Ok(outcome) => {
+                        outcome
+                            .binding
+                            .status
+                            .store(BINDING_PUBLISHED, Ordering::SeqCst);
                         record.generation = generation;
                         record.status = PluginRuntimeStatus::Active;
                         record.handle = Some(outcome.handle);
@@ -1035,10 +1070,15 @@ impl PluginCoordinator {
         document
             .plugins
             .sort_by(|left, right| left.id.cmp(&right.id));
-        let referenced: BTreeSet<String> = document
+        let referenced: BTreeMap<plugins::PluginId, plugins::PackageDigest> = document
             .plugins
             .iter()
-            .map(|entry| entry.active_digest.clone())
+            .filter_map(|entry| {
+                Some((
+                    plugins::PluginId::parse(&entry.id).ok()?,
+                    entry.digest().ok()?,
+                ))
+            })
             .collect();
         if let Err(error) = storage.sweep_candidates(&referenced, &cancel).await {
             logging::warn!(
@@ -1111,7 +1151,6 @@ impl PluginCoordinator {
                 if binding.runtime_generation.set(handle.generation()).is_err() {
                     logging::warn!("plugin binding runtime generation already initialized");
                 }
-                binding.status.store(BINDING_PUBLISHED, Ordering::SeqCst);
                 Ok(LoadOutcome {
                     handle,
                     binding,
@@ -1262,7 +1301,7 @@ impl PluginCoordinator {
         let mut enabled = true;
         let installed_at_ms = now_ms();
         let mut config_bound = false;
-        let mut config_json = config_defaults(&manifest)?;
+        let mut config_json = None;
         if let Some(existing) = &existing {
             let current_version = existing.version()?;
             let current_digest = existing.digest()?;
@@ -1277,12 +1316,12 @@ impl PluginCoordinator {
                 return Err(plugins::PluginError::new(plugins::PluginErrorCode::NotNewer).into());
             }
             enabled = existing.enabled;
-            let retained = storage.retained_data(&plugin, &cancel).await?;
             if newer {
-                let previous = self
-                    .previous_config_json(&plugin, &current_digest, &cancel)
-                    .await?;
-                if let Some(previous) = previous {
+                if existing.config_bound
+                    && let Some(previous) = self
+                        .previous_config_json(&plugin, &current_digest, &cancel)
+                        .await?
+                {
                     let previous = self
                         .state()
                         .plugins
@@ -1292,21 +1331,31 @@ impl PluginCoordinator {
                             strip_removed_fields(&previous, &binding.manifest, &manifest)
                         })
                         .unwrap_or(previous);
-                    config_json = merge_config_json(&manifest, Some(&previous), "{}")?;
-                    config_bound = existing.config_bound;
+                    config_json = Some(merge_config_json(&manifest, Some(&previous), "{}")?);
+                    config_bound = true;
                 }
-            } else if let Some(document) = retained.config() {
-                if request.rebinds_retained_config() {
-                    config_json = merge_config_json(&manifest, Some(document.json()), "{}")?;
+            } else {
+                let retained = storage.retained_data(&plugin, &cancel).await?;
+                if let Some(document) = retained.config()
+                    && request.rebinds_retained_config()
+                {
+                    config_json = Some(merge_config_json(&manifest, Some(document.json()), "{}")?);
                     config_bound = true;
                 }
             }
-        } else if let Some(document) = storage.retained_data(&plugin, &cancel).await?.config()
-            && request.rebinds_retained_config()
-        {
-            config_json = merge_config_json(&manifest, Some(document.json()), "{}")?;
-            config_bound = true;
+        } else {
+            let retained = storage.retained_data(&plugin, &cancel).await?;
+            if let Some(document) = retained.config()
+                && request.rebinds_retained_config()
+            {
+                config_json = Some(merge_config_json(&manifest, Some(document.json()), "{}")?);
+                config_bound = true;
+            }
         }
+        let config_json = match config_json {
+            Some(config_json) => config_json,
+            None => config_defaults(&manifest)?,
+        };
         let package_was_present = storage
             .read_package(&plugin, &digest, &cancel)
             .await?
@@ -1427,6 +1476,11 @@ impl PluginCoordinator {
             }
             config.json = config_json;
             config.bound = config_bound;
+            drop(config);
+            activation
+                .binding
+                .status
+                .store(BINDING_PUBLISHED, Ordering::SeqCst);
         }
         let metadata = metadata_from_manifest(&manifest);
         let record = InstalledRecord {
@@ -1564,11 +1618,6 @@ impl PluginCoordinator {
                 return Ok(record.summary());
             }
         }
-        if entry.grants().is_empty() {
-            return Err(
-                plugins::PluginError::new(plugins::PluginErrorCode::PermissionDenied).into(),
-            );
-        }
         let digest = entry.digest()?;
         let bytes = storage
             .read_package(request.plugin(), &digest, &cancel)
@@ -1577,6 +1626,11 @@ impl PluginCoordinator {
         let verified = plugins::VerifiedPackage::parse(&bytes)?;
         if verified.digest() != &digest {
             return Err(app_error("plugins.capability_unavailable"));
+        }
+        if entry.grants().is_empty() && !verified.manifest().permissions().is_empty() {
+            return Err(
+                plugins::PluginError::new(plugins::PluginErrorCode::PermissionDenied).into(),
+            );
         }
         let manifest = Arc::new(verified.manifest().clone());
         let config = self
@@ -1622,6 +1676,10 @@ impl PluginCoordinator {
             return Err(error);
         }
         let metadata = metadata_from_manifest(&manifest);
+        outcome
+            .binding
+            .status
+            .store(BINDING_PUBLISHED, Ordering::SeqCst);
         let record = InstalledRecord {
             plugin: request.plugin().clone(),
             name: metadata.name,
@@ -1825,6 +1883,17 @@ impl PluginCoordinator {
 
     async fn finish_publish(&self, handle: &AppHandle, record: InstalledRecord) {
         let plugin = record.plugin.clone();
+        if self.shutting_down.load(Ordering::SeqCst) {
+            self.state_mut()
+                .bindings
+                .remove(&(record.plugin.clone(), record.digest.clone()));
+            if let Some(handle) = record.handle.clone()
+                && let Some(host) = self.host.get()
+            {
+                unload_bounded(host, &plugin, handle.generation()).await;
+            }
+            return;
+        }
         let old = self.state_mut().plugins.remove(&plugin);
         if let Some(old) = old
             && let Some(old_handle) = old.handle
@@ -2148,7 +2217,7 @@ impl PluginCoordinator {
         if !contribution.node_types().contains(&media) {
             return Err(plugins::PluginError::new(plugins::PluginErrorCode::StaleHandle).into());
         }
-        if !binding.grants.allows_node_read(media) {
+        if !binding.effective_grants().allows_node_read(media) {
             return Err(
                 plugins::PluginError::new(plugins::PluginErrorCode::PermissionDenied).into(),
             );
@@ -2177,6 +2246,16 @@ impl PluginCoordinator {
         let app_lease = PluginNodeLease::new(plugin_lease.token().to_owned());
         let previous_statuses = {
             let mut state = self.state_mut();
+            if state
+                .plugins
+                .get(request.plugin())
+                .map(|record| record.generation)
+                != Some(app_generation)
+            {
+                return Err(
+                    plugins::PluginError::new(plugins::PluginErrorCode::StaleHandle).into(),
+                );
+            }
             let previous: Vec<PluginNodeLease> = state
                 .actions
                 .iter()
@@ -2215,6 +2294,24 @@ impl PluginCoordinator {
             previous_statuses
         };
         emit_status_events(handle, previous_statuses);
+        let still_current = handle
+            .project_epoch()
+            .map(|epoch| epoch == before)
+            .unwrap_or(false);
+        let still_published = binding.status.load(Ordering::SeqCst) == BINDING_PUBLISHED;
+        if !still_current || !still_published {
+            let statuses = {
+                let mut state = self.state_mut();
+                let status = state.statuses.remove(&app_lease);
+                state.actions.remove(&app_lease);
+                status
+            }
+            .map(|status| vec![status_event(&status, false)])
+            .unwrap_or_default();
+            emit_status_events(handle, statuses);
+            plugin_handle.scope().revoke_node(&plugin_lease);
+            return Err(plugins::PluginError::new(plugins::PluginErrorCode::StaleHandle).into());
+        }
         *lease_cell.lock().unwrap_or_else(|error| error.into_inner()) = Some(app_lease.clone());
         let input = plugins::NodeActionInput::new(plugin_lease.clone(), media);
         let outcome = plugin_handle
@@ -2479,7 +2576,7 @@ fn ensure_available(handle: &AppHandle) -> Result<(), plugins::PluginError> {
 fn validate_node_binding(
     handle: &AppHandle,
     node: &plugins::NodeBinding,
-) -> Result<(), plugins::PluginError> {
+) -> Result<SemanticRunScope, plugins::PluginError> {
     let state = handle.state();
     state
         .available()
@@ -2512,7 +2609,7 @@ fn validate_node_binding(
     if media != node.media_type() {
         return Err(stale_error());
     }
-    Ok(())
+    Ok(scope)
 }
 
 async fn validate_node_canvas(

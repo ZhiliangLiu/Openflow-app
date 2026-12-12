@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Weak;
 
@@ -36,24 +36,20 @@ impl DataPluginStorage {
 
     pub(crate) async fn sweep_candidates(
         &self,
-        referenced: &BTreeSet<String>,
+        referenced: &BTreeMap<plugins::PluginId, plugins::PackageDigest>,
         cancel: &CancellationToken,
     ) -> Result<(), plugins::PluginError> {
-        let packages = WorkspacePath::parse("plugins/packages").map_err(|_| unavailable_error())?;
-        let directories = match self.workspace.list(&packages).await {
-            Ok(entries) => entries,
-            Err(WorkspaceError::NotFound) => return Ok(()),
-            Err(error) => return Err(storage_error(error)),
-        };
-        for directory in directories {
-            if directory.entry_type() != workspace::EntryType::Directory {
-                continue;
+        for (plugin, active) in referenced {
+            if cancel.is_cancelled() {
+                return Err(cancelled_error());
             }
-            let entries = match self.workspace.list(directory.path()).await {
+            let directory = Self::package_directory(plugin)?;
+            let entries = match self.workspace.list(&directory).await {
                 Ok(entries) => entries,
                 Err(WorkspaceError::NotFound) => continue,
                 Err(error) => return Err(storage_error(error)),
             };
+            let active = active.to_hex();
             for entry in entries {
                 if entry.entry_type() != workspace::EntryType::File {
                     continue;
@@ -64,14 +60,11 @@ impl DataPluginStorage {
                 let Some(digest) = name.strip_suffix(".ofplugin") else {
                     continue;
                 };
-                if referenced.contains(digest) {
+                if digest == active.as_str() {
                     continue;
                 }
                 self.remove_entry(entry.path()).await?;
             }
-        }
-        if cancel.is_cancelled() {
-            return Err(cancelled_error());
         }
         Ok(())
     }
@@ -155,6 +148,7 @@ impl plugins::PluginStorage for DataPluginStorage {
     ) -> plugins::PluginFuture<'a, String> {
         Box::pin(async move {
             let path = parse_path("plugins/registry.json")?;
+            self.ensure_directory(&parse_path("plugins")?)?;
             self.write_conditional(
                 &path,
                 bytes,
@@ -210,7 +204,7 @@ impl plugins::PluginStorage for DataPluginStorage {
                     else {
                         return Err(unavailable_error());
                     };
-                    if existing == bytes {
+                    if existing.as_slice() == bytes {
                         Ok(())
                     } else {
                         Err(plugins::PluginError::new(
@@ -537,8 +531,15 @@ impl plugins::HostServices for AppPluginHost {
         let call = call.clone();
         Box::pin(async move {
             let handle = handle?;
-            let grants = handle.0.plugins.grants_for_call(&call)?;
-            crate::adapters::plugin_http::send_plugin_http(&handle, &call, &grants, request).await
+            let (grants, permissions) = handle.0.plugins.http_grants_for_call(&call)?;
+            crate::adapters::plugin_http::send_plugin_http(
+                &handle,
+                &call,
+                &grants,
+                &permissions,
+                request,
+            )
+            .await
         })
     }
 }
@@ -598,4 +599,21 @@ pub(crate) fn cancelled_error() -> plugins::PluginError {
 
 pub(crate) fn stale_error() -> plugins::PluginError {
     plugins::PluginError::new(plugins::PluginErrorCode::StaleHandle)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plugin_segment_escapes_path_reserved_plugin_ids() {
+        let plain = plugins::PluginId::parse("example.preferences").expect("plain id");
+        assert_eq!(plugin_segment(&plain), "example.preferences");
+        let reserved = plugins::PluginId::parse("con.plugin").expect("reserved id");
+        assert_eq!(plugin_segment(&reserved), "~636f6e2e706c7567696e");
+        assert!(
+            WorkspacePath::parse(&format!("plugins/packages/{}", plugin_segment(&reserved)))
+                .is_ok()
+        );
+    }
 }
