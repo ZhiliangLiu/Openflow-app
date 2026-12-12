@@ -1993,14 +1993,6 @@ impl Render for SemanticLibrary {
                     .when(row_count > 0, |list| {
                         list.child(
                             div()
-                                .id("semantic-library-grid-scroll")
-                                .test_support()
-                                .flex()
-                                .flex_col()
-                                .flex_1()
-                                .min_h_0()
-                                .px(theme.style.space.panel_inset)
-                                .pb(theme.style.space.panel_inset)
                                 .on_children_prepainted({
                                     let panel = panel.downgrade();
                                     move |bounds, window, cx| {
@@ -2023,6 +2015,14 @@ impl Render for SemanticLibrary {
                                         });
                                     }
                                 })
+                                .id("semantic-library-grid-scroll")
+                                .test_support()
+                                .flex()
+                                .flex_col()
+                                .flex_1()
+                                .min_h_0()
+                                .px(theme.style.space.panel_inset)
+                                .pb(theme.style.space.panel_inset)
                                 .child(
                                     uniform_list(
                                         "semantic-library-rows",
