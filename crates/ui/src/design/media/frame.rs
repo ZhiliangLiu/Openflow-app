@@ -22,6 +22,7 @@ const DEFAULT_ASPECT: f32 = 1.;
 const EXTREME_RATIO: f32 = 3.;
 const CHECKER_CELL: f32 = 8.;
 const VIEWER_CHECKER_CELL: f32 = 12.;
+const FULL_BLEED_ASPECT_TOLERANCE: f32 = 0.001;
 const EXPOSURE: Duration = Duration::new(0, 100_000_000);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -312,6 +313,23 @@ fn frame_radius(theme: &AppTheme, filmstrip: bool, viewer: bool) -> Pixels {
     }
 }
 
+fn painted_image_radius(
+    radius: Pixels,
+    fit: MediaFit,
+    frame_aspect: f32,
+    image_aspect: Option<f32>,
+) -> Pixels {
+    let fills_frame = match fit {
+        MediaFit::Cover => true,
+        MediaFit::Contain => image_aspect.is_some_and(|image_aspect| {
+            frame_aspect.is_finite()
+                && frame_aspect > 0.
+                && (image_aspect / frame_aspect - 1.).abs() <= FULL_BLEED_ASPECT_TOLERANCE
+        }),
+    };
+    if fills_frame { radius } else { px(0.) }
+}
+
 fn state_icon(theme: &AppTheme, kind: AssetType, state: &MediaState) -> Option<AnyElement> {
     let name = match state {
         MediaState::Broken => concept(Concept::Image),
@@ -471,6 +489,9 @@ impl RenderOnce for MediaFrame {
         let alpha = metadata.as_ref().is_some_and(ImageMetadata::has_alpha);
         let aspect = normalized_aspect(self.aspect);
         let paint_size = self.paint_size;
+        let frame_aspect = paint_size
+            .filter(|size| size.width > px(0.) && size.height > px(0.))
+            .map_or(aspect, |size| size.width.as_f32() / size.height.as_f32());
         let viewer = self.viewer;
         let small = paint_size.is_some_and(|size| size.width < px(80.)) || self.filmstrip;
         let base = match self.backdrop {
@@ -487,6 +508,7 @@ impl RenderOnce for MediaFrame {
             let (width, height) = metadata.dimensions();
             width as f32 / height.max(1) as f32
         });
+        let image_radius = painted_image_radius(radius, self.fit, frame_aspect, source_aspect);
         let suppress_extreme = badges.iter().any(|badge| {
             matches!(
                 badge,
@@ -575,7 +597,7 @@ impl RenderOnce for MediaFrame {
                             img(image)
                                 .size_full()
                                 .object_fit(ObjectFit::Fill)
-                                .rounded(radius),
+                                .rounded(image_radius),
                         ),
                 );
             } else {
@@ -586,7 +608,7 @@ impl RenderOnce for MediaFrame {
                             MediaFit::Cover => ObjectFit::Cover,
                             MediaFit::Contain => ObjectFit::Contain,
                         })
-                        .rounded(radius),
+                        .rounded(image_radius),
                 );
             }
         }
@@ -760,7 +782,7 @@ pub(crate) fn default_placeholder(asset_type: AssetType) -> MediaState {
 mod tests {
     use super::*;
     use gpui::test::TestWindowExt as _;
-    use gpui::{Background, Context, Render, TestAppContext};
+    use gpui::{Background, Bounds, Context, DevicePixels, Render, TestAppContext};
     use theme::{AppTheme, PaletteId, ResolvedMode, StyleTheme, ThemeRegistry};
 
     fn resolve_theme(style: StyleTheme) -> AppTheme {
@@ -812,10 +834,13 @@ mod tests {
 
                 let scale = window.update(|window, _| window.scale_factor());
                 let expected = expected.scale(scale);
+                let square = px(0.).scale(scale);
                 let quads = window.update(|window, _| window.painted_quads());
                 let scrim: Background = theme.scrim_soft().into();
                 let caption = quads.iter().find(|quad| {
                     quad.background == scrim
+                        && quad.corner_radii.top_left == square
+                        && quad.corner_radii.top_right == square
                         && quad.corner_radii.bottom_left == expected
                         && quad.corner_radii.bottom_right == expected
                 });
@@ -845,6 +870,26 @@ mod tests {
     }
 
     #[test]
+    fn contained_images_round_only_when_they_fill_the_frame() {
+        assert_eq!(
+            painted_image_radius(px(6.), MediaFit::Cover, 4. / 3., Some(0.5)),
+            px(6.)
+        );
+        assert_eq!(
+            painted_image_radius(px(6.), MediaFit::Contain, 4. / 3., Some(4. / 3.)),
+            px(6.)
+        );
+        assert_eq!(
+            painted_image_radius(px(6.), MediaFit::Contain, 4. / 3., Some(1.5)),
+            px(0.)
+        );
+        assert_eq!(
+            painted_image_radius(px(6.), MediaFit::Contain, 4. / 3., None),
+            px(0.)
+        );
+    }
+
+    #[test]
     fn focal_cover_plane_keeps_the_focal_point_centered() {
         let viewport = GeometrySize {
             width: px(100.),
@@ -861,5 +906,39 @@ mod tests {
         assert_eq!(offset.y, px(0.));
         let (_, center) = focal_cover_plane(viewport, image, None);
         assert_eq!(center.x, px(-50.));
+        let tall = GeometrySize {
+            width: px(100.),
+            height: px(200.),
+        };
+        let (_, bottom) = focal_cover_plane(viewport, tall, Some(Point { x: 0.5, y: 1. }));
+        assert_eq!(bottom.y, px(-100.));
+    }
+
+    #[test]
+    fn centered_focal_cover_matches_the_pinned_cover_crop() {
+        let viewport = GeometrySize {
+            width: px(120.),
+            height: px(80.),
+        };
+        let image = GeometrySize {
+            width: px(4000.),
+            height: px(3000.),
+        };
+        let (size, offset) = focal_cover_plane(viewport, image, None);
+        let cover = ObjectFit::Cover.get_bounds(
+            Bounds::new(
+                Point {
+                    x: px(0.),
+                    y: px(0.),
+                },
+                viewport,
+            ),
+            GeometrySize {
+                width: DevicePixels(4000),
+                height: DevicePixels(3000),
+            },
+        );
+        assert_eq!(size, cover.size);
+        assert_eq!(offset, cover.origin);
     }
 }

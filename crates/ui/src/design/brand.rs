@@ -459,6 +459,8 @@ mod tests {
                 quad.background == theme.cover_top_scrim()
                     && quad.corner_radii.top_left == radius
                     && quad.corner_radii.top_right == radius
+                    && quad.corner_radii.bottom_left == square
+                    && quad.corner_radii.bottom_right == square
             });
             assert!(
                 scrim.is_some(),
