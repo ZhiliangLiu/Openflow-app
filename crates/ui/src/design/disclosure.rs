@@ -120,7 +120,7 @@ impl RenderOnce for Disclosure {
                 body_was_focused: false,
             },
         );
-        let theme = cx.global::<AppTheme>();
+        let theme = cx.global::<AppTheme>().clone();
         let size = self.size.unwrap_or(theme.style.default_size);
         let metrics = theme.style.size_metrics(size);
         let icon_size = scaled(metrics.icon, cx);
@@ -313,8 +313,8 @@ mod tests {
     use gpui_kit::component::v_flex;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
-        App, Context, IntoElement, ParentElement as _, Render, Styled as _, TestAppContext,
-        TestSupportExt as _, Window, div, px,
+        App, Context, InteractiveElement as _, IntoElement, ParentElement as _, Render,
+        Styled as _, TestAppContext, TestSupportExt as _, Window, div, px,
     };
     use theme::{AppTheme, ThemePreference, ThemeRegistry};
 

@@ -3293,14 +3293,11 @@ impl WorkspaceShell {
                     return;
                 };
                 self.matrix_shoot_in_flight = true;
-                let selection: Vec<usize> = self
+                let selection = self
                     .creative_studio
                     .read(cx)
                     .state()
-                    .selected_matrix_indices()
-                    .iter()
-                    .copied()
-                    .collect();
+                    .selected_matrix_indices();
                 let generation = self.creative_studio_generation;
                 let expected_project = self.active_project_key.clone();
                 let handle = self.app_state.read(cx).handle().clone();

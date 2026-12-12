@@ -84,9 +84,13 @@ impl WelcomeAction {
     fn variant(self) -> ButtonVariant {
         match self {
             Self::New => ButtonVariant::Primary,
-            Self::Open => ButtonVariant::Outline,
+            Self::Open => ButtonVariant::Secondary,
             Self::Resume => ButtonVariant::Ghost,
         }
+    }
+
+    fn outline(self) -> bool {
+        matches!(self, Self::Open)
     }
 }
 
@@ -104,9 +108,14 @@ fn welcome_action_size(style: &StyleTokens) -> Size {
 
 fn welcome_action_button(action: WelcomeAction, cx: &App) -> Button {
     let size = welcome_action_size(&cx.global::<AppTheme>().style);
-    action_button(action.id(), true, cx)
+    let button = action_button(action.id(), true, cx)
         .with_size(size)
-        .with_variant(action.variant())
+        .with_variant(action.variant());
+    if action.outline() {
+        button.outline()
+    } else {
+        button
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -973,7 +982,9 @@ mod tests {
         assert_eq!(WelcomeAction::Open.id(), "welcome-open");
         assert_eq!(WelcomeAction::Resume.id(), "welcome-resume");
         assert_eq!(WelcomeAction::New.variant(), ButtonVariant::Primary);
-        assert_eq!(WelcomeAction::Open.variant(), ButtonVariant::Outline);
+        assert_eq!(WelcomeAction::Open.variant(), ButtonVariant::Secondary);
+        assert!(WelcomeAction::Open.outline());
+        assert!(!WelcomeAction::New.outline());
         assert_eq!(WelcomeAction::Resume.variant(), ButtonVariant::Ghost);
         for style in [StyleTheme::Precision, StyleTheme::Tactile] {
             let tokens = StyleTokens::for_style(style);

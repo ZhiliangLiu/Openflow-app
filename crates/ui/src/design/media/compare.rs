@@ -593,6 +593,10 @@ fn badge(
         .into_any_element()
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "The badge layer threads the compare geometry through one painter."
+)]
 fn badge_layer(
     id: ElementId,
     viewport: Bounds<Pixels>,

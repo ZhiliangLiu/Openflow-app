@@ -430,7 +430,7 @@ mod tests {
 
     #[gpui_kit::test]
     fn markdown_style_follows_the_active_palette_and_appearance(cx: &mut TestAppContext) {
-        cx.update(|cx| gpui_kit::init(cx));
+        cx.update(gpui_kit::init);
         let registry = ThemeRegistry::with_builtins();
         for palette in registry.palettes() {
             for mode in [ResolvedMode::Light, ResolvedMode::Dark] {

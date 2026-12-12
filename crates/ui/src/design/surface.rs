@@ -2,7 +2,7 @@ use gpui_kit::base::{Disableable, Selectable, StyledExt as _};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, App, ClickEvent, ElementId, Hsla, InteractiveElement as _, IntoElement, Overflow,
-    ParentElement, Pixels, Point, RenderOnce, Role, StatefulInteractiveElement as _,
+    ParentElement, Pixels, PointRefinement, RenderOnce, Role, StatefulInteractiveElement as _,
     StyleRefinement, Styled, TestSupportExt as _, Window, div,
 };
 use theme::{AppTheme, Elevation, FocusRingPlacement, Interaction};
@@ -351,13 +351,11 @@ fn inner_layout_style(style: StyleRefinement) -> StyleRefinement {
 }
 
 fn clips_surface_content(padding: Pixels, style: &StyleRefinement) -> bool {
-    padding == Pixels::ZERO || clips_overflow(style.overflow)
+    padding == Pixels::ZERO || clips_overflow(&style.overflow)
 }
 
-fn clips_overflow(overflow: Option<Point<Overflow>>) -> bool {
-    overflow.is_some_and(|overflow| {
-        matches!(overflow.x, Overflow::Hidden) || matches!(overflow.y, Overflow::Hidden)
-    })
+fn clips_overflow(overflow: &PointRefinement<Overflow>) -> bool {
+    overflow.x == Some(Overflow::Hidden) || overflow.y == Some(Overflow::Hidden)
 }
 
 #[derive(Clone, Copy)]
@@ -427,7 +425,7 @@ mod tests {
     use gpui_kit::component::v_flex;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
-        App, Context, IntoElement, Overflow, ParentElement as _, Pixels, Point, Render,
+        App, Context, IntoElement, Overflow, ParentElement as _, Pixels, PointRefinement, Render,
         StyleRefinement, Styled as _, TestAppContext, Window, div, px,
     };
     use theme::{AppTheme, Elevation, ThemePreference, ThemeRegistry};
@@ -478,10 +476,10 @@ mod tests {
         let refined = layout_style(StyleRefinement::default().overflow_hidden());
         assert_eq!(
             refined.overflow,
-            Some(Point {
-                x: Overflow::Hidden,
-                y: Overflow::Hidden
-            })
+            PointRefinement {
+                x: Some(Overflow::Hidden),
+                y: Some(Overflow::Hidden)
+            }
         );
     }
 
@@ -497,13 +495,13 @@ mod tests {
         let style = StyleRefinement::default().overflow_hidden();
         let outer = outer_layout_style(style.clone());
         let inner = inner_layout_style(style);
-        assert_eq!(outer.overflow, None);
+        assert_eq!(outer.overflow, PointRefinement { x: None, y: None });
         assert_eq!(
             inner.overflow,
-            Some(Point {
-                x: Overflow::Hidden,
-                y: Overflow::Hidden
-            })
+            PointRefinement {
+                x: Some(Overflow::Hidden),
+                y: Some(Overflow::Hidden)
+            }
         );
     }
 

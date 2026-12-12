@@ -404,7 +404,8 @@ pub(crate) fn readable_references(
         return source.to_owned();
     };
     let code = code_ranges(source);
-    let mut references = scan_references(source, &[0..source.len()])
+    let range = 0..source.len();
+    let mut references = scan_references(source, std::slice::from_ref(&range))
         .filter(|reference| reference.is_braced() && !inside_code(&code, &reference.span()))
         .collect::<Vec<_>>();
     if references.is_empty() {

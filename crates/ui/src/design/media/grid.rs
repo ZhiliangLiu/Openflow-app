@@ -1676,12 +1676,12 @@ mod tests {
             width,
             Density::Standard.aspect(),
             Density::Standard,
-            &style,
+            style,
             1.,
         );
-        let row = grid_row_height(width, Density::Standard, &style, 1.);
-        assert_eq!(row, card + Density::Standard.gap_for_style(&style));
-        let chrome = selection_chrome_for_style(&style);
+        let row = grid_row_height(width, Density::Standard, style, 1.);
+        assert_eq!(row, card + Density::Standard.gap_for_style(style));
+        let chrome = selection_chrome_for_style(style);
         let inset = chrome.inset();
         let stroke = chrome.stroke;
         let thumbnail =
@@ -1689,7 +1689,7 @@ mod tests {
         assert!(
             card > thumbnail
                 + style.space.control_gap
-                + media_card_caption_height(Density::Standard, &style, 1.),
+                + media_card_caption_height(Density::Standard, style, 1.),
             "the card reserves a row for the file name and the type and size metadata"
         );
     }
@@ -1698,9 +1698,9 @@ mod tests {
     fn justified_rows_reserve_the_card_caption_below_the_thumbnail() {
         let style = theme::StyleTokens::for_style(theme::StyleTheme::Precision);
         let rows = justify_rows(&aspects(3), 840., 12.);
-        let heights = rows_row_heights(&rows, Density::Compact, &style, 1.);
+        let heights = rows_row_heights(&rows, Density::Compact, style, 1.);
         assert_eq!(heights.len(), rows.len());
-        let caption = media_card_caption_height(Density::Compact, &style, 1.);
+        let caption = media_card_caption_height(Density::Compact, style, 1.);
         assert!(
             heights[0] > px(rows[0].height) + caption,
             "the equal-height row includes the caption under the justified thumbnail"
@@ -1722,10 +1722,10 @@ mod tests {
     #[test]
     fn row_heights_grow_with_the_font_scale() {
         let style = theme::StyleTokens::for_style(theme::StyleTheme::Precision);
-        let base = grid_row_height(px(180.), Density::Standard, &style, 1.);
-        let scaled = grid_row_height(px(180.), Density::Standard, &style, 1.25);
-        let base_caption = media_card_caption_height(Density::Standard, &style, 1.);
-        let scaled_caption = media_card_caption_height(Density::Standard, &style, 1.25);
+        let base = grid_row_height(px(180.), Density::Standard, style, 1.);
+        let scaled = grid_row_height(px(180.), Density::Standard, style, 1.25);
+        let base_caption = media_card_caption_height(Density::Standard, style, 1.);
+        let scaled_caption = media_card_caption_height(Density::Standard, style, 1.25);
         let row_growth = (scaled - base).as_f32();
         let caption_growth = (scaled_caption - base_caption).as_f32();
         assert!(
@@ -1733,8 +1733,8 @@ mod tests {
             "the grid row carries the full scaled caption growth"
         );
         let rows = justify_rows(&aspects(3), 840., 12.);
-        let base_rows = rows_row_heights(&rows, Density::Compact, &style, 1.);
-        let scaled_rows = rows_row_heights(&rows, Density::Compact, &style, 1.25);
+        let base_rows = rows_row_heights(&rows, Density::Compact, style, 1.);
+        let scaled_rows = rows_row_heights(&rows, Density::Compact, style, 1.25);
         assert!(
             scaled_rows[0] > base_rows[0],
             "justified rows reserve the scaled caption height"

@@ -136,8 +136,8 @@ pub fn automatic_run_keys(entries: &[HistoryEntry]) -> HashSet<CommitId> {
     keys
 }
 
-fn run_key_containing(
-    entries: impl IntoIterator<Item = (&CommitId, bool)>,
+fn run_key_containing<'a>(
+    entries: impl IntoIterator<Item = (&'a CommitId, bool)>,
     commit: &CommitId,
 ) -> Option<CommitId> {
     let mut run_start = None;

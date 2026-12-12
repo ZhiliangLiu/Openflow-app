@@ -905,23 +905,23 @@ mod tests {
             .line_height;
         let gap = style.space.control_gap;
         assert_eq!(
-            media_card_caption_height(Density::Compact, &style, 1.),
+            media_card_caption_height(Density::Compact, style, 1.),
             body + caption + gap
         );
         assert_eq!(
-            media_card_caption_height(Density::Standard, &style, 1.),
+            media_card_caption_height(Density::Standard, style, 1.),
             body + caption + gap
         );
         assert_eq!(
-            media_card_caption_height(Density::Comfortable, &style, 1.),
+            media_card_caption_height(Density::Comfortable, style, 1.),
             body + caption + metadata + gap + gap
         );
         let width = px(180.);
-        let chrome = selection_chrome_for_style(&style);
+        let chrome = selection_chrome_for_style(style);
         let inset = chrome.inset();
         let aspect = 4. / 3.;
         let thumbnail = (width - inset - inset - chrome.stroke - chrome.stroke) * (1. / aspect);
-        let height = media_card_height(width, aspect, Density::Standard, &style, 1.);
+        let height = media_card_height(width, aspect, Density::Standard, style, 1.);
         assert_eq!(
             height,
             inset
@@ -930,7 +930,7 @@ mod tests {
                 + chrome.stroke
                 + thumbnail
                 + gap
-                + media_card_caption_height(Density::Standard, &style, 1.)
+                + media_card_caption_height(Density::Standard, style, 1.)
         );
         assert!(height > thumbnail + inset + inset);
     }
@@ -946,11 +946,11 @@ mod tests {
             .line_height;
         let gap = style.space.control_gap;
         assert_eq!(
-            media_card_caption_height(Density::Standard, &style, 1.25),
+            media_card_caption_height(Density::Standard, style, 1.25),
             body * 1.25 + caption * 1.25 + gap
         );
-        let base = media_card_height(px(180.), 4. / 3., Density::Standard, &style, 1.);
-        let scaled = media_card_height(px(180.), 4. / 3., Density::Standard, &style, 1.25);
+        let base = media_card_height(px(180.), 4. / 3., Density::Standard, style, 1.);
+        let scaled = media_card_height(px(180.), 4. / 3., Density::Standard, style, 1.25);
         assert!(
             scaled > base,
             "the row height grows with the caption text under a larger font scale"

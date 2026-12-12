@@ -1400,8 +1400,8 @@ mod tests {
     };
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
-        Bounds, Context, IntoElement, ParentElement as _, Render, TestAppContext,
-        TestSupportExt as _, Window, deferred, div, point, px, size,
+        Bounds, Context, InteractiveElement as _, IntoElement, ParentElement as _, Render,
+        Styled as _, TestAppContext, TestSupportExt as _, Window, deferred, div, point, px, size,
     };
     use std::path::Path;
 

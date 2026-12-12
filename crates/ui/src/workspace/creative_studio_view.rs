@@ -977,7 +977,7 @@ impl CreativeStudioPanel {
     }
 
     fn render_lightbox(&self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.global::<AppTheme>();
+        let theme = cx.global::<AppTheme>().clone();
         let space = theme.style.space.clone();
         if self.state.lightbox.is_none() && self.state.lightbox_loading {
             return EmptyState::new(
@@ -2546,7 +2546,7 @@ fn cut_side_row(
     cut: &CutPointPair,
     cx: &mut Context<CreativeStudioPanel>,
 ) -> AnyElement {
-    let theme = cx.global::<AppTheme>();
+    let theme = cx.global::<AppTheme>().clone();
     let space = theme.style.space.clone();
     let tail = cut_side(
         timeline,

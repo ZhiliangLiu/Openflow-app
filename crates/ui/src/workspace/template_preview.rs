@@ -686,7 +686,13 @@ mod tests {
             preview_markdown("# *Head*\nnext and {slot}", "#00000000"),
             "\\# \\*Head\\*<br>next and <mark color=\"#00000000\">\\{slot\\}</mark>"
         );
-        assert_eq!(placeholder_ranges("open { brace"), Vec::new());
-        assert_eq!(placeholder_ranges("a {x\ny} b"), Vec::new());
+        assert_eq!(
+            placeholder_ranges("open { brace"),
+            Vec::<std::ops::Range<usize>>::new()
+        );
+        assert_eq!(
+            placeholder_ranges("a {x\ny} b"),
+            Vec::<std::ops::Range<usize>>::new()
+        );
     }
 }

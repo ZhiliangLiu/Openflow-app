@@ -1087,6 +1087,7 @@ impl Composer {
                         | Some(app::MentionCandidateRef::AssetDirectory { .. }) => {
                             concept(Concept::AssetLibrary)
                         }
+                        Some(_) => concept(Concept::Document),
                         None => concept(Concept::Personalization),
                     };
                     let kind_badge = item.template_kind.map(|kind| match kind {

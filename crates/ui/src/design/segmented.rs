@@ -138,7 +138,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
         let selection = self.selected.clone();
         let disabled = self.disabled;
         let handler = self.on_change.clone();
-        let mut track = div()
+        let track = div()
             .id(self.id.clone())
             .relative()
             .flex()
