@@ -656,6 +656,7 @@ impl ReferenceDetails {
             .unwrap_or_default();
         self.state = Some(ReferenceDetailsState::new(source, anchor.into()).with_cursor(cursor));
         self.focus_handle.focus(window, cx);
+        self.watch_anchor(cx);
         cx.notify();
     }
 
@@ -680,7 +681,24 @@ impl ReferenceDetails {
                 state.cursor = cursor;
             }
         }
+        self.watch_anchor(cx);
         cx.notify();
+    }
+
+    fn watch_anchor(&self, cx: &mut Context<Self>) {
+        let Some(tracked) = self
+            .state
+            .as_ref()
+            .and_then(|state| state.anchor.tracked().cloned())
+        else {
+            return;
+        };
+        let details = cx.entity().downgrade();
+        tracked.on_change(move |cx| {
+            if let Some(details) = details.upgrade() {
+                cx.notify(details.entity_id());
+            }
+        });
     }
 
     pub fn close(&mut self, cx: &mut Context<Self>) {
@@ -730,7 +748,10 @@ impl ReferenceDetails {
         let Some(state) = self.state.as_ref() else {
             return;
         };
-        if state.anchor.tracked() != Some(expected) || expected.get().is_some() {
+        if state.anchor.tracked() != Some(expected)
+            || !expected.is_measured()
+            || expected.get().is_some()
+        {
             return;
         }
         let source = state.source.clone();

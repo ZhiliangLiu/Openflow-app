@@ -11,7 +11,8 @@ use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
     AppContext as _, Bounds, Context, ElementInputHandler, Entity, Focusable as _,
     InputHandler as _, IntoElement, Modifiers, ParentElement as _, Pixels, Render, ScrollDelta,
-    Styled as _, Subscription, TestAppContext, VisualTestContext, Window, point, px, size,
+    ScrollEvent, Styled as _, Subscription, TestAppContext, VisualTestContext, Window, point, px,
+    size,
 };
 use rich_text::{EditorEvent, RichTextEditor};
 use theme::{ThemePreference, ThemeRegistry};
@@ -180,7 +181,7 @@ impl ReferenceEditorHost {
         }
         let Some(anchor) = self
             .editor
-            .update(cx, |editor, _| editor.track_reference(&source))
+            .update(cx, |editor, cx| editor.track_reference(&source, cx))
         else {
             return;
         };
@@ -207,7 +208,7 @@ impl ReferenceEditorHost {
         self.refresh_catalog(cx);
         let anchor = self
             .editor
-            .update(cx, |editor, _| editor.track_reference(&replacement));
+            .update(cx, |editor, cx| editor.track_reference(&replacement, cx));
         self.details.update(cx, |details, cx| {
             details.retarget(replacement, anchor.map(ReferenceAnchor::tracking), cx);
         });
@@ -221,7 +222,7 @@ impl ReferenceEditorHost {
 
     fn clear_tracked_reference(&mut self, cx: &mut Context<Self>) {
         self.editor
-            .update(cx, |editor, _| editor.clear_tracked_reference());
+            .update(cx, |editor, cx| editor.clear_tracked_reference(cx));
     }
 
     fn restore_focus_without_reveal(
@@ -293,8 +294,8 @@ fn editor_host_with_source(
                         source,
                         restore_focus: true,
                     } => {
-                        host.clear_tracked_reference(cx);
                         host.restore_focus(source.clone(), window, cx);
+                        host.clear_tracked_reference(cx);
                     }
                     ReferenceDetailsEvent::Dismissed {
                         restore_focus: false,
@@ -303,8 +304,8 @@ fn editor_host_with_source(
                         host.clear_tracked_reference(cx);
                     }
                     ReferenceDetailsEvent::AnchorLost { source } => {
-                        host.clear_tracked_reference(cx);
                         host.restore_focus_without_reveal(source.clone(), window, cx);
+                        host.clear_tracked_reference(cx);
                     }
                     _ => {}
                 }
@@ -486,6 +487,14 @@ fn editing_the_second_identical_reference_keeps_the_picker_and_edit_on_it(cx: &m
         editor_source(window, &editor),
         "甲 @{linxiao} 乙 @{linxiao/elder} 丙\n"
     );
+    draw(window);
+    let retargeted = chip_bounds(window, "Variant 林霄 · 老年");
+    let first = chip_bounds(window, "Entity 林霄");
+    assert!(
+        retargeted.left() > first.left(),
+        "{retargeted:?} should be the edited second occurrence, not {first:?}"
+    );
+    assert_overlay_sits_below_chip(window, retargeted);
     runtime.block_on(harness.shutdown()).expect("test shutdown");
 }
 
@@ -511,29 +520,26 @@ fn scrolling_under_the_open_picker_keeps_it_on_the_chip_and_closes_when_it_leave
     window.run_until_parked();
     draw(window);
     let before = assert_overlay_sits_below_chip(window, bounds);
-    window.update(|window, cx| {
-        window.scroll(
-            "rich-text-editor",
-            ScrollDelta::Pixels(point(px(0.), px(-40.))),
-            cx,
-        );
+    window.simulate_mouse_move(point(px(760.), px(560.)), None, Modifiers::default());
+    draw(window);
+    window.simulate_event(ScrollEvent {
+        position: point(px(760.), px(560.)),
+        delta: ScrollDelta::Pixels(point(px(0.), px(-40.))),
+        ..Default::default()
     });
-    window.run_until_parked();
+    draw(window);
     let scrolled = chip_bounds(window, "Entity 林霄");
     let after = details_bounds(window);
     assert!(
         after.top() < before.top(),
-        "{after:?} should follow the scrolled chip from {before:?}"
+        "{after:?} should follow the scrolled chip from {before:?} in the same frame"
     );
     assert_overlay_sits_below_chip(window, scrolled);
-    window.update(|window, cx| {
-        window.scroll(
-            "rich-text-editor",
-            ScrollDelta::Pixels(point(px(0.), px(-4000.))),
-            cx,
-        );
+    window.simulate_event(ScrollEvent {
+        position: point(px(760.), px(560.)),
+        delta: ScrollDelta::Pixels(point(px(0.), px(-4000.))),
+        ..Default::default()
     });
-    window.run_until_parked();
     draw(window);
     window.update(|window, cx| {
         assert!(host.read(cx).details.read(cx).state().is_none());

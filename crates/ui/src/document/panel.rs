@@ -193,8 +193,8 @@ impl DocumentPanel {
                     source,
                     restore_focus: true,
                 } => {
-                    panel.clear_tracked_reference(cx);
                     panel.restore_reference_focus(source.clone(), window, cx);
+                    panel.clear_tracked_reference(cx);
                 }
                 ReferenceDetailsEvent::Dismissed {
                     restore_focus: false,
@@ -203,8 +203,8 @@ impl DocumentPanel {
                     panel.clear_tracked_reference(cx);
                 }
                 ReferenceDetailsEvent::AnchorLost { source } => {
-                    panel.clear_tracked_reference(cx);
                     panel.restore_reference_focus_without_reveal(source.clone(), window, cx);
+                    panel.clear_tracked_reference(cx);
                 }
             },
         );
@@ -304,7 +304,8 @@ impl DocumentPanel {
         if editor.read(cx).is_composing() {
             return;
         }
-        let Some(anchor) = editor.update(cx, |editor, _| editor.track_reference(&source)) else {
+        let Some(anchor) = editor.update(cx, |editor, cx| editor.track_reference(&source, cx))
+        else {
             return;
         };
         self.reference_details.update(cx, |details, cx| {
@@ -379,7 +380,7 @@ impl DocumentPanel {
             }
         }
         self.refresh_references(cx);
-        let anchor = editor.update(cx, |editor, _| editor.track_reference(&replacement));
+        let anchor = editor.update(cx, |editor, cx| editor.track_reference(&replacement, cx));
         match anchor {
             Some(anchor) => self.reference_details.update(cx, |details, cx| {
                 details.retarget(replacement, Some(ReferenceAnchor::tracking(anchor)), cx);
@@ -425,7 +426,7 @@ impl DocumentPanel {
         let Some(editor) = self.editor.clone() else {
             return;
         };
-        editor.update(cx, |editor, _| editor.clear_tracked_reference());
+        editor.update(cx, |editor, cx| editor.clear_tracked_reference(cx));
     }
 
     fn close_reference_details(&mut self, cx: &mut Context<Self>) {

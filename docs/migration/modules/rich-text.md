@@ -75,8 +75,8 @@ impl RichTextEditor {
     pub fn provide_image(&mut self, source: &str, image: std::sync::Arc<Image>, cx: &mut Context<Self>);
     pub fn reference_bounds(&self, source: &str) -> Option<Bounds<Pixels>>;
     pub fn reference_bounds_at_selection(&self) -> Option<Bounds<Pixels>>;
-    pub fn track_reference(&mut self, source: &str) -> Option<ReferenceBounds>;
-    pub fn clear_tracked_reference(&mut self);
+    pub fn track_reference(&mut self, source: &str, cx: &mut Context<Self>) -> Option<ReferenceBounds>;
+    pub fn clear_tracked_reference(&mut self, cx: &mut Context<Self>);
     pub fn focus_reference(&mut self, source: &str, window: &mut Window, cx: &mut Context<Self>) -> bool;
     pub fn focus_reference_without_reveal(&mut self, source: &str, window: &mut Window, cx: &mut Context<Self>) -> bool;
 }
@@ -85,6 +85,8 @@ impl RichTextEditor {
 pub struct ReferenceBounds { }
 impl ReferenceBounds {
     pub fn get(&self) -> Option<Bounds<Pixels>>;
+    pub fn is_measured(&self) -> bool;
+    pub fn on_change(&self, listener: impl Fn(&mut App) + 'static);
 }
 
 #[non_exhaustive]
@@ -139,7 +141,7 @@ pub struct SearchSummary { pub matches: usize, pub current: Option<usize> }
 
 `has_opaque_blocks` is true when the document contains read-only verbatim blocks, and the host uses it to prompt that source can be switched to. `execute` is the command entry shared by the toolbar, menus and shortcuts; a `Table` command applies to the table at the cursor. Find and replace are driven by the host. The search covers displayed text by default and can be switched to source text. Replacement skips reference ranges and reports the number skipped; the remaining replacements enter the undo stack as a single edit command. `provide_image` returns an image authorized by the host to the control, and `source` matches the address carried by `ImageRequested`.
 
-`reference_bounds` and `reference_bounds_at_selection` report the on-screen rectangle of a decorated reference from the last prepaint, in window pixels. `track_reference` selects one occurrence as the live anchor for an open overlay and returns a `ReferenceBounds` handle; during every prepaint the editor writes the occurrence's current bounds into that handle, or `None` when the occurrence no longer exists or no part of it intersects the editor's visible area. The tracking lookup only runs while a handle is tracked, so a closed overlay costs nothing per frame. `clear_tracked_reference` stops the updates when the overlay closes. `focus_reference` restores the selection and scrolls it into view; `focus_reference_without_reveal` restores the selection and focus without moving the scroll position, for an overlay that closed because its chip left the viewport.
+`reference_bounds` and `reference_bounds_at_selection` report the on-screen rectangle of a decorated reference from the last prepaint, in window pixels; the selection variant stays on the clicked occurrence when the same source repeats. `track_reference` selects one occurrence as the live anchor for an open overlay and returns a `ReferenceBounds` handle. During every prepaint the editor writes the occurrence's current bounds into that handle, or `None` when the occurrence no longer exists or no part of it intersects the editor's visible area. `on_change` installs one listener that runs whenever those bounds change. A handle that has not been measured yet reports `is_measured` as false, so an overlay can wait for the first layout instead of closing on the initial absent bounds. The tracking lookup only runs while a reference is tracked, so a closed overlay costs nothing per frame. `clear_tracked_reference` stops the updates when the overlay closes. `focus_reference` restores the selection and scrolls it into view; `focus_reference_without_reveal` restores the selection and focus without moving the scroll position, for an overlay that closed because its chip left the viewport.
 
 ### Required ports
 

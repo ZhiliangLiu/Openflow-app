@@ -1,6 +1,6 @@
 extern crate gpui_kit as gpui;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Instant;
 
@@ -9,6 +9,7 @@ use gpui::test::{TestInput, TestWindowExt as _};
 use gpui::{
     App, Bounds, Context, ElementInputHandler, Entity, InputHandler as _, IntoElement, Modifiers,
     Pixels, Render, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, Window, point, px,
+    size,
 };
 use rich_text::{
     EditorCommand, EditorEvent, ReferenceCatalog, ReferenceCategory, ReferenceDisplay,
@@ -983,6 +984,93 @@ fn reference_bounds_follow_the_clicked_occurrence(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn reference_bounds_stay_on_the_duplicate_that_wrapped_to_another_line(cx: &mut TestAppContext) {
+    let mut source = String::from("开头");
+    for _ in 0..60 {
+        source.push('乙');
+    }
+    source.push_str(" @{linxiao} 中间");
+    for _ in 0..60 {
+        source.push('丙');
+    }
+    source.push_str(" @{linxiao} 结尾\n");
+    let (host, test_cx) = mount(cx, &source);
+    set_references(test_cx, &host, catalog());
+    test_cx.simulate_resize(size(px(360.), px(600.)));
+    draw(test_cx);
+    let chips = test_cx.update(|window, _| {
+        snapshots(window)
+            .into_iter()
+            .filter(|snapshot| snapshot.label() == Some("实体 林霄"))
+            .map(|snapshot| snapshot.bounds())
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(chips.len(), 2, "{chips:?}");
+    let first = chips
+        .iter()
+        .copied()
+        .reduce(|left, right| {
+            if left.top() <= right.top() {
+                left
+            } else {
+                right
+            }
+        })
+        .expect("first wrapped chip");
+    let second = chips
+        .iter()
+        .copied()
+        .reduce(|left, right| {
+            if left.top() >= right.top() {
+                left
+            } else {
+                right
+            }
+        })
+        .expect("second wrapped chip");
+    assert!(
+        second.top() > first.top(),
+        "{chips:?} should wrap onto two lines"
+    );
+    test_cx.simulate_click(second.center(), Modifiers::default());
+    let reference_bounds = host
+        .read_with(test_cx, |host, cx| {
+            host.editor.read(cx).reference_bounds_at_selection()
+        })
+        .expect("bounds at the wrapped chip");
+    assert!(
+        reference_bounds.left() >= second.left() - px(1.)
+            && reference_bounds.right() <= second.right() + px(1.),
+        "{reference_bounds:?} outside {second:?}"
+    );
+    assert!(
+        reference_bounds.top() >= second.top() - px(1.)
+            && reference_bounds.bottom() <= second.bottom() + px(1.),
+        "{reference_bounds:?} outside {second:?}"
+    );
+}
+
+#[gpui_kit::test]
+fn removing_the_tracked_reference_reports_no_bounds(cx: &mut TestAppContext) {
+    let (host, test_cx) = mount(cx, "甲 @{linxiao} 乙\n");
+    set_references(test_cx, &host, catalog());
+    draw(test_cx);
+    click_chip_right(test_cx, "实体 林霄");
+    let tracked = host
+        .update(test_cx, |host, cx| {
+            host.editor
+                .update(cx, |editor, cx| editor.track_reference("@{linxiao}", cx))
+        })
+        .expect("reference tracked");
+    draw(test_cx);
+    assert!(tracked.get().is_some());
+    test_cx.simulate_keystrokes("backspace");
+    assert_eq!(source_text(test_cx, &host), "甲  乙\n");
+    draw(test_cx);
+    assert!(tracked.get().is_none(), "a removed chip reports no bounds");
+}
+
+#[gpui_kit::test]
 fn revealing_a_source_range_lands_on_the_section_block(cx: &mut TestAppContext) {
     let source = "# 丙\n\n@{linxiao} 推开木门。\n";
     let (host, test_cx) = mount(cx, source);
@@ -1120,7 +1208,7 @@ fn tracking_a_reference_follows_scrolling_and_stops_when_it_leaves_view(cx: &mut
     let tracked = host
         .update(test_cx, |host, cx| {
             host.editor
-                .update(cx, |editor, _| editor.track_reference("@{linxiao}"))
+                .update(cx, |editor, cx| editor.track_reference("@{linxiao}", cx))
         })
         .expect("reference tracked");
     draw(test_cx);
@@ -1148,7 +1236,7 @@ fn tracking_a_reference_follows_scrolling_and_stops_when_it_leaves_view(cx: &mut
     );
     host.update(test_cx, |host, cx| {
         host.editor
-            .update(cx, |editor, _| editor.clear_tracked_reference());
+            .update(cx, |editor, cx| editor.clear_tracked_reference(cx));
     });
     test_cx.simulate_event(ScrollEvent {
         position: point(px(400.), px(300.)),
@@ -1163,6 +1251,119 @@ fn tracking_a_reference_follows_scrolling_and_stops_when_it_leaves_view(cx: &mut
 }
 
 #[gpui_kit::test]
+fn tracking_reports_bound_changes_only_while_a_reference_is_tracked(cx: &mut TestAppContext) {
+    let mut source = String::from("@{linxiao} 推开木门。\n\n");
+    for index in 0..80 {
+        source.push_str(&format!("第{index}段。\n\n"));
+    }
+    let (host, test_cx) = mount(cx, &source);
+    set_references(test_cx, &host, catalog());
+    draw(test_cx);
+    let bounds = chip_bounds(test_cx, "实体 林霄");
+    test_cx.simulate_click(bounds.center(), Modifiers::default());
+    let tracked = host
+        .update(test_cx, |host, cx| {
+            host.editor
+                .update(cx, |editor, cx| editor.track_reference("@{linxiao}", cx))
+        })
+        .expect("reference tracked");
+    draw(test_cx);
+    let changes = Rc::new(Cell::new(0));
+    let counter = changes.clone();
+    tracked.on_change(move |_| counter.set(counter.get() + 1));
+    let settled = changes.get();
+    draw(test_cx);
+    assert_eq!(changes.get(), settled, "an unchanged frame stays quiet");
+    test_cx.simulate_event(ScrollEvent {
+        position: point(px(400.), px(300.)),
+        delta: ScrollDelta::Pixels(point(px(0.), px(-12.))),
+        ..Default::default()
+    });
+    draw(test_cx);
+    assert!(changes.get() > settled, "scrolling reports new bounds");
+    let scrolled = changes.get();
+    host.update(test_cx, |host, cx| {
+        host.editor
+            .update(cx, |editor, cx| editor.clear_tracked_reference(cx));
+    });
+    assert!(changes.get() > scrolled, "clearing reports the loss");
+}
+
+#[gpui_kit::test]
+fn tracking_follows_an_edit_above_the_reference(cx: &mut TestAppContext) {
+    let (host, test_cx) = mount(cx, "开头 @{linxiao} 乙\n");
+    set_references(test_cx, &host, catalog());
+    draw(test_cx);
+    let bounds = chip_bounds(test_cx, "实体 林霄");
+    test_cx.simulate_click(bounds.center(), Modifiers::default());
+    let tracked = host
+        .update(test_cx, |host, cx| {
+            host.editor
+                .update(cx, |editor, cx| editor.track_reference("@{linxiao}", cx))
+        })
+        .expect("reference tracked");
+    draw(test_cx);
+    let initial = tracked.get().expect("tracked bounds");
+    test_cx.simulate_keystrokes("home");
+    test_cx.simulate_keystrokes("新段落");
+    test_cx.simulate_keystrokes("enter");
+    draw(test_cx);
+    let moved = tracked
+        .get()
+        .expect("editing above the reference keeps it tracked");
+    assert!(
+        moved.top() > initial.top(),
+        "{moved:?} should move below {initial:?}"
+    );
+}
+
+#[gpui_kit::test]
+fn focusing_without_reveal_prefers_the_tracked_duplicate(cx: &mut TestAppContext) {
+    let (host, test_cx) = mount(cx, "甲 @{linxiao} 乙 @{linxiao} 丙\n");
+    set_references(test_cx, &host, catalog());
+    draw(test_cx);
+    let chips = test_cx.update(|window, _| {
+        snapshots(window)
+            .into_iter()
+            .filter(|snapshot| snapshot.label() == Some("实体 林霄"))
+            .map(|snapshot| snapshot.bounds())
+            .collect::<Vec<_>>()
+    });
+    let second = chips
+        .iter()
+        .max_by_key(|bounds| bounds.left())
+        .copied()
+        .expect("two rendered chips");
+    test_cx.simulate_click(second.center(), Modifiers::default());
+    host.update(test_cx, |host, cx| {
+        host.editor
+            .update(cx, |editor, cx| editor.track_reference("@{linxiao}", cx))
+            .expect("reference tracked");
+    });
+    let first = chips
+        .iter()
+        .min_by_key(|bounds| bounds.left())
+        .copied()
+        .expect("two rendered chips");
+    test_cx.simulate_click(first.center(), Modifiers::default());
+    host.update_in(test_cx, |host, window, cx| {
+        host.editor.update(cx, |editor, cx| {
+            assert!(editor.focus_reference_without_reveal("@{linxiao}", window, cx));
+        });
+    });
+    let bounds = host
+        .read_with(test_cx, |host, cx| {
+            host.editor.read(cx).reference_bounds_at_selection()
+        })
+        .expect("selection bounds");
+    assert!(
+        (bounds.left() - second.left()).abs() <= px(2.)
+            && (bounds.top() - second.top()).abs() <= px(2.),
+        "{bounds:?} should settle on the tracked chip {second:?}"
+    );
+}
+
+#[gpui_kit::test]
 fn setting_the_source_text_stops_tracking_the_old_reference(cx: &mut TestAppContext) {
     let (host, test_cx) = mount(cx, "甲 @{linxiao} 乙\n");
     set_references(test_cx, &host, catalog());
@@ -1172,7 +1373,7 @@ fn setting_the_source_text_stops_tracking_the_old_reference(cx: &mut TestAppCont
     let tracked = host
         .update(test_cx, |host, cx| {
             host.editor
-                .update(cx, |editor, _| editor.track_reference("@{linxiao}"))
+                .update(cx, |editor, cx| editor.track_reference("@{linxiao}", cx))
         })
         .expect("reference tracked");
     draw(test_cx);
