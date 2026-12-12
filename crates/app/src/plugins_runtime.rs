@@ -69,6 +69,7 @@ struct InstalledRecord {
     handle: Option<plugins::PluginHandle>,
     binding: Option<Arc<ActivationBinding>>,
     settings: Option<Arc<AsyncMutex<SettingsPageState>>>,
+    localization: Option<Arc<plugins::Localization>>,
 }
 
 impl InstalledRecord {
@@ -178,12 +179,14 @@ struct LoadOutcome {
     handle: plugins::PluginHandle,
     binding: Arc<ActivationBinding>,
     settings: Arc<AsyncMutex<SettingsPageState>>,
+    localization: Arc<plugins::Localization>,
 }
 
 struct SettingsTarget {
     handle: plugins::PluginHandle,
     generation: PluginGeneration,
     settings: Arc<AsyncMutex<SettingsPageState>>,
+    localization: Arc<plugins::Localization>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -595,9 +598,12 @@ impl PluginCoordinator {
             if binding.status.load(Ordering::SeqCst) != BINDING_PUBLISHED {
                 continue;
             }
-            if !binding.effective_grants().allows_node_read(media) {
+            let effective_grants = binding.effective_grants();
+            if !effective_grants.allows_node_read(media) {
                 continue;
             }
+            let destinations: Vec<String> =
+                effective_grants.network_origins().iter().cloned().collect();
             for contribution in binding.manifest.contributions().node_actions() {
                 if !contribution.node_types().contains(&media) {
                     continue;
@@ -611,6 +617,7 @@ impl PluginCoordinator {
                     contribution.id().to_owned(),
                     label.clone(),
                     label,
+                    destinations.clone(),
                 ));
             }
         }
@@ -638,14 +645,20 @@ impl PluginCoordinator {
             if &status.project != current || &status.canvas != canvas {
                 continue;
             }
-            let label = state
-                .plugins
-                .get(&status.plugin)
-                .and_then(|record| record.handle.as_ref())
-                .and_then(|handle| handle.translate(locale, &status.label_key))
-                .unwrap_or_else(|| status.label_key.clone());
+            let (label, plugin_name) = match state.plugins.get(&status.plugin) {
+                Some(record) => (
+                    record
+                        .handle
+                        .as_ref()
+                        .and_then(|handle| handle.translate(locale, &status.label_key))
+                        .unwrap_or_else(|| status.label_key.clone()),
+                    record.name.clone(),
+                ),
+                None => (status.label_key.clone(), status.plugin.as_str().to_owned()),
+            };
             statuses.push(PluginNodeStatus::new(
                 status.plugin.clone(),
+                plugin_name,
                 status.generation,
                 status.project.clone(),
                 status.canvas.clone(),
@@ -1001,6 +1014,7 @@ impl PluginCoordinator {
                 handle: None,
                 binding: None,
                 settings: None,
+                localization: None,
             };
             if entry.enabled {
                 let Some(bytes) = bytes else {
@@ -1056,6 +1070,7 @@ impl PluginCoordinator {
                         record.handle = Some(outcome.handle);
                         record.binding = Some(outcome.binding);
                         record.settings = Some(outcome.settings);
+                        record.localization = Some(outcome.localization);
                         published = true;
                     }
                     Err(error) => {
@@ -1133,6 +1148,12 @@ impl PluginCoordinator {
     ) -> Result<LoadOutcome, AppError> {
         let services = self.services()?;
         let host = self.host()?;
+        let localization = Arc::new(
+            plugins::VerifiedPackage::parse(&bytes)
+                .map_err(AppError::from)?
+                .localization()
+                .map_err(AppError::from)?,
+        );
         let binding = Arc::new(ActivationBinding {
             plugin: plugin.clone(),
             digest: digest.clone(),
@@ -1155,6 +1176,7 @@ impl PluginCoordinator {
                     handle,
                     binding,
                     settings: Arc::new(AsyncMutex::new(SettingsPageState::default())),
+                    localization,
                 })
             }
             Err(error) => {
@@ -1235,6 +1257,16 @@ impl PluginCoordinator {
             digest: verified.digest().clone(),
             version: manifest.version().clone(),
         };
+        let (replaces, digest_changed) = {
+            let state = self.state();
+            match state.plugins.get(manifest.id()) {
+                Some(record) => (
+                    Some(record.version.clone()),
+                    &record.digest != verified.digest(),
+                ),
+                None => (None, false),
+            }
+        };
         let inspection = PluginInspection::new(
             manifest.id().clone(),
             manifest.name().to_owned(),
@@ -1247,6 +1279,8 @@ impl PluginCoordinator {
             node_actions,
             retained.config().is_some(),
             retained.packages().to_vec(),
+            replaces,
+            digest_changed,
             ticket,
         );
         {
@@ -1511,6 +1545,9 @@ impl PluginCoordinator {
             settings: activation
                 .as_ref()
                 .map(|outcome| Arc::clone(&outcome.settings)),
+            localization: activation
+                .as_ref()
+                .map(|outcome| Arc::clone(&outcome.localization)),
         };
         let summary = record.summary();
         self.finish_publish(handle, record).await;
@@ -1696,6 +1733,7 @@ impl PluginCoordinator {
             handle: Some(outcome.handle.clone()),
             binding: Some(Arc::clone(&outcome.binding)),
             settings: Some(Arc::clone(&outcome.settings)),
+            localization: Some(Arc::clone(&outcome.localization)),
         };
         let summary = record.summary();
         self.finish_publish(handle, record).await;
@@ -1871,6 +1909,7 @@ impl PluginCoordinator {
         record.generation = PluginGeneration::new(0);
         record.binding = None;
         record.settings = None;
+        record.localization = None;
         if revoked {
             record.permissions.clear();
         }
@@ -2005,6 +2044,7 @@ impl PluginCoordinator {
             handle: plugin_handle,
             generation,
             settings,
+            localization,
         } = self.settings_target(query.plugin(), query.generation())?;
         let mut state = settings.lock().await;
         if state.in_flight {
@@ -2018,6 +2058,8 @@ impl PluginCoordinator {
                 query.plugin().clone(),
                 generation,
                 state.revision,
+                state.locale.clone(),
+                Arc::clone(&localization),
                 Arc::clone(tree),
             ));
         }
@@ -2036,6 +2078,8 @@ impl PluginCoordinator {
             query.plugin().clone(),
             generation,
             state.revision,
+            state.locale.clone(),
+            Arc::clone(&localization),
             tree,
         ))
     }
@@ -2051,6 +2095,7 @@ impl PluginCoordinator {
             handle: plugin_handle,
             generation,
             settings,
+            localization,
         } = self.settings_target(event.plugin(), event.generation())?;
         let mut state = settings.lock().await;
         if state.in_flight {
@@ -2071,8 +2116,14 @@ impl PluginCoordinator {
         state.loaded = true;
         state.revision = snapshot.revision();
         state.tree = Some(Arc::clone(&tree));
-        let view =
-            PluginSettingsView::new(event.plugin().clone(), generation, state.revision, tree);
+        let view = PluginSettingsView::new(
+            event.plugin().clone(),
+            generation,
+            state.revision,
+            state.locale.clone(),
+            Arc::clone(&localization),
+            tree,
+        );
         drop(state);
         handle.state().emit(AppEvent::PluginSettingsChanged {
             plugin: event.plugin().clone(),
@@ -2106,10 +2157,15 @@ impl PluginCoordinator {
             .settings
             .clone()
             .ok_or_else(|| app_error("app.not_found"))?;
+        let localization = record
+            .localization
+            .clone()
+            .ok_or_else(|| app_error("app.not_found"))?;
         Ok(SettingsTarget {
             handle,
             generation: record.generation,
             settings,
+            localization,
         })
     }
 
@@ -2563,6 +2619,7 @@ fn clone_record(record: &InstalledRecord) -> InstalledRecord {
         handle: record.handle.clone(),
         binding: record.binding.clone(),
         settings: record.settings.clone(),
+        localization: record.localization.clone(),
     }
 }
 

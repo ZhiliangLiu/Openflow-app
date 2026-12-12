@@ -293,6 +293,18 @@ async fn post_confirmation_package_replacement_installs_the_confirmed_snapshot()
         .await
         .expect_err("single use ticket");
     assert_eq!(reused.code().as_str(), "plugins.stale_handle");
+    let inspection_b = handle
+        .inspect_plugin_package(source, "en".to_owned(), CancellationToken::new())
+        .await
+        .expect("inspect replacement");
+    assert_eq!(
+        inspection_b
+            .replaces()
+            .map(|version| version.to_string())
+            .as_deref(),
+        Some("1.0.0")
+    );
+    assert!(inspection_b.digest_changed());
     let installed_b = install_bytes(&handle, &temp, "replacement.ofplugin", &package_b).await;
     assert_eq!(installed_b.version().to_string(), "1.1.0");
     app.shutdown().await.expect("shutdown");
@@ -675,6 +687,8 @@ async fn settings_page_rejects_stale_revisions_and_keeps_last_tree() {
         .await
         .expect("view");
     assert_eq!(view.revision(), 1);
+    assert_eq!(view.locale(), "en");
+    assert_eq!(view.text("title"), Some("Example"));
     let (id, kind, value) = first_settings_event(view.tree());
     let stale = handle
         .plugin_settings_event(
@@ -711,4 +725,40 @@ async fn settings_page_rejects_stale_revisions_and_keeps_last_tree() {
         .expect("cached view");
     assert_eq!(latest.revision(), 2);
     app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn test_support_harness_installs_named_plugin_fixtures() {
+    let harness = app::test_support::TestAppHarness::start()
+        .await
+        .expect("harness");
+    let settings = harness
+        .install_plugin_fixture("example.preferences")
+        .await
+        .expect("settings fixture");
+    assert_eq!(settings.plugin().as_str(), "example.preferences");
+    assert!(settings.settings_page());
+    let captions = harness
+        .install_plugin_fixture("example.captions")
+        .await
+        .expect("captions fixture");
+    assert_eq!(captions.plugin().as_str(), "example.captions");
+    assert_eq!(captions.node_action_count(), 1);
+    assert!(
+        captions
+            .permissions()
+            .iter()
+            .any(|permission| permission == "node_status")
+    );
+    assert!(
+        captions
+            .permissions()
+            .iter()
+            .any(|permission| permission.contains("https://captions.example.com"))
+    );
+    let missing = harness
+        .install_plugin_fixture("example.unknown")
+        .await
+        .expect_err("unknown fixture");
+    assert_eq!(missing.code().as_str(), "app.not_found");
 }

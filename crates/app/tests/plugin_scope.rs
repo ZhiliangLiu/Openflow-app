@@ -39,7 +39,9 @@ fn manifest(
         "schema_version = 1\nid = \"{id}\"\nname = \"Example Actions\"\nversion = \"{version}\"\nworld = \"interactive-plugin\"\nwit_version = \"1.0.0\"\n\n"
     );
     if node_grant {
-        text.push_str("[permissions]\nnode_read = true\nnode_status = true\n\n");
+        text.push_str(
+            "[permissions]\nnetwork_origins = [\"https://captions.example.com\"]\nnode_read = true\nnode_status = true\n\n",
+        );
     }
     text.push_str("[contributions]\n");
     text.push_str(&format!("settings_page = {settings_page}\n"));
@@ -310,6 +312,11 @@ async fn node_action_menu_requires_active_generation_node_read_grant_and_node_ty
     assert_eq!(actions[0].plugin(), permitted.plugin());
     assert_eq!(actions[0].action(), "run");
     assert_eq!(actions[0].generation(), permitted.generation());
+    assert_eq!(actions[0].destinations().len(), 1);
+    assert_eq!(
+        actions[0].destinations().first().map(String::as_str),
+        Some("https://captions.example.com")
+    );
     assert!(
         actions
             .iter()

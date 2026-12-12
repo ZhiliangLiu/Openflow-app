@@ -3813,6 +3813,8 @@ pub struct PluginInspection {
     node_actions: Vec<PluginNodeActionSummary>,
     retained_config: bool,
     retained_packages: Vec<plugins::PackageDigest>,
+    replaces: Option<semver::Version>,
+    digest_changed: bool,
     ticket: PluginInstallTicket,
 }
 
@@ -3833,6 +3835,8 @@ impl PluginInspection {
         node_actions: Vec<PluginNodeActionSummary>,
         retained_config: bool,
         retained_packages: Vec<plugins::PackageDigest>,
+        replaces: Option<semver::Version>,
+        digest_changed: bool,
         ticket: PluginInstallTicket,
     ) -> Self {
         Self {
@@ -3847,6 +3851,8 @@ impl PluginInspection {
             node_actions,
             retained_config,
             retained_packages,
+            replaces,
+            digest_changed,
             ticket,
         }
     }
@@ -3893,6 +3899,14 @@ impl PluginInspection {
 
     pub fn retained_packages(&self) -> &[plugins::PackageDigest] {
         &self.retained_packages
+    }
+
+    pub fn replaces(&self) -> Option<&semver::Version> {
+        self.replaces.as_ref()
+    }
+
+    pub fn digest_changed(&self) -> bool {
+        self.digest_changed
     }
 
     pub fn ticket(&self) -> &PluginInstallTicket {
@@ -4279,6 +4293,8 @@ pub struct PluginSettingsView {
     plugin: plugins::PluginId,
     generation: PluginGeneration,
     revision: u64,
+    locale: String,
+    localization: Arc<plugins::Localization>,
     tree: Arc<plugins::UiTree>,
 }
 
@@ -4287,12 +4303,16 @@ impl PluginSettingsView {
         plugin: plugins::PluginId,
         generation: PluginGeneration,
         revision: u64,
+        locale: String,
+        localization: Arc<plugins::Localization>,
         tree: Arc<plugins::UiTree>,
     ) -> Self {
         Self {
             plugin,
             generation,
             revision,
+            locale,
+            localization,
             tree,
         }
     }
@@ -4307,6 +4327,14 @@ impl PluginSettingsView {
 
     pub fn revision(&self) -> u64 {
         self.revision
+    }
+
+    pub fn locale(&self) -> &str {
+        &self.locale
+    }
+
+    pub fn text(&self, key: &str) -> Option<&str> {
+        self.localization.translate(&self.locale, key)
     }
 
     pub fn tree(&self) -> &Arc<plugins::UiTree> {
@@ -4363,6 +4391,7 @@ pub struct PluginNodeAction {
     action: String,
     label: String,
     accessibility_label: String,
+    destinations: Vec<String>,
 }
 
 impl PluginNodeAction {
@@ -4372,6 +4401,7 @@ impl PluginNodeAction {
         action: String,
         label: String,
         accessibility_label: String,
+        destinations: Vec<String>,
     ) -> Self {
         Self {
             plugin,
@@ -4379,6 +4409,7 @@ impl PluginNodeAction {
             action,
             label,
             accessibility_label,
+            destinations,
         }
     }
 
@@ -4400,6 +4431,10 @@ impl PluginNodeAction {
 
     pub fn accessibility_label(&self) -> &str {
         &self.accessibility_label
+    }
+
+    pub fn destinations(&self) -> &[String] {
+        &self.destinations
     }
 }
 
@@ -4475,6 +4510,7 @@ impl PluginNodeActionRequest {
 #[non_exhaustive]
 pub struct PluginNodeStatus {
     plugin: plugins::PluginId,
+    plugin_name: String,
     generation: PluginGeneration,
     project: ProjectEpoch,
     canvas: WorkspacePath,
@@ -4491,6 +4527,7 @@ impl PluginNodeStatus {
     )]
     pub(crate) fn new(
         plugin: plugins::PluginId,
+        plugin_name: String,
         generation: PluginGeneration,
         project: ProjectEpoch,
         canvas: WorkspacePath,
@@ -4501,6 +4538,7 @@ impl PluginNodeStatus {
     ) -> Self {
         Self {
             plugin,
+            plugin_name,
             generation,
             project,
             canvas,
@@ -4513,6 +4551,10 @@ impl PluginNodeStatus {
 
     pub fn plugin(&self) -> &plugins::PluginId {
         &self.plugin
+    }
+
+    pub fn plugin_name(&self) -> &str {
+        &self.plugin_name
     }
 
     pub fn generation(&self) -> PluginGeneration {
