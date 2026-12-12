@@ -322,6 +322,7 @@ impl ScriptedTextStep {
 pub struct ScriptedMediaProvider {
     descriptor: ProviderDescriptor,
     generations: Mutex<VecDeque<Result<Vec<GeneratedMedia>, ProviderError>>>,
+    schema: Mutex<Option<providers::ModelParameterSchema>>,
     price: Mutex<Result<Option<ProviderPrice>, ProviderError>>,
     balance: Mutex<Result<ProviderBalance, ProviderError>>,
     requests: Mutex<Vec<MediaRequest>>,
@@ -332,6 +333,7 @@ impl ScriptedMediaProvider {
         Self {
             descriptor,
             generations: Mutex::new(VecDeque::new()),
+            schema: Mutex::new(None),
             price: Mutex::new(Ok(None)),
             balance: Mutex::new(Ok(ProviderBalance::new(
                 0.0,
@@ -340,6 +342,14 @@ impl ScriptedMediaProvider {
             ))),
             requests: Mutex::new(Vec::new()),
         }
+    }
+
+    pub fn with_schema(self, schema: providers::ModelParameterSchema) -> Self {
+        *self
+            .schema
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = Some(schema);
+        self
     }
 
     pub fn push_generation(&self, outcome: Result<Vec<GeneratedMedia>, ProviderError>) {
@@ -375,6 +385,13 @@ impl MediaProviderPlugin for ScriptedMediaProvider {
 
     fn adapter_identity(&self) -> &str {
         "scripted"
+    }
+
+    fn parameter_schema(&self, _model_id: &str) -> Option<providers::ModelParameterSchema> {
+        self.schema
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone()
     }
 
     fn generate(

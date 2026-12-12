@@ -3828,6 +3828,9 @@ fn input_effect(
         return effect;
     }
     effect.push_slot(media_candidate(role, media, transform, true, false, 0));
+    if role == InputRole::ControlPose {
+        effect.push_text(target.description().unwrap_or_default());
+    }
     effect
 }
 
@@ -5468,7 +5471,7 @@ pub fn compile(
         for diagnostic in &effect.diagnostics {
             diagnostics.push(diagnostic.clone().with_range(usage.range.clone()));
         }
-        if role == InputRole::SystemContext {
+        if matches!(role, InputRole::SystemContext | InputRole::ControlPose) {
             for fragment in expand_effect_fragments(snapshot, &effect, &mut glossary) {
                 if let EffectFragment::Text(text) = fragment {
                     fragments.push(CompiledFragment::Text(text));

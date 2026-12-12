@@ -70,14 +70,27 @@ impl CredentialStore for MemoryCredentials {
 }
 
 pub async fn start_app(temp: &tempfile::TempDir) -> (App, AppHandle) {
-    start_app_with_options(temp, Arc::new(MemoryCredentials::default()), None).await
+    start_app_with_options(
+        temp,
+        Arc::new(MemoryCredentials::default()),
+        None,
+        PlatformPorts::default(),
+    )
+    .await
+}
+
+pub async fn start_app_with_ports(
+    temp: &tempfile::TempDir,
+    ports: PlatformPorts,
+) -> (App, AppHandle) {
+    start_app_with_options(temp, Arc::new(MemoryCredentials::default()), None, ports).await
 }
 
 pub async fn start_app_with_credentials(
     temp: &tempfile::TempDir,
     credentials: Arc<dyn CredentialStore>,
 ) -> (App, AppHandle) {
-    start_app_with_options(temp, credentials, None).await
+    start_app_with_options(temp, credentials, None, PlatformPorts::default()).await
 }
 
 pub async fn start_app_with_lock_directory(
@@ -88,6 +101,7 @@ pub async fn start_app_with_lock_directory(
         temp,
         Arc::new(MemoryCredentials::default()),
         Some(lock_directory.to_path_buf()),
+        PlatformPorts::default(),
     )
     .await
 }
@@ -96,6 +110,7 @@ async fn start_app_with_options(
     temp: &tempfile::TempDir,
     credentials: Arc<dyn CredentialStore>,
     lock_directory: Option<PathBuf>,
+    ports: PlatformPorts,
 ) -> (App, AppHandle) {
     let data = temp.path().join("data");
     let install = temp.path().join("install");
@@ -111,9 +126,7 @@ async fn start_app_with_options(
     .with_lock_directory(lock_directory)
     .with_runtime(tokio::runtime::Handle::current())
     .with_credential_store(credentials);
-    let app = App::start(config, PlatformPorts::default())
-        .await
-        .expect("start app");
+    let app = App::start(config, ports).await.expect("start app");
     let handle = app.handle();
     (app, handle)
 }

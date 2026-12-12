@@ -377,3 +377,6 @@ error.workspace.invalid_name:
 error.workspace.stale_cursor:
   en: 'This list position is out of date. Refresh the list and try again.'
   zh-CN: '该列表位置已过期。请刷新列表后重试。'
+error.scene.invalid_image:
+  en: 'The pose image could not be prepared.'
+  zh-CN: '无法准备姿态图片。'
