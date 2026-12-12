@@ -43,6 +43,7 @@ const PLACEHOLDER_ICON: f32 = 32.;
 
 type Handler = dyn Fn(&mut Window, &mut App);
 
+#[cfg(test)]
 fn timeline_thumb_span(track_width: f32, fraction: f32) -> (f32, f32) {
     if !track_width.is_finite() || track_width <= 0. {
         return (0., 0.);
@@ -1047,7 +1048,7 @@ impl VideoPlayer {
         let timeline_label: SharedString = t!("media.player.timeline").into_owned().into();
         let slider = Slider::new(&self.slider)
             .accessibility_label(timeline_label)
-            .w(px(TIMELINE_TRACK_WIDTH))
+            .w_full()
             .flex_shrink_0();
         let track = div()
             .flex_shrink_0()

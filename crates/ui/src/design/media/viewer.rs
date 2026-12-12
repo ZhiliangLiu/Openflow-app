@@ -403,7 +403,31 @@ fn clamp_index(index: usize, len: usize) -> Option<usize> {
 
 fn compare_queue_bounds(len: usize, index: usize) -> (bool, bool) {
     let last = len.saturating_sub(2);
-    (len > 1 && index > 0, len > 1 && index < last)
+    let base = index.min(last);
+    (len > 1 && base > 0, len > 1 && base < last)
+}
+
+fn compare_navigate_target(len: usize, index: usize, delta: isize) -> Option<usize> {
+    if len < 2 || delta == 0 {
+        return None;
+    }
+    let last = len - 2;
+    let base = index.min(last);
+    if delta < 0 {
+        (base > 0).then_some(base - 1)
+    } else {
+        (base < last).then_some(base + 1)
+    }
+}
+
+fn compare_queue_steps(items: &[MediaItem], index: usize) -> (bool, bool) {
+    let (prev, next) = compare_queue_bounds(items.len(), index);
+    let last = items.len().saturating_sub(2);
+    let base = index.min(last);
+    (
+        prev && image_pair_indices(items, base.saturating_sub(1)).is_some(),
+        next && image_pair_indices(items, base.saturating_add(1)).is_some(),
+    )
 }
 
 fn stage_inset(cx: &App) -> Pixels {
@@ -564,6 +588,18 @@ fn compare_pair_indices(len: usize, index: usize) -> Option<(usize, usize)> {
     } else {
         None
     }
+}
+
+fn image_pair_indices(items: &[MediaItem], index: usize) -> Option<(usize, usize)> {
+    let (before, after) = compare_pair_indices(items.len(), index)?;
+    let before_item = items.get(before)?;
+    let after_item = items.get(after)?;
+    if before_item.asset_type() != AssetType::Image
+        || after_item.asset_type() != AssetType::Image
+    {
+        return None;
+    }
+    Some((before, after))
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -1515,15 +1551,7 @@ impl MediaViewer {
 
     fn pair_indices(&self) -> Option<(usize, usize)> {
         let session = self.session.as_ref()?;
-        let (before, after) = compare_pair_indices(session.items.len(), session.index)?;
-        let before_item = session.items.get(before)?;
-        let after_item = session.items.get(after)?;
-        if before_item.asset_type() != AssetType::Image
-            || after_item.asset_type() != AssetType::Image
-        {
-            return None;
-        }
-        Some((before, after))
+        image_pair_indices(&session.items, session.index)
     }
 
     fn enter_compare(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1594,12 +1622,15 @@ impl MediaViewer {
             return;
         };
         let next = if session.compare.is_some() {
-            let last = session.items.len().saturating_sub(2);
-            if delta < 0 {
-                session.index.saturating_sub(1)
-            } else {
-                (session.index + 1).min(last)
+            let len = session.items.len();
+            let index = session.index;
+            let Some(next) = compare_navigate_target(len, index, delta) else {
+                return;
+            };
+            if image_pair_indices(&session.items, next).is_none() {
+                return;
             }
+            next
         } else {
             let Some(next) = target_index(session.items.len(), session.index, delta) else {
                 return;
@@ -3087,7 +3118,7 @@ impl Render for MediaViewer {
         let compare_active = compare.is_some();
         let queue_visible = session.items.len() > 1;
         let (prev_enabled, next_enabled) = if compare_active {
-            compare_queue_bounds(session.items.len(), session.index)
+            compare_queue_steps(&session.items, session.index)
         } else {
             (session.index > 0, session.index + 1 < session.items.len())
         };
@@ -3352,6 +3383,7 @@ impl Render for MediaViewer {
         let nav_visible = opened && compare.is_none() && session.items.len() > 1;
         let nav_center = layout.center.origin.y.as_f32() + layout.center.size.height.as_f32() / 2.
             - NAV_HIT_SIZE / 2.;
+        let nav_right = layout.stage.origin.x.as_f32() + layout.stage.size.width.as_f32();
         let nav_opacity = if self.nav_hovered { 1. } else { 0. };
         let prev_tooltip = prev_label.clone();
         let next_tooltip = next_label.clone();
@@ -3393,9 +3425,7 @@ impl Render for MediaViewer {
         let next = div()
             .id("media-viewer-next-hover")
             .absolute()
-            .left(px(layout.center.size.width.as_f32()
-                - NAV_HIT_SIZE
-                - theme.style.layout.canvas_edge_margin.as_f32()))
+            .left(px(nav_right - NAV_HIT_SIZE - theme.style.layout.canvas_edge_margin.as_f32()))
             .top(px(nav_center))
             .opacity(nav_opacity)
             .on_hover(cx.listener(|this, hovered, window, cx| {
@@ -3935,6 +3965,15 @@ mod tests {
             id,
             id,
             AssetType::Image,
+            MediaSource::Placeholder(MediaState::Loading),
+        )
+    }
+
+    fn video_item(id: &'static str) -> MediaItem {
+        MediaItem::new(
+            id,
+            id,
+            AssetType::Video,
             MediaSource::Placeholder(MediaState::Loading),
         )
     }
@@ -4719,5 +4758,46 @@ mod tests {
         assert_eq!(compare_queue_bounds(4, 1), (true, true));
         assert_eq!(compare_queue_bounds(4, 2), (true, false));
         assert_eq!(compare_queue_bounds(4, 3), (true, false));
+    }
+
+    #[test]
+    fn compare_queue_navigation_never_wraps_from_the_last_item() {
+        assert_eq!(compare_navigate_target(0, 0, 1), None);
+        assert_eq!(compare_navigate_target(1, 0, -1), None);
+        assert_eq!(compare_navigate_target(2, 0, 1), None);
+        assert_eq!(compare_navigate_target(2, 1, -1), None);
+        assert_eq!(compare_navigate_target(5, 0, 1), Some(1));
+        assert_eq!(compare_navigate_target(5, 2, 1), Some(3));
+        assert_eq!(compare_navigate_target(5, 3, 1), None);
+        assert_eq!(compare_navigate_target(5, 4, 1), None);
+        assert_eq!(compare_navigate_target(5, 4, -1), Some(2));
+        assert_eq!(compare_navigate_target(5, 1, -1), Some(0));
+        assert_eq!(compare_navigate_target(5, 0, -1), None);
+        assert_eq!(compare_navigate_target(5, 3, 0), None);
+    }
+
+    #[test]
+    fn compare_queue_steps_stop_at_non_image_pairs() {
+        let images_then_video = vec![
+            image_item("a"),
+            image_item("b"),
+            image_item("c"),
+            video_item("d"),
+        ];
+        assert_eq!(compare_queue_steps(&images_then_video, 0), (false, true));
+        assert_eq!(compare_queue_steps(&images_then_video, 1), (true, false));
+        let image_video_image = vec![
+            image_item("a"),
+            video_item("b"),
+            image_item("c"),
+            image_item("d"),
+        ];
+        assert_eq!(compare_queue_steps(&image_video_image, 0), (false, false));
+        assert_eq!(compare_queue_steps(&image_video_image, 2), (false, false));
+        assert_eq!(compare_queue_steps(&[image_item("a")], 0), (false, false));
+        assert_eq!(
+            compare_queue_steps(&[image_item("a"), image_item("b")], 0),
+            (false, false)
+        );
     }
 }

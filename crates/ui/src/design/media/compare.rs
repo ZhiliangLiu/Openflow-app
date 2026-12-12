@@ -10,7 +10,7 @@ use gpui::{
     AnyElement, App, Bounds, Context, ElementId, FocusHandle, InteractiveElement as _, IntoElement,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Point,
     RenderOnce, Role, ScrollEvent, SharedString, Size, StatefulInteractiveElement as _,
-    Styled as _, Window, div, px, relative,
+    Styled as _, Window, div, px,
 };
 use rust_i18n::t;
 use theme::{AppTheme, Elevation, FocusRingPlacement, TypographyRole};
@@ -453,6 +453,20 @@ fn badge_max_fraction(ratio: f32, before: bool) -> f32 {
     (visibility - BADGE_GAP_FRACTION).clamp(0., BADGE_MAX_FRACTION)
 }
 
+fn badge_max_width(
+    viewport_width: f32,
+    plane_width: f32,
+    ratio: f32,
+    before: bool,
+    gap: f32,
+) -> f32 {
+    if !viewport_width.is_finite() || !plane_width.is_finite() || viewport_width <= 0. {
+        return 0.;
+    }
+    let side = badge_max_fraction(ratio, before) * viewport_width;
+    side.min((plane_width - gap * 2.).max(0.))
+}
+
 fn badge_left(viewport: Size<f32>, plane: PlaneRect, gap: f32) -> f32 {
     (plane.origin.x + gap).clamp(gap, (viewport.width - gap).max(gap))
 }
@@ -584,7 +598,7 @@ fn badge_layer(
     viewport: Bounds<Pixels>,
     plane: PlaneRect,
     before: bool,
-    max_fraction: f32,
+    max_width: f32,
     opacity: f32,
     item: &MediaItem,
     role_key: &'static str,
@@ -600,7 +614,7 @@ fn badge_layer(
     let layer = div()
         .absolute()
         .top(px(top))
-        .max_w(relative(max_fraction))
+        .max_w(px(max_width))
         .opacity(opacity)
         .child(badge(id, role_key, item, theme, cx));
     if before {
@@ -770,7 +784,7 @@ impl RenderOnce for CompareView {
                     )
                 };
                 let clip = clip_width(viewport_width, displayed_ratio);
-                let center = handle_center(clip, viewport_width, HANDLE_HIT_SIZE / 2.);
+                let center = handle_center(clip, viewport_width, HANDLE_SIZE / 2.);
                 let focus = self.state.read(cx).focus_handle();
                 let percent =
                     format::percentage((snapshot.ratio * 100.).round().clamp(0., 100.) as u32);
@@ -890,7 +904,7 @@ impl RenderOnce for CompareView {
                             .w(px(handle_size))
                             .h(px(handle_size))
                             .rounded(theme.style.radius.full)
-                            .p(px(theme.style.border.width))
+                            .p(theme.style.border.width)
                             .bg(theme.colors.surface.scrim.alpha(0.7))
                             .shadow(theme.floating_shadow(Elevation::Popover))
                             .child(
@@ -966,34 +980,67 @@ impl RenderOnce for CompareView {
                         window,
                         cx,
                     );
+                    let gap = theme.style.space.control_gap.as_f32();
+                    let before_max = badge_max_width(
+                        viewport_size.width,
+                        before_rect.size.width,
+                        displayed_ratio,
+                        true,
+                        gap,
+                    );
+                    let after_max = badge_max_width(
+                        viewport_size.width,
+                        after_rect.size.width,
+                        displayed_ratio,
+                        false,
+                        gap,
+                    );
                     Some(
                         div()
                             .absolute()
                             .inset_0()
-                            .child(badge_layer(
-                                pane_id(&self.id, "before-badge"),
-                                viewport,
-                                before_rect,
-                                true,
-                                badge_max_fraction(displayed_ratio, true),
-                                before_opacity,
-                                &self.before,
-                                "media.viewer.original",
-                                &theme,
-                                cx,
-                            ))
-                            .child(badge_layer(
-                                pane_id(&self.id, "after-badge"),
-                                viewport,
-                                after_rect,
-                                false,
-                                badge_max_fraction(displayed_ratio, false),
-                                after_opacity,
-                                &self.after,
-                                "media.viewer.result",
-                                &theme,
-                                cx,
-                            ))
+                            .child(
+                                div()
+                                    .absolute()
+                                    .top_0()
+                                    .bottom_0()
+                                    .left_0()
+                                    .w(px(clip))
+                                    .overflow_hidden()
+                                    .child(badge_layer(
+                                        pane_id(&self.id, "before-badge"),
+                                        viewport,
+                                        before_rect,
+                                        true,
+                                        before_max,
+                                        before_opacity,
+                                        &self.before,
+                                        "media.viewer.original",
+                                        &theme,
+                                        cx,
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .absolute()
+                                    .top_0()
+                                    .bottom_0()
+                                    .left(px(clip))
+                                    .right_0()
+                                    .overflow_hidden()
+                                    .child(badge_layer(
+                                        pane_id(&self.id, "after-badge"),
+                                        viewport,
+                                        after_rect,
+                                        false,
+                                        after_max,
+                                        after_opacity,
+                                        &self.after,
+                                        "media.viewer.result",
+                                        &theme,
+                                        cx,
+                                    )),
+                            )
                             .into_any_element(),
                     )
                 });
@@ -1145,7 +1192,13 @@ fn side_column(
                     .absolute()
                     .left(px(badge_left(viewport_size, rect, gap)))
                     .top(px(badge_top(viewport_size, rect, gap)))
-                    .max_w(relative(BADGE_MAX_FRACTION))
+                    .max_w(px(badge_max_width(
+                        viewport_size.width,
+                        rect.size.width,
+                        1.,
+                        true,
+                        gap,
+                    )))
                     .child(badge(
                         pane_id(&pane.id, "badge"),
                         pane.badge_key,
@@ -1486,6 +1539,15 @@ mod tests {
         assert_eq!(badge_max_fraction(0.5, true), BADGE_MAX_FRACTION);
         assert!(badge_max_fraction(0.2, true) < BADGE_MAX_FRACTION);
         assert_eq!(badge_max_fraction(0., true), 0.);
+    }
+
+    #[test]
+    fn badge_width_stays_inside_the_image_and_visible_side() {
+        assert_eq!(badge_max_width(800., 400., 0.5, true, 8.), 320.);
+        assert_eq!(badge_max_width(800., 200., 0.5, true, 8.), 184.);
+        let narrow = badge_max_width(800., 400., 0.2, true, 8.);
+        assert!((narrow - 112.).abs() < 0.01);
+        assert_eq!(badge_max_width(0., 400., 0.5, true, 8.), 0.);
     }
 
     #[test]
