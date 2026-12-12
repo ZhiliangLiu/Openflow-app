@@ -1,0 +1,3149 @@
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::io::Read as _;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock, RwLock as StateRwLock, Weak};
+use std::time::{Duration, Instant, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+use tokio::sync::Mutex as AsyncMutex;
+use uuid::Uuid;
+
+use plugins::PluginStorage as _;
+
+use crate::adapters::plugin_host::{
+    AppPluginHost, DataPluginStorage, stale_error, unavailable_error,
+};
+use crate::*;
+
+const REGISTRY_SCHEMA_VERSION: u32 = 1;
+const INSTALL_TICKET_TTL: Duration = Duration::from_secs(300);
+const MAX_PENDING_INSTALLS: usize = 4;
+const MAX_STATUSES: usize = 256;
+const UNLOAD_BUDGET: Duration = Duration::from_millis(500);
+const CANCELLATION_BUDGET: Duration = Duration::from_millis(500);
+const PACKAGE_SOURCE_LIMIT: u64 = 20 * 1024 * 1024;
+const CONFIG_SIZE_LIMIT: usize = 64 * 1024;
+
+const BINDING_PENDING: u8 = 0;
+const BINDING_PUBLISHED: u8 = 1;
+const BINDING_REVOKED: u8 = 2;
+
+pub(crate) struct PluginCoordinator {
+    shared: OnceLock<Weak<Shared>>,
+    storage: StateMutex<Option<Arc<DataPluginStorage>>>,
+    host: OnceLock<Arc<plugins::PluginHost>>,
+    services: OnceLock<Arc<dyn plugins::HostServices>>,
+    runtime: OnceLock<tokio::runtime::Handle>,
+    startup_error: StateMutex<Option<AppError>>,
+    state: StateRwLock<PluginState>,
+    registry_lock: AsyncMutex<()>,
+    next_generation: AtomicU64,
+    shutting_down: AtomicBool,
+    pending_cancelled: StateMutex<Vec<(plugins::PluginHandle, plugins::NodeLease)>>,
+}
+
+struct PluginState {
+    generation: PluginGeneration,
+    plugins: BTreeMap<plugins::PluginId, InstalledRecord>,
+    bindings: HashMap<(plugins::PluginId, plugins::PackageDigest), Arc<ActivationBinding>>,
+    actions: HashMap<PluginNodeLease, NodeActionEntry>,
+    statuses: HashMap<PluginNodeLease, NodeStatusEntry>,
+    pending_installs: HashMap<String, PendingInstall>,
+}
+
+struct InstalledRecord {
+    plugin: plugins::PluginId,
+    name: String,
+    version: semver::Version,
+    world: String,
+    digest: plugins::PackageDigest,
+    enabled: bool,
+    generation: PluginGeneration,
+    installed_at_ms: u64,
+    permissions: Vec<String>,
+    settings_page: bool,
+    node_action_count: usize,
+    status: PluginRuntimeStatus,
+    handle: Option<plugins::PluginHandle>,
+    binding: Option<Arc<ActivationBinding>>,
+    settings: Option<Arc<AsyncMutex<SettingsPageState>>>,
+}
+
+impl InstalledRecord {
+    fn summary(&self) -> InstalledPlugin {
+        InstalledPlugin::new(
+            self.plugin.clone(),
+            self.name.clone(),
+            self.version.clone(),
+            self.world.clone(),
+            self.digest.clone(),
+            self.enabled,
+            self.generation,
+            self.installed_at_ms,
+            self.permissions.clone(),
+            self.settings_page,
+            self.node_action_count,
+            self.status.clone(),
+        )
+    }
+}
+
+struct PluginMetadata {
+    name: String,
+    version: semver::Version,
+    world: String,
+    permissions: Vec<String>,
+    settings_page: bool,
+    node_action_count: usize,
+}
+
+struct ActivationBinding {
+    plugin: plugins::PluginId,
+    digest: plugins::PackageDigest,
+    generation: PluginGeneration,
+    runtime_generation: OnceLock<plugins::PluginGeneration>,
+    manifest: Arc<plugins::PluginManifest>,
+    grants: plugins::PermissionGrants,
+    config: AsyncMutex<PluginConfigState>,
+    status: AtomicU8,
+}
+
+struct PluginConfigState {
+    revision: String,
+    json: String,
+    bound: bool,
+}
+
+#[derive(Default)]
+struct SettingsPageState {
+    revision: u64,
+    locale: String,
+    tree: Option<Arc<plugins::UiTree>>,
+    loaded: bool,
+    in_flight: bool,
+}
+
+struct PendingInstall {
+    bytes: Arc<[u8]>,
+    verified: Arc<plugins::VerifiedPackage>,
+    created_at: Instant,
+    expires_at: Instant,
+}
+
+struct NodeActionEntry {
+    lease: plugins::NodeLease,
+    plugin: plugins::PluginId,
+    app_generation: PluginGeneration,
+    runtime_generation: plugins::PluginGeneration,
+    project: ProjectEpoch,
+    project_id: u64,
+    canvas: WorkspacePath,
+    symbol: SymbolId,
+    cancel: CancellationToken,
+    handle: plugins::PluginHandle,
+}
+
+#[derive(Clone)]
+struct NodeStatusEntry {
+    project: ProjectEpoch,
+    canvas: WorkspacePath,
+    node: SymbolId,
+    plugin: plugins::PluginId,
+    generation: PluginGeneration,
+    lease: PluginNodeLease,
+    label_key: String,
+    cancellable: bool,
+    created_at: Instant,
+}
+
+struct StatusEvent {
+    project: ProjectEpoch,
+    canvas: WorkspacePath,
+    node: SymbolId,
+    plugin: plugins::PluginId,
+    generation: PluginGeneration,
+    lease: PluginNodeLease,
+    present: bool,
+}
+
+struct LoadOutcome {
+    handle: plugins::PluginHandle,
+    binding: Arc<ActivationBinding>,
+    settings: Arc<AsyncMutex<SettingsPageState>>,
+}
+
+struct SettingsTarget {
+    handle: plugins::PluginHandle,
+    generation: PluginGeneration,
+    settings: Arc<AsyncMutex<SettingsPageState>>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct RegistryDocument {
+    schema_version: u32,
+    #[serde(default)]
+    plugins: Vec<RegistryEntry>,
+    #[serde(flatten)]
+    extra: Map<String, Value>,
+}
+
+impl RegistryDocument {
+    fn empty() -> Self {
+        Self {
+            schema_version: REGISTRY_SCHEMA_VERSION,
+            plugins: Vec::new(),
+            extra: Map::new(),
+        }
+    }
+
+    fn find(&self, plugin: &plugins::PluginId) -> Option<&RegistryEntry> {
+        self.plugins
+            .iter()
+            .find(|entry| entry.id == plugin.as_str())
+    }
+
+    fn find_mut(&mut self, plugin: &plugins::PluginId) -> Option<&mut RegistryEntry> {
+        self.plugins
+            .iter_mut()
+            .find(|entry| entry.id == plugin.as_str())
+    }
+
+    fn upsert(&mut self, entry: RegistryEntry) {
+        match self
+            .plugins
+            .iter_mut()
+            .find(|existing| existing.id == entry.id)
+        {
+            Some(existing) => *existing = entry,
+            None => self.plugins.push(entry),
+        }
+        self.plugins.sort_by(|left, right| left.id.cmp(&right.id));
+    }
+
+    fn remove(&mut self, plugin: &plugins::PluginId) -> Option<RegistryEntry> {
+        let index = self
+            .plugins
+            .iter()
+            .position(|entry| entry.id == plugin.as_str())?;
+        Some(self.plugins.remove(index))
+    }
+
+    fn to_bytes(&self) -> Result<Vec<u8>, plugins::PluginError> {
+        let mut bytes = serde_json::to_vec_pretty(self).map_err(|_| {
+            plugins::PluginError::new(plugins::PluginErrorCode::CapabilityUnavailable)
+        })?;
+        bytes.push(b'\n');
+        Ok(bytes)
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct RegistryEntry {
+    id: String,
+    active_digest: String,
+    version: String,
+    enabled: bool,
+    #[serde(default)]
+    approved_permissions: RegistryPermissions,
+    #[serde(default)]
+    installed_at_ms: u64,
+    #[serde(default = "default_config_bound")]
+    config_bound: bool,
+    #[serde(flatten)]
+    extra: Map<String, Value>,
+}
+
+impl RegistryEntry {
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the registry entry mirrors the persisted schema"
+    )]
+    fn new(
+        plugin: &plugins::PluginId,
+        digest: &plugins::PackageDigest,
+        version: &semver::Version,
+        enabled: bool,
+        grants: &plugins::PermissionGrants,
+        installed_at_ms: u64,
+        config_bound: bool,
+        extra: Map<String, Value>,
+    ) -> Self {
+        Self {
+            id: plugin.as_str().to_owned(),
+            active_digest: digest.to_hex(),
+            version: version.to_string(),
+            enabled,
+            approved_permissions: RegistryPermissions::from_grants(grants),
+            installed_at_ms,
+            config_bound,
+            extra,
+        }
+    }
+
+    fn digest(&self) -> Result<plugins::PackageDigest, plugins::PluginError> {
+        plugins::PackageDigest::parse_hex(&self.active_digest)
+    }
+
+    fn version(&self) -> Result<semver::Version, plugins::PluginError> {
+        semver::Version::parse(&self.version)
+            .map_err(|_| plugins::PluginError::new(plugins::PluginErrorCode::CapabilityUnavailable))
+    }
+
+    fn grants(&self) -> plugins::PermissionGrants {
+        self.approved_permissions.to_grants()
+    }
+}
+
+fn default_config_bound() -> bool {
+    true
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+struct RegistryPermissions {
+    #[serde(default)]
+    network_origins: Vec<String>,
+    #[serde(default)]
+    node_read: bool,
+    #[serde(default)]
+    node_status: bool,
+    #[serde(default)]
+    node_output: bool,
+    #[serde(default)]
+    browser_control_origins: Vec<String>,
+    #[serde(default)]
+    browser_external_origins: Vec<String>,
+    #[serde(default)]
+    browser_signin_origins: Vec<String>,
+    #[serde(default)]
+    browser_attach: bool,
+    #[serde(default)]
+    browser_capture: bool,
+}
+
+impl RegistryPermissions {
+    fn from_grants(grants: &plugins::PermissionGrants) -> Self {
+        Self {
+            network_origins: grants.network_origins().iter().cloned().collect(),
+            node_read: grants.node_read(),
+            node_status: grants.node_status(),
+            node_output: grants.node_output(),
+            browser_control_origins: grants.browser_control_origins().iter().cloned().collect(),
+            browser_external_origins: grants.browser_external_origins().iter().cloned().collect(),
+            browser_signin_origins: grants.browser_signin_origins().iter().cloned().collect(),
+            browser_attach: grants.browser_attach(),
+            browser_capture: grants.browser_capture(),
+        }
+    }
+
+    fn to_grants(&self) -> plugins::PermissionGrants {
+        plugins::PermissionGrants::default()
+            .with_network_origins(self.network_origins.iter().cloned())
+            .with_node_read(self.node_read)
+            .with_node_status(self.node_status)
+            .with_node_output(self.node_output)
+            .with_browser_control_origins(self.browser_control_origins.iter().cloned())
+            .with_browser_external_origins(self.browser_external_origins.iter().cloned())
+            .with_browser_signin_origins(self.browser_signin_origins.iter().cloned())
+            .with_browser_attach(self.browser_attach)
+            .with_browser_capture(self.browser_capture)
+    }
+}
+
+struct RegistryRead {
+    document: RegistryDocument,
+    revision: Option<String>,
+}
+
+impl PluginCoordinator {
+    pub(crate) fn new() -> Self {
+        Self {
+            shared: OnceLock::new(),
+            storage: StateMutex::new(None),
+            host: OnceLock::new(),
+            services: OnceLock::new(),
+            runtime: OnceLock::new(),
+            startup_error: StateMutex::new(None),
+            state: StateRwLock::new(PluginState {
+                generation: PluginGeneration::new(0),
+                plugins: BTreeMap::new(),
+                bindings: HashMap::new(),
+                actions: HashMap::new(),
+                statuses: HashMap::new(),
+                pending_installs: HashMap::new(),
+            }),
+            registry_lock: AsyncMutex::new(()),
+            next_generation: AtomicU64::new(0),
+            shutting_down: AtomicBool::new(false),
+            pending_cancelled: StateMutex::new(Vec::new()),
+        }
+    }
+
+    pub(crate) async fn start(
+        &self,
+        handle: &AppHandle,
+        storage: Result<DataPluginStorage, AppError>,
+    ) -> Result<(), AppError> {
+        if self.shutting_down.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        if self.shared.set(Arc::downgrade(&handle.0)).is_err() {
+            logging::warn!("plugin coordinator shared handle already initialized");
+        }
+        let storage = match storage {
+            Ok(storage) => Arc::new(storage),
+            Err(error) => {
+                self.store_startup_error(error.clone());
+                return Err(error);
+            }
+        };
+        *self
+            .storage
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = Some(storage.clone());
+        let runtime = handle.0.runtime.clone();
+        if self.runtime.set(runtime.clone()).is_err() {
+            logging::warn!("plugin coordinator runtime already initialized");
+        }
+        let host = match plugins::PluginHost::new(plugins::HostConfig::new(runtime)) {
+            Ok(host) => Arc::new(host),
+            Err(error) => {
+                let error: AppError = error.into();
+                self.store_startup_error(error.clone());
+                return Err(error);
+            }
+        };
+        if self.host.set(host).is_err() {
+            logging::warn!("plugin host already initialized");
+        }
+        let services: Arc<dyn plugins::HostServices> =
+            Arc::new(AppPluginHost::new(Arc::downgrade(&handle.0)));
+        if self.services.set(services).is_err() {
+            logging::warn!("plugin host services already initialized");
+        }
+        match self.load_enabled(handle, &storage).await {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                self.store_startup_error(error.clone());
+                Err(error)
+            }
+        }
+    }
+
+    pub(crate) fn invalidate_project(&self, project_id: u64) {
+        let (entries, statuses) = {
+            let mut state = self.state_mut();
+            let leases: Vec<PluginNodeLease> = state
+                .actions
+                .iter()
+                .filter(|(_, entry)| entry.project_id == project_id)
+                .map(|(lease, _)| lease.clone())
+                .collect();
+            let mut entries = Vec::new();
+            let mut statuses = Vec::new();
+            for lease in leases {
+                if let Some(status) = state.statuses.remove(&lease) {
+                    statuses.push(status_event(&status, false));
+                }
+                if let Some(entry) = state.actions.remove(&lease) {
+                    entry.cancel.cancel();
+                    entries.push((entry.handle.clone(), entry.lease.clone()));
+                }
+            }
+            (entries, statuses)
+        };
+        self.push_pending(entries);
+        if let Ok(handle) = self.handle() {
+            emit_status_events(&handle, statuses);
+        }
+        let records: Vec<plugins::PluginHandle> = self
+            .state()
+            .plugins
+            .values()
+            .filter_map(|record| record.handle.clone())
+            .collect();
+        for record in records {
+            record.scope().set_project(None);
+        }
+    }
+
+    pub(crate) async fn on_project_closed(&self, _project_id: u64) {
+        let pending = {
+            let mut values = self
+                .pending_cancelled
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            std::mem::take(&mut *values)
+        };
+        let deadline = Instant::now() + CANCELLATION_BUDGET;
+        for (handle, lease) in pending {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            match tokio::time::timeout(
+                remaining,
+                handle.notify_host_event(plugins::HostEvent::NodeCancelled(lease)),
+            )
+            .await
+            {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => {
+                    logging::warn!(
+                        error = %error.code().as_str(),
+                        "plugin node cancellation failed"
+                    );
+                }
+                Err(_) => {}
+            }
+        }
+    }
+
+    pub(crate) async fn on_shutdown(&self) {
+        if self.shutting_down.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        {
+            let mut state = self.state_mut();
+            for (_, entry) in state.actions.drain() {
+                entry.cancel.cancel();
+            }
+            state.statuses.clear();
+            state.bindings.clear();
+            state.pending_installs.clear();
+        }
+        self.pending_cancelled
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clear();
+        let records: Vec<(plugins::PluginId, plugins::PluginHandle)> = self
+            .state()
+            .plugins
+            .values()
+            .filter_map(|record| {
+                record
+                    .handle
+                    .clone()
+                    .map(|handle| (record.plugin.clone(), handle))
+            })
+            .collect();
+        if let Some(host) = self.host.get() {
+            for (plugin, handle) in records {
+                unload_bounded(host, &plugin, handle.generation()).await;
+            }
+        }
+        self.storage
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .take();
+    }
+
+    pub(crate) fn inventory(&self) -> Result<PluginInventory, AppError> {
+        if let Some(error) = self.startup_error() {
+            return Err(error);
+        }
+        let state = self.state();
+        let mut plugins: Vec<InstalledPlugin> = state
+            .plugins
+            .values()
+            .map(InstalledRecord::summary)
+            .collect();
+        plugins.sort_by(|left, right| left.plugin().cmp(right.plugin()));
+        Ok(PluginInventory::new(state.generation, plugins))
+    }
+
+    pub(crate) fn node_actions(
+        &self,
+        handle: &AppHandle,
+        node: &SymbolId,
+        locale: &str,
+    ) -> Result<Vec<PluginNodeAction>, AppError> {
+        let Ok(scope) = handle.capture_semantic_scope() else {
+            return Ok(Vec::new());
+        };
+        let Some(row) = scope.snapshot().row(node.as_str()) else {
+            return Ok(Vec::new());
+        };
+        if row.category() != SymbolCategory::GenerationNode {
+            return Ok(Vec::new());
+        }
+        let Some(media) = row.media_type().and_then(plugin_media_type) else {
+            return Ok(Vec::new());
+        };
+        let mut actions = Vec::new();
+        let records: Vec<InstalledRecord> = self
+            .state()
+            .plugins
+            .values()
+            .filter(|record| record.enabled)
+            .map(clone_record)
+            .collect();
+        for record in records {
+            let Some(handle) = &record.handle else {
+                continue;
+            };
+            let Some(binding) = &record.binding else {
+                continue;
+            };
+            if binding.status.load(Ordering::SeqCst) != BINDING_PUBLISHED {
+                continue;
+            }
+            if !binding.grants.allows_node_read(media) {
+                continue;
+            }
+            for contribution in binding.manifest.contributions().node_actions() {
+                if !contribution.node_types().contains(&media) {
+                    continue;
+                }
+                let label = handle
+                    .translate(locale, contribution.label_key())
+                    .unwrap_or_else(|| contribution.label_key().to_owned());
+                actions.push(PluginNodeAction::new(
+                    record.plugin.clone(),
+                    record.generation,
+                    contribution.id().to_owned(),
+                    label.clone(),
+                    label,
+                ));
+            }
+        }
+        actions.sort_by(|left, right| {
+            left.plugin()
+                .cmp(right.plugin())
+                .then_with(|| left.action().cmp(right.action()))
+        });
+        Ok(actions)
+    }
+
+    pub(crate) fn node_statuses(
+        &self,
+        handle: &AppHandle,
+        canvas: &WorkspacePath,
+        locale: &str,
+    ) -> Vec<PluginNodeStatus> {
+        let Ok(scope) = handle.capture_semantic_scope() else {
+            return Vec::new();
+        };
+        let current = scope.epoch();
+        let state = self.state();
+        let mut statuses = Vec::new();
+        for status in state.statuses.values() {
+            if &status.project != current || &status.canvas != canvas {
+                continue;
+            }
+            let label = state
+                .plugins
+                .get(&status.plugin)
+                .and_then(|record| record.handle.as_ref())
+                .and_then(|handle| handle.translate(locale, &status.label_key))
+                .unwrap_or_else(|| status.label_key.clone());
+            statuses.push(PluginNodeStatus::new(
+                status.plugin.clone(),
+                status.generation,
+                status.project.clone(),
+                status.canvas.clone(),
+                status.node.clone(),
+                status.lease.clone(),
+                label,
+                status.cancellable,
+            ));
+        }
+        statuses.sort_by(|left, right| {
+            left.node()
+                .as_str()
+                .cmp(right.node().as_str())
+                .then_with(|| left.plugin().cmp(right.plugin()))
+        });
+        statuses
+    }
+
+    fn binding_for_call(
+        &self,
+        call: &plugins::CallContext,
+    ) -> Result<Arc<ActivationBinding>, plugins::PluginError> {
+        let state = self.state();
+        let binding = state
+            .bindings
+            .get(&(call.plugin().clone(), call.digest().clone()))
+            .cloned()
+            .ok_or_else(stale_error)?;
+        let status = binding.status.load(Ordering::SeqCst);
+        if status == BINDING_REVOKED {
+            return Err(stale_error());
+        }
+        if call.purpose() != plugins::CallPurpose::Activate {
+            if status != BINDING_PUBLISHED {
+                return Err(stale_error());
+            }
+            if binding.runtime_generation.get().copied() != Some(call.generation()) {
+                return Err(stale_error());
+            }
+        }
+        Ok(binding)
+    }
+
+    pub(crate) fn grants_for_call(
+        &self,
+        call: &plugins::CallContext,
+    ) -> Result<plugins::PermissionGrants, plugins::PluginError> {
+        Ok(self.binding_for_call(call)?.grants.clone())
+    }
+
+    pub(crate) async fn get_config_for_call(
+        &self,
+        handle: &AppHandle,
+        call: &plugins::CallContext,
+    ) -> Result<plugins::ConfigDocument, plugins::PluginError> {
+        ensure_available(handle)?;
+        call.check()?;
+        let binding = self.binding_for_call(call)?;
+        let config = binding.config.lock().await;
+        Ok(plugins::ConfigDocument::new(
+            config.revision.clone(),
+            config.json.clone(),
+        ))
+    }
+
+    pub(crate) async fn set_config_for_call(
+        &self,
+        handle: &AppHandle,
+        call: &plugins::CallContext,
+        expected_revision: &str,
+        json: &str,
+    ) -> Result<plugins::ConfigDocument, plugins::PluginError> {
+        ensure_available(handle)?;
+        call.check()?;
+        if call.purpose() == plugins::CallPurpose::Activate {
+            return Err(plugins::PluginError::new(
+                plugins::PluginErrorCode::PermissionDenied,
+            ));
+        }
+        let binding = self.binding_for_call(call)?;
+        let storage = self.storage()?;
+        let mut config = binding.config.lock().await;
+        if expected_revision != config.revision.as_str() {
+            return Err(plugins::PluginError::new(
+                plugins::PluginErrorCode::ConfigConflict,
+            ));
+        }
+        let merged = merge_config_json(&binding.manifest, Some(&config.json), json)?;
+        let expected = if config.bound {
+            Some(config.revision.clone())
+        } else {
+            storage
+                .read_config(&binding.plugin, &binding.digest, call.cancellation())
+                .await?
+                .map(|document| document.revision().to_owned())
+        };
+        let document = storage
+            .write_config(
+                &binding.plugin,
+                &binding.digest,
+                expected.as_deref(),
+                &merged,
+                call.cancellation(),
+            )
+            .await?;
+        if !config.bound {
+            config.bound = true;
+            self.mark_config_bound(handle, &binding.plugin, call.cancellation())
+                .await?;
+        }
+        config.revision = document.revision().to_owned();
+        config.json = document.json().to_owned();
+        Ok(document)
+    }
+
+    async fn mark_config_bound(
+        &self,
+        _handle: &AppHandle,
+        plugin: &plugins::PluginId,
+        cancel: &CancellationToken,
+    ) -> Result<(), plugins::PluginError> {
+        let storage = self.storage()?;
+        let _guard = self.registry_lock.lock().await;
+        let read = self.read_registry(&storage, cancel).await?;
+        let mut document = read.document;
+        let Some(entry) = document.find_mut(plugin) else {
+            return Ok(());
+        };
+        if entry.config_bound {
+            return Ok(());
+        }
+        entry.config_bound = true;
+        self.write_registry(&storage, &document, read.revision.as_deref(), cancel)
+            .await?;
+        Ok(())
+    }
+
+    pub(crate) async fn read_node_input(
+        &self,
+        handle: &AppHandle,
+        call: &plugins::CallContext,
+        node: &plugins::NodeBinding,
+    ) -> Result<plugins::NodeInput, plugins::PluginError> {
+        ensure_available(handle)?;
+        call.check()?;
+        if call.purpose() != plugins::CallPurpose::NodeAction {
+            return Err(plugins::PluginError::new(
+                plugins::PluginErrorCode::PermissionDenied,
+            ));
+        }
+        let binding = self.binding_for_call(call)?;
+        validate_node_binding(handle, node)?;
+        if !binding.grants.allows_node_read(node.media_type()) {
+            return Err(plugins::PluginError::new(
+                plugins::PluginErrorCode::PermissionDenied,
+            ));
+        }
+        let scope = handle.capture_semantic_scope().map_err(|_| stale_error())?;
+        let symbol = SymbolId::parse(node.symbol()).map_err(|_| stale_error())?;
+        let cancel = call.cancellation().clone();
+        let prepared = match tokio::time::timeout(
+            call.remaining(),
+            handle.prepare_semantic_generation(&scope, &symbol, &cancel),
+        )
+        .await
+        {
+            Ok(Ok(prepared)) => prepared,
+            Ok(Err(_)) => return Err(unavailable_error()),
+            Err(_) => {
+                return Err(plugins::PluginError::new(plugins::PluginErrorCode::Timeout));
+            }
+        };
+        match prepared {
+            PreparedSemanticGeneration::Ready(prepared) => {
+                let prompt = compiled_prompt(prepared.plan()).text().to_owned();
+                Ok(plugins::NodeInput::new(prompt, Vec::new()))
+            }
+            PreparedSemanticGeneration::Invalid(_) => Err(stale_error()),
+        }
+    }
+
+    pub(crate) async fn set_node_status(
+        &self,
+        handle: &AppHandle,
+        call: &plugins::CallContext,
+        node: &plugins::NodeBinding,
+        label_key: &str,
+        cancellable: bool,
+    ) -> Result<(), plugins::PluginError> {
+        ensure_available(handle)?;
+        call.check()?;
+        if call.purpose() != plugins::CallPurpose::NodeAction {
+            return Err(plugins::PluginError::new(
+                plugins::PluginErrorCode::PermissionDenied,
+            ));
+        }
+        let binding = self.binding_for_call(call)?;
+        validate_node_binding(handle, node)?;
+        validate_node_canvas(handle, node).await?;
+        if !binding.grants.allows_node_status(node.media_type()) {
+            return Err(plugins::PluginError::new(
+                plugins::PluginErrorCode::PermissionDenied,
+            ));
+        }
+        let action_handle = self
+            .state()
+            .plugins
+            .get(call.plugin())
+            .and_then(|record| record.handle.clone())
+            .ok_or_else(stale_error)?;
+        if action_handle.translate("en", label_key).is_none() {
+            return Err(plugins::PluginError::new(
+                plugins::PluginErrorCode::InvalidPackage,
+            ));
+        }
+        let (lease, evicted) = {
+            let mut state = self.state_mut();
+            let Some(lease) = find_lease(&state, call, node) else {
+                return Err(stale_error());
+            };
+            let Some(action) = state.actions.get(&lease) else {
+                return Err(stale_error());
+            };
+            let status = NodeStatusEntry {
+                project: action.project.clone(),
+                canvas: action.canvas.clone(),
+                node: action.symbol.clone(),
+                plugin: action.plugin.clone(),
+                generation: action.app_generation,
+                lease: lease.clone(),
+                label_key: label_key.to_owned(),
+                cancellable,
+                created_at: Instant::now(),
+            };
+            state.statuses.insert(lease.clone(), status);
+            let evicted = evict_oldest_status(&mut state);
+            (lease, evicted)
+        };
+        emit_status_events(handle, evicted);
+        let status = self.state().statuses.get(&lease).cloned();
+        if let Some(status) = status {
+            emit_status_events(handle, vec![status_event(&status, true)]);
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn clear_node_status(
+        &self,
+        handle: &AppHandle,
+        call: &plugins::CallContext,
+        node: &plugins::NodeBinding,
+    ) -> Result<(), plugins::PluginError> {
+        ensure_available(handle)?;
+        call.check()?;
+        if call.purpose() != plugins::CallPurpose::NodeAction {
+            return Err(plugins::PluginError::new(
+                plugins::PluginErrorCode::PermissionDenied,
+            ));
+        }
+        let binding = self.binding_for_call(call)?;
+        validate_node_binding(handle, node)?;
+        validate_node_canvas(handle, node).await?;
+        if !binding.grants.allows_node_status(node.media_type()) {
+            return Err(plugins::PluginError::new(
+                plugins::PluginErrorCode::PermissionDenied,
+            ));
+        }
+        let removed = {
+            let mut state = self.state_mut();
+            let Some(lease) = find_lease(&state, call, node) else {
+                return Err(stale_error());
+            };
+            state.statuses.remove(&lease)
+        };
+        if let Some(status) = removed {
+            emit_status_events(handle, vec![status_event(&status, false)]);
+        }
+        Ok(())
+    }
+
+    async fn load_enabled(
+        &self,
+        handle: &AppHandle,
+        storage: &Arc<DataPluginStorage>,
+    ) -> Result<(), AppError> {
+        let cancel = CancellationToken::new();
+        let read = self
+            .read_registry(storage, &cancel)
+            .await
+            .map_err(AppError::from)?;
+        let mut document = read.document;
+        let mut records = BTreeMap::new();
+        let mut published = false;
+        for entry in document.plugins.clone() {
+            let plugin = plugins::PluginId::parse(&entry.id).map_err(AppError::from)?;
+            let digest = entry.digest().map_err(AppError::from)?;
+            let version = entry.version().map_err(AppError::from)?;
+            let grants = entry.grants();
+            let bytes = storage
+                .read_package(&plugin, &digest, &cancel)
+                .await
+                .map_err(AppError::from)?;
+            let metadata = bytes
+                .as_ref()
+                .and_then(|bytes| plugins::VerifiedPackage::parse(bytes).ok())
+                .map(|verified| metadata_from_manifest(verified.manifest()))
+                .unwrap_or_else(|| PluginMetadata {
+                    name: plugin.as_str().to_owned(),
+                    version: version.clone(),
+                    world: String::new(),
+                    permissions: grants.canonical_permissions(),
+                    settings_page: false,
+                    node_action_count: 0,
+                });
+            let mut record = InstalledRecord {
+                plugin: plugin.clone(),
+                name: metadata.name.clone(),
+                version: metadata.version.clone(),
+                world: metadata.world.clone(),
+                digest: digest.clone(),
+                enabled: entry.enabled,
+                generation: PluginGeneration::new(0),
+                installed_at_ms: entry.installed_at_ms,
+                permissions: metadata.permissions.clone(),
+                settings_page: metadata.settings_page,
+                node_action_count: metadata.node_action_count,
+                status: PluginRuntimeStatus::Inactive,
+                handle: None,
+                binding: None,
+                settings: None,
+            };
+            if entry.enabled {
+                let Some(bytes) = bytes else {
+                    record.status = PluginRuntimeStatus::Faulted {
+                        error: app_error("plugins.capability_unavailable"),
+                    };
+                    records.insert(plugin, record);
+                    continue;
+                };
+                let manifest = match plugins::VerifiedPackage::parse(&bytes) {
+                    Ok(verified) => Arc::new(verified.manifest().clone()),
+                    Err(error) => {
+                        record.status = PluginRuntimeStatus::Faulted {
+                            error: error.into(),
+                        };
+                        records.insert(plugin, record);
+                        continue;
+                    }
+                };
+                let config = match self
+                    .startup_config(storage, &plugin, &digest, &manifest, &entry, &cancel)
+                    .await
+                {
+                    Ok(config) => config,
+                    Err(error) => {
+                        record.status = PluginRuntimeStatus::Faulted {
+                            error: error.into(),
+                        };
+                        records.insert(plugin, record);
+                        continue;
+                    }
+                };
+                let generation = self.allocate_generation();
+                match self
+                    .activate(
+                        &manifest,
+                        plugin.clone(),
+                        digest.clone(),
+                        bytes,
+                        grants.clone(),
+                        config,
+                        generation,
+                    )
+                    .await
+                {
+                    Ok(outcome) => {
+                        record.generation = generation;
+                        record.status = PluginRuntimeStatus::Active;
+                        record.handle = Some(outcome.handle);
+                        record.binding = Some(outcome.binding);
+                        record.settings = Some(outcome.settings);
+                        published = true;
+                    }
+                    Err(error) => {
+                        record.status = PluginRuntimeStatus::Faulted {
+                            error: error.into(),
+                        };
+                    }
+                }
+            }
+            records.insert(plugin, record);
+        }
+        document
+            .plugins
+            .sort_by(|left, right| left.id.cmp(&right.id));
+        let referenced: BTreeSet<String> = document
+            .plugins
+            .iter()
+            .map(|entry| entry.active_digest.clone())
+            .collect();
+        if let Err(error) = storage.sweep_candidates(&referenced, &cancel).await {
+            logging::warn!(
+                error = %error.code().as_str(),
+                "plugin package sweep failed"
+            );
+        }
+        self.state_mut().plugins = records;
+        if published {
+            let generation = self.bump_inventory();
+            emit_plugins_changed(handle, generation);
+        }
+        Ok(())
+    }
+
+    async fn startup_config(
+        &self,
+        storage: &Arc<DataPluginStorage>,
+        plugin: &plugins::PluginId,
+        digest: &plugins::PackageDigest,
+        manifest: &Arc<plugins::PluginManifest>,
+        entry: &RegistryEntry,
+        cancel: &CancellationToken,
+    ) -> Result<PluginConfigState, plugins::PluginError> {
+        if entry.config_bound
+            && let Some(document) = storage.read_config(plugin, digest, cancel).await?
+        {
+            let json = merge_config_json(manifest, Some(document.json()), "{}")?;
+            return Ok(PluginConfigState {
+                revision: document.revision().to_owned(),
+                json,
+                bound: true,
+            });
+        }
+        let json = config_defaults(manifest)?;
+        Ok(PluginConfigState {
+            revision: String::new(),
+            json,
+            bound: false,
+        })
+    }
+
+    async fn activate(
+        &self,
+        manifest: &Arc<plugins::PluginManifest>,
+        plugin: plugins::PluginId,
+        digest: plugins::PackageDigest,
+        bytes: Vec<u8>,
+        grants: plugins::PermissionGrants,
+        config: PluginConfigState,
+        generation: PluginGeneration,
+    ) -> Result<LoadOutcome, AppError> {
+        let services = self.services()?;
+        let host = self.host()?;
+        let binding = Arc::new(ActivationBinding {
+            plugin: plugin.clone(),
+            digest: digest.clone(),
+            generation,
+            manifest: Arc::clone(manifest),
+            grants: grants.clone(),
+            config: AsyncMutex::new(config),
+            status: AtomicU8::new(BINDING_PENDING),
+            runtime_generation: OnceLock::new(),
+        });
+        self.state_mut()
+            .bindings
+            .insert((plugin.clone(), digest.clone()), Arc::clone(&binding));
+        match host.load(bytes, grants, services).await {
+            Ok(handle) => {
+                if binding.runtime_generation.set(handle.generation()).is_err() {
+                    logging::warn!("plugin binding runtime generation already initialized");
+                }
+                binding.status.store(BINDING_PUBLISHED, Ordering::SeqCst);
+                Ok(LoadOutcome {
+                    handle,
+                    binding,
+                    settings: Arc::new(AsyncMutex::new(SettingsPageState::default())),
+                })
+            }
+            Err(error) => {
+                self.state_mut().bindings.remove(&(plugin, digest));
+                Err(error.into())
+            }
+        }
+    }
+
+    async fn inspect_package(
+        &self,
+        handle: &AppHandle,
+        path: PathBuf,
+        locale: String,
+        cancel: CancellationToken,
+    ) -> Result<PluginInspection, AppError> {
+        handle.state().available()?;
+        if cancel.is_cancelled() {
+            return Err(app_error("plugins.cancelled"));
+        }
+        let metadata = std::fs::symlink_metadata(&path).map_err(|_| app_error("app.not_found"))?;
+        if !metadata.file_type().is_file() {
+            return Err(plugins::PluginError::new(plugins::PluginErrorCode::InvalidPackage).into());
+        }
+        if metadata.len() > PACKAGE_SOURCE_LIMIT {
+            return Err(plugins::PluginError::new(plugins::PluginErrorCode::ResourceLimit).into());
+        }
+        let file = std::fs::File::open(&path).map_err(|_| app_error("app.not_found"))?;
+        let mut bytes = Vec::new();
+        file.take(PACKAGE_SOURCE_LIMIT + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|_| app_error("app.not_found"))?;
+        if bytes.len() as u64 > PACKAGE_SOURCE_LIMIT {
+            return Err(plugins::PluginError::new(plugins::PluginErrorCode::ResourceLimit).into());
+        }
+        let host = self.host()?;
+        let inspected = host.inspect(&bytes)?;
+        let verified = plugins::VerifiedPackage::parse(&bytes)?;
+        let computed = crate::adapters::attachment_store::sha256_hex(&bytes);
+        if verified.digest().to_hex() != computed || inspected.digest() != verified.digest() {
+            return Err(plugins::PluginError::new(plugins::PluginErrorCode::InvalidPackage).into());
+        }
+        let storage = self.storage()?;
+        let retained = storage
+            .retained_data(verified.manifest().id(), &cancel)
+            .await?;
+        let manifest = verified.manifest();
+        let node_actions = manifest
+            .contributions()
+            .node_actions()
+            .iter()
+            .map(|contribution| {
+                let label = verified
+                    .localization()
+                    .ok()
+                    .and_then(|localization| {
+                        localization
+                            .translate(&locale, contribution.label_key())
+                            .map(str::to_owned)
+                    })
+                    .unwrap_or_else(|| contribution.label_key().to_owned());
+                PluginNodeActionSummary::new(
+                    contribution.id().to_owned(),
+                    label,
+                    contribution
+                        .node_types()
+                        .iter()
+                        .filter_map(|media| plugin_node_media_type(*media))
+                        .collect(),
+                )
+            })
+            .collect();
+        let now = Instant::now();
+        let token = Uuid::new_v4().simple().to_string();
+        let ticket = PluginInstallTicket {
+            token: token.clone(),
+            plugin: manifest.id().clone(),
+            digest: verified.digest().clone(),
+            version: manifest.version().clone(),
+        };
+        let inspection = PluginInspection::new(
+            manifest.id().clone(),
+            manifest.name().to_owned(),
+            manifest.version().clone(),
+            manifest.world().as_str().to_owned(),
+            manifest.wit_version().to_string(),
+            verified.digest().clone(),
+            plugins::PermissionGrants::approve_all(manifest.permissions()).canonical_permissions(),
+            manifest.contributions().settings_page(),
+            node_actions,
+            retained.config().is_some(),
+            retained.packages().to_vec(),
+            ticket,
+        );
+        {
+            let mut state = self.state_mut();
+            purge_expired_installs(&mut state, now);
+            while state.pending_installs.len() >= MAX_PENDING_INSTALLS {
+                let Some(oldest) = state
+                    .pending_installs
+                    .iter()
+                    .min_by_key(|(_, pending)| pending.created_at)
+                    .map(|(token, _)| token.clone())
+                else {
+                    break;
+                };
+                state.pending_installs.remove(&oldest);
+            }
+            state.pending_installs.insert(
+                token,
+                PendingInstall {
+                    bytes: Arc::from(bytes),
+                    verified: Arc::new(verified),
+                    created_at: now,
+                    expires_at: now + INSTALL_TICKET_TTL,
+                },
+            );
+        }
+        Ok(inspection)
+    }
+
+    async fn confirm_install(
+        &self,
+        handle: &AppHandle,
+        request: &PluginInstallRequest,
+        cancel: CancellationToken,
+    ) -> Result<InstalledPlugin, AppError> {
+        handle.state().available()?;
+        let pending = self.take_pending(request.ticket().token(), Instant::now())?;
+        if !request.permissions_approved() {
+            return Err(
+                plugins::PluginError::new(plugins::PluginErrorCode::PermissionDenied).into(),
+            );
+        }
+        let storage = self.storage()?;
+        let manifest = Arc::new(pending.verified.manifest().clone());
+        let plugin = manifest.id().clone();
+        let digest = pending.verified.digest().clone();
+        let version = manifest.version().clone();
+        let _guard = self.registry_lock.lock().await;
+        let read = self.read_registry(&storage, &cancel).await?;
+        let mut registry = read.document;
+        let existing = registry.find(&plugin).cloned();
+        let mut enabled = true;
+        let installed_at_ms = now_ms();
+        let mut config_bound = false;
+        let mut config_json = config_defaults(&manifest)?;
+        if let Some(existing) = &existing {
+            let current_version = existing.version()?;
+            let current_digest = existing.digest()?;
+            let same_version = version == current_version;
+            let newer =
+                plugins::require_newer_version(&current_version.to_string(), &version.to_string())
+                    .is_ok();
+            if !same_version && !newer {
+                return Err(plugins::PluginError::new(plugins::PluginErrorCode::NotNewer).into());
+            }
+            if same_version && digest != current_digest {
+                return Err(plugins::PluginError::new(plugins::PluginErrorCode::NotNewer).into());
+            }
+            enabled = existing.enabled;
+            let retained = storage.retained_data(&plugin, &cancel).await?;
+            if newer {
+                let previous = self
+                    .previous_config_json(&plugin, &current_digest, &cancel)
+                    .await?;
+                if let Some(previous) = previous {
+                    let previous = self
+                        .state()
+                        .plugins
+                        .get(&plugin)
+                        .and_then(|record| record.binding.as_ref())
+                        .map(|binding| {
+                            strip_removed_fields(&previous, &binding.manifest, &manifest)
+                        })
+                        .unwrap_or(previous);
+                    config_json = merge_config_json(&manifest, Some(&previous), "{}")?;
+                    config_bound = existing.config_bound;
+                }
+            } else if let Some(document) = retained.config() {
+                if request.rebinds_retained_config() {
+                    config_json = merge_config_json(&manifest, Some(document.json()), "{}")?;
+                    config_bound = true;
+                }
+            }
+        } else if let Some(document) = storage.retained_data(&plugin, &cancel).await?.config()
+            && request.rebinds_retained_config()
+        {
+            config_json = merge_config_json(&manifest, Some(document.json()), "{}")?;
+            config_bound = true;
+        }
+        let package_was_present = storage
+            .read_package(&plugin, &digest, &cancel)
+            .await?
+            .is_some();
+        let config_was_present = storage
+            .read_config(&plugin, &digest, &cancel)
+            .await?
+            .is_some();
+        let grants = plugins::PermissionGrants::approve_all(manifest.permissions());
+        let generation = self.allocate_generation();
+        let previous_binding = self
+            .state()
+            .bindings
+            .get(&(plugin.clone(), digest.clone()))
+            .cloned();
+        let activation = if enabled {
+            match self
+                .activate(
+                    &manifest,
+                    plugin.clone(),
+                    digest.clone(),
+                    pending.bytes.to_vec(),
+                    grants.clone(),
+                    PluginConfigState {
+                        revision: String::new(),
+                        json: config_json.clone(),
+                        bound: config_bound,
+                    },
+                    generation,
+                )
+                .await
+            {
+                Ok(outcome) => Some(outcome),
+                Err(error) => {
+                    self.restore_binding(&plugin, &digest, &previous_binding);
+                    return Err(error);
+                }
+            }
+        } else {
+            None
+        };
+        let persisted = self
+            .persist_install(
+                &storage,
+                &plugin,
+                &digest,
+                &pending.bytes,
+                config_bound,
+                &config_json,
+                &cancel,
+            )
+            .await;
+        let (config_revision, config_bound) = match persisted {
+            Ok(result) => result,
+            Err(error) => {
+                if let Some(activation) = &activation {
+                    if let Some(host) = self.host.get() {
+                        unload_bounded(host, &plugin, activation.handle.generation()).await;
+                    }
+                    self.restore_binding(&plugin, &digest, &previous_binding);
+                }
+                cleanup_candidate(
+                    &storage,
+                    &plugin,
+                    &digest,
+                    package_was_present,
+                    config_was_present,
+                    &cancel,
+                )
+                .await?;
+                return Err(error);
+            }
+        };
+        let extra = existing
+            .as_ref()
+            .map(|entry| entry.extra.clone())
+            .unwrap_or_default();
+        let entry = RegistryEntry::new(
+            &plugin,
+            &digest,
+            &version,
+            enabled,
+            &grants,
+            installed_at_ms,
+            config_bound,
+            extra,
+        );
+        registry.upsert(entry);
+        if let Err(error) = self
+            .write_registry(&storage, &registry, read.revision.as_deref(), &cancel)
+            .await
+        {
+            if let Some(activation) = &activation {
+                if let Some(host) = self.host.get() {
+                    unload_bounded(host, &plugin, activation.handle.generation()).await;
+                }
+                self.restore_binding(&plugin, &digest, &previous_binding);
+            }
+            cleanup_candidate(
+                &storage,
+                &plugin,
+                &digest,
+                package_was_present,
+                config_was_present,
+                &cancel,
+            )
+            .await?;
+            return Err(if error.code() == plugins::PluginErrorCode::StaleHandle {
+                app_error("app.conflict")
+            } else {
+                error.into()
+            });
+        }
+        if let Some(activation) = &activation {
+            let mut config = activation.binding.config.lock().await;
+            if config_bound {
+                config.revision = config_revision;
+            }
+            config.json = config_json;
+            config.bound = config_bound;
+        }
+        let metadata = metadata_from_manifest(&manifest);
+        let record = InstalledRecord {
+            plugin: plugin.clone(),
+            name: metadata.name,
+            version: metadata.version,
+            world: metadata.world,
+            digest: digest.clone(),
+            enabled,
+            generation: if enabled {
+                generation
+            } else {
+                PluginGeneration::new(0)
+            },
+            installed_at_ms,
+            permissions: metadata.permissions,
+            settings_page: metadata.settings_page,
+            node_action_count: metadata.node_action_count,
+            status: if enabled {
+                PluginRuntimeStatus::Active
+            } else {
+                PluginRuntimeStatus::Inactive
+            },
+            handle: activation.as_ref().map(|outcome| outcome.handle.clone()),
+            binding: activation
+                .as_ref()
+                .map(|outcome| Arc::clone(&outcome.binding)),
+            settings: activation
+                .as_ref()
+                .map(|outcome| Arc::clone(&outcome.settings)),
+        };
+        let summary = record.summary();
+        self.finish_publish(handle, record).await;
+        Ok(summary)
+    }
+
+    async fn persist_install(
+        &self,
+        storage: &Arc<DataPluginStorage>,
+        plugin: &plugins::PluginId,
+        digest: &plugins::PackageDigest,
+        bytes: &[u8],
+        config_bound: bool,
+        config_json: &str,
+        cancel: &CancellationToken,
+    ) -> Result<(String, bool), AppError> {
+        storage
+            .create_package(plugin, digest, bytes, cancel)
+            .await?;
+        let mut revision = String::new();
+        if config_bound {
+            let existing_config = storage.read_config(plugin, digest, cancel).await?;
+            let expected = existing_config
+                .as_ref()
+                .map(|document| document.revision().to_owned());
+            let document = storage
+                .write_config(plugin, digest, expected.as_deref(), config_json, cancel)
+                .await?;
+            revision = document.revision().to_owned();
+        }
+        Ok((revision, config_bound))
+    }
+
+    async fn previous_config_json(
+        &self,
+        plugin: &plugins::PluginId,
+        digest: &plugins::PackageDigest,
+        cancel: &CancellationToken,
+    ) -> Result<Option<String>, AppError> {
+        let active = self
+            .state()
+            .plugins
+            .get(plugin)
+            .and_then(|record| record.binding.as_ref().map(|binding| Arc::clone(binding)));
+        if let Some(binding) = active {
+            let config = binding.config.lock().await;
+            if config.bound {
+                return Ok(Some(config.json.clone()));
+            }
+        }
+        let storage = self.storage()?;
+        Ok(storage
+            .read_config(plugin, digest, cancel)
+            .await?
+            .map(|document| document.json().to_owned()))
+    }
+
+    async fn set_enabled(
+        &self,
+        handle: &AppHandle,
+        request: &PluginEnableRequest,
+    ) -> Result<InstalledPlugin, AppError> {
+        handle.state().available()?;
+        let cancel = CancellationToken::new();
+        let storage = self.storage()?;
+        let _guard = self.registry_lock.lock().await;
+        let read = self.read_registry(&storage, &cancel).await?;
+        let mut registry = read.document;
+        self.require_expected(request.expected())?;
+        let entry = registry
+            .find(request.plugin())
+            .cloned()
+            .ok_or_else(|| app_error("app.not_found"))?;
+        if !request.enabled() {
+            if !entry.enabled {
+                let state = self.state();
+                return state
+                    .plugins
+                    .get(request.plugin())
+                    .map(InstalledRecord::summary)
+                    .ok_or_else(|| app_error("app.not_found"));
+            }
+            self.persist_enabled(
+                &storage,
+                &mut registry,
+                request.plugin(),
+                false,
+                false,
+                read.revision.as_deref(),
+                &cancel,
+            )
+            .await?;
+            let record = self
+                .deactivate_record(handle, request.plugin(), false, true)
+                .await?;
+            let generation = self.bump_inventory();
+            emit_plugins_changed(handle, generation);
+            return Ok(record);
+        }
+        if entry.enabled {
+            let state = self.state();
+            if let Some(record) = state.plugins.get(request.plugin())
+                && record.handle.is_some()
+            {
+                return Ok(record.summary());
+            }
+        }
+        if entry.grants().is_empty() {
+            return Err(
+                plugins::PluginError::new(plugins::PluginErrorCode::PermissionDenied).into(),
+            );
+        }
+        let digest = entry.digest()?;
+        let bytes = storage
+            .read_package(request.plugin(), &digest, &cancel)
+            .await?
+            .ok_or_else(|| app_error("plugins.capability_unavailable"))?;
+        let verified = plugins::VerifiedPackage::parse(&bytes)?;
+        if verified.digest() != &digest {
+            return Err(app_error("plugins.capability_unavailable"));
+        }
+        let manifest = Arc::new(verified.manifest().clone());
+        let config = self
+            .startup_config(
+                &storage,
+                request.plugin(),
+                &digest,
+                &manifest,
+                &entry,
+                &cancel,
+            )
+            .await?;
+        let generation = self.allocate_generation();
+        let outcome = self
+            .activate(
+                &manifest,
+                request.plugin().clone(),
+                digest.clone(),
+                bytes,
+                entry.grants(),
+                config,
+                generation,
+            )
+            .await?;
+        if let Err(error) = self
+            .persist_enabled(
+                &storage,
+                &mut registry,
+                request.plugin(),
+                true,
+                false,
+                read.revision.as_deref(),
+                &cancel,
+            )
+            .await
+        {
+            if let Some(host) = self.host.get() {
+                unload_bounded(host, request.plugin(), outcome.handle.generation()).await;
+            }
+            self.state_mut()
+                .bindings
+                .remove(&(request.plugin().clone(), digest));
+            return Err(error);
+        }
+        let metadata = metadata_from_manifest(&manifest);
+        let record = InstalledRecord {
+            plugin: request.plugin().clone(),
+            name: metadata.name,
+            version: metadata.version,
+            world: metadata.world,
+            digest: digest.clone(),
+            enabled: true,
+            generation,
+            installed_at_ms: entry.installed_at_ms,
+            permissions: metadata.permissions,
+            settings_page: metadata.settings_page,
+            node_action_count: metadata.node_action_count,
+            status: PluginRuntimeStatus::Active,
+            handle: Some(outcome.handle.clone()),
+            binding: Some(Arc::clone(&outcome.binding)),
+            settings: Some(Arc::clone(&outcome.settings)),
+        };
+        let summary = record.summary();
+        self.finish_publish(handle, record).await;
+        Ok(summary)
+    }
+
+    async fn persist_enabled(
+        &self,
+        storage: &Arc<DataPluginStorage>,
+        registry: &mut RegistryDocument,
+        plugin: &plugins::PluginId,
+        enabled: bool,
+        clear_grants: bool,
+        revision: Option<&str>,
+        cancel: &CancellationToken,
+    ) -> Result<(), AppError> {
+        let Some(entry) = registry.find_mut(plugin) else {
+            return Err(app_error("app.not_found"));
+        };
+        entry.enabled = enabled;
+        if clear_grants {
+            entry.approved_permissions = RegistryPermissions::default();
+        }
+        self.write_registry(storage, registry, revision, cancel)
+            .await?;
+        Ok(())
+    }
+
+    async fn revoke(
+        &self,
+        handle: &AppHandle,
+        request: &PluginRevokeRequest,
+    ) -> Result<InstalledPlugin, AppError> {
+        handle.state().available()?;
+        let cancel = CancellationToken::new();
+        let storage = self.storage()?;
+        let _guard = self.registry_lock.lock().await;
+        let read = self.read_registry(&storage, &cancel).await?;
+        let mut registry = read.document;
+        self.require_expected(request.expected())?;
+        if registry.find(request.plugin()).is_none() {
+            return Err(app_error("app.not_found"));
+        }
+        self.persist_enabled(
+            &storage,
+            &mut registry,
+            request.plugin(),
+            false,
+            true,
+            read.revision.as_deref(),
+            &cancel,
+        )
+        .await?;
+        let record = self
+            .deactivate_record(handle, request.plugin(), true, true)
+            .await?;
+        let generation = self.bump_inventory();
+        emit_plugins_changed(handle, generation);
+        Ok(record)
+    }
+
+    async fn uninstall(
+        &self,
+        handle: &AppHandle,
+        request: &PluginUninstallRequest,
+    ) -> Result<PluginUninstallReport, AppError> {
+        handle.state().available()?;
+        let cancel = CancellationToken::new();
+        let storage = self.storage()?;
+        let _guard = self.registry_lock.lock().await;
+        let read = self.read_registry(&storage, &cancel).await?;
+        let mut registry = read.document;
+        self.require_expected(request.expected())?;
+        if registry.remove(request.plugin()).is_none() {
+            return Err(app_error("app.not_found"));
+        }
+        self.write_registry(&storage, &registry, read.revision.as_deref(), &cancel)
+            .await?;
+        self.deactivate_record(handle, request.plugin(), false, false)
+            .await?;
+        let retained = storage.retained_data(request.plugin(), &cancel).await?;
+        let generation = self.bump_inventory();
+        emit_plugins_changed(handle, generation);
+        Ok(PluginUninstallReport::new(
+            request.plugin().clone(),
+            generation,
+            retained.config().is_some(),
+            retained.packages().to_vec(),
+            true,
+        ))
+    }
+
+    async fn deletion_target(
+        &self,
+        handle: &AppHandle,
+        plugin: &plugins::PluginId,
+    ) -> Result<PluginDeletionTarget, AppError> {
+        handle.state().available()?;
+        let cancel = CancellationToken::new();
+        let storage = self.storage()?;
+        let read = self.read_registry(&storage, &cancel).await?;
+        if read.document.find(plugin).is_some() {
+            return Err(app_error("app.not_found"));
+        }
+        let retained = storage.retained_data(plugin, &cancel).await?;
+        Ok(PluginDeletionTarget::new(
+            plugin.clone(),
+            retained.packages().to_vec(),
+            retained
+                .config()
+                .map(|document| document.revision().to_owned()),
+        ))
+    }
+
+    async fn delete_data(
+        &self,
+        handle: &AppHandle,
+        approval: PluginDeletionApproval,
+    ) -> Result<(), AppError> {
+        handle.state().available()?;
+        let cancel = CancellationToken::new();
+        let storage = self.storage()?;
+        let _guard = self.registry_lock.lock().await;
+        let read = self.read_registry(&storage, &cancel).await?;
+        if read.document.find(&approval.plugin).is_some() {
+            return Err(plugins::PluginError::new(plugins::PluginErrorCode::StaleHandle).into());
+        }
+        let retained = storage.retained_data(&approval.plugin, &cancel).await?;
+        let packages: BTreeSet<plugins::PackageDigest> =
+            retained.packages().iter().cloned().collect();
+        let expected: BTreeSet<plugins::PackageDigest> =
+            approval.packages.iter().cloned().collect();
+        let config_revision = retained
+            .config()
+            .map(|document| document.revision().to_owned());
+        if packages != expected || config_revision != approval.config_revision {
+            return Err(plugins::PluginError::new(plugins::PluginErrorCode::StaleHandle).into());
+        }
+        for digest in &approval.packages {
+            storage
+                .delete_package(&approval.plugin, digest, &cancel)
+                .await?;
+            storage
+                .delete_config(&approval.plugin, digest, &cancel)
+                .await?;
+        }
+        let generation = self.bump_inventory();
+        emit_plugins_changed(handle, generation);
+        Ok(())
+    }
+
+    async fn deactivate_record(
+        &self,
+        handle: &AppHandle,
+        plugin: &plugins::PluginId,
+        revoked: bool,
+        keep_record: bool,
+    ) -> Result<InstalledPlugin, AppError> {
+        let old = self.state_mut().plugins.remove(plugin);
+        let mut record = match old {
+            Some(record) => record,
+            None => return Err(app_error("app.not_found")),
+        };
+        if let Some(old_handle) = record.handle.take() {
+            let events = self.invalidate_generation(plugin, record.generation, Some(&old_handle));
+            emit_status_events(handle, events);
+            if let Some(host) = self.host.get() {
+                unload_bounded(host, plugin, old_handle.generation()).await;
+            }
+        }
+        record.enabled = false;
+        record.status = PluginRuntimeStatus::Inactive;
+        record.generation = PluginGeneration::new(0);
+        record.binding = None;
+        record.settings = None;
+        if revoked {
+            record.permissions.clear();
+        }
+        let summary = record.summary();
+        if keep_record {
+            self.state_mut().plugins.insert(plugin.clone(), record);
+        }
+        Ok(summary)
+    }
+
+    async fn finish_publish(&self, handle: &AppHandle, record: InstalledRecord) {
+        let plugin = record.plugin.clone();
+        let old = self.state_mut().plugins.remove(&plugin);
+        if let Some(old) = old
+            && let Some(old_handle) = old.handle
+        {
+            let events = self.invalidate_generation(&plugin, old.generation, Some(&old_handle));
+            emit_status_events(handle, events);
+            if let Some(host) = self.host.get() {
+                unload_bounded(host, &plugin, old_handle.generation()).await;
+            }
+        }
+        self.state_mut().plugins.insert(plugin, record);
+        let generation = self.bump_inventory();
+        emit_plugins_changed(handle, generation);
+    }
+
+    fn invalidate_generation(
+        &self,
+        plugin: &plugins::PluginId,
+        generation: PluginGeneration,
+        handle: Option<&plugins::PluginHandle>,
+    ) -> Vec<StatusEvent> {
+        if let Some(handle) = handle {
+            handle.scope().revoke_all();
+        }
+        let mut state = self.state_mut();
+        for binding in state.bindings.values() {
+            if &binding.plugin == plugin && binding.generation == generation {
+                binding.status.store(BINDING_REVOKED, Ordering::SeqCst);
+            }
+        }
+        state.bindings.retain(|(binding_plugin, _), binding| {
+            binding_plugin != plugin || binding.generation != generation
+        });
+        let leases: Vec<PluginNodeLease> = state
+            .actions
+            .iter()
+            .filter(|(_, entry)| &entry.plugin == plugin && entry.app_generation == generation)
+            .map(|(lease, _)| lease.clone())
+            .collect();
+        let mut events = Vec::new();
+        for lease in leases {
+            if let Some(status) = state.statuses.remove(&lease) {
+                events.push(status_event(&status, false));
+            }
+            if let Some(entry) = state.actions.remove(&lease) {
+                entry.cancel.cancel();
+            }
+        }
+        events
+    }
+
+    async fn legacy_inventory(
+        &self,
+        handle: &AppHandle,
+    ) -> Result<Vec<LegacyPluginEntry>, AppError> {
+        handle.state().available()?;
+        let root = match WorkspaceRoot::open(&handle.0.data_directory).await {
+            Ok(root) => root,
+            Err(WorkspaceError::NotFound) => return Ok(Vec::new()),
+            Err(error) => return Err(error.into()),
+        };
+        let workspace = Workspace::new(root);
+        let settings = handle.0.settings.as_ref().map(|store| store.snapshot());
+        let installed = settings
+            .as_ref()
+            .and_then(|values| values.get("pluginInstalledAt"))
+            .and_then(Value::as_object);
+        let mut entries = Vec::new();
+        collect_legacy(
+            &workspace,
+            installed,
+            "nodes",
+            LegacyScan::Nodes,
+            &mut entries,
+        )
+        .await?;
+        collect_legacy(
+            &workspace,
+            installed,
+            "tools",
+            LegacyScan::Tools,
+            &mut entries,
+        )
+        .await?;
+        collect_legacy(
+            &workspace,
+            installed,
+            "ext",
+            LegacyScan::Extensions,
+            &mut entries,
+        )
+        .await?;
+        entries.sort_by(|left, right| {
+            legacy_type_rank(left.plugin_type())
+                .cmp(&legacy_type_rank(right.plugin_type()))
+                .then_with(|| left.name().cmp(right.name()))
+        });
+        Ok(entries)
+    }
+
+    async fn settings_view(
+        &self,
+        handle: &AppHandle,
+        query: &PluginSettingsQuery,
+        cancel: CancellationToken,
+    ) -> Result<PluginSettingsView, AppError> {
+        handle.state().available()?;
+        let SettingsTarget {
+            handle: plugin_handle,
+            generation,
+            settings,
+        } = self.settings_target(query.plugin(), query.generation())?;
+        let mut state = settings.lock().await;
+        if state.in_flight {
+            return Err(plugins::PluginError::new(plugins::PluginErrorCode::StaleHandle).into());
+        }
+        if state.loaded
+            && state.locale == query.locale()
+            && let Some(tree) = &state.tree
+        {
+            return Ok(PluginSettingsView::new(
+                query.plugin().clone(),
+                generation,
+                state.revision,
+                Arc::clone(tree),
+            ));
+        }
+        state.in_flight = true;
+        drop(state);
+        let snapshot = plugin_handle.render_settings(cancel).await;
+        let mut state = settings.lock().await;
+        state.in_flight = false;
+        let snapshot = snapshot?;
+        let tree = Arc::new(snapshot.tree().clone());
+        state.loaded = true;
+        state.locale = query.locale().to_owned();
+        state.revision = snapshot.revision();
+        state.tree = Some(Arc::clone(&tree));
+        Ok(PluginSettingsView::new(
+            query.plugin().clone(),
+            generation,
+            state.revision,
+            tree,
+        ))
+    }
+
+    async fn settings_event(
+        &self,
+        handle: &AppHandle,
+        event: &PluginSettingsEvent,
+        cancel: CancellationToken,
+    ) -> Result<PluginSettingsView, AppError> {
+        handle.state().available()?;
+        let SettingsTarget {
+            handle: plugin_handle,
+            generation,
+            settings,
+        } = self.settings_target(event.plugin(), event.generation())?;
+        let mut state = settings.lock().await;
+        if state.in_flight {
+            return Err(plugins::PluginError::new(plugins::PluginErrorCode::StaleHandle).into());
+        }
+        if !state.loaded || state.revision != event.revision() {
+            return Err(plugins::PluginError::new(plugins::PluginErrorCode::StaleHandle).into());
+        }
+        state.in_flight = true;
+        drop(state);
+        let snapshot = plugin_handle
+            .settings_event(event.event().clone(), cancel)
+            .await;
+        let mut state = settings.lock().await;
+        state.in_flight = false;
+        let snapshot = snapshot?;
+        let tree = Arc::new(snapshot.tree().clone());
+        state.loaded = true;
+        state.revision = snapshot.revision();
+        state.tree = Some(Arc::clone(&tree));
+        let view =
+            PluginSettingsView::new(event.plugin().clone(), generation, state.revision, tree);
+        drop(state);
+        handle.state().emit(AppEvent::PluginSettingsChanged {
+            plugin: event.plugin().clone(),
+            generation,
+            revision: view.revision(),
+        });
+        Ok(view)
+    }
+
+    fn settings_target(
+        &self,
+        plugin: &plugins::PluginId,
+        generation: PluginGeneration,
+    ) -> Result<SettingsTarget, AppError> {
+        let state = self.state();
+        let record = state
+            .plugins
+            .get(plugin)
+            .ok_or_else(|| app_error("app.not_found"))?;
+        if !record.enabled || record.generation != generation {
+            return Err(plugins::PluginError::new(plugins::PluginErrorCode::StaleHandle).into());
+        }
+        if !record.settings_page {
+            return Err(app_error("app.not_found"));
+        }
+        let handle = record
+            .handle
+            .clone()
+            .ok_or_else(|| app_error("app.not_found"))?;
+        let settings = record
+            .settings
+            .clone()
+            .ok_or_else(|| app_error("app.not_found"))?;
+        Ok(SettingsTarget {
+            handle,
+            generation: record.generation,
+            settings,
+        })
+    }
+
+    fn invoke_action(
+        &self,
+        handle: &AppHandle,
+        request: PluginNodeActionRequest,
+        cancel: CancellationToken,
+        lease_cell: Arc<StateMutex<Option<PluginNodeLease>>>,
+    ) -> Result<TaskHandle<()>, AppError> {
+        handle.state().available()?;
+        let handle_clone = handle.clone();
+        let result = async move {
+            handle_clone
+                .0
+                .plugins
+                .run_plugin_node_action(&handle_clone, request, cancel, lease_cell)
+                .await
+        };
+        Ok(TaskHandle {
+            id: TaskId::new(),
+            cancel: None,
+            result: Some(Box::pin(result)),
+        })
+    }
+
+    async fn run_plugin_node_action(
+        &self,
+        handle: &AppHandle,
+        request: PluginNodeActionRequest,
+        cancel: CancellationToken,
+        lease_cell: Arc<StateMutex<Option<PluginNodeLease>>>,
+    ) -> Result<(), AppError> {
+        handle.state().available()?;
+        if cancel.is_cancelled() {
+            return Err(app_error("plugins.cancelled"));
+        }
+        let before = handle.project_epoch()?;
+        let scope = handle.capture_semantic_scope()?;
+        if scope.epoch() != &before {
+            return Err(plugins::PluginError::new(plugins::PluginErrorCode::StaleHandle).into());
+        }
+        let row = scope
+            .snapshot()
+            .row(request.node().as_str())
+            .ok_or_else(|| plugins::PluginError::new(plugins::PluginErrorCode::StaleHandle))?;
+        if row.category() != SymbolCategory::GenerationNode {
+            return Err(plugins::PluginError::new(plugins::PluginErrorCode::StaleHandle).into());
+        }
+        let media = row
+            .media_type()
+            .and_then(plugin_media_type)
+            .ok_or_else(stale_error)?;
+        let node_revision = row.revision().to_owned();
+        let view = handle.open_semantic_canvas(request.canvas()).await?;
+        if view.revision() != request.canvas_revision() {
+            return Err(plugins::PluginError::new(plugins::PluginErrorCode::StaleHandle).into());
+        }
+        if view.snapshot_version() != scope.read_token().snapshot_version() {
+            return Err(plugins::PluginError::new(plugins::PluginErrorCode::StaleHandle).into());
+        }
+        let after = handle.project_epoch()?;
+        if after != before || scope.epoch() != &after {
+            return Err(plugins::PluginError::new(plugins::PluginErrorCode::StaleHandle).into());
+        }
+        if cancel.is_cancelled() {
+            return Err(app_error("plugins.cancelled"));
+        }
+        let runtime_id = handle
+            .state()
+            .project
+            .as_ref()
+            .map(|project| project.id)
+            .ok_or_else(|| app_error("app.no_project"))?;
+        let (plugin_handle, app_generation, runtime_generation, binding) = {
+            let state = self.state();
+            let record = state
+                .plugins
+                .get(request.plugin())
+                .ok_or_else(|| plugins::PluginError::new(plugins::PluginErrorCode::StaleHandle))?;
+            if !record.enabled || record.generation != request.generation() {
+                return Err(
+                    plugins::PluginError::new(plugins::PluginErrorCode::StaleHandle).into(),
+                );
+            }
+            let plugin_handle = record.handle.clone().ok_or_else(stale_error)?;
+            let binding = record.binding.clone().ok_or_else(stale_error)?;
+            (
+                plugin_handle,
+                record.generation,
+                plugin_handle.generation(),
+                binding,
+            )
+        };
+        if binding.status.load(Ordering::SeqCst) != BINDING_PUBLISHED {
+            return Err(plugins::PluginError::new(plugins::PluginErrorCode::StaleHandle).into());
+        }
+        let contribution = binding
+            .manifest
+            .contributions()
+            .node_actions()
+            .iter()
+            .find(|contribution| contribution.id() == request.action())
+            .ok_or_else(stale_error)?;
+        if !contribution.node_types().contains(&media) {
+            return Err(plugins::PluginError::new(plugins::PluginErrorCode::StaleHandle).into());
+        }
+        if !binding.grants.allows_node_read(media) {
+            return Err(
+                plugins::PluginError::new(plugins::PluginErrorCode::PermissionDenied).into(),
+            );
+        }
+        let project_scope = plugins::ProjectScope::new(
+            runtime_id,
+            before.session(),
+            scope.read_token().snapshot_version(),
+        );
+        plugin_handle.scope().set_project(Some(project_scope));
+        let plugin_lease = match plugin_handle.scope().issue_node(
+            plugins::NodeBinding::new(
+                project_scope,
+                request.canvas().as_str(),
+                revision_hash(request.canvas_revision()),
+                view.snapshot_version(),
+                request.node().as_str(),
+                node_revision,
+                media,
+            )
+            .with_action(request.action()),
+        ) {
+            Ok(lease) => lease,
+            Err(error) => return Err(error.into()),
+        };
+        let app_lease = PluginNodeLease::new(plugin_lease.token().to_owned());
+        let previous_statuses = {
+            let mut state = self.state_mut();
+            let previous: Vec<PluginNodeLease> = state
+                .actions
+                .iter()
+                .filter(|(_, entry)| {
+                    &entry.plugin == request.plugin()
+                        && entry.runtime_generation == runtime_generation
+                        && &entry.symbol == request.node()
+                })
+                .map(|(lease, _)| lease.clone())
+                .collect();
+            let mut previous_statuses = Vec::new();
+            for lease in previous {
+                if let Some(status) = state.statuses.remove(&lease) {
+                    previous_statuses.push(status_event(&status, false));
+                }
+                if let Some(entry) = state.actions.remove(&lease) {
+                    entry.cancel.cancel();
+                    plugin_handle.scope().revoke_node(&entry.lease);
+                }
+            }
+            state.actions.insert(
+                app_lease.clone(),
+                NodeActionEntry {
+                    lease: plugin_lease.clone(),
+                    plugin: request.plugin().clone(),
+                    app_generation,
+                    runtime_generation,
+                    project: before.clone(),
+                    project_id: runtime_id,
+                    canvas: request.canvas().clone(),
+                    symbol: request.node().clone(),
+                    cancel: cancel.clone(),
+                    handle: plugin_handle.clone(),
+                },
+            );
+            previous_statuses
+        };
+        emit_status_events(handle, previous_statuses);
+        *lease_cell.lock().unwrap_or_else(|error| error.into_inner()) = Some(app_lease.clone());
+        let input = plugins::NodeActionInput::new(plugin_lease.clone(), media);
+        let outcome = plugin_handle
+            .invoke_node_action(request.action(), input, cancel.clone())
+            .await;
+        let statuses = {
+            let mut state = self.state_mut();
+            let statuses: Vec<StatusEvent> = state
+                .statuses
+                .remove(&app_lease)
+                .map(|status| vec![status_event(&status, false)])
+                .unwrap_or_default();
+            state.actions.remove(&app_lease);
+            plugin_handle.scope().revoke_node(&plugin_lease);
+            statuses
+        };
+        emit_status_events(handle, statuses);
+        *lease_cell.lock().unwrap_or_else(|error| error.into_inner()) = None;
+        outcome.map_err(AppError::from)
+    }
+
+    fn cancel_action(&self, handle: &AppHandle, lease: &PluginNodeLease) -> Result<(), AppError> {
+        handle.state().available()?;
+        let removed = {
+            let mut state = self.state_mut();
+            let entry = state.actions.remove(lease);
+            let status = state.statuses.remove(lease);
+            (entry, status)
+        };
+        let (entry, status) = removed;
+        if let Some(status) = status {
+            emit_status_events(handle, vec![status_event(&status, false)]);
+        }
+        let Some(entry) = entry else {
+            return Ok(());
+        };
+        entry.cancel.cancel();
+        entry.handle.scope().revoke_node(&entry.lease);
+        if let Some(runtime) = self.runtime.get() {
+            let handle_clone = entry.handle.clone();
+            let plugin_lease = entry.lease.clone();
+            runtime.spawn(async move {
+                match tokio::time::timeout(
+                    CANCELLATION_BUDGET,
+                    handle_clone.notify_host_event(plugins::HostEvent::NodeCancelled(plugin_lease)),
+                )
+                .await
+                {
+                    Ok(Ok(())) => {}
+                    Ok(Err(error)) => {
+                        logging::warn!(
+                            error = %error.code().as_str(),
+                            "plugin node cancellation failed"
+                        );
+                    }
+                    Err(_) => {}
+                }
+            });
+        }
+        Ok(())
+    }
+
+    fn require_expected(&self, expected: PluginGeneration) -> Result<(), AppError> {
+        if self.state().generation != expected {
+            return Err(plugins::PluginError::new(plugins::PluginErrorCode::StaleHandle).into());
+        }
+        Ok(())
+    }
+
+    fn take_pending(&self, token: &str, now: Instant) -> Result<PendingInstall, AppError> {
+        let pending = self
+            .state_mut()
+            .pending_installs
+            .remove(token)
+            .ok_or_else(|| plugins::PluginError::new(plugins::PluginErrorCode::StaleHandle))?;
+        if now >= pending.expires_at {
+            return Err(plugins::PluginError::new(plugins::PluginErrorCode::StaleHandle).into());
+        }
+        Ok(pending)
+    }
+
+    async fn read_registry(
+        &self,
+        storage: &Arc<DataPluginStorage>,
+        cancel: &CancellationToken,
+    ) -> Result<RegistryRead, plugins::PluginError> {
+        let Some(blob) = storage.read_registry(cancel).await? else {
+            return Ok(RegistryRead {
+                document: RegistryDocument::empty(),
+                revision: None,
+            });
+        };
+        let document: RegistryDocument = serde_json::from_slice(blob.bytes()).map_err(|_| {
+            plugins::PluginError::new(plugins::PluginErrorCode::CapabilityUnavailable)
+        })?;
+        if document.schema_version != REGISTRY_SCHEMA_VERSION {
+            return Err(plugins::PluginError::new(
+                plugins::PluginErrorCode::CapabilityUnavailable,
+            ));
+        }
+        let mut seen = BTreeSet::new();
+        for entry in &document.plugins {
+            if !seen.insert(entry.id.clone())
+                || plugins::PluginId::parse(&entry.id).is_err()
+                || entry.digest().is_err()
+                || entry.version().is_err()
+            {
+                return Err(plugins::PluginError::new(
+                    plugins::PluginErrorCode::CapabilityUnavailable,
+                ));
+            }
+        }
+        Ok(RegistryRead {
+            document,
+            revision: blob.revision().map(str::to_owned),
+        })
+    }
+
+    async fn write_registry(
+        &self,
+        storage: &Arc<DataPluginStorage>,
+        document: &RegistryDocument,
+        expected: Option<&str>,
+        cancel: &CancellationToken,
+    ) -> Result<String, plugins::PluginError> {
+        let bytes = document.to_bytes()?;
+        storage.write_registry(&bytes, expected, cancel).await
+    }
+
+    fn restore_binding(
+        &self,
+        plugin: &plugins::PluginId,
+        digest: &plugins::PackageDigest,
+        previous: &Option<Arc<ActivationBinding>>,
+    ) {
+        let key = (plugin.clone(), digest.clone());
+        let mut state = self.state_mut();
+        match previous {
+            Some(binding) => {
+                state.bindings.insert(key, Arc::clone(binding));
+            }
+            None => {
+                state.bindings.remove(&key);
+            }
+        }
+    }
+
+    fn allocate_generation(&self) -> PluginGeneration {
+        PluginGeneration::new(self.next_generation.fetch_add(1, Ordering::SeqCst) + 1)
+    }
+
+    fn bump_inventory(&self) -> PluginGeneration {
+        let generation = self.allocate_generation();
+        self.state_mut().generation = generation;
+        generation
+    }
+
+    fn state(&self) -> std::sync::RwLockReadGuard<'_, PluginState> {
+        self.state.read().unwrap_or_else(|error| error.into_inner())
+    }
+
+    fn state_mut(&self) -> std::sync::RwLockWriteGuard<'_, PluginState> {
+        self.state
+            .write()
+            .unwrap_or_else(|error| error.into_inner())
+    }
+
+    fn storage(&self) -> Result<Arc<DataPluginStorage>, plugins::PluginError> {
+        self.storage
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone()
+            .ok_or_else(unavailable_error)
+    }
+
+    fn host(&self) -> Result<Arc<plugins::PluginHost>, AppError> {
+        self.host
+            .get()
+            .cloned()
+            .ok_or_else(|| self.capability_error())
+    }
+
+    fn services(&self) -> Result<Arc<dyn plugins::HostServices>, AppError> {
+        self.services
+            .get()
+            .cloned()
+            .ok_or_else(|| self.capability_error())
+    }
+
+    fn handle(&self) -> Result<AppHandle, AppError> {
+        self.shared
+            .get()
+            .and_then(Weak::upgrade)
+            .map(AppHandle)
+            .ok_or_else(|| self.capability_error())
+    }
+
+    fn capability_error(&self) -> AppError {
+        self.startup_error()
+            .unwrap_or_else(|| app_error("plugins.capability_unavailable"))
+    }
+
+    fn startup_error(&self) -> Option<AppError> {
+        self.startup_error
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone()
+    }
+
+    fn store_startup_error(&self, error: AppError) {
+        *self
+            .startup_error
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = Some(error);
+    }
+
+    fn push_pending(&self, entries: Vec<(plugins::PluginHandle, plugins::NodeLease)>) {
+        self.pending_cancelled
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .extend(entries);
+    }
+
+    pub(crate) fn capability_error_for_ui(&self) -> Option<AppError> {
+        self.startup_error()
+    }
+}
+
+impl Default for PluginCoordinator {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+fn clone_record(record: &InstalledRecord) -> InstalledRecord {
+    InstalledRecord {
+        plugin: record.plugin.clone(),
+        name: record.name.clone(),
+        version: record.version.clone(),
+        world: record.world.clone(),
+        digest: record.digest.clone(),
+        enabled: record.enabled,
+        generation: record.generation,
+        installed_at_ms: record.installed_at_ms,
+        permissions: record.permissions.clone(),
+        settings_page: record.settings_page,
+        node_action_count: record.node_action_count,
+        status: record.status.clone(),
+        handle: record.handle.clone(),
+        binding: record.binding.clone(),
+        settings: record.settings.clone(),
+    }
+}
+
+fn ensure_available(handle: &AppHandle) -> Result<(), plugins::PluginError> {
+    handle
+        .state()
+        .available()
+        .map_err(|_| plugins::PluginError::new(plugins::PluginErrorCode::Cancelled))
+}
+
+fn validate_node_binding(
+    handle: &AppHandle,
+    node: &plugins::NodeBinding,
+) -> Result<(), plugins::PluginError> {
+    let state = handle.state();
+    state
+        .available()
+        .map_err(|_| plugins::PluginError::new(plugins::PluginErrorCode::Cancelled))?;
+    let project = state.project.as_ref().ok_or_else(stale_error)?;
+    let project_id = project.id;
+    let epoch = project.semantic.epoch().clone();
+    drop(state);
+    if node.project_id() != project_id || node.epoch() != epoch.session() {
+        return Err(stale_error());
+    }
+    let scope = handle.capture_semantic_scope().map_err(|_| stale_error())?;
+    if scope.epoch() != &epoch {
+        return Err(stale_error());
+    }
+    if scope.read_token().snapshot_version() != node.read_revision() {
+        return Err(stale_error());
+    }
+    let row = scope
+        .snapshot()
+        .row(node.symbol())
+        .ok_or_else(stale_error)?;
+    if row.category() != SymbolCategory::GenerationNode || row.revision() != node.node_revision() {
+        return Err(stale_error());
+    }
+    let media = row
+        .media_type()
+        .and_then(plugin_media_type)
+        .ok_or_else(stale_error)?;
+    if media != node.media_type() {
+        return Err(stale_error());
+    }
+    Ok(())
+}
+
+async fn validate_node_canvas(
+    handle: &AppHandle,
+    node: &plugins::NodeBinding,
+) -> Result<(), plugins::PluginError> {
+    let canvas = WorkspacePath::parse(node.canvas_path()).map_err(|_| stale_error())?;
+    let view = handle
+        .open_semantic_canvas(&canvas)
+        .await
+        .map_err(|_| stale_error())?;
+    if revision_hash(view.revision()) != node.canvas_revision()
+        || view.snapshot_version() != node.canvas_snapshot_version()
+    {
+        return Err(stale_error());
+    }
+    let epoch = handle.project_epoch().map_err(|_| stale_error())?;
+    if epoch.session() != node.epoch() {
+        return Err(stale_error());
+    }
+    Ok(())
+}
+
+fn find_lease(
+    state: &PluginState,
+    call: &plugins::CallContext,
+    node: &plugins::NodeBinding,
+) -> Option<PluginNodeLease> {
+    state
+        .actions
+        .iter()
+        .find(|(_, entry)| {
+            &entry.plugin == call.plugin()
+                && entry.runtime_generation == call.generation()
+                && entry.canvas.as_str() == node.canvas_path()
+                && entry.symbol.as_str() == node.symbol()
+        })
+        .map(|(lease, _)| lease.clone())
+}
+
+fn evict_oldest_status(state: &mut PluginState) -> Vec<StatusEvent> {
+    if state.statuses.len() <= MAX_STATUSES {
+        return Vec::new();
+    }
+    let oldest = state
+        .statuses
+        .iter()
+        .min_by_key(|(_, status)| status.created_at)
+        .map(|(lease, _)| lease.clone());
+    oldest
+        .and_then(|lease| state.statuses.remove(&lease))
+        .map(|status| vec![status_event(&status, false)])
+        .unwrap_or_default()
+}
+
+fn status_event(status: &NodeStatusEntry, present: bool) -> StatusEvent {
+    StatusEvent {
+        project: status.project.clone(),
+        canvas: status.canvas.clone(),
+        node: status.node.clone(),
+        plugin: status.plugin.clone(),
+        generation: status.generation,
+        lease: status.lease.clone(),
+        present,
+    }
+}
+
+fn emit_status_events(handle: &AppHandle, events: Vec<StatusEvent>) {
+    if events.is_empty() {
+        return;
+    }
+    let mut state = handle.state();
+    for event in events {
+        state.emit(AppEvent::PluginNodeStatusChanged {
+            project: event.project,
+            canvas: event.canvas,
+            node: event.node,
+            plugin: event.plugin,
+            generation: event.generation,
+            lease: event.lease,
+            present: event.present,
+        });
+    }
+}
+
+fn emit_plugins_changed(handle: &AppHandle, generation: PluginGeneration) {
+    handle.state().emit(AppEvent::PluginsChanged { generation });
+}
+
+async fn unload_bounded(
+    host: &plugins::PluginHost,
+    plugin: &plugins::PluginId,
+    generation: plugins::PluginGeneration,
+) {
+    match tokio::time::timeout(UNLOAD_BUDGET, host.unload_generation(plugin, generation)).await {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => {
+            logging::warn!(
+                error = %error.code().as_str(),
+                "plugin generation unload failed"
+            );
+        }
+        Err(_) => {
+            logging::warn!("plugin generation unload timed out");
+        }
+    }
+}
+
+async fn cleanup_candidate(
+    storage: &Arc<DataPluginStorage>,
+    plugin: &plugins::PluginId,
+    digest: &plugins::PackageDigest,
+    package_was_present: bool,
+    config_was_present: bool,
+    cancel: &CancellationToken,
+) -> Result<(), AppError> {
+    if !package_was_present {
+        storage.delete_package(plugin, digest, cancel).await?;
+    }
+    if !config_was_present {
+        storage.delete_config(plugin, digest, cancel).await?;
+    }
+    Ok(())
+}
+
+fn purge_expired_installs(state: &mut PluginState, now: Instant) {
+    state
+        .pending_installs
+        .retain(|_, pending| now < pending.expires_at);
+}
+
+fn plugin_media_type(media: MediaType) -> Option<plugins::PluginMediaType> {
+    match media {
+        MediaType::Image => Some(plugins::PluginMediaType::Image),
+        MediaType::Video => Some(plugins::PluginMediaType::Video),
+        MediaType::Audio => Some(plugins::PluginMediaType::Audio),
+        _ => None,
+    }
+}
+
+fn plugin_node_media_type(media: plugins::PluginMediaType) -> Option<PluginNodeMediaType> {
+    match media {
+        plugins::PluginMediaType::Image => Some(PluginNodeMediaType::Image),
+        plugins::PluginMediaType::Video => Some(PluginNodeMediaType::Video),
+        plugins::PluginMediaType::Audio => Some(PluginNodeMediaType::Audio),
+    }
+}
+
+fn revision_hash(revision: &FileRevision) -> u64 {
+    let digest = blake3::hash(revision.to_string().as_bytes());
+    let mut bytes = [0_u8; 8];
+    bytes.copy_from_slice(&digest.as_bytes()[..8]);
+    u64::from_be_bytes(bytes)
+}
+
+fn metadata_from_manifest(manifest: &plugins::PluginManifest) -> PluginMetadata {
+    PluginMetadata {
+        name: manifest.name().to_owned(),
+        version: manifest.version().clone(),
+        world: manifest.world().as_str().to_owned(),
+        permissions: plugins::PermissionGrants::approve_all(manifest.permissions())
+            .canonical_permissions(),
+        settings_page: manifest.contributions().settings_page(),
+        node_action_count: manifest.contributions().node_actions().len(),
+    }
+}
+
+fn strip_removed_fields(
+    stored_json: &str,
+    previous: &plugins::PluginManifest,
+    next: &plugins::PluginManifest,
+) -> String {
+    let Ok(Value::Object(mut stored)) = serde_json::from_str::<Value>(stored_json) else {
+        return stored_json.to_owned();
+    };
+    let declared = next.config_fields();
+    for key in previous.config_fields().keys() {
+        if !declared.contains_key(key) {
+            stored.remove(key);
+        }
+    }
+    serde_json::to_string(&stored).unwrap_or_else(|_| stored_json.to_owned())
+}
+
+fn config_defaults(manifest: &plugins::PluginManifest) -> Result<String, plugins::PluginError> {
+    plugins::validate_config_json(manifest, "{}")
+}
+
+fn merge_config_json(
+    manifest: &plugins::PluginManifest,
+    stored_json: Option<&str>,
+    incoming_json: &str,
+) -> Result<String, plugins::PluginError> {
+    let incoming: Value = serde_json::from_str(incoming_json)
+        .map_err(|_| plugins::PluginError::new(plugins::PluginErrorCode::InvalidPackage))?;
+    let Some(incoming) = incoming.as_object() else {
+        return Err(plugins::PluginError::new(
+            plugins::PluginErrorCode::InvalidPackage,
+        ));
+    };
+    let declared = manifest.config_fields();
+    for key in incoming.keys() {
+        if !declared.contains_key(key) {
+            return Err(plugins::PluginError::new(
+                plugins::PluginErrorCode::InvalidPackage,
+            ));
+        }
+    }
+    let stored: Map<String, Value> = stored_json
+        .and_then(|text| serde_json::from_str::<Value>(text).ok())
+        .and_then(|value| value.as_object().cloned())
+        .unwrap_or_default();
+    let mut merged = Map::new();
+    for (key, field) in declared {
+        if let Some(value) = incoming.get(key) {
+            let parsed = config_value(value)?;
+            field.validate_value(&parsed)?;
+            merged.insert(key.clone(), value.clone());
+        } else if let Some(value) = stored.get(key) {
+            if config_value(value)
+                .ok()
+                .is_some_and(|parsed| field.validate_value(&parsed).is_ok())
+            {
+                merged.insert(key.clone(), value.clone());
+            } else if let Some(default) = field.default_value() {
+                merged.insert(key.clone(), config_value_json(default));
+            } else if field.is_required() {
+                return Err(plugins::PluginError::new(
+                    plugins::PluginErrorCode::InvalidPackage,
+                ));
+            }
+        } else if let Some(default) = field.default_value() {
+            merged.insert(key.clone(), config_value_json(default));
+        } else if field.is_required() {
+            return Err(plugins::PluginError::new(
+                plugins::PluginErrorCode::InvalidPackage,
+            ));
+        }
+    }
+    for (key, value) in &stored {
+        if !declared.contains_key(key) {
+            merged.insert(key.clone(), value.clone());
+        }
+    }
+    let text = serde_json::to_string(&merged)
+        .map_err(|_| plugins::PluginError::new(plugins::PluginErrorCode::InvalidPackage))?;
+    if text.len() > CONFIG_SIZE_LIMIT {
+        return Err(plugins::PluginError::new(
+            plugins::PluginErrorCode::InvalidPackage,
+        ));
+    }
+    Ok(text)
+}
+
+fn config_value(value: &Value) -> Result<plugins::ConfigValue, plugins::PluginError> {
+    match value {
+        Value::String(text) => Ok(plugins::ConfigValue::String(text.clone())),
+        Value::Bool(value) => Ok(plugins::ConfigValue::Boolean(*value)),
+        Value::Number(number) => number
+            .as_i64()
+            .map(plugins::ConfigValue::Integer)
+            .ok_or_else(|| plugins::PluginError::new(plugins::PluginErrorCode::InvalidPackage)),
+        _ => Err(plugins::PluginError::new(
+            plugins::PluginErrorCode::InvalidPackage,
+        )),
+    }
+}
+
+fn config_value_json(value: &plugins::ConfigValue) -> Value {
+    match value {
+        plugins::ConfigValue::String(text) => Value::String(text.clone()),
+        plugins::ConfigValue::Boolean(value) => Value::Bool(*value),
+        plugins::ConfigValue::Integer(value) => Value::Number((*value).into()),
+    }
+}
+
+fn now_ms() -> u64 {
+    let millis = chrono::Utc::now().timestamp_millis();
+    u64::try_from(millis).unwrap_or(0)
+}
+
+#[derive(Clone, Copy)]
+enum LegacyScan {
+    Nodes,
+    Tools,
+    Extensions,
+}
+
+async fn collect_legacy(
+    workspace: &Workspace,
+    installed: Option<&Map<String, Value>>,
+    directory: &str,
+    scan: LegacyScan,
+    entries: &mut Vec<LegacyPluginEntry>,
+) -> Result<(), AppError> {
+    let Ok(path) = WorkspacePath::parse(directory) else {
+        return Ok(());
+    };
+    let listing = match workspace.list(&path).await {
+        Ok(listing) => listing,
+        Err(WorkspaceError::NotFound) => return Ok(()),
+        Err(error) => return Err(error.into()),
+    };
+    for entry in listing {
+        if entry.entry_type() != workspace::EntryType::File {
+            continue;
+        }
+        let Some(file_name) = entry.path().as_str().rsplit('/').next() else {
+            continue;
+        };
+        let Some((name, plugin_type, prefix)) = legacy_name(file_name, scan) else {
+            continue;
+        };
+        let marker = format!("{directory}/{name}.disabled");
+        let enabled = match WorkspacePath::parse(&marker) {
+            Ok(marker) => match workspace.stat(&marker).await {
+                Ok(Some(_)) => false,
+                Ok(None) | Err(_) => true,
+            },
+            Err(_) => true,
+        };
+        let installed_at_ms = installed
+            .and_then(|values| values.get(&format!("{prefix}:{name}")))
+            .and_then(Value::as_u64)
+            .or_else(|| {
+                let modified = match workspace.stat(entry.path()) {
+                    Ok(Some(info)) => Some(info.modified()),
+                    Ok(None) | Err(_) => None,
+                }?;
+                modified
+                    .duration_since(UNIX_EPOCH)
+                    .ok()
+                    .map(|duration| u64::try_from(duration.as_millis()).unwrap_or(u64::MAX))
+            });
+        entries.push(LegacyPluginEntry::new(
+            name.to_owned(),
+            plugin_type,
+            enabled,
+            installed_at_ms,
+        ));
+    }
+    Ok(())
+}
+
+fn legacy_name(
+    file_name: &str,
+    scan: LegacyScan,
+) -> Option<(&str, LegacyPluginType, &'static str)> {
+    match scan {
+        LegacyScan::Nodes => file_name
+            .strip_suffix(".umd.js")
+            .map(|name| (name, LegacyPluginType::Node, "node")),
+        LegacyScan::Tools => file_name
+            .strip_suffix(".tool.js")
+            .map(|name| (name, LegacyPluginType::Tool, "tool")),
+        LegacyScan::Extensions => {
+            if let Some(name) = file_name.strip_suffix(".ext.js") {
+                return Some((name, LegacyPluginType::Extension, "ext"));
+            }
+            file_name
+                .strip_prefix("ext-")
+                .and_then(|rest| rest.strip_suffix(".umd.js"))
+                .map(|name| (name, LegacyPluginType::Extension, "ext"))
+        }
+    }
+}
+
+fn legacy_type_rank(plugin_type: LegacyPluginType) -> u8 {
+    match plugin_type {
+        LegacyPluginType::Node => 0,
+        LegacyPluginType::Tool => 1,
+        LegacyPluginType::Extension => 2,
+    }
+}
+
+impl AppHandle {
+    pub fn plugin_capability_error(&self) -> Option<AppError> {
+        self.0.plugins.capability_error_for_ui()
+    }
+
+    pub fn plugin_inventory(&self) -> Result<PluginInventory, AppError> {
+        self.0.plugins.inventory()
+    }
+
+    pub async fn inspect_plugin_package(
+        &self,
+        path: PathBuf,
+        locale: String,
+        cancel: CancellationToken,
+    ) -> Result<PluginInspection, AppError> {
+        let handle = self.clone();
+        self.on_runtime(async move {
+            handle
+                .0
+                .plugins
+                .inspect_package(&handle, path, locale, cancel)
+                .await
+        })
+        .await
+    }
+
+    pub async fn confirm_plugin_install(
+        &self,
+        request: PluginInstallRequest,
+        cancel: CancellationToken,
+    ) -> Result<InstalledPlugin, AppError> {
+        let handle = self.clone();
+        self.on_runtime(async move {
+            handle
+                .0
+                .plugins
+                .confirm_install(&handle, &request, cancel)
+                .await
+        })
+        .await
+    }
+
+    pub async fn set_plugin_enabled(
+        &self,
+        request: PluginEnableRequest,
+    ) -> Result<InstalledPlugin, AppError> {
+        let handle = self.clone();
+        self.on_runtime(async move { handle.0.plugins.set_enabled(&handle, &request).await })
+            .await
+    }
+
+    pub async fn revoke_plugin_grants(
+        &self,
+        request: PluginRevokeRequest,
+    ) -> Result<InstalledPlugin, AppError> {
+        let handle = self.clone();
+        self.on_runtime(async move { handle.0.plugins.revoke(&handle, &request).await })
+            .await
+    }
+
+    pub async fn uninstall_plugin(
+        &self,
+        request: PluginUninstallRequest,
+    ) -> Result<PluginUninstallReport, AppError> {
+        let handle = self.clone();
+        self.on_runtime(async move { handle.0.plugins.uninstall(&handle, &request).await })
+            .await
+    }
+
+    pub async fn plugin_deletion_target(
+        &self,
+        plugin: &plugins::PluginId,
+    ) -> Result<PluginDeletionTarget, AppError> {
+        let handle = self.clone();
+        let plugin = plugin.clone();
+        self.on_runtime(async move { handle.0.plugins.deletion_target(&handle, &plugin).await })
+            .await
+    }
+
+    pub async fn delete_plugin_data(
+        &self,
+        approval: PluginDeletionApproval,
+    ) -> Result<(), AppError> {
+        let handle = self.clone();
+        self.on_runtime(async move { handle.0.plugins.delete_data(&handle, approval).await })
+            .await
+    }
+
+    pub async fn legacy_plugin_inventory(&self) -> Result<Vec<LegacyPluginEntry>, AppError> {
+        let handle = self.clone();
+        self.on_runtime(async move { handle.0.plugins.legacy_inventory(&handle).await })
+            .await
+    }
+
+    pub async fn plugin_settings_view(
+        &self,
+        query: PluginSettingsQuery,
+        cancel: CancellationToken,
+    ) -> Result<PluginSettingsView, AppError> {
+        let handle = self.clone();
+        self.on_runtime(async move {
+            handle
+                .0
+                .plugins
+                .settings_view(&handle, &query, cancel)
+                .await
+        })
+        .await
+    }
+
+    pub async fn plugin_settings_event(
+        &self,
+        event: PluginSettingsEvent,
+        cancel: CancellationToken,
+    ) -> Result<PluginSettingsView, AppError> {
+        let handle = self.clone();
+        self.on_runtime(async move {
+            handle
+                .0
+                .plugins
+                .settings_event(&handle, &event, cancel)
+                .await
+        })
+        .await
+    }
+
+    pub fn plugin_node_actions(
+        &self,
+        node: &SymbolId,
+        locale: &str,
+    ) -> Result<Vec<PluginNodeAction>, AppError> {
+        self.0.plugins.node_actions(self, node, locale)
+    }
+
+    pub fn plugin_node_statuses(
+        &self,
+        canvas: &WorkspacePath,
+        locale: &str,
+    ) -> Vec<PluginNodeStatus> {
+        self.0.plugins.node_statuses(self, canvas, locale)
+    }
+
+    pub fn invoke_plugin_node_action(
+        &self,
+        request: PluginNodeActionRequest,
+        cancel: CancellationToken,
+    ) -> Result<TaskHandle<()>, AppError> {
+        let lease_cell = Arc::new(StateMutex::new(None));
+        let cancel_handle = self.clone();
+        let cancel_cell = Arc::clone(&lease_cell);
+        let cancel_token = cancel.clone();
+        let handle = self
+            .0
+            .plugins
+            .invoke_action(self, request, cancel, lease_cell)?;
+        Ok(TaskHandle {
+            cancel: Some(Arc::new(move || {
+                if let Some(lease) = cancel_cell
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .clone()
+                {
+                    if let Err(error) = cancel_handle.cancel_plugin_node_action(&lease) {
+                        logging::warn!(
+                            error = %error.code(),
+                            "plugin node action cancel failed"
+                        );
+                    }
+                }
+                cancel_token.cancel();
+            })),
+            ..handle
+        })
+    }
+
+    pub fn cancel_plugin_node_action(&self, lease: &PluginNodeLease) -> Result<(), AppError> {
+        self.0.plugins.cancel_action(self, lease)
+    }
+
+    pub fn cancel_plugin_node_status(&self, lease: &PluginNodeLease) -> Result<(), AppError> {
+        self.0.plugins.cancel_action(self, lease)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use super::*;
+
+    fn manifest() -> plugins::PluginManifest {
+        let mut fields = BTreeMap::new();
+        fields.insert(
+            "compact".to_owned(),
+            plugins::ConfigField::new(plugins::ConfigFieldType::Boolean)
+                .with_default(plugins::ConfigValue::Boolean(true)),
+        );
+        plugins::PluginManifest::builder(
+            1,
+            plugins::PluginId::parse("example.preferences").expect("id"),
+            "Example Preferences",
+            semver::Version::parse("1.0.0").expect("version"),
+            plugins::PluginWorld::Interactive,
+            semver::Version::parse("1.0.0").expect("wit version"),
+        )
+        .with_config_fields(fields)
+        .build()
+    }
+
+    #[test]
+    fn config_merge_preserves_unknown_keys_and_rejects_undeclared_fields() {
+        let manifest = manifest();
+        let merged = merge_config_json(
+            &manifest,
+            Some(r#"{"compact":true,"future":"x"}"#),
+            r#"{"compact":false}"#,
+        )
+        .expect("merge");
+        assert_eq!(merged, r#"{"compact":false,"future":"x"}"#);
+        let rejected = merge_config_json(&manifest, Some(r#"{"compact":true}"#), r#"{"nope":1}"#)
+            .expect_err("undeclared");
+        assert_eq!(rejected.code(), plugins::PluginErrorCode::InvalidPackage);
+    }
+
+    #[test]
+    fn registry_round_trip_preserves_unknown_fields() {
+        let bytes = br#"{
+            "schema_version": 1,
+            "future_root": {"enabled": true},
+            "plugins": [
+                {
+                    "id": "example.preferences",
+                    "active_digest": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                    "version": "1.0.0",
+                    "enabled": true,
+                    "approved_permissions": {"node_read": true},
+                    "installed_at_ms": 1760000000000,
+                    "config_bound": false,
+                    "future_entry": "kept"
+                }
+            ]
+        }"#;
+        let document: RegistryDocument = serde_json::from_slice(bytes).expect("registry");
+        let entry = &document.plugins[0];
+        assert_eq!(
+            entry.extra.get("future_entry"),
+            Some(&Value::String("kept".to_owned()))
+        );
+        assert!(!entry.config_bound);
+        assert!(entry.grants().node_read());
+        let written = document.to_bytes().expect("bytes");
+        let again: RegistryDocument = serde_json::from_slice(&written).expect("again");
+        assert!(again.extra.contains_key("future_root"));
+        assert_eq!(
+            again.plugins[0].extra.get("future_entry"),
+            Some(&Value::String("kept".to_owned()))
+        );
+    }
+}

@@ -542,6 +542,7 @@ pub struct TestAppHarness {
     ports: RecordingPlatformPorts,
     credentials: RecordingCredentialStore,
     runtime: Option<tokio::runtime::Runtime>,
+    _plugin_lease: Option<ProjectEditLease>,
 }
 
 impl TestAppHarness {
@@ -558,11 +559,55 @@ impl TestAppHarness {
             .await
     }
 
+    pub async fn start_with_plugin_capability_unavailable() -> Result<Self, AppError> {
+        let data_directory = tempfile::tempdir().map_err(io_error)?;
+        let lock_directory = data_directory.path().join("locks");
+        let root = WorkspaceRoot::open_or_create(data_directory.path()).await?;
+        let lease = root
+            .try_lock_editing(&lock_directory.join("plugins"))
+            .await?;
+        Self::start_configured(
+            RecordingPlatformPorts::new(),
+            None,
+            data_directory,
+            Some(lease),
+        )
+        .await
+    }
+
+    pub async fn install_plugin_package(
+        &self,
+        bytes: Vec<u8>,
+    ) -> Result<InstalledPlugin, AppError> {
+        let path = self.data_directory.path().join(format!(
+            "incoming-{}.ofplugin",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::write(&path, &bytes).map_err(io_error)?;
+        let inspection = self
+            .handle
+            .inspect_plugin_package(path, "en".to_owned(), CancellationToken::new())
+            .await?;
+        let request = PluginInstallRequest::new(inspection.ticket().clone()).approve_permissions();
+        self.handle
+            .confirm_plugin_install(request, CancellationToken::new())
+            .await
+    }
+
     async fn start_with_ports_and_filter(
         ports: RecordingPlatformPorts,
         log_filter: Option<String>,
     ) -> Result<Self, AppError> {
         let data_directory = tempfile::tempdir().map_err(io_error)?;
+        Self::start_configured(ports, log_filter, data_directory, None).await
+    }
+
+    async fn start_configured(
+        ports: RecordingPlatformPorts,
+        log_filter: Option<String>,
+        data_directory: tempfile::TempDir,
+        _plugin_lease: Option<ProjectEditLease>,
+    ) -> Result<Self, AppError> {
         let installation_directory = tempfile::tempdir().map_err(io_error)?;
         let log_directory = data_directory.path().join("logs");
         if log_filter.is_none() {
@@ -593,6 +638,7 @@ impl TestAppHarness {
                     ports,
                     credentials,
                     runtime: None,
+                    _plugin_lease,
                 });
             }
             Err(_) => tokio::runtime::Builder::new_multi_thread()
@@ -612,6 +658,7 @@ impl TestAppHarness {
             ports,
             credentials,
             runtime: Some(runtime),
+            _plugin_lease,
         })
     }
 

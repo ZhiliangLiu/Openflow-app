@@ -44,6 +44,16 @@ impl App {
                 Err(error) => (PathBuf::new(), Some(error)),
             },
         };
+        let plugin_storage = match &lock_error {
+            Some(_) => Err(app_error("app.lock_directory_unavailable")),
+            None => {
+                crate::adapters::plugin_host::DataPluginStorage::open(
+                    &config.data_directory,
+                    &lock_directory,
+                )
+                .await
+            }
+        };
         let (settings, registry, settings_error) =
             match workspace::SettingsStore::open(&config.data_directory).await {
                 Ok(settings) => {
@@ -91,6 +101,7 @@ impl App {
             settings,
             logs: logs.clone(),
             media: Arc::new(crate::media_generation::MediaCoordinator::new()),
+            plugins: Arc::new(crate::plugins_runtime::PluginCoordinator::new()),
             pose_studio: Arc::new(crate::pose_studio::PoseStudioCoordinator::new()),
             agent: Arc::new(crate::adapters::session_store::AgentCoordinator::new()),
             clipboard: StateMutex::new(None),
@@ -149,6 +160,9 @@ impl App {
                 Err(error) => handle.state().capability_unavailable(error.into()),
             }
         }
+        if let Err(error) = handle.0.plugins.start(&handle, plugin_storage).await {
+            handle.state().capability_unavailable(error);
+        }
         logging::info!("application started");
         Ok(Self {
             handle,
@@ -162,11 +176,13 @@ impl App {
     }
 
     pub async fn shutdown(&mut self) -> Result<FlushOutcome, AppError> {
-        self.handle.close(true).await?;
+        let close_result = self.handle.close(true).await;
         let handle = self.handle.clone();
-        self.handle
+        let teardown = self
+            .handle
             .on_runtime(async move {
                 handle.cancel_all_tasks_on_shutdown();
+                handle.0.plugins.on_shutdown().await;
                 handle.0.agent.on_shutdown().await;
                 handle.0.media.on_shutdown().await;
                 if let Err(error) = handle.close_connector_clients().await {
@@ -177,7 +193,9 @@ impl App {
                 }
                 Ok(())
             })
-            .await?;
+            .await;
+        close_result?;
+        teardown?;
         let Some(logs) = self.logs.take() else {
             return Ok(FlushOutcome::Degraded);
         };
@@ -306,6 +324,7 @@ mod tests {
             install,
             LogConfig::new(temp.path().join("logs"), "0.1.0").with_stderr(false),
         )
+        .with_lock_directory(temp.path().join("locks"))
         .with_runtime(tokio::runtime::Handle::current());
         let app = App::start(config, PlatformPorts::default())
             .await

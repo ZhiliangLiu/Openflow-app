@@ -22,6 +22,7 @@ pub(crate) mod memory_store;
 #[expect(dead_code, reason = "host ports are wired by the app assembly")]
 pub(crate) mod model_resolver;
 pub(crate) mod model_stream;
+pub(crate) mod plugin_host;
 pub(crate) mod plugin_http;
 pub(crate) mod project_clone;
 pub(crate) mod project_export;

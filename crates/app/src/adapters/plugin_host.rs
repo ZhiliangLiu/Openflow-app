@@ -1,0 +1,601 @@
+use std::collections::BTreeSet;
+use std::path::Path;
+use std::sync::Weak;
+
+use workspace::Workspace;
+use workspace::WorkspacePath;
+use workspace::WriteMode;
+use workspace::WriteOptions;
+
+use crate::*;
+
+const REGISTRY_MAX_BYTES: u64 = 4 * 1024 * 1024;
+const PACKAGE_MAX_BYTES: u64 = 20 * 1024 * 1024;
+const CONFIG_MAX_BYTES: u64 = 64 * 1024;
+
+pub(crate) struct DataPluginStorage {
+    workspace: Workspace,
+    _lease: ProjectEditLease,
+}
+
+impl DataPluginStorage {
+    pub(crate) async fn open(
+        data_directory: &Path,
+        lock_directory: &Path,
+    ) -> Result<Self, AppError> {
+        let root = WorkspaceRoot::open_or_create(data_directory).await?;
+        let lease = root
+            .try_lock_editing(&lock_directory.join("plugins"))
+            .await
+            .map_err(storage_open_error)?;
+        Ok(Self {
+            workspace: Workspace::new(root),
+            _lease: lease,
+        })
+    }
+
+    pub(crate) async fn sweep_candidates(
+        &self,
+        referenced: &BTreeSet<String>,
+        cancel: &CancellationToken,
+    ) -> Result<(), plugins::PluginError> {
+        let packages = WorkspacePath::parse("plugins/packages").map_err(|_| unavailable_error())?;
+        let directories = match self.workspace.list(&packages).await {
+            Ok(entries) => entries,
+            Err(WorkspaceError::NotFound) => return Ok(()),
+            Err(error) => return Err(storage_error(error)),
+        };
+        for directory in directories {
+            if directory.entry_type() != workspace::EntryType::Directory {
+                continue;
+            }
+            let entries = match self.workspace.list(directory.path()).await {
+                Ok(entries) => entries,
+                Err(WorkspaceError::NotFound) => continue,
+                Err(error) => return Err(storage_error(error)),
+            };
+            for entry in entries {
+                if entry.entry_type() != workspace::EntryType::File {
+                    continue;
+                }
+                let Some(name) = entry.path().as_str().rsplit('/').next() else {
+                    continue;
+                };
+                let Some(digest) = name.strip_suffix(".ofplugin") else {
+                    continue;
+                };
+                if referenced.contains(digest) {
+                    continue;
+                }
+                self.remove_entry(entry.path()).await?;
+            }
+        }
+        if cancel.is_cancelled() {
+            return Err(cancelled_error());
+        }
+        Ok(())
+    }
+
+    async fn remove_entry(&self, path: &WorkspacePath) -> Result<(), plugins::PluginError> {
+        match self.workspace.prepare_deletion(path, false).await {
+            Ok(target) => self
+                .workspace
+                .remove(target.confirmed_by_user())
+                .await
+                .map_err(storage_error),
+            Err(WorkspaceError::NotFound) => Ok(()),
+            Err(error) => Err(storage_error(error)),
+        }
+    }
+
+    async fn ensure_directory(&self, path: &WorkspacePath) -> Result<(), plugins::PluginError> {
+        match self.workspace.create_directory(path).await {
+            Ok(()) | Err(WorkspaceError::AlreadyExists) => Ok(()),
+            Err(error) => Err(storage_error(error)),
+        }
+    }
+
+    fn package_directory(
+        plugin: &plugins::PluginId,
+    ) -> Result<WorkspacePath, plugins::PluginError> {
+        parse_path(&format!("plugins/packages/{}", plugin_segment(plugin)))
+    }
+
+    fn config_directory(plugin: &plugins::PluginId) -> Result<WorkspacePath, plugins::PluginError> {
+        parse_path(&format!("plugins/config/{}", plugin_segment(plugin)))
+    }
+
+    fn package_path(
+        plugin: &plugins::PluginId,
+        digest: &plugins::PackageDigest,
+    ) -> Result<WorkspacePath, plugins::PluginError> {
+        parse_path(&format!(
+            "plugins/packages/{}/{}.ofplugin",
+            plugin_segment(plugin),
+            digest.to_hex()
+        ))
+    }
+
+    fn config_path(
+        plugin: &plugins::PluginId,
+        digest: &plugins::PackageDigest,
+    ) -> Result<WorkspacePath, plugins::PluginError> {
+        parse_path(&format!(
+            "plugins/config/{}/{}.json",
+            plugin_segment(plugin),
+            digest.to_hex()
+        ))
+    }
+}
+
+impl plugins::PluginStorage for DataPluginStorage {
+    fn read_registry<'a>(
+        &'a self,
+        cancel: &'a CancellationToken,
+    ) -> plugins::PluginFuture<'a, Option<plugins::PluginRegistryBlob>> {
+        Box::pin(async move {
+            let path = parse_path("plugins/registry.json")?;
+            let Some((bytes, revision)) =
+                self.read_capped(&path, REGISTRY_MAX_BYTES, cancel).await?
+            else {
+                return Ok(None);
+            };
+            Ok(Some(plugins::PluginRegistryBlob::new(
+                bytes,
+                Some(revision),
+            )))
+        })
+    }
+
+    fn write_registry<'a>(
+        &'a self,
+        bytes: &'a [u8],
+        expected: Option<&'a str>,
+        cancel: &'a CancellationToken,
+    ) -> plugins::PluginFuture<'a, String> {
+        Box::pin(async move {
+            let path = parse_path("plugins/registry.json")?;
+            self.write_conditional(
+                &path,
+                bytes,
+                expected,
+                plugins::PluginErrorCode::StaleHandle,
+                cancel,
+            )
+            .await
+        })
+    }
+
+    fn read_package<'a>(
+        &'a self,
+        plugin: &'a plugins::PluginId,
+        digest: &'a plugins::PackageDigest,
+        cancel: &'a CancellationToken,
+    ) -> plugins::PluginFuture<'a, Option<Vec<u8>>> {
+        Box::pin(async move {
+            let path = Self::package_path(plugin, digest)?;
+            Ok(self
+                .read_capped(&path, PACKAGE_MAX_BYTES + 1, cancel)
+                .await?
+                .map(|(bytes, _)| bytes))
+        })
+    }
+
+    fn create_package<'a>(
+        &'a self,
+        plugin: &'a plugins::PluginId,
+        digest: &'a plugins::PackageDigest,
+        bytes: &'a [u8],
+        cancel: &'a CancellationToken,
+    ) -> plugins::PluginFuture<'a, ()> {
+        Box::pin(async move {
+            self.ensure_directory(&parse_path("plugins")?)?;
+            self.ensure_directory(&parse_path("plugins/packages")?)?;
+            self.ensure_directory(&Self::package_directory(plugin)?)?;
+            let path = Self::package_path(plugin, digest)?;
+            let mode = WriteMode::CreateNew;
+            let options = WriteOptions::default()
+                .owner_only()
+                .with_cancel(cancel.clone());
+            match self
+                .workspace
+                .write_with_options(&path, bytes, mode, options)
+                .await
+            {
+                Ok(_) => Ok(()),
+                Err(WorkspaceError::AlreadyExists) => {
+                    let Some((existing, _)) = self
+                        .read_capped(&path, PACKAGE_MAX_BYTES + 1, cancel)
+                        .await?
+                    else {
+                        return Err(unavailable_error());
+                    };
+                    if existing == bytes {
+                        Ok(())
+                    } else {
+                        Err(plugins::PluginError::new(
+                            plugins::PluginErrorCode::InvalidPackage,
+                        ))
+                    }
+                }
+                Err(error) => Err(storage_error(error)),
+            }
+        })
+    }
+
+    fn delete_package<'a>(
+        &'a self,
+        plugin: &'a plugins::PluginId,
+        digest: &'a plugins::PackageDigest,
+        _cancel: &'a CancellationToken,
+    ) -> plugins::PluginFuture<'a, ()> {
+        Box::pin(async move {
+            self.remove_entry(&Self::package_path(plugin, digest)?)
+                .await
+        })
+    }
+
+    fn retained_data<'a>(
+        &'a self,
+        plugin: &'a plugins::PluginId,
+        cancel: &'a CancellationToken,
+    ) -> plugins::PluginFuture<'a, plugins::RetainedPluginData> {
+        Box::pin(async move {
+            if cancel.is_cancelled() {
+                return Err(cancelled_error());
+            }
+            let mut packages = Vec::new();
+            let package_directory = Self::package_directory(plugin)?;
+            match self.workspace.list(&package_directory).await {
+                Ok(entries) => {
+                    for entry in entries {
+                        if entry.entry_type() != workspace::EntryType::File {
+                            continue;
+                        }
+                        let Some(name) = entry.path().as_str().rsplit('/').next() else {
+                            continue;
+                        };
+                        let Some(digest) = name.strip_suffix(".ofplugin") else {
+                            continue;
+                        };
+                        if let Ok(digest) = plugins::PackageDigest::parse_hex(digest) {
+                            packages.push(digest);
+                        }
+                    }
+                }
+                Err(WorkspaceError::NotFound) => {}
+                Err(error) => return Err(storage_error(error)),
+            }
+            packages.sort();
+            packages.dedup();
+            let mut config = None;
+            let config_directory = Self::config_directory(plugin)?;
+            match self.workspace.list(&config_directory).await {
+                Ok(entries) => {
+                    for entry in entries {
+                        if entry.entry_type() != workspace::EntryType::File {
+                            continue;
+                        }
+                        let Some((bytes, revision)) = self
+                            .read_capped(entry.path(), CONFIG_MAX_BYTES + 1, cancel)
+                            .await?
+                        else {
+                            continue;
+                        };
+                        let Ok(json) = String::from_utf8(bytes) else {
+                            continue;
+                        };
+                        config = Some(plugins::ConfigDocument::new(revision, json));
+                        break;
+                    }
+                }
+                Err(WorkspaceError::NotFound) => {}
+                Err(error) => return Err(storage_error(error)),
+            }
+            Ok(plugins::RetainedPluginData::new(packages, config))
+        })
+    }
+
+    fn read_config<'a>(
+        &'a self,
+        plugin: &'a plugins::PluginId,
+        digest: &'a plugins::PackageDigest,
+        cancel: &'a CancellationToken,
+    ) -> plugins::PluginFuture<'a, Option<plugins::ConfigDocument>> {
+        Box::pin(async move {
+            let path = Self::config_path(plugin, digest)?;
+            let Some((bytes, revision)) = self
+                .read_capped(&path, CONFIG_MAX_BYTES + 1, cancel)
+                .await?
+            else {
+                return Ok(None);
+            };
+            let json = String::from_utf8(bytes)
+                .map_err(|_| plugins::PluginError::new(plugins::PluginErrorCode::InvalidPackage))?;
+            Ok(Some(plugins::ConfigDocument::new(revision, json)))
+        })
+    }
+
+    fn write_config<'a>(
+        &'a self,
+        plugin: &'a plugins::PluginId,
+        digest: &'a plugins::PackageDigest,
+        expected: Option<&'a str>,
+        json: &'a str,
+        cancel: &'a CancellationToken,
+    ) -> plugins::PluginFuture<'a, plugins::ConfigDocument> {
+        Box::pin(async move {
+            self.ensure_directory(&parse_path("plugins")?)?;
+            self.ensure_directory(&parse_path("plugins/config")?)?;
+            self.ensure_directory(&Self::config_directory(plugin)?)?;
+            let path = Self::config_path(plugin, digest)?;
+            let revision = self
+                .write_conditional(
+                    &path,
+                    json.as_bytes(),
+                    expected,
+                    plugins::PluginErrorCode::ConfigConflict,
+                    cancel,
+                )
+                .await?;
+            Ok(plugins::ConfigDocument::new(revision, json.to_owned()))
+        })
+    }
+
+    fn delete_config<'a>(
+        &'a self,
+        plugin: &'a plugins::PluginId,
+        digest: &'a plugins::PackageDigest,
+        _cancel: &'a CancellationToken,
+    ) -> plugins::PluginFuture<'a, ()> {
+        Box::pin(async move { self.remove_entry(&Self::config_path(plugin, digest)?).await })
+    }
+}
+
+impl DataPluginStorage {
+    async fn read_capped(
+        &self,
+        path: &WorkspacePath,
+        max_bytes: u64,
+        cancel: &CancellationToken,
+    ) -> Result<Option<(Vec<u8>, String)>, plugins::PluginError> {
+        if cancel.is_cancelled() {
+            return Err(cancelled_error());
+        }
+        match self.workspace.read_limited(path, max_bytes, cancel).await {
+            Ok(content) => {
+                let (bytes, revision) = content.into_parts();
+                Ok(Some((bytes, revision.as_str().to_owned())))
+            }
+            Err(WorkspaceError::NotFound) => Ok(None),
+            Err(error) => Err(storage_error(error)),
+        }
+    }
+
+    async fn write_conditional(
+        &self,
+        path: &WorkspacePath,
+        bytes: &[u8],
+        expected: Option<&str>,
+        conflict: plugins::PluginErrorCode,
+        cancel: &CancellationToken,
+    ) -> Result<String, plugins::PluginError> {
+        if cancel.is_cancelled() {
+            return Err(cancelled_error());
+        }
+        let (mode, entry_key) = match expected {
+            Some(expected) => {
+                let content = match self.workspace.read(path, cancel).await {
+                    Ok(content) => content,
+                    Err(WorkspaceError::NotFound) => {
+                        return Err(plugins::PluginError::new(conflict));
+                    }
+                    Err(error) => return Err(storage_error(error)),
+                };
+                let entry_key = content.entry_key().clone();
+                let (_, current) = content.into_parts();
+                if current.as_str() != expected {
+                    return Err(plugins::PluginError::new(conflict));
+                }
+                (
+                    WriteMode::Overwrite {
+                        expected: Some(current),
+                    },
+                    Some(entry_key),
+                )
+            }
+            None => (WriteMode::CreateNew, None),
+        };
+        let mut options = WriteOptions::default()
+            .owner_only()
+            .with_cancel(cancel.clone());
+        if let Some(entry_key) = entry_key {
+            options = options.with_expected_entry(entry_key);
+        }
+        match self
+            .workspace
+            .write_with_options(path, bytes, mode, options)
+            .await
+        {
+            Ok(revision) => Ok(revision.as_str().to_owned()),
+            Err(WorkspaceError::Conflict | WorkspaceError::FileChanged) => {
+                Err(plugins::PluginError::new(conflict))
+            }
+            Err(WorkspaceError::AlreadyExists) => Err(plugins::PluginError::new(conflict)),
+            Err(error) => Err(storage_error(error)),
+        }
+    }
+}
+
+pub(crate) struct AppPluginHost {
+    shared: Weak<Shared>,
+}
+
+impl AppPluginHost {
+    pub(crate) fn new(shared: Weak<Shared>) -> Self {
+        Self { shared }
+    }
+
+    fn handle(&self) -> Result<AppHandle, plugins::PluginError> {
+        self.shared.upgrade().map(AppHandle).ok_or_else(stale_error)
+    }
+}
+
+impl plugins::HostServices for AppPluginHost {
+    fn get_config(
+        &self,
+        call: &plugins::CallContext,
+    ) -> plugins::HostFuture<'_, plugins::ConfigDocument> {
+        let handle = self.handle();
+        let call = call.clone();
+        Box::pin(async move {
+            let handle = handle?;
+            handle.0.plugins.get_config_for_call(&handle, &call).await
+        })
+    }
+
+    fn set_config(
+        &self,
+        call: &plugins::CallContext,
+        expected_revision: String,
+        json: String,
+    ) -> plugins::HostFuture<'_, plugins::ConfigDocument> {
+        let handle = self.handle();
+        let call = call.clone();
+        Box::pin(async move {
+            let handle = handle?;
+            handle
+                .0
+                .plugins
+                .set_config_for_call(&handle, &call, &expected_revision, &json)
+                .await
+        })
+    }
+
+    fn read_node_input(
+        &self,
+        call: &plugins::CallContext,
+        node: &plugins::NodeBinding,
+    ) -> plugins::HostFuture<'_, plugins::NodeInput> {
+        let handle = self.handle();
+        let call = call.clone();
+        let node = node.clone();
+        Box::pin(async move {
+            let handle = handle?;
+            handle
+                .0
+                .plugins
+                .read_node_input(&handle, &call, &node)
+                .await
+        })
+    }
+
+    fn set_node_status(
+        &self,
+        call: &plugins::CallContext,
+        node: &plugins::NodeBinding,
+        label_key: String,
+        cancellable: bool,
+    ) -> plugins::HostFuture<'_, ()> {
+        let handle = self.handle();
+        let call = call.clone();
+        let node = node.clone();
+        Box::pin(async move {
+            let handle = handle?;
+            handle
+                .0
+                .plugins
+                .set_node_status(&handle, &call, &node, &label_key, cancellable)
+                .await
+        })
+    }
+
+    fn clear_node_status(
+        &self,
+        call: &plugins::CallContext,
+        node: &plugins::NodeBinding,
+    ) -> plugins::HostFuture<'_, ()> {
+        let handle = self.handle();
+        let call = call.clone();
+        let node = node.clone();
+        Box::pin(async move {
+            let handle = handle?;
+            handle
+                .0
+                .plugins
+                .clear_node_status(&handle, &call, &node)
+                .await
+        })
+    }
+
+    fn http_send(
+        &self,
+        call: &plugins::CallContext,
+        request: plugins::PluginHttpRequest,
+    ) -> plugins::HostFuture<'_, plugins::PluginHttpResponse> {
+        let handle = self.handle();
+        let call = call.clone();
+        Box::pin(async move {
+            let handle = handle?;
+            let grants = handle.0.plugins.grants_for_call(&call)?;
+            crate::adapters::plugin_http::send_plugin_http(&handle, &call, &grants, request).await
+        })
+    }
+}
+
+pub(crate) fn plugin_segment(plugin: &plugins::PluginId) -> String {
+    let candidate = format!("plugins/packages/{}", plugin.as_str());
+    if WorkspacePath::parse(&candidate).is_ok() {
+        return plugin.as_str().to_owned();
+    }
+    let mut segment = String::with_capacity(1 + plugin.as_str().len() * 2);
+    segment.push('~');
+    for byte in plugin.as_str().bytes() {
+        segment.push_str(&format!("{byte:02x}"));
+    }
+    segment
+}
+
+fn parse_path(path: &str) -> Result<WorkspacePath, plugins::PluginError> {
+    WorkspacePath::parse(path).map_err(|_| unavailable_error())
+}
+
+pub(crate) fn storage_open_error(error: WorkspaceError) -> AppError {
+    match error {
+        WorkspaceError::ProjectInUse => app_error("plugins.capability_unavailable"),
+        other => AppError::builder(ErrorCode::from_static("plugins.capability_unavailable"))
+            .source(other)
+            .build(),
+    }
+}
+
+pub(crate) fn storage_error(error: WorkspaceError) -> plugins::PluginError {
+    match error {
+        WorkspaceError::Cancelled => cancelled_error(),
+        WorkspaceError::FileTooLarge => {
+            plugins::PluginError::new(plugins::PluginErrorCode::ResourceLimit)
+        }
+        WorkspaceError::Conflict | WorkspaceError::FileChanged | WorkspaceError::AlreadyExists => {
+            stale_error()
+        }
+        other => {
+            logging::warn!(
+                error = %other.code(),
+                "plugin storage operation failed"
+            );
+            unavailable_error()
+        }
+    }
+}
+
+pub(crate) fn unavailable_error() -> plugins::PluginError {
+    plugins::PluginError::new(plugins::PluginErrorCode::CapabilityUnavailable)
+}
+
+pub(crate) fn cancelled_error() -> plugins::PluginError {
+    plugins::PluginError::new(plugins::PluginErrorCode::Cancelled)
+}
+
+pub(crate) fn stale_error() -> plugins::PluginError {
+    plugins::PluginError::new(plugins::PluginErrorCode::StaleHandle)
+}

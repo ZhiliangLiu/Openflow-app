@@ -35,6 +35,10 @@ pub use connectors::{
     McpBundleRuntime, McpBundleRuntimeKind, McpServerId, McpTestReport, McpTool,
 };
 pub use logging::{FlushOutcome, LogConfig, LogHandle, Secret};
+pub use plugins::{
+    PackageDigest, PluginId, UiAlignment, UiButtonVariant, UiContent, UiEvent, UiEventKind,
+    UiEventValue, UiId, UiNode, UiSnapshot, UiSpacing, UiTone, UiTree,
+};
 pub use project_model::{
     CompilePlan, CompileResult, CreativeDefaults, Diagnostic, FileTextEdits, Freshness,
     FreshnessInput, ManifestEdit, ManifestField, ManifestValue, ModelDefaults, ModelSchema,
@@ -320,13 +324,20 @@ impl CredentialKey {
         Self::provider("media-provider", provider)
     }
 
+    pub fn plugin(plugin: &str, purpose: &str, instance: &str) -> Result<Self, AppError> {
+        if !valid_credential_segment(plugin)
+            || !valid_credential_segment(purpose)
+            || !valid_credential_segment(instance)
+        {
+            return Err(AppError::new(ErrorCode::from_static(
+                "app.invalid_credential_reference",
+            )));
+        }
+        Ok(Self(format!("plugin:{plugin}:{purpose}:{instance}")))
+    }
+
     fn provider(prefix: &str, provider: &str) -> Result<Self, AppError> {
-        let valid = !provider.is_empty()
-            && provider.len() <= 160
-            && provider
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'));
-        if !valid {
+        if !valid_credential_segment(provider) {
             return Err(AppError::new(ErrorCode::from_static(
                 "app.invalid_credential_reference",
             )));
@@ -348,9 +359,24 @@ impl CredentialKey {
         match prefix {
             "text-provider" => Self::text_provider(provider).ok(),
             "media-provider" => Self::media_provider(provider).ok(),
+            "plugin" => {
+                let mut parts = provider.splitn(3, ':');
+                let plugin = parts.next()?;
+                let purpose = parts.next()?;
+                let instance = parts.next()?;
+                Self::plugin(plugin, purpose, instance).ok()
+            }
             _ => None,
         }
     }
+}
+
+fn valid_credential_segment(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 160
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
 }
 
 pub trait CredentialStore: Send + Sync {
@@ -831,6 +857,23 @@ pub enum AppEvent {
     ProjectTrashChanged {
         project: ProjectId,
         version: u64,
+    },
+    PluginsChanged {
+        generation: PluginGeneration,
+    },
+    PluginSettingsChanged {
+        plugin: plugins::PluginId,
+        generation: PluginGeneration,
+        revision: u64,
+    },
+    PluginNodeStatusChanged {
+        project: ProjectEpoch,
+        canvas: WorkspacePath,
+        node: SymbolId,
+        plugin: plugins::PluginId,
+        generation: PluginGeneration,
+        lease: PluginNodeLease,
+        present: bool,
     },
 }
 
@@ -3676,6 +3719,883 @@ impl PersonalizationSnapshot {
 
     pub fn exists(&self) -> bool {
         self.exists
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct PluginGeneration(u64);
+
+impl PluginGeneration {
+    pub(crate) fn new(value: u64) -> Self {
+        Self(value)
+    }
+
+    pub fn value(self) -> u64 {
+        self.0
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PluginInstallTicket {
+    pub(crate) token: String,
+    pub(crate) plugin: plugins::PluginId,
+    pub(crate) digest: plugins::PackageDigest,
+    pub(crate) version: semver::Version,
+}
+
+impl PluginInstallTicket {
+    pub fn plugin(&self) -> &plugins::PluginId {
+        &self.plugin
+    }
+
+    pub fn digest(&self) -> &plugins::PackageDigest {
+        &self.digest
+    }
+
+    pub fn version(&self) -> &semver::Version {
+        &self.version
+    }
+
+    pub(crate) fn token(&self) -> &str {
+        &self.token
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum PluginNodeMediaType {
+    Image,
+    Video,
+    Audio,
+}
+
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct PluginNodeActionSummary {
+    id: String,
+    label: String,
+    node_types: Vec<PluginNodeMediaType>,
+}
+
+impl PluginNodeActionSummary {
+    pub(crate) fn new(id: String, label: String, node_types: Vec<PluginNodeMediaType>) -> Self {
+        Self {
+            id,
+            label,
+            node_types,
+        }
+    }
+
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    pub fn label(&self) -> &str {
+        &self.label
+    }
+
+    pub fn node_types(&self) -> &[PluginNodeMediaType] {
+        &self.node_types
+    }
+}
+
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct PluginInspection {
+    plugin: plugins::PluginId,
+    name: String,
+    version: semver::Version,
+    world: String,
+    wit_version: String,
+    digest: plugins::PackageDigest,
+    permissions: Vec<String>,
+    settings_page: bool,
+    node_actions: Vec<PluginNodeActionSummary>,
+    retained_config: bool,
+    retained_packages: Vec<plugins::PackageDigest>,
+    ticket: PluginInstallTicket,
+}
+
+impl PluginInspection {
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the inspection mirrors the plugin manifest and retained storage state"
+    )]
+    pub(crate) fn new(
+        plugin: plugins::PluginId,
+        name: String,
+        version: semver::Version,
+        world: String,
+        wit_version: String,
+        digest: plugins::PackageDigest,
+        permissions: Vec<String>,
+        settings_page: bool,
+        node_actions: Vec<PluginNodeActionSummary>,
+        retained_config: bool,
+        retained_packages: Vec<plugins::PackageDigest>,
+        ticket: PluginInstallTicket,
+    ) -> Self {
+        Self {
+            plugin,
+            name,
+            version,
+            world,
+            wit_version,
+            digest,
+            permissions,
+            settings_page,
+            node_actions,
+            retained_config,
+            retained_packages,
+            ticket,
+        }
+    }
+
+    pub fn plugin(&self) -> &plugins::PluginId {
+        &self.plugin
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn version(&self) -> &semver::Version {
+        &self.version
+    }
+
+    pub fn world(&self) -> &str {
+        &self.world
+    }
+
+    pub fn wit_version(&self) -> &str {
+        &self.wit_version
+    }
+
+    pub fn digest(&self) -> &plugins::PackageDigest {
+        &self.digest
+    }
+
+    pub fn permissions(&self) -> &[String] {
+        &self.permissions
+    }
+
+    pub fn settings_page(&self) -> bool {
+        self.settings_page
+    }
+
+    pub fn node_actions(&self) -> &[PluginNodeActionSummary] {
+        &self.node_actions
+    }
+
+    pub fn retained_config(&self) -> bool {
+        self.retained_config
+    }
+
+    pub fn retained_packages(&self) -> &[plugins::PackageDigest] {
+        &self.retained_packages
+    }
+
+    pub fn ticket(&self) -> &PluginInstallTicket {
+        &self.ticket
+    }
+}
+
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct PluginInstallRequest {
+    ticket: PluginInstallTicket,
+    approve_permissions: bool,
+    rebind_retained_config: bool,
+}
+
+impl PluginInstallRequest {
+    pub fn new(ticket: PluginInstallTicket) -> Self {
+        Self {
+            ticket,
+            approve_permissions: false,
+            rebind_retained_config: false,
+        }
+    }
+
+    pub fn approve_permissions(mut self) -> Self {
+        self.approve_permissions = true;
+        self
+    }
+
+    pub fn rebind_retained_config(mut self, rebind: bool) -> Self {
+        self.rebind_retained_config = rebind;
+        self
+    }
+
+    pub(crate) fn ticket(&self) -> &PluginInstallTicket {
+        &self.ticket
+    }
+
+    pub(crate) fn permissions_approved(&self) -> bool {
+        self.approve_permissions
+    }
+
+    pub(crate) fn rebinds_retained_config(&self) -> bool {
+        self.rebind_retained_config
+    }
+}
+
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub enum PluginRuntimeStatus {
+    Active,
+    Inactive,
+    Faulted { error: AppError },
+}
+
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct InstalledPlugin {
+    plugin: plugins::PluginId,
+    name: String,
+    version: semver::Version,
+    world: String,
+    digest: plugins::PackageDigest,
+    enabled: bool,
+    generation: PluginGeneration,
+    installed_at_ms: u64,
+    permissions: Vec<String>,
+    settings_page: bool,
+    node_action_count: usize,
+    status: PluginRuntimeStatus,
+}
+
+impl InstalledPlugin {
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the summary mirrors the registry entry and active generation"
+    )]
+    pub(crate) fn new(
+        plugin: plugins::PluginId,
+        name: String,
+        version: semver::Version,
+        world: String,
+        digest: plugins::PackageDigest,
+        enabled: bool,
+        generation: PluginGeneration,
+        installed_at_ms: u64,
+        permissions: Vec<String>,
+        settings_page: bool,
+        node_action_count: usize,
+        status: PluginRuntimeStatus,
+    ) -> Self {
+        Self {
+            plugin,
+            name,
+            version,
+            world,
+            digest,
+            enabled,
+            generation,
+            installed_at_ms,
+            permissions,
+            settings_page,
+            node_action_count,
+            status,
+        }
+    }
+
+    pub fn plugin(&self) -> &plugins::PluginId {
+        &self.plugin
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn version(&self) -> &semver::Version {
+        &self.version
+    }
+
+    pub fn world(&self) -> &str {
+        &self.world
+    }
+
+    pub fn digest(&self) -> &plugins::PackageDigest {
+        &self.digest
+    }
+
+    pub fn enabled(&self) -> bool {
+        self.enabled
+    }
+
+    pub fn generation(&self) -> PluginGeneration {
+        self.generation
+    }
+
+    pub fn installed_at_ms(&self) -> u64 {
+        self.installed_at_ms
+    }
+
+    pub fn permissions(&self) -> &[String] {
+        &self.permissions
+    }
+
+    pub fn settings_page(&self) -> bool {
+        self.settings_page
+    }
+
+    pub fn node_action_count(&self) -> usize {
+        self.node_action_count
+    }
+
+    pub fn status(&self) -> &PluginRuntimeStatus {
+        &self.status
+    }
+}
+
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct PluginInventory {
+    generation: PluginGeneration,
+    plugins: Vec<InstalledPlugin>,
+}
+
+impl PluginInventory {
+    pub(crate) fn new(generation: PluginGeneration, plugins: Vec<InstalledPlugin>) -> Self {
+        Self {
+            generation,
+            plugins,
+        }
+    }
+
+    pub fn generation(&self) -> PluginGeneration {
+        self.generation
+    }
+
+    pub fn plugins(&self) -> &[InstalledPlugin] {
+        &self.plugins
+    }
+}
+
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct PluginEnableRequest {
+    plugin: plugins::PluginId,
+    expected: PluginGeneration,
+    enabled: bool,
+}
+
+impl PluginEnableRequest {
+    pub fn new(plugin: plugins::PluginId, expected: PluginGeneration, enabled: bool) -> Self {
+        Self {
+            plugin,
+            expected,
+            enabled,
+        }
+    }
+
+    pub fn plugin(&self) -> &plugins::PluginId {
+        &self.plugin
+    }
+
+    pub fn expected(&self) -> PluginGeneration {
+        self.expected
+    }
+
+    pub fn enabled(&self) -> bool {
+        self.enabled
+    }
+}
+
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct PluginRevokeRequest {
+    plugin: plugins::PluginId,
+    expected: PluginGeneration,
+}
+
+impl PluginRevokeRequest {
+    pub fn new(plugin: plugins::PluginId, expected: PluginGeneration) -> Self {
+        Self { plugin, expected }
+    }
+
+    pub fn plugin(&self) -> &plugins::PluginId {
+        &self.plugin
+    }
+
+    pub fn expected(&self) -> PluginGeneration {
+        self.expected
+    }
+}
+
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct PluginUninstallRequest {
+    plugin: plugins::PluginId,
+    expected: PluginGeneration,
+}
+
+impl PluginUninstallRequest {
+    pub fn new(plugin: plugins::PluginId, expected: PluginGeneration) -> Self {
+        Self { plugin, expected }
+    }
+
+    pub fn plugin(&self) -> &plugins::PluginId {
+        &self.plugin
+    }
+
+    pub fn expected(&self) -> PluginGeneration {
+        self.expected
+    }
+}
+
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct PluginUninstallReport {
+    plugin: plugins::PluginId,
+    generation: PluginGeneration,
+    retained_config: bool,
+    retained_packages: Vec<plugins::PackageDigest>,
+    credentials_retained: bool,
+}
+
+impl PluginUninstallReport {
+    pub(crate) fn new(
+        plugin: plugins::PluginId,
+        generation: PluginGeneration,
+        retained_config: bool,
+        retained_packages: Vec<plugins::PackageDigest>,
+        credentials_retained: bool,
+    ) -> Self {
+        Self {
+            plugin,
+            generation,
+            retained_config,
+            retained_packages,
+            credentials_retained,
+        }
+    }
+
+    pub fn plugin(&self) -> &plugins::PluginId {
+        &self.plugin
+    }
+
+    pub fn generation(&self) -> PluginGeneration {
+        self.generation
+    }
+
+    pub fn retained_config(&self) -> bool {
+        self.retained_config
+    }
+
+    pub fn retained_packages(&self) -> &[plugins::PackageDigest] {
+        &self.retained_packages
+    }
+
+    pub fn credentials_retained(&self) -> bool {
+        self.credentials_retained
+    }
+}
+
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct PluginDeletionTarget {
+    plugin: plugins::PluginId,
+    packages: Vec<plugins::PackageDigest>,
+    config_revision: Option<String>,
+}
+
+impl PluginDeletionTarget {
+    pub(crate) fn new(
+        plugin: plugins::PluginId,
+        packages: Vec<plugins::PackageDigest>,
+        config_revision: Option<String>,
+    ) -> Self {
+        Self {
+            plugin,
+            packages,
+            config_revision,
+        }
+    }
+
+    pub fn plugin(&self) -> &plugins::PluginId {
+        &self.plugin
+    }
+
+    pub fn packages(&self) -> &[plugins::PackageDigest] {
+        &self.packages
+    }
+
+    pub fn config_revision(&self) -> Option<&str> {
+        self.config_revision.as_deref()
+    }
+
+    pub fn confirmed_by_user(self) -> PluginDeletionApproval {
+        PluginDeletionApproval {
+            plugin: self.plugin,
+            packages: self.packages,
+            config_revision: self.config_revision,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct PluginDeletionApproval {
+    pub(crate) plugin: plugins::PluginId,
+    pub(crate) packages: Vec<plugins::PackageDigest>,
+    pub(crate) config_revision: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct PluginSettingsQuery {
+    plugin: plugins::PluginId,
+    generation: PluginGeneration,
+    locale: String,
+}
+
+impl PluginSettingsQuery {
+    pub fn new(plugin: plugins::PluginId, generation: PluginGeneration, locale: String) -> Self {
+        Self {
+            plugin,
+            generation,
+            locale,
+        }
+    }
+
+    pub fn plugin(&self) -> &plugins::PluginId {
+        &self.plugin
+    }
+
+    pub fn generation(&self) -> PluginGeneration {
+        self.generation
+    }
+
+    pub fn locale(&self) -> &str {
+        &self.locale
+    }
+}
+
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct PluginSettingsView {
+    plugin: plugins::PluginId,
+    generation: PluginGeneration,
+    revision: u64,
+    tree: Arc<plugins::UiTree>,
+}
+
+impl PluginSettingsView {
+    pub(crate) fn new(
+        plugin: plugins::PluginId,
+        generation: PluginGeneration,
+        revision: u64,
+        tree: Arc<plugins::UiTree>,
+    ) -> Self {
+        Self {
+            plugin,
+            generation,
+            revision,
+            tree,
+        }
+    }
+
+    pub fn plugin(&self) -> &plugins::PluginId {
+        &self.plugin
+    }
+
+    pub fn generation(&self) -> PluginGeneration {
+        self.generation
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    pub fn tree(&self) -> &Arc<plugins::UiTree> {
+        &self.tree
+    }
+}
+
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct PluginSettingsEvent {
+    plugin: plugins::PluginId,
+    generation: PluginGeneration,
+    revision: u64,
+    event: plugins::UiEvent,
+}
+
+impl PluginSettingsEvent {
+    pub fn new(
+        plugin: plugins::PluginId,
+        generation: PluginGeneration,
+        revision: u64,
+        event: plugins::UiEvent,
+    ) -> Self {
+        Self {
+            plugin,
+            generation,
+            revision,
+            event,
+        }
+    }
+
+    pub fn plugin(&self) -> &plugins::PluginId {
+        &self.plugin
+    }
+
+    pub fn generation(&self) -> PluginGeneration {
+        self.generation
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    pub fn event(&self) -> &plugins::UiEvent {
+        &self.event
+    }
+}
+
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct PluginNodeAction {
+    plugin: plugins::PluginId,
+    generation: PluginGeneration,
+    action: String,
+    label: String,
+    accessibility_label: String,
+}
+
+impl PluginNodeAction {
+    pub(crate) fn new(
+        plugin: plugins::PluginId,
+        generation: PluginGeneration,
+        action: String,
+        label: String,
+        accessibility_label: String,
+    ) -> Self {
+        Self {
+            plugin,
+            generation,
+            action,
+            label,
+            accessibility_label,
+        }
+    }
+
+    pub fn plugin(&self) -> &plugins::PluginId {
+        &self.plugin
+    }
+
+    pub fn generation(&self) -> PluginGeneration {
+        self.generation
+    }
+
+    pub fn action(&self) -> &str {
+        &self.action
+    }
+
+    pub fn label(&self) -> &str {
+        &self.label
+    }
+
+    pub fn accessibility_label(&self) -> &str {
+        &self.accessibility_label
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct PluginNodeLease(String);
+
+impl PluginNodeLease {
+    pub(crate) fn new(token: impl Into<String>) -> Self {
+        Self(token.into())
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct PluginNodeActionRequest {
+    plugin: plugins::PluginId,
+    generation: PluginGeneration,
+    action: String,
+    canvas: WorkspacePath,
+    canvas_revision: FileRevision,
+    node: SymbolId,
+}
+
+impl PluginNodeActionRequest {
+    pub fn new(
+        plugin: plugins::PluginId,
+        generation: PluginGeneration,
+        action: String,
+        canvas: WorkspacePath,
+        canvas_revision: FileRevision,
+        node: SymbolId,
+    ) -> Self {
+        Self {
+            plugin,
+            generation,
+            action,
+            canvas,
+            canvas_revision,
+            node,
+        }
+    }
+
+    pub(crate) fn plugin(&self) -> &plugins::PluginId {
+        &self.plugin
+    }
+
+    pub(crate) fn generation(&self) -> PluginGeneration {
+        self.generation
+    }
+
+    pub(crate) fn action(&self) -> &str {
+        &self.action
+    }
+
+    pub(crate) fn canvas(&self) -> &WorkspacePath {
+        &self.canvas
+    }
+
+    pub(crate) fn canvas_revision(&self) -> &FileRevision {
+        &self.canvas_revision
+    }
+
+    pub(crate) fn node(&self) -> &SymbolId {
+        &self.node
+    }
+}
+
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct PluginNodeStatus {
+    plugin: plugins::PluginId,
+    generation: PluginGeneration,
+    project: ProjectEpoch,
+    canvas: WorkspacePath,
+    node: SymbolId,
+    lease: PluginNodeLease,
+    label: String,
+    cancellable: bool,
+}
+
+impl PluginNodeStatus {
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the status projects one lease under one project and canvas"
+    )]
+    pub(crate) fn new(
+        plugin: plugins::PluginId,
+        generation: PluginGeneration,
+        project: ProjectEpoch,
+        canvas: WorkspacePath,
+        node: SymbolId,
+        lease: PluginNodeLease,
+        label: String,
+        cancellable: bool,
+    ) -> Self {
+        Self {
+            plugin,
+            generation,
+            project,
+            canvas,
+            node,
+            lease,
+            label,
+            cancellable,
+        }
+    }
+
+    pub fn plugin(&self) -> &plugins::PluginId {
+        &self.plugin
+    }
+
+    pub fn generation(&self) -> PluginGeneration {
+        self.generation
+    }
+
+    pub fn project(&self) -> &ProjectEpoch {
+        &self.project
+    }
+
+    pub fn canvas(&self) -> &WorkspacePath {
+        &self.canvas
+    }
+
+    pub fn node(&self) -> &SymbolId {
+        &self.node
+    }
+
+    pub fn lease(&self) -> &PluginNodeLease {
+        &self.lease
+    }
+
+    pub fn label(&self) -> &str {
+        &self.label
+    }
+
+    pub fn cancellable(&self) -> bool {
+        self.cancellable
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum LegacyPluginType {
+    Node,
+    Tool,
+    Extension,
+}
+
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct LegacyPluginEntry {
+    name: String,
+    plugin_type: LegacyPluginType,
+    enabled: bool,
+    installed_at_ms: Option<u64>,
+    error_code: &'static str,
+}
+
+impl LegacyPluginEntry {
+    pub(crate) fn new(
+        name: String,
+        plugin_type: LegacyPluginType,
+        enabled: bool,
+        installed_at_ms: Option<u64>,
+    ) -> Self {
+        Self {
+            name,
+            plugin_type,
+            enabled,
+            installed_at_ms,
+            error_code: "plugins.legacy_unsupported",
+        }
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn plugin_type(&self) -> LegacyPluginType {
+        self.plugin_type
+    }
+
+    pub fn enabled(&self) -> bool {
+        self.enabled
+    }
+
+    pub fn installed_at_ms(&self) -> Option<u64> {
+        self.installed_at_ms
+    }
+
+    pub fn error_code(&self) -> &'static str {
+        self.error_code
     }
 }
 
