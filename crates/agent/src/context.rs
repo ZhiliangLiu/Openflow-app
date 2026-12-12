@@ -17,6 +17,22 @@ const MAX_CHEAT_SHEET_BYTES: usize = 320;
 const MAX_PROJECT_CARDS: usize = 20;
 const MAX_PROJECT_DATA_BYTES: usize = 2_000;
 const PROJECT_DATA_OVERHEAD: usize = 80;
+const MISSING_TOOL_RESULT_TEXT: &str =
+    "工具调用没有保存结果：执行状态未知（可能已中断）。请不要假设该调用成功，也不要自动重试。";
+
+fn append_unknown_tool_results(messages: &mut Vec<providers::Message>, pending: &mut Vec<String>) {
+    for call_id in pending.drain(..) {
+        messages.push(providers::Message::new(
+            providers::MessageRole::Tool,
+            vec![providers::MessageBlock::tool_result(
+                call_id,
+                MISSING_TOOL_RESULT_TEXT.to_owned(),
+                Vec::new(),
+                true,
+            )],
+        ));
+    }
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -339,11 +355,30 @@ impl RuntimeInner {
         }
         let project_data = select_project_data(&entries, &project_contexts);
         let mut attached_project_data = HashSet::new();
+        let answered_tool_calls: HashSet<String> = entries
+            .iter()
+            .filter(|entry| {
+                entry.custom_type() != Some("openflowDeletedUser")
+                    && entry.custom_type() != Some("openflowDeletedEntry")
+            })
+            .filter(|entry| entry.role() == Some("toolResult"))
+            .filter_map(|entry| {
+                entry
+                    .message()
+                    .and_then(|message| message.get("toolCallId"))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+            })
+            .collect();
+        let mut pending_tool_calls = Vec::new();
         for entry in &entries {
             if entry.custom_type() == Some("openflowDeletedUser")
                 || entry.custom_type() == Some("openflowDeletedEntry")
             {
                 continue;
+            }
+            if entry.role() != Some("toolResult") {
+                append_unknown_tool_results(&mut messages, &mut pending_tool_calls);
             }
             if entry.entry_type == "custom_message" {
                 if let Some(message) = custom_message_to_user_message(entry) {
@@ -442,6 +477,7 @@ impl RuntimeInner {
                 continue;
             }
             let mut blocks = Vec::new();
+            let mut tool_call_ids = Vec::new();
             let message_hash = content_hash(entry);
             let skip_thinking = offloaded_thinking.contains(&message_hash);
             if let Some(content) = entry.content().and_then(Value::as_array) {
@@ -481,6 +517,13 @@ impl RuntimeInner {
                                 .get("arguments")
                                 .cloned()
                                 .unwrap_or_else(|| Value::Object(Default::default()));
+                            if !id.is_empty()
+                                && !answered_tool_calls.contains(&id)
+                                && !tool_call_ids.contains(&id)
+                                && !pending_tool_calls.contains(&id)
+                            {
+                                tool_call_ids.push(id.clone());
+                            }
                             blocks.push(providers::MessageBlock::tool_call(id, name, arguments));
                         }
                         _ => {}
@@ -496,8 +539,10 @@ impl RuntimeInner {
                     providers::MessageRole::Assistant,
                     blocks,
                 ));
+                pending_tool_calls.extend(tool_call_ids);
             }
         }
+        append_unknown_tool_results(&mut messages, &mut pending_tool_calls);
         if !task_id.is_empty()
             && !attached_project_data.contains(task_id)
             && let Some(frozen) = project_contexts.get(task_id)

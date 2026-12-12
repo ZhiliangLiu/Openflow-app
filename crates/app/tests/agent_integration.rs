@@ -670,6 +670,40 @@ async fn foreign_header_sessions_are_rejected_and_invalid_attachments_precede_mo
     app.shutdown().await.expect("shutdown");
 }
 
+#[tokio::test]
+async fn creating_a_session_from_scratch_accepts_the_first_message() {
+    let temp = TempDir::new().expect("temp dir");
+    let project_dir = temp.path().join("project-new-session");
+    let (mut app, handle) = start_app(&temp).await;
+    create_semantic_project_at(&handle, &project_dir, "project-new-session").await;
+
+    let server = FakeProviderServer::start(vec![sse_text_response(None, "first reply")]);
+    let selection = configure_provider(&handle, &server.base_url).await;
+    handle
+        .open_semantic_project(ProjectLocation::new(project_dir.clone()))
+        .await
+        .expect("open project");
+
+    let session = handle.create_agent_session().await.expect("create session");
+    assert!(session.file().as_str().ends_with(".jsonl"));
+    let task = handle
+        .send_agent_message(AgentMessage::new(
+            session,
+            UserMessage::new("first message"),
+            RunOptions::new(selection),
+        ))
+        .await
+        .expect("send first message")
+        .result()
+        .await
+        .expect("task result");
+    assert_eq!(task.outcome(), &RunOutcome::Completed);
+    assert_eq!(server.count(), 1);
+    assert!(server.recorded_requests()[0].contains("first message"));
+
+    app.shutdown().await.expect("shutdown");
+}
+
 #[cfg(target_os = "macos")]
 #[tokio::test]
 async fn macos_approvals_protected_paths_and_external_change_behavior() {

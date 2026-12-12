@@ -38,6 +38,12 @@ use crate::{
 const MAX_INLINE_TEXT_BYTES: usize = 400_000;
 const MAX_INLINE_TEXT_CHARS: usize = 100_000;
 
+enum AgentSessionTarget {
+    Current,
+    Existing(SessionFile),
+    New,
+}
+
 #[derive(Clone)]
 pub(crate) struct ActiveRunBinding {
     pub(crate) run_id: RunId,
@@ -1097,15 +1103,35 @@ impl AppHandle {
         &self,
         file: Option<SessionFile>,
     ) -> Result<SessionHandle, AppError> {
+        let target = match file {
+            Some(file) => AgentSessionTarget::Existing(file),
+            None => AgentSessionTarget::Current,
+        };
+        self.request_agent_session(target).await
+    }
+
+    pub async fn create_agent_session(&self) -> Result<SessionHandle, AppError> {
+        self.request_agent_session(AgentSessionTarget::New).await
+    }
+
+    async fn request_agent_session(
+        &self,
+        target: AgentSessionTarget,
+    ) -> Result<SessionHandle, AppError> {
         let handle = self.clone();
         self.on_runtime(async move {
             let manager = AgentManager::for_handle(&handle)?;
             let (project_id, _, workspace_id, _) = manager.ensure_current_project()?;
-            let session = manager
-                .runtime
-                .open_session(workspace_id, file)
-                .await
-                .map_err(AppError::from)?;
+            let session = match target {
+                AgentSessionTarget::Current => {
+                    manager.runtime.open_session(workspace_id, None).await
+                }
+                AgentSessionTarget::Existing(file) => {
+                    manager.runtime.open_session(workspace_id, Some(file)).await
+                }
+                AgentSessionTarget::New => manager.runtime.create_session(workspace_id).await,
+            }
+            .map_err(AppError::from)?;
             manager.track_session(project_id, &session);
             if let Some(source) = handle.restore_migration_source(&session).await {
                 manager.set_migration_source(session.file().clone(), source);
