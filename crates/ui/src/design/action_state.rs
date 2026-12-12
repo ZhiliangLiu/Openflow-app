@@ -13,6 +13,7 @@ use gpui_kit::{
 use rust_i18n::t;
 use theme::{AppTheme, TypographyRole};
 
+use super::icon_button::tactile_press;
 use super::icons::{Concept, concept};
 use super::scaled;
 use crate::motion::{self, MotionChannel, MotionDuration, MotionEasing};
@@ -300,7 +301,11 @@ impl RenderOnce for MultiStateButton {
         let width = motion::transition(
             ElementId::NamedChild(Arc::new(self.id.clone()), "button-width".into()),
             target,
-            MotionDuration::Emphasis,
+            if window.is_window_active() {
+                MotionDuration::Emphasis
+            } else {
+                MotionDuration::Instant
+            },
             MotionEasing::Move,
             MotionChannel::Spatial,
             window,
@@ -366,6 +371,7 @@ impl RenderOnce for MultiStateButton {
 
         let can_run = !self.disabled && accepts_command(visible);
         let handler = self.handler.clone();
+        let press_feedback = can_run && handler.is_some();
         let button = Button::new(self.id.clone())
             .with_variant(self.variant)
             .with_size(size)
@@ -381,6 +387,19 @@ impl RenderOnce for MultiStateButton {
                 })
             })
             .child(content);
+        let (button, _) = tactile_press(
+            button,
+            &self.id,
+            press_feedback,
+            self.outline
+                || !matches!(
+                    self.variant,
+                    ButtonVariant::Ghost | ButtonVariant::Link | ButtonVariant::Text
+                ),
+            false,
+            window,
+            cx,
+        );
 
         let state = completion_state.clone();
         div()

@@ -221,6 +221,11 @@ struct DiscoveredModels {
     error: Option<app::AppError>,
 }
 
+fn valid_api_key_header(key: &str) -> bool {
+    key.bytes()
+        .all(|byte| byte.is_ascii_graphic() || matches!(byte, b' ' | b'\t'))
+}
+
 #[derive(Clone, Debug)]
 enum DiscoveredModelsEvent {
     AddSelected(Vec<app::DiscoveredModel>),
@@ -417,6 +422,8 @@ struct ProviderEditor {
     protocol: app::Protocol,
     discovered: Entity<DiscoveredModels>,
     error: Option<SharedString>,
+    key_error: Option<SharedString>,
+    key_rejection_generation: u64,
     _subscription: Subscription,
     _discovery_observation: Subscription,
 }
@@ -480,6 +487,8 @@ impl ProviderEditor {
             protocol,
             discovered,
             error: None,
+            key_error: None,
+            key_rejection_generation: 0,
             _subscription: subscription,
             _discovery_observation: discovery_observation,
         }
@@ -527,11 +536,27 @@ impl ProviderEditor {
         }
     }
 
+    fn validate_key(&mut self, cx: &mut Context<Self>) -> bool {
+        self.key_error = None;
+        if let Some(key) = self.api_key(cx)
+            && !valid_api_key_header(&key)
+        {
+            self.key_error = Some(t!("models.text.api_key_invalid").into_owned().into());
+            self.key_rejection_generation = self.key_rejection_generation.saturating_add(1);
+            cx.notify();
+            return false;
+        }
+        true
+    }
+
     fn discover(&mut self, cx: &mut Context<Self>) {
         let Some(config) = self.form_config(cx) else {
             cx.notify();
             return;
         };
+        if !self.validate_key(cx) {
+            return;
+        }
         let mut draft = app::TextProviderDraft::new(config);
         if let Some(key) = self.api_key(cx) {
             draft = draft.with_api_key(key);
@@ -600,6 +625,9 @@ impl ProviderEditor {
             cx.notify();
             return false;
         };
+        if !self.validate_key(cx) {
+            return false;
+        }
         let api_key = self.api_key(cx);
         self.apply(
             app::TextProviderChange::Upsert {
@@ -627,6 +655,7 @@ impl Render for ProviderEditor {
         let theme = cx.global::<AppTheme>().clone();
         let discovering = self.discovered.read(cx).discovering;
         let failed = self.discovered.read(cx).error.is_some();
+        let key_invalid = self.key_error.is_some();
         let fetch_state = if discovering {
             ActionState::Running { progress: None }
         } else if failed {
@@ -719,9 +748,12 @@ impl Render for ProviderEditor {
             )
             .child(
                 Field::new(t!("models.text.api_key"))
+                    .id("text-provider-key-field")
+                    .rejection_generation(self.key_rejection_generation)
                     .description(t!("models.text.api_key_keep"))
+                    .error(self.key_error.clone())
                     .child(
-                        input_field(&self.key, true, false, window, cx)
+                        input_field(&self.key, true, key_invalid, window, cx)
                             .mask_toggle()
                             .aria_label(t!("models.text.api_key").into_owned()),
                     ),
@@ -2595,7 +2627,16 @@ impl Render for MediaModelsPage {
 mod tests {
     use std::collections::BTreeSet;
 
-    use super::{HeaderProblem, parse_request_headers, selected_discovered_count};
+    use super::{
+        HeaderProblem, parse_request_headers, selected_discovered_count, valid_api_key_header,
+    };
+
+    #[test]
+    fn api_keys_use_http_header_characters() {
+        assert!(valid_api_key_header("secret-123"));
+        assert!(!valid_api_key_header("secret\nother"));
+        assert!(!valid_api_key_header("密钥"));
+    }
 
     #[test]
     fn header_lines_reject_missing_names_and_duplicates() {

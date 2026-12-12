@@ -1797,6 +1797,27 @@ impl AssetLibraryView {
             let confirm_view = view.clone();
             let confirm_target = target.clone();
             let confirm_directory = directory.clone();
+            let hold = HoldToConfirmButton::new(
+                "asset-delete-hold",
+                crate::i18n::localize_count("assets.delete.hold", 1),
+            )
+            .on_confirm(move |window, cx| {
+                let Some(confirm_view) = confirm_view.upgrade() else {
+                    return;
+                };
+                let started = confirm_view.update(cx, |view, cx| {
+                    view.confirm_delete(
+                        std::slice::from_ref(&confirm_target),
+                        &confirm_directory,
+                        generation,
+                        window,
+                        cx,
+                    )
+                });
+                if started {
+                    window.close_dialog(cx);
+                }
+            });
             AppDialog::new("asset-delete")
                 .variant(DialogVariant::Destructive)
                 .size(DialogSize::Small)
@@ -1806,25 +1827,8 @@ impl AssetLibraryView {
                 } else {
                     t!("assets.delete.body").into_owned()
                 })
-                .actions(
-                    DialogActions::new()
-                        .cancel(t!("shell.action.cancel"))
-                        .primary(t!("assets.action.delete")),
-                )
-                .on_confirm(move |_, window, cx| {
-                    let Some(confirm_view) = confirm_view.upgrade() else {
-                        return false;
-                    };
-                    confirm_view.update(cx, |view, cx| {
-                        view.confirm_delete(
-                            std::slice::from_ref(&confirm_target),
-                            &confirm_directory,
-                            generation,
-                            window,
-                            cx,
-                        )
-                    })
-                })
+                .actions(DialogActions::new().cancel(t!("shell.action.cancel")))
+                .child(hold)
         });
     }
 

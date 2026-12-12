@@ -5,11 +5,14 @@ use std::time::{Duration, Instant};
 use app::{
     AgentEvent, MessagePart, SessionMessage, SessionMessageRole, SessionSnapshot, UserMessageView,
 };
+use gpui_kit::base::motion::Presence;
 use gpui_kit::base::text::TextViewState;
 use gpui_kit::component::message_scroller::MessageScrollerState;
 use gpui_kit::*;
+use theme::AppTheme;
 
 use crate::design::reference_addresses;
+use crate::motion::{self, MotionChannel, MotionDuration, MotionEasing};
 use crate::perf::WorkloadCounters;
 
 pub const MARKDOWN_CHUNK_BYTES: usize = 8_192;
@@ -33,6 +36,7 @@ pub enum TranscriptRow {
         text_view: Entity<TextViewState>,
         source: SharedString,
         sealed: bool,
+        entered_at: Option<Instant>,
     },
     AssistantReferences {
         message_id: SharedString,
@@ -79,6 +83,47 @@ pub enum TranscriptRow {
         code: SharedString,
         retryable: bool,
     },
+}
+
+impl TranscriptRow {
+    pub(super) fn entrance(&self, window: &mut Window, cx: &mut App) -> (f32, Pixels) {
+        let Self::AssistantChunk {
+            entry_id,
+            chunk_ix,
+            entered_at: Some(start),
+            ..
+        } = self
+        else {
+            return (1., Pixels::ZERO);
+        };
+        let motion = cx.global::<AppTheme>().style.motion;
+        if !window.is_window_active()
+            || cx
+                .background_executor()
+                .now()
+                .saturating_duration_since(*start)
+                >= motion.fast
+        {
+            return (1., Pixels::ZERO);
+        }
+        let progress = Presence::new((entry_id.clone(), format!("entrance-{chunk_ix}")), true)
+            .transition(motion::transition_policy(
+                MotionDuration::Fast,
+                MotionEasing::Enter,
+                MotionChannel::Opacity,
+                cx,
+            ))
+            .sample(window, cx)
+            .progress
+            .clamp(0., 1.);
+        (progress, motion.distance_short * (1. - progress))
+    }
+
+    fn clear_entrance(&mut self) {
+        if let Self::AssistantChunk { entered_at, .. } = self {
+            *entered_at = None;
+        }
+    }
 }
 
 enum PreparedContent {
@@ -321,6 +366,7 @@ fn build_prepared_row(row: PreparedRow, cx: &mut Context<TranscriptModel>) -> Tr
                 text_view,
                 source: SharedString::from(text),
                 sealed: true,
+                entered_at: None,
             }
         }
         PreparedContent::Thinking(content) => TranscriptRow::ThinkingCard {
@@ -355,6 +401,7 @@ pub struct TranscriptModel {
     load_generation: u64,
     stream_chunk_ix: usize,
     active_text_row: Option<usize>,
+    text_entered: bool,
     active_text: String,
     text_stream: TextStream,
     pending_text: String,
@@ -389,6 +436,7 @@ impl TranscriptModel {
             load_generation: 0,
             stream_chunk_ix: 0,
             active_text_row: None,
+            text_entered: false,
             active_text: String::new(),
             text_stream: TextStream::default(),
             pending_text: String::new(),
@@ -468,6 +516,7 @@ impl TranscriptModel {
         self.deferred_rows.clear();
         self.expanded_tools.clear();
         self.reply_diagnostics.clear();
+        self.clear_entrances(cx);
         self.reset_streaming_state();
         self.session_name = snapshot.name.map(SharedString::from);
         let messages = snapshot.messages;
@@ -489,8 +538,16 @@ impl TranscriptModel {
         })
     }
 
+    pub(super) fn clear_entrances(&mut self, cx: &mut Context<Self>) {
+        for row in &mut self.rows {
+            row.clear_entrance();
+        }
+        cx.notify();
+    }
+
     fn reset_streaming_state(&mut self) {
         self.active_text_row = None;
+        self.text_entered = false;
         self.active_text.clear();
         self.text_stream.reset();
         self.pending_text.clear();
@@ -592,6 +649,7 @@ impl TranscriptModel {
         if self.text_stream.starts_block(&block_id) {
             self.flush_frame(cx);
             self.seal_active_text(cx);
+            self.text_entered = false;
         }
         if let Some(delta) = delta
             && !delta.is_empty()
@@ -609,6 +667,7 @@ impl TranscriptModel {
             self.flush_frame(cx);
             self.seal_active_text(cx);
             self.text_stream.reset();
+            self.text_entered = false;
         }
     }
 
@@ -718,7 +777,9 @@ impl TranscriptModel {
                 text_view,
                 source: SharedString::default(),
                 sealed: false,
+                entered_at: (!self.text_entered).then(|| cx.background_executor().now()),
             });
+            self.text_entered = true;
             self.active_text_row = Some(self.rows.len().saturating_sub(1));
             self.scroller.update(cx, |scroller, cx| {
                 scroller.append(1, cx);
@@ -885,8 +946,8 @@ mod tests {
     use gpui_kit::{AppContext, TestAppContext};
 
     use super::{
-        FlushGate, PreparedContent, TextStream, TranscriptModel, markdown_seal_offset,
-        prepare_rows, split_markdown_chunks,
+        FlushGate, PreparedContent, TextStream, TranscriptModel, TranscriptRow,
+        markdown_seal_offset, prepare_rows, split_markdown_chunks,
     };
     use crate::perf::WorkloadCounters;
 
@@ -945,6 +1006,34 @@ mod tests {
             .advance_clock(super::STREAM_FLUSH_INTERVAL * 2);
         cx.run_until_parked();
         assert_eq!(counters.snapshot().transcript_flushes, 1);
+    }
+
+    #[gpui_kit::test]
+    fn streamed_continuations_do_not_create_fresh_entrances(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let model = cx.new(|cx| TranscriptModel::new(Arc::new(WorkloadCounters::new()), cx));
+            model.update(cx, |model, cx| {
+                let entrances = |model: &TranscriptModel| {
+                    model
+                        .rows()
+                        .iter()
+                        .filter_map(|row| match row {
+                            TranscriptRow::AssistantChunk { entered_at, .. } => *entered_at,
+                            _ => None,
+                        })
+                        .collect::<Vec<_>>()
+                };
+                model.append_active_text("first chunk", cx);
+                let first = entrances(model);
+                assert_eq!(first.len(), 1);
+                assert!(first.first().is_some_and(Option::is_some));
+                model.append_active_text(" grows", cx);
+                model.append_active_text(" more", cx);
+                assert_eq!(entrances(model), first);
+                model.clear_entrances(cx);
+                assert!(entrances(model).iter().all(Option::is_none));
+            });
+        });
     }
 
     #[gpui_kit::test]

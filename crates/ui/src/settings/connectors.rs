@@ -439,6 +439,8 @@ pub struct ConnectorsPage {
     fetch_network: Entity<SelectState<Vec<SettingsChoice<String>>>>,
     notice: Option<String>,
     test_error: Option<(String, SharedString)>,
+    test_generation: BTreeMap<String, u64>,
+    test_rejection: u64,
     reload_generation: u64,
 }
 
@@ -486,6 +488,8 @@ impl ConnectorsPage {
             fetch_network,
             notice: None,
             test_error: None,
+            test_generation: BTreeMap::new(),
+            test_rejection: 0,
             reload_generation: 0,
         };
         page.reload(cx);
@@ -655,6 +659,12 @@ impl ConnectorsPage {
         };
         let host_id = server.id.clone();
         self.test_error = None;
+        let generation = {
+            let slot = self.test_generation.entry(host_id.clone()).or_insert(0);
+            *slot = slot.saturating_add(1);
+            *slot
+        };
+        cx.notify();
         let handle = self.app_state.read(cx).handle().clone();
         let started =
             handle.start_connector_operation(app::ConnectorOperation::McpTest { server: id });
@@ -664,6 +674,9 @@ impl ConnectorsPage {
                     let result = task.result().await;
                     if let Some(this) = this.upgrade() {
                         this.update(cx, |page, cx| {
+                            if page.test_generation.get(&host_id).copied() != Some(generation) {
+                                return;
+                            }
                             match result {
                                 Ok(app::ConnectorOperationResult::McpTest(report)) => {
                                     page.test_error = None;
@@ -684,6 +697,7 @@ impl ConnectorsPage {
                                         host_id.clone(),
                                         localize_error(&error).message.into(),
                                     ));
+                                    page.test_rejection = page.test_rejection.saturating_add(1);
                                 }
                             }
                             cx.notify();
@@ -694,6 +708,7 @@ impl ConnectorsPage {
             }
             Err(error) => {
                 self.test_error = Some((host_id, localize_error(&error).message.into()));
+                self.test_rejection = self.test_rejection.saturating_add(1);
                 cx.notify();
             }
         }
@@ -794,6 +809,11 @@ impl ConnectorsPage {
             .collect::<Vec<_>>()
             .join(", ");
         let id = server.id.clone();
+        let test_error = self
+            .test_error
+            .as_ref()
+            .filter(|(host_id, _)| host_id == &id)
+            .map(|(_, message)| message.clone());
         let view = cx.entity().downgrade();
         let switch_id = server.id.clone();
         let enabled = selection_switch(
@@ -864,17 +884,6 @@ impl ConnectorsPage {
                                     .child(enabled),
                             )
                             .child(
-                                action_button(format!("connector-test-{id}"), true, cx)
-                                    .outline()
-                                    .label(t!("connectors.mcp.test"))
-                                    .on_click(cx.listener({
-                                        let server = server.clone();
-                                        move |this, _, _, cx| {
-                                            this.test_server(server.clone(), cx);
-                                        }
-                                    })),
-                            )
-                            .child(
                                 action_button(format!("connector-delete-{id}"), true, cx)
                                     .outline()
                                     .danger()
@@ -888,17 +897,29 @@ impl ConnectorsPage {
                             ),
                     ),
             )
-            .when_some(
-                self.test_error
-                    .as_ref()
-                    .filter(|(host_id, _)| host_id == &server.id)
-                    .map(|(_, message)| message.clone()),
-                |view, message| {
-                    view.child(
-                        InlineAlert::new(format!("connector-test-error-{id}"), message)
-                            .tone(StatusTone::Danger),
-                    )
-                },
+            .child(
+                Field::new(t!("connectors.mcp.target"))
+                    .id(format!("connector-test-field-{id}"))
+                    .rejection_generation(self.test_rejection)
+                    .error(test_error)
+                    .child(
+                        h_flex()
+                            .gap_3()
+                            .when(!target.is_empty(), |row| {
+                                row.child(read_only_value(target, cx))
+                            })
+                            .child(
+                                action_button(format!("connector-test-{id}"), true, cx)
+                                    .outline()
+                                    .label(t!("connectors.mcp.test"))
+                                    .on_click(cx.listener({
+                                        let server = server.clone();
+                                        move |this, _, _, cx| {
+                                            this.test_server(server.clone(), cx);
+                                        }
+                                    })),
+                            ),
+                    ),
             )
             .child(
                 detail_rows()
@@ -907,9 +928,6 @@ impl ConnectorsPage {
                         transport_label(&server.transport),
                         cx,
                     ))
-                    .when(!target.is_empty(), |view| {
-                        view.child(detail_row(t!("connectors.mcp.target"), target, cx))
-                    })
                     .when_some(server.cwd.clone(), |view, cwd| {
                         view.child(detail_row(
                             t!("connectors.mcp.working_directory"),

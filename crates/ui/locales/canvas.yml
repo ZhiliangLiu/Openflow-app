@@ -188,6 +188,15 @@ canvas.semantic.image_drop.menu:
 canvas.semantic.image_drop.unsupported:
   en: 'Only image files can be dropped on the canvas. Nothing was written.'
   zh-CN: '只能把图片文件拖到画布上，未写入任何内容。'
+canvas.semantic.unmount.title:
+  en: 'Remove %{count} nodes from the canvas?'
+  zh-CN: '从画布移除 %{count} 个节点？'
+canvas.semantic.unmount.hold:
+  en: 'Hold to remove %{count} nodes'
+  zh-CN: '长按移除 %{count} 个节点'
+canvas.semantic.unmount.done:
+  en: 'Removed %{count} nodes from the canvas'
+  zh-CN: '已从画布移除 %{count} 个节点'
 canvas.semantic.node_menu.delete:
   en: 'Remove from canvas'
   zh-CN: '从画布移除'

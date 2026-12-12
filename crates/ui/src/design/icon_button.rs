@@ -2,11 +2,12 @@ use std::rc::Rc;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{Disableable, FocusableExt as _, Icon, Selectable, Sizable, Size};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    Action, App, ClickEvent, ElementId, InteractiveElement as _, IntoElement, RenderOnce,
-    SharedString, Styled as _, Transformation, Window, size,
+    Action, App, ClickEvent, ElementId, InteractiveElement as _, IntoElement, MouseButton,
+    RenderOnce, SharedString, Styled, Subscription, Transformation, Window, size,
 };
-use theme::{AppTheme, FocusRingPlacement};
+use theme::{AppTheme, Elevation, FocusRingPlacement, StyleTheme};
 
 use crate::motion::{self, MotionChannel, MotionDuration, MotionEasing};
 
@@ -20,6 +21,89 @@ pub enum IconButtonVariant {
 }
 
 type ClickHandler = dyn Fn(&ClickEvent, &mut Window, &mut App);
+
+struct ButtonPress {
+    pressed: bool,
+    _activation: Subscription,
+}
+
+pub(super) fn tactile_press(
+    button: Button,
+    id: &ElementId,
+    enabled: bool,
+    raised: bool,
+    scale_icon: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> (Button, f32) {
+    let theme = cx.global::<AppTheme>();
+    if theme.style_theme != StyleTheme::Tactile {
+        return (button, 1.);
+    }
+    let control_shadow = raised.then(|| theme.shadow(Elevation::Control));
+    let state = window.use_keyed_state((id.clone(), "button-press"), cx, |window, cx| {
+        let activation = cx.observe_window_activation(window, |state, window, cx| {
+            if !window.is_window_active() && state.pressed {
+                state.pressed = false;
+                cx.notify();
+            }
+        });
+        ButtonPress {
+            pressed: false,
+            _activation: activation,
+        }
+    });
+    let active = window.is_window_active();
+    let pressed = active && enabled && state.read(cx).pressed;
+    let scale = if scale_icon {
+        motion::transition(
+            (id.clone(), "press-icon"),
+            if pressed && !cx.reduce_motion() {
+                0.94
+            } else {
+                1.
+            },
+            if !pressed && active && enabled {
+                MotionDuration::Fast
+            } else {
+                MotionDuration::Instant
+            },
+            MotionEasing::Move,
+            MotionChannel::Spatial,
+            window,
+            cx,
+        )
+    } else {
+        1.
+    };
+    let release = {
+        let state = state.clone();
+        move |_: &gpui_kit::MouseUpEvent, _: &mut Window, cx: &mut App| {
+            state.update(cx, |state, cx| {
+                if state.pressed {
+                    state.pressed = false;
+                    cx.notify();
+                }
+            });
+        }
+    };
+    let button = button
+        .when_some(control_shadow, |button, shadow| {
+            Styled::shadow(button, shadow).when(pressed, |button| button.shadow_none())
+        })
+        .when(enabled, |button| {
+            button
+                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                    state.update(cx, |state, cx| {
+                        state.pressed = true;
+                        cx.notify();
+                    });
+                })
+                .on_mouse_up(MouseButton::Left, release.clone())
+                .on_mouse_up_out(MouseButton::Left, release)
+        });
+    (button, scale)
+}
 
 #[derive(IntoElement)]
 pub struct IconButton {
@@ -124,6 +208,16 @@ impl RenderOnce for IconButton {
             })
             .accessibility_label(self.label.clone())
             .selected(self.selected);
+        let (pressed_button, press_scale) = tactile_press(
+            button,
+            &self.id,
+            !self.disabled && self.on_click.is_some(),
+            matches!(self.variant, IconButtonVariant::Outline),
+            self.confirming.is_none(),
+            window,
+            cx,
+        );
+        button = pressed_button;
         let confirmation = self
             .confirming
             .as_ref()
@@ -157,6 +251,9 @@ impl RenderOnce for IconButton {
                     icon.transform(Transformation::scale(size(scale, scale)).with_alpha(opacity))
                 }
             }
+            None if press_scale != 1. => self
+                .icon
+                .transform(Transformation::scale(size(press_scale, press_scale))),
             None => self.icon,
         };
         button = button.icon(icon);

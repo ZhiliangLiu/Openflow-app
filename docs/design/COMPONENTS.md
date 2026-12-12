@@ -241,7 +241,7 @@ Buttons use Kit `Button` directly (`Button::new(id).primary()` / `.outline()` / 
 | Purpose | Icon-only buttons: toolbars, row-end actions, close |
 | API | `IconButton::new(id, icon: IconName, label: SharedString)`, `.variant(IconButtonVariant::{Ghost, Outline})`, `.selected()`, `.shortcut(&dyn Action)`, `.confirming(IconName)` (icon confirmation mode), `on_click` |
 | Tokens | `size_metrics(size).button_height` / `icon`; state overlays per the interaction guidelines |
-| Motion | Icon confirmation: `Icon::transform` scaling + opacity, `motion.fast`, reset after `motion.confirm_hold` |
+| Motion | Tactile press removes the Control shadow. The icon scales to 0.94 on press and returns with `motion.fast`. Reduced motion keeps only the shadow change. Confirmation mode uses its own icon scale and opacity with `motion.fast` and resets after `motion.confirm_hold`. |
 | Replaces | `design.rs:59` `icon_button`, `design.rs:296` `clickable` (deleted; cursor becomes the default arrow), `canvas/panel.rs:1695` `tool_button` |
 
 #### MultiStateButton
@@ -302,6 +302,8 @@ Buttons use Kit `Button` directly (`Button::new(id).primary()` / `.outline()` / 
 | `SettingRow` | `SettingRow::new(title).description(…).control(…)` | Label + description on the left, control on the right; `border.hairline()` between rows; control moves below at narrow widths |
 | `FormActions` | `FormActions::new().secondary(…).primary(…).leading(…)` | Right-aligned at the bottom of the card, with `leading` holding a dangerous action |
 | `FormActionsBand` | `FormActionsBand::new(actions)` | Bottom page footer sized to the default button plus panel padding: `surface.canvas`, `border.subtle` top hairline, pinned to the bottom of the page |
+
+Use `Field::id(id)` to reveal an error line in a single form container. The error fades in with `motion.fast` while its line expands with `motion.emphasis`. Increment `rejection_generation` on each rejected submission to shake the input slot while the label and error stay in place. Reduced motion keeps the error fade and expands the height immediately. Omit the motion ID for fields in virtualized rows.
 
 Tokens: `TypographyRole::FieldLabel`, `Caption`, `Body`; `style.space.section_gap`; `border.hairline()`. Replaces: `settings.rs:125` `field_label`, `:138` `field`, `:144` `caption`, `:156` `two_column_field` (the 84 px left label column is removed), `:177` `form_actions`, `:253/257` `detail_rows`/`detail_row`, `design.rs:452` `settings_row`, `design.rs:464` `settings_field`, `settings/shell_and_general.rs:128` `setting_row`, the label-value rows in `home/assets.rs:1433` and `agent/cards.rs:464` (read-only value rows use `Field` + `Body` text). `settings.rs:288` `input_field`, `:306` `textarea_field`, `design.rs:175` `input_style`, `:196` `textarea_style`, and `:225` `select_style` merge into Kit controls + the `apply_to_kit` projection, with error states driven by `Field::error`.
 

@@ -226,7 +226,14 @@ impl AgentPanel {
         panel._subscriptions.push(details_subscription);
         let thumbnails_subscription = cx.observe(&thumbnails, |_, _, cx| cx.notify());
         panel._subscriptions.push(thumbnails_subscription);
-        let activation_subscription = cx.observe_window_activation(window, |_, _, cx| cx.notify());
+        let activation_subscription = cx.observe_window_activation(window, |panel, window, cx| {
+            if !window.is_window_active() {
+                panel
+                    .transcript
+                    .update(cx, |model, cx| model.clear_entrances(cx));
+            }
+            cx.notify();
+        });
         panel._subscriptions.push(activation_subscription);
         panel.open_session(cx);
         panel.load_models(cx);
@@ -1281,6 +1288,7 @@ fn render_row(row: &TranscriptRow, context: &RowRenderContext<'_>, cx: &App) -> 
             text_view,
             source,
             sealed,
+            ..
         } => {
             let body = if *sealed {
                 TextView::new(text_view).into_any_element()
@@ -1522,8 +1530,12 @@ impl Render for AgentPanel {
                     let Some(row) = row else {
                         return div().into_any_element();
                     };
+                    let (opacity, offset) = row.entrance(window, cx);
                     div()
                         .id(row_element_id(&row))
+                        .relative()
+                        .top(offset)
+                        .opacity(opacity)
                         .px(padding)
                         .pt(padding)
                         .min_w_0()
