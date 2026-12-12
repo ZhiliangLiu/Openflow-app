@@ -88,10 +88,10 @@ Asset library: put assets into the library first and keep one copy; the canvas k
 
 ## 2. Canvas layout
 
-- The art-style text node at the top, the asset area below it; one area per episode, arranged from left to right by episode number, with shot cards on the left and video nodes on the right inside the area. When split across multiple canvases, the episode canvas likewise has shot cards on the left and video nodes on the right.
+- The art-style note node at the top, the asset area below it; one area per episode, arranged from left to right by episode number, with shot cards on the left and video nodes on the right inside the area. When split across multiple canvases, the episode canvas likewise has shot cards on the left and video nodes on the right.
 - Place each shot card beside its video node in sequence. Keep shot cards and the style node available for review. Wire only inputs the generation actually uses, since connected text can be appended to the generation prompt.
 - When content grows, separate it by area and zoom out to view; do not split the canvas yourself; split only when the user says so.
-- Create one shot-card text node for each finalized prompt. Follow [saving finalized work](methods/canvasAndDelivery.md#6-saving-finalized-work) for saving, timing, and verification.
+- Create one shot card per finalized prompt by mounting the generation node as a `ref`; when the card also needs readable prompt text, add a `note` node with the complete text in `data.text`. The generation recipe under `nodes/` is the source of truth. Follow [saving finalized work](methods/canvasAndDelivery.md#6-saving-finalized-work) for saving, timing, and verification.
 
 ## 3. Naming
 
@@ -109,7 +109,7 @@ Asset library: put assets into the library first and keep one copy; the canvas k
 
 ## 5. Prompts and generation
 
-- The project `AGENTS.md` is the source for the canvas art-style node. If they differ, synchronize the node to that section. Read [global style](globalStyle.md#10-landing-it-write-into-the-project-directorys-agentsmd) before copying the paragraph into prompts.
+- The project `AGENTS.md` is the source for the canvas art-style note node. If they differ, synchronize the note to that section. Read [global style](globalStyle.md#10-landing-it-write-into-the-project-directorys-agentsmd) before copying the paragraph into prompts.
 - Assets: take them by reference; do not re-describe appearance.
 - Generation model: per "Model and prompt rules"; TTS voice and music source: TBD, write them when decided.
 - **Generate audio for video: on by default** (generate sound in the same pass when the model supports it). In prompts, still write background noise, timed sound events, and "do not write music"; do not omit the sound block just because it is on by default. Turn it off only temporarily for singing shots, and that is failure handling, not the default: record the track first, then lock lip sync — see `references/methods/sound.md` section 1.

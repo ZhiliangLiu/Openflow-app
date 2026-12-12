@@ -2,9 +2,9 @@ extern crate gpui_kit as gpui;
 use gpui_kit::component::Size;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    AnyElement, App, Bounds, ImageSource, IntoElement, ObjectFit, ParentElement, Path, PathBuilder,
-    Pixels, RenderOnce, SharedString, Styled as _, StyledImage as _, Window, canvas, div, img,
-    point, px, relative,
+    AnyElement, App, Bounds, ElementId, ImageSource, InteractiveElement as _, IntoElement,
+    ObjectFit, ParentElement, Path, PathBuilder, Pixels, RenderOnce, SharedString, Styled as _,
+    StyledImage as _, Window, canvas, div, img, point, px, relative,
 };
 use theme::{AppTheme, ResolvedMode, TypographyRole};
 
@@ -12,7 +12,7 @@ use crate::assets::cover_art_path;
 use crate::design::status::StatusBadge;
 use crate::design::typography;
 
-use super::generative_art::{ArtTone, GenerativeArt};
+use super::generative_art::{ArtTone, art_fallback};
 
 const FNV_OFFSET_BASIS: u64 = 14_695_981_039_346_656_037;
 const FNV_PRIME: u64 = 1_099_511_628_211;
@@ -88,6 +88,7 @@ impl RenderOnce for CoverArt {
             .map(|character| SharedString::from(character.to_string()));
         let seed = self.seed;
         let curated_cover = cover_art_path(seed, mode);
+        let cover_image_id = ElementId::Name(SharedString::from(format!("cover-art-{seed}")));
         let image = self.image;
         let status = self.status;
 
@@ -104,23 +105,26 @@ impl RenderOnce for CoverArt {
                 cover
             })
             .when(!has_image, |cover| {
-                cover
-                    .child(
-                        div().absolute().top_0().left_0().size_full().child(
-                            GenerativeArt::new(cover_fallback_seed(seed)).tone(ArtTone::Soft),
-                        ),
-                    )
-                    .child(
-                        div()
-                            .absolute()
-                            .top_0()
-                            .left_0()
-                            .size_full()
-                            .child(img(curated_cover).object_fit(ObjectFit::Cover).size_full()),
-                    )
+                let fallback_seed = cover_fallback_seed(seed);
+                cover.child(
+                    img(curated_cover)
+                        .object_fit(ObjectFit::Cover)
+                        .size_full()
+                        .with_loading(move || art_fallback(fallback_seed, ArtTone::Soft))
+                        .with_fallback(move || art_fallback(fallback_seed, ArtTone::Soft))
+                        .id(cover_image_id.clone()),
+                )
             })
             .when_some(image, |cover, image| {
-                cover.child(img(image).object_fit(ObjectFit::Cover).size_full())
+                let fallback_seed = cover_fallback_seed(seed);
+                cover.child(
+                    img(image)
+                        .object_fit(ObjectFit::Cover)
+                        .size_full()
+                        .with_loading(move || art_fallback(fallback_seed, ArtTone::Soft))
+                        .with_fallback(move || art_fallback(fallback_seed, ArtTone::Soft))
+                        .id(cover_image_id),
+                )
             })
             .when(monogram.is_some(), |cover| {
                 cover.child(
