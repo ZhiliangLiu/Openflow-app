@@ -13,9 +13,9 @@ use gpui_kit::component::select::{Select, SelectEvent, SelectItem, SelectState};
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{Disableable as _, Icon, IndexPath, Selectable as _, Sizable as _, Size};
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, ElementId, Entity, FocusHandle, Focusable as _,
-    IntoElement, ParentElement as _, Render, SharedString, Styled as _, Subscription, Window,
-    WindowAppearance, div, point, px, size,
+    AnyElement, App, AppContext as _, ClickEvent, Context, ElementId, Entity, FocusHandle,
+    Focusable as _, IntoElement, ParentElement as _, Render, SharedString, Styled as _,
+    Subscription, Window, WindowAppearance, div, point, px, size,
 };
 use project_model::{SemanticUpdate, SourceFile, parse_source, update_snapshot};
 use theme::{
@@ -184,7 +184,7 @@ pub const CATALOG: &[StoryEntry] = &[
         category: StoryCategory::Buttons,
         origin: ComponentOrigin::Custom,
         module_path: "design::icon_button::IconButton",
-        summary: "Accessible icon-only button for toolbars and compact row actions.",
+        summary: "Accessible icon-only button with optional in-place confirmation.",
         icon: Concept::Add,
     },
     StoryEntry {
@@ -631,6 +631,7 @@ struct PlaygroundProps {
     button_with_icon: bool,
     icon_variant: IconButtonVariant,
     icon_concept: Concept,
+    icon_confirming: bool,
     multi_state: MultiStateKind,
     multi_outline: bool,
     hold_with_icon: bool,
@@ -720,6 +721,7 @@ impl Default for PlaygroundProps {
             button_with_icon: false,
             icon_variant: IconButtonVariant::Outline,
             icon_concept: Concept::Add,
+            icon_confirming: false,
             multi_state: MultiStateKind::Idle,
             multi_outline: true,
             hold_with_icon: true,
@@ -1250,21 +1252,34 @@ impl ComponentGalleryView {
                 };
                 btn.into_any_element()
             }
-            StoryId::IconButton => IconButton::new(
-                "demo-icon-button",
-                Icon::new(concept(p.icon_concept)),
-                SharedString::from(format!("{:?}", p.icon_concept)),
-            )
-            .variant(p.icon_variant)
-            .with_size(p.size)
-            .selected(p.selected)
-            .disabled(p.disabled)
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.props.click_count += 1;
-                this.props.last_event = SharedString::from("IconButton clicked");
-                cx.notify();
-            }))
-            .into_any_element(),
+            StoryId::IconButton => {
+                let record_click = cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.props.click_count += 1;
+                    this.props.last_event = SharedString::from("IconButton clicked");
+                    cx.notify();
+                });
+                let button = IconButton::new(
+                    "demo-icon-button",
+                    Icon::new(concept(p.icon_concept)),
+                    SharedString::from(format!("{:?}", p.icon_concept)),
+                )
+                .variant(p.icon_variant)
+                .with_size(p.size)
+                .selected(p.selected)
+                .disabled(p.disabled);
+                if p.icon_confirming {
+                    button.on_click_with_confirmation(
+                        concept(Concept::Copied),
+                        move |event, window, cx, confirmation| {
+                            record_click(event, window, cx);
+                            confirmation.confirm(window, cx);
+                        },
+                    )
+                } else {
+                    button.on_click(record_click)
+                }
+                .into_any_element()
+            }
             StoryId::MultiStateButton => {
                 let state = match p.multi_state {
                     MultiStateKind::Idle => ActionState::Idle,
@@ -2582,6 +2597,15 @@ impl ComponentGalleryView {
                         })),
                 ),
                 self.size_control_row("prop-ib-size", cx),
+                self.bool_control_row(
+                    "Confirm in place",
+                    "prop-ib-confirming",
+                    p.icon_confirming,
+                    cx,
+                    |p, v| {
+                        p.icon_confirming = v;
+                    },
+                ),
                 self.bool_control_row("Selected", "prop-ib-selected", p.selected, cx, |p, v| {
                     p.selected = v;
                 }),

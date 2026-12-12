@@ -1,4 +1,7 @@
 _version: 2
+design.copy_code:
+  en: 'Copy code'
+  zh-CN: '复制代码'
 design.filter.clear_all:
   en: 'Clear all'
   zh-CN: '清除全部'

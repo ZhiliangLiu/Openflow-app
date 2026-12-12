@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::f32::consts::FRAC_PI_2;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -24,6 +25,7 @@ use crate::design::{
     action_button, icon_button, input_style, tab_style, typography,
 };
 use crate::i18n::localize_error;
+use crate::motion::{self, MotionChannel, MotionDuration, MotionEasing};
 use crate::shell::root::control_size;
 use crate::state::{AppState, AppStateEvent, ErrorCenter};
 use crate::workspace::semantic_library::SemanticLibrary;
@@ -1157,7 +1159,7 @@ impl LeftSidebarPanel {
                     })
                     .when(row_count > 0, |state| {
                         state.child(
-                            uniform_list("file-tree-rows", row_count, move |range, _window, cx| {
+                            uniform_list("file-tree-rows", row_count, move |range, window, cx| {
                                 range
                                     .filter_map(|index| {
                                         rows.get(index).map(|row| {
@@ -1167,6 +1169,7 @@ impl LeftSidebarPanel {
                                                 region_focused,
                                                 panel.clone(),
                                                 semantic_labels.get(&row.path),
+                                                window,
                                                 cx,
                                             )
                                         })
@@ -1290,12 +1293,29 @@ impl Render for LeftSidebarPanel {
     }
 }
 
+fn chevron_angle(path: &str, expanded: bool, window: &mut Window, cx: &mut App) -> f32 {
+    motion::transition(
+        (path.to_owned(), "file-tree-chevron"),
+        if expanded { FRAC_PI_2 } else { 0. },
+        if window.is_window_active() {
+            MotionDuration::Normal
+        } else {
+            MotionDuration::Instant
+        },
+        MotionEasing::Move,
+        MotionChannel::Spatial,
+        window,
+        cx,
+    )
+}
+
 fn file_row(
     row: &TreeRow,
     selected: Option<&str>,
     region_focused: bool,
     panel: Entity<LeftSidebarPanel>,
     semantic: Option<&(String, String)>,
+    window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
     let theme = cx.global::<AppTheme>().clone();
@@ -1306,13 +1326,10 @@ fn file_row(
     let menu_path = row.path.clone();
     let menu_is_directory = row.is_directory;
     let chevron = row.is_directory.then(|| {
-        Icon::new(if row.expanded {
-            IconName::ChevronDown
-        } else {
-            IconName::ChevronRight
-        })
-        .xsmall()
-        .text_color(theme.colors.text.muted)
+        Icon::new(concept(Concept::Expand))
+            .xsmall()
+            .text_color(theme.colors.text.muted)
+            .rotate(radians(chevron_angle(&row.path, row.expanded, window, cx)))
     });
     let label = semantic.map_or_else(|| row.name.clone(), |(name, _)| name.clone());
     let semantic_id = semantic.map(|(_, id)| id.clone());
@@ -1662,7 +1679,9 @@ fn full_size() -> StyleRefinement {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
     use std::collections::{HashMap, HashSet};
+    use std::f32::consts::FRAC_PI_2;
     use std::rc::Rc;
 
     use gpui_kit::component::Root;
@@ -1671,11 +1690,11 @@ mod tests {
         App, AppContext as _, Context, IntoElement, Render, Styled as _, TestAppContext, Window,
         div,
     };
-    use theme::{ThemePreference, ThemeRegistry};
+    use theme::{AppTheme, ThemePreference, ThemeRegistry};
 
     use super::{
-        TreeEntry, flatten_visible_rows, is_canvas_path, replace_path_prefix, sort_entries,
-        unique_name,
+        TreeEntry, chevron_angle, flatten_visible_rows, is_canvas_path, replace_path_prefix,
+        sort_entries, unique_name,
     };
     use crate::design::dialog::AppDialogWindowExt;
     use crate::design::{AppDialog, DialogActions, DialogVariant};
@@ -1837,6 +1856,62 @@ mod tests {
             ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None),
             cx,
         );
+    }
+
+    struct ChevronFixture {
+        expanded: bool,
+        angle: Rc<Cell<f32>>,
+    }
+
+    impl Render for ChevronFixture {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            self.angle
+                .set(chevron_angle("folder", self.expanded, window, cx));
+            div()
+        }
+    }
+
+    #[gpui_kit::test]
+    fn chevron_rotates_on_expand_and_snaps_under_reduced_motion(cx: &mut TestAppContext) {
+        let duration = cx.update(|cx| {
+            install_theme(cx);
+            cx.set_reduce_motion(false);
+            cx.global::<AppTheme>().style.motion.normal
+        });
+        let executor = cx.background_executor.clone();
+        let angle = Rc::new(Cell::new(0.));
+        let (view, window) = cx.add_window_view(|_, _| ChevronFixture {
+            expanded: false,
+            angle: angle.clone(),
+        });
+        window.update(|window, cx| {
+            window.activate_window();
+            window.render_frame(cx);
+        });
+        window.run_until_parked();
+        let draw = |expanded, reduced_motion, window: &mut Window, cx: &mut App| {
+            cx.set_reduce_motion(reduced_motion);
+            view.update(cx, |view, cx| {
+                view.expanded = expanded;
+                cx.notify();
+            });
+            window.render_frame(cx);
+        };
+        assert_eq!(angle.get(), 0.);
+        window.update(|window, cx| draw(true, false, window, cx));
+        assert_eq!(angle.get(), 0.);
+        executor.advance_clock(duration);
+        window.update(|window, cx| draw(true, false, window, cx));
+        assert_eq!(angle.get(), FRAC_PI_2);
+        window.update(|window, cx| draw(false, false, window, cx));
+        assert_eq!(angle.get(), FRAC_PI_2);
+        executor.advance_clock(duration);
+        window.update(|window, cx| draw(false, false, window, cx));
+        assert_eq!(angle.get(), 0.);
+        window.update(|window, cx| draw(true, true, window, cx));
+        assert_eq!(angle.get(), FRAC_PI_2);
+        window.update(|window, cx| draw(false, true, window, cx));
+        assert_eq!(angle.get(), 0.);
     }
 
     #[gpui_kit::test]
