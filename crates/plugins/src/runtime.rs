@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -445,7 +445,7 @@ pub struct PluginHost {
     compile_semaphore: Arc<Semaphore>,
     inflight: Arc<Semaphore>,
     live_stores: Arc<Semaphore>,
-    compiled: Mutex<BTreeMap<PackageDigest, Arc<Component>>>,
+    compiled: Mutex<HashMap<PackageDigest, Arc<Component>>>,
     state: Mutex<HostState>,
     _ticker: EpochTicker,
 }
@@ -491,7 +491,7 @@ impl PluginHost {
             compile_semaphore,
             inflight,
             live_stores,
-            compiled: Mutex::new(BTreeMap::new()),
+            compiled: Mutex::new(HashMap::new()),
             state: Mutex::new(HostState {
                 next_generation: 0,
                 active: BTreeMap::new(),
@@ -877,7 +877,7 @@ impl PluginHost {
         }
     }
 
-    fn lock_compiled(&self) -> MutexGuard<'_, BTreeMap<PackageDigest, Arc<Component>>> {
+    fn lock_compiled(&self) -> MutexGuard<'_, HashMap<PackageDigest, Arc<Component>>> {
         match self.compiled.lock() {
             Ok(compiled) => compiled,
             Err(poisoned) => poisoned.into_inner(),
@@ -1392,6 +1392,7 @@ async fn run_actor(
                     bindings
                         .openflow_plugin_guest_ui()
                         .call_render_settings(&mut store),
+                    interactive_failure,
                 )
                 .await;
                 store.data_mut().call = None;
@@ -1469,6 +1470,7 @@ async fn run_actor(
                     bindings
                         .openflow_plugin_guest_ui()
                         .call_on_settings_event(&mut store, &event_json),
+                    interactive_failure,
                 )
                 .await;
                 store.data_mut().call = None;
@@ -1564,6 +1566,7 @@ async fn run_actor(
                         &action_id,
                         &action_input,
                     ),
+                    interactive_failure,
                 )
                 .await;
                 store.data_mut().call = None;
@@ -1605,26 +1608,31 @@ async fn run_actor(
                 reply,
             } => {
                 start_call(&mut store, &shared, context.clone());
-                let outcome = race_call(&shared, &context, async {
-                    match &world {
-                        WorldInstance::Interactive(bindings) => {
-                            let event = interactive_host_event(event);
-                            bindings
-                                .openflow_plugin_guest_lifecycle()
-                                .call_on_host_event(&mut store, &event)
-                                .await
-                                .map(|result| result.map_err(interactive_failure))
+                let outcome = race_call(
+                    &shared,
+                    &context,
+                    async {
+                        match &world {
+                            WorldInstance::Interactive(bindings) => {
+                                let event = interactive_host_event(event);
+                                bindings
+                                    .openflow_plugin_guest_lifecycle()
+                                    .call_on_host_event(&mut store, &event)
+                                    .await
+                                    .map(|result| result.map_err(interactive_failure))
+                            }
+                            WorldInstance::Media(bindings) => {
+                                let event = media_host_event(event);
+                                bindings
+                                    .openflow_plugin_guest_lifecycle()
+                                    .call_on_host_event(&mut store, &event)
+                                    .await
+                                    .map(|result| result.map_err(media_failure))
+                            }
                         }
-                        WorldInstance::Media(bindings) => {
-                            let event = media_host_event(event);
-                            bindings
-                                .openflow_plugin_guest_lifecycle()
-                                .call_on_host_event(&mut store, &event)
-                                .await
-                                .map(|result| result.map_err(media_failure))
-                        }
-                    }
-                })
+                    },
+                    std::convert::identity,
+                )
                 .await;
                 store.data_mut().call = None;
                 match outcome {
@@ -1675,7 +1683,7 @@ async fn run_actor(
                 }
                 let guest_binding =
                     media_abi::exports::openflow::plugin::guest_media_provider::Binding {
-                        provider_id: provider_id,
+                        provider_id,
                         settings_json: binding.settings_json().to_owned(),
                     };
                 start_call(&mut store, &shared, context.clone());
@@ -1685,6 +1693,7 @@ async fn run_actor(
                     bindings
                         .openflow_plugin_guest_media_provider()
                         .call_bind(&mut store, &guest_binding),
+                    media_failure,
                 )
                 .await;
                 store.data_mut().call = None;
@@ -1776,6 +1785,7 @@ async fn run_actor(
                     bindings
                         .openflow_plugin_guest_media_provider()
                         .call_generate(&mut store, &guest_request),
+                    media_failure,
                 )
                 .await;
                 store.data_mut().call = None;
@@ -1830,6 +1840,7 @@ async fn run_actor(
                     bindings
                         .openflow_plugin_guest_media_provider()
                         .call_resume(&mut store, &guest_task),
+                    media_failure,
                 )
                 .await;
                 store.data_mut().call = None;
@@ -1884,6 +1895,7 @@ async fn run_actor(
                     bindings
                         .openflow_plugin_guest_media_provider()
                         .call_cancel(&mut store, &guest_task),
+                    media_failure,
                 )
                 .await;
                 store.data_mut().call = None;
@@ -1944,6 +1956,7 @@ async fn run_actor(
                     bindings
                         .openflow_plugin_guest_media_provider()
                         .call_price(&mut store, &guest_request),
+                    media_failure,
                 )
                 .await;
                 store.data_mut().call = None;
@@ -1991,6 +2004,7 @@ async fn run_actor(
                     bindings
                         .openflow_plugin_guest_media_provider()
                         .call_balance(&mut store),
+                    media_failure,
                 )
                 .await;
                 store.data_mut().call = None;
@@ -2053,7 +2067,7 @@ async fn shutdown_actor(
                 shared.deactivation_timeout,
                 bindings
                     .openflow_plugin_guest_lifecycle()
-                    .call_deactivate(store),
+                    .call_deactivate(&mut *store),
             )
             .await
         }
@@ -2062,7 +2076,7 @@ async fn shutdown_actor(
                 shared.deactivation_timeout,
                 bindings
                     .openflow_plugin_guest_lifecycle()
-                    .call_deactivate(store),
+                    .call_deactivate(&mut *store),
             )
             .await
         }
@@ -2078,16 +2092,21 @@ async fn shutdown_actor(
     shared.mark_disabled();
 }
 
-async fn race_call<T, F>(shared: &HandleShared, call: &CallContext, future: F) -> CallOutcome<T>
+async fn race_call<T, E, F>(
+    shared: &HandleShared,
+    call: &CallContext,
+    future: F,
+    map_failure: impl FnOnce(E) -> GuestFailure,
+) -> CallOutcome<T>
 where
-    F: Future<Output = wasmtime::Result<Result<T, GuestFailure>>>,
+    F: Future<Output = wasmtime::Result<Result<T, E>>>,
 {
     tokio::select! {
         biased;
         () = shared.cancel.cancelled() => CallOutcome::Stopped,
         () = call.cancellation().cancelled() => CallOutcome::Cancelled,
         () = tokio::time::sleep_until(call.deadline().into()) => CallOutcome::TimedOut,
-        result = future => CallOutcome::Guest(result),
+        result = future => CallOutcome::Guest(result.map(|result| result.map_err(map_failure))),
     }
 }
 
