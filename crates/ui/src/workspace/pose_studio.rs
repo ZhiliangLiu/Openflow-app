@@ -623,6 +623,10 @@ impl PoseStudioPanel {
         &self.target_node
     }
 
+    pub(crate) fn snapshot_ready(&self) -> bool {
+        self.load_task.is_none() && !self.preview_in_flight && self.state.latest_render().is_some()
+    }
+
     fn character_choices(&self) -> Vec<(String, String)> {
         let Ok(snapshot) = self.app.semantic_snapshot() else {
             return Vec::new();

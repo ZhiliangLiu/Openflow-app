@@ -462,6 +462,49 @@ impl TranscriptModel {
         cx.notify();
     }
 
+    pub(crate) fn snapshot_show_conversation(
+        &mut self,
+        user: &str,
+        assistant: &str,
+        cx: &mut Context<Self>,
+    ) {
+        self.load_generation = self.load_generation.saturating_add(1);
+        let generation = self.load_generation;
+        self.deferred_rows.clear();
+        self.expanded_tools.clear();
+        self.reply_diagnostics.clear();
+        self.reset_streaming_state();
+        self.session_name = Some(SharedString::from("雨夜推门分镜"));
+        let view = UserMessageView {
+            id: "snapshot-user-1".to_owned(),
+            queue_id: None,
+            content: user.to_owned(),
+            attachments: Vec::new(),
+            mentions: Vec::new(),
+            delivery: None,
+            automation: None,
+        };
+        let mut prepared = vec![PreparedRow {
+            entry_id: SharedString::from("snapshot-user-1"),
+            chunk_ix: 0,
+            content: PreparedContent::User {
+                view,
+                from_automation: false,
+            },
+        }];
+        for (chunk_ix, chunk) in split_markdown_chunks(assistant, MARKDOWN_CHUNK_BYTES)
+            .into_iter()
+            .enumerate()
+        {
+            prepared.push(PreparedRow {
+                entry_id: SharedString::from("snapshot-assistant-1"),
+                chunk_ix,
+                content: PreparedContent::Text(chunk),
+            });
+        }
+        self.install_prepared(prepared, generation, cx);
+    }
+
     pub fn load_snapshot(&mut self, snapshot: SessionSnapshot, cx: &mut Context<Self>) -> Task<()> {
         self.load_generation = self.load_generation.saturating_add(1);
         let generation = self.load_generation;

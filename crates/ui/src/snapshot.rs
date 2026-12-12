@@ -53,6 +53,31 @@ pub(crate) fn snapshot_log_time(time: SystemTime) -> String {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SnapshotFixture {
+    AssistantPanel,
+    TemplatesPreview,
+    CreativeStudioRoughCut,
+    CreativeStudioLightbox,
+    CreativeStudioMatrixShoot,
+    CreativeStudioAudioFirst,
+    PoseStudioInspector,
+}
+
+impl SnapshotFixture {
+    pub fn slug(self) -> &'static str {
+        match self {
+            SnapshotFixture::AssistantPanel => "assistant-panel",
+            SnapshotFixture::TemplatesPreview => "templates-tab-preview",
+            SnapshotFixture::CreativeStudioRoughCut => "creative-studio-rough-cut",
+            SnapshotFixture::CreativeStudioLightbox => "creative-studio-lightbox",
+            SnapshotFixture::CreativeStudioMatrixShoot => "creative-studio-matrix-shoot",
+            SnapshotFixture::CreativeStudioAudioFirst => "creative-studio-audio-first",
+            SnapshotFixture::PoseStudioInspector => "pose-studio-inspector",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SnapshotOverlay {
     NewProject,
     CommandPalette,

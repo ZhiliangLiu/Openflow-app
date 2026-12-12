@@ -844,6 +844,10 @@ impl AppShell {
         self.navigate(Route::Settings(self.last_settings_section), cx);
     }
 
+    pub fn snapshot_resync(&mut self, cx: &mut Context<Self>) {
+        self.app_state.update(cx, |state, cx| state.resync(cx));
+    }
+
     pub fn snapshot_set_log_row_expanded(&mut self, expanded: bool, cx: &mut Context<Self>) {
         if let Some(settings) = self.settings.as_ref() {
             settings.update(cx, |settings, cx| {

@@ -1170,6 +1170,29 @@ impl SemanticInspector {
         cx.notify();
     }
 
+    pub(crate) fn snapshot_open_pose_studio(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        if !self.pose_studio_open {
+            self.toggle_pose_studio(window, cx);
+        }
+        if self.pose_studio_open {
+            Ok(())
+        } else {
+            Err("pose studio is unavailable for the selected node".to_owned())
+        }
+    }
+
+    pub(crate) fn snapshot_pose_studio_ready(&self, cx: &App) -> bool {
+        self.pose_studio_open
+            && self
+                .pose_studio
+                .as_ref()
+                .is_some_and(|panel| panel.read(cx).snapshot_ready())
+    }
+
     fn sync_from_snapshot(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let snapshot = self.app_state.read(cx).semantic_snapshot().cloned();
         self.snapshot_version = snapshot.as_ref().map(|snapshot| snapshot.version());

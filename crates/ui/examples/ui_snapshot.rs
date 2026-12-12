@@ -29,14 +29,14 @@ use serde_json::{Value, json};
 use theme::{AppearanceMode, ResolvedMode, StyleTheme};
 use ui::assets::{AppAssets, window_icon};
 use ui::bench_fixtures::{snapshot_media_items, snapshot_video_bytes, snapshot_wav};
-use ui::design::gallery::{GalleryPage, GalleryView, TaskCenterPreview};
+use ui::design::gallery::{GalleryPage, GalleryView};
 use ui::design::media::frame::{MediaItem, MediaMetadata, MediaSource};
 use ui::design::media::playback::PlaybackState;
 use ui::design::media::viewer::{MediaViewer, ViewerOpenResult};
 use ui::i18n::LocalePreference;
 use ui::shell::menu_and_window::sync_keymap_and_menus;
 use ui::shell::root::{AppShell, Route, SettingsSection};
-use ui::snapshot::SnapshotOverlay;
+use ui::snapshot::{SnapshotFixture, SnapshotOverlay};
 use ui::state::{AppState, ErrorCenter, UiPreferences};
 use ui::workspace::WorkspaceTabTarget;
 use ui::workspace::project_history::ProjectHistoryPanel;
@@ -400,6 +400,13 @@ enum FixtureState {
     SemanticInspector,
     SemanticCanvas,
     SemanticGeneration,
+    AssistantPanel,
+    TemplatesPreview,
+    CreativeStudioRoughCut,
+    CreativeStudioLightbox,
+    CreativeStudioMatrixShoot,
+    CreativeStudioAudioFirst,
+    PoseStudioInspector,
 }
 
 fn is_semantic_fixture(fixture: FixtureState) -> bool {
@@ -410,6 +417,26 @@ fn is_semantic_fixture(fixture: FixtureState) -> bool {
             | FixtureState::SemanticCanvas
             | FixtureState::SemanticGeneration
     )
+}
+
+fn workspace_fixture(fixture: FixtureState) -> Option<SnapshotFixture> {
+    match fixture {
+        FixtureState::AssistantPanel => Some(SnapshotFixture::AssistantPanel),
+        FixtureState::TemplatesPreview => Some(SnapshotFixture::TemplatesPreview),
+        FixtureState::CreativeStudioRoughCut => Some(SnapshotFixture::CreativeStudioRoughCut),
+        FixtureState::CreativeStudioLightbox => Some(SnapshotFixture::CreativeStudioLightbox),
+        FixtureState::CreativeStudioMatrixShoot => Some(SnapshotFixture::CreativeStudioMatrixShoot),
+        FixtureState::CreativeStudioAudioFirst => Some(SnapshotFixture::CreativeStudioAudioFirst),
+        FixtureState::PoseStudioInspector => Some(SnapshotFixture::PoseStudioInspector),
+        FixtureState::Plain
+        | FixtureState::DeveloperUnlocked
+        | FixtureState::LogsSeeded
+        | FixtureState::ReferenceDocument
+        | FixtureState::SemanticLibrary
+        | FixtureState::SemanticInspector
+        | FixtureState::SemanticCanvas
+        | FixtureState::SemanticGeneration => None,
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -606,6 +633,55 @@ const SEMANTIC_ROUTE_SPECS: &[RouteSpec] = &[
         aliases: &[],
         fixture: FixtureState::SemanticGeneration,
         window_height: None,
+    },
+    RouteSpec {
+        route: Route::Workspace,
+        slug: "assistant-panel",
+        aliases: &[],
+        fixture: FixtureState::AssistantPanel,
+        window_height: None,
+    },
+    RouteSpec {
+        route: Route::Workspace,
+        slug: "templates-tab-preview",
+        aliases: &[],
+        fixture: FixtureState::TemplatesPreview,
+        window_height: None,
+    },
+    RouteSpec {
+        route: Route::Workspace,
+        slug: "creative-studio-rough-cut",
+        aliases: &[],
+        fixture: FixtureState::CreativeStudioRoughCut,
+        window_height: None,
+    },
+    RouteSpec {
+        route: Route::Workspace,
+        slug: "creative-studio-lightbox",
+        aliases: &[],
+        fixture: FixtureState::CreativeStudioLightbox,
+        window_height: None,
+    },
+    RouteSpec {
+        route: Route::Workspace,
+        slug: "creative-studio-matrix-shoot",
+        aliases: &[],
+        fixture: FixtureState::CreativeStudioMatrixShoot,
+        window_height: None,
+    },
+    RouteSpec {
+        route: Route::Workspace,
+        slug: "creative-studio-audio-first",
+        aliases: &[],
+        fixture: FixtureState::CreativeStudioAudioFirst,
+        window_height: None,
+    },
+    RouteSpec {
+        route: Route::Workspace,
+        slug: "pose-studio-inspector",
+        aliases: &[],
+        fixture: FixtureState::PoseStudioInspector,
+        window_height: Some(1600),
     },
 ];
 
@@ -1716,6 +1792,76 @@ fn capture_route_inner(
     });
     pump_frames(window_handle, PRE_SETTLE_FRAMES, Some(POINTER_AWAY), cx)?;
     settle(cx, ROUTE_SETTLE_DELAY);
+    if let Some(fixture) = workspace_fixture(spec.fixture) {
+        if let Some(height) = spec
+            .window_height
+            .filter(|height| *height > options.window_size.height)
+        {
+            resize_snapshot_window(window_handle, options.window_size.width, height, cx)?;
+            settle(cx, ROUTE_SETTLE_DELAY);
+            pump_frames(window_handle, PRE_SETTLE_FRAMES, Some(POINTER_AWAY), cx)?;
+        }
+        reset_snapshot_panels(shell, cx);
+        open_snapshot_canvas(window_handle, shell, cx);
+        settle(cx, ROUTE_SETTLE_DELAY);
+        pump_frames(window_handle, PRE_SETTLE_FRAMES, Some(POINTER_AWAY), cx)?;
+        let mut applied = false;
+        for _ in 0..200 {
+            let result = cx
+                .update_window(window_handle, |_, window, cx| {
+                    let Some(workspace) = shell.read(cx).workspace().cloned() else {
+                        return Err("workspace is unavailable for the snapshot fixture".to_owned());
+                    };
+                    workspace.update(cx, |workspace, cx| {
+                        workspace.snapshot_apply_fixture(fixture, window, cx)
+                    })
+                })
+                .map_err(|error| format!("window unavailable for {}: {error}", fixture.slug()))?;
+            match result {
+                Ok(true) => {
+                    applied = true;
+                    break;
+                }
+                Ok(false) => {}
+                Err(error) => return Err(error),
+            }
+            settle(cx, Duration::from_millis(10));
+            pump_frames(window_handle, 1, Some(POINTER_AWAY), cx)?;
+        }
+        if !applied {
+            return Err(format!("fixture {} did not apply", fixture.slug()));
+        }
+        for _ in 0..300 {
+            let ready = cx.update(|cx| {
+                shell
+                    .read(cx)
+                    .workspace()
+                    .is_some_and(|workspace| workspace.read(cx).snapshot_fixture_ready(fixture, cx))
+            });
+            if ready {
+                break;
+            }
+            settle(cx, Duration::from_millis(10));
+            pump_frames(window_handle, 1, Some(POINTER_AWAY), cx)?;
+        }
+        settle(cx, ROUTE_SETTLE_DELAY);
+        cx.update(|cx| cx.refresh_windows());
+        pump_frames(window_handle, POST_SETTLE_FRAMES, Some(POINTER_AWAY), cx)?;
+        let result = save_capture(window_handle, &output_path, slug, cx);
+        if spec
+            .window_height
+            .is_some_and(|height| height > options.window_size.height)
+        {
+            resize_snapshot_window(
+                window_handle,
+                options.window_size.width,
+                options.window_size.height,
+                cx,
+            )?;
+            pump_frames(window_handle, PRE_SETTLE_FRAMES, Some(POINTER_AWAY), cx)?;
+        }
+        return result;
+    }
     if semantic {
         reset_snapshot_panels(shell, cx);
         cx.update_window(window_handle, |_, window, cx| {
@@ -1755,7 +1901,14 @@ fn capture_route_inner(
                     FixtureState::Plain
                     | FixtureState::DeveloperUnlocked
                     | FixtureState::LogsSeeded
-                    | FixtureState::ReferenceDocument => {}
+                    | FixtureState::ReferenceDocument
+                    | FixtureState::AssistantPanel
+                    | FixtureState::TemplatesPreview
+                    | FixtureState::CreativeStudioRoughCut
+                    | FixtureState::CreativeStudioLightbox
+                    | FixtureState::CreativeStudioMatrixShoot
+                    | FixtureState::CreativeStudioAudioFirst
+                    | FixtureState::PoseStudioInspector => {}
                 }
             });
         })
@@ -1851,7 +2004,7 @@ fn capture_overlay(
     }
     reset_overlays(window_handle, cx)?;
     if overlay == SnapshotOverlay::TaskCenter {
-        let result = capture_task_center(harness, options, mode, cx);
+        let result = capture_task_center_window(window_handle, shell, harness, options, mode, cx);
         cx.update_window(window_handle, |_, window, _| window.activate_window())
             .map_err(|error| format!("failed to reactivate snapshot window: {error}"))?;
         if let Err(error) = result {
@@ -2164,24 +2317,6 @@ fn open_gallery_window(
     })
 }
 
-fn open_task_center_window(
-    handle: AppHandle,
-    window_size: WindowSize,
-    cx: &mut HeadlessAppContext,
-) -> Result<(AnyWindowHandle, Entity<TaskCenterPreview>), String> {
-    cx.update(|cx| {
-        let options = snapshot_window_options("Openflow task center", window_size);
-        let (window_handle, view) = gpui_kit::open_window(options, cx, move |_window, cx| {
-            cx.new(|cx| TaskCenterPreview::new(handle, cx))
-        })
-        .map_err(|error| format!("failed to open task center window: {error}"))?;
-        window_handle
-            .update(cx, |_, window, _| window.activate_window())
-            .map_err(|error| format!("failed to activate task center window: {error}"))?;
-        Ok((window_handle, view))
-    })
-}
-
 fn remove_stale_capture(output_path: &Path, slug: &str) {
     match std::fs::remove_file(output_path) {
         Ok(()) => {}
@@ -2231,7 +2366,9 @@ fn capture_gallery(
     save_capture(window_handle, &output_path, spec.slug, cx)
 }
 
-fn capture_task_center(
+fn capture_task_center_window(
+    window_handle: AnyWindowHandle,
+    shell: &Entity<AppShell>,
     harness: &TestAppHarness,
     options: &SnapshotOptions,
     mode: ResolvedMode,
@@ -2244,30 +2381,41 @@ fn capture_task_center(
         SnapshotOverlay::TaskCenter,
     );
     harness.seed_snapshot_tasks();
-    let window = open_task_center_window(harness.handle(), options.window_size, cx);
-    harness.clear_snapshot_tasks();
-    let (window_handle, _view) = match window {
-        Ok(window) => window,
-        Err(error) => {
-            remove_stale_capture(&output_path, "task-center");
-            return Err(error);
+    cx.update(|cx| {
+        shell.update(cx, |shell, cx| {
+            shell.navigate(Route::Workspace, cx);
+            shell.snapshot_resync(cx);
+        });
+        cx.refresh_windows();
+    });
+    reset_snapshot_panels(shell, cx);
+    open_snapshot_canvas(window_handle, shell, cx);
+    pump_frames(window_handle, POST_SETTLE_FRAMES, Some(POINTER_AWAY), cx)?;
+    settle(cx, ROUTE_SETTLE_DELAY);
+    cx.update_window(window_handle, |_, window, cx| {
+        if window.try_find("task-center-trigger").is_none() {
+            return Err("task center trigger is unavailable".to_owned());
         }
-    };
-    pump_frames(window_handle, PRE_SETTLE_FRAMES, Some(POINTER_AWAY), cx)?;
-    let clicked = cx
-        .update_window(window_handle, |_, window, cx| {
-            if window.try_find("task-center-trigger").is_none() {
-                return Err("task center trigger is unavailable".to_owned());
-            }
-            window.click("task-center-trigger", cx);
-            Ok(())
-        })
-        .map_err(|error| format!("window unavailable for task-center: {error}"))?;
-    clicked?;
+        window.click("task-center-trigger", cx);
+        Ok(())
+    })
+    .map_err(|error| format!("window unavailable for task-center: {error}"))??;
     settle(cx, ROUTE_SETTLE_DELAY);
     cx.update(|cx| cx.refresh_windows());
     pump_frames(window_handle, POST_SETTLE_FRAMES, Some(POINTER_AWAY), cx)?;
-    save_capture(window_handle, &output_path, "task-center", cx)
+    let result = save_capture(window_handle, &output_path, "task-center", cx);
+    if let Err(error) = cx.update_window(window_handle, |_, window, cx| {
+        window.click("task-center-trigger", cx);
+    }) {
+        logging::warn!(reason = %error, "task center close failed");
+    }
+    pump_frames(window_handle, PRE_SETTLE_FRAMES, Some(POINTER_AWAY), cx)?;
+    harness.clear_snapshot_tasks();
+    cx.update(|cx| {
+        shell.update(cx, |shell, cx| shell.snapshot_resync(cx));
+        cx.refresh_windows();
+    });
+    result
 }
 
 const HISTORY_SAMPLE_DIRECTORY: &str = "history-sample";
@@ -2706,7 +2854,11 @@ fn run_snapshot(options: SnapshotOptions) -> Result<(), String> {
                     | SnapshotOverlay::CanvasNodeContextMenu
                     | SnapshotOverlay::CanvasAddNodeMenu
             )
-        });
+        })
+        || options
+            .routes
+            .iter()
+            .any(|route| workspace_fixture(route.fixture).is_some());
     if semantic_canvas_fixture {
         runtime
             .block_on(prepare_semantic_canvas_sample(&handle))

@@ -603,6 +603,7 @@ impl CreativeStudioPanel {
             .child(
                 h_flex()
                     .w_full()
+                    .flex_wrap()
                     .gap(space.control_gap)
                     .child(
                         action_button("export-otio", true, cx)

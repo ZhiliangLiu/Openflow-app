@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui_kit::TestSupportExt as _;
@@ -15,6 +16,10 @@ use gpui_kit::component::tag::{Tag, TagVariant};
 use gpui_kit::component::{Disableable, Icon, Selectable, Sizable};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
+use project_model::{
+    BudgetPolicy, ContinuityReport, LightboxTake, MatrixAxis, MatrixModelOption, MatrixShootSpec,
+    ProjectBudgetLedger, ShotMediaOverlay, SymbolId, TakeDecision,
+};
 use rust_i18n::t;
 use theme::{AppTheme, TypographyRole};
 
@@ -37,7 +42,7 @@ use crate::home::asset_viewer::open_image_viewer;
 use crate::i18n::localize_count;
 use crate::layout::WindowClass;
 use crate::shell::root::{Navigate, Route, control_size};
-use crate::snapshot::SnapshotOverlay;
+use crate::snapshot::{SnapshotFixture, SnapshotOverlay};
 use crate::state::{AppState, AppStateEvent, ErrorCenter, UiPreferences, WorkspaceLayoutState};
 use crate::workspace::creative_studio::CreativeStudioDrawer;
 use crate::workspace::creative_studio_view::{CreativeStudioEvent, CreativeStudioPanel};
@@ -1225,6 +1230,233 @@ impl WorkspaceShell {
         self.persist_local_state(cx);
         self.reset_columns(cx);
         cx.notify();
+    }
+
+    pub fn snapshot_apply_fixture(
+        &mut self,
+        fixture: SnapshotFixture,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<bool, String> {
+        match fixture {
+            SnapshotFixture::AssistantPanel => {
+                self.right_tab = WorkspaceRightTab::Assistant;
+                self.layout.right_collapsed = false;
+                self.agent
+                    .update(cx, |agent, cx| agent.snapshot_seed_conversation(window, cx));
+                cx.notify();
+                Ok(true)
+            }
+            SnapshotFixture::TemplatesPreview => {
+                let id = self
+                    .left
+                    .update(cx, |left, cx| left.snapshot_first_template(cx));
+                let Some(id) = id else {
+                    return Ok(false);
+                };
+                self.open_template_preview(id, cx);
+                Ok(true)
+            }
+            SnapshotFixture::CreativeStudioRoughCut => {
+                let snapshot = self.snapshot_semantic_source(cx)?;
+                let ordered = vec![
+                    parse_snapshot_symbol("shot")?,
+                    parse_snapshot_symbol("shot01")?,
+                    parse_snapshot_symbol("shot02")?,
+                ];
+                let mut overlays = BTreeMap::new();
+                overlays.insert(
+                    "shot".to_owned(),
+                    ShotMediaOverlay {
+                        visual_path: Some("media/imports/shot-01.mp4".to_owned()),
+                        is_video: true,
+                        scratch_audio_path: Some("media/imports/shot-01.wav".to_owned()),
+                        duration_ms: Some(4_200),
+                        in_point_ms: Some(0),
+                        out_point_ms: Some(4_200),
+                        subtitle_text: Some("林霄：雨还没停。".to_owned()),
+                    },
+                );
+                overlays.insert(
+                    "shot01".to_owned(),
+                    ShotMediaOverlay {
+                        visual_path: Some("media/imports/animatic-02.png".to_owned()),
+                        is_video: false,
+                        scratch_audio_path: None,
+                        duration_ms: Some(3_600),
+                        in_point_ms: None,
+                        out_point_ms: None,
+                        subtitle_text: Some("客栈门轴轻响。".to_owned()),
+                    },
+                );
+                self.creative_studio.update(cx, |panel, cx| {
+                    panel.state_mut().refresh_rough_cut(
+                        "雨夜推门 · 第一幕",
+                        snapshot.core(),
+                        &ordered,
+                        &overlays,
+                        4_000,
+                    );
+                    cx.notify();
+                });
+                cx.notify();
+                Ok(true)
+            }
+            SnapshotFixture::CreativeStudioLightbox => {
+                let takes = vec![
+                    LightboxTake {
+                        take_id: "take_1".to_owned(),
+                        label: "Take 1 · 门半开".to_owned(),
+                        media_path: "media/imports/take-1.mp4".to_owned(),
+                        duration_ms: Some(4_200),
+                        decision: TakeDecision::Adopted,
+                        annotations: Vec::new(),
+                    },
+                    LightboxTake {
+                        take_id: "take_2".to_owned(),
+                        label: "Take 2 · 灯笼侧光".to_owned(),
+                        media_path: "media/imports/take-2.mp4".to_owned(),
+                        duration_ms: Some(3_800),
+                        decision: TakeDecision::Shortlisted,
+                        annotations: Vec::new(),
+                    },
+                    LightboxTake {
+                        take_id: "take_3".to_owned(),
+                        label: "Take 3 · 雨幕过曝".to_owned(),
+                        media_path: "media/imports/take-3.mp4".to_owned(),
+                        duration_ms: Some(4_400),
+                        decision: TakeDecision::Rejected,
+                        annotations: Vec::new(),
+                    },
+                    LightboxTake {
+                        take_id: "take_4".to_owned(),
+                        label: "Take 4 · 袖口特写".to_owned(),
+                        media_path: "media/imports/take-4.mp4".to_owned(),
+                        duration_ms: Some(3_200),
+                        decision: TakeDecision::Pending,
+                        annotations: Vec::new(),
+                    },
+                ];
+                self.creative_studio.update(cx, |panel, cx| {
+                    panel.state_mut().open_lightbox("shot", takes);
+                    panel.state_mut().pin_to_fix_zone = (1, 1);
+                    panel.state_mut().continuity_by_take.insert(
+                        "take_1".to_owned(),
+                        ContinuityReport {
+                            node_id: "shot".to_owned(),
+                            take_id: "take_1".to_owned(),
+                            passed: true,
+                            issues: Vec::new(),
+                        },
+                    );
+                    cx.notify();
+                });
+                cx.notify();
+                Ok(true)
+            }
+            SnapshotFixture::CreativeStudioMatrixShoot => {
+                let ledger = ProjectBudgetLedger {
+                    policy: BudgetPolicy {
+                        per_run_soft_cap_cents: Some(5_000),
+                        project_soft_cap_cents: Some(1_200),
+                        warn_threshold_percent: 80,
+                    },
+                    ..ProjectBudgetLedger::default()
+                };
+                let spec = MatrixShootSpec {
+                    target_node: "shot".to_owned(),
+                    base_prompt: "@{linxiao} 站在客栈门口，雨夜，青色布衣".to_owned(),
+                    default_cost_cents: 300,
+                    axes: vec![
+                        MatrixAxis::Model {
+                            label: "Model".to_owned(),
+                            candidates: vec![
+                                MatrixModelOption {
+                                    provider: "studio".to_owned(),
+                                    model: "image-preview".to_owned(),
+                                    estimated_cost_cents: 300,
+                                },
+                                MatrixModelOption {
+                                    provider: "snapshot-media".to_owned(),
+                                    model: "snapshot-image".to_owned(),
+                                    estimated_cost_cents: 300,
+                                },
+                            ],
+                        },
+                        MatrixAxis::PromptSuffix {
+                            label: "Lighting".to_owned(),
+                            variants: vec!["灯笼侧光".to_owned(), "冷色雨幕".to_owned()],
+                        },
+                    ],
+                };
+                self.creative_studio.update(cx, |panel, cx| {
+                    panel.state_mut().budget_ledger = ledger;
+                    if let Err(code) = panel.state_mut().prepare_matrix_shoot(&spec) {
+                        logging::warn!(%code, "snapshot matrix shoot rejected");
+                    }
+                    cx.notify();
+                });
+                cx.notify();
+                Ok(true)
+            }
+            SnapshotFixture::CreativeStudioAudioFirst => {
+                let script = "# 客栈初遇\n- @{linxiao}: 雨还没停，先别开门。\n- @{inn}: 门轴轻响，灯影晃动。\n# 转身\n- @{linxiao}: 你听，外面有人。\n";
+                let measured = BTreeMap::from([(0usize, 2_100u64), (2usize, 1_800u64)]);
+                self.creative_studio.update(cx, |panel, cx| {
+                    panel
+                        .state_mut()
+                        .run_audio_first_planner(script, &measured, 400, 1_200, 8_000);
+                    panel.state_mut().scratch_audio_tracks = vec![
+                        app::ScratchAudioTrack {
+                            line_index: 0,
+                            speaker_id: "linxiao".to_owned(),
+                            relative_path: "media/scratch/line-1.wav".to_owned(),
+                            duration_ms: 2_100,
+                        },
+                        app::ScratchAudioTrack {
+                            line_index: 2,
+                            speaker_id: "linxiao".to_owned(),
+                            relative_path: "media/scratch/line-3.wav".to_owned(),
+                            duration_ms: 1_800,
+                        },
+                    ];
+                    cx.notify();
+                });
+                cx.notify();
+                Ok(true)
+            }
+            SnapshotFixture::PoseStudioInspector => {
+                self.open_inspector("shot", window, cx);
+                let opened = self.inspector.update(cx, |inspector, cx| {
+                    inspector.snapshot_open_pose_studio(window, cx)
+                });
+                opened.map(|()| true)
+            }
+        }
+    }
+
+    pub fn snapshot_fixture_ready(&self, fixture: SnapshotFixture, cx: &App) -> bool {
+        match fixture {
+            SnapshotFixture::AssistantPanel => self.agent.read(cx).snapshot_conversation_ready(cx),
+            SnapshotFixture::TemplatesPreview => self.template_preview.read(cx).is_ready(),
+            SnapshotFixture::CreativeStudioRoughCut
+            | SnapshotFixture::CreativeStudioLightbox
+            | SnapshotFixture::CreativeStudioMatrixShoot
+            | SnapshotFixture::CreativeStudioAudioFirst => {
+                self.creative_studio.read(cx).is_drawer_open()
+            }
+            SnapshotFixture::PoseStudioInspector => {
+                self.inspector.read(cx).snapshot_pose_studio_ready(cx)
+            }
+        }
+    }
+
+    fn snapshot_semantic_source(&self, cx: &App) -> Result<Arc<app::SemanticSnapshot>, String> {
+        self.app_state
+            .read(cx)
+            .semantic_snapshot()
+            .cloned()
+            .ok_or_else(|| "semantic snapshot is unavailable".to_owned())
     }
 
     pub fn jump_to_reference(
@@ -3500,6 +3732,10 @@ impl WorkspaceShell {
             .child(child)
             .into_any_element()
     }
+}
+
+fn parse_snapshot_symbol(value: &str) -> Result<SymbolId, String> {
+    SymbolId::parse(value).map_err(|error| format!("invalid snapshot symbol {value}: {error:?}"))
 }
 
 fn subscribe_canvas_events(

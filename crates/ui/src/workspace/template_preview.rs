@@ -62,6 +62,10 @@ impl TemplatePreviewPanel {
         self.focus_handle.clone()
     }
 
+    pub(crate) fn is_ready(&self) -> bool {
+        !self.loading && self.document.is_some()
+    }
+
     pub fn clear(&mut self, cx: &mut Context<Self>) {
         self.template_id = None;
         self.document = None;

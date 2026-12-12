@@ -299,6 +299,11 @@ impl LeftSidebarPanel {
         }
     }
 
+    pub(crate) fn snapshot_first_template(&mut self, cx: &mut Context<Self>) -> Option<String> {
+        self.set_tab_key("templates", cx);
+        self.templates.first().map(|entry| entry.id().to_owned())
+    }
+
     pub(crate) fn show_library(&mut self, cx: &mut Context<Self>) {
         if self.tab != LeftTab::Library {
             self.tab = LeftTab::Library;

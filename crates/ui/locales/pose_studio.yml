@@ -1,3 +1,4 @@
+_version: 2
 pose.studio.title:
   en: "3D Pose Studio"
   zh-CN: "3D 物理人偶姿势台"
@@ -62,11 +63,11 @@ pose.studio.preset:
   en: "Pose Preset"
   zh-CN: "姿势预设"
 pose.studio.subject_count:
-  en: "{count} of {limit} mannequins"
-  zh-CN: "人偶 {count}/{limit}"
+  en: "%{count} of %{limit} mannequins"
+  zh-CN: "人偶 %{count}/%{limit}"
 pose.studio.badge_number:
-  en: "Badge #{number}"
-  zh-CN: "编号 #{number}"
+  en: "Badge #%{number}"
+  zh-CN: "编号 #%{number}"
 pose.studio.bind_character:
   en: "Bind Character"
   zh-CN: "绑定角色"
@@ -77,8 +78,8 @@ pose.studio.mapping_pending:
   en: "Character mapping appears after the first render."
   zh-CN: "首次渲染后显示角色映射。"
 pose.studio.mapping_row:
-  en: "#{badge} {color} mannequin, {horizontal}, {depth} to {reference}"
-  zh-CN: "#{badge} {color}人偶，{horizontal}，{depth}，绑定 {reference}"
+  en: "#%{badge} %{color} mannequin, %{horizontal}, %{depth} to %{reference}"
+  zh-CN: "#%{badge} %{color}人偶，%{horizontal}，%{depth}，绑定 %{reference}"
 pose.studio.position.left:
   en: "on the left"
   zh-CN: "画面左侧"
@@ -98,11 +99,11 @@ pose.studio.position.background:
   en: "in the background"
   zh-CN: "背景"
 pose.studio.solve_summary:
-  en: "XPBD {iterations} iterations, {self_collisions} self contacts, {cross_collisions} cross-character contacts, {environment_collisions} ground or prop contacts"
-  zh-CN: "XPBD {iterations} 次迭代，自身碰撞 {self_collisions} 次，跨人偶碰撞 {cross_collisions} 次，地面或道具碰撞 {environment_collisions} 次"
+  en: "XPBD %{iterations} iterations, %{self_collisions} self contacts, %{cross_collisions} cross-character contacts, %{environment_collisions} ground or prop contacts"
+  zh-CN: "XPBD %{iterations} 次迭代，自身碰撞 %{self_collisions} 次，跨人偶碰撞 %{cross_collisions} 次，地面或道具碰撞 %{environment_collisions} 次"
 pose.studio.adopt_success:
-  en: "Pose adopted as {pose}"
-  zh-CN: "姿势已采纳为 {pose}"
+  en: "Pose adopted as %{pose}"
+  zh-CN: "姿势已采纳为 %{pose}"
 pose.studio.color.blue:
   en: "Blue"
   zh-CN: "蓝色"
@@ -125,8 +126,8 @@ pose.studio.section_description:
   en: "Arrange up to four physics mannequins, bind characters, and adopt the pose controls to this image node."
   zh-CN: "摆放最多四具物理人偶，绑定角色，并把姿势控制采纳到该生图节点。"
 pose.studio.display_name:
-  en: "{node} Pose"
-  zh-CN: "{node} 姿势"
+  en: "%{node} Pose"
+  zh-CN: "%{node} 姿势"
 pose.studio.pin_ground:
   en: "Pin to Ground"
   zh-CN: "钉选到地面"
@@ -137,5 +138,5 @@ pose.studio.clear_pin:
   en: "Clear Pin"
   zh-CN: "清除钉选"
 pose.studio.pin_count:
-  en: "{count} pins"
-  zh-CN: "{count} 个钉选"
+  en: "%{count} pins"
+  zh-CN: "%{count} 个钉选"

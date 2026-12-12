@@ -2,6 +2,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use app::AppHandle;
+use app::ContextUsage;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::text::{TextView as StreamingTextView, TextViewMotion};
 use gpui_kit::base::{h_flex, v_flex};
@@ -481,6 +482,37 @@ impl AgentPanel {
 
     pub fn submit_external_prompt(&mut self, prompt: String, cx: &mut Context<Self>) {
         self.send(prompt, Vec::new(), None, cx);
+    }
+
+    pub(crate) fn snapshot_seed_conversation(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.transcript.update(cx, |transcript, cx| {
+            transcript.snapshot_show_conversation(
+                "@{linxiao} 把客栈门口的雨夜镜头写成三格分镜，保持青色布衣和左眉疤。",
+                "已按 @{linxiao} 的默认变体整理雨夜推门分镜。\n\n1. 全景：客栈木门在雨幕里半开，灯笼照亮湿漉漉的石阶。\n\n2. 中景：@{linxiao} 停在门槛外，左眉尾的浅疤被侧光勾出。\n\n3. 近景：手指推开木门，雨珠从袖口滑落。\n\n需要我把这三格写成 `nodes/shot.xml` 的 image-gen 节点吗？",
+                cx,
+            );
+        });
+        self.insert_reference_text("@{linxiao} ", window, cx);
+        self.composer.update(cx, |composer, cx| {
+            composer.set_context_usage(
+                Some(ContextUsage {
+                    tokens: 18_240,
+                    context_window: 200_000,
+                    percent: 9.12,
+                }),
+                cx,
+            );
+            composer.set_running(false, cx);
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn snapshot_conversation_ready(&self, cx: &App) -> bool {
+        self.transcript.read(cx).rows().len() > 1
     }
 
     pub fn refresh_templates(&mut self, cx: &mut Context<Self>) {
