@@ -1405,8 +1405,8 @@ async fn unrelated_snapshot_refresh_keeps_candidates_adoptable() {
     );
     write_text(
         &handle,
-        "entities/unrelated.xml",
-        "<entity id=\"unrelated\" kind=\"prop\" name=\"Unrelated\"><variant id=\"default\" name=\"Base\"><desc /></variant></entity>",
+        "entities/unrelated-prop.xml",
+        "<entity id=\"unrelated-prop\" kind=\"prop\" name=\"Unrelated\"><variant id=\"default\" name=\"Base\"><desc /></variant></entity>",
     )
     .await;
     handle
