@@ -21,7 +21,7 @@ const MAX_GLOBAL_INSTRUCTIONS_BYTES: usize = 8 * 1024;
 const MAX_PROJECT_INSTRUCTIONS_BYTES: usize = 16 * 1024;
 const MAX_MEMORY_DOCUMENT_BYTES: usize = 8 * 1024;
 const MISSING_TOOL_RESULT_TEXT: &str =
-    "工具调用没有保存结果：执行状态未知（可能已中断）。请不要假设该调用成功，也不要自动重试。";
+    "工具调用没有保存结果：执行结果未知（可能已中断）。请不要假设该调用成功，也不要自动重试。";
 
 fn append_unknown_tool_results(messages: &mut Vec<providers::Message>, pending: &mut Vec<String>) {
     for call_id in pending.drain(..) {
