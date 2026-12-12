@@ -1438,7 +1438,7 @@ impl WorkspaceShell {
     pub fn snapshot_fixture_ready(&self, fixture: SnapshotFixture, cx: &App) -> bool {
         match fixture {
             SnapshotFixture::AssistantPanel => self.agent.read(cx).snapshot_conversation_ready(cx),
-            SnapshotFixture::TemplatesPreview => self.template_preview.read(cx).is_ready(),
+            SnapshotFixture::TemplatesPreview => self.template_preview.read(cx).snapshot_ready(),
             SnapshotFixture::CreativeStudioRoughCut
             | SnapshotFixture::CreativeStudioLightbox
             | SnapshotFixture::CreativeStudioMatrixShoot

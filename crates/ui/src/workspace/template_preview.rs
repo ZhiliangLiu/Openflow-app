@@ -62,7 +62,7 @@ impl TemplatePreviewPanel {
         self.focus_handle.clone()
     }
 
-    pub(crate) fn is_ready(&self) -> bool {
+    pub(crate) fn snapshot_ready(&self) -> bool {
         !self.loading && self.document.is_some()
     }
 
