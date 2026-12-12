@@ -153,7 +153,7 @@ impl RollingNumber {
                 }
                 RollingMode::PopIn => (distance, -distance),
             };
-            column = column.child(div().hidden().child("0"));
+            column = column.child(div().invisible().child("0"));
             slot.retarget(next, enter, exit, &frame);
             for (value, pose) in slot.sample(&mut frame) {
                 column = column.child(
@@ -193,7 +193,7 @@ impl RollingNumber {
         )
         .when_some(self.color, |label, color| label.text_color(color))
         .when_some(self.reserve.clone(), |label, reserve| {
-            label.child(div().h_0().hidden().child(reserve))
+            label.child(div().h_0().invisible().child(reserve))
         })
         .child(
             div()
@@ -316,8 +316,22 @@ impl SwapFrame {
             } else {
                 duration
             },
-            enter: motion::easing(MotionEasing::Enter, cx),
-            exit: motion::easing(MotionEasing::Exit, cx),
+            enter: motion::easing(
+                if normal {
+                    MotionEasing::Move
+                } else {
+                    MotionEasing::Enter
+                },
+                cx,
+            ),
+            exit: motion::easing(
+                if normal {
+                    MotionEasing::Move
+                } else {
+                    MotionEasing::Exit
+                },
+                cx,
+            ),
             animating: false,
         }
     }
@@ -636,7 +650,7 @@ mod tests {
             window.simulate_next_frame(cx);
         });
         let initial_bounds = window.debug_bounds("following-control");
-        assert!(initial_bounds.is_some());
+        assert!(initial_bounds.is_some_and(|bounds| bounds.origin.x > px(0.)));
         host.update(window, |host, cx| {
             host.finished = true;
             cx.notify();

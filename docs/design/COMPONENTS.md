@@ -409,7 +409,7 @@ Use for short state labels such as the workspace save indicator and the RunBar p
 | Purpose | Canvas zoom, task and RunBar progress, and quoted costs or counts |
 | API | `RollingNumber::new(id, formatted_text).value(numeric_value).mode(RollingMode::{Odometer, PopIn}).size(size).text_color(color).reserve(widest_text)` |
 | Formatting | Pass formatted display text and the numeric value when available for direction. Each digit uses the JetBrains Mono Metadata role. Slots align from the right and non-digit characters appear directly. |
-| Motion | Odometer rolls changed digits in the direction of the change over `motion.normal`. PopIn uses a short vertical fade over `motion.fast`. New targets start from the sampled visual state. Reduced motion keeps only a fade capped at `motion.fast`. |
+| Motion | Odometer rolls changed digits in the direction of the change over `motion.normal` on `easing_move`. PopIn uses a short vertical fade over `motion.fast`. New targets start from the sampled visual state. Reduced motion keeps only a fade capped at `motion.fast`, and an unfocused window settles on the target without scheduling frames. |
 | Width | Reserve a representative maximum for bounded values such as a percentage. The visible number stays aligned to the right edge of the slot. |
 
 #### CountBadge

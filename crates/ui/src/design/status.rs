@@ -209,7 +209,7 @@ impl TextStateSwap {
             self.alternatives
                 .iter()
                 .chain(std::iter::once(&self.text))
-                .map(|text| div().h_0().hidden().child(text.clone())),
+                .map(|text| div().h_0().invisible().child(text.clone())),
         )
         .children(layers.into_iter().map(|(text, pose)| {
             div()
