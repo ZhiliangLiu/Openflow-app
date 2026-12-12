@@ -441,7 +441,7 @@ async fn matrix_shoot_dispatches_unique_batches_and_settles_actual_cost() {
     assert!(dispatched.created_nodes[0].starts_with("shot_01_m1_"));
     assert!(dispatched.created_nodes[1].starts_with("shot_01_m2_"));
     assert_eq!(dispatched.total_estimated_cost_cents, 300);
-    assert_eq!(dispatched.generation_error, None);
+    assert!(dispatched.generation_error.is_none());
     assert!(dispatched.receipt.can_undo());
     assert_eq!(provider.generate_calls(), 2);
 

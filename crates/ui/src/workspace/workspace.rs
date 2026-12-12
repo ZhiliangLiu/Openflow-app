@@ -2893,6 +2893,7 @@ impl WorkspaceShell {
                     match handle.dispatch_matrix_shoot(&spec, true).await {
                         Ok(result) => {
                             let ledger = handle.load_budget_ledger().ok();
+                            let generation_error = result.generation_error.clone();
                             if let Err(error) = this.update(cx, |workspace, cx| {
                                 if workspace.creative_studio_generation != generation
                                     || workspace.active_project_key != expected_project
@@ -2912,6 +2913,13 @@ impl WorkspaceShell {
                                         };
                                     cx.notify();
                                 });
+                                if let Some(error) = generation_error {
+                                    ErrorCenter::report(
+                                        "creative_studio.matrix_generation",
+                                        error,
+                                        cx,
+                                    );
+                                }
                             }) {
                                 logging::warn!(
                                     reason = ?error,

@@ -72,7 +72,7 @@ pub struct MatrixShootDispatchResult {
     pub created_nodes: Vec<String>,
     pub batch_id: String,
     pub total_estimated_cost_cents: u64,
-    pub generation_error: Option<String>,
+    pub generation_error: Option<AppError>,
     pub receipt: TransactionReceipt,
 }
 
@@ -747,8 +747,11 @@ impl AppHandle {
             else {
                 continue;
             };
-            launched_nodes.push(node_id.clone());
             let disposition = outcome.disposition();
+            if !attempted_generation(disposition) {
+                continue;
+            }
+            launched_nodes.push(node_id.clone());
             if !charges_provider(disposition) {
                 continue;
             }
@@ -886,7 +889,7 @@ impl AppHandle {
                         created_nodes,
                         batch_id,
                         receipt,
-                        error.code().as_str(),
+                        error,
                     ));
                 }
             },
@@ -895,7 +898,7 @@ impl AppHandle {
                     created_nodes,
                     batch_id,
                     receipt,
-                    error.code().as_str(),
+                    error,
                 ));
             }
         };
@@ -928,7 +931,7 @@ impl AppHandle {
                     created_nodes,
                     batch_id,
                     receipt,
-                    error.code().as_str(),
+                    error,
                 ));
             }
             let run_summary = match self
@@ -938,12 +941,18 @@ impl AppHandle {
             {
                 Ok(summary) => summary,
                 Err(error) => {
-                    self.release_budget_batch(batch_id.clone()).await?;
+                    if let Err(release_error) = self.release_budget_batch(batch_id.clone()).await {
+                        logging::warn!(
+                            state = "degraded",
+                            reason = ?release_error,
+                            "matrix shoot budget reservation release failed"
+                        );
+                    }
                     return Ok(matrix_dispatch_without_generation(
                         created_nodes,
                         batch_id,
                         receipt,
-                        error.code().as_str(),
+                        error,
                     ));
                 }
             };
@@ -980,7 +989,7 @@ impl AppHandle {
                 settled_cost_cents = settled_cost_cents.saturating_add(reservation.cost_cents);
             }
             let generation_error = (!produced && !reservations.is_empty())
-                .then(|| "creative.matrix.generation_failed".to_owned());
+                .then(|| app_error("creative.matrix.generation_failed"));
             let _ledger = self.settle_budget_batch(batch_id.clone(), settled).await?;
             return Ok(MatrixShootDispatchResult {
                 created_nodes,
@@ -1158,17 +1167,27 @@ fn charges_provider(disposition: RunDisposition) -> bool {
     )
 }
 
+fn attempted_generation(disposition: RunDisposition) -> bool {
+    matches!(
+        disposition,
+        RunDisposition::Adopted
+            | RunDisposition::Ready
+            | RunDisposition::Failed
+            | RunDisposition::ResultUnknown
+    )
+}
+
 fn matrix_dispatch_without_generation(
     created_nodes: Vec<String>,
     batch_id: String,
     receipt: TransactionReceipt,
-    generation_error: &str,
+    generation_error: AppError,
 ) -> MatrixShootDispatchResult {
     MatrixShootDispatchResult {
         created_nodes,
         batch_id,
         total_estimated_cost_cents: 0,
-        generation_error: Some(generation_error.to_owned()),
+        generation_error: Some(generation_error),
         receipt,
     }
 }
@@ -1218,7 +1237,7 @@ async fn discard_preview_temp(workspace: &Workspace, relative: &str) {
     };
     match workspace.prepare_deletion(&path, false).await {
         Ok(target) => {
-            if let Err(error) = workspace.remove(target).await {
+            if let Err(error) = workspace.remove(target.confirmed_by_user()).await {
                 logging::warn!(
                     state = "degraded",
                     reason = ?error,

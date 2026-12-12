@@ -320,3 +320,6 @@ error.app.migration_incomplete:
 error.app.migration_adoption_invalid:
   en: 'An adopted output does not map to an existing generation node or imported file.'
   zh-CN: '一个采纳的输出没有对应到现有的生成节点或已导入的文件。'
+error.creative.matrix.generation_failed:
+  en: 'The variant nodes were created, but no generation finished. Run them from the canvas or undo the shoot.'
+  zh-CN: '变体节点已创建，但没有任何生成完成。请从画布运行它们，或撤销本次试拍。'
