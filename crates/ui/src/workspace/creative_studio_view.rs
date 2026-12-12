@@ -1721,11 +1721,12 @@ impl CreativeStudioPanel {
                     )
                     .cell(
                         h_flex()
+                            .w_full()
                             .min_w_0()
                             .items_center()
                             .gap(space.control_gap)
                             .child(typography(
-                                div().truncate().child(model_label),
+                                div().flex_1().min_w_0().truncate().child(model_label),
                                 TypographyRole::Body,
                                 ControlSize::Small,
                                 cx,
