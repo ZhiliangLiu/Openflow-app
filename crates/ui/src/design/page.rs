@@ -161,7 +161,7 @@ impl PageScaffold {
                 .w_full()
                 .min_w_0()
                 .gap(theme.style.space.control_gap)
-                .children(back)
+                .children(back.map(|back| h_flex().items_center().child(back)))
                 .when(
                     title.is_some() || count.is_some() || actions.is_some(),
                     |header| {
