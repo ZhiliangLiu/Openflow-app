@@ -24,9 +24,10 @@ use crate::design::media::frame::{MediaFit, MediaFrame, MediaItem, MediaSource, 
 use crate::design::toast::Toast;
 use crate::design::{
     EmptyState, EmptyStateVariant, Field, HoldToConfirmButton, InlineAlert, MentionAcceptance,
-    MentionPicker, MentionState, ScrollRegion, SearchField, StatusBadge, StatusTone, Surface,
-    SurfaceVariant, action_button, apply_mention, check_menu_item, diagnostic_message, icon_button,
-    input_style, reference_addresses, reference_catalog_for, tab_style, textarea_style, typography,
+    MentionPicker, MentionState, ReferenceDetails, ReferenceDetailsEvent, ScrollRegion,
+    SearchField, StatusBadge, StatusTone, Surface, SurfaceVariant, action_button, apply_mention,
+    check_menu_item, diagnostic_message, icon_button, input_style, reference_addresses,
+    reference_at_offset, reference_catalog_for, tab_style, textarea_style, typography,
 };
 use crate::state::{AppState, ErrorCenter};
 use crate::workspace::pose_studio::PoseStudioPanel;
@@ -43,6 +44,7 @@ const MEDIA_THUMBNAIL_ASPECT: f32 = 1.4;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SemanticInspectorEvent {
     SendToAssistant { reference: String },
+    JumpToReference { source: String },
 }
 
 enum PendingEdit {
@@ -142,6 +144,7 @@ pub struct SemanticInspector {
     prompt_mention: MentionState,
     prompt_editor: Option<Entity<RichTextEditor>>,
     prompt_subscription: Option<Subscription>,
+    reference_details: Entity<ReferenceDetails>,
     generation_node: Option<String>,
     generation_recipe: Option<GenerationRecipe>,
     generation_preview: Option<GenerationPreview>,
@@ -182,6 +185,26 @@ pub struct SemanticInspector {
 
 impl SemanticInspector {
     pub fn new(app_state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let reference_details = cx.new(|cx| ReferenceDetails::new(app_state.clone(), cx));
+        let reference_details_subscription = cx.subscribe_in(
+            &reference_details,
+            window,
+            |inspector, _, event: &ReferenceDetailsEvent, window, cx| match event {
+                ReferenceDetailsEvent::Jump { source } => {
+                    inspector.jump_from_details(source.clone(), window, cx);
+                }
+                ReferenceDetailsEvent::Dismissed {
+                    source,
+                    restore_focus: true,
+                } => {
+                    inspector.restore_reference_focus(source.clone(), window, cx);
+                }
+                ReferenceDetailsEvent::Dismissed {
+                    restore_focus: false,
+                    ..
+                } => {}
+            },
+        );
         let name_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder(t!("workspace.inspector.name").into_owned())
         });
@@ -349,6 +372,7 @@ impl SemanticInspector {
             prompt_mention: MentionState::default(),
             prompt_editor: None,
             prompt_subscription: None,
+            reference_details,
             generation_node: None,
             generation_recipe: None,
             generation_preview: None,
@@ -396,6 +420,7 @@ impl SemanticInspector {
                 params_subscription,
                 state_subscription,
                 observed,
+                reference_details_subscription,
             ],
         }
     }
@@ -426,7 +451,7 @@ impl SemanticInspector {
             .app_state
             .read(cx)
             .semantic_snapshot()
-            .and_then(|snapshot| default_variant(snapshot, &address));
+            .and_then(|snapshot| variant_selection(snapshot, &address));
         self.pending_selection = None;
         if self.pose_studio_target.as_deref() != Some(address.as_str()) {
             self.pose_studio = None;
@@ -514,6 +539,10 @@ impl SemanticInspector {
 
     pub fn selected_address(&self) -> Option<&str> {
         self.selected.as_deref()
+    }
+
+    pub fn selected_variant(&self) -> Option<&str> {
+        self.selected_variant.as_deref()
     }
 
     pub fn focus_name(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1957,6 +1986,16 @@ fn default_variant(snapshot: &app::SemanticSnapshot, address: &str) -> Option<St
         .map(|(variant, _)| variant)
 }
 
+fn variant_selection(snapshot: &app::SemanticSnapshot, address: &str) -> Option<String> {
+    match snapshot.row(address) {
+        Some(row) if row.category() == app::SymbolCategory::Variant => row
+            .members()
+            .first()
+            .map(|variant| variant.as_str().to_owned()),
+        Some(_) | None => default_variant(snapshot, address),
+    }
+}
+
 fn variant_exists(snapshot: &app::SemanticSnapshot, address: &str, variant: &str) -> bool {
     variants(snapshot, address)
         .iter()
@@ -3075,16 +3114,21 @@ impl Render for SemanticInspector {
                 .xsmall()
                 .into_any_element()
             });
-        ScrollRegion::new("semantic-inspector-scroll")
+        v_flex()
+            .size_full()
+            .min_h_0()
             .child(
-                v_flex()
-                    .id("semantic-inspector")
-                    .test_support()
-                    .w_full()
-                    .min_w_0()
-                    .p(theme.style.space.panel_padding)
-                    .child(inspector),
+                ScrollRegion::new("semantic-inspector-scroll").child(
+                    v_flex()
+                        .id("semantic-inspector")
+                        .test_support()
+                        .w_full()
+                        .min_w_0()
+                        .p(theme.style.space.panel_padding)
+                        .child(inspector),
+                ),
             )
+            .child(self.reference_details.clone())
             .into_any_element()
     }
 }
@@ -3117,6 +3161,8 @@ impl SemanticInspector {
         let node_changed = self.generation_node.as_deref() != Some(address);
         if node_changed {
             self.prompt_mention.clear();
+            self.reference_details
+                .update(cx, |details, cx| details.close(cx));
             self.generation_preview = None;
             self.incompatible_params.clear();
             self.generation_error = None;
@@ -3132,18 +3178,33 @@ impl SemanticInspector {
                     return;
                 }
             };
-            let panel = cx.weak_entity();
-            self.prompt_subscription =
-                Some(cx.subscribe(&editor, move |_, _, event: &EditorEvent, cx| {
-                    if matches!(event, EditorEvent::Changed)
-                        && let Some(panel) = panel.upgrade()
-                    {
-                        panel.update(cx, |inspector, cx| {
-                            inspector.refresh_prompt_mention(cx);
-                            cx.notify();
+            self.prompt_subscription = Some(cx.subscribe_in(
+                &editor,
+                window,
+                |inspector, editor, event: &EditorEvent, window, cx| match event {
+                    EditorEvent::Changed => {
+                        let panel = cx.weak_entity();
+                        cx.defer(move |cx| {
+                            if let Some(panel) = panel.upgrade() {
+                                panel.update(cx, |inspector, cx| {
+                                    inspector.refresh_prompt_mention(cx);
+                                    cx.notify();
+                                });
+                            }
                         });
                     }
-                }));
+                    EditorEvent::ReferenceActivated(source) => {
+                        inspector.open_reference_details(editor, source.clone(), window, cx);
+                    }
+                    EditorEvent::ReferenceJumpRequested(source) => {
+                        inspector.jump_from_chip(editor, source.clone(), window, cx);
+                    }
+                    EditorEvent::LinkActivated(_)
+                    | EditorEvent::ImageRequested(_)
+                    | EditorEvent::PasteRequested { .. } => {}
+                    _ => {}
+                },
+            ));
             self.prompt_editor = Some(editor);
         } else if let Some(editor) = self.prompt_editor.clone() {
             let focused = editor.read(cx).focus_handle(cx).is_focused(window);
@@ -3654,6 +3715,76 @@ impl SemanticInspector {
         cx.notify();
     }
 
+    fn open_reference_details(
+        &mut self,
+        editor: &Entity<RichTextEditor>,
+        source: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if editor.read(cx).is_composing() {
+            return;
+        }
+        let anchor = editor
+            .read(cx)
+            .reference_anchor(&source)
+            .unwrap_or_else(|| point(px(16.), px(16.)));
+        self.reference_details.update(cx, |details, cx| {
+            details.open(source, anchor, window, cx);
+        });
+    }
+
+    fn jump_from_chip(
+        &mut self,
+        editor: &Entity<RichTextEditor>,
+        source: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if editor.read(cx).is_composing() {
+            return;
+        }
+        let resolution = self
+            .app_state
+            .read(cx)
+            .semantic_snapshot()
+            .map(|snapshot| snapshot.resolve_reference(&source));
+        if resolution.as_ref().is_some_and(|result| result.is_ok()) {
+            self.jump_from_details(source, window, cx);
+            return;
+        }
+        self.open_reference_details(editor, source, window, cx);
+    }
+
+    fn jump_from_details(&mut self, source: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self
+            .prompt_editor
+            .as_ref()
+            .is_some_and(|editor| editor.read(cx).is_composing())
+        {
+            return;
+        }
+        self.apply_generation_edits(window, cx);
+        self.reference_details
+            .update(cx, |details, cx| details.close(cx));
+        self.restore_reference_focus(source.clone(), window, cx);
+        cx.emit(SemanticInspectorEvent::JumpToReference { source });
+    }
+
+    fn restore_reference_focus(
+        &mut self,
+        source: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(editor) = self.prompt_editor.clone() else {
+            return;
+        };
+        editor.update(cx, |editor, cx| {
+            editor.focus_reference(&source, window, cx);
+        });
+    }
+
     fn handle_prompt_key(
         &mut self,
         event: &KeyDownEvent,
@@ -3718,6 +3849,25 @@ fn generation_error_text(error: &app::AppError) -> SharedString {
     }
 }
 
+fn diagnostic_reference(
+    snapshot: &app::SemanticSnapshot,
+    row: &app::SymbolRow,
+    diagnostic: &app::Diagnostic,
+) -> Option<String> {
+    let prompt_range = row.generation_prompt_range()?;
+    if diagnostic.range().start > prompt_range.end {
+        return None;
+    }
+    let offset = diagnostic.range().start.checked_sub(prompt_range.start)?;
+    let text = snapshot.text(row.file())?;
+    let prompt = text.get(prompt_range.clone())?;
+    let source = reference_at_offset(prompt, offset)?;
+    snapshot
+        .resolve_reference(&source)
+        .is_ok()
+        .then_some(source)
+}
+
 impl SemanticInspector {
     fn generation_form(
         &self,
@@ -3771,6 +3921,10 @@ impl SemanticInspector {
         let incompatible = self.incompatible_params.iter().cloned().collect::<Vec<_>>();
         let preview = self.generation_preview.as_ref().map(|preview| {
             let diagnostics = preview.diagnostics().to_vec();
+            let jump_sources = diagnostics
+                .iter()
+                .map(|diagnostic| diagnostic_reference(snapshot, row, diagnostic))
+                .collect::<Vec<_>>();
             v_flex()
                 .w_full()
                 .min_w_0()
@@ -3829,27 +3983,49 @@ impl SemanticInspector {
                         )
                     },
                 )
-                .children(diagnostics.iter().map(|diagnostic| {
-                    let detail = diagnostic
-                        .expected()
-                        .map(str::to_owned)
-                        .or_else(|| diagnostic.field().map(str::to_owned));
-                    InlineAlert::new(
-                        SharedString::from(format!(
-                            "generation-preview-{}-{}",
-                            diagnostic.code().as_str(),
-                            diagnostic.range().start
-                        )),
-                        diagnostic_message(diagnostic.code().as_str()),
-                    )
-                    .tone(if diagnostic.has_error() {
-                        StatusTone::Danger
-                    } else {
-                        StatusTone::Warning
-                    })
-                    .when_some(detail, |alert, detail| alert.detail(detail))
-                    .into_any_element()
-                }))
+                .children(
+                    diagnostics
+                        .iter()
+                        .zip(jump_sources)
+                        .map(|(diagnostic, jump_source)| {
+                            let detail = diagnostic
+                                .expected()
+                                .map(str::to_owned)
+                                .or_else(|| diagnostic.field().map(str::to_owned));
+                            let diagnostic_id = SharedString::from(format!(
+                                "generation-preview-{}-{}",
+                                diagnostic.code().as_str(),
+                                diagnostic.range().start
+                            ));
+                            InlineAlert::new(
+                                diagnostic_id.clone(),
+                                diagnostic_message(diagnostic.code().as_str()),
+                            )
+                            .tone(if diagnostic.has_error() {
+                                StatusTone::Danger
+                            } else {
+                                StatusTone::Warning
+                            })
+                            .when_some(detail, |alert, detail| alert.detail(detail))
+                            .when_some(jump_source, |alert, source| {
+                                alert.action(
+                                    action_button(
+                                        SharedString::from(format!("{diagnostic_id}-jump")),
+                                        true,
+                                        cx,
+                                    )
+                                    .xsmall()
+                                    .label(t!("doc.reference.jump"))
+                                    .on_click(cx.listener(
+                                        move |inspector, _, window, cx| {
+                                            inspector.jump_from_details(source.clone(), window, cx);
+                                        },
+                                    )),
+                                )
+                            })
+                            .into_any_element()
+                        }),
+                )
                 .when_some(
                     match preview {
                         GenerationPreview::Ready { slots, .. } => {

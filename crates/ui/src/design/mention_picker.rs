@@ -486,7 +486,7 @@ fn invalid_reference_label(address: &str) -> String {
     t!("doc.reference.invalid", address = address).into_owned()
 }
 
-fn selector_label_text(label: SelectorLabel) -> String {
+pub(crate) fn selector_label_text(label: SelectorLabel) -> String {
     match label {
         SelectorLabel::Name => t!("doc.reference.selector.name").into_owned(),
         SelectorLabel::Summary => t!("doc.reference.selector.summary").into_owned(),
@@ -933,6 +933,17 @@ pub fn reference_addresses(source: &str) -> Vec<String> {
         .collect()
 }
 
+pub fn reference_at_offset(source: &str, offset: usize) -> Option<String> {
+    let range = 0..source.len();
+    project_model::scan_references(source, std::slice::from_ref(&range))
+        .find(|reference| {
+            let span = reference.span();
+            (span.start <= offset && offset < span.end)
+                || (offset == span.end && span.start == span.end)
+        })
+        .map(|reference| reference.text().to_owned())
+}
+
 pub fn reference_source_address(source: &str) -> Option<&str> {
     source
         .strip_prefix("@{")
@@ -1045,6 +1056,7 @@ mod tests {
     use super::{
         MentionAcceptance, MentionCandidate, MentionCandidateKind, MentionState, candidate_badge,
         candidate_group_label, diagnostic_key, diagnostic_message, reference_addresses,
+        reference_at_offset,
     };
     use project_model::SymbolCategory;
     use rust_i18n::t;
@@ -1149,6 +1161,22 @@ mod tests {
             reference_addresses("甲 @{linxiao} 乙 @{lin"),
             vec!["@{linxiao}".to_owned(), "@{lin".to_owned()]
         );
+    }
+
+    #[test]
+    fn reference_offsets_are_byte_positions_in_unicode_sources() {
+        let source = "甲 @{linxiao} 乙";
+        let start = source.find("@{").expect("reference start");
+        assert_eq!(
+            reference_at_offset(source, start).as_deref(),
+            Some("@{linxiao}")
+        );
+        assert_eq!(
+            reference_at_offset(source, start + 4).as_deref(),
+            Some("@{linxiao}")
+        );
+        assert!(reference_at_offset(source, start + 10).is_none());
+        assert!(reference_at_offset("", 0).is_none());
     }
 
     #[test]

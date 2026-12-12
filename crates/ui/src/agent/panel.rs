@@ -22,8 +22,9 @@ use crate::design::brand::BrandBackdrop;
 use crate::design::icons::{Concept, concept, status};
 use crate::design::media::cache::{ThumbnailCache, ThumbnailRequest};
 use crate::design::{
-    AppMenu, AppMenuItem, Disclosure, InlineAlert, StageProgress, StatusTone, Surface,
-    SurfaceVariant, action_button, diagnostic_message, icon_button, reference_chips, typography,
+    AppMenu, AppMenuItem, Disclosure, InlineAlert, ReferenceDetails, ReferenceDetailsEvent,
+    StageProgress, StatusTone, Surface, SurfaceVariant, action_button, diagnostic_message,
+    icon_button, reference_chips, typography,
 };
 use crate::i18n::localize_error;
 use crate::motion::MotionEasing;
@@ -53,6 +54,17 @@ impl LocateMention {
 
 impl EventEmitter<LocateMention> for AgentPanel {}
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LocateReference(String);
+
+impl LocateReference {
+    pub fn source(&self) -> &str {
+        &self.0
+    }
+}
+
+impl EventEmitter<LocateReference> for AgentPanel {}
+
 struct ChatError {
     error: app::AppError,
     retry_remaining: Option<u64>,
@@ -62,6 +74,7 @@ pub struct AgentPanel {
     app_state: Entity<AppState>,
     transcript: Entity<TranscriptModel>,
     composer: Entity<Composer>,
+    reference_details: Entity<ReferenceDetails>,
     thumbnails: Entity<ThumbnailCache>,
     approvals: Vec<app::PendingApproval>,
     default_selection: Option<app::ModelSelection>,
@@ -89,6 +102,7 @@ impl AgentPanel {
     ) -> Self {
         let transcript = cx.new(|cx| TranscriptModel::new(counters, cx));
         let composer = cx.new(|cx| Composer::new(window, cx));
+        let reference_details = cx.new(|cx| ReferenceDetails::new(app_state.clone(), cx));
         let handle = app_state.read(cx).handle().clone();
         let thumbnails = cx.new(|cx| ThumbnailCache::new(handle, MESSAGE_IMAGE_CACHE_BYTES, cx));
         let approvals = app_state.read(cx).approvals().to_vec();
@@ -96,6 +110,7 @@ impl AgentPanel {
             app_state: app_state.clone(),
             transcript,
             composer: composer.clone(),
+            reference_details,
             thumbnails: thumbnails.clone(),
             approvals,
             default_selection: None,
@@ -148,9 +163,10 @@ impl AgentPanel {
                 },
             );
         panel._subscriptions.push(state_subscription);
-        let composer_subscription = cx.subscribe(
+        let composer_subscription = cx.subscribe_in(
             &composer,
-            |this, _, event: &ComposerEvent, cx| match event {
+            window,
+            |this, _, event: &ComposerEvent, window, cx| match event {
                 ComposerEvent::Send {
                     text,
                     mentions,
@@ -179,9 +195,35 @@ impl AgentPanel {
                 } => {
                     this.query_mentions(*request_id, scope.clone(), text.clone(), cx);
                 }
+                ComposerEvent::ReferenceActivated(source) => {
+                    this.open_reference_details(source.clone(), window, cx);
+                }
+                ComposerEvent::ReferenceJumpRequested(source) => {
+                    this.jump_from_chip(source.clone(), window, cx);
+                }
             },
         );
         panel._subscriptions.push(composer_subscription);
+        let details_subscription = cx.subscribe_in(
+            &panel.reference_details,
+            window,
+            |panel, _, event: &ReferenceDetailsEvent, window, cx| match event {
+                ReferenceDetailsEvent::Jump { source } => {
+                    panel.jump_from_details(source.clone(), window, cx);
+                }
+                ReferenceDetailsEvent::Dismissed {
+                    source,
+                    restore_focus: true,
+                } => {
+                    panel.restore_reference_focus(source.clone(), window, cx);
+                }
+                ReferenceDetailsEvent::Dismissed {
+                    restore_focus: false,
+                    ..
+                } => {}
+            },
+        );
+        panel._subscriptions.push(details_subscription);
         let thumbnails_subscription = cx.observe(&thumbnails, |_, _, cx| cx.notify());
         panel._subscriptions.push(thumbnails_subscription);
         let activation_subscription = cx.observe_window_activation(window, |_, _, cx| cx.notify());
@@ -566,6 +608,67 @@ impl AgentPanel {
 
     fn locate_mention(&mut self, mention: app::AgentMention, cx: &mut Context<Self>) {
         cx.emit(LocateMention(mention));
+    }
+
+    fn open_reference_details(
+        &mut self,
+        source: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(editor) = self.composer.read(cx).input().cloned() else {
+            return;
+        };
+        if editor.read(cx).is_composing() {
+            return;
+        }
+        let anchor = editor
+            .read(cx)
+            .reference_anchor(&source)
+            .unwrap_or_else(|| point(px(16.), px(16.)));
+        self.reference_details.update(cx, |details, cx| {
+            details.open(source, anchor, window, cx);
+        });
+    }
+
+    fn jump_from_chip(&mut self, source: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = self.composer.read(cx).input().cloned() else {
+            return;
+        };
+        if editor.read(cx).is_composing() {
+            return;
+        }
+        let resolution = self
+            .app_state
+            .read(cx)
+            .semantic_snapshot()
+            .map(|snapshot| snapshot.resolve_reference(&source));
+        if resolution.as_ref().is_some_and(|result| result.is_ok()) {
+            self.jump_from_details(source, window, cx);
+            return;
+        }
+        self.open_reference_details(source, window, cx);
+    }
+
+    fn jump_from_details(&mut self, source: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.reference_details
+            .update(cx, |details, cx| details.close(cx));
+        self.restore_reference_focus(source.clone(), window, cx);
+        cx.emit(LocateReference(source));
+    }
+
+    fn restore_reference_focus(
+        &mut self,
+        source: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(editor) = self.composer.read(cx).input().cloned() else {
+            return;
+        };
+        editor.update(cx, |editor, cx| {
+            editor.focus_reference(&source, window, cx);
+        });
     }
 
     fn send(
@@ -1483,6 +1586,7 @@ impl Render for AgentPanel {
             })
             .children(error)
             .child(self.composer.clone())
+            .child(self.reference_details.clone())
     }
 }
 
