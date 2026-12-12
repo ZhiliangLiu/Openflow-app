@@ -633,4 +633,41 @@ mod tests {
             );
         });
     }
+
+    #[gpui_kit::test]
+    fn nav_section_indicator_settles_on_the_target_row_within_a_section(cx: &mut TestAppContext) {
+        const SETTLE_STEPS: usize = 6;
+        let theme = theme();
+        let settle_step = theme.style.motion.slow;
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::install(theme, cx);
+            set_reduce_motion_preference(ReduceMotionPreference::Allow, cx);
+        });
+        let (sidebar, window) = cx.add_window_view(|_, _| SidebarHost { selected: "home" });
+        let main_indicator = ElementId::from((ElementId::from("main"), "nav-indicator"));
+        window.update(|window, _| window.activate_window());
+        window.run_until_parked();
+        window.update(|window, cx| {
+            window.render_frame(cx);
+        });
+        window.update(|window, cx| {
+            sidebar.update(cx, |sidebar, cx| {
+                sidebar.selected = "projects";
+                cx.notify();
+            });
+            window.render_frame(cx);
+        });
+        for _ in 0..SETTLE_STEPS {
+            window.cx.background_executor.advance_clock(settle_step);
+            window.run_until_parked();
+            window.update(|window, cx| window.render_frame(cx));
+        }
+        window.update(|window, _| {
+            assert_eq!(
+                window.find(main_indicator).bounds().origin.y,
+                window.find("projects").bounds().origin.y
+            );
+        });
+    }
 }
