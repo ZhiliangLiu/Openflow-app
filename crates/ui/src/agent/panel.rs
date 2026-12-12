@@ -2027,6 +2027,7 @@ mod tests {
 
     fn panel_environment() -> (PanelEnvironment, tempfile::TempDir) {
         let runtime = start_runtime();
+        crate::state::runtime::install(runtime.handle().clone());
         let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
         let handle = harness.handle();
         let directory = create_project(&handle, &runtime, "Agent");
