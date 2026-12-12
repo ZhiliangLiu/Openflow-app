@@ -4918,7 +4918,7 @@ mod tests {
         let handle = harness.handle();
         let asset_view: Rc<RefCell<Option<Entity<AssetLibraryView>>>> = Rc::new(RefCell::new(None));
         let captured_view = asset_view.clone();
-        let (_, mut window) = cx.add_window_view(move |window, cx| {
+        let (_, window) = cx.add_window_view(move |window, cx| {
             let state = cx.new(|cx| AppState::new(handle.clone(), cx));
             let preferences = cx.new(|cx| UiPreferences::new(handle.clone(), None, cx));
             let view = cx.new(|cx| AssetLibraryView::new_page(state, preferences, window, cx));
@@ -4989,7 +4989,7 @@ mod tests {
         assert_eq!(window.update(|_, cx| view.read(cx).selected.len()), 2);
 
         window.update(|window, cx| window.click("assets-bulk-delete", cx));
-        wait_for_dialog(&runtime, &mut window);
+        wait_for_dialog(&runtime, window);
         assert!(window.update(|window, cx| window.has_active_dialog(cx)));
         assert!(assets_directory.join("one.txt").exists());
         window.update(|window, cx| window.click("asset-bulk-delete-cancel", cx));
@@ -4998,7 +4998,7 @@ mod tests {
         assert!(assets_directory.join("two.txt").exists());
 
         window.update(|window, cx| window.click("assets-bulk-delete", cx));
-        wait_for_dialog(&runtime, &mut window);
+        wait_for_dialog(&runtime, window);
         window.update(|window, cx| window.click("assets-bulk-delete-hold", cx));
         assert!(assets_directory.join("one.txt").exists());
         assert!(assets_directory.join("two.txt").exists());
@@ -5022,7 +5022,7 @@ mod tests {
             view.update(cx, |view, cx| view.open_details(window, cx));
         });
         window.update(|window, cx| window.click("assets-detail-delete", cx));
-        wait_for_dialog(&runtime, &mut window);
+        wait_for_dialog(&runtime, window);
         assert!(window.update(|window, cx| window.has_active_dialog(cx)));
         window.update(|window, cx| window.click("asset-delete-cancel", cx));
         assert!(!window.update(|window, cx| window.has_active_dialog(cx)));
@@ -5054,7 +5054,7 @@ mod tests {
             "both files selected for the bulk hold"
         );
         window.update(|window, cx| window.click("assets-bulk-delete", cx));
-        wait_for_dialog(&runtime, &mut window);
+        wait_for_dialog(&runtime, window);
         window.run_until_parked();
         window
             .background_executor
@@ -5123,7 +5123,7 @@ mod tests {
         let asset_view: Rc<RefCell<Option<Entity<AssetLibraryView>>>> = Rc::new(RefCell::new(None));
         let captured_view = asset_view.clone();
         let view_handle = handle.clone();
-        let (_, mut window) = cx.add_window_view(move |window, cx| {
+        let (_, window) = cx.add_window_view(move |window, cx| {
             let state = cx.new(|cx| AppState::new(view_handle.clone(), cx));
             let preferences = cx.new(|cx| UiPreferences::new(view_handle.clone(), None, cx));
             let view = cx.new(|cx| AssetLibraryView::new_page(state, preferences, window, cx));
@@ -5166,7 +5166,7 @@ mod tests {
             view.update(cx, |view, cx| view.open_details(window, cx));
         });
         window.update(|window, cx| window.click("assets-detail-delete", cx));
-        wait_for_dialog(&runtime, &mut window);
+        wait_for_dialog(&runtime, window);
         std::fs::write(
             directory.path().join("media/imports/one.txt"),
             b"replaced identity",

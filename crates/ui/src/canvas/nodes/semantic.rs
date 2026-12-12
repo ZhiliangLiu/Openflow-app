@@ -2673,8 +2673,8 @@ impl SemanticCanvasPanel {
         let project = self.project_identity(cx);
         cx.spawn_in(window, async move |this, cx| {
             let result = actions.unmount(&nodes, revision).await;
-            if let Some(this) = this.upgrade() {
-                if let Err(error) = this.update_in(cx, |panel, window, cx| {
+            if let Some(this) = this.upgrade()
+                && let Err(error) = this.update_in(cx, |panel, window, cx| {
                     if panel.project_identity(cx) != project {
                         return;
                     }
@@ -2703,9 +2703,9 @@ impl SemanticCanvasPanel {
                             }
                         }
                     }
-                }) {
-                    logging::debug!(reason = ?error, "canvas window released before unmount completed");
-                }
+                })
+            {
+                logging::debug!(reason = ?error, "canvas window released before unmount completed");
             }
         })
         .detach();
@@ -4316,7 +4316,7 @@ mod tests {
                 .projection()
                 .cards()
                 .iter()
-                .filter(|card| card.title().to_string() == "keep this")
+                .filter(|card| card.title() == "keep this")
                 .count()
         });
         assert_eq!(notes, 2, "the pasted note lost its text");

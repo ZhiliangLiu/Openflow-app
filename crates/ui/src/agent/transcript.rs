@@ -1025,7 +1025,7 @@ mod tests {
                 model.append_active_text("first chunk", cx);
                 let first = entrances(model);
                 assert_eq!(first.len(), 1);
-                assert!(first.first().is_some());
+                assert!(!first.is_empty());
                 model.append_active_text(" grows", cx);
                 model.append_active_text(" more", cx);
                 assert_eq!(entrances(model), first);

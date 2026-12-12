@@ -425,7 +425,7 @@ impl PoseStudioState {
         self.latest_sequence = sequence;
         self.latest_projection = projection;
         self.latest_prompt = Some(prompt);
-        std::mem::replace(&mut self.latest_render, Some(image))
+        self.latest_render.replace(image)
     }
 
     fn take_latest_render(&mut self) -> Option<Arc<RenderImage>> {
@@ -1770,7 +1770,7 @@ fn subject_color(rgb: [u8; 3]) -> Rgba {
 fn preview_frame_to_render_image(frame: &PreviewFrame) -> Option<Arc<RenderImage>> {
     let size = frame.size();
     let mut bgra = frame.rgba8().to_vec();
-    for pixel in bgra.chunks_exact_mut(4) {
+    for pixel in bgra.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
     }
     let buffer = RgbaImage::from_raw(size.width(), size.height(), bgra)?;
