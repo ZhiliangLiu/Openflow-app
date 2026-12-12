@@ -218,9 +218,9 @@ Each component lists the tokens it reads, its states and motion, and the existin
 | Item | Content |
 | --- | --- |
 | Purpose | Side panels manually opened under Compact after being collapsed to yield, and the asset details column |
-| API | `OverlayPanel::new(id, side: Side).width(px).present(bool).on_dismiss(…).child(…)` |
-| Tokens | `surface.panel`, `Elevation::Popover`, `floating_shadow()`; enter with `motion.normal` and `easing_enter`, exit with `motion.fast` and `easing_exit`; displacement uses `distance_medium` |
-| Behavior | Reversals continue from the sampled offset and opacity. Reduced motion applies the offset immediately and caps the fade at `motion.fast`. The caller keeps the departing content until the exit finishes. |
+| API | `OverlayPanel::new(id, side: Side).width(px).present(bool).header(OverlayHeader::{Close, Title(title), None}).header_meta(…).header_trailing(…).elevated(bool).on_dismiss(…).child(…)` |
+| Tokens | Default: `surface.panel`, `border.default`, `shadow(Elevation::Panel)`; `elevated(true)`: `surface.raised`, `floating_shadow(Elevation::Popover)`; header and body use `style.space.panel_padding`, `style.space.control_gap` and `style.space.section_gap`; the title divider uses `border.subtle` at `style.border.divider_width`; enter with `motion.normal` and `easing_enter`, exit with `motion.fast` and `easing_exit`; displacement uses `distance_medium`. Known limitation: no restrained elevation token exists between Panel and Overlay, so `elevated(true)` reads the Popover level, the closest visible shadow. |
+| Behavior | `Close` is the default and shows only the close control. `Title` puts the title, optional muted meta text and trailing actions beside the close control on one row above a full-bleed `border.subtle` divider; the title truncates before the meta, trailing actions and close control. `None` renders no overlay header or close control. The body is one column with `panel_padding` and `section_gap`. Reversals continue from the sampled offset and opacity. Reduced motion applies the offset immediately and caps the fade at `motion.fast`. The caller keeps the departing content until the exit finishes. |
 | Rules | The panel overlays the main area. Esc, the close button, and outside clicks dismiss it and restore trigger focus. Asset detail overlays and anchored reference details share one active detail surface per window. Opening either dismisses the previous one without moving focus away from the new surface. The wide asset details split remains inline. |
 
 #### ScrollRegion

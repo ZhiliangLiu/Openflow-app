@@ -66,7 +66,7 @@ pub use mention_picker::{
     reference_chips, reference_preview, reference_source_address,
 };
 pub use menu::{AppMenu, AppMenuItem};
-pub use overlay_panel::OverlayPanel;
+pub use overlay_panel::{OverlayHeader, OverlayPanel};
 pub use page::{FloatingToolbar, PageScaffold, PageWidth, SectionHeader, ToolbarSeparator};
 pub use reference_details::{
     ReferenceAnchor, ReferenceDetails, ReferenceDetailsContent, ReferenceDetailsEvent,
