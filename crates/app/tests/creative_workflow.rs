@@ -301,8 +301,8 @@ impl MediaProviderPlugin for ScriptedCreativeProvider {
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .pop_front()
-            .unwrap_or_else(|| Err(ProviderError::unsupported("no scripted generation")));
-        Box::pin(async move { outcome.map(MediaSubmission::Complete) })
+            .unwrap_or_default();
+        Box::pin(async move { Ok(MediaSubmission::Complete(outcome)) })
     }
 
     fn resume(
