@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -43,6 +44,24 @@ struct LastMessage {
     selection: Option<app::ModelSelection>,
 }
 
+struct PendingDraft {
+    text: String,
+    mentions: Vec<PendingMention>,
+}
+
+fn merge_pending_drafts(drafts: impl IntoIterator<Item = LastMessage>) -> PendingDraft {
+    let mut text = String::new();
+    let mut mentions = Vec::new();
+    for draft in drafts {
+        if !text.is_empty() {
+            text.push_str("\n\n");
+        }
+        text.push_str(&draft.text);
+        mentions.extend(draft.mentions);
+    }
+    PendingDraft { text, mentions }
+}
+
 #[derive(Clone, Debug)]
 pub struct LocateMention(app::AgentMention);
 
@@ -65,6 +84,12 @@ impl LocateReference {
 
 impl EventEmitter<LocateReference> for AgentPanel {}
 
+#[derive(Clone, Copy)]
+enum SessionTarget {
+    Current,
+    New,
+}
+
 struct ChatError {
     error: app::AppError,
     retry_remaining: Option<u64>,
@@ -79,8 +104,11 @@ pub struct AgentPanel {
     approvals: Vec<app::PendingApproval>,
     default_selection: Option<app::ModelSelection>,
     session: Option<app::SessionHandle>,
+    current_file: Option<app::SessionFile>,
     run: Option<app::TaskHandle<app::AgentOutput>>,
+    project_generation: u64,
     generation: u64,
+    opening: bool,
     error: Option<ChatError>,
     retry_task: Option<Task<()>>,
     mention_query_task: Option<Task<()>>,
@@ -88,7 +116,9 @@ pub struct AgentPanel {
     templates_task: Option<Task<()>>,
     templates: Vec<app::TemplateEntry>,
     last_message: Option<LastMessage>,
-    pending_prompt: Option<LastMessage>,
+    pending_prompts: VecDeque<LastMessage>,
+    deferred_prompts: VecDeque<LastMessage>,
+    window_handle: AnyWindowHandle,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -106,6 +136,7 @@ impl AgentPanel {
         let handle = app_state.read(cx).handle().clone();
         let thumbnails = cx.new(|cx| ThumbnailCache::new(handle, MESSAGE_IMAGE_CACHE_BYTES, cx));
         let approvals = app_state.read(cx).approvals().to_vec();
+        let window_handle = window.window_handle();
         let mut panel = Self {
             app_state: app_state.clone(),
             transcript,
@@ -115,8 +146,11 @@ impl AgentPanel {
             approvals,
             default_selection: None,
             session: None,
+            current_file: None,
             run: None,
+            project_generation: 0,
             generation: 0,
+            opening: false,
             error: None,
             retry_task: None,
             mention_query_task: None,
@@ -124,7 +158,9 @@ impl AgentPanel {
             templates_task: None,
             templates: Vec::new(),
             last_message: None,
-            pending_prompt: None,
+            pending_prompts: VecDeque::new(),
+            deferred_prompts: VecDeque::new(),
+            window_handle,
             _subscriptions: Vec::new(),
         };
         let state_subscription =
@@ -132,8 +168,15 @@ impl AgentPanel {
                 &app_state,
                 |this, _, event: &AppStateEvent, cx| match event {
                     AppStateEvent::ProjectChanged => {
-                        this.pending_prompt = None;
+                        this.project_generation = this.project_generation.wrapping_add(1);
+                        this.session = None;
+                        this.current_file = None;
+                        this.run = None;
+                        this.opening = false;
+                        this.deferred_prompts.append(&mut this.pending_prompts);
                         this.last_message = None;
+                        this.error = None;
+                        this.retry_task = None;
                         this.templates.clear();
                         this.composer.update(cx, |composer, cx| {
                             composer.set_templates(Vec::new(), cx);
@@ -272,30 +315,70 @@ impl AgentPanel {
     }
 
     fn open_session(&mut self, cx: &mut Context<Self>) {
-        self.open_session_file(None, cx);
+        self.open_target(SessionTarget::Current, cx);
     }
 
     fn open_new_session(&mut self, cx: &mut Context<Self>) {
-        self.open_session_file(Some(app::SessionFile::new()), cx);
+        self.open_target(SessionTarget::New, cx);
     }
 
-    fn open_session_file(&mut self, file: Option<app::SessionFile>, cx: &mut Context<Self>) {
+    fn is_current_generation(&self, generation: u64, project_generation: u64) -> bool {
+        self.generation == generation && self.project_generation == project_generation
+    }
+
+    fn open_target(&mut self, target: SessionTarget, cx: &mut Context<Self>) {
+        match target {
+            SessionTarget::Current if self.opening => return,
+            SessionTarget::Current | SessionTarget::New => {}
+        }
         if self.app_state.read(cx).project().is_none() {
             return;
         }
         let handle = self.app_state.read(cx).handle().clone();
-        self.generation = self.generation.saturating_add(1);
+        let current_file = match target {
+            SessionTarget::Current => self.current_file.clone(),
+            SessionTarget::New => {
+                self.current_file = None;
+                None
+            }
+        };
+        self.generation = self.generation.wrapping_add(1);
+        self.session = None;
         self.run = None;
+        self.opening = true;
         let generation = self.generation;
+        let project_generation = self.project_generation;
         let transcript = self.transcript.clone();
         cx.spawn(async move |this, cx| {
-            let session = match handle.open_agent_session(file).await {
+            let opened = match target {
+                SessionTarget::Current => match current_file {
+                    Some(file) => handle.open_agent_session(Some(file)).await,
+                    None => handle.open_agent_session(None).await,
+                },
+                SessionTarget::New => handle.create_agent_session().await,
+            };
+            let session = match opened {
                 Ok(session) => session,
                 Err(error) => {
-                    if let Err(update_error) = this.update(cx, |panel, cx| {
+                    let restored = this.update(cx, |panel, cx| {
+                        if !panel.is_current_generation(generation, project_generation) {
+                            return None;
+                        }
+                        panel.opening = false;
+                        panel.current_file = None;
                         panel.report_error(error, cx);
-                    }) {
-                        logging::warn!(reason = ?update_error, "agent panel released");
+                        panel
+                            .take_pending_drafts()
+                            .map(|draft| (panel.window_handle, panel.composer.clone(), draft))
+                    });
+                    match restored {
+                        Ok(Some((window_handle, composer, draft))) => {
+                            restore_draft(window_handle, &composer, draft, cx);
+                        }
+                        Ok(None) => {}
+                        Err(update_error) => {
+                            logging::warn!(reason = ?update_error, "agent panel released");
+                        }
                     }
                     return;
                 }
@@ -303,10 +386,24 @@ impl AgentPanel {
             let (snapshot, mut events) = match handle.subscribe_agent_session(&session).await {
                 Ok(value) => value,
                 Err(error) => {
-                    if let Err(update_error) = this.update(cx, |panel, cx| {
+                    let restored = this.update(cx, |panel, cx| {
+                        if !panel.is_current_generation(generation, project_generation) {
+                            return None;
+                        }
+                        panel.opening = false;
                         panel.report_error(error, cx);
-                    }) {
-                        logging::warn!(reason = ?update_error, "agent panel released");
+                        panel
+                            .take_pending_drafts()
+                            .map(|draft| (panel.window_handle, panel.composer.clone(), draft))
+                    });
+                    match restored {
+                        Ok(Some((window_handle, composer, draft))) => {
+                            restore_draft(window_handle, &composer, draft, cx);
+                        }
+                        Ok(None) => {}
+                        Err(update_error) => {
+                            logging::warn!(reason = ?update_error, "agent panel released");
+                        }
                     }
                     return;
                 }
@@ -318,10 +415,11 @@ impl AgentPanel {
                 .map(|message| message.id.clone())
                 .collect::<Vec<_>>();
             let accepted = this.update(cx, |panel, cx| {
-                if panel.generation != generation {
+                if !panel.is_current_generation(generation, project_generation) {
                     return None;
                 }
                 panel.session = Some(session.clone());
+                panel.current_file = Some(session.file().clone());
                 let running = snapshot.running;
                 let context_usage = snapshot.context_usage.clone();
                 let semantic = panel.app_state.read(cx).semantic_snapshot().cloned();
@@ -340,17 +438,28 @@ impl AgentPanel {
             match accepted {
                 Ok(Some(load)) => {
                     load.await;
-                    if let Err(error) = this.update(cx, |panel, cx| {
-                        if panel.generation == generation
-                            && let Some(pending) = panel.pending_prompt.take()
-                        {
-                            panel.send(pending.text, pending.mentions, pending.selection, cx);
+                    let restored = this.update(cx, |panel, cx| {
+                        if !panel.is_current_generation(generation, project_generation) {
+                            return None;
                         }
-                    }) {
-                        logging::warn!(
-                            reason = ?error,
-                            "agent panel released before pending prompt dispatch"
-                        );
+                        panel.opening = false;
+                        let draft = panel
+                            .take_deferred_drafts()
+                            .map(|draft| (panel.window_handle, panel.composer.clone(), draft));
+                        panel.dispatch_pending_prompt(cx);
+                        draft
+                    });
+                    match restored {
+                        Ok(Some((window_handle, composer, draft))) => {
+                            restore_draft(window_handle, &composer, draft, cx);
+                        }
+                        Ok(None) => {}
+                        Err(error) => {
+                            logging::warn!(
+                                reason = ?error,
+                                "agent panel released before pending prompt dispatch"
+                            );
+                        }
                     }
                 }
                 Ok(None) => return,
@@ -397,7 +506,7 @@ impl AgentPanel {
                             _ => None,
                         };
                         let current = this.update(cx, |panel, cx| {
-                            if panel.generation != generation {
+                            if !panel.is_current_generation(generation, project_generation) {
                                 return false;
                             }
                             panel.transcript.update(cx, |model, cx| {
@@ -438,6 +547,24 @@ impl AgentPanel {
         .detach();
     }
 
+    fn take_pending_drafts(&mut self) -> Option<PendingDraft> {
+        if self.pending_prompts.is_empty() && self.deferred_prompts.is_empty() {
+            return None;
+        }
+        let pending = std::mem::take(&mut self.pending_prompts);
+        let deferred = std::mem::take(&mut self.deferred_prompts);
+        Some(merge_pending_drafts(pending.into_iter().chain(deferred)))
+    }
+
+    fn take_deferred_drafts(&mut self) -> Option<PendingDraft> {
+        if self.deferred_prompts.is_empty() {
+            return None;
+        }
+        Some(merge_pending_drafts(std::mem::take(
+            &mut self.deferred_prompts,
+        )))
+    }
+
     fn finish_run(&mut self, outcome: app::RunOutcome, cx: &mut Context<Self>) {
         self.run = None;
         self.composer
@@ -445,7 +572,21 @@ impl AgentPanel {
         if let app::RunOutcome::Failed(error) = outcome {
             self.report_error(error.into(), cx);
         }
+        self.dispatch_pending_prompt(cx);
         cx.notify();
+    }
+
+    fn dispatch_pending_prompt(&mut self, cx: &mut Context<Self>) {
+        if self.opening || self.run.is_some() {
+            return;
+        }
+        let Some(session) = self.session.clone() else {
+            return;
+        };
+        let Some(prompt) = self.pending_prompts.pop_front() else {
+            return;
+        };
+        self.submit_message(session, prompt, cx);
     }
 
     pub fn open_history_sheet(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {}
@@ -688,50 +829,84 @@ impl AgentPanel {
         if text.trim().is_empty() && mentions.is_empty() {
             return;
         }
+        let message = LastMessage {
+            text,
+            mentions,
+            selection,
+        };
         let Some(session) = self.session.clone() else {
-            self.pending_prompt = Some(LastMessage {
-                text,
-                mentions,
-                selection,
-            });
-            self.open_session(cx);
+            self.pending_prompts.push_back(message);
+            if !self.opening {
+                self.open_session(cx);
+            }
             return;
         };
+        self.submit_message(session, message, cx);
+    }
+
+    fn submit_message(
+        &mut self,
+        session: app::SessionHandle,
+        message: LastMessage,
+        cx: &mut Context<Self>,
+    ) {
         let handle = self.app_state.read(cx).handle().clone();
-        let selection = selection.or_else(|| self.default_selection.clone());
+        let generation = self.generation;
+        let project_generation = self.project_generation;
+        let selection = message
+            .selection
+            .clone()
+            .or_else(|| self.default_selection.clone());
         self.retry_task = None;
         self.error = None;
         self.last_message = Some(LastMessage {
-            text: text.clone(),
-            mentions: mentions.clone(),
+            text: message.text.clone(),
+            mentions: message.mentions.clone(),
             selection: selection.clone(),
         });
         self.composer
             .update(cx, |composer, cx| composer.set_running(true, cx));
         cx.spawn(async move |this, cx| {
-            let mut resolved = Vec::with_capacity(mentions.len());
-            for item in mentions {
-                match handle.resolve_mention(item.reference).await {
+            let mut resolved = Vec::with_capacity(message.mentions.len());
+            for item in &message.mentions {
+                match handle.resolve_mention(item.reference.clone()).await {
                     Ok(mention) => resolved.push(mention),
                     Err(error) => {
-                        if let Err(update_error) = this.update(cx, |panel, cx| {
-                            panel.report_error(error, cx);
-                            panel
-                                .composer
-                                .update(cx, |composer, cx| composer.set_running(false, cx));
-                        }) {
-                            logging::warn!(
-                                reason = ?update_error,
-                                "agent panel released after mention resolution error"
-                            );
-                        }
+                        release_failed_prompt(
+                            this.clone(),
+                            &message,
+                            Some(error),
+                            generation,
+                            project_generation,
+                            cx,
+                        );
                         return;
                     }
                 }
             }
+            match this.update(cx, |panel, _cx| {
+                panel.is_current_generation(generation, project_generation)
+            }) {
+                Ok(true) => {}
+                Ok(false) => {
+                    release_failed_prompt(
+                        this.clone(),
+                        &message,
+                        None,
+                        generation,
+                        project_generation,
+                        cx,
+                    );
+                    return;
+                }
+                Err(error) => {
+                    logging::warn!(reason = ?error, "panel released after mention resolution");
+                    return;
+                }
+            }
             let request = app::AgentMessage::new(
                 session,
-                app::UserMessage::new(text).with_mentions(resolved),
+                app::UserMessage::new(message.text.clone()).with_mentions(resolved),
                 app::RunOptions {
                     delivery: None,
                     selection,
@@ -740,20 +915,23 @@ impl AgentPanel {
             match handle.send_agent_message(request).await {
                 Ok(run) => {
                     if let Err(error) = this.update(cx, |panel, _cx| {
+                        if !panel.is_current_generation(generation, project_generation) {
+                            return;
+                        }
                         panel.run = Some(run);
                     }) {
                         logging::warn!(reason = ?error, "agent panel released after send");
                     }
                 }
                 Err(error) => {
-                    if let Err(update_error) = this.update(cx, |panel, cx| {
-                        panel.report_error(error, cx);
-                        panel
-                            .composer
-                            .update(cx, |composer, cx| composer.set_running(false, cx));
-                    }) {
-                        logging::warn!(reason = ?update_error, "agent panel released after send");
-                    }
+                    release_failed_prompt(
+                        this.clone(),
+                        &message,
+                        Some(error),
+                        generation,
+                        project_generation,
+                        cx,
+                    );
                 }
             }
         })
@@ -854,7 +1032,7 @@ impl AgentPanel {
                 SharedString::from(t!("agent.retry.countdown", seconds = seconds).into_owned())
             },
         );
-        let retry = chat_error.error.retryable().then(|| {
+        let retry = (chat_error.error.retryable() && self.last_message.is_some()).then(|| {
             action_button("agent-error-retry", retry_wait.is_none(), cx)
                 .outline()
                 .label(retry_label)
@@ -868,6 +1046,57 @@ impl AgentPanel {
             alert = alert.detail(quote);
         }
         Some(div().px_3().pb_2().child(alert).into_any_element())
+    }
+}
+
+fn restore_draft(
+    window_handle: AnyWindowHandle,
+    composer: &Entity<Composer>,
+    draft: PendingDraft,
+    cx: &mut AsyncApp,
+) {
+    let composer = composer.clone();
+    if let Err(error) = window_handle.update(cx, move |_, window, cx| {
+        composer.update(cx, |composer, cx| {
+            composer.restore_draft(draft.text, draft.mentions, window, cx);
+        });
+    }) {
+        logging::warn!(reason = ?error, "agent panel released before draft restore");
+    }
+}
+
+fn release_failed_prompt(
+    this: WeakEntity<AgentPanel>,
+    message: &LastMessage,
+    error: Option<app::AppError>,
+    generation: u64,
+    project_generation: u64,
+    cx: &mut AsyncApp,
+) {
+    let restored = this.update(cx, |panel, cx| {
+        if panel.is_current_generation(generation, project_generation) {
+            panel.last_message = None;
+            panel
+                .composer
+                .update(cx, |composer, cx| composer.set_running(false, cx));
+            if let Some(error) = error {
+                panel.report_error(error, cx);
+            }
+        }
+        (
+            panel.window_handle,
+            panel.composer.clone(),
+            PendingDraft {
+                text: message.text.clone(),
+                mentions: message.mentions.clone(),
+            },
+        )
+    });
+    match restored {
+        Ok((window_handle, composer, draft)) => {
+            restore_draft(window_handle, &composer, draft, cx);
+        }
+        Err(error) => logging::warn!(reason = ?error, "agent panel released after a failed send"),
     }
 }
 
@@ -1608,9 +1837,171 @@ fn skill_command_text(skill_name: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{error_tone, retry_seconds, tick_retry_remaining};
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    use app::test_support::{ScriptedTextProvider, ScriptedTextStep, TestAppHarness, TextEvent};
+    use app::{
+        AppError, AppHandle, FinishReason, ModelConfig, ModelSelection, NewSemanticProject,
+        ProjectLocation, Protocol, ProviderConfig, TextProviderChange,
+    };
+    use gpui_kit::{AppContext as _, TestAppContext, VisualTestContext};
+    use theme::{ThemePreference, ThemeRegistry};
+
+    use super::{AgentPanel, error_tone, retry_seconds, tick_retry_remaining};
     use crate::design::StatusTone;
-    use app::AppError;
+    use crate::perf::WorkloadCounters;
+    use crate::state::{AppState, UiPreferences};
+
+    struct PanelEnvironment {
+        runtime: tokio::runtime::Runtime,
+        harness: TestAppHarness,
+        provider: Arc<ScriptedTextProvider>,
+    }
+
+    fn start_runtime() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime")
+    }
+
+    fn pump(runtime: &tokio::runtime::Runtime) {
+        runtime.block_on(async {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        });
+    }
+
+    fn wait_until(
+        runtime: &tokio::runtime::Runtime,
+        window: &mut VisualTestContext,
+        label: &str,
+        mut ready: impl FnMut(&mut VisualTestContext) -> bool,
+    ) {
+        let deadline = Instant::now() + Duration::from_secs(120);
+        loop {
+            window.run_until_parked();
+            if ready(window) {
+                return;
+            }
+            assert!(Instant::now() < deadline, "{label} never became true");
+            pump(runtime);
+        }
+    }
+
+    fn install_test_theme(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::install(
+                ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None),
+                cx,
+            );
+        });
+    }
+
+    fn install_text_provider(
+        harness: &TestAppHarness,
+        runtime: &tokio::runtime::Runtime,
+        steps: usize,
+    ) -> Arc<ScriptedTextProvider> {
+        let provider = Arc::new(ScriptedTextProvider::new());
+        for _ in 0..steps {
+            provider.push_step(ScriptedTextStep::events(vec![
+                TextEvent::TextDelta {
+                    block_id: "block-1".to_owned(),
+                    text: "reply".to_owned(),
+                },
+                TextEvent::Finished {
+                    reason: FinishReason::Stop,
+                },
+            ]));
+        }
+        harness.install_text_provider(provider.clone());
+        let handle = harness.handle();
+        let config = ProviderConfig::new(
+            "local-test",
+            "https://example.com/v1".parse().expect("url"),
+            Protocol::OpenAiCompletions,
+        )
+        .with_label("Local Test")
+        .with_models(vec![ModelConfig::new("test-model", "Test Model")]);
+        let settings = runtime.block_on(handle.settings()).expect("settings");
+        runtime
+            .block_on(handle.apply_text_provider_settings(
+                settings.revision().clone(),
+                TextProviderChange::Upsert {
+                    config,
+                    api_key: Some("test-key".to_owned()),
+                },
+            ))
+            .expect("text provider settings");
+        provider
+    }
+
+    fn create_project(
+        handle: &AppHandle,
+        runtime: &tokio::runtime::Runtime,
+        name: &str,
+    ) -> tempfile::TempDir {
+        let directory = tempfile::tempdir().expect("project directory");
+        runtime
+            .block_on(handle.create_semantic_project(NewSemanticProject::new(
+                directory.path().to_path_buf(),
+                name,
+            )))
+            .expect("project created");
+        directory
+    }
+
+    fn panel_environment() -> (PanelEnvironment, tempfile::TempDir) {
+        let runtime = start_runtime();
+        let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+        let handle = harness.handle();
+        let directory = create_project(&handle, &runtime, "Agent");
+        runtime
+            .block_on(
+                handle.open_semantic_project(ProjectLocation::new(directory.path().to_path_buf())),
+            )
+            .expect("project opened");
+        let provider = install_text_provider(&harness, &runtime, 3);
+        (
+            PanelEnvironment {
+                runtime,
+                harness,
+                provider,
+            },
+            directory,
+        )
+    }
+
+    fn start_panel<'test>(
+        cx: &'test mut TestAppContext,
+        handle: &AppHandle,
+    ) -> (gpui_kit::Entity<AgentPanel>, &'test mut VisualTestContext) {
+        install_test_theme(cx);
+        let app_state = cx.update(|cx| cx.new(|cx| AppState::new(handle.clone(), cx)));
+        let prefs = cx.update(|cx| cx.new(|cx| UiPreferences::new(handle.clone(), None, cx)));
+        let counters = Arc::new(WorkloadCounters::new());
+        cx.add_window_view(|window, cx| AgentPanel::new(app_state, prefs, counters, window, cx))
+    }
+
+    fn test_selection() -> ModelSelection {
+        ModelSelection::new(
+            "local-test",
+            Protocol::OpenAiCompletions,
+            "test-model",
+            128_000,
+            4_096,
+        )
+        .with_connection_revision("test-revision")
+    }
+
+    fn requests_contain(provider: &ScriptedTextProvider, needle: &str) -> bool {
+        provider
+            .recorded_requests()
+            .iter()
+            .any(|request| format!("{:?}", request.messages).contains(needle))
+    }
 
     #[test]
     fn skill_command_ends_with_a_space() {
@@ -1643,6 +2034,24 @@ mod tests {
     }
 
     #[test]
+    fn pending_drafts_keep_every_queued_message() {
+        let draft = super::merge_pending_drafts([
+            super::LastMessage {
+                text: "first".to_owned(),
+                mentions: Vec::new(),
+                selection: None,
+            },
+            super::LastMessage {
+                text: "second".to_owned(),
+                mentions: Vec::new(),
+                selection: None,
+            },
+        ]);
+        assert_eq!(draft.text, "first\n\nsecond");
+        assert!(draft.mentions.is_empty());
+    }
+
+    #[test]
     fn offline_and_rate_limit_errors_use_the_warning_tone() {
         for code in ["providers.network", "providers.rate_limited"] {
             let error = AppError::builder(app::ErrorCode::from_static(code)).build();
@@ -1652,5 +2061,189 @@ mod tests {
             let error = AppError::builder(app::ErrorCode::from_static(code)).build();
             assert_eq!(error_tone(&error), StatusTone::Danger, "{code}");
         }
+    }
+
+    #[gpui_kit::test]
+    fn a_session_created_from_the_menu_sends_the_first_message(cx: &mut TestAppContext) {
+        let (environment, _directory) = panel_environment();
+        let PanelEnvironment {
+            runtime,
+            harness,
+            provider,
+        } = environment;
+        let handle = harness.handle();
+        let (panel, window) = start_panel(cx, &handle);
+        let selection = test_selection();
+        window.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.open_new_session(cx);
+                panel.send("first message".to_owned(), Vec::new(), Some(selection), cx);
+            });
+        });
+        wait_until(&runtime, window, "the first agent request", |_| {
+            provider.recorded_requests().len() == 1
+        });
+        assert!(requests_contain(&provider, "first message"));
+        assert!(window.update(|_, cx| panel.read(cx).error.is_none()));
+        runtime.block_on(harness.shutdown()).expect("shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn two_quick_sends_before_the_session_is_ready_deliver_both(cx: &mut TestAppContext) {
+        let (environment, _directory) = panel_environment();
+        let PanelEnvironment {
+            runtime,
+            harness,
+            provider,
+        } = environment;
+        let handle = harness.handle();
+        let (panel, window) = start_panel(cx, &handle);
+        let selection = test_selection();
+        window.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.open_new_session(cx);
+                panel.send(
+                    "first draft".to_owned(),
+                    Vec::new(),
+                    Some(selection.clone()),
+                    cx,
+                );
+                panel.send("second draft".to_owned(), Vec::new(), Some(selection), cx);
+            });
+        });
+        wait_until(&runtime, window, "both agent requests", |_| {
+            provider.recorded_requests().len() == 2
+        });
+        assert!(requests_contain(&provider, "first draft"));
+        assert!(requests_contain(&provider, "second draft"));
+        runtime.block_on(harness.shutdown()).expect("shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn a_send_during_a_project_switch_targets_the_new_project_session(cx: &mut TestAppContext) {
+        let (environment, _directory) = panel_environment();
+        let PanelEnvironment {
+            runtime,
+            harness,
+            provider,
+        } = environment;
+        let handle = harness.handle();
+        let project = create_project(&handle, &runtime, "Next Project");
+        let next_directory = std::fs::canonicalize(project.path()).expect("next project path");
+        let (panel, window) = start_panel(cx, &handle);
+        wait_until(&runtime, window, "the initial session", |window| {
+            window.update(|_, cx| panel.read(cx).session.is_some())
+        });
+        runtime
+            .block_on(handle.open_semantic_project(ProjectLocation::new(next_directory.clone())))
+            .expect("project switched");
+        wait_until(&runtime, window, "the project switch", |window| {
+            window.update(|_, cx| {
+                panel
+                    .read(cx)
+                    .app_state
+                    .read(cx)
+                    .project()
+                    .and_then(|project| std::fs::canonicalize(project.directory()).ok())
+                    .as_deref()
+                    == Some(next_directory.as_path())
+            })
+        });
+        let selection = test_selection();
+        window.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.send("after switch".to_owned(), Vec::new(), Some(selection), cx);
+            });
+        });
+        wait_until(&runtime, window, "the switched request", |_| {
+            provider.recorded_requests().len() == 1
+        });
+        assert!(requests_contain(&provider, "after switch"));
+        let session = window.update(|_, cx| panel.read(cx).session.clone());
+        let session = session.expect("the new project session");
+        let (snapshot, _) = runtime
+            .block_on(handle.subscribe_agent_session(&session))
+            .expect("the session belongs to the new project");
+        assert!(snapshot.messages.iter().any(|message| {
+            message.role == app::SessionMessageRole::User
+                && message.content.contains("after switch")
+        }));
+        runtime.block_on(harness.shutdown()).expect("shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn a_draft_waiting_for_its_session_survives_a_project_switch(cx: &mut TestAppContext) {
+        let (environment, _directory) = panel_environment();
+        let PanelEnvironment {
+            runtime,
+            harness,
+            provider,
+        } = environment;
+        let handle = harness.handle();
+        let project = create_project(&handle, &runtime, "Next Project");
+        let next_directory = std::fs::canonicalize(project.path()).expect("next project path");
+        let (panel, window) = start_panel(cx, &handle);
+        window.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.send(
+                    "draft from the first project".to_owned(),
+                    Vec::new(),
+                    Some(test_selection()),
+                    cx,
+                );
+            });
+        });
+        runtime
+            .block_on(handle.open_semantic_project(ProjectLocation::new(next_directory)))
+            .expect("project switched");
+        wait_until(&runtime, window, "the returned draft", |window| {
+            window.update(|_, cx| {
+                panel.read(cx).composer.read(cx).text(cx) == "draft from the first project"
+            })
+        });
+        assert!(provider.recorded_requests().is_empty());
+        runtime.block_on(harness.shutdown()).expect("shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn a_message_the_app_refuses_returns_to_the_composer(cx: &mut TestAppContext) {
+        let (environment, _directory) = panel_environment();
+        let PanelEnvironment {
+            runtime,
+            harness,
+            provider,
+        } = environment;
+        let handle = harness.handle();
+        let (panel, window) = start_panel(cx, &handle);
+        wait_until(&runtime, window, "the initial session", |window| {
+            window.update(|_, cx| panel.read(cx).session.is_some())
+        });
+        let mention = crate::agent::composer::PendingMention {
+            key: "asset:imports/missing.png".to_owned(),
+            label: "missing.png".to_owned(),
+            reference: app::MentionCandidateRef::AssetFile {
+                path: app::AssetPath::parse("imports/missing.png").expect("asset path"),
+            },
+            template_kind: None,
+        };
+        window.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.send(
+                    "needs a missing asset".to_owned(),
+                    vec![mention],
+                    Some(test_selection()),
+                    cx,
+                );
+            });
+        });
+        wait_until(&runtime, window, "the refused draft", |window| {
+            window.update(|_, cx| {
+                panel.read(cx).composer.read(cx).text(cx) == "needs a missing asset"
+            })
+        });
+        assert!(window.update(|_, cx| panel.read(cx).error.is_some()));
+        assert!(window.update(|_, cx| panel.read(cx).last_message.is_none()));
+        assert!(provider.recorded_requests().is_empty());
+        runtime.block_on(harness.shutdown()).expect("shutdown");
     }
 }
