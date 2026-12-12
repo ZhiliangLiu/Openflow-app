@@ -553,11 +553,17 @@ impl RenderOnce for MediaFrame {
             .items_center()
             .justify_center()
             .opacity(opacity);
+        let focal = self.focal.filter(|focal| {
+            focal.x.is_finite()
+                && focal.y.is_finite()
+                && ((focal.x - 0.5).abs() > f32::EPSILON || (focal.y - 0.5).abs() > f32::EPSILON)
+        });
         if let Some(image) = image {
             if let Some((viewport, image_size)) = focal_plane
                 && self.fit == MediaFit::Cover
+                && let Some(focal) = focal
             {
-                let (size, offset) = focal_cover_plane(viewport, image_size, self.focal);
+                let (size, offset) = focal_cover_plane(viewport, image_size, Some(focal));
                 plane = plane.child(
                     div()
                         .absolute()
@@ -565,13 +571,23 @@ impl RenderOnce for MediaFrame {
                         .top(offset.y)
                         .w(size.width)
                         .h(size.height)
-                        .child(img(image).size_full().object_fit(ObjectFit::Fill)),
+                        .child(
+                            img(image)
+                                .size_full()
+                                .object_fit(ObjectFit::Fill)
+                                .rounded(radius),
+                        ),
                 );
             } else {
-                plane = plane.child(img(image).size_full().object_fit(match self.fit {
-                    MediaFit::Cover => ObjectFit::Cover,
-                    MediaFit::Contain => ObjectFit::Contain,
-                }));
+                plane = plane.child(
+                    img(image)
+                        .size_full()
+                        .object_fit(match self.fit {
+                            MediaFit::Cover => ObjectFit::Cover,
+                            MediaFit::Contain => ObjectFit::Contain,
+                        })
+                        .rounded(radius),
+                );
             }
         }
         frame = frame.child(plane);
@@ -600,6 +616,8 @@ impl RenderOnce for MediaFrame {
                     .bottom(px(0.))
                     .p(theme.style.space.control_gap)
                     .bg(theme.scrim_soft())
+                    .rounded_bl(radius)
+                    .rounded_br(radius)
                     .text_color(theme.colors.text.secondary)
                     .child(
                         crate::design::typography(
@@ -741,6 +759,73 @@ pub(crate) fn default_placeholder(asset_type: AssetType) -> MediaState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::test::TestWindowExt as _;
+    use gpui::{Background, Context, Render, TestAppContext};
+    use theme::{AppTheme, PaletteId, ResolvedMode, StyleTheme, ThemeRegistry};
+
+    fn resolve_theme(style: StyleTheme) -> AppTheme {
+        let registry = ThemeRegistry::with_builtins();
+        let palette = registry
+            .palette(&PaletteId::default())
+            .expect("default palette");
+        AppTheme::resolve(style, palette, ResolvedMode::Light, None)
+    }
+
+    struct FrameHost {
+        radius: Pixels,
+    }
+
+    impl Render for FrameHost {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size(px(220.)).child(
+                MediaFrame::new(
+                    "frame-regression",
+                    MediaSource::Placeholder(MediaState::Broken),
+                )
+                .state(MediaState::Broken)
+                .paint_size(Some(GeometrySize {
+                    width: px(160.),
+                    height: px(100.),
+                }))
+                .corner_radius(self.radius),
+            )
+        }
+    }
+
+    #[gpui_kit::test]
+    fn media_caption_follows_the_frame_corner_radius(cx: &mut TestAppContext) {
+        cx.update(gpui::init);
+        for style in [StyleTheme::Precision, StyleTheme::Tactile] {
+            let theme = cx.update(|cx| {
+                let theme = resolve_theme(style);
+                theme::install(theme.clone(), cx);
+                theme
+            });
+            for (radius, expected) in [(px(12.), px(12.)), (px(0.), px(0.))] {
+                let (_, window) = cx.add_window_view(|_, _| FrameHost { radius });
+                window.update(|window, cx| {
+                    window.activate_window();
+                    window.render_frame(cx);
+                });
+                window.run_until_parked();
+                window.update(|window, cx| window.render_frame(cx));
+
+                let scale = window.update(|window, _| window.scale_factor());
+                let expected = expected.scale(scale);
+                let quads = window.update(|window, _| window.painted_quads());
+                let scrim: Background = theme.scrim_soft().into();
+                let caption = quads.iter().find(|quad| {
+                    quad.background == scrim
+                        && quad.corner_radii.bottom_left == expected
+                        && quad.corner_radii.bottom_right == expected
+                });
+                assert!(
+                    caption.is_some(),
+                    "{style:?}: the state caption follows the frame radius {radius:?}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn invalid_aspect_defaults_to_square() {
