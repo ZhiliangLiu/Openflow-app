@@ -2137,15 +2137,16 @@ mod tests {
 
     #[gpui_kit::test]
     fn a_draft_waiting_for_its_session_survives_a_project_switch(cx: &mut TestAppContext) {
-        let (environment, _directory) = panel_environment();
+        let (environment, directory) = panel_environment();
         let PanelEnvironment {
             runtime,
             harness,
             provider,
         } = environment;
         let handle = harness.handle();
-        let project = create_project(&handle, &runtime, "Next Project");
-        let next_directory = std::fs::canonicalize(project.path()).expect("next project path");
+        let _project = create_project(&handle, &runtime, "Next Project");
+        let previous_directory =
+            std::fs::canonicalize(directory.path()).expect("previous project path");
         let (panel, window) = start_panel(cx, &handle);
         window.update(|_, cx| {
             panel.update(cx, |panel, cx| {
@@ -2158,7 +2159,7 @@ mod tests {
             });
         });
         runtime
-            .block_on(handle.open_semantic_project(ProjectLocation::new(next_directory)))
+            .block_on(handle.open_semantic_project(ProjectLocation::new(previous_directory)))
             .expect("project switched");
         wait_until(&runtime, window, "the returned draft", |window| {
             window.update(|_, cx| {
