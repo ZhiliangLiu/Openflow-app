@@ -1,11 +1,14 @@
+use std::ops::Range;
+
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::tag::Tag;
+use gpui_kit::component::text::TextView;
 use gpui_kit::component::{Icon, Sizable as _, Size};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, Context, Entity, EventEmitter, FocusHandle, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, Styled as _, Window, div,
+    AnyElement, Context, Entity, EventEmitter, FocusHandle, Hsla, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, SharedString, Styled as _, Window, div,
 };
 use rust_i18n::t;
 use theme::{AppTheme, TypographyRole};
@@ -240,21 +243,28 @@ impl TemplatePreviewPanel {
             .into_any_element();
         };
         let body = document.body().to_owned();
+        let highlight = highlight_color(theme.colors.accent.subtle);
+        let markdown = preview_markdown(&body, &highlight);
         ScrollRegion::new("template-preview-scroll")
             .child(
-                typography(
-                    div()
-                        .w_full()
-                        .p(theme.style.space.panel_padding)
-                        .rounded(theme.style.radius.md)
-                        .bg(theme.colors.surface.sunken)
-                        .border(theme.style.border.width)
-                        .border_color(theme.colors.border.subtle),
-                    TypographyRole::Body,
-                    size,
-                    cx,
-                )
-                .child(SharedString::from(body)),
+                div()
+                    .w_full()
+                    .p(theme.style.space.panel_padding)
+                    .rounded(theme.style.radius.md)
+                    .bg(theme.colors.surface.sunken)
+                    .border(theme.style.border.width)
+                    .border_color(theme.colors.border.subtle)
+                    .child(
+                        typography(
+                            TextView::markdown("template-preview-body", markdown)
+                                .selectable(true)
+                                .w_full()
+                                .min_w_0(),
+                            TypographyRole::Body,
+                            size,
+                            cx,
+                        ),
+                    ),
             )
             .into_any_element()
     }
@@ -269,12 +279,16 @@ impl Render for TemplatePreviewPanel {
             .document
             .as_ref()
             .map(|document| document.entry().clone());
-        let title: SharedString = entry
+        let is_builtin = entry
             .as_ref()
-            .map(|entry| SharedString::from(entry.display_name().to_owned()))
-            .unwrap_or_else(|| {
-                SharedString::from(t!("file_tree.template.preview_title").into_owned())
-            });
+            .is_some_and(|entry| entry.scope() == app::TemplateScope::Builtin);
+        let title = entry.as_ref().map(|entry| {
+            SharedString::from(template_display_name(
+                entry.scope(),
+                entry.id(),
+                entry.display_name(),
+            ))
+        });
         let kind_label = entry.as_ref().map(|entry| match entry.kind() {
             app::TemplateKind::Drafting => t!("file_tree.template.kind.drafting").into_owned(),
             app::TemplateKind::Fragment => t!("file_tree.template.kind.fragment").into_owned(),
@@ -284,12 +298,13 @@ impl Render for TemplatePreviewPanel {
             app::TemplateScope::Global => t!("file_tree.template.scope.global").into_owned(),
             app::TemplateScope::Project => t!("file_tree.template.scope.project").into_owned(),
         });
-        let location = entry
+        let location = entry.as_ref().and_then(|entry| {
+            preview_location(entry.scope(), entry.location())
+                .map(|location| SharedString::from(location.to_owned()))
+        });
+        let show_refresh = entry
             .as_ref()
-            .map(|entry| SharedString::from(entry.location().to_owned()));
-        let is_builtin = entry
-            .as_ref()
-            .is_some_and(|entry| entry.scope() == app::TemplateScope::Builtin);
+            .is_none_or(|entry| refresh_visible(entry.scope()));
         let project_doc_path = entry.as_ref().and_then(|entry| {
             (entry.scope() == app::TemplateScope::Project)
                 .then(|| app::WorkspacePath::parse(entry.location()).ok())
@@ -315,58 +330,62 @@ impl Render for TemplatePreviewPanel {
             .child(
                 v_flex()
                     .gap_1()
-                    .child(
-                        h_flex()
-                            .items_center()
-                            .justify_between()
-                            .gap_2()
-                            .child(
-                                typography(
-                                    div().min_w_0().truncate(),
-                                    TypographyRole::PanelTitle,
-                                    size,
-                                    cx,
+                    .when_some(title, |col, title| {
+                        col.child(
+                            h_flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
+                                .child(
+                                    typography(
+                                        div().min_w_0().truncate(),
+                                        TypographyRole::PanelTitle,
+                                        size,
+                                        cx,
+                                    )
+                                    .child(title),
                                 )
-                                .child(title),
-                            )
-                            .child(
-                                icon_button(
-                                    "template-preview-refresh",
-                                    Icon::new(concept(Concept::Retry)).xsmall(),
-                                    t!("file_tree.action.refresh").into_owned(),
-                                    !self.loading && self.template_id.is_some(),
-                                    cx,
-                                )
-                                .xsmall()
-                                .on_click(cx.listener(
-                                    |panel, _, _, cx| {
-                                        panel.reload(cx);
-                                    },
-                                )),
-                            ),
-                    )
-                    .child(
-                        h_flex()
-                            .flex_wrap()
-                            .items_center()
-                            .gap_1()
-                            .when_some(kind_label, |row, label| {
-                                row.child(
-                                    Tag::new()
-                                        .outline()
-                                        .with_size(Size::XSmall)
-                                        .child(SharedString::from(label)),
-                                )
-                            })
-                            .when_some(scope_label, |row, label| {
-                                row.child(
-                                    Tag::new()
-                                        .outline()
-                                        .with_size(Size::XSmall)
-                                        .child(SharedString::from(label)),
-                                )
-                            }),
-                    )
+                                .when(show_refresh, |row| {
+                                    row.child(
+                                        icon_button(
+                                            "template-preview-refresh",
+                                            Icon::new(concept(Concept::Retry)).xsmall(),
+                                            t!("file_tree.action.refresh").into_owned(),
+                                            !self.loading && self.template_id.is_some(),
+                                            cx,
+                                        )
+                                        .xsmall()
+                                        .on_click(cx.listener(
+                                            |panel, _, _, cx| {
+                                                panel.reload(cx);
+                                            },
+                                        )),
+                                    )
+                                }),
+                        )
+                        .child(
+                            h_flex()
+                                .flex_wrap()
+                                .items_center()
+                                .gap_1()
+                                .when_some(kind_label, |row, label| {
+                                    row.child(
+                                        Tag::new()
+                                            .outline()
+                                            .with_size(Size::XSmall)
+                                            .child(SharedString::from(label)),
+                                    )
+                                })
+                                .when_some(scope_label, |row, label| {
+                                    row.child(
+                                        Tag::new()
+                                            .outline()
+                                            .with_size(Size::XSmall)
+                                            .child(SharedString::from(label)),
+                                    )
+                                }),
+                        )
+                    })
                     .when_some(location, |col, path| {
                         col.child(
                             typography(
@@ -436,5 +455,242 @@ impl Render for TemplatePreviewPanel {
                         }),
                 )
             })
+    }
+}
+
+fn template_display_name(scope: app::TemplateScope, id: &str, source_name: &str) -> String {
+    if scope == app::TemplateScope::Builtin
+        && let Some(key) = builtin_title_key(id)
+    {
+        return t!(key).into_owned();
+    }
+    source_name.to_owned()
+}
+
+fn builtin_title_key(id: &str) -> Option<&'static str> {
+    match id {
+        "character/profile" => Some("file_tree.template.builtin.character_profile"),
+        "character/variant-state" => Some("file_tree.template.builtin.character_variant_state"),
+        "doc/script-scene" => Some("file_tree.template.builtin.doc_script_scene"),
+        "doc/storyboard-table" => Some("file_tree.template.builtin.doc_storyboard_table"),
+        "framing/location-establishing" => {
+            Some("file_tree.template.builtin.framing_location_establishing")
+        }
+        "lighting/cinematic-mood" => Some("file_tree.template.builtin.lighting_cinematic_mood"),
+        "lighting/studio-neutral" => Some("file_tree.template.builtin.lighting_studio_neutral"),
+        "location/scene-design" => Some("file_tree.template.builtin.location_scene_design"),
+        "portrait/front-closeup" => Some("file_tree.template.builtin.portrait_front_closeup"),
+        "prop/design" => Some("file_tree.template.builtin.prop_design"),
+        "sheet/character-turnaround" => {
+            Some("file_tree.template.builtin.sheet_character_turnaround")
+        }
+        "sheet/prop-2x2" => Some("file_tree.template.builtin.sheet_prop_2x2"),
+        "style/art-direction" => Some("file_tree.template.builtin.style_art_direction"),
+        "voice/profile" => Some("file_tree.template.builtin.voice_profile"),
+        _ => None,
+    }
+}
+
+fn preview_location(scope: app::TemplateScope, location: &str) -> Option<&str> {
+    match scope {
+        app::TemplateScope::Builtin => None,
+        app::TemplateScope::Global | app::TemplateScope::Project => Some(location),
+    }
+}
+
+fn refresh_visible(scope: app::TemplateScope) -> bool {
+    match scope {
+        app::TemplateScope::Builtin => false,
+        app::TemplateScope::Global | app::TemplateScope::Project => true,
+    }
+}
+
+fn highlight_color(color: Hsla) -> String {
+    let rgba = color.to_rgb();
+    let red = color_channel(rgba.r);
+    let green = color_channel(rgba.g);
+    let blue = color_channel(rgba.b);
+    let alpha = color_channel(rgba.a);
+    format!("#{red:02x}{green:02x}{blue:02x}{alpha:02x}")
+}
+
+fn color_channel(value: f32) -> u8 {
+    (value.clamp(0., 1.) * 255.).round() as u8
+}
+
+fn preview_markdown(body: &str, highlight: &str) -> String {
+    let mut markdown = String::with_capacity(body.len() + 32);
+    let mut cursor = 0;
+    for range in placeholder_ranges(body) {
+        push_literal_markdown(&body[cursor..range.start], &mut markdown);
+        markdown.push_str("<mark color=\"");
+        markdown.push_str(highlight);
+        markdown.push_str("\">");
+        push_literal_markdown(&body[range.clone()], &mut markdown);
+        markdown.push_str("</mark>");
+        cursor = range.end;
+    }
+    push_literal_markdown(&body[cursor..], &mut markdown);
+    markdown
+}
+
+fn placeholder_ranges(body: &str) -> Vec<Range<usize>> {
+    let mut ranges = Vec::new();
+    let mut cursor = 0;
+    while let Some(offset) = body[cursor..].find('{') {
+        let start = cursor + offset;
+        if let Some(end) = placeholder_end(body, start) {
+            ranges.push(start..end);
+            cursor = end;
+        } else {
+            cursor = start + 1;
+        }
+    }
+    ranges
+}
+
+fn placeholder_end(body: &str, start: usize) -> Option<usize> {
+    let rest = body.get(start..)?;
+    let (opening, closing) = if rest.starts_with("{{") {
+        ("{{", "}}")
+    } else {
+        ("{", "}")
+    };
+    let content_start = start + opening.len();
+    let close_offset = body.get(content_start..)?.find(closing)?;
+    let end = content_start + close_offset + closing.len();
+    let placeholder = body.get(start..end)?;
+    (!placeholder.contains('\n') && !placeholder.contains('\r')).then_some(end)
+}
+
+fn push_literal_markdown(text: &str, output: &mut String) {
+    for character in text.chars() {
+        match character {
+            '\n' => output.push_str("<br>"),
+            '\r' => {}
+            character if character.is_ascii_punctuation() => {
+                output.push('\\');
+                output.push(character);
+            }
+            character => output.push(character),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::i18n::{LocalePreference, scope_locale};
+
+    #[test]
+    fn built_in_templates_hide_location_and_refresh() {
+        assert_eq!(
+            preview_location(
+                app::TemplateScope::Builtin,
+                "builtin://templates/character/profile.md"
+            ),
+            None
+        );
+        assert!(!refresh_visible(app::TemplateScope::Builtin));
+    }
+
+    #[test]
+    fn project_and_global_templates_keep_location_and_refresh() {
+        assert_eq!(
+            preview_location(app::TemplateScope::Project, ".agents/templates/brief.md"),
+            Some(".agents/templates/brief.md")
+        );
+        assert_eq!(
+            preview_location(app::TemplateScope::Global, "templates/brief.md"),
+            Some("templates/brief.md")
+        );
+        assert!(refresh_visible(app::TemplateScope::Project));
+        assert!(refresh_visible(app::TemplateScope::Global));
+    }
+
+    #[test]
+    fn built_in_titles_are_localized_with_a_source_name_fallback() {
+        let locales = [
+            (LocalePreference::En, "Character profile"),
+            (LocalePreference::ZhCn, "人物设定"),
+        ];
+        for (locale, expected) in locales {
+            let _locale_guard = scope_locale(locale, None);
+            assert_eq!(
+                template_display_name(
+                    app::TemplateScope::Builtin,
+                    "character/profile",
+                    "Character profile"
+                ),
+                expected
+            );
+            assert_eq!(
+                template_display_name(
+                    app::TemplateScope::Builtin,
+                    "unknown/template",
+                    "Unknown template"
+                ),
+                "Unknown template"
+            );
+            assert_eq!(
+                template_display_name(
+                    app::TemplateScope::Global,
+                    "character/profile",
+                    "Character profile"
+                ),
+                "Character profile"
+            );
+            assert_eq!(
+                template_display_name(
+                    app::TemplateScope::Project,
+                    "character/profile",
+                    "Character profile"
+                ),
+                "Character profile"
+            );
+        }
+    }
+
+    #[test]
+    fn every_built_in_template_has_a_title_key() {
+        let ids = [
+            "character/profile",
+            "character/variant-state",
+            "doc/script-scene",
+            "doc/storyboard-table",
+            "framing/location-establishing",
+            "lighting/cinematic-mood",
+            "lighting/studio-neutral",
+            "location/scene-design",
+            "portrait/front-closeup",
+            "prop/design",
+            "sheet/character-turnaround",
+            "sheet/prop-2x2",
+            "style/art-direction",
+            "voice/profile",
+        ];
+        for id in ids {
+            assert!(builtin_title_key(id).is_some(), "missing title key for {id}");
+        }
+    }
+
+    #[test]
+    fn placeholders_are_highlighted_and_keep_their_text() {
+        let markdown = preview_markdown("一位{年龄}岁，{{ref N}}。", "#11223344");
+        assert_eq!(
+            markdown,
+            "一位<mark color=\"#11223344\">\\{年龄\\}</mark>岁，<mark color=\"#11223344\">\\{\\{ref N\\}\\}</mark>。"
+        );
+        assert_eq!(placeholder_ranges("a {x} b {{y}} c"), vec![2..5, 8..13]);
+    }
+
+    #[test]
+    fn literal_markdown_keeps_markup_and_line_breaks_visible() {
+        assert_eq!(
+            preview_markdown("# *Head*\nnext and {slot}", "#00000000"),
+            "\\# \\*Head\\*<br>next and <mark color=\"#00000000\">\\{slot\\}</mark>"
+        );
+        assert_eq!(placeholder_ranges("open { brace"), Vec::new());
+        assert_eq!(placeholder_ranges("a {x\ny} b"), Vec::new());
     }
 }

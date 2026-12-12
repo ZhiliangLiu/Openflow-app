@@ -110,6 +110,48 @@ file_tree.template.scope.global:
 file_tree.template.scope.project:
   en: 'Project'
   zh-CN: '项目'
+file_tree.template.builtin.character_profile:
+  en: 'Character profile'
+  zh-CN: '人物设定'
+file_tree.template.builtin.character_variant_state:
+  en: 'Character variant state'
+  zh-CN: '人物变体状态'
+file_tree.template.builtin.doc_script_scene:
+  en: 'Script scene'
+  zh-CN: '剧本场次'
+file_tree.template.builtin.doc_storyboard_table:
+  en: 'Storyboard table'
+  zh-CN: '分镜表'
+file_tree.template.builtin.framing_location_establishing:
+  en: 'Location establishing shot'
+  zh-CN: '场景建立空镜'
+file_tree.template.builtin.lighting_cinematic_mood:
+  en: 'Cinematic mood lighting'
+  zh-CN: '电影氛围布光'
+file_tree.template.builtin.lighting_studio_neutral:
+  en: 'Studio neutral lighting'
+  zh-CN: '中性棚拍柔光'
+file_tree.template.builtin.location_scene_design:
+  en: 'Location scene design'
+  zh-CN: '场景设计'
+file_tree.template.builtin.portrait_front_closeup:
+  en: 'Front portrait close-up'
+  zh-CN: '正面肖像特写'
+file_tree.template.builtin.prop_design:
+  en: 'Prop design'
+  zh-CN: '道具设计'
+file_tree.template.builtin.sheet_character_turnaround:
+  en: 'Character turnaround sheet'
+  zh-CN: '人物四视图'
+file_tree.template.builtin.sheet_prop_2x2:
+  en: 'Prop 2x2 reference sheet'
+  zh-CN: '道具 2×2 多角度图'
+file_tree.template.builtin.style_art_direction:
+  en: 'Global art direction'
+  zh-CN: '全局美术风格'
+file_tree.template.builtin.voice_profile:
+  en: 'Voice profile'
+  zh-CN: '声音设定'
 file_tree.template.loading:
   en: 'Loading templates…'
   zh-CN: '正在载入模板…'
