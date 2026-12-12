@@ -117,6 +117,7 @@ pub struct AgentPanel {
     templates: Vec<app::TemplateEntry>,
     last_message: Option<LastMessage>,
     pending_prompts: VecDeque<LastMessage>,
+    deferred_prompts: VecDeque<LastMessage>,
     window_handle: AnyWindowHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -158,6 +159,7 @@ impl AgentPanel {
             templates: Vec::new(),
             last_message: None,
             pending_prompts: VecDeque::new(),
+            deferred_prompts: VecDeque::new(),
             window_handle,
             _subscriptions: Vec::new(),
         };
@@ -171,7 +173,7 @@ impl AgentPanel {
                         this.current_file = None;
                         this.run = None;
                         this.opening = false;
-                        this.pending_prompts.clear();
+                        this.deferred_prompts.append(&mut this.pending_prompts);
                         this.last_message = None;
                         this.error = None;
                         this.retry_task = None;
@@ -429,16 +431,28 @@ impl AgentPanel {
             match accepted {
                 Ok(Some(load)) => {
                     load.await;
-                    if let Err(error) = this.update(cx, |panel, cx| {
-                        if panel.is_current_generation(generation, project_generation) {
-                            panel.opening = false;
-                            panel.dispatch_pending_prompt(cx);
+                    let restored = this.update(cx, |panel, cx| {
+                        if !panel.is_current_generation(generation, project_generation) {
+                            return None;
                         }
-                    }) {
-                        logging::warn!(
-                            reason = ?error,
-                            "agent panel released before pending prompt dispatch"
-                        );
+                        panel.opening = false;
+                        let draft = panel
+                            .take_deferred_drafts()
+                            .map(|draft| (panel.window_handle, panel.composer.clone(), draft));
+                        panel.dispatch_pending_prompt(cx);
+                        draft
+                    });
+                    match restored {
+                        Ok(Some((window_handle, composer, draft))) => {
+                            restore_draft(window_handle, &composer, draft, cx);
+                        }
+                        Ok(None) => {}
+                        Err(error) => {
+                            logging::warn!(
+                                reason = ?error,
+                                "agent panel released before pending prompt dispatch"
+                            );
+                        }
                     }
                 }
                 Ok(None) => return,
@@ -527,11 +541,21 @@ impl AgentPanel {
     }
 
     fn take_pending_drafts(&mut self) -> Option<PendingDraft> {
-        if self.pending_prompts.is_empty() {
+        if self.pending_prompts.is_empty() && self.deferred_prompts.is_empty() {
             return None;
         }
-        let drafts = std::mem::take(&mut self.pending_prompts);
-        Some(merge_pending_drafts(drafts))
+        let pending = std::mem::take(&mut self.pending_prompts);
+        let deferred = std::mem::take(&mut self.deferred_prompts);
+        Some(merge_pending_drafts(pending.into_iter().chain(deferred)))
+    }
+
+    fn take_deferred_drafts(&mut self) -> Option<PendingDraft> {
+        if self.deferred_prompts.is_empty() {
+            return None;
+        }
+        Some(merge_pending_drafts(std::mem::take(
+            &mut self.deferred_prompts,
+        )))
     }
 
     fn finish_run(&mut self, outcome: app::RunOutcome, cx: &mut Context<Self>) {
@@ -837,24 +861,18 @@ impl AgentPanel {
             .update(cx, |composer, cx| composer.set_running(true, cx));
         cx.spawn(async move |this, cx| {
             let mut resolved = Vec::with_capacity(message.mentions.len());
-            for item in message.mentions {
-                match handle.resolve_mention(item.reference).await {
+            for item in &message.mentions {
+                match handle.resolve_mention(item.reference.clone()).await {
                     Ok(mention) => resolved.push(mention),
                     Err(error) => {
-                        if let Err(update_error) = this.update(cx, |panel, cx| {
-                            if !panel.is_current_generation(generation, project_generation) {
-                                return;
-                            }
-                            panel.report_error(error, cx);
-                            panel
-                                .composer
-                                .update(cx, |composer, cx| composer.set_running(false, cx));
-                        }) {
-                            logging::warn!(
-                                reason = ?update_error,
-                                "agent panel released after mention resolution error"
-                            );
-                        }
+                        release_failed_prompt(
+                            this.clone(),
+                            &message,
+                            Some(error),
+                            generation,
+                            project_generation,
+                            cx,
+                        );
                         return;
                     }
                 }
@@ -863,7 +881,17 @@ impl AgentPanel {
                 panel.is_current_generation(generation, project_generation)
             }) {
                 Ok(true) => {}
-                Ok(false) => return,
+                Ok(false) => {
+                    release_failed_prompt(
+                        this.clone(),
+                        &message,
+                        None,
+                        generation,
+                        project_generation,
+                        cx,
+                    );
+                    return;
+                }
                 Err(error) => {
                     logging::warn!(reason = ?error, "panel released after mention resolution");
                     return;
@@ -871,7 +899,7 @@ impl AgentPanel {
             }
             let request = app::AgentMessage::new(
                 session,
-                app::UserMessage::new(message.text).with_mentions(resolved),
+                app::UserMessage::new(message.text.clone()).with_mentions(resolved),
                 app::RunOptions {
                     delivery: None,
                     selection,
@@ -889,17 +917,14 @@ impl AgentPanel {
                     }
                 }
                 Err(error) => {
-                    if let Err(update_error) = this.update(cx, |panel, cx| {
-                        if !panel.is_current_generation(generation, project_generation) {
-                            return;
-                        }
-                        panel.report_error(error, cx);
-                        panel
-                            .composer
-                            .update(cx, |composer, cx| composer.set_running(false, cx));
-                    }) {
-                        logging::warn!(reason = ?update_error, "agent panel released after send");
-                    }
+                    release_failed_prompt(
+                        this.clone(),
+                        &message,
+                        Some(error),
+                        generation,
+                        project_generation,
+                        cx,
+                    );
                 }
             }
         })
@@ -1000,7 +1025,7 @@ impl AgentPanel {
                 SharedString::from(t!("agent.retry.countdown", seconds = seconds).into_owned())
             },
         );
-        let retry = chat_error.error.retryable().then(|| {
+        let retry = (chat_error.error.retryable() && self.last_message.is_some()).then(|| {
             action_button("agent-error-retry", retry_wait.is_none(), cx)
                 .outline()
                 .label(retry_label)
@@ -1030,6 +1055,41 @@ fn restore_draft(
         });
     }) {
         logging::warn!(reason = ?error, "agent panel released before draft restore");
+    }
+}
+
+fn release_failed_prompt(
+    this: WeakEntity<AgentPanel>,
+    message: &LastMessage,
+    error: Option<app::AppError>,
+    generation: u64,
+    project_generation: u64,
+    cx: &mut AsyncApp,
+) {
+    let restored = this.update(cx, |panel, cx| {
+        if panel.is_current_generation(generation, project_generation) {
+            panel.last_message = None;
+            panel
+                .composer
+                .update(cx, |composer, cx| composer.set_running(false, cx));
+            if let Some(error) = error {
+                panel.report_error(error, cx);
+            }
+        }
+        (
+            panel.window_handle,
+            panel.composer.clone(),
+            PendingDraft {
+                text: message.text.clone(),
+                mentions: message.mentions.clone(),
+            },
+        )
+    });
+    match restored {
+        Ok((window_handle, composer, draft)) => {
+            restore_draft(window_handle, &composer, draft, cx);
+        }
+        Err(error) => logging::warn!(reason = ?error, "agent panel released after a failed send"),
     }
 }
 
@@ -2094,13 +2154,84 @@ mod tests {
             .expect("the session belongs to the new project");
         assert!(snapshot.messages.iter().any(|message| {
             message.role == app::SessionMessageRole::User
-                && message.parts.iter().any(|part| {
-                    let app::MessagePart::Text { content, .. } = part else {
-                        return false;
-                    };
-                    content.contains("after switch")
-                })
+                && message.content.contains("after switch")
         }));
+        runtime.block_on(harness.shutdown()).expect("shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn a_draft_waiting_for_its_session_survives_a_project_switch(cx: &mut TestAppContext) {
+        let (environment, _directory) = panel_environment();
+        let PanelEnvironment {
+            runtime,
+            harness,
+            provider,
+        } = environment;
+        let handle = harness.handle();
+        let project = create_project(&handle, &runtime, "Next Project");
+        let next_directory = std::fs::canonicalize(project.path()).expect("next project path");
+        let (panel, window) = start_panel(cx, &handle);
+        window.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.send(
+                    "draft from the first project".to_owned(),
+                    Vec::new(),
+                    Some(test_selection()),
+                    cx,
+                );
+            });
+        });
+        runtime
+            .block_on(handle.open_semantic_project(ProjectLocation::new(next_directory)))
+            .expect("project switched");
+        wait_until(&runtime, window, "the returned draft", |window| {
+            window.update(|_, cx| {
+                panel.read(cx).composer.read(cx).text(cx) == "draft from the first project"
+            })
+        });
+        assert!(provider.recorded_requests().is_empty());
+        runtime.block_on(harness.shutdown()).expect("shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn a_message_the_app_refuses_returns_to_the_composer(cx: &mut TestAppContext) {
+        let (environment, _directory) = panel_environment();
+        let PanelEnvironment {
+            runtime,
+            harness,
+            provider,
+        } = environment;
+        let handle = harness.handle();
+        let (panel, window) = start_panel(cx, &handle);
+        wait_until(&runtime, window, "the initial session", |window| {
+            window.update(|_, cx| panel.read(cx).session.is_some())
+        });
+        let mention = crate::agent::composer::PendingMention {
+            key: "asset:imports/missing.png".to_owned(),
+            label: "missing.png".to_owned(),
+            reference: app::MentionCandidateRef::AssetFile {
+                path: app::AssetPath::parse("imports/missing.png").expect("asset path"),
+            },
+            template_kind: None,
+        };
+        window.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.send(
+                    "needs a missing asset".to_owned(),
+                    vec![mention],
+                    Some(test_selection()),
+                    cx,
+                );
+            });
+        });
+        wait_until(&runtime, window, "the refused draft", |window| {
+            window.update(|_, cx| {
+                panel.read(cx).composer.read(cx).text(cx) == "needs a missing asset"
+            })
+        });
+        assert!(window.update(|_, cx| panel.read(cx).error.is_some()));
+        assert!(window.update(|_, cx| panel.read(cx).last_message.is_none()));
+        assert!(provider.recorded_requests().is_empty());
         runtime.block_on(harness.shutdown()).expect("shutdown");
     }
 }
