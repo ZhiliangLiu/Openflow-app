@@ -15,15 +15,13 @@ use app::{
     ProviderDescriptor, ProviderModel, ProviderModelType, Settings, SettingsPatch,
     TextProviderChange, TrashReason, WorkspacePath,
 };
-use gpui_kit::base::h_flex;
 use gpui_kit::component::Root;
 use gpui_kit::component::WindowExt;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
-    AnyWindowHandle, AppContext, Bounds, Context, Entity, HeadlessAppContext, IntoElement,
-    Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement,
-    PlatformInput, Render, SharedString, Styled, TitlebarOptions, Window, WindowBounds,
-    WindowOptions, div, point, px, size,
+    AnyWindowHandle, AppContext, Bounds, Entity, HeadlessAppContext, Keystroke, Modifiers,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, SharedString,
+    TitlebarOptions, WindowBounds, WindowOptions, point, px, size,
 };
 use serde_json::{Value, json};
 use theme::{AppearanceMode, ResolvedMode, StyleTheme};
@@ -39,8 +37,6 @@ use ui::shell::root::{AppShell, Route, SettingsSection};
 use ui::snapshot::{SnapshotFixture, SnapshotOverlay};
 use ui::state::{AppState, ErrorCenter, UiPreferences};
 use ui::workspace::WorkspaceTabTarget;
-use ui::workspace::project_history::ProjectHistoryPanel;
-use ui::workspace::project_trash::ProjectTrashPanel;
 
 const DEFAULT_WINDOW_SIZE: WindowSize = WindowSize {
     width: 1280,
@@ -1994,9 +1990,16 @@ fn capture_overlay(
         overlay,
         SnapshotOverlay::WorkspaceVersionHistory | SnapshotOverlay::WorkspaceTrash
     ) {
-        if let Err(error) =
-            capture_workspace_panel(window_handle, harness, options, runtime, mode, overlay, cx)
-        {
+        if let Err(error) = capture_workspace_panel(
+            window_handle,
+            shell,
+            harness,
+            options,
+            runtime,
+            mode,
+            overlay,
+            cx,
+        ) {
             eprintln!("skipped overlay {slug}: {error}");
             remove_stale_capture(&output_path, slug);
         }
@@ -2419,60 +2422,6 @@ fn capture_task_center_window(
 }
 
 const HISTORY_SAMPLE_DIRECTORY: &str = "history-sample";
-const HISTORY_PREVIEW_WIDTH: f32 = 440.0;
-const TRASH_PREVIEW_WIDTH: f32 = 420.0;
-
-enum SnapshotPanel {
-    History(Entity<ProjectHistoryPanel>),
-    Trash(Entity<ProjectTrashPanel>),
-}
-
-struct PanelPreview {
-    panel: SnapshotPanel,
-    width: f32,
-}
-
-impl PanelPreview {
-    fn history_panel(&self) -> Option<Entity<ProjectHistoryPanel>> {
-        match &self.panel {
-            SnapshotPanel::History(panel) => Some(panel.clone()),
-            SnapshotPanel::Trash(_) => None,
-        }
-    }
-
-    fn trash_panel(&self) -> Option<Entity<ProjectTrashPanel>> {
-        match &self.panel {
-            SnapshotPanel::History(_) => None,
-            SnapshotPanel::Trash(panel) => Some(panel.clone()),
-        }
-    }
-}
-
-impl Render for PanelPreview {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.global::<theme::AppTheme>().clone();
-        let content = match &self.panel {
-            SnapshotPanel::History(panel) => panel.clone().into_any_element(),
-            SnapshotPanel::Trash(panel) => panel.clone().into_any_element(),
-        };
-        h_flex()
-            .size_full()
-            .bg(theme.colors.surface.canvas)
-            .child(div().flex_1().h_full())
-            .child(
-                div()
-                    .w(px(self.width))
-                    .h_full()
-                    .min_h_0()
-                    .border_l(theme.style.border.width)
-                    .border_color(theme.colors.border.default)
-                    .bg(theme.colors.surface.panel)
-                    .p(theme.style.space.panel_padding)
-                    .child(content),
-            )
-    }
-}
-
 fn prepare_history_sample(
     runtime: &tokio::runtime::Runtime,
     handle: &AppHandle,
@@ -2552,43 +2501,13 @@ fn reset_history_sessions(directory: &Path) -> Result<(), String> {
     }
 }
 
-fn open_panel_preview_window(
-    handle: AppHandle,
-    overlay: SnapshotOverlay,
-    window_size: WindowSize,
-    cx: &mut HeadlessAppContext,
-) -> Result<(AnyWindowHandle, Entity<PanelPreview>), String> {
-    let history = overlay == SnapshotOverlay::WorkspaceVersionHistory;
-    cx.update(|cx| {
-        let options = snapshot_window_options("Openflow panel preview", window_size);
-        let (window_handle, view) = gpui_kit::open_window(options, cx, move |window, cx| {
-            let state = cx.new(|cx| AppState::new(handle.clone(), cx));
-            let panel = if history {
-                let panel = cx.new(|cx| ProjectHistoryPanel::new(state, window, cx));
-                panel.update(cx, |panel, cx| panel.set_active(true, cx));
-                SnapshotPanel::History(panel)
-            } else {
-                let panel = cx.new(|cx| ProjectTrashPanel::new(state, window, cx));
-                panel.update(cx, |panel, cx| panel.set_active(true, cx));
-                SnapshotPanel::Trash(panel)
-            };
-            let width = if history {
-                HISTORY_PREVIEW_WIDTH
-            } else {
-                TRASH_PREVIEW_WIDTH
-            };
-            cx.new(|_| PanelPreview { panel, width })
-        })
-        .map_err(|error| format!("failed to open panel preview window: {error}"))?;
-        window_handle
-            .update(cx, |_, window, _| window.activate_window())
-            .map_err(|error| format!("failed to activate panel preview window: {error}"))?;
-        Ok((window_handle, view))
-    })
-}
-
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Every panel capture needs the window, shell, harness, runtime and snapshot options."
+)]
 fn capture_workspace_panel(
     main_window: AnyWindowHandle,
+    shell: &Entity<AppShell>,
     harness: &TestAppHarness,
     options: &SnapshotOptions,
     runtime: &tokio::runtime::Runtime,
@@ -2605,18 +2524,53 @@ fn capture_workspace_panel(
     runtime
         .block_on(handle.open_semantic_project(ProjectLocation::new(history_directory)))
         .map_err(|error| format!("failed to open history sample: {error:?}"))?;
-    let (window_handle, view) =
-        open_panel_preview_window(handle.clone(), overlay, options.window_size, cx)?;
-    let mut result = pump_frames(window_handle, INITIAL_FRAMES, Some(POINTER_AWAY), cx);
+    cx.update(|cx| {
+        shell.update(cx, |shell, cx| shell.navigate(Route::Workspace, cx));
+        cx.refresh_windows();
+    });
+    pump_frames(main_window, INITIAL_FRAMES, Some(POINTER_AWAY), cx)?;
+    settle(cx, ROUTE_SETTLE_DELAY);
+    if let Ok(path) = WorkspacePath::parse("docs/three.md") {
+        cx.update_window(main_window, |_, window, cx| {
+            let Some(workspace) = shell.read(cx).workspace().cloned() else {
+                return;
+            };
+            workspace.update(cx, |workspace, cx| {
+                workspace.open_target(WorkspaceTabTarget::Document(path.clone()), true, window, cx);
+            });
+        })
+        .map_err(|error| format!("failed to open the history document: {error}"))?;
+        settle(cx, ROUTE_SETTLE_DELAY);
+    }
+    cx.update_window(main_window, |_, window, cx| {
+        let Some(workspace) = shell.read(cx).workspace().cloned() else {
+            return Err("workspace is unavailable for the snapshot panel".to_owned());
+        };
+        workspace.update(cx, |workspace, cx| match overlay {
+            SnapshotOverlay::WorkspaceVersionHistory => workspace.open_version_history(window, cx),
+            SnapshotOverlay::WorkspaceTrash => workspace.open_trash(window, cx),
+            _ => {}
+        });
+        Ok::<(), String>(())
+    })
+    .map_err(|error| format!("window unavailable for {slug}: {error}"))??;
+    let mut result = pump_frames(main_window, INITIAL_FRAMES, Some(POINTER_AWAY), cx);
     if result.is_ok() {
         settle(cx, ROUTE_SETTLE_DELAY);
     }
     if result.is_ok() && overlay == SnapshotOverlay::WorkspaceTrash {
         for _ in 0..100 {
             let count = cx.update(|cx| {
-                view.read(cx)
-                    .trash_panel()
-                    .map(|panel| panel.read(cx).entry_count())
+                shell
+                    .read(cx)
+                    .workspace()
+                    .map(|workspace| {
+                        workspace
+                            .read(cx)
+                            .project_trash_panel()
+                            .read(cx)
+                            .entry_count()
+                    })
                     .unwrap_or(0)
             });
             if count > 0 {
@@ -2625,7 +2579,7 @@ fn capture_workspace_panel(
             runtime.block_on(async {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             });
-            if let Err(error) = pump_frames(window_handle, 1, Some(POINTER_AWAY), cx) {
+            if let Err(error) = pump_frames(main_window, 1, Some(POINTER_AWAY), cx) {
                 result = Err(error);
                 break;
             }
@@ -2634,9 +2588,16 @@ fn capture_workspace_panel(
     if result.is_ok() && overlay == SnapshotOverlay::WorkspaceVersionHistory {
         for _ in 0..100 {
             let count = cx.update(|cx| {
-                view.read(cx)
-                    .history_panel()
-                    .map(|panel| panel.read(cx).entry_count())
+                shell
+                    .read(cx)
+                    .workspace()
+                    .map(|workspace| {
+                        workspace
+                            .read(cx)
+                            .project_history_panel()
+                            .read(cx)
+                            .entry_count()
+                    })
                     .unwrap_or(0)
             });
             if count >= 2 {
@@ -2645,21 +2606,35 @@ fn capture_workspace_panel(
             runtime.block_on(async {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             });
-            if let Err(error) = pump_frames(window_handle, 1, Some(POINTER_AWAY), cx) {
+            if let Err(error) = pump_frames(main_window, 1, Some(POINTER_AWAY), cx) {
                 result = Err(error);
                 break;
             }
         }
-        if result.is_ok()
-            && let Some(panel) = cx.update(|cx| view.read(cx).history_panel())
-        {
-            panel.update(cx, |panel, cx| panel.select_entry(1, cx));
+        if result.is_ok() {
+            let panel = cx.update(|cx| {
+                shell
+                    .read(cx)
+                    .workspace()
+                    .map(|workspace| workspace.read(cx).project_history_panel().clone())
+            });
+            if let Some(panel) = panel {
+                panel.update(cx, |panel, cx| panel.select_entry(1, cx));
+            }
         }
         for _ in 0..100 {
             let ready = cx.update(|cx| {
-                view.read(cx)
-                    .history_panel()
-                    .map(|panel| panel.read(cx).plan().is_some())
+                shell
+                    .read(cx)
+                    .workspace()
+                    .map(|workspace| {
+                        workspace
+                            .read(cx)
+                            .project_history_panel()
+                            .read(cx)
+                            .plan()
+                            .is_some()
+                    })
                     .unwrap_or(false)
             });
             if ready {
@@ -2668,7 +2643,7 @@ fn capture_workspace_panel(
             runtime.block_on(async {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             });
-            if let Err(error) = pump_frames(window_handle, 1, Some(POINTER_AWAY), cx) {
+            if let Err(error) = pump_frames(main_window, 1, Some(POINTER_AWAY), cx) {
                 result = Err(error);
                 break;
             }
@@ -2676,16 +2651,11 @@ fn capture_workspace_panel(
     }
     if result.is_ok() {
         settle(cx, ROUTE_SETTLE_DELAY);
-    }
-    if result.is_ok() {
         cx.update(|cx| cx.refresh_windows());
-        result = pump_frames(window_handle, POST_SETTLE_FRAMES, Some(POINTER_AWAY), cx);
+        result = pump_frames(main_window, POST_SETTLE_FRAMES, Some(POINTER_AWAY), cx);
     }
     if result.is_ok() {
-        result = save_capture(window_handle, &output_path, slug, cx);
-    }
-    if let Err(error) = cx.update_window(window_handle, |_, window, _| window.remove_window()) {
-        logging::warn!(reason = %error, "panel preview window close failed");
+        result = save_capture(main_window, &output_path, slug, cx);
     }
     if let Err(error) = runtime.block_on(handle.close_project()) {
         logging::warn!(error.code = %error.code(), "history sample close failed");
@@ -2693,6 +2663,10 @@ fn capture_workspace_panel(
     runtime
         .block_on(handle.open_semantic_project(ProjectLocation::new(sample_directory)))
         .map_err(|error| format!("failed to reopen sample project: {error:?}"))?;
+    cx.update(|cx| {
+        shell.update(cx, |shell, cx| shell.navigate(Route::Workspace, cx));
+        cx.refresh_windows();
+    });
     if let Err(error) = cx.update_window(main_window, |_, window, _| window.activate_window()) {
         logging::warn!(reason = %error, "snapshot window activation failed");
     }
