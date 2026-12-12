@@ -22,6 +22,8 @@ use crate::access::Coordinator;
 use crate::access::coordinator_for;
 use crate::error::WorkspaceError;
 
+const NAME_RESOLUTION_ATTEMPTS: usize = 8;
+
 pub(crate) fn raw_mode(mode: u16) -> Mode {
     Mode::from_bits_truncate(mode as _)
 }
@@ -74,6 +76,13 @@ impl EntryIdentity {
             inode: metadata.ino(),
         }
     }
+}
+
+pub(crate) fn entry_identity(file: &std::fs::File) -> Result<EntryIdentity, WorkspaceError> {
+    let metadata = file
+        .metadata()
+        .map_err(|error| WorkspaceError::io("read entry metadata", None, error))?;
+    Ok(EntryIdentity::from_std_metadata(&metadata))
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -351,15 +360,45 @@ impl DirectoryHandle {
             .map_err(|error| WorkspaceError::io("sync directory", None, error.into()))
     }
 
-    pub(crate) fn actual_name(
+    pub(crate) fn resolve_actual_name(
         &self,
         requested: &str,
-        file: &std::fs::File,
+        mut identity: EntryIdentity,
+        mut refresh_identity: impl FnMut() -> Result<EntryIdentity, WorkspaceError>,
     ) -> Result<String, WorkspaceError> {
-        let metadata = file
-            .metadata()
-            .map_err(|error| WorkspaceError::io("read entry metadata", None, error))?;
-        self.actual_name_for_identity(requested, EntryIdentity::from_std_metadata(&metadata))
+        let mut remaining = NAME_RESOLUTION_ATTEMPTS;
+        loop {
+            let name = match self.actual_name_for_identity(requested, identity) {
+                Ok(name) => name,
+                Err(WorkspaceError::NotFound) => {
+                    remaining -= 1;
+                    if remaining == 0 {
+                        return self.unresolved_actual_name(requested);
+                    }
+                    identity = refresh_identity()?;
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
+            match self.inspect(requested) {
+                Ok(Some(info)) if info.identity == identity => return Ok(name),
+                Ok(Some(info)) => identity = info.identity,
+                Ok(None) => identity = refresh_identity()?,
+                Err(error) => return Err(error),
+            }
+            remaining -= 1;
+            if remaining == 0 {
+                return self.unresolved_actual_name(requested);
+            }
+        }
+    }
+
+    fn unresolved_actual_name(&self, requested: &str) -> Result<String, WorkspaceError> {
+        match self.inspect(requested) {
+            Ok(None) => Err(WorkspaceError::NotFound),
+            Ok(Some(_)) => Err(WorkspaceError::Busy),
+            Err(error) => Err(error),
+        }
     }
 
     pub(crate) fn actual_name_for_identity(
@@ -478,5 +517,86 @@ impl WorkspaceRoot {
 
     pub(crate) fn coordinator(&self) -> &Arc<Coordinator> {
         &self.coordinator
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temporary_handle() -> (tempfile::TempDir, DirectoryHandle) {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let (handle, _) = DirectoryHandle::open_root(directory.path()).expect("root");
+        (directory, handle)
+    }
+
+    #[test]
+    fn replaced_entry_retries_name_resolution() {
+        let (directory, handle) = temporary_handle();
+        std::fs::write(directory.path().join("entry"), b"old").expect("write");
+        let stale = handle
+            .inspect("entry")
+            .expect("inspect")
+            .expect("entry")
+            .identity;
+        std::fs::write(directory.path().join("replacement"), b"new").expect("replacement");
+        std::fs::rename(
+            directory.path().join("replacement"),
+            directory.path().join("entry"),
+        )
+        .expect("replace");
+        let mut refreshes = 0_u32;
+        let name = handle
+            .resolve_actual_name("entry", stale, || {
+                refreshes += 1;
+                let file = handle.open_regular_file("entry")?;
+                entry_identity(&file)
+            })
+            .expect("name");
+        assert_eq!(name, "entry");
+        assert_eq!(refreshes, 1);
+    }
+
+    #[test]
+    fn replaced_entry_ignores_a_leftover_hard_link_name() {
+        let (directory, handle) = temporary_handle();
+        std::fs::write(directory.path().join("entry"), b"old").expect("write");
+        std::fs::hard_link(
+            directory.path().join("entry"),
+            directory.path().join("legacy"),
+        )
+        .expect("hard link");
+        let stale = handle
+            .inspect("entry")
+            .expect("inspect")
+            .expect("entry")
+            .identity;
+        std::fs::write(directory.path().join("replacement"), b"new").expect("replacement");
+        std::fs::rename(
+            directory.path().join("replacement"),
+            directory.path().join("entry"),
+        )
+        .expect("replace");
+        let name = handle
+            .resolve_actual_name("entry", stale, || {
+                let file = handle.open_regular_file("entry")?;
+                entry_identity(&file)
+            })
+            .expect("name");
+        assert_eq!(name, "entry");
+    }
+
+    #[test]
+    fn removed_entry_reports_not_found_after_retries() {
+        let (directory, handle) = temporary_handle();
+        std::fs::write(directory.path().join("entry"), b"content").expect("write");
+        let stale = handle
+            .inspect("entry")
+            .expect("inspect")
+            .expect("entry")
+            .identity;
+        std::fs::remove_file(directory.path().join("entry")).expect("remove");
+        let result = handle.resolve_actual_name("entry", stale, || Ok(stale));
+        assert!(matches!(result, Err(WorkspaceError::NotFound)));
     }
 }

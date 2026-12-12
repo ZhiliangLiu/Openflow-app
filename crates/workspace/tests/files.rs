@@ -238,19 +238,25 @@ async fn external_edit_or_move_conflicts() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn concurrent_replacement_never_reports_missing_file() {
-    let (_directory, workspace) = temporary_workspace().await;
-    let directory = WorkspacePath::parse("entities").expect("directory path");
+    let (directory, workspace) = temporary_workspace().await;
+    let parent = WorkspacePath::parse("entities").expect("directory path");
     workspace
-        .create_directory(&directory)
+        .create_directory(&parent)
         .await
         .expect("create directory");
     let path = WorkspacePath::parse("entities/linxiao.xml").expect("path");
+    let alias = WorkspacePath::parse("entities/LINXIAO.xml").expect("alias path");
     let first = b"<entity name=\"first\"/>".as_slice();
     let second = b"<entity name=\"second\"/>".as_slice();
     workspace
         .write(&path, first, WriteMode::CreateNew)
         .await
         .expect("write initial content");
+    let case_insensitive = directory.path().join("entities/LINXIAO.xml").exists();
+    let cancel = CancellationToken::new();
+    let initial = workspace.read(&path, &cancel).await.expect("initial read");
+    assert_eq!(initial.path().as_str(), "entities/linxiao.xml");
+    let entry_key = initial.entry_key().clone();
     let deadline = Instant::now() + Duration::from_secs(5);
     let writer = tokio::spawn({
         let workspace = workspace.clone();
@@ -277,16 +283,24 @@ async fn concurrent_replacement_never_reports_missing_file() {
         readers.push(tokio::spawn({
             let workspace = workspace.clone();
             let path = path.clone();
+            let alias = alias.clone();
+            let entry_key = entry_key.clone();
             async move {
                 let cancel = CancellationToken::new();
                 let mut reads = 0_u64;
                 while Instant::now() < deadline {
-                    let bytes = workspace
-                        .read(&path, &cancel)
+                    let requested = if case_insensitive && reads.is_multiple_of(2) {
+                        &alias
+                    } else {
+                        &path
+                    };
+                    let content = workspace
+                        .read(requested, &cancel)
                         .await
-                        .expect("read during replacement")
-                        .into_parts()
-                        .0;
+                        .expect("read during replacement");
+                    assert_eq!(content.path().as_str(), "entities/linxiao.xml");
+                    assert_eq!(content.entry_key(), &entry_key);
+                    let bytes = content.into_parts().0;
                     assert!(
                         bytes == first || bytes == second,
                         "torn read: {}",
