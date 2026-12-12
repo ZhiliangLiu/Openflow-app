@@ -2,9 +2,9 @@ extern crate gpui_kit as gpui;
 use gpui_kit::component::Size;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    AnyElement, App, Bounds, ImageSource, IntoElement, ObjectFit, ParentElement, Path, PathBuilder,
-    Pixels, RenderOnce, SharedString, Styled as _, StyledImage as _, Window, canvas, div, img,
-    point, px, relative,
+    AnyElement, App, Bounds, ElementId, ImageSource, InteractiveElement as _, IntoElement,
+    ObjectFit, ParentElement, Path, PathBuilder, Pixels, RenderOnce, SharedString, Styled as _,
+    StyledImage as _, Window, canvas, div, img, point, px, relative,
 };
 use theme::{AppTheme, ResolvedMode, TypographyRole};
 
@@ -88,6 +88,7 @@ impl RenderOnce for CoverArt {
             .map(|character| SharedString::from(character.to_string()));
         let seed = self.seed;
         let curated_cover = cover_art_path(seed, mode);
+        let cover_image_id = ElementId::Name(SharedString::from(format!("cover-art-{seed}")));
         let image = self.image;
         let status = self.status;
 
@@ -110,7 +111,8 @@ impl RenderOnce for CoverArt {
                         .object_fit(ObjectFit::Cover)
                         .size_full()
                         .with_loading(move || art_fallback(fallback_seed, ArtTone::Soft))
-                        .with_fallback(move || art_fallback(fallback_seed, ArtTone::Soft)),
+                        .with_fallback(move || art_fallback(fallback_seed, ArtTone::Soft))
+                        .id(cover_image_id.clone()),
                 )
             })
             .when_some(image, |cover, image| {
@@ -120,7 +122,8 @@ impl RenderOnce for CoverArt {
                         .object_fit(ObjectFit::Cover)
                         .size_full()
                         .with_loading(move || art_fallback(fallback_seed, ArtTone::Soft))
-                        .with_fallback(move || art_fallback(fallback_seed, ArtTone::Soft)),
+                        .with_fallback(move || art_fallback(fallback_seed, ArtTone::Soft))
+                        .id(cover_image_id),
                 )
             })
             .when(monogram.is_some(), |cover| {

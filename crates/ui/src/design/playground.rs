@@ -3914,6 +3914,12 @@ mod tests {
                     state.set_selected_index(Some(IndexPath::default().row(2)), window, cx);
                 });
                 this.mention_state.select(2);
+                this.split_state_h
+                    .update(cx, |state, cx| state.insert_panel(None, None, cx));
+                this.split_state_v
+                    .update(cx, |state, cx| state.insert_panel(None, None, cx));
+                assert!(!this.split_state_h.read(cx).sizes().is_empty());
+                assert!(!this.split_state_v.read(cx).sizes().is_empty());
                 this.reset_props(window, cx);
 
                 assert!(!this.props.disabled);

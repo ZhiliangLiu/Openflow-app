@@ -1,10 +1,12 @@
+use std::sync::Arc;
+
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::{Icon, Sizable as _, Size};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    AnyElement, App, ElementId, InteractiveElement as _, IntoElement, ObjectFit, ParentElement as _,
-    RenderOnce, SharedString, Styled, StyledImage as _, TestSupportExt as _, Window, div, img,
-    relative,
+    AnyElement, App, ElementId, InteractiveElement as _, IntoElement, ObjectFit,
+    ParentElement as _, RenderOnce, SharedString, Styled, StyledImage as _, TestSupportExt as _,
+    Window, div, img, relative,
 };
 use theme::{AppTheme, Elevation, TypographyRole};
 
@@ -98,33 +100,42 @@ impl RenderOnce for EmptyState {
         let artwork = self.artwork.filter(|_| self.variant.shows_art());
         let illustration = match self.variant {
             EmptyStateVariant::Page => Some(match (artwork, art) {
-                (Some(path), fallback) => div()
-                    .relative()
-                    .w(metrics.button_height * 7.5)
-                    .max_w(relative(1.))
-                    .aspect_ratio(4.0 / 3.0)
-                    .rounded(theme.style.radius.card)
-                    .border_1()
-                    .border_color(theme.colors.border.subtle)
-                    .shadow(theme.shadow(Elevation::Node))
-                    .overflow_hidden()
-                    .child(match fallback {
-                        Some(art) => {
-                            let loading = art.clone();
-                            let failed = art;
-                            img(path)
+                (Some(path), fallback) => {
+                    let artwork_id =
+                        ElementId::NamedChild(Arc::new(self.id.clone()), "artwork".into());
+                    div()
+                        .relative()
+                        .w(metrics.button_height * 7.5)
+                        .max_w(relative(1.))
+                        .aspect_ratio(4.0 / 3.0)
+                        .rounded(theme.style.radius.card)
+                        .border_1()
+                        .border_color(theme.colors.border.subtle)
+                        .shadow(theme.shadow(Elevation::Node))
+                        .overflow_hidden()
+                        .child(match fallback {
+                            Some(art) => {
+                                let loading = art.clone();
+                                let failed = art;
+                                img(path)
+                                    .object_fit(ObjectFit::Cover)
+                                    .size_full()
+                                    .with_loading(move || {
+                                        loading.clone().size_full().into_any_element()
+                                    })
+                                    .with_fallback(move || {
+                                        failed.clone().size_full().into_any_element()
+                                    })
+                                    .id(artwork_id)
+                                    .into_any_element()
+                            }
+                            None => img(path)
                                 .object_fit(ObjectFit::Cover)
                                 .size_full()
-                                .with_loading(move || {
-                                    loading.clone().size_full().into_any_element()
-                                })
-                                .with_fallback(move || {
-                                    failed.clone().size_full().into_any_element()
-                                })
-                        }
-                        None => img(path).object_fit(ObjectFit::Cover).size_full(),
-                    })
-                    .into_any_element(),
+                                .into_any_element(),
+                        })
+                        .into_any_element()
+                }
                 (None, Some(art)) => div()
                     .w(metrics.button_height * 5.)
                     .max_w(relative(1.))

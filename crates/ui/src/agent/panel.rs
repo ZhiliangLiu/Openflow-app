@@ -23,9 +23,9 @@ use crate::design::generative_art::art_fallback;
 use crate::design::icons::{Concept, concept, status};
 use crate::design::media::cache::{ThumbnailCache, ThumbnailRequest};
 use crate::design::{
-    AppMenu, AppMenuItem, ArtTone, Disclosure, InlineAlert, ReferenceDetails, ReferenceDetailsEvent,
-    StageProgress, StatusTone, Surface, SurfaceVariant, action_button, diagnostic_message,
-    icon_button, reference_chips, typography,
+    AppMenu, AppMenuItem, ArtTone, Disclosure, InlineAlert, ReferenceDetails,
+    ReferenceDetailsEvent, StageProgress, StatusTone, Surface, SurfaceVariant, action_button,
+    diagnostic_message, icon_button, reference_chips, typography,
 };
 use crate::i18n::localize_error;
 use crate::perf::WorkloadCounters;
@@ -992,7 +992,8 @@ fn render_empty_conversation(composer: &Entity<Composer>, cx: &App) -> AnyElemen
                 .object_fit(ObjectFit::Cover)
                 .size_full()
                 .with_loading(move || art_fallback(AGENT_BANNER_ART_SEED, ArtTone::Soft))
-                .with_fallback(move || art_fallback(AGENT_BANNER_ART_SEED, ArtTone::Soft)),
+                .with_fallback(move || art_fallback(AGENT_BANNER_ART_SEED, ArtTone::Soft))
+                .id("agent-welcome-banner"),
         );
     let body = v_flex()
         .w_full()

@@ -9,7 +9,7 @@ Each screen's composition archetype is in [Page Layout · Page Archetypes](LAYOU
 | Screen | Archetype | Tier | Personality source | Expressive elements (≤ cap) |
 | --- | --- | --- | --- | --- |
 | `home` | A Home | E3 / E2 / E1 | Greeting hero area + input; "继续创作" (Continue creating) cover feature row | HeroHeader (`hero_wash` + `Display`), FeatureRow, input focus glow |
-| `welcome` | H Wizard | E3 | Vivid generated graphic filling the right half + `Hero` title | GenerativeArt, `Hero`, first reveal |
+| `welcome` | H Wizard | E3 | Vivid generated graphic filling the right half + `Hero` title | GenerativeArt, `Hero` |
 | `projects` | B Browse | E1 | First-screen "最近打开" (Recently opened) feature row, cover-led cards | FeatureRow |
 | `assets` | B Browse | E1 | Type count strip (category dots) + media-first grid, switchable equal-height rows | Type count strip |
 | `plugins` | B Browse | E1 | Standard header, deliberately plain | 0 |

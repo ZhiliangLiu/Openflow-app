@@ -386,7 +386,8 @@ impl WelcomeView {
                     .object_fit(ObjectFit::Cover)
                     .size_full()
                     .with_loading(move || art_fallback(AGENT_BANNER_ART_SEED, ArtTone::Soft))
-                    .with_fallback(move || art_fallback(AGENT_BANNER_ART_SEED, ArtTone::Soft)),
+                    .with_fallback(move || art_fallback(AGENT_BANNER_ART_SEED, ArtTone::Soft))
+                    .id("welcome-model-banner"),
             );
         let mut body = v_flex()
             .w_full()
@@ -468,7 +469,8 @@ impl WelcomeView {
                     .object_fit(ObjectFit::Cover)
                     .size_full()
                     .with_loading(move || art_fallback(PROJECT_BANNER_ART_SEED, ArtTone::Soft))
-                    .with_fallback(move || art_fallback(PROJECT_BANNER_ART_SEED, ArtTone::Soft)),
+                    .with_fallback(move || art_fallback(PROJECT_BANNER_ART_SEED, ArtTone::Soft))
+                    .id("welcome-project-banner"),
             );
         v_flex()
             .w_full()
@@ -656,6 +658,7 @@ fn welcome_photo(mode: ResolvedMode) -> impl IntoElement {
         .size_full()
         .with_loading(move || art_fallback(WELCOME_ART_SEED, ArtTone::Vivid))
         .with_fallback(move || art_fallback(WELCOME_ART_SEED, ArtTone::Vivid))
+        .id("welcome-art-photo")
 }
 
 #[cfg(test)]
