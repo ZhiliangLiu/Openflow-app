@@ -18,7 +18,7 @@ A package declares exactly one world. The world fixes the host interfaces the co
 
 Every world also imports the type-only `types` interface, which declares the shared records and has no functions. It does not appear in the table because authors never call it directly.
 
-Inside the sandbox a plugin has no filesystem, no clock, no threads, no randomness, and no network access other than the `host-http` import. All external data comes through WIT host calls. A component that imports WASI or any other interface fails ABI validation. Panics and traps are not recoverable: they fault the running plugin generation.
+Inside the sandbox a plugin has no filesystem, no clock, no threads, no randomness, and no network access other than the `host-http` import. All external data comes through WIT host calls. A component that imports WASI or any other interface fails ABI validation. A panic or trap destroys the running store; repeated faults eventually fault the plugin generation.
 
 ## Toolchain
 
@@ -348,11 +348,11 @@ The world passed to `wit_bindgen::generate!` must equal the `world` value in `pl
 
 | Export | Contract |
 | --- | --- |
-| `activate() -> result<_, failure>` | Called once when the generation starts, with a 5 second budget. It may read configuration but must not write configuration or send HTTP. A failure aborts activation and the package does not become active. |
+| `activate() -> result<_, failure>` | Called when the generation starts and every time a fault has destroyed the store and the next call recreates it, with a 5 second budget. It may read configuration but must not write configuration or send HTTP. A failure aborts activation; during a restart it counts as a fault and the call that triggered the restart fails. |
 | `deactivate()` | Called when the plugin is disabled, uninstalled, or replaced by an upgrade, with a 500 millisecond budget. It takes no result. Keep it short and free of side effects. The host drops the store after the budget expires. |
 | `on-host-event(event) -> result<_, failure>` | Delivers `node-cancelled`, `download-completed`, and `browser-closed`. The call purpose is not a node action, so `read-input`, `set-status`, and `clear-status` are rejected inside it. A returned failure is logged and does not fault the generation. |
 
-Exports of one plugin run one at a time on the same store. State kept in a `static` persists across calls until the generation is dropped.
+Exports of one plugin run one at a time on the same store. State kept in a `static` persists across calls until a fault drops the store; the next call runs `activate` again in a fresh store, so statics start from their initial values.
 
 ### Settings Page
 
@@ -375,7 +375,7 @@ The event JSON has the form `{"revision":1,"id":"settings.save","kind":"click","
 | `set-status(node, label-key, cancellable)` | `permissions.node_status = true`; only during a node action; `label-key` must exist in `i18n/en.json` |
 | `clear-status(node)` | `permissions.node_status = true`; only during a node action |
 
-A status with `cancellable = true` shows a cancel button on the node card. Cancelling revokes the host-side lease and interrupts the running call; the host then attempts to deliver `node-cancelled` for the same lease. Cancellation is terminal for the running generation: the store is destroyed and the action is not replayed. Because the cancellation event arrives under a different call purpose, clear or change status only inside `invoke`, never inside `on-host-event`.
+A status with `cancellable = true` shows a cancel button on the node card. Cancelling revokes the host-side lease and interrupts the running call; the host then attempts to deliver `node-cancelled` for the same lease. Cancelling destroys the store and the action is not replayed, but the generation stays enabled: the next call creates a fresh store and runs `activate` again. Because the cancellation event arrives under a different call purpose, clear or change status only inside `invoke`, never inside `on-host-event`.
 
 ### Media Provider
 
@@ -592,15 +592,15 @@ All stable plugin codes start with `plugins.`. They are the only plugin error co
 | `plugins.permission_denied` | A host call is outside the manifest declaration, the approved grants, or the current call purpose. Also returned for an undeclared provider id, a node action without the approved `node_read` grant, and a status label missing from `en.json` |
 | `plugins.capability_unavailable` | The capability does not exist for this plugin: a settings page that was not declared, provider calls on a non-provider world, a browser world load, multipart HTTP, a bound-auth HTTP request, or an absent host facility |
 | `plugins.resource_limit` | The guest exceeded 10,000,000 fuel units in one call, grew total linear memory beyond 64 MiB, exceeded the 10,000-element table limit or the 32-call queue, sent an HTTP request body larger than 2 MiB, or supplied a package file larger than 20 MiB |
-| `plugins.trap` | The guest trapped: a panic, an `unreachable`, an out-of-bounds access, or an integer division by zero. The generation is marked faulted and stops serving calls |
+| `plugins.trap` | The guest trapped: a panic, an `unreachable`, an out-of-bounds access, or an integer division by zero. The store is destroyed and the fault counts toward the generation latch; the call is not replayed |
 | `plugins.timeout` | A call exceeded 10 seconds or activation exceeded 5 seconds |
-| `plugins.cancelled` | The host cancelled the call, for example because the plugin was disabled, uninstalled, replaced, or the node action was cancelled |
+| `plugins.cancelled` | The host cancelled the call, for example because the plugin was disabled, uninstalled, replaced, or the node action was cancelled. A user cancellation does not count as a fault |
 | `plugins.legacy_unsupported` | Openflow reports it for legacy JavaScript plugin inventory entries, which are listed read-only; it never loads or runs them |
 | `plugins.invalid_ui` | A UI tree exceeds a limit, contains an unknown component, key, or enumeration value, has duplicate ids or two primary buttons, or an event value does not match the node |
 | `plugins.stale_handle` | A call targets a generation that is no longer active, a UI event uses an old revision, a node or media lease is no longer valid, or a node action id is no longer declared |
 | `plugins.config_conflict` | `set-config` used an `expected-revision` that is not the current configuration revision |
 
-A guest returns a failure from any export as `failure { code, detail-key }`. `code` may be the full stable string (`plugins.permission_denied`) or only the suffix (`permission_denied`); an unrecognized value becomes `plugins.trap`. `detail-key` is forwarded to the host only when the key exists in `en.json`; otherwise it is dropped. Returning a failure does not fault the plugin, even when the code maps to `plugins.trap`; only an actual Wasm trap faults the generation.
+A guest returns a failure from any export as `failure { code, detail-key }`. `code` may be the full stable string (`plugins.permission_denied`) or only the suffix (`permission_denied`); an unrecognized value becomes `plugins.trap`. `detail-key` is forwarded to the host only when the key exists in `en.json`; otherwise it is dropped. Returning a failure does not fault the plugin, even when the code maps to `plugins.trap`; only an actual Wasm trap counts as a fault.
 
 ## Packaging
 
@@ -761,11 +761,12 @@ During development, either bump the patch version for each package or uninstall 
 | Queued calls per generation | 32 |
 | In-flight calls per application | 8 |
 | Live plugin stores | 16 |
+| Faults before the generation latches | 3 within 10 minutes |
 | HTTP request and response | 2 MiB each |
 | UI JSON, nodes, depth | 256 KiB, 512 nodes, 16 levels |
 | Configuration object and strings | 64 KiB and 4096 bytes |
 
-Any call that traps, times out, or is cancelled destroys the store. A fault keeps the plugin faulted until it is disabled and enabled again; calls are never replayed automatically.
+Any call that traps, times out, or is cancelled destroys the store. While the generation remains usable, the next call creates a fresh store and runs `activate` again. User cancellation does not count as a fault. A generation faults permanently after three counted faults within ten minutes; until then it remains usable. Disabling and enabling the plugin, or upgrading it, starts a new generation with a fresh fault count. Calls are never replayed automatically.
 
 ## Example: Settings Page
 
@@ -1481,7 +1482,7 @@ The Python archive contains only the listed entries, has no directory entries, a
 4. Open a project, select a single image node, and open its context menu.
 5. Choose **Plugin actions**, then **Tag image**. The action runs directly because it declares no network origins.
 
-The action reads the node through `read-input` and calls `set-status` with `cancellable = true` before it does its work, then `clear-status`. While the status is set, the node card shows a status row with a cancel button. Cancelling stops the plugin generation and interrupts the call; the host then attempts to deliver a `node-cancelled` event for the lease. The plugin records such events and checks the record before clearing status, so it never touches a revoked lease.
+The action reads the node through `read-input` and calls `set-status` with `cancellable = true` before it does its work, then `clear-status`. While the status is set, the node card shows a status row with a cancel button. Cancelling interrupts the call and destroys the store; the host then attempts to deliver a `node-cancelled` event for the lease. The plugin records such events and checks the record before clearing status, so it never touches a revoked lease, and its generation stays enabled.
 
 This example exercises the read, status, and cancellation flow only. WIT 1.0.0 has no host call that writes node output or project content, so the action does not persist a result; a real action would send the prompt to an approved origin with `host-http` instead.
 ````
