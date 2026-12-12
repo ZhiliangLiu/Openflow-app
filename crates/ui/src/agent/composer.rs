@@ -1368,9 +1368,7 @@ impl Render for Composer {
                                 ),
                         )
                     })
-                    .when_some(self.input.clone(), |frame, input| {
-                        frame.child(div().flex_shrink_0().child(input))
-                    })
+                    .when_some(self.input.clone(), |frame, input| frame.child(input))
                     .on_children_prepainted(move |children, window, cx| {
                         let Some(height) = children.last().map(|child| child.size.height) else {
                             return;
