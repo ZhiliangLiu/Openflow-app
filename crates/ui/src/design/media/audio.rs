@@ -989,33 +989,33 @@ mod tests {
         cx.run_until_parked();
         cx.update(|cx| runtime.update(cx, |runtime, cx| runtime.pause(session, cx)));
         cx.run_until_parked();
-        let (mini, mut window) = cx.add_window_view(|_, cx| MiniPlayer::new(cx));
+        let (mini, window) = cx.add_window_view(|_, cx| MiniPlayer::new(cx));
         window.update(|window, cx| {
             window.activate_window();
             window.render_frame(cx);
         });
         window.run_until_parked();
-        let motion = cx.update(|cx| cx.global::<AppTheme>().style.motion);
-        cx.background_executor.advance_clock(motion.normal);
+        let motion = window.update(|_, cx| cx.global::<AppTheme>().style.motion);
+        window.background_executor.advance_clock(motion.normal);
         window.update(|window, cx| window.render_frame(cx));
-        assert!(cx.update(|cx| mini.read(cx).visible(cx)));
-        mini.update(cx, |mini, cx| mini.resume(cx));
-        cx.run_until_parked();
+        assert!(window.update(|_, cx| mini.read(cx).visible(cx)));
+        window.update(|_, cx| mini.update(cx, |mini, cx| mini.resume(cx)));
+        window.run_until_parked();
         assert_eq!(
-            cx.update(|cx| runtime
+            window.update(|_, cx| runtime
                 .read(cx)
                 .session(session)
                 .map(|s| s.snapshot().status)),
             Some(PlaybackStatus::Playing)
         );
-        mini.update(cx, |mini, cx| mini.close(cx));
-        cx.run_until_parked();
-        assert!(cx.update(|cx| runtime.read(cx).session(session).is_none()));
-        assert!(cx.update(|cx| mini.read(cx).visible(cx)));
+        window.update(|_, cx| mini.update(cx, |mini, cx| mini.close(cx)));
+        window.run_until_parked();
+        assert!(window.update(|_, cx| runtime.read(cx).session(session).is_none()));
+        assert!(window.update(|_, cx| mini.read(cx).visible(cx)));
         window.update(|window, cx| window.render_frame(cx));
-        cx.background_executor.advance_clock(motion.fast);
+        window.background_executor.advance_clock(motion.fast);
         window.update(|window, cx| window.render_frame(cx));
-        cx.run_until_parked();
-        assert!(!cx.update(|cx| mini.read(cx).visible(cx)));
+        window.run_until_parked();
+        assert!(!window.update(|_, cx| mini.read(cx).visible(cx)));
     }
 }
