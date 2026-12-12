@@ -227,6 +227,7 @@ impl AppDialog {
         let footer = actions.element(&id, false, cx);
         let viewport = window.viewport_size();
         let has_body = subtitle.is_some() || !children.is_empty();
+        let has_title = title.is_some();
         let body = has_body.then(|| {
             v_flex()
                 .id((id.clone(), "body"))
@@ -234,7 +235,15 @@ impl AppDialog {
                 .max_h(dialog_body_max_height(&theme, viewport.height))
                 .overflow_y_scroll()
                 .gap(theme.style.space.section_gap)
-                .py(theme.style.size_metrics(Size::XSmall).button_height)
+                .when(has_title, |body| {
+                    body.border_t(theme.style.border.width)
+                        .border_color(theme.border_hairline())
+                        .pt(theme.style.space.section_gap)
+                        .pb(theme.style.space.panel_padding)
+                })
+                .when(!has_title, |body| {
+                    body.py(theme.style.size_metrics(Size::XSmall).button_height)
+                })
                 .when_some(subtitle, |body, subtitle| {
                     body.child(
                         styled_text(div(), TypographyRole::Body, theme.style.default_size, cx)
