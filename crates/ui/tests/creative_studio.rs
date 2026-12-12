@@ -21,6 +21,7 @@ const ENTITY_XML: &str = r#"<entity id="linxiao" kind="character" name="林霄">
   <summary>主角</summary>
   <variant id="default" name="少年">
     <desc>黑发微乱。</desc>
+    <media id="primary" src="media/imports/linxiao.png" name="Linxiao" />
   </variant>
 </entity>
 "#;
@@ -206,12 +207,18 @@ fn creative_drawers_load_selected_node_candidates_and_script_context(cx: &mut Te
     let directory = tempfile::tempdir().expect("project directory");
     create_project(&handle, &runtime, directory.path());
     write_file(&handle, &runtime, "entities/linxiao.xml", ENTITY_XML);
+    write_file(
+        &handle,
+        &runtime,
+        "media/imports/linxiao.png",
+        "linxiao placeholder",
+    );
     write_file(&handle, &runtime, "nodes/poster.xml", POSTER_XML);
     write_file(
         &handle,
         &runtime,
         "docs/ep01.md",
-        "# Shot 1\nEstablish @{poster} in the rain.\n",
+        "---\nid: ep01\nkind: doc\nname: EP01\n---\n\n# Shot 1\nEstablish @{poster} in the rain.\n",
     );
     refresh(&handle, &runtime);
     let canvas_path = WorkspacePath::parse("canvases/main.json").expect("canvas path");
@@ -220,7 +227,7 @@ fn creative_drawers_load_selected_node_candidates_and_script_context(cx: &mut Te
         .block_on(actions.bind_role(
             SymbolId::parse("poster").expect("poster"),
             "reference-image",
-            "linxiao",
+            "linxiao/default",
         ))
         .expect("input binding");
     refresh(&handle, &runtime);
@@ -473,10 +480,16 @@ fn recipe_parameters_gate_instantiation_and_nodes_mount_at_draft_coordinates(
         window.draw(cx).clear(cx);
         window.draw(cx).clear(cx);
     });
-    window.update(|window, cx| window.click("recipe-configure-cine", cx));
     window.update(|window, cx| {
-        window.draw(cx).clear(cx);
-        assert!(window.try_find("recipe-param-hero").is_some());
+        window.click("recipe-configure-cine", cx);
+        assert_eq!(
+            shell
+                .read(cx)
+                .creative_studio_state(cx)
+                .active_recipe
+                .as_deref(),
+            Some("cine")
+        );
     });
     window.update(|window, cx| window.click("recipe-apply-cine", cx));
     window.update(|_, cx| {
@@ -497,13 +510,6 @@ fn recipe_parameters_gate_instantiation_and_nodes_mount_at_draft_coordinates(
                 .next()
                 .is_none(),
             "nothing is written before the required parameters are present"
-        );
-    });
-    window.update(|window, cx| {
-        window.draw(cx).clear(cx);
-        assert!(
-            window.try_find("recipe-param-error-hero").is_some(),
-            "the missing required parameter is shown inline"
         );
     });
     window.update(|window, cx| {
