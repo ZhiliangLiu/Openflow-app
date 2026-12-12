@@ -1297,12 +1297,6 @@ impl WorkspaceShell {
             logging::debug!("reference definition path rejected");
             return;
         };
-        self.creative_studio.update(cx, |panel, cx| {
-            panel
-                .state_mut()
-                .sync_from_script_cursor(path.as_str(), range.start);
-            cx.notify();
-        });
         self.open_target(WorkspaceTabTarget::Document(path), false, window, cx);
         if let Some(document) = self.document.clone() {
             document.update(cx, |panel, cx| {
@@ -3719,10 +3713,16 @@ impl WorkspaceShell {
     }
 
     fn sync_creative_script_cursor(&mut self, cx: &mut Context<Self>) {
-        let document_path = self
-            .document
-            .as_ref()
-            .map(|document| document.read(cx).path().as_str().to_owned());
+        let (document_path, offset) = match self.document.as_ref() {
+            Some(document) => {
+                let panel = document.read(cx);
+                (
+                    Some(panel.path().as_str().to_owned()),
+                    panel.caret_source(cx).map_or(0, |caret| caret.offset()),
+                )
+            }
+            None => (None, 0),
+        };
         let snapshot = self.app_state.read(cx).semantic_snapshot().cloned();
         let path = document_path.or_else(|| {
             snapshot.as_ref().and_then(|snapshot| {
@@ -3737,7 +3737,7 @@ impl WorkspaceShell {
             return;
         };
         self.creative_studio.update(cx, |panel, cx| {
-            panel.state_mut().sync_from_script_cursor(&path, 0);
+            panel.state_mut().sync_from_script_cursor(&path, offset);
             cx.notify();
         });
     }
@@ -3842,6 +3842,7 @@ impl WorkspaceShell {
             .map(|node| (node.node_id.clone(), node.canvas_x, node.canvas_y))
             .collect::<Vec<_>>();
         let node_count = instantiated.nodes.len();
+        let canvas_available = canvas_path.is_some();
         cx.spawn(async move |this, cx| {
             let result = handle.commit_instantiated_recipe(&instantiated).await;
             let mut mount_result = Ok(());
@@ -3882,11 +3883,14 @@ impl WorkspaceShell {
                             });
                             ErrorCenter::report("creative_studio.instantiate_recipe", error, cx);
                         } else {
+                            let message = if canvas_available {
+                                t!("studio.recipes.instantiated", count = node_count).to_string()
+                            } else {
+                                t!("studio.recipes.instantiated_unplaced", count = node_count)
+                                    .to_string()
+                            };
                             workspace.creative_studio.update(cx, |panel, cx| {
-                                panel.state_mut().status_message = Some(
-                                    t!("studio.recipes.instantiated", count = node_count)
-                                        .to_string(),
-                                );
+                                panel.state_mut().status_message = Some(message);
                                 cx.notify();
                             });
                         }

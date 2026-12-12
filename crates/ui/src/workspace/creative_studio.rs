@@ -502,7 +502,12 @@ pub fn continuity_context_for_node(
     node: &SymbolId,
 ) -> ContinuityContext {
     let reference_media_path = snapshot.output_media(node).map(|(path, _)| path.to_owned());
-    let expected_aspect_ratio = parse_aspect_ratio(snapshot.creative_defaults().aspect_ratio());
+    let expected_aspect_ratio = snapshot
+        .row(node.as_str())
+        .and_then(|row| row.generation_params())
+        .and_then(|params| params.get("aspect-ratio"))
+        .and_then(parse_aspect_ratio)
+        .or_else(|| parse_aspect_ratio(snapshot.creative_defaults().aspect_ratio()));
     let reference_entity = snapshot
         .dependencies(node)
         .into_iter()

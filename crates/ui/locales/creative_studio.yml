@@ -327,8 +327,8 @@ studio.lightbox.continuity.issue.black_frame:
   en: 'Black frames %{percent}'
   zh-CN: '黑帧占比 %{percent}'
 studio.lightbox.continuity.issue.audio_clipping:
-  en: 'Audio clipping %{percent}'
-  zh-CN: '音频削波 %{percent}'
+  en: 'Audio clipping detected'
+  zh-CN: '检测到音频削波'
 studio.lightbox.continuity.issue.other:
   en: 'Continuity issue %{percent}'
   zh-CN: '连续性问题 %{percent}'
@@ -350,6 +350,9 @@ studio.recipes.configure:
 studio.recipes.configured:
   en: 'Configured'
   zh-CN: '已配置'
+studio.recipes.configure_hint:
+  en: 'Fill the required parameters first'
+  zh-CN: '请先填写必填参数'
 studio.recipes.params_title:
   en: 'Recipe parameters'
   zh-CN: '配方参数'
@@ -359,6 +362,9 @@ studio.recipes.required:
 studio.recipes.instantiated:
   en: 'Instantiated %{count} nodes on the canvas'
   zh-CN: '已在画布挂载 %{count} 个节点'
+studio.recipes.instantiated_unplaced:
+  en: 'Created %{count} nodes — open a canvas to place them'
+  zh-CN: '已创建 %{count} 个节点 — 打开画布后挂载'
 studio.recipes.error.missing_param:
   en: 'A value is required for %{field}'
   zh-CN: '%{field} 需要填写'

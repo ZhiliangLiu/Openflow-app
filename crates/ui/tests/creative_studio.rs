@@ -172,12 +172,12 @@ fn mount_reference(
         .expect("canvas mount");
 }
 
-fn open_shell(
+fn open_shell<'a>(
     handle: &AppHandle,
     runtime: &tokio::runtime::Runtime,
-    cx: &mut TestAppContext,
+    cx: &'a mut TestAppContext,
     canvas: &WorkspacePath,
-) -> (Entity<WorkspaceShell>, gpui_kit::VisualTestContext) {
+) -> (Entity<WorkspaceShell>, &'a mut gpui_kit::VisualTestContext) {
     let mut local = handle.local_project_state().expect("local state");
     local.set_last_canvas(Some(canvas.as_str()));
     runtime

@@ -9,9 +9,9 @@ use gpui_kit::component::{Selectable as _, Sizable as _, Size as ControlSize};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use project_model::{
-    AnnotationCategory, BudgetStatus, ContinuityCheck, ContinuityIssueKind, ContinuityReport,
-    LightboxTake, ProjectBudgetLedger, SemanticSnapshot, ShotSourceKind, SubgraphRecipe,
-    TakeDecision,
+    AnnotationCategory, BudgetStatus, ContinuityCheck, ContinuityIssue, ContinuityIssueKind,
+    ContinuityReport, LightboxTake, ProjectBudgetLedger, SemanticSnapshot, ShotSourceKind,
+    SubgraphRecipe, TakeDecision,
 };
 use rust_i18n::t;
 use theme::{AppTheme, TypographyRole};
@@ -955,16 +955,14 @@ impl CreativeStudioPanel {
                                                 .label(adopt_label.clone())
                                                 .primary()
                                                 .with_size(ControlSize::XSmall)
-                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                .on_click(cx.listener(move |_, _, _, cx| {
                                                     if !can_adopt {
                                                         return;
                                                     }
-                                                    this.state.begin_take_adoption(&take_id);
                                                     cx.emit(CreativeStudioEvent::AdoptTake {
                                                         node_id: node_id.clone(),
                                                         take_id: take_id.clone(),
                                                     });
-                                                    cx.notify();
                                                 })),
                                             ),
                                     ),
@@ -1198,13 +1196,11 @@ impl CreativeStudioPanel {
                                 .label(t!("studio.lightbox.retry").to_string())
                                 .outline()
                                 .with_size(ControlSize::XSmall)
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.state.begin_take_adoption(&failed_take_id);
+                                .on_click(cx.listener(move |_, _, _, cx| {
                                     cx.emit(CreativeStudioEvent::AdoptTake {
                                         node_id: retry_node_id.clone(),
                                         take_id: failed_take_id.clone(),
                                     });
-                                    cx.notify();
                                 })),
                         ),
                 )
@@ -1773,6 +1769,11 @@ impl CreativeStudioPanel {
                                         .label(t!("studio.recipes.instantiate").to_string())
                                         .primary()
                                         .with_size(ControlSize::XSmall)
+                                        .when(!can_instantiate, |button| {
+                                            button.tooltip(
+                                                t!("studio.recipes.configure_hint").to_string(),
+                                            )
+                                        })
                                         .on_click(
                                             cx.listener(move |this, _, _, cx| {
                                                 let params = this.state.recipe_params();
@@ -1999,6 +2000,15 @@ fn continuity_check_key(check: ContinuityCheck) -> &'static str {
     }
 }
 
+fn continuity_issue_percent(issue: &ContinuityIssue) -> String {
+    let normalized = match issue.kind {
+        ContinuityIssueKind::UpperRegionColorDrift
+        | ContinuityIssueKind::LowerRegionColorMismatch => 1.0 - issue.score,
+        _ => issue.score,
+    };
+    format::percentage((normalized.clamp(0.0, 1.0) * 100.0).round() as u32)
+}
+
 fn render_continuity_report(
     report: &ContinuityReport,
     cx: &mut Context<CreativeStudioPanel>,
@@ -2034,8 +2044,8 @@ fn render_continuity_report(
         .gap(space.control_gap)
         .child(StatusBadge::new(tone, label));
     for issue in &report.issues {
-        let percent = format::percentage((issue.score.clamp(0.0, 1.0) * 100.0).round() as u32);
         let key = continuity_issue_key(issue.kind);
+        let percent = continuity_issue_percent(issue);
         body = body.child(typography(
             div().child(t!(key, percent = percent)),
             TypographyRole::Caption,
@@ -2121,7 +2131,6 @@ impl CreativeStudioPanel {
                 }
                 Some((session.node_id.clone(), take.take_id.clone()))
             }) {
-                self.state.begin_take_adoption(&take_id);
                 cx.emit(CreativeStudioEvent::AdoptTake { node_id, take_id });
                 cx.stop_propagation();
                 cx.notify();
