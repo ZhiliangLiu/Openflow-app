@@ -2687,7 +2687,7 @@ impl WorkspaceShell {
     fn mode_control(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let size = cx.global::<AppTheme>().style.default_size;
         let control = SegmentedControl::new("workspace-mode", self.mode).with_size(size);
-        WORKSPACE_MODE_CONTROLS
+        let control = WORKSPACE_MODE_CONTROLS
             .into_iter()
             .fold(control, |control, (mode, label)| {
                 let id = match mode {
@@ -2697,7 +2697,8 @@ impl WorkspaceShell {
                 };
                 control.item(SegmentedItem::text(mode, t!(label)).id(id))
             })
-            .on_change(cx.listener(|this, mode: &CenterMode, _, cx| this.set_mode(*mode, cx)))
+            .on_change(cx.listener(|this, mode: &CenterMode, _, cx| this.set_mode(*mode, cx)));
+        div().flex_shrink_0().child(control)
     }
 
     fn center(&self, cx: &mut Context<Self>) -> AnyElement {
