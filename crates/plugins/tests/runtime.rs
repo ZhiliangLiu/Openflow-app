@@ -539,6 +539,163 @@ async fn in_flight_cancellation_drops_store_and_next_call_reactivates() -> Resul
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn calls_queued_behind_a_timed_out_call_cancel_without_entering_the_store()
+-> Result<(), Box<dyn Error>> {
+    let config = HostConfig::new(tokio::runtime::Handle::current())
+        .with_general_timeout(Duration::from_millis(500));
+    let host = PluginHost::new(config)?;
+    let fake = Arc::new(FakeHost::new());
+    fake.set_mode("hang");
+    fake.push_http(HttpOutcome::Pending);
+    let handle = load_package(&host, limits_package(), fake.clone()).await?;
+    let first = tokio::spawn({
+        let handle = handle.clone();
+        async move { handle.render_settings(CancellationToken::new()).await }
+    });
+    let deadline = Instant::now() + Duration::from_secs(1);
+    while fake.call_count(CallPurpose::RenderSettings) == 0 && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let second = tokio::spawn({
+        let handle = handle.clone();
+        async move { handle.render_settings(CancellationToken::new()).await }
+    });
+    assert_eq!(error_code(first.await?), PluginErrorCode::Timeout);
+    assert_eq!(error_code(second.await?), PluginErrorCode::Cancelled);
+    assert_eq!(fake.call_count(CallPurpose::RenderSettings), 1);
+    assert_eq!(fake.call_count(CallPurpose::Activate), 1);
+    assert_eq!(handle.state(), PluginState::Active);
+    fake.set_config_json("{}");
+    let snapshot = handle.render_settings(CancellationToken::new()).await?;
+    assert_eq!(snapshot.revision(), 1);
+    assert_eq!(fake.call_count(CallPurpose::Activate), 2);
+    assert_eq!(fake.call_count(CallPurpose::RenderSettings), 2);
+    assert_eq!(handle.state(), PluginState::Active);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_faulted_store_releases_its_live_store_permit() -> Result<(), Box<dyn Error>> {
+    let config = HostConfig::new(tokio::runtime::Handle::current()).with_max_live_stores(1);
+    let host = PluginHost::new(config)?;
+    let fake = Arc::new(FakeHost::new());
+    fake.set_mode("trap");
+    let faulting = load_package(&host, limits_package(), fake.clone()).await?;
+    assert_eq!(
+        error_code(faulting.render_settings(CancellationToken::new()).await),
+        PluginErrorCode::Trap
+    );
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    let healthy = load_package(&host, settings_package(), Arc::new(FakeHost::new())).await?;
+    assert_eq!(healthy.state(), PluginState::Active);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unload_during_an_in_flight_call_ends_disabled_without_restart()
+-> Result<(), Box<dyn Error>> {
+    let host = PluginHost::new(HostConfig::new(tokio::runtime::Handle::current()))?;
+    let fake = Arc::new(FakeHost::new());
+    fake.set_mode("hang");
+    fake.push_http(HttpOutcome::Pending);
+    let handle = load_package(&host, limits_package(), fake.clone()).await?;
+    let call = tokio::spawn({
+        let handle = handle.clone();
+        async move { handle.render_settings(CancellationToken::new()).await }
+    });
+    let deadline = Instant::now() + Duration::from_secs(1);
+    while fake.call_count(CallPurpose::RenderSettings) == 0 && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    host.unload(handle.id()).await?;
+    assert_eq!(error_code(call.await?), PluginErrorCode::Cancelled);
+    assert_eq!(handle.state(), PluginState::Disabled);
+    assert_eq!(fake.call_count(CallPurpose::Activate), 1);
+    assert!(host.active(handle.id()).is_none());
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unload_after_a_fault_ends_disabled_without_reactivating() -> Result<(), Box<dyn Error>> {
+    let host = PluginHost::new(HostConfig::new(tokio::runtime::Handle::current()))?;
+    let fake = Arc::new(FakeHost::new());
+    fake.set_mode("trap");
+    let handle = load_package(&host, limits_package(), fake.clone()).await?;
+    assert_eq!(
+        error_code(handle.render_settings(CancellationToken::new()).await),
+        PluginErrorCode::Trap
+    );
+    assert_eq!(handle.state(), PluginState::Active);
+    assert_eq!(fake.call_count(CallPurpose::Activate), 1);
+    host.unload(handle.id()).await?;
+    assert_eq!(handle.state(), PluginState::Disabled);
+    assert_eq!(fake.call_count(CallPurpose::Activate), 1);
+    assert_eq!(
+        error_code(handle.render_settings(CancellationToken::new()).await),
+        PluginErrorCode::StaleHandle
+    );
+    assert_eq!(fake.call_count(CallPurpose::Activate), 1);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reloaded_generation_starts_with_a_clean_fault_count() -> Result<(), Box<dyn Error>> {
+    let host = PluginHost::new(HostConfig::new(tokio::runtime::Handle::current()))?;
+    let fake = Arc::new(FakeHost::new());
+    fake.set_mode("trap");
+    let handle = load_package(&host, limits_package(), fake.clone()).await?;
+    for _ in 0..3 {
+        assert_eq!(
+            error_code(handle.render_settings(CancellationToken::new()).await),
+            PluginErrorCode::Trap
+        );
+    }
+    assert_eq!(handle.state(), PluginState::Faulted);
+    host.unload(handle.id()).await?;
+    let restarted = load_package(&host, limits_package(), Arc::new(FakeHost::new())).await?;
+    assert_ne!(restarted.generation(), handle.generation());
+    assert_eq!(restarted.state(), PluginState::Active);
+    assert_eq!(
+        restarted
+            .render_settings(CancellationToken::new())
+            .await?
+            .revision(),
+        1
+    );
+    assert_eq!(restarted.state(), PluginState::Active);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_fault_clears_the_last_settings_tree() -> Result<(), Box<dyn Error>> {
+    let host = PluginHost::new(HostConfig::new(tokio::runtime::Handle::current()))?;
+    let fake = Arc::new(FakeHost::new());
+    let handle = load_package(&host, limits_package(), fake.clone()).await?;
+    let first = handle.render_settings(CancellationToken::new()).await?;
+    assert_eq!(first.revision(), 1);
+    fake.set_mode("trap");
+    assert_eq!(
+        error_code(handle.render_settings(CancellationToken::new()).await),
+        PluginErrorCode::Trap
+    );
+    let stale = UiEvent::new(
+        1,
+        UiId::parse("limits.text")?,
+        UiEventKind::Click,
+        UiEventValue::Null,
+    );
+    assert_eq!(
+        error_code(handle.settings_event(stale, CancellationToken::new()).await),
+        PluginErrorCode::StaleHandle
+    );
+    fake.set_config_json("{}");
+    let second = handle.render_settings(CancellationToken::new()).await?;
+    assert_eq!(second.revision(), 2);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn hanging_http_import_obeys_shared_deadline() -> Result<(), Box<dyn Error>> {
     let config = HostConfig::new(tokio::runtime::Handle::current())
         .with_general_timeout(Duration::from_millis(200));

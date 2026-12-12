@@ -594,7 +594,7 @@ All stable plugin codes start with `plugins.`. They are the only plugin error co
 | `plugins.resource_limit` | The guest exceeded 10,000,000 fuel units in one call, grew total linear memory beyond 64 MiB, exceeded the 10,000-element table limit or the 32-call queue, sent an HTTP request body larger than 2 MiB, or supplied a package file larger than 20 MiB |
 | `plugins.trap` | The guest trapped: a panic, an `unreachable`, an out-of-bounds access, or an integer division by zero. The store is destroyed and the fault counts toward the generation latch; the call is not replayed |
 | `plugins.timeout` | A call exceeded 10 seconds or activation exceeded 5 seconds |
-| `plugins.cancelled` | The host cancelled the call, for example because the plugin was disabled, uninstalled, replaced, or the node action was cancelled. A user cancellation does not count as a fault |
+| `plugins.cancelled` | The host cancelled the call, for example because the plugin was disabled, uninstalled, replaced, or the node action was cancelled. A cancelled call does not count as a fault |
 | `plugins.legacy_unsupported` | Openflow reports it for legacy JavaScript plugin inventory entries, which are listed read-only; it never loads or runs them |
 | `plugins.invalid_ui` | A UI tree exceeds a limit, contains an unknown component, key, or enumeration value, has duplicate ids or two primary buttons, or an event value does not match the node |
 | `plugins.stale_handle` | A call targets a generation that is no longer active, a UI event uses an old revision, a node or media lease is no longer valid, or a node action id is no longer declared |
@@ -766,7 +766,7 @@ During development, either bump the patch version for each package or uninstall 
 | UI JSON, nodes, depth | 256 KiB, 512 nodes, 16 levels |
 | Configuration object and strings | 64 KiB and 4096 bytes |
 
-Any call that traps, times out, or is cancelled destroys the store. While the generation remains usable, the next call creates a fresh store and runs `activate` again. User cancellation does not count as a fault. A generation faults permanently after three counted faults within ten minutes; until then it remains usable. Disabling and enabling the plugin, or upgrading it, starts a new generation with a fresh fault count. Calls are never replayed automatically.
+Any call that traps, times out, or is cancelled destroys the store. While the generation remains usable, the next call creates a fresh store and runs `activate` again. Cancellation does not count as a fault. A generation faults permanently after three counted faults within ten minutes; until then it remains usable. Disabling and enabling the plugin, or upgrading it, starts a new generation with a fresh fault count. Calls are never replayed automatically.
 
 ## Example: Settings Page
 
