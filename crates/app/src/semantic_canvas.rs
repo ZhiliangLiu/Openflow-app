@@ -101,14 +101,21 @@ pub struct SemanticCanvasReceipt {
     path: WorkspacePath,
     snapshot_version: u64,
     node_ids: Vec<NodeId>,
+    transaction: crate::project_transaction::TransactionId,
 }
 
 impl SemanticCanvasReceipt {
-    pub(crate) fn new(path: WorkspacePath, snapshot_version: u64, node_ids: Vec<NodeId>) -> Self {
+    pub(crate) fn new(
+        path: WorkspacePath,
+        snapshot_version: u64,
+        node_ids: Vec<NodeId>,
+        transaction: crate::project_transaction::TransactionId,
+    ) -> Self {
         Self {
             path,
             snapshot_version,
             node_ids,
+            transaction,
         }
     }
 
@@ -122,6 +129,10 @@ impl SemanticCanvasReceipt {
 
     pub fn node_ids(&self) -> &[NodeId] {
         &self.node_ids
+    }
+
+    pub fn transaction(&self) -> &crate::project_transaction::TransactionId {
+        &self.transaction
     }
 }
 
@@ -595,6 +606,45 @@ impl AppHandle {
         self.apply_semantic_canvas_edit(edit, cancel).await
     }
 
+    pub async fn mount_semantic_media_batch(
+        &self,
+        requests: Vec<SemanticMediaMount>,
+        cancel: CancellationToken,
+    ) -> Result<SemanticCanvasReceipt, AppError> {
+        let Some(first) = requests.first() else {
+            return Err(app_error("app.semantic_transaction_invalid"));
+        };
+        let canvas = first.canvas.clone();
+        let expected = first.expected.clone();
+        let view = self.open_semantic_canvas(&canvas).await?;
+        let mut index = view.document().nodes().len();
+        let mut patches = Vec::with_capacity(requests.len());
+        for request in requests {
+            if request.canvas != canvas || request.expected != expected {
+                return Err(app_error("app.semantic_transaction_invalid"));
+            }
+            let mut content =
+                MediaContent::new(request.media.as_str().to_owned()).map_err(AppError::from)?;
+            if let Some(label) = &request.label {
+                content = content.with_label(label.clone()).map_err(AppError::from)?;
+            }
+            let node = CanvasNode::new(
+                NodeId::new(),
+                CanvasNodeData::Media(content),
+                request.position,
+            );
+            patches.push(ViewPatch::AddNode { index, node });
+            index = index.saturating_add(1);
+        }
+        self.apply_semantic_canvas_edit(
+            SemanticCanvasEdit::new(canvas)
+                .expected_revision(expected)
+                .with_patches(patches),
+            cancel,
+        )
+        .await
+    }
+
     pub async fn place_semantic_images_on_canvas(
         &self,
         request: SemanticImageDrop,
@@ -688,7 +738,12 @@ impl AppHandle {
                 .await?;
             drop(lane);
             Ok(SemanticImageDropReceipt::new(
-                SemanticCanvasReceipt::new(canvas, receipt.snapshot_version(), node_ids),
+                SemanticCanvasReceipt::new(
+                    canvas,
+                    receipt.snapshot_version(),
+                    node_ids,
+                    receipt.transaction().clone(),
+                ),
                 Vec::new(),
             ))
         })
@@ -763,6 +818,7 @@ impl AppHandle {
                 path: edit.path,
                 snapshot_version: receipt.snapshot_version(),
                 node_ids,
+                transaction: receipt.transaction().clone(),
             })
         })
         .await
@@ -1250,6 +1306,7 @@ impl AppHandle {
                 path: request.canvas,
                 snapshot_version: receipt.snapshot_version(),
                 node_ids,
+                transaction: receipt.transaction().clone(),
             })
         })
         .await
