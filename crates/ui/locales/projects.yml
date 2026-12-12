@@ -158,9 +158,9 @@ projects.table.status:
 projects.table.last_opened:
   en: 'Last opened'
   zh-CN: '最近打开'
-projects.count.filtered:
-  en: '%{visible} / %{total}'
-  zh-CN: '%{visible} / %{total}'
+projects.count.total:
+  en: '/ %{total}'
+  zh-CN: '/ %{total}'
 projects.list.loading:
   en: 'Loading projects…'
   zh-CN: '正在加载项目…'

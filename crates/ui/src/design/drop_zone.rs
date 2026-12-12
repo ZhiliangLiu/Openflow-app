@@ -7,9 +7,9 @@ use gpui_kit::component::Size;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, App, Div, ElementId, ExternalPaths, InteractiveElement as _, IntoElement,
-    ParentElement, RenderOnce, SharedString, Stateful, StyleRefinement, Styled, Window, div,
+    ParentElement, Pixels, RenderOnce, SharedString, Stateful, StyleRefinement, Styled, Window, div,
 };
-use theme::{AppTheme, TypographyRole};
+use theme::{AppTheme, StyleTokens, TypographyRole};
 
 type PathDropHandler = Rc<dyn Fn(&[PathBuf], &mut Window, &mut App)>;
 type AssetDropBinder = Box<dyn Fn(Stateful<Div>) -> Stateful<Div>>;
@@ -21,6 +21,10 @@ const DEFAULT_ACCEPTS: [AssetType; 5] = [
     AssetType::Document,
     AssetType::Model3d,
 ];
+
+fn framed_min_height(style: &StyleTokens, frameless: bool) -> Option<Pixels> {
+    (!frameless).then(|| style.size_metrics(Size::Medium).button_height * 3.)
+}
 
 #[derive(IntoElement)]
 pub struct DropZone {
@@ -137,7 +141,9 @@ impl RenderOnce for DropZone {
             .items_center()
             .justify_center()
             .w_full()
-            .min_h(style.size_metrics(Size::Medium).button_height * 3.)
+            .when_some(framed_min_height(style, frameless), |zone, height| {
+                zone.min_h(height)
+            })
             .gap(style.space.control_gap)
             .when(!frameless, |zone| {
                 zone.p(style.space.panel_padding)
@@ -221,9 +227,19 @@ fn asset_type_for_path(path: &Path) -> AssetType {
 
 #[cfg(test)]
 mod tests {
-    use super::{accepts_paths, asset_type_for_path, partition_paths};
+    use super::{accepts_paths, asset_type_for_path, framed_min_height, partition_paths};
     use app::AssetType;
+    use gpui_kit::component::Size;
     use std::path::{Path, PathBuf};
+    use theme::{StyleTheme, StyleTokens};
+
+    #[test]
+    fn frameless_zones_do_not_reserve_the_framed_minimum_height() {
+        let style = StyleTokens::for_style(StyleTheme::Precision);
+        let framed = style.size_metrics(Size::Medium).button_height * 3.;
+        assert_eq!(framed_min_height(style, false), Some(framed));
+        assert_eq!(framed_min_height(style, true), None);
+    }
 
     #[test]
     fn classifies_asset_types_by_extension() {
