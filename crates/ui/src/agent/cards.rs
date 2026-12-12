@@ -11,7 +11,7 @@ use gpui_kit::*;
 use rust_i18n::t;
 use theme::{AppTheme, FocusRingPlacement, TypographyRole};
 
-use crate::agent::transcript::TranscriptModel;
+use crate::agent::transcript::{TranscriptModel, readable_references_text};
 use crate::design::icons::{Concept, concept, status};
 use crate::design::media::attachment::AttachmentChip;
 use crate::design::media::cache::{
@@ -257,6 +257,10 @@ pub(crate) fn copy_action(id: impl Into<ElementId>, text: SharedString) -> IconB
     })
 }
 
+fn user_message_copy_payload(view: &app::UserMessageView) -> SharedString {
+    SharedString::from(view.content.clone())
+}
+
 fn attachment_frame(
     id: ElementId,
     item: MediaItem,
@@ -426,7 +430,21 @@ pub fn render_user_message(
     scale: f32,
     cx: &App,
 ) -> AnyElement {
-    let content = view.content.clone();
+    render_user_message_with_snapshot(view, thumbnails, app, on_mention, scale, None, cx)
+}
+
+pub fn render_user_message_with_snapshot(
+    view: &app::UserMessageView,
+    thumbnails: &Entity<ThumbnailCache>,
+    app: &AppHandle,
+    on_mention: Option<MentionSelectHandler>,
+    scale: f32,
+    snapshot: Option<&project_model::SemanticSnapshot>,
+    cx: &App,
+) -> AnyElement {
+    let content = readable_references_text(&view.content, snapshot);
+    let copy_payload = user_message_copy_payload(view);
+    let copy_group = SharedString::from(format!("agent-message-copy-{}", view.id));
     let theme = cx.global::<AppTheme>();
     let attachments = render_attachments(view, thumbnails, app, scale, cx);
     let mentions = render_mentions(&view.mentions, on_mention, cx);
@@ -435,6 +453,7 @@ pub fn render_user_message(
         .justify_end()
         .child(
             v_flex()
+                .group(copy_group.clone())
                 .max_w(relative(0.85))
                 .min_w_0()
                 .gap_1()
@@ -449,13 +468,15 @@ pub fn render_user_message(
                         theme.style.default_size,
                         cx,
                     )
-                    .child(SharedString::from(content.clone())),
+                    .child(SharedString::from(content)),
                 )
                 .children(attachments)
-                .child(h_flex().justify_end().child(copy_action(
-                    format!("agent-copy-{}", view.id),
-                    content.into(),
-                ))),
+                .child(
+                    h_flex().justify_end().child(
+                        copy_action(format!("agent-copy-{}", view.id), copy_payload)
+                            .reveal_on_hover(copy_group),
+                    ),
+                ),
         )
         .into_any_element()
 }
@@ -808,8 +829,22 @@ mod tests {
     use super::{
         COMMAND_OUTPUT_MAX_LINES, JsonToken, MESSAGE_IMAGE_MAX_HEIGHT, MESSAGE_IMAGE_MAX_WIDTH,
         TOOL_JSON_LIMIT_BYTES, attachment_asset_type, fitted_frame, json_highlights, pretty_json,
-        visible_tail,
+        user_message_copy_payload, visible_tail,
     };
+
+    #[test]
+    fn user_message_copy_payload_keeps_the_raw_reference_syntax() {
+        let view = app::UserMessageView {
+            id: "user-1".to_owned(),
+            queue_id: None,
+            content: "见 @{linxiao}".to_owned(),
+            attachments: Vec::new(),
+            mentions: Vec::new(),
+            delivery: None,
+            automation: None,
+        };
+        assert_eq!(user_message_copy_payload(&view).as_ref(), "见 @{linxiao}");
+    }
 
     #[test]
     fn message_images_keep_their_ratio_within_the_frame_bounds() {

@@ -77,14 +77,58 @@ impl ComposerModel {
 pub struct PendingMention {
     pub key: String,
     pub label: String,
-    pub reference: app::MentionCandidateRef,
+    pub reference: Option<app::MentionCandidateRef>,
     pub template_kind: Option<app::TemplateKind>,
+    pub default_source: Option<String>,
+}
+
+impl PendingMention {
+    pub fn is_default(&self) -> bool {
+        self.default_source.is_some()
+    }
 }
 
 fn push_pending_mention(pending: &mut Vec<PendingMention>, mention: PendingMention) {
     if !pending.iter().any(|item| item.key == mention.key) {
         pending.push(mention);
     }
+}
+
+fn has_real_input(text: &str, mentions: &[PendingMention]) -> bool {
+    !text.trim().is_empty() || mentions.iter().any(|mention| !mention.is_default())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SendButtonStyle {
+    Outline,
+    Primary,
+    Stop,
+}
+
+fn send_button_style(running: bool, has_text: bool) -> SendButtonStyle {
+    if running {
+        SendButtonStyle::Stop
+    } else if has_text {
+        SendButtonStyle::Primary
+    } else {
+        SendButtonStyle::Outline
+    }
+}
+
+fn outgoing_text(text: &str, mentions: &[PendingMention]) -> String {
+    let defaults = mentions
+        .iter()
+        .filter_map(|mention| mention.default_source.as_deref())
+        .collect::<Vec<_>>();
+    if defaults.is_empty() {
+        return text.to_owned();
+    }
+    let mut combined = defaults.join(" ");
+    if !text.trim().is_empty() {
+        combined.push(' ');
+        combined.push_str(text);
+    }
+    combined
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -427,12 +471,13 @@ impl Composer {
             PendingMention {
                 key: key.clone(),
                 label: entry.display_name().to_owned(),
-                reference: app::MentionCandidateRef::Template {
+                reference: Some(app::MentionCandidateRef::Template {
                     id: entry.id().to_owned(),
                     kind: entry.kind(),
                     scope: entry.scope(),
-                },
+                }),
                 template_kind: Some(entry.kind()),
+                default_source: None,
             },
         );
         self.focus(window, cx);
@@ -487,6 +532,30 @@ impl Composer {
             self.pending_mentions.clear();
             cx.notify();
         }
+    }
+
+    pub(crate) fn seed_default_mention(
+        &mut self,
+        source: impl Into<String>,
+        label: impl Into<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let source = source.into();
+        push_pending_mention(
+            &mut self.pending_mentions,
+            PendingMention {
+                key: source.clone(),
+                label: label.into(),
+                reference: None,
+                template_kind: None,
+                default_source: Some(source),
+            },
+        );
+        cx.notify();
+    }
+
+    fn has_text(&self, cx: &App) -> bool {
+        has_real_input(&self.text(cx), &self.pending_mentions)
     }
 
     pub fn apply_remote_mentions(
@@ -756,8 +825,9 @@ impl Composer {
                     PendingMention {
                         key: key.clone(),
                         label: candidate.label().to_owned(),
-                        reference: app::MentionCandidateRef::Template { id, kind, scope },
+                        reference: Some(app::MentionCandidateRef::Template { id, kind, scope }),
                         template_kind: Some(kind),
+                        default_source: None,
                     },
                 );
                 self.dismiss_mention();
@@ -775,8 +845,9 @@ impl Composer {
                     PendingMention {
                         key: candidate.address().to_owned(),
                         label: candidate.label().to_owned(),
-                        reference,
+                        reference: Some(reference),
                         template_kind: None,
+                        default_source: None,
                     },
                 );
                 self.dismiss_mention();
@@ -839,7 +910,7 @@ impl Composer {
             cx.emit(ComposerEvent::ReferenceActivated(source));
             return true;
         }
-        let empty = self.text(cx).trim().is_empty() && self.pending_mentions.is_empty();
+        let empty = !self.has_text(cx);
         let composing = self
             .input
             .as_ref()
@@ -972,16 +1043,19 @@ impl Composer {
     }
 
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let text = SharedString::from(self.text(cx));
-        if text.trim().is_empty() && self.pending_mentions.is_empty() {
+        if !self.has_text(cx) {
             return;
         }
-        let mentions = std::mem::take(&mut self.pending_mentions);
+        let text = outgoing_text(&self.text(cx), &self.pending_mentions);
+        let mentions = std::mem::take(&mut self.pending_mentions)
+            .into_iter()
+            .filter(|mention| !mention.is_default())
+            .collect::<Vec<_>>();
         let selection = self.selection();
         self.dismiss_mention();
         self.set_value("", window, cx);
         cx.emit(ComposerEvent::Send {
-            text,
+            text: SharedString::from(text),
             mentions,
             selection,
         });
@@ -1001,15 +1075,19 @@ impl Composer {
                 .flex_wrap()
                 .gap_1()
                 .children(self.pending_mentions.iter().map(|item| {
-                    let icon = match &item.reference {
-                        app::MentionCandidateRef::Template { .. } => concept(Concept::Document),
-                        app::MentionCandidateRef::CanvasOutput { .. }
-                        | app::MentionCandidateRef::CanvasFile { .. } => concept(Concept::Canvas),
-                        app::MentionCandidateRef::AssetFile { .. }
-                        | app::MentionCandidateRef::AssetDirectory { .. } => {
+                    let icon = match item.reference.as_ref() {
+                        Some(app::MentionCandidateRef::Template { .. }) => {
+                            concept(Concept::Document)
+                        }
+                        Some(app::MentionCandidateRef::CanvasOutput { .. })
+                        | Some(app::MentionCandidateRef::CanvasFile { .. }) => {
+                            concept(Concept::Canvas)
+                        }
+                        Some(app::MentionCandidateRef::AssetFile { .. })
+                        | Some(app::MentionCandidateRef::AssetDirectory { .. }) => {
                             concept(Concept::AssetLibrary)
                         }
-                        _ => concept(Concept::Document),
+                        None => concept(Concept::Personalization),
                     };
                     let kind_badge = item.template_kind.map(|kind| match kind {
                         app::TemplateKind::Drafting => {
@@ -1022,8 +1100,8 @@ impl Composer {
                     let remove_key = item.key.clone();
                     let remove_label =
                         t!("agent.mention.remove", label = item.label.as_str()).into_owned();
-                    let template_id = match &item.reference {
-                        app::MentionCandidateRef::Template { id, .. } => Some(id.clone()),
+                    let template_id = match item.reference.as_ref() {
+                        Some(app::MentionCandidateRef::Template { id, .. }) => Some(id.clone()),
                         _ => None,
                     };
                     let label_el = h_flex()
@@ -1245,14 +1323,14 @@ impl Composer {
 
     fn render_action(&self, cx: &mut Context<Self>) -> AnyElement {
         let running = self.running;
-        let has_text = !self.text(cx).trim().is_empty() || !self.pending_mentions.is_empty();
+        let has_text = self.has_text(cx);
+        let style = send_button_style(running, has_text);
         let state = if running {
             ActionState::Running { progress: None }
         } else {
             ActionState::Idle
         };
-        MultiStateButton::new("agent-composer-send", state)
-            .variant(ButtonVariant::Primary)
+        let button = MultiStateButton::new("agent-composer-send", state)
             .with_size(Size::Medium)
             .label(ActionState::Idle, t!("agent.composer.send"))
             .label(
@@ -1266,8 +1344,16 @@ impl Composer {
                 } else {
                     composer.submit(window, cx);
                 }
-            }))
-            .into_any_element()
+            }));
+        match style {
+            SendButtonStyle::Outline => button
+                .variant(ButtonVariant::Secondary)
+                .outline()
+                .into_any_element(),
+            SendButtonStyle::Primary | SendButtonStyle::Stop => {
+                button.variant(ButtonVariant::Primary).into_any_element()
+            }
+        }
     }
 }
 
@@ -1446,8 +1532,9 @@ mod tests {
 
     use super::{
         AtTrigger, AtTriggerKind, Composer, ComposerEvent, EnterAction, MentionContext,
-        PendingMention, RemoteMentionRequest, context_warning, enter_action, parse_at_trigger,
-        push_pending_mention, refinement_acceptance, refinement_marker, unified_candidates,
+        PendingMention, RemoteMentionRequest, SendButtonStyle, context_warning, enter_action,
+        has_real_input, outgoing_text, parse_at_trigger, push_pending_mention,
+        refinement_acceptance, refinement_marker, send_button_style, unified_candidates,
     };
 
     #[test]
@@ -1467,6 +1554,70 @@ mod tests {
     fn enter_does_nothing_while_composing_or_when_empty() {
         assert_eq!(enter_action(false, true, false), EnterAction::Ignore);
         assert_eq!(enter_action(false, false, true), EnterAction::Ignore);
+    }
+
+    #[test]
+    fn default_context_mentions_do_not_enable_send() {
+        let defaults = vec![default_mention("@{linxiao}", "林霄")];
+        assert!(!has_real_input("", &defaults));
+        assert!(!has_real_input("   ", &defaults));
+        assert_eq!(
+            send_button_style(false, has_real_input("", &defaults)),
+            SendButtonStyle::Outline
+        );
+        assert_eq!(send_button_style(false, false), SendButtonStyle::Outline);
+    }
+
+    #[test]
+    fn text_or_a_real_mention_switches_send_to_primary() {
+        assert!(has_real_input("hello", &[]));
+        assert!(has_real_input("", &[pending_template("template:character/profile")]));
+        assert_eq!(
+            send_button_style(false, has_real_input("hello", &[])),
+            SendButtonStyle::Primary
+        );
+        assert_eq!(
+            send_button_style(
+                false,
+                has_real_input("", &[pending_template("template:character/profile")])
+            ),
+            SendButtonStyle::Primary
+        );
+    }
+
+    #[test]
+    fn running_send_is_stop() {
+        assert_eq!(send_button_style(true, false), SendButtonStyle::Stop);
+        assert_eq!(send_button_style(true, true), SendButtonStyle::Stop);
+    }
+
+    #[test]
+    fn default_context_mentions_keep_the_raw_reference_payload() {
+        let defaults = vec![default_mention("@{linxiao}", "林霄")];
+        assert_eq!(outgoing_text("draft", &defaults), "@{linxiao} draft");
+        assert_eq!(outgoing_text("", &defaults), "@{linxiao}");
+        assert_eq!(outgoing_text("draft", &[]), "draft");
+    }
+
+    #[gpui_kit::test]
+    fn seeded_default_mention_keeps_the_placeholder_visible(cx: &mut TestAppContext) {
+        let (composer, window) = test_composer(cx);
+        composer.update_in(window, |composer, _window, cx| {
+            composer.seed_default_mention("@{linxiao}", "林霄", cx);
+            assert!(composer.text(cx).is_empty());
+            assert!(!composer.has_text(cx));
+            assert_eq!(composer.pending_mentions().len(), 1);
+            assert!(composer.pending_mentions()[0].is_default());
+        });
+        draw(window);
+        assert!(
+            window.update(|window, _| window.try_find("agent-composer-placeholder").is_some()),
+            "the placeholder remains mounted while only defaults are pending"
+        );
+        composer.update_in(window, |composer, window, cx| {
+            composer.set_value("hello", window, cx);
+            assert!(composer.has_text(cx));
+        });
     }
 
     struct Host {
@@ -1549,12 +1700,23 @@ mod tests {
         PendingMention {
             key: key.to_owned(),
             label: key.to_owned(),
-            reference: app::MentionCandidateRef::Template {
+            reference: Some(app::MentionCandidateRef::Template {
                 id: key.trim_start_matches("template:").to_owned(),
                 kind: app::TemplateKind::Drafting,
                 scope: app::TemplateScope::Builtin,
-            },
+            }),
             template_kind: Some(app::TemplateKind::Drafting),
+            default_source: None,
+        }
+    }
+
+    fn default_mention(source: &str, label: &str) -> PendingMention {
+        PendingMention {
+            key: source.to_owned(),
+            label: label.to_owned(),
+            reference: None,
+            template_kind: None,
+            default_source: Some(source.to_owned()),
         }
     }
 
