@@ -598,13 +598,24 @@ pub struct MiniPlayer {
     _observe: Subscription,
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 struct MiniPlayerContent {
     status: PlaybackStatus,
     position: Duration,
     duration: Option<Duration>,
     label: SharedString,
 }
+
+impl PartialEq for MiniPlayerContent {
+    fn eq(&self, other: &Self) -> bool {
+        self.status == other.status
+            && self.position.as_secs() == other.position.as_secs()
+            && self.duration == other.duration
+            && self.label == other.label
+    }
+}
+
+impl Eq for MiniPlayerContent {}
 
 fn mini_player_content(runtime: &PlaybackRuntime) -> Option<MiniPlayerContent> {
     let session = runtime.current_kind(PlaybackKind::Audio)?;
@@ -770,7 +781,7 @@ impl Render for MiniPlayer {
         }
         let playing = content.status == PlaybackStatus::Playing;
         let duration = content.duration;
-        let position = content.position;
+        let position = Duration::new(content.position.as_secs(), 0);
         let label = content.label.clone();
         let offset = if cx.reduce_motion() {
             gpui::Pixels::ZERO
@@ -922,6 +933,24 @@ mod tests {
         current.revision = previous.revision;
         current.status = PlaybackStatus::Paused;
         assert!(!advances_playhead(&previous, &current));
+    }
+
+    #[test]
+    fn mini_player_content_compares_at_displayed_second_granularity() {
+        let content = |position| MiniPlayerContent {
+            status: PlaybackStatus::Playing,
+            position,
+            duration: Some(Duration::new(130, 0)),
+            label: "voice.wav".into(),
+        };
+        assert_eq!(
+            content(Duration::new(42, 0)),
+            content(Duration::new(42, 750_000_000))
+        );
+        assert_ne!(
+            content(Duration::new(42, 999_000_000)),
+            content(Duration::new(43, 0))
+        );
     }
 
     impl Render for AudioHost {
