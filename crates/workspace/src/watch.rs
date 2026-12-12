@@ -294,6 +294,7 @@ mod tests {
         let mut watcher = workspace.watch().await.expect("watcher");
         let (sender, receiver) = mpsc::channel(4);
         watcher.receiver = receiver;
+        watcher.rescan.store(false, Ordering::Release);
         sender
             .send(
                 Event::new(EventKind::Create(notify::event::CreateKind::File))
