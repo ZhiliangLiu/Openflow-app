@@ -169,7 +169,7 @@ fn save() -> String {
         let state = lock_state();
         (state.revision.clone(), config_json(&state.config))
     };
-    match set_config(revision, json) {
+    match set_config(&revision, &json) {
         Ok(config) => {
             let parsed = parse_config(&config.json);
             let mut state = lock_state();

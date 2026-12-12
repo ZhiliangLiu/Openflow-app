@@ -91,16 +91,16 @@ impl NodeActionsGuest for Plugin {
             return Err(failure("plugins.permission_denied"));
         }
         let node = input.node;
-        let node_input = read_input(node.clone())?;
+        let node_input = read_input(&node)?;
         let reference_count = node_input.references.len();
         if node_input.prompt.trim().is_empty() && reference_count == 0 {
             return Ok(());
         }
-        set_status(node.clone(), STATUS_WORKING.to_owned(), true)?;
+        set_status(&node, STATUS_WORKING, true)?;
         if is_cancelled(&node.token) {
             return Ok(());
         }
-        clear_status(node)?;
+        clear_status(&node)?;
         Ok(())
     }
 }
