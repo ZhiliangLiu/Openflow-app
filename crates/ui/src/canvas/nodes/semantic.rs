@@ -44,6 +44,7 @@ use crate::design::{
     IconButton, RollingNumber, StatusDot, StatusTone, Surface, SurfaceVariant, action_button,
     typography,
 };
+use crate::plugin_ui;
 use crate::state::{AppState, AppStateEvent, ErrorCenter};
 use crate::workspace::semantic_library::{SemanticLibraryDrag, is_image_path};
 
@@ -1515,6 +1516,8 @@ pub struct SemanticCanvasPanel {
     viewport_save: Option<Task<()>>,
     load_sequence: LoadSequence,
     edit_base: Option<CanvasEditBase>,
+    plugin_statuses: HashMap<String, app::PluginNodeStatus>,
+    cancelling_statuses: HashSet<app::PluginNodeLease>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -1630,11 +1633,14 @@ impl SemanticCanvasPanel {
             viewport_save: None,
             load_sequence: LoadSequence::default(),
             edit_base: None,
+            plugin_statuses: HashMap::new(),
+            cancelling_statuses: HashSet::new(),
             _subscriptions: vec![thumbnail_observation, run_bar_observation],
         };
         panel.bind_keys(cx);
         panel.wire_run_bar(cx);
         panel.refresh_projection(cx);
+        panel.refresh_plugin_statuses(cx);
         panel.document_project = panel.project_identity(cx);
         panel.snapshot_version = panel.app_state.read(cx).semantic_snapshot_version();
         panel.subscribe(cx);
@@ -1665,9 +1671,16 @@ impl SemanticCanvasPanel {
             |this, _, event: &AppStateEvent, cx| match event {
                 AppStateEvent::SnapshotReplaced
                 | AppStateEvent::ProjectChanged
-                | AppStateEvent::DocumentChanged => this.reload(cx),
+                | AppStateEvent::DocumentChanged => {
+                    this.reload(cx);
+                    this.refresh_plugin_statuses(cx);
+                }
                 AppStateEvent::ExternalChange { path, .. } if path == &this.path => {
                     this.reload(cx);
+                    this.refresh_plugin_statuses(cx);
+                }
+                AppStateEvent::PluginsChanged | AppStateEvent::PluginNodeStatusChanged { .. } => {
+                    this.refresh_plugin_statuses(cx);
                 }
                 AppStateEvent::ProjectsListChanged
                 | AppStateEvent::TasksUpdated
@@ -1678,7 +1691,8 @@ impl SemanticCanvasPanel {
                 | AppStateEvent::SettingsChanged
                 | AppStateEvent::RepositoryChanged
                 | AppStateEvent::TrashChanged
-                | AppStateEvent::UpdateChanged => {}
+                | AppStateEvent::UpdateChanged
+                | AppStateEvent::PluginSettingsChanged { .. } => {}
             },
         );
         self._subscriptions.push(subscription);
@@ -1782,11 +1796,14 @@ impl SemanticCanvasPanel {
             viewport_save: None,
             load_sequence: LoadSequence::default(),
             edit_base: None,
+            plugin_statuses: HashMap::new(),
+            cancelling_statuses: HashSet::new(),
             _subscriptions: vec![thumbnail_observation, run_bar_observation],
         };
         panel.bind_keys(cx);
         panel.wire_run_bar(cx);
         panel.rebuild_graph(cx);
+        panel.refresh_plugin_statuses(cx);
         panel.document_project = panel.project_identity(cx);
         panel
     }
@@ -1807,6 +1824,184 @@ impl SemanticCanvasPanel {
         self.pending_image = None;
         self.sync_generation_targets(cx);
         cx.notify();
+    }
+
+    fn refresh_plugin_statuses(&mut self, cx: &mut Context<Self>) {
+        let addresses = self
+            .projection
+            .cards()
+            .iter()
+            .filter_map(|card| card.address().map(str::to_owned))
+            .collect::<HashSet<_>>();
+        self.plugin_statuses = self
+            .app_state
+            .read(cx)
+            .plugin_node_statuses()
+            .iter()
+            .filter(|status| addresses.contains(status.node().as_str()))
+            .map(|status| (status.node().as_str().to_owned(), status.clone()))
+            .collect();
+        let leases = self
+            .plugin_statuses
+            .values()
+            .map(|status| status.lease().clone())
+            .collect::<HashSet<_>>();
+        self.cancelling_statuses
+            .retain(|lease| leases.contains(lease));
+        cx.notify();
+    }
+
+    fn plugin_status_element(
+        &self,
+        node: &NodeId,
+        panel: WeakEntity<Self>,
+        cx: &App,
+    ) -> Option<AnyElement> {
+        let address = self.projection.card(node)?.address()?;
+        let status = self.plugin_statuses.get(address)?.clone();
+        let cancelling = self.cancelling_statuses.contains(status.lease());
+        let lease = status.lease().clone();
+        Some(plugin_ui::plugin_status_row(
+            &status,
+            cancelling,
+            Rc::new(move |_, cx| {
+                if let Some(panel) = panel.upgrade() {
+                    panel.update(cx, |panel, cx| {
+                        panel.cancel_plugin_status(lease.clone(), cx);
+                    });
+                }
+            }),
+            cx,
+        ))
+    }
+
+    fn cancel_plugin_status(&mut self, lease: app::PluginNodeLease, cx: &mut Context<Self>) {
+        if !self.cancelling_statuses.insert(lease.clone()) {
+            return;
+        }
+        let handle = self.app_state.read(cx).handle().clone();
+        if let Err(error) = handle.cancel_plugin_node_status(&lease) {
+            self.cancelling_statuses.remove(&lease);
+            ErrorCenter::report("canvas.plugin_status", error, cx);
+        }
+        cx.notify();
+    }
+
+    fn invoke_plugin_action(
+        &mut self,
+        action: app::PluginNodeAction,
+        node: NodeId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let destinations = action.destinations().to_vec();
+        if destinations.is_empty() {
+            self.dispatch_plugin_action(action, node, cx);
+            return;
+        }
+        let Some(card) = self.projection.card(&node) else {
+            return;
+        };
+        let node_title = SharedString::from(card.title().to_owned());
+        let panel = cx.weak_entity();
+        let restore = self.focus_handle.clone();
+        let action_for_confirm = action.clone();
+        plugin_ui::show_plugin_action_confirmation(
+            SharedString::from(action.label().to_owned()),
+            SharedString::from(action.plugin().as_str().to_owned()),
+            node_title,
+            destinations,
+            restore,
+            window,
+            cx,
+            Rc::new(move |_, cx| {
+                if let Some(panel) = panel.upgrade() {
+                    panel.update(cx, |panel, cx| {
+                        panel.dispatch_plugin_action(action_for_confirm.clone(), node.clone(), cx);
+                    });
+                }
+            }),
+        );
+    }
+
+    fn dispatch_plugin_action(
+        &mut self,
+        action: app::PluginNodeAction,
+        node: NodeId,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(card) = self.projection.card(&node) else {
+            return;
+        };
+        let Some(address) = card.address() else {
+            return;
+        };
+        let Ok(symbol) = app::SymbolId::parse(address) else {
+            return;
+        };
+        let Some(revision) = self.revision.clone() else {
+            return;
+        };
+        let request = app::PluginNodeActionRequest::new(
+            action.plugin().clone(),
+            action.generation(),
+            action.action().to_owned(),
+            self.path.clone(),
+            revision,
+            symbol,
+        );
+        let handle = self.app_state.read(cx).handle().clone();
+        match handle.invoke_plugin_node_action(request, app::CancellationToken::new()) {
+            Ok(task) => {
+                cx.spawn(async move |_this, cx| {
+                    if let Err(error) = task.result().await {
+                        cx.update(|cx| {
+                            ErrorCenter::report("canvas.plugin_action", error, cx);
+                        });
+                    }
+                })
+                .detach();
+            }
+            Err(error) => ErrorCenter::report("canvas.plugin_action", error, cx),
+        }
+    }
+
+    pub(crate) fn snapshot_open_plugin_action(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let card = self
+            .projection
+            .cards()
+            .iter()
+            .find(|card| {
+                card.address()
+                    .and_then(|address| app::SymbolId::parse(address).ok())
+                    .is_some_and(|symbol| {
+                        self.app_state
+                            .read(cx)
+                            .plugin_node_actions(&symbol)
+                            .is_ok_and(|actions| !actions.is_empty())
+                    })
+            })
+            .cloned()
+            .ok_or_else(|| "no plugin action for the snapshot canvas".to_owned())?;
+        let address = card
+            .address()
+            .ok_or_else(|| "the snapshot node has no address".to_owned())?;
+        let symbol = app::SymbolId::parse(address).map_err(|error| format!("{error:?}"))?;
+        let actions = self
+            .app_state
+            .read(cx)
+            .plugin_node_actions(&symbol)
+            .map_err(|error| format!("{error:?}"))?;
+        let action = actions
+            .into_iter()
+            .next()
+            .ok_or_else(|| "no plugin action for the snapshot canvas".to_owned())?;
+        self.invoke_plugin_action(action, card.id().clone(), window, cx);
+        Ok(())
     }
 
     fn wire_run_bar(&mut self, cx: &mut Context<Self>) {
@@ -2155,21 +2350,41 @@ impl SemanticCanvasPanel {
         }
         let base = self.edit_base(cx);
         self.edit_base = Some(base);
-        let address = self
-            .projection
-            .card(&node_id)
+        let card = self.projection.card(&node_id).cloned();
+        let address = card
+            .as_ref()
             .and_then(|card| card.address().map(str::to_owned));
         let multi = self.selection.nodes().len() > 1;
+        let media = card.as_ref().and_then(card_plugin_media_type);
+        let plugin_actions = if !multi && media.is_some() {
+            card.as_ref()
+                .and_then(|card| card.address())
+                .and_then(|address| app::SymbolId::parse(address).ok())
+                .and_then(|symbol| self.app_state.read(cx).plugin_node_actions(&symbol).ok())
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
         let panel = cx.weak_entity();
         let menu_entity = PopupMenu::build(window, cx, move |menu, window, cx| {
-            node_menu(panel.clone(), address.clone(), multi)
-                .build_in(menu, window, cx)
-                .min_w(px(220.0))
+            node_menu(
+                panel.clone(),
+                address.clone(),
+                multi,
+                plugin_actions.clone(),
+            )
+            .build_in(menu, window, cx)
+            .min_w(px(220.0))
         });
-        let subscription = cx.subscribe(&menu_entity, |this, _, _: &DismissEvent, cx| {
-            this.menu = None;
-            cx.notify();
-        });
+        let subscription = cx.subscribe_in(
+            &menu_entity,
+            window,
+            |this, _, _: &DismissEvent, window, cx| {
+                this.menu = None;
+                this.focus_handle.focus(window, cx);
+                cx.notify();
+            },
+        );
         menu_entity.read(cx).focus_handle(cx).focus(window, cx);
         self.pending_prompt = None;
         self.pending_role = None;
@@ -3274,6 +3489,7 @@ impl SemanticCanvasPanel {
         let empty = self.projection.cards().is_empty();
         let theme = cx.global::<AppTheme>().clone();
         let panel = cx.weak_entity();
+        let status_panel = panel.clone();
         let drop_panel = panel.clone();
         let surface_origin = Rc::clone(&self.surface_origin);
         let surface_size = Rc::clone(&self.surface_size);
@@ -3327,7 +3543,21 @@ impl SemanticCanvasPanel {
                 window,
                 cx,
             );
-            semantic_card_element(&card, zoom, hovered, selected, panel.clone(), thumbnail, cx)
+            let plugin_status = status_panel.clone().upgrade().and_then(|entity| {
+                entity.read_with(cx, |panel, cx| {
+                    panel.plugin_status_element(&node_id, status_panel.clone(), cx)
+                })
+            });
+            semantic_card_element(
+                &card,
+                zoom,
+                hovered,
+                selected,
+                panel.clone(),
+                thumbnail,
+                plugin_status,
+                cx,
+            )
         })
         .on_event(move |event, window, cx| {
             if let Some(panel) = drop_panel.upgrade() {
@@ -3862,6 +4092,7 @@ fn semantic_card_element(
     selected: bool,
     panel: WeakEntity<SemanticCanvasPanel>,
     thumbnail: Option<AnyElement>,
+    plugin_status: Option<AnyElement>,
     cx: &mut App,
 ) -> AnyElement {
     let theme = cx.global::<AppTheme>().clone();
@@ -4023,6 +4254,9 @@ fn semantic_card_element(
             )
         })
         .child(body)
+        .when_some(plugin_status, |card_element, status| {
+            card_element.child(status)
+        })
         .into_any_element()
 }
 
@@ -4089,6 +4323,7 @@ fn node_menu(
     panel: WeakEntity<SemanticCanvasPanel>,
     address: Option<String>,
     multi: bool,
+    plugin_actions: Vec<app::PluginNodeAction>,
 ) -> AppMenu {
     let delete_panel = panel.clone();
     let mut menu = AppMenu::new();
@@ -4131,7 +4366,40 @@ fn node_menu(
             ),
         );
     }
+    if let Some(plugin_menu) = plugin_ui::plugin_node_actions_menu(
+        &plugin_actions,
+        Rc::new(move |action, window, cx| {
+            if let Some(panel) = panel.upgrade() {
+                let action = action.clone();
+                panel.update(cx, |panel, cx| {
+                    let node = panel
+                        .selection
+                        .nodes()
+                        .first()
+                        .and_then(|node| app::NodeId::parse(node.as_str()).ok());
+                    if let Some(node) = node {
+                        panel.invoke_plugin_action(action, node, window, cx);
+                    }
+                });
+            }
+        }),
+    ) {
+        menu = menu.submenu(t!("canvas.semantic.plugin_actions"), plugin_menu);
+    }
     menu
+}
+
+pub fn card_plugin_media_type(card: &SemanticCard) -> Option<app::PluginNodeMediaType> {
+    match card.card_type() {
+        SemanticCardType::Reference => match card.generation() {
+            Some(SemanticGenerationCategory::Image) => Some(app::PluginNodeMediaType::Image),
+            Some(SemanticGenerationCategory::Video) => Some(app::PluginNodeMediaType::Video),
+            Some(SemanticGenerationCategory::Audio) => Some(app::PluginNodeMediaType::Audio),
+            Some(SemanticGenerationCategory::Text) | None => None,
+        },
+        SemanticCardType::Media => Some(app::PluginNodeMediaType::Image),
+        SemanticCardType::Note | SemanticCardType::Group | SemanticCardType::Previz => None,
+    }
 }
 
 fn category_item(panel: WeakEntity<SemanticCanvasPanel>, category: &'static str) -> AppMenuItem {

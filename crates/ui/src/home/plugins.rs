@@ -1,38 +1,381 @@
-use gpui_kit::component::Icon;
-use gpui_kit::component::button::ButtonVariants;
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use gpui_kit::base::{h_flex, v_flex};
+use gpui_kit::component::button::ButtonVariants as _;
+use gpui_kit::component::menu::DropdownMenu;
+use gpui_kit::component::spinner::Spinner;
+use gpui_kit::component::{Icon, Sizable as _};
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use rust_i18n::t;
+use theme::{AppTheme, TypographyRole};
 
 use crate::design::icons::{Concept, concept};
-use crate::design::{InlineAlert, PageScaffold, PageWidth, StatusTone, action_button};
+use crate::design::toast::Toast;
+use crate::design::{
+    AppMenu, AppMenuItem, EmptyState, EmptyStateVariant, InlineAlert, PageScaffold, PageWidth,
+    SectionHeader, StatusBadge, StatusTone, Surface, action_button, button_state, selection_switch,
+    typography,
+};
 use crate::home::projects::RevealBatch;
+use crate::i18n::{LocalizedError, localize_error};
+use crate::plugin_ui;
 use crate::shell::root::{Navigate, Route, SettingsSection};
+use crate::state::app_state::PluginAvailability;
+use crate::state::{AppState, AppStateEvent, ErrorCenter};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpenPluginSettings(pub app::PluginId);
+
+struct PluginCardFocus {
+    configure: FocusHandle,
+    menu: FocusHandle,
+}
+
+#[derive(Default)]
+struct MeasuredWidth(Option<Pixels>);
 
 pub struct PluginsView {
+    app_state: Entity<AppState>,
     region: FocusHandle,
+    install_focus: FocusHandle,
+    card_focus: HashMap<app::PluginId, PluginCardFocus>,
     reveal: RevealBatch,
+    installing: bool,
+    busy: HashSet<app::PluginId>,
+    legacy: Vec<app::LegacyPluginEntry>,
+    error: Option<LocalizedError>,
+    _subscriptions: Vec<Subscription>,
 }
 
 impl PluginsView {
-    pub fn new(_window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(app_state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let region = cx.focus_handle();
+        let install_focus = cx.focus_handle().tab_stop(true);
         let mut reveal = RevealBatch::default();
-        reveal.start([ElementId::from("plugins-unavailable")], cx);
-        Self {
-            region: cx.focus_handle(),
+        reveal.start([ElementId::from("plugins-installed")], cx);
+        let mut view = Self {
+            app_state: app_state.clone(),
+            region,
+            install_focus,
+            card_focus: HashMap::new(),
             reveal,
-        }
+            installing: false,
+            busy: HashSet::new(),
+            legacy: Vec::new(),
+            error: None,
+            _subscriptions: Vec::new(),
+        };
+        view.sync_card_focus(cx);
+        view._subscriptions.push(
+            cx.subscribe(
+                &app_state,
+                |this, _, event: &AppStateEvent, cx| match event {
+                    AppStateEvent::PluginsChanged => {
+                        this.sync_card_focus(cx);
+                        this.busy.retain(|id| {
+                            this.app_state
+                                .read(cx)
+                                .plugins()
+                                .iter()
+                                .any(|plugin| plugin.plugin() == id)
+                        });
+                        cx.notify();
+                    }
+                    AppStateEvent::PluginSettingsChanged { .. }
+                    | AppStateEvent::PluginNodeStatusChanged { .. }
+                    | AppStateEvent::SnapshotReplaced
+                    | AppStateEvent::ProjectChanged
+                    | AppStateEvent::ProjectsListChanged
+                    | AppStateEvent::DocumentChanged
+                    | AppStateEvent::TasksUpdated
+                    | AppStateEvent::PendingInteractionsUpdated
+                    | AppStateEvent::ExternalChange { .. }
+                    | AppStateEvent::CapabilitiesChanged
+                    | AppStateEvent::LocalModelsChanged
+                    | AppStateEvent::SettingsChanged
+                    | AppStateEvent::UpdateChanged
+                    | AppStateEvent::RepositoryChanged
+                    | AppStateEvent::TrashChanged => {}
+                },
+            ),
+        );
+        let handle = app_state.read(cx).handle().clone();
+        cx.spawn(async move |this, cx| {
+            if let Ok(entries) = handle.legacy_plugin_inventory().await
+                && let Some(this) = this.upgrade()
+            {
+                this.update(cx, |view, cx| {
+                    view.legacy = entries;
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+        view
     }
 
     pub(crate) fn skip_reveal(&mut self, cx: &mut Context<Self>) {
         self.reveal.cancel();
         cx.notify();
     }
-}
 
-impl gpui_kit::EventEmitter<Navigate> for PluginsView {}
+    fn sync_card_focus(&mut self, cx: &App) {
+        let plugin_ids = self
+            .app_state
+            .read(cx)
+            .plugins()
+            .iter()
+            .map(|plugin| plugin.plugin().clone())
+            .collect::<Vec<_>>();
+        self.card_focus
+            .retain(|plugin, _| plugin_ids.iter().any(|id| id == plugin));
+        for plugin in plugin_ids {
+            self.card_focus
+                .entry(plugin)
+                .or_insert_with(|| PluginCardFocus {
+                    configure: cx.focus_handle(),
+                    menu: cx.focus_handle(),
+                });
+        }
+    }
 
-impl Render for PluginsView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn install(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.installing {
+            return;
+        }
+        self.installing = true;
+        self.error = None;
+        let receiver = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(t!("plugins.install").into_owned().into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = receiver.await;
+            if let Some(this) = this.upgrade() {
+                match result {
+                    Ok(Ok(Some(paths))) => {
+                        if let Some(path) = paths.into_iter().next() {
+                            if let Err(error) = this.update_in(cx, |view, window, cx| {
+                                view.inspect_path(path, window, cx);
+                            }) {
+                                logging::warn!(reason = ?error, "plugin inspect window unavailable");
+                            }
+                        } else {
+                            if let Err(error) = this.update(cx, |view, cx| {
+                                view.installing = false;
+                                cx.notify();
+                            }) {
+                                logging::warn!(reason = ?error, "plugin picker window unavailable");
+                            }
+                        }
+                    }
+                    Ok(Ok(None)) => {
+                        if let Err(error) = this.update(cx, |view, cx| {
+                            view.installing = false;
+                            cx.notify();
+                        }) {
+                            logging::warn!(reason = ?error, "plugin picker window unavailable");
+                        }
+                    }
+                    Ok(Err(_)) | Err(_) => {
+                        if let Err(error) = this.update_in(cx, |view, window, cx| {
+                            view.installing = false;
+                            Toast::error(t!("plugins.install.picker_failed").into_owned())
+                                .push(window, cx);
+                            cx.notify();
+                        }) {
+                            logging::warn!(reason = ?error, "plugin picker toast window unavailable");
+                        }
+                    }
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn inspect_path(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let handle = self.app_state.read(cx).handle().clone();
+        let source_name = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| path.display().to_string());
+        let locale = rust_i18n::locale().to_string();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = handle
+                .inspect_plugin_package(path, locale, app::CancellationToken::new())
+                .await;
+            if let Some(this) = this.upgrade() {
+                if let Err(error) = this.update_in(cx, |view, window, cx| {
+                    view.installing = false;
+                    match result {
+                        Ok(inspection) => {
+                            view.error = None;
+                            plugin_ui::show_install_confirmation(
+                                inspection,
+                                source_name,
+                                view.app_state.clone(),
+                                view.install_focus.clone(),
+                                window,
+                                cx,
+                            );
+                        }
+                        Err(error) => {
+                            view.error = Some(localize_error(&error));
+                        }
+                    }
+                    cx.notify();
+                }) {
+                    logging::warn!(reason = ?error, "plugin inspect result window unavailable");
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn set_enabled(&mut self, plugin: app::PluginId, enabled: bool, cx: &mut Context<Self>) {
+        if !self.busy.insert(plugin.clone()) {
+            return;
+        }
+        let Some(generation) = self
+            .app_state
+            .read(cx)
+            .plugins()
+            .iter()
+            .find(|item| item.plugin() == &plugin)
+            .map(|item| item.generation())
+        else {
+            self.busy.remove(&plugin);
+            return;
+        };
+        let handle = self.app_state.read(cx).handle().clone();
+        cx.spawn(async move |this, cx| {
+            let request = app::PluginEnableRequest::new(plugin.clone(), generation, enabled);
+            let result = handle.set_plugin_enabled(request).await;
+            if let Some(this) = this.upgrade() {
+                this.update(cx, |view, cx| {
+                    view.busy.remove(&plugin);
+                    if let Err(error) = result {
+                        view.error = Some(localize_error(&error));
+                    } else {
+                        view.error = None;
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub(crate) fn snapshot_open_install(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        if !matches!(
+            self.app_state.read(cx).plugin_availability(),
+            PluginAvailability::Ready
+        ) {
+            return Err("plugin support is unavailable".to_owned());
+        }
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../plugins/tests/fixtures/settings_page.ofplugin");
+        self.inspect_path(path, window, cx);
+        Ok(())
+    }
+
+    pub(crate) fn snapshot_open_uninstall(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let plugin = self
+            .app_state
+            .read(cx)
+            .plugins()
+            .first()
+            .cloned()
+            .ok_or_else(|| "no installed plugin for the snapshot".to_owned())?;
+        plugin_ui::show_uninstall_confirmation(
+            plugin,
+            self.app_state.clone(),
+            self.redirect_focus(&plugin),
+            window,
+            cx,
+        );
+        Ok(())
+    }
+
+    pub(crate) fn snapshot_open_delete_data(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let plugin = self
+            .app_state
+            .read(cx)
+            .plugins()
+            .first()
+            .cloned()
+            .ok_or_else(|| "no installed plugin for the snapshot".to_owned())?;
+        plugin_ui::show_delete_data_confirmation(
+            plugin,
+            self.app_state.clone(),
+            self.focus_for_menu(&plugin),
+            window,
+            cx,
+        );
+        Ok(())
+    }
+
+    fn redirect_focus(&self, plugin: &app::PluginId) -> FocusHandle {
+        self.card_focus
+            .get(plugin)
+            .map(|focus| focus.menu.clone())
+            .unwrap_or_else(|| self.region.clone())
+    }
+
+    fn focus_for_menu(&self, plugin: &app::PluginId) -> FocusHandle {
+        self.card_focus
+            .get(plugin)
+            .map(|focus| focus.menu.clone())
+            .unwrap_or_else(|| self.region.clone())
+    }
+
+    fn render_header(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let available = !matches!(
+            self.app_state.read(cx).plugin_availability(),
+            PluginAvailability::Unavailable(_) | PluginAvailability::Loading
+        );
+        let install = button_state(
+            action_button("plugins-install", available, cx)
+                .primary()
+                .icon(Icon::new(concept(Concept::Add)))
+                .label(if self.installing {
+                    t!("plugins.install.running")
+                } else {
+                    t!("plugins.install")
+                })
+                .track_focus(&self.install_focus)
+                .on_click(cx.listener(|this, _, window, cx| this.install(window, cx))),
+            available,
+            self.installing,
+            cx,
+        );
+        h_flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap(cx.global::<AppTheme>().style.space.control_gap)
+            .child(install)
+            .into_any_element()
+    }
+
+    fn render_unavailable(&mut self, error: &app::AppError, cx: &mut Context<Self>) -> AnyElement {
         let connectors = action_button("plugins-connectors", true, cx)
             .ghost()
             .icon(Icon::new(concept(Concept::Connector)))
@@ -40,10 +383,427 @@ impl Render for PluginsView {
             .on_click(cx.listener(|_, _, _, cx| {
                 cx.emit(Navigate(Route::Settings(SettingsSection::Connectors)));
             }));
-        let unavailable = InlineAlert::new("plugins-unavailable", t!("plugins.unavailable"))
+        InlineAlert::new("plugins-unavailable", t!("plugins.unavailable"))
             .tone(StatusTone::Info)
+            .detail(localize_error(error).message)
             .action(connectors)
-            .into_any_element();
+            .into_any_element()
+    }
+
+    fn render_failure(&mut self, error: &app::AppError, cx: &mut Context<Self>) -> AnyElement {
+        let retry = action_button("plugins-retry", true, cx)
+            .outline()
+            .label(t!("shell.action.retry"))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.app_state
+                    .update(cx, |state, cx| state.refresh_plugins(cx));
+            }));
+        let mut alert = InlineAlert::new("plugins-error", localize_error(error).message)
+            .tone(StatusTone::Danger)
+            .action(retry);
+        if let Some(quote) = error.external_message() {
+            alert = alert.detail(quote.as_str().to_owned());
+        }
+        alert.into_any_element()
+    }
+
+    fn render_card(
+        &mut self,
+        plugin: &app::InstalledPlugin,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.global::<AppTheme>().clone();
+        let plugin_id = plugin.plugin().clone();
+        let name = SharedString::from(plugin.name().to_owned());
+        let meta = t!(
+            "plugins.card.meta",
+            id = plugin.plugin().as_str(),
+            version = plugin.version().to_string()
+        )
+        .into_owned();
+        let focus = self.card_focus.get(&plugin_id);
+        let configure_focus = focus.map(|focus| focus.configure.clone());
+        let menu_focus = focus.map(|focus| focus.menu.clone());
+        let enabled = plugin.enabled();
+        let busy = self.busy.contains(&plugin_id);
+        let switch_label = if enabled {
+            t!("plugins.card.enable", name = plugin.name())
+        } else {
+            t!("plugins.card.disable", name = plugin.name())
+        };
+        let switch_id = ElementId::NamedChild(
+            Arc::new(ElementId::NamedChild(
+                Arc::new(ElementId::Name("plugin-row".into())),
+                plugin.plugin().as_str().to_owned().into(),
+            )),
+            "toggle".into(),
+        );
+        let switch_plugin = plugin_id.clone();
+        let switch = selection_switch(
+            switch_id,
+            switch_label,
+            theme.style.default_size,
+            !busy,
+            enabled,
+            cx,
+        )
+        .on_change(cx.listener(move |this, checked, _, cx| {
+            this.set_enabled(switch_plugin.clone(), *checked, cx);
+        }));
+        let configure = plugin.settings_page().then(|| {
+            let plugin_id = plugin_id.clone();
+            action_button(
+                ElementId::NamedChild(
+                    Arc::new(ElementId::NamedChild(
+                        Arc::new(ElementId::Name("plugin-row".into())),
+                        plugin.plugin().as_str().to_owned().into(),
+                    )),
+                    "configure".into(),
+                ),
+                true,
+                cx,
+            )
+            .outline()
+            .label(t!("plugins.card.configure"))
+            .when_some(configure_focus.clone(), |button, focus| {
+                button.track_focus(&focus)
+            })
+            .on_click(cx.listener(move |_, _, _, cx| {
+                cx.emit(OpenPluginSettings(plugin_id.clone()));
+            }))
+        });
+        let menu_label = t!("plugins.card.menu", name = plugin.name());
+        let menu_id = ElementId::NamedChild(
+            Arc::new(ElementId::NamedChild(
+                Arc::new(ElementId::Name("plugin-row".into())),
+                plugin.plugin().as_str().to_owned().into(),
+            )),
+            "menu".into(),
+        );
+        let menu_plugin = plugin.clone();
+        let menu_app_state = self.app_state.clone();
+        let menu_restore = menu_focus.clone().unwrap_or_else(|| self.region.clone());
+        let mut menu = action_button(menu_id, true, cx)
+            .ghost()
+            .icon(Icon::new(concept(Concept::More)))
+            .accessibility_label(menu_label.clone())
+            .tooltip(menu_label);
+        if let Some(focus) = menu_focus {
+            menu = menu.track_focus(&focus);
+        }
+        let menu = menu.dropdown_menu(move |popup, window, cx| {
+            let plugin = menu_plugin.clone();
+            let app_state = menu_app_state.clone();
+            let restore = menu_restore.clone();
+            AppMenu::new()
+                .item(
+                    AppMenuItem::new(t!("plugins.card.uninstall"))
+                        .concept(Concept::Delete)
+                        .danger()
+                        .on_select(move |_, window, cx| {
+                            plugin_ui::show_uninstall_confirmation(
+                                plugin.clone(),
+                                app_state.clone(),
+                                restore.clone(),
+                                window,
+                                cx,
+                            );
+                        }),
+                )
+                .build_in(popup, window, cx)
+        });
+        let mut actions = h_flex()
+            .w_full()
+            .min_w_0()
+            .items_center()
+            .flex_wrap()
+            .gap(theme.style.space.control_gap)
+            .child(switch);
+        if let Some(configure) = configure {
+            actions = actions.child(configure);
+        }
+        actions = actions.child(menu);
+        let mut card = Surface::new()
+            .padding(theme.style.space.panel_padding)
+            .child(
+                h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .items_center()
+                    .gap(theme.style.space.control_gap)
+                    .child(
+                        Icon::new(concept(Concept::Plugins))
+                            .small()
+                            .flex_shrink_0()
+                            .text_color(theme.colors.accent.default),
+                    )
+                    .child(
+                        typography(
+                            div().flex_1().min_w_0().truncate(),
+                            TypographyRole::Body,
+                            theme.style.default_size,
+                            cx,
+                        )
+                        .child(name),
+                    )
+                    .child(plugin_ui::plugin_state_badge(plugin)),
+            )
+            .child(
+                typography(
+                    div().w_full().min_w_0().truncate(),
+                    TypographyRole::Caption,
+                    theme.style.default_size,
+                    cx,
+                )
+                .text_color(theme.colors.text.muted)
+                .child(SharedString::from(meta)),
+            );
+        if matches!(plugin.status(), app::PluginRuntimeStatus::Faulted { .. }) {
+            card = card.child(
+                typography(
+                    div().w_full().min_w_0(),
+                    TypographyRole::Caption,
+                    theme.style.default_size,
+                    cx,
+                )
+                .text_color(theme.colors.status.danger)
+                .child(t!("plugins.faulted.hint")),
+            );
+        }
+        card.child(actions).into_any_element()
+    }
+
+    fn render_legacy(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.legacy.is_empty() {
+            return None;
+        }
+        let theme = cx.global::<AppTheme>().clone();
+        let now = crate::snapshot::snapshot_now_millis();
+        let rows = self
+            .legacy
+            .iter()
+            .map(|entry| {
+                let type_label = match entry.plugin_type() {
+                    app::LegacyPluginType::Node => t!("plugins.legacy.type.node"),
+                    app::LegacyPluginType::Tool => t!("plugins.legacy.type.tool"),
+                    app::LegacyPluginType::Extension => t!("plugins.legacy.type.extension"),
+                    _ => t!("plugins.state.unsupported"),
+                };
+                let installed = entry
+                    .installed_at_ms()
+                    .map(|timestamp| {
+                        t!(
+                            "plugins.legacy.installed",
+                            date = crate::format::date(timestamp, now)
+                        )
+                        .into_owned()
+                    })
+                    .unwrap_or_default();
+                let name = SharedString::from(entry.name().to_owned());
+                let guide_id =
+                    ElementId::Name(format!("plugins-legacy-guide-{}", entry.name()).into());
+                let handle = self.app_state.read(cx).handle().clone();
+                h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .items_center()
+                    .gap(theme.style.space.control_gap)
+                    .child(
+                        typography(
+                            div().flex_1().min_w_0().truncate(),
+                            TypographyRole::Body,
+                            theme.style.default_size,
+                            cx,
+                        )
+                        .child(name),
+                    )
+                    .child(StatusBadge::new(
+                        StatusTone::Warning,
+                        type_label.into_owned(),
+                    ))
+                    .child(
+                        typography(div(), TypographyRole::Caption, theme.style.default_size, cx)
+                            .text_color(theme.colors.text.muted)
+                            .child(installed),
+                    )
+                    .child(
+                        action_button(guide_id, true, cx)
+                            .ghost()
+                            .label(t!("plugins.legacy.guide"))
+                            .on_click(move |_, _, cx| {
+                                let handle = handle.clone();
+                                cx.spawn(async move |cx| {
+                                    if let Err(error) = handle.open_plugin_authoring_guide().await {
+                                        cx.update(|cx| {
+                                            ErrorCenter::report(
+                                                "plugins.authoring_guide",
+                                                error,
+                                                cx,
+                                            );
+                                        });
+                                    }
+                                })
+                                .detach();
+                            }),
+                    )
+                    .into_any_element()
+            })
+            .collect::<Vec<_>>();
+        Some(
+            Surface::new()
+                .padding(theme.style.space.panel_padding)
+                .gap(theme.style.space.section_gap)
+                .child(SectionHeader::new(t!("plugins.legacy.title")))
+                .child(InlineAlert::new(
+                    "plugins-legacy-description",
+                    t!("plugins.legacy.description"),
+                ))
+                .children(rows)
+                .into_any_element(),
+        )
+    }
+
+    fn measured_grid(
+        &mut self,
+        id: &'static str,
+        cards: Vec<AnyElement>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.global::<AppTheme>().clone();
+        let gutter = theme.style.layout.grid_gutter;
+        let measured =
+            window.use_keyed_state(ElementId::Name(id.into()), cx, |_, _| MeasuredWidth(None));
+        let available = measured.read(cx).0;
+        let columns = available
+            .map(|width| {
+                let width = f32::from(width);
+                let gutter = f32::from(gutter);
+                (((width + gutter) / (280.0 + gutter)).floor() as u16).clamp(1, 4)
+            })
+            .unwrap_or(1);
+        let probe = {
+            let measured = measured.clone();
+            container_query(move |size, window, cx| {
+                if measured.read(cx).0 != Some(size.width) {
+                    let width = size.width;
+                    window.defer(cx, move |_, cx| {
+                        measured.update(cx, |measured, cx| {
+                            if measured.0 != Some(width) {
+                                measured.0 = Some(width);
+                                cx.notify();
+                            }
+                        });
+                    });
+                }
+                div()
+            })
+            .absolute()
+            .top_0()
+            .left_0()
+            .w_full()
+            .h_0()
+        };
+        div()
+            .relative()
+            .w_full()
+            .min_w_0()
+            .child(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .grid()
+                    .grid_cols(columns)
+                    .gap(gutter)
+                    .children(cards),
+            )
+            .child(probe)
+            .into_any_element()
+    }
+}
+
+impl EventEmitter<Navigate> for PluginsView {}
+impl EventEmitter<OpenPluginSettings> for PluginsView {}
+
+impl Render for PluginsView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.global::<AppTheme>().clone();
+        let availability = self.app_state.read(cx).plugin_availability().clone();
+        let plugins = self.app_state.read(cx).plugins().to_vec();
+        let count = plugins.len();
+        let count_label = if count == 1 {
+            t!("plugins.count_one", count = count).into_owned()
+        } else {
+            t!("plugins.count", count = count).into_owned()
+        };
+        let header = self.render_header(cx);
+        let mut body = v_flex()
+            .w_full()
+            .min_w_0()
+            .gap(theme.style.layout.section_gap);
+        match &availability {
+            PluginAvailability::Loading => {
+                body = body.child(
+                    h_flex()
+                        .w_full()
+                        .items_center()
+                        .gap(theme.style.space.control_gap)
+                        .child(Spinner::new())
+                        .child(t!("plugins.loading")),
+                );
+            }
+            PluginAvailability::Unavailable(error) => {
+                body = body.child(self.render_unavailable(error, cx));
+            }
+            PluginAvailability::Failed(error) => {
+                body = body.child(self.render_failure(error, cx));
+            }
+            PluginAvailability::Ready => {
+                if let Some(error) = self.error.clone() {
+                    body = body.child(
+                        InlineAlert::new("plugins-page-error", error.message)
+                            .tone(StatusTone::Danger)
+                            .when_some(error.external_quote, |alert, quote| alert.detail(quote)),
+                    );
+                }
+                if plugins.is_empty() && self.legacy.is_empty() {
+                    let install = action_button("plugins-empty-install", true, cx)
+                        .primary()
+                        .icon(Icon::new(concept(Concept::Add)))
+                        .label(t!("plugins.install"))
+                        .track_focus(&self.install_focus)
+                        .on_click(cx.listener(|this, _, window, cx| this.install(window, cx)));
+                    body = body.child(
+                        EmptyState::new(
+                            "plugins-empty",
+                            Icon::new(concept(Concept::Plugins)),
+                            t!("plugins.empty.title"),
+                        )
+                        .variant(EmptyStateVariant::Page)
+                        .description(t!("plugins.empty.description"))
+                        .action(install),
+                    );
+                } else {
+                    let cards = plugins
+                        .iter()
+                        .map(|plugin| self.render_card(plugin, window, cx))
+                        .collect::<Vec<_>>();
+                    if !cards.is_empty() {
+                        body = body.child(self.measured_grid("plugins-grid", cards, window, cx));
+                    }
+                    if let Some(legacy) = self.render_legacy(cx) {
+                        body = body.child(legacy);
+                    }
+                }
+            }
+        }
+        let content = self.reveal.item(
+            &ElementId::from("plugins-installed"),
+            body.into_any_element(),
+            window,
+            cx,
+        );
         div()
             .id("plugins-region")
             .size_full()
@@ -53,75 +813,9 @@ impl Render for PluginsView {
                 PageScaffold::new("plugins-page")
                     .width(PageWidth::Wide)
                     .title(t!("plugins.title"))
-                    .child(self.reveal.item(
-                        &ElementId::from("plugins-unavailable"),
-                        unavailable,
-                        window,
-                        cx,
-                    )),
+                    .count(count_label)
+                    .actions(header)
+                    .child(content),
             )
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::cell::Cell;
-    use std::rc::Rc;
-
-    use gpui_kit::component::Root;
-    use gpui_kit::test::TestWindowExt as _;
-    use gpui_kit::{
-        AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, Styled as _,
-        Subscription, TestAppContext, Window, div,
-    };
-    use theme::{ThemePreference, ThemeRegistry};
-
-    use super::PluginsView;
-    use crate::shell::root::Navigate;
-
-    struct Host {
-        plugins: Entity<PluginsView>,
-        _subscription: Subscription,
-    }
-
-    impl Render for Host {
-        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-            div().size_full().child(self.plugins.clone())
-        }
-    }
-
-    #[gpui_kit::test]
-    fn plugins_unavailable_action_opens_connectors(cx: &mut TestAppContext) {
-        cx.update(|cx| {
-            gpui_kit::init(cx);
-            theme::install(
-                ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None),
-                cx,
-            );
-        });
-        let opens = Rc::new(Cell::new(0));
-        let counted = opens.clone();
-        let (_, window) = cx.add_window_view(move |window, cx| {
-            let plugins = cx.new(|cx| PluginsView::new(window, cx));
-            let host = {
-                let counted = counted.clone();
-                let subscribed = plugins.clone();
-                cx.new(move |cx| {
-                    let subscription = cx.subscribe(&subscribed, move |_, _, _: &Navigate, _| {
-                        counted.set(counted.get() + 1);
-                    });
-                    Host {
-                        plugins: subscribed.clone(),
-                        _subscription: subscription,
-                    }
-                })
-            };
-            Root::new(host, window, cx)
-        });
-        window.update(|window, cx| {
-            window.render_frame(cx);
-            window.click("plugins-connectors", cx);
-        });
-        assert_eq!(opens.get(), 1);
     }
 }

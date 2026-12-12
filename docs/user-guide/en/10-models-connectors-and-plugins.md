@@ -120,9 +120,35 @@ Under **Browser**, click **Choose…** to select the **Executable path** of a Ch
 
 ### Plugins
 
-Both the **Plugins** sidebar route and **Settings > Plugins** currently display an unavailability notice (`This build doesn’t support plugin management. Use Connectors to connect external services.`) with an **Open Connectors** button. The Wasmtime plugin host is in progress; use **Connectors** (MCP servers, `.mcpb` bundles, and A2A teams) to integrate external tools today.
+The **Plugins** sidebar route manages installed plugin packages. Each card shows the plugin name, id and version, a status badge, an enable switch and a **Configure…** action when the plugin contributes a settings page.
 
-![Plugins page displaying the unavailable notice and Open Connectors action](../assets/screenshots/en/plugins-view.png)
+> **[Screenshot Placeholder: `plugins-installed`]**
+>
+> - **Target path:** `docs/user-guide/assets/screenshots/en/plugins-installed.png`
+> - **Capture method:** `cargo run -p ui --example ui_snapshot -- --routes plugins-installed --overlays none --locale en --modes light --size 1280x800 --out /tmp/openflow-snapshots/1280x800-en`
+> - **What to show:** the Plugins route with the fixture plugin card, its status badge, enable switch and overflow menu.
+> - **Replace this block with:** `![Plugins page with an installed plugin card](../assets/screenshots/en/plugins-installed.png)`
+
+#### Installing a Plugin
+
+1. Click **Install plugin…** and choose a `.ofplugin` package.
+2. Review the permission dialog. It names the package, **Plugin ID**, the first 16 characters of the **SHA-256** digest (use **Copy SHA-256** to copy the full value), and every requested permission with the exact origins it may contact.
+3. Click **Install** to approve. Cancelling the dialog installs nothing; the inspected package must be selected again.
+4. When a newer package replaces an installed version, the dialog warns that the new package must be approved again. If the package bytes differ from the installed version, review every permission again.
+
+#### Enabling, Configuring and Removing
+
+- Use the card switch to disable or enable a plugin. A disabled plugin keeps its approved permissions and can be enabled again without another confirmation.
+- Open **Configure…** to load the plugin's own settings page in **Settings > Plugins**. The page comes from the plugin's declarative tree, so it contains only host-rendered headings, text, callouts, badges, buttons, switches, inputs and progress bars. **All plugins** returns to the installed list.
+- Open the card overflow menu and choose **Uninstall…** to stop the plugin and revoke its permissions. Configuration, credentials and project content are kept. The uninstall dialog also offers **Delete local data…**, which opens a second confirmation before removing the installed package copy, configuration and credentials. Project content and published media are never deleted by either dialog.
+
+#### Plugin Actions and Status
+
+Plugins that declare node actions add a **Plugin actions** submenu to the semantic node context menu for the single selected node whose media type they support. If an action can contact network origins, Openflow first shows the destinations and asks for confirmation; actions without destinations run directly. While an action runs, the node card shows a read-only status row with the plugin label and a cancel button when the plugin allows cancellation.
+
+Legacy JavaScript plugins appear in a read-only **Legacy plugins** group with an **Incompatible** badge and an **Open migration guide** action. They cannot run in this version.
+
+If the environment cannot host plugins, the page shows a single InlineAlert with an **Open Connectors** action instead of the installed list.
 
 ### Local Models
 

@@ -33,7 +33,7 @@ use crate::home::new_project::{
     FolderPick, OpenProjectCallback, open_project_with_prompts, pick_folder,
     show_legacy_migration_dialog, show_legacy_migration_result_dialog, surface_picker_failure,
 };
-use crate::home::plugins::PluginsView;
+use crate::home::plugins::{OpenPluginSettings, PluginsView};
 use crate::home::projects::ProjectsView;
 use crate::home::welcome::WelcomeView;
 use crate::motion::{self, MotionEasing};
@@ -341,6 +341,7 @@ pub struct AppShell {
     workspace: Option<Entity<WorkspaceShell>>,
     mini_player: Entity<MiniPlayer>,
     settings: Option<Entity<SettingsShell>>,
+    pending_plugin_settings: Option<app::PluginId>,
     geometry_save: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -455,7 +456,10 @@ impl AppShell {
                 | AppStateEvent::SettingsChanged
                 | AppStateEvent::RepositoryChanged
                 | AppStateEvent::TrashChanged
-                | AppStateEvent::UpdateChanged => {}
+                | AppStateEvent::UpdateChanged
+                | AppStateEvent::PluginsChanged
+                | AppStateEvent::PluginSettingsChanged { .. }
+                | AppStateEvent::PluginNodeStatusChanged { .. } => {}
             },
         ));
         let mini_player = cx.new(MiniPlayer::new);
@@ -495,6 +499,7 @@ impl AppShell {
             workspace: None,
             mini_player,
             settings: None,
+            pending_plugin_settings: None,
             geometry_save: None,
             _subscriptions: subscriptions,
         };
@@ -844,6 +849,33 @@ impl AppShell {
         self.navigate(Route::Settings(self.last_settings_section), cx);
     }
 
+    fn open_plugin_settings(&mut self, id: app::PluginId, cx: &mut Context<Self>) {
+        self.pending_plugin_settings = Some(id);
+        self.navigate(Route::Settings(SettingsSection::Plugins), cx);
+    }
+
+    pub fn snapshot_open_plugin_settings(
+        &mut self,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        self.navigate(Route::Settings(SettingsSection::Plugins), cx);
+        self.ensure_route_view(window, cx);
+        match self.settings.as_ref() {
+            Some(settings) => settings.update(cx, |settings, cx| {
+                settings.snapshot_open_plugin_settings(id, window, cx)
+            }),
+            None => Err("settings view is unavailable".to_owned()),
+        }
+    }
+
+    pub fn snapshot_plugin_settings_ready(&self, cx: &App) -> bool {
+        self.settings
+            .as_ref()
+            .is_some_and(|settings| settings.snapshot_plugin_settings_ready(cx))
+    }
+
     pub fn snapshot_resync(&mut self, cx: &mut Context<Self>) {
         self.app_state.update(cx, |state, cx| state.resync(cx));
     }
@@ -942,6 +974,32 @@ impl AppShell {
                     workspace.snapshot_open_file_dialog(overlay, path, window, cx)
                 })
             }
+            SnapshotOverlay::PluginPermission
+            | SnapshotOverlay::PluginUninstall
+            | SnapshotOverlay::PluginDeleteData => match self.plugins.as_ref() {
+                Some(plugins) => plugins.update(cx, |plugins, cx| match overlay {
+                    SnapshotOverlay::PluginPermission => plugins.snapshot_open_install(window, cx),
+                    SnapshotOverlay::PluginUninstall => plugins.snapshot_open_uninstall(window, cx),
+                    SnapshotOverlay::PluginDeleteData => {
+                        plugins.snapshot_open_delete_data(window, cx)
+                    }
+                    _ => Err(format!("{} is not a plugin page overlay", overlay.slug())),
+                }),
+                None => Err("plugins view is unavailable".to_owned()),
+            },
+            SnapshotOverlay::PluginActionPermission => {
+                let Some(workspace) = self.workspace.as_ref() else {
+                    return Err("workspace view is unavailable".to_owned());
+                };
+                workspace.update(cx, |workspace, cx| {
+                    let Some(panel) = workspace.semantic_canvas_panel().cloned() else {
+                        return Err("semantic canvas is unavailable".to_owned());
+                    };
+                    panel.update(cx, |panel, cx| {
+                        panel.snapshot_open_plugin_action(window, cx)
+                    })
+                })
+            }
             SnapshotOverlay::SettingsAddConnector
             | SnapshotOverlay::SettingsTextProviderEditor
             | SnapshotOverlay::SettingsTextModelEditor
@@ -956,6 +1014,7 @@ impl AppShell {
             SnapshotOverlay::CanvasContextMenu
             | SnapshotOverlay::CanvasNodeContextMenu
             | SnapshotOverlay::CanvasAddNodeMenu
+            | SnapshotOverlay::CanvasPluginNodeMenu
             | SnapshotOverlay::HoverPrimaryButton
             | SnapshotOverlay::WorkspaceFileTreeContextMenu
             | SnapshotOverlay::WorkspaceTabContextMenu => {
@@ -1181,22 +1240,32 @@ impl AppShell {
                 })
                 .into()
             }
-            Route::Plugins => ensure_view(
-                &mut self.plugins,
-                subscriptions,
-                window,
-                cx,
-                |window, cx| {
-                    cx.new(|cx| {
-                        let mut view = PluginsView::new(window, cx);
-                        if skip_reveal {
-                            view.skip_reveal(cx);
-                        }
-                        view
-                    })
-                },
-            )
-            .into(),
+            Route::Plugins => {
+                let created = self.plugins.is_none();
+                let plugins = ensure_view(
+                    &mut self.plugins,
+                    subscriptions,
+                    window,
+                    cx,
+                    |window, cx| {
+                        cx.new(|cx| {
+                            let mut view = PluginsView::new(app_state, window, cx);
+                            if skip_reveal {
+                                view.skip_reveal(cx);
+                            }
+                            view
+                        })
+                    },
+                );
+                if created {
+                    let plugin_subscription =
+                        cx.subscribe(&plugins, |this, _, event: &OpenPluginSettings, cx| {
+                            this.open_plugin_settings(event.0.clone(), cx);
+                        });
+                    subscriptions.push(plugin_subscription);
+                }
+                plugins.into()
+            }
             Route::Previz => {
                 ensure_view(&mut self.previz, subscriptions, window, cx, |window, cx| {
                     cx.new(|cx| PrevizHomeView::new(app_state, window, cx))
@@ -1236,6 +1305,12 @@ impl AppShell {
                             this.navigate_back(cx)
                         }),
                     );
+                }
+                if let Some(id) = self.pending_plugin_settings.take() {
+                    let restore = settings.read(cx).page_focus();
+                    settings.update(cx, |settings, cx| {
+                        settings.open_plugin_settings(id, restore, window, cx);
+                    });
                 }
                 settings.into()
             }

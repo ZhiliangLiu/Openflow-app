@@ -1,0 +1,880 @@
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+use std::sync::Arc;
+
+use gpui_kit::base::{h_flex, v_flex};
+use gpui_kit::component::button::ButtonVariants as _;
+use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::component::menu::DropdownMenu;
+use gpui_kit::component::spinner::Spinner;
+use gpui_kit::component::{Icon, Sizable as _};
+use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::*;
+use rust_i18n::t;
+use theme::{AppTheme, TypographyRole};
+
+use crate::design::icons::{Concept, concept};
+use crate::design::{
+    AppMenu, AppMenuItem, EmptyState, EmptyStateVariant, InlineAlert, SectionHeader, SettingRow,
+    StatusBadge, StatusTone, Surface, action_button, selection_switch, typography,
+};
+use crate::i18n::{LocalizedError, localize_error};
+use crate::plugin_ui;
+use crate::shell::root::{Navigate, Route};
+use crate::state::app_state::PluginAvailability;
+use crate::state::{AppState, AppStateEvent};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum PluginPageLoad {
+    #[default]
+    Idle,
+    Loading,
+    Ready,
+    Failed,
+}
+
+#[derive(Clone, Debug)]
+pub struct PluginPageError {
+    message: SharedString,
+    detail: Option<SharedString>,
+}
+
+impl PluginPageError {
+    fn from_app(error: &app::AppError) -> Self {
+        let localized = localize_error(error);
+        Self {
+            message: localized.message.into(),
+            detail: localized.external_quote.map(SharedString::from),
+        }
+    }
+}
+
+struct PluginRowFocus {
+    configure: FocusHandle,
+    menu: FocusHandle,
+}
+
+pub struct PluginsSettingsPage {
+    app_state: Entity<AppState>,
+    selected: Option<app::PluginId>,
+    snapshot: Option<app::PluginSettingsView>,
+    generation: Option<app::PluginGeneration>,
+    revision: u64,
+    locale: String,
+    inputs: HashMap<String, Entity<InputState>>,
+    input_values: HashMap<String, String>,
+    input_subscriptions: HashMap<String, Subscription>,
+    pending: Option<app::UiId>,
+    load: PluginPageLoad,
+    error: Option<PluginPageError>,
+    row_focus: HashMap<app::PluginId, PluginRowFocus>,
+    page_focus: FocusHandle,
+    restore_focus: Option<FocusHandle>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl PluginsSettingsPage {
+    pub fn new(app_state: Entity<AppState>, _window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let page_focus = cx.focus_handle().tab_stop(true);
+        let mut page = Self {
+            app_state: app_state.clone(),
+            selected: None,
+            snapshot: None,
+            generation: None,
+            revision: 0,
+            locale: String::new(),
+            inputs: HashMap::new(),
+            input_values: HashMap::new(),
+            input_subscriptions: HashMap::new(),
+            pending: None,
+            load: PluginPageLoad::Idle,
+            error: None,
+            row_focus: HashMap::new(),
+            page_focus,
+            restore_focus: None,
+            _subscriptions: Vec::new(),
+        };
+        page.sync_row_focus(cx);
+        page._subscriptions.push(
+            cx.subscribe(
+                &app_state,
+                |this, _, event: &AppStateEvent, cx| match event {
+                    AppStateEvent::PluginsChanged => {
+                        this.sync_row_focus(cx);
+                        let selected_exists = this.selected.as_ref().is_some_and(|selected| {
+                            this.app_state
+                                .read(cx)
+                                .plugins()
+                                .iter()
+                                .any(|plugin| plugin.plugin() == selected)
+                        });
+                        if this.selected.is_some() && !selected_exists {
+                            this.clear(cx);
+                        }
+                        cx.notify();
+                    }
+                    AppStateEvent::PluginSettingsChanged { plugin } => {
+                        if this.selected.as_ref() == Some(plugin) && this.pending.is_none() {
+                            this.reload(cx);
+                        }
+                    }
+                    AppStateEvent::SettingsChanged => {
+                        if this.selected.is_some() && rust_i18n::locale().to_string() != this.locale
+                        {
+                            this.reload(cx);
+                        }
+                        cx.notify();
+                    }
+                    AppStateEvent::SnapshotReplaced
+                    | AppStateEvent::ProjectChanged
+                    | AppStateEvent::ProjectsListChanged
+                    | AppStateEvent::DocumentChanged
+                    | AppStateEvent::TasksUpdated
+                    | AppStateEvent::PendingInteractionsUpdated
+                    | AppStateEvent::ExternalChange { .. }
+                    | AppStateEvent::CapabilitiesChanged
+                    | AppStateEvent::LocalModelsChanged
+                    | AppStateEvent::UpdateChanged
+                    | AppStateEvent::RepositoryChanged
+                    | AppStateEvent::TrashChanged
+                    | AppStateEvent::PluginNodeStatusChanged { .. } => {}
+                },
+            ),
+        );
+        page
+    }
+
+    fn sync_row_focus(&mut self, cx: &App) {
+        let plugin_ids = self
+            .app_state
+            .read(cx)
+            .plugins()
+            .iter()
+            .map(|plugin| plugin.plugin().clone())
+            .collect::<Vec<_>>();
+        self.row_focus
+            .retain(|plugin, _| plugin_ids.iter().any(|id| id == plugin));
+        for plugin in plugin_ids {
+            self.row_focus
+                .entry(plugin)
+                .or_insert_with(|| PluginRowFocus {
+                    configure: cx.focus_handle(),
+                    menu: cx.focus_handle(),
+                });
+        }
+    }
+
+    fn summary(&self, cx: &App, plugin: &app::PluginId) -> Option<app::InstalledPlugin> {
+        self.app_state
+            .read(cx)
+            .plugins()
+            .iter()
+            .find(|summary| summary.plugin() == plugin)
+            .cloned()
+    }
+
+    pub fn open_plugin(
+        &mut self,
+        id: app::PluginId,
+        restore: FocusHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.selected.as_ref() == Some(&id) {
+            self.focus_page(window, cx);
+            return;
+        }
+        self.selected = Some(id);
+        self.restore_focus = Some(restore);
+        self.snapshot = None;
+        self.generation = None;
+        self.revision = 0;
+        self.pending = None;
+        self.error = None;
+        self.load = PluginPageLoad::Loading;
+        self.clear_inputs();
+        self.reload(cx);
+        self.focus_page(window, cx);
+        cx.notify();
+    }
+
+    pub fn focus_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let focus = self.page_focus.clone();
+        window.defer(cx, move |window, cx| focus.focus(window, cx));
+    }
+
+    pub fn close_plugin(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.clear(cx);
+        if let Some(focus) = self.restore_focus.take() {
+            window.defer(cx, move |window, cx| focus.focus(window, cx));
+        }
+    }
+
+    pub fn clear(&mut self, cx: &mut Context<Self>) {
+        self.selected = None;
+        self.snapshot = None;
+        self.generation = None;
+        self.revision = 0;
+        self.pending = None;
+        self.load = PluginPageLoad::Idle;
+        self.error = None;
+        self.clear_inputs();
+        cx.notify();
+    }
+
+    fn clear_inputs(&mut self) {
+        self.inputs.clear();
+        self.input_values.clear();
+        self.input_subscriptions.clear();
+    }
+
+    pub fn page_title(&self, cx: &App) -> Option<SharedString> {
+        let selected = self.selected.as_ref()?;
+        Some(
+            self.summary(cx, selected)
+                .map(|summary| SharedString::from(summary.name().to_owned()))
+                .unwrap_or_else(|| SharedString::from(selected.as_str().to_owned())),
+        )
+    }
+
+    pub fn is_detail(&self) -> bool {
+        self.selected.is_some()
+    }
+
+    pub fn is_ready(&self) -> bool {
+        self.load == PluginPageLoad::Ready
+    }
+
+    pub(crate) fn snapshot_open_plugin(
+        &mut self,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let plugin = app::PluginId::parse(id).map_err(|error| format!("{error:?}"))?;
+        let restore = self.page_focus.clone();
+        self.open_plugin(plugin, restore, window, cx);
+        Ok(())
+    }
+
+    fn reload(&mut self, cx: &mut Context<Self>) {
+        let Some(selected) = self.selected.clone() else {
+            return;
+        };
+        let Some(summary) = self.summary(cx, &selected) else {
+            self.clear(cx);
+            return;
+        };
+        if self.snapshot.is_none() {
+            self.load = PluginPageLoad::Loading;
+        }
+        self.error = None;
+        let locale = rust_i18n::locale().to_string();
+        self.locale = locale.clone();
+        let query = app::PluginSettingsQuery::new(selected.clone(), summary.generation(), locale);
+        let handle = self.app_state.read(cx).handle().clone();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = handle
+                .plugin_settings_view(query, app::CancellationToken::new())
+                .await;
+            if let Some(this) = this.upgrade() {
+                this.update(cx, |page, cx| {
+                    if page.selected.as_ref() != Some(&selected) {
+                        return;
+                    }
+                    match result {
+                        Ok(view) => page.accept_snapshot(view, cx),
+                        Err(error) => {
+                            page.load = PluginPageLoad::Failed;
+                            page.error = Some(PluginPageError::from_app(&error));
+                            cx.notify();
+                        }
+                    }
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn accept_snapshot(&mut self, view: app::PluginSettingsView, cx: &mut Context<Self>) {
+        if self.locale != rust_i18n::locale().to_string() {
+            return;
+        }
+        let generation = view.generation().get();
+        let current_generation = self.generation.map(|value| value.get()).unwrap_or(0);
+        if generation < current_generation {
+            self.pending = None;
+            return;
+        }
+        if generation == current_generation && view.revision() < self.revision {
+            self.pending = None;
+            return;
+        }
+        if generation == current_generation
+            && view.revision() == self.revision
+            && !self.locale.is_empty()
+            && self.locale == rust_i18n::locale().to_string()
+        {
+            self.pending = None;
+            return;
+        }
+        if plugin_ui::validate_ui_tree(view.tree().as_ref()).is_err() {
+            self.pending = None;
+            self.error = Some(PluginPageError {
+                message: t!("settings.plugins.invalid").into_owned().into(),
+                detail: None,
+            });
+            self.load = if self.snapshot.is_some() {
+                PluginPageLoad::Ready
+            } else {
+                PluginPageLoad::Failed
+            };
+            cx.notify();
+            return;
+        }
+        self.generation = Some(view.generation());
+        self.revision = view.revision();
+        let tree = view.tree().as_ref();
+        if let Some(window) = cx.active_window() {
+            if let Err(error) = window.update(cx, |_, window, cx| {
+                self.sync_inputs(tree, window, cx);
+            }) {
+                logging::warn!(reason = ?error, "plugin settings window unavailable");
+            }
+        }
+        self.snapshot = Some(view);
+        self.pending = None;
+        self.load = PluginPageLoad::Ready;
+        self.error = None;
+        cx.notify();
+    }
+
+    fn sync_inputs(&mut self, tree: &app::UiTree, window: &mut Window, cx: &mut Context<Self>) {
+        let entries = plugin_ui::collect_text_inputs(tree)
+            .into_iter()
+            .map(|(id, value, disabled)| (id.clone(), value.to_owned(), disabled))
+            .collect::<Vec<_>>();
+        let ids = entries
+            .iter()
+            .map(|(id, _, _)| id.as_str().to_owned())
+            .collect::<HashSet<_>>();
+        self.inputs.retain(|id, _| ids.contains(id));
+        self.input_values.retain(|id, _| ids.contains(id));
+        self.input_subscriptions.retain(|id, _| ids.contains(id));
+        for (id, value, _disabled) in entries {
+            let key = id.as_str().to_owned();
+            if !self.inputs.contains_key(&key) {
+                let input = cx.new(|cx| {
+                    InputState::new(window, cx).default_value(SharedString::from(value.clone()))
+                });
+                let component = id.clone();
+                let subscription = cx.subscribe_in(
+                    &input,
+                    window,
+                    move |this, _, event: &InputEvent, _window, cx| match event {
+                        InputEvent::PressEnter { .. } | InputEvent::Blur => {
+                            this.commit_input(&component, cx);
+                        }
+                        InputEvent::Change | InputEvent::Focus => cx.notify(),
+                    },
+                );
+                self.inputs.insert(key.clone(), input);
+                self.input_subscriptions.insert(key.clone(), subscription);
+            } else if let Some(input) = self.inputs.get(&key) {
+                let focused = input.read(cx).focus_handle(cx).is_focused(window);
+                if !focused && input.read(cx).value(cx).as_ref() != value.as_str() {
+                    input.update(cx, |state, cx| state.set_value(value.clone(), window, cx));
+                }
+            }
+            self.input_values.insert(key, value);
+        }
+    }
+
+    fn commit_input(&mut self, id: &app::UiId, cx: &mut Context<Self>) {
+        let Some(input) = self.inputs.get(id.as_str()) else {
+            return;
+        };
+        let value = input.read(cx).value(cx).to_string();
+        if self.input_values.get(id.as_str()) == Some(&value) {
+            return;
+        }
+        self.send_event(
+            id.clone(),
+            app::UiEventKind::Commit,
+            app::UiEventValue::Text(value),
+            cx,
+        );
+    }
+
+    fn send_draft(&mut self, draft: plugin_ui::PluginUiEventDraft, cx: &mut Context<Self>) {
+        self.send_event(draft.component, draft.kind, draft.value, cx);
+    }
+
+    fn send_event(
+        &mut self,
+        component: app::UiId,
+        kind: app::UiEventKind,
+        value: app::UiEventValue,
+        cx: &mut Context<Self>,
+    ) {
+        if self.pending.is_some() {
+            return;
+        }
+        let Some(view) = self.snapshot.as_ref() else {
+            return;
+        };
+        let Some(plugin) = self.selected.clone() else {
+            return;
+        };
+        let revision = view.revision();
+        let generation = view.generation();
+        self.pending = Some(component.clone());
+        let event = app::UiEvent::new(revision, component, kind, value);
+        let settings_event = app::PluginSettingsEvent::new(plugin, generation, revision, event);
+        let handle = self.app_state.read(cx).handle().clone();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = handle
+                .plugin_settings_event(settings_event, app::CancellationToken::new())
+                .await;
+            if let Some(this) = this.upgrade() {
+                this.update(cx, |page, cx| match result {
+                    Ok(view) => page.accept_snapshot(view, cx),
+                    Err(error) => {
+                        page.pending = None;
+                        page.error = Some(PluginPageError::from_app(&error));
+                        cx.notify();
+                    }
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn set_enabled(&mut self, plugin: app::PluginId, enabled: bool, cx: &mut Context<Self>) {
+        let Some(summary) = self.summary(cx, &plugin) else {
+            return;
+        };
+        let handle = self.app_state.read(cx).handle().clone();
+        let generation = summary.generation();
+        cx.spawn(async move |this, cx| {
+            let result = handle
+                .set_plugin_enabled(app::PluginEnableRequest::new(
+                    plugin.clone(),
+                    generation,
+                    enabled,
+                ))
+                .await;
+            if let Some(this) = this.upgrade() {
+                this.update(cx, |page, cx| {
+                    if let Err(error) = result {
+                        page.error = Some(PluginPageError::from_app(&error));
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn availability_alert(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        match self.app_state.read(cx).plugin_availability() {
+            PluginAvailability::Unavailable(_) => Some(
+                InlineAlert::new(
+                    "settings-plugins-unavailable",
+                    t!("settings.plugins.unavailable"),
+                )
+                .tone(StatusTone::Info)
+                .into_any_element(),
+            ),
+            PluginAvailability::Failed(error) => {
+                let retry = action_button("settings-plugins-retry", true, cx)
+                    .outline()
+                    .label(t!("shell.action.retry"))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.app_state
+                            .update(cx, |state, cx| state.refresh_plugins(cx));
+                    }));
+                let mut alert =
+                    InlineAlert::new("settings-plugins-error", localize_error(error).message)
+                        .tone(StatusTone::Danger)
+                        .action(retry);
+                if let Some(quote) = error.external_message() {
+                    alert = alert.detail(quote.as_str().to_owned());
+                }
+                Some(alert.into_any_element())
+            }
+            PluginAvailability::Loading => Some(
+                h_flex()
+                    .items_center()
+                    .gap(cx.global::<AppTheme>().style.space.control_gap)
+                    .child(Spinner::new())
+                    .child(t!("settings.plugins.loading"))
+                    .into_any_element(),
+            ),
+            PluginAvailability::Ready => None,
+        }
+    }
+
+    fn render_list(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.global::<AppTheme>().clone();
+        if let Some(alert) = self.availability_alert(cx) {
+            return alert;
+        }
+        let plugins = self.app_state.read(cx).plugins().to_vec();
+        let count = plugins.len();
+        let count_label = if count == 1 {
+            t!("plugins.count_one", count = count)
+        } else {
+            t!("plugins.count", count = count)
+        };
+        let mut card = Surface::new()
+            .padding(theme.style.space.panel_padding)
+            .gap(theme.style.space.section_gap)
+            .child(
+                SectionHeader::new(t!("settings.plugins.installed")).trailing(
+                    typography(
+                        div(),
+                        TypographyRole::Metadata,
+                        theme.style.default_size,
+                        cx,
+                    )
+                    .text_color(theme.colors.text.muted)
+                    .child(SharedString::from(count_label.into_owned())),
+                ),
+            );
+        if plugins.is_empty() {
+            card = card.child(
+                EmptyState::new(
+                    "settings-plugins-empty",
+                    Icon::new(concept(Concept::Plugins)),
+                    t!("settings.plugins.empty"),
+                )
+                .variant(EmptyStateVariant::Inline),
+            );
+        } else {
+            for summary in &plugins {
+                card = card.child(self.render_row(summary, cx));
+            }
+        }
+        let open_page = action_button("settings-plugins-open", true, cx)
+            .outline()
+            .label(t!("settings.plugins.open"))
+            .on_click(cx.listener(|_, _, _, cx| {
+                cx.emit(Navigate(Route::Plugins));
+            }));
+        let media_tools = Surface::new()
+            .padding(theme.style.space.panel_padding)
+            .gap(theme.style.space.section_gap)
+            .child(SectionHeader::new(t!("settings.plugins.media_tools")))
+            .child(
+                SettingRow::new(t!("settings.plugins.ffmpeg.title"))
+                    .description(t!("settings.plugins.ffmpeg.description"))
+                    .control(StatusBadge::new(
+                        StatusTone::Neutral,
+                        t!("settings.plugins.not_available").into_owned(),
+                    )),
+            )
+            .child(
+                SettingRow::new(t!("settings.plugins.local_models.title"))
+                    .description(t!("settings.plugins.local_models.description"))
+                    .control(StatusBadge::new(
+                        StatusTone::Neutral,
+                        t!("settings.plugins.not_available").into_owned(),
+                    )),
+            );
+        let content = v_flex()
+            .w_full()
+            .min_w_0()
+            .gap(theme.style.layout.section_gap)
+            .child(card)
+            .child(v_flex().w_full().items_end().child(open_page))
+            .child(media_tools);
+        self.draw_error_alert(content, cx)
+    }
+
+    fn draw_error_alert(&self, content: Div, cx: &mut Context<Self>) -> AnyElement {
+        match self.error.clone() {
+            Some(error) => v_flex()
+                .w_full()
+                .min_w_0()
+                .gap(cx.global::<AppTheme>().style.layout.section_gap)
+                .child(error_inline_alert("settings-plugins-page-error", &error))
+                .child(content)
+                .into_any_element(),
+            None => content.into_any_element(),
+        }
+    }
+
+    fn render_row(&mut self, summary: &app::InstalledPlugin, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.global::<AppTheme>().clone();
+        let plugin_id = summary.plugin().clone();
+        let name = SharedString::from(summary.name().to_owned());
+        let description = t!(
+            "plugins.card.meta",
+            id = summary.plugin().as_str(),
+            version = summary.version().to_string()
+        )
+        .into_owned();
+        let focus = self.row_focus.get(&plugin_id);
+        let configure_focus = focus.map(|focus| focus.configure.clone());
+        let menu_focus = focus.map(|focus| focus.menu.clone());
+        let enabled = summary.enabled();
+        let switch_label = if enabled {
+            t!("plugins.card.enable", name = summary.name())
+        } else {
+            t!("plugins.card.disable", name = summary.name())
+        };
+        let switch_id = ElementId::NamedChild(
+            Arc::new(ElementId::NamedChild(
+                Arc::new(ElementId::Name("settings-plugin-row".into())),
+                plugin_id.as_str().to_owned().into(),
+            )),
+            "toggle".into(),
+        );
+        let switch_plugin = plugin_id.clone();
+        let switch = selection_switch(
+            switch_id,
+            switch_label,
+            theme.style.default_size,
+            true,
+            enabled,
+            cx,
+        )
+        .on_change(cx.listener(move |this, checked, _, cx| {
+            this.set_enabled(switch_plugin.clone(), *checked, cx);
+        }));
+        let configure = summary.settings_page().then(|| {
+            let plugin_id = plugin_id.clone();
+            action_button(
+                ElementId::NamedChild(
+                    Arc::new(ElementId::NamedChild(
+                        Arc::new(ElementId::Name("settings-plugin-row".into())),
+                        plugin_id.as_str().to_owned().into(),
+                    )),
+                    "configure".into(),
+                ),
+                true,
+                cx,
+            )
+            .outline()
+            .label(t!("plugins.card.configure"))
+            .when_some(configure_focus.clone(), |button, focus| {
+                button.track_focus(&focus)
+            })
+            .on_click(cx.listener(move |this, _, window, cx| {
+                let restore = this
+                    .row_focus
+                    .get(&plugin_id)
+                    .map(|focus| focus.configure.clone())
+                    .unwrap_or_else(|| this.page_focus.clone());
+                this.open_plugin(plugin_id.clone(), restore, window, cx);
+            }))
+        });
+        let menu_label = t!("plugins.card.menu", name = summary.name());
+        let menu_plugin = summary.clone();
+        let app_state = self.app_state.clone();
+        let restore = menu_focus
+            .clone()
+            .unwrap_or_else(|| self.page_focus.clone());
+        let mut menu = action_button(
+            ElementId::NamedChild(
+                Arc::new(ElementId::NamedChild(
+                    Arc::new(ElementId::Name("settings-plugin-row".into())),
+                    plugin_id.as_str().to_owned().into(),
+                )),
+                "menu".into(),
+            ),
+            true,
+            cx,
+        )
+        .ghost()
+        .icon(Icon::new(concept(Concept::More)))
+        .accessibility_label(menu_label.clone())
+        .tooltip(menu_label);
+        if let Some(focus) = menu_focus {
+            menu = menu.track_focus(&focus);
+        }
+        let menu = menu.dropdown_menu(move |popup, window, cx| {
+            let plugin = menu_plugin.clone();
+            let app_state = app_state.clone();
+            let restore = restore.clone();
+            AppMenu::new()
+                .item(
+                    AppMenuItem::new(t!("plugins.card.uninstall"))
+                        .concept(Concept::Delete)
+                        .danger()
+                        .on_select(move |_, window, cx| {
+                            plugin_ui::show_uninstall_confirmation(
+                                plugin.clone(),
+                                app_state.clone(),
+                                restore.clone(),
+                                window,
+                                cx,
+                            );
+                        }),
+                )
+                .build_in(popup, window, cx)
+        });
+        let mut control = h_flex()
+            .items_center()
+            .flex_wrap()
+            .gap(theme.style.space.control_gap)
+            .child(switch);
+        if let Some(configure) = configure {
+            control = control.child(configure);
+        }
+        control = control.child(menu);
+        SettingRow::new(name)
+            .description(SharedString::from(description))
+            .control(control)
+            .into_any_element()
+    }
+
+    fn render_detail(
+        &mut self,
+        summary: &app::InstalledPlugin,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.global::<AppTheme>().clone();
+        let size = theme.style.default_size;
+        let meta = t!(
+            "plugins.card.meta",
+            id = summary.plugin().as_str(),
+            version = summary.version().to_string()
+        )
+        .into_owned();
+        let mut body = v_flex()
+            .w_full()
+            .min_w_0()
+            .gap(theme.style.layout.section_gap)
+            .child(
+                h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .items_center()
+                    .gap(theme.style.space.control_gap)
+                    .child(
+                        typography(div(), TypographyRole::Caption, size, cx)
+                            .text_color(theme.colors.text.muted)
+                            .child(SharedString::from(meta)),
+                    )
+                    .child(plugin_ui::plugin_state_badge(summary)),
+            );
+        if self.pending.is_some() {
+            body = body.child(
+                h_flex()
+                    .items_center()
+                    .gap(theme.style.space.control_gap)
+                    .child(Spinner::new())
+                    .child(t!("settings.plugins.pending")),
+            );
+        }
+        match self.load {
+            PluginPageLoad::Idle | PluginPageLoad::Loading => {
+                body = body.child(
+                    h_flex()
+                        .items_center()
+                        .gap(theme.style.space.control_gap)
+                        .child(Spinner::new())
+                        .child(t!("settings.plugins.loading")),
+                );
+            }
+            PluginPageLoad::Failed => {
+                let error = self.error.clone();
+                let retry = action_button("settings-plugin-retry", true, cx)
+                    .outline()
+                    .label(t!("shell.action.retry"))
+                    .on_click(cx.listener(|this, _, _, cx| this.reload(cx)));
+                let alert = error
+                    .map(|error| error_inline_alert("settings-plugin-error", &error))
+                    .unwrap_or_else(|| {
+                        InlineAlert::new("settings-plugin-error", t!("settings.plugins.invalid"))
+                            .tone(StatusTone::Danger)
+                    });
+                body = body.child(alert.action(retry));
+            }
+            PluginPageLoad::Ready => {
+                if let Some(error) = self.error.clone() {
+                    let retry = action_button("settings-plugin-retry", true, cx)
+                        .outline()
+                        .label(t!("shell.action.retry"))
+                        .on_click(cx.listener(|this, _, _, cx| this.reload(cx)));
+                    body = body
+                        .child(error_inline_alert("settings-plugin-error", &error).action(retry));
+                }
+                if let Some(view) = self.snapshot.as_ref() {
+                    let resolver = |key: &str| {
+                        self.snapshot
+                            .as_ref()
+                            .and_then(|view| view.text(key))
+                            .map(|text| SharedString::from(text.to_owned()))
+                    };
+                    let page = cx.entity().downgrade();
+                    let sink: plugin_ui::PluginUiEventSink = Rc::new(move |draft, _window, cx| {
+                        if let Some(page) = page.upgrade()
+                            && let Err(error) = page.update(cx, |page, cx| {
+                                page.send_draft(draft.clone(), cx);
+                            })
+                        {
+                            logging::warn!(reason = ?error, "plugin settings page unavailable");
+                        }
+                    });
+                    let tree = plugin_ui::render_ui_tree(
+                        summary.plugin(),
+                        view.tree().as_ref(),
+                        &self.inputs,
+                        true,
+                        window,
+                        cx,
+                        &resolver,
+                        sink,
+                    );
+                    body = body.child(
+                        Surface::new()
+                            .padding(theme.style.space.panel_padding)
+                            .child(tree),
+                    );
+                }
+            }
+        }
+        body.into_any_element()
+    }
+}
+
+fn error_inline_alert(id: &'static str, error: &PluginPageError) -> InlineAlert {
+    let mut alert = InlineAlert::new(id, error.message.clone()).tone(StatusTone::Danger);
+    if let Some(detail) = error.detail.clone() {
+        alert = alert.detail(detail);
+    }
+    alert
+}
+
+impl EventEmitter<Navigate> for PluginsSettingsPage {}
+
+impl Render for PluginsSettingsPage {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.global::<AppTheme>().clone();
+        let content = match self.selected.clone() {
+            Some(selected) => match self.summary(cx, &selected) {
+                Some(summary) => self.render_detail(&summary, window, cx),
+                None => self.render_list(cx),
+            },
+            None => self.render_list(cx),
+        };
+        div()
+            .w_full()
+            .min_w_0()
+            .track_focus(&self.page_focus)
+            .tab_stop(true)
+            .child(
+                v_flex()
+                    .w_full()
+                    .min_w_0()
+                    .gap(theme.style.layout.section_gap)
+                    .child(content),
+            )
+    }
+}

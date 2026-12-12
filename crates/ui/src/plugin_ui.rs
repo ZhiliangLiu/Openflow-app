@@ -1,43 +1,1110 @@
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+use std::sync::Arc;
+
+use gpui_kit::base::{h_flex, v_flex};
+use gpui_kit::component::WindowExt as _;
+use gpui_kit::component::button::ButtonVariants as _;
+use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::progress::Progress;
+use gpui_kit::component::separator::Separator;
+use gpui_kit::component::spinner::Spinner;
+use gpui_kit::component::{Disableable, Icon, Sizable as _};
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
+use rust_i18n::t;
+use theme::{AppTheme, TypographyRole};
+
+use crate::design::dialog::{
+    AppDialog, AppDialogWindowExt as _, DialogActions, DialogSize, DialogVariant,
+};
+use crate::design::icons::{Concept, concept};
+use crate::design::toast::Toast;
+use crate::design::{
+    AppMenu, AppMenuItem, Field, IconButton, InlineAlert, SectionHeader, StatusBadge, StatusDot,
+    StatusTone, action_button, input_style, selection_switch, typography,
+};
+use crate::i18n::{LocalizedError, localize_error};
+use crate::state::AppState;
 
 pub const MAX_UI_TREE_NODES: usize = 512;
 pub const MAX_UI_TREE_DEPTH: usize = 16;
+pub const MAX_UI_LABEL_BYTES: usize = 4096;
+pub const MAX_PLUGIN_NODE_MENU_ACTIONS: usize = 11;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UiTreeValidationError {
+    EmptyTree,
     TooManyNodes,
     TooDeep,
-    InvalidComponent,
+    DuplicateComponentId,
+    MissingLabel,
+    MissingAccessibleName,
+    LabelTooLong,
+    InvalidProgress,
+    MultiplePrimaryButtons,
 }
 
-pub fn validate_and_render_ui_tree(
-    tree: &serde_json::Value,
-    _on_event: impl Fn(serde_json::Value, &mut Window, &mut App) + 'static,
-    _window: &mut Window,
-    _cx: &mut App,
-) -> Result<AnyElement, UiTreeValidationError> {
-    let depth = tree_depth(tree);
+#[derive(Clone, Debug, Default)]
+pub struct PluginDialogState {
+    pub submitting: bool,
+    pub error: Option<LocalizedError>,
+}
+
+#[derive(Clone)]
+pub struct PluginUiEventDraft {
+    pub component: app::UiId,
+    pub kind: app::UiEventKind,
+    pub value: app::UiEventValue,
+}
+
+pub type PluginUiEventSink = Rc<dyn Fn(PluginUiEventDraft, &mut Window, &mut App)>;
+
+pub type PluginTextResolver<'a> = &'a dyn Fn(&str) -> Option<SharedString>;
+
+pub fn validate_ui_tree(tree: &app::UiTree) -> Result<(), UiTreeValidationError> {
+    let mut state = ValidationState::default();
+    validate_node(tree.root(), 1, &mut state)
+}
+
+#[derive(Default)]
+struct ValidationState {
+    nodes: usize,
+    ids: HashSet<String>,
+    primary_buttons: usize,
+}
+
+fn validate_node(
+    node: &app::UiNode,
+    depth: usize,
+    state: &mut ValidationState,
+) -> Result<(), UiTreeValidationError> {
     if depth > MAX_UI_TREE_DEPTH {
         return Err(UiTreeValidationError::TooDeep);
     }
-    if node_count(tree) > MAX_UI_TREE_NODES {
+    state.nodes = state.nodes.saturating_add(1);
+    if state.nodes > MAX_UI_TREE_NODES {
         return Err(UiTreeValidationError::TooManyNodes);
     }
-    Ok(div().into_any_element())
+    if !state.ids.insert(node.id().as_str().to_owned()) {
+        return Err(UiTreeValidationError::DuplicateComponentId);
+    }
+    if let Some(label) = node.label_key()
+        && label.len() > MAX_UI_LABEL_BYTES
+    {
+        return Err(UiTreeValidationError::LabelTooLong);
+    }
+    if let Some(a11y) = node.a11y_key()
+        && a11y.len() > MAX_UI_LABEL_BYTES
+    {
+        return Err(UiTreeValidationError::LabelTooLong);
+    }
+    match node.content() {
+        app::UiContent::Column { children, .. } | app::UiContent::Row { children, .. } => {
+            for child in children {
+                validate_node(child, depth + 1, state)?;
+            }
+        }
+        app::UiContent::Heading
+        | app::UiContent::Text
+        | app::UiContent::Badge { .. }
+        | app::UiContent::Callout { .. } => {
+            if node.label_key().is_none() {
+                return Err(UiTreeValidationError::MissingLabel);
+            }
+        }
+        app::UiContent::Button { variant, .. } => {
+            if node.label_key().is_none() {
+                return Err(UiTreeValidationError::MissingLabel);
+            }
+            if node.a11y_key().is_none() {
+                return Err(UiTreeValidationError::MissingAccessibleName);
+            }
+            if *variant == app::UiButtonVariant::Primary {
+                state.primary_buttons = state.primary_buttons.saturating_add(1);
+                if state.primary_buttons > 1 {
+                    return Err(UiTreeValidationError::MultiplePrimaryButtons);
+                }
+            }
+        }
+        app::UiContent::Switch { .. } | app::UiContent::TextInput { .. } => {
+            if node.label_key().is_none() {
+                return Err(UiTreeValidationError::MissingLabel);
+            }
+            if node.a11y_key().is_none() {
+                return Err(UiTreeValidationError::MissingAccessibleName);
+            }
+        }
+        app::UiContent::Divider => {}
+        app::UiContent::Progress { value } => {
+            if let Some(value) = value
+                && (!value.is_finite() || !(0.0..=1.0).contains(value))
+            {
+                return Err(UiTreeValidationError::InvalidProgress);
+            }
+        }
+        _ => {}
+    }
+    if let app::UiContent::TextInput { value, .. } = node.content()
+        && value.len() > MAX_UI_LABEL_BYTES
+    {
+        return Err(UiTreeValidationError::LabelTooLong);
+    }
+    Ok(())
 }
 
-fn node_count(value: &serde_json::Value) -> usize {
-    match value {
-        serde_json::Value::Array(items) => items.iter().map(node_count).sum(),
-        serde_json::Value::Object(object) => 1 + object.values().map(node_count).sum::<usize>(),
-        _ => 1,
+pub fn collect_text_inputs(tree: &app::UiTree) -> Vec<(&app::UiId, &str, bool)> {
+    let mut inputs = Vec::new();
+    collect_text_inputs_from(tree.root(), &mut inputs);
+    inputs
+}
+
+fn collect_text_inputs_from<'a>(
+    node: &'a app::UiNode,
+    inputs: &mut Vec<(&'a app::UiId, &'a str, bool)>,
+) {
+    match node.content() {
+        app::UiContent::Column { children, .. } | app::UiContent::Row { children, .. } => {
+            for child in children {
+                collect_text_inputs_from(child, inputs);
+            }
+        }
+        app::UiContent::TextInput {
+            value, disabled, ..
+        } => {
+            inputs.push((node.id(), value.as_str(), *disabled));
+        }
+        _ => {}
     }
 }
 
-fn tree_depth(value: &serde_json::Value) -> usize {
-    match value {
-        serde_json::Value::Array(items) => items.iter().map(tree_depth).max().unwrap_or(0) + 1,
-        serde_json::Value::Object(object) => object.values().map(tree_depth).max().unwrap_or(0) + 1,
-        _ => 1,
+pub fn scoped_element_id(prefix: &'static str, plugin: &app::PluginId) -> ElementId {
+    ElementId::NamedChild(
+        Arc::new(ElementId::Name(prefix.into())),
+        plugin.as_str().to_owned().into(),
+    )
+}
+
+pub fn node_element_id(plugin: &app::PluginId, node: &app::UiId) -> ElementId {
+    ElementId::NamedChild(
+        Arc::new(scoped_element_id("plugin-ui", plugin)),
+        node.as_str().to_owned().into(),
+    )
+}
+
+pub fn render_ui_tree(
+    plugin: &app::PluginId,
+    tree: &app::UiTree,
+    inputs: &HashMap<String, Entity<InputState>>,
+    enabled: bool,
+    window: &mut Window,
+    cx: &mut App,
+    resolve: PluginTextResolver<'_>,
+    on_event: PluginUiEventSink,
+) -> AnyElement {
+    render_node(
+        plugin,
+        tree.root(),
+        inputs,
+        enabled,
+        window,
+        cx,
+        resolve,
+        &on_event,
+    )
+}
+
+fn render_node(
+    plugin: &app::PluginId,
+    node: &app::UiNode,
+    inputs: &HashMap<String, Entity<InputState>>,
+    enabled: bool,
+    window: &mut Window,
+    cx: &mut App,
+    resolve: PluginTextResolver<'_>,
+    on_event: &PluginUiEventSink,
+) -> AnyElement {
+    let theme = cx.global::<AppTheme>().clone();
+    let size = theme.style.default_size;
+    match node.content() {
+        app::UiContent::Column {
+            spacing,
+            alignment,
+            children,
+        } => {
+            let mut column = v_flex().w_full().min_w_0().gap(spacing_value(*spacing, cx));
+            column = match alignment {
+                app::UiAlignment::Start => column.items_start(),
+                app::UiAlignment::Center => column.items_center(),
+                app::UiAlignment::End => column.items_end(),
+            };
+            for child in children {
+                column = column.child(render_node(
+                    plugin, child, inputs, enabled, window, cx, resolve, on_event,
+                ));
+            }
+            column.into_any_element()
+        }
+        app::UiContent::Row {
+            spacing,
+            alignment,
+            children,
+        } => {
+            let mut row = h_flex()
+                .w_full()
+                .min_w_0()
+                .items_center()
+                .flex_wrap()
+                .gap(spacing_value(*spacing, cx));
+            row = match alignment {
+                app::UiAlignment::Start => row.justify_start(),
+                app::UiAlignment::Center => row.justify_center(),
+                app::UiAlignment::End => row.justify_end(),
+            };
+            for child in children {
+                row = row.child(render_node(
+                    plugin, child, inputs, enabled, window, cx, resolve, on_event,
+                ));
+            }
+            row.into_any_element()
+        }
+        app::UiContent::Heading => div()
+            .w_full()
+            .min_w_0()
+            .child(SectionHeader::new(resolve_label(node.label_key(), resolve)))
+            .into_any_element(),
+        app::UiContent::Text => typography(
+            div().min_w_0().whitespace_normal(),
+            TypographyRole::Body,
+            size,
+            cx,
+        )
+        .text_color(theme.colors.text.primary)
+        .child(resolve_label(node.label_key(), resolve))
+        .into_any_element(),
+        app::UiContent::Divider => div()
+            .w_full()
+            .child(Separator::horizontal().w_full())
+            .into_any_element(),
+        app::UiContent::Badge { tone } => h_flex()
+            .w_full()
+            .min_w_0()
+            .child(StatusBadge::new(
+                tone_value(*tone),
+                resolve_label(node.label_key(), resolve),
+            ))
+            .into_any_element(),
+        app::UiContent::Callout { tone } => InlineAlert::new(
+            node_element_id(plugin, node.id()),
+            resolve_label(node.label_key(), resolve),
+        )
+        .tone(tone_value(*tone))
+        .into_any_element(),
+        app::UiContent::Button { variant, disabled } => {
+            let label = resolve_label(node.label_key(), resolve);
+            let a11y = resolve_label(node.a11y_key(), resolve);
+            let id = node_element_id(plugin, node.id());
+            let mut button = action_button(id, enabled && !disabled, cx)
+                .label(label.clone())
+                .accessibility_label(a11y);
+            button = match variant {
+                app::UiButtonVariant::Primary => button.primary(),
+                app::UiButtonVariant::Secondary => button.outline(),
+                app::UiButtonVariant::Danger => button.danger(),
+            };
+            if *disabled {
+                button = button.tooltip(t!("plugins.ui.disabled"));
+            }
+            let drafter = event_drafter(node.id().clone(), app::UiEventKind::Click);
+            let sink = on_event.clone();
+            button
+                .on_click(move |_, window, cx| {
+                    sink(drafter(app::UiEventValue::Null), window, cx);
+                })
+                .into_any_element()
+        }
+        app::UiContent::Switch { value, disabled } => {
+            let label = resolve_label(node.label_key(), resolve);
+            let a11y = resolve_label(node.a11y_key(), resolve);
+            let drafter = event_drafter(node.id().clone(), app::UiEventKind::Commit);
+            let sink = on_event.clone();
+            let switch = selection_switch(
+                node_element_id(plugin, node.id()),
+                a11y,
+                size,
+                enabled && !disabled,
+                *value,
+                cx,
+            )
+            .tab_stop(enabled && !disabled)
+            .on_change(move |checked, _, window, cx| {
+                sink(drafter(app::UiEventValue::Bool(checked)), window, cx);
+            });
+            h_flex()
+                .w_full()
+                .min_w_0()
+                .items_center()
+                .gap(theme.style.space.control_gap)
+                .child(
+                    typography(div().flex_1().min_w_0(), TypographyRole::Body, size, cx)
+                        .child(label),
+                )
+                .child(switch)
+                .into_any_element()
+        }
+        app::UiContent::TextInput { disabled, .. } => {
+            let label = resolve_label(node.label_key(), resolve);
+            let a11y = resolve_label(node.a11y_key(), resolve);
+            let Some(input) = inputs.get(node.id().as_str()) else {
+                return div().into_any_element();
+            };
+            let focused = input.read(cx).focus_handle(cx).is_focused(window);
+            Field::new(label)
+                .child(
+                    input_style(
+                        Input::new(input),
+                        size,
+                        enabled && !disabled,
+                        focused,
+                        false,
+                        cx,
+                    )
+                    .aria_label(a11y),
+                )
+                .into_any_element()
+        }
+        app::UiContent::Progress { value } => {
+            let mut progress = Progress::new(node_element_id(plugin, node.id()));
+            progress = match value {
+                Some(value) => progress.value((*value as f32) * 100.0),
+                None => progress.loading(true),
+            };
+            if let Some(label) = node.label_key() {
+                progress = progress.accessibility_label(resolve_label(Some(label), resolve));
+            }
+            h_flex()
+                .w_full()
+                .min_w_0()
+                .child(progress)
+                .into_any_element()
+        }
+        _ => div().into_any_element(),
     }
+}
+
+fn event_drafter(
+    component: app::UiId,
+    kind: app::UiEventKind,
+) -> impl Fn(app::UiEventValue) -> PluginUiEventDraft {
+    move |value| PluginUiEventDraft {
+        component: component.clone(),
+        kind,
+        value,
+    }
+}
+
+fn spacing_value(spacing: app::UiSpacing, cx: &App) -> Pixels {
+    let space = cx.global::<AppTheme>().style.space;
+    match spacing {
+        app::UiSpacing::Tight => space.control_gap,
+        app::UiSpacing::Normal => space.section_gap,
+        app::UiSpacing::Loose => space.section_gap * 2.0,
+    }
+}
+
+fn tone_value(tone: app::UiTone) -> StatusTone {
+    match tone {
+        app::UiTone::Neutral => StatusTone::Neutral,
+        app::UiTone::Success => StatusTone::Success,
+        app::UiTone::Warning => StatusTone::Warning,
+        app::UiTone::Danger => StatusTone::Danger,
+    }
+}
+
+fn resolve_label(key: Option<&str>, resolve: PluginTextResolver<'_>) -> SharedString {
+    let Some(key) = key else {
+        return SharedString::default();
+    };
+    resolve(key).unwrap_or_else(|| SharedString::from(key.to_owned()))
+}
+
+pub fn plugin_state_badge(plugin: &app::InstalledPlugin) -> StatusBadge {
+    match plugin.status() {
+        app::PluginRuntimeStatus::Active => {
+            StatusBadge::new(StatusTone::Success, t!("plugins.state.active"))
+        }
+        app::PluginRuntimeStatus::Inactive => {
+            StatusBadge::new(StatusTone::Neutral, t!("plugins.state.disabled"))
+        }
+        app::PluginRuntimeStatus::Faulted { .. } => {
+            StatusBadge::new(StatusTone::Danger, t!("plugins.state.faulted"))
+        }
+        _ => StatusBadge::new(StatusTone::Warning, t!("plugins.state.unsupported")),
+    }
+}
+
+pub fn permission_rows(permissions: &[String], cx: &App) -> Vec<AnyElement> {
+    let theme = cx.global::<AppTheme>();
+    let size = theme.style.default_size;
+    permissions
+        .iter()
+        .map(|permission| {
+            let (label, origin) = permission_text(permission);
+            let check = Icon::new(concept(Concept::Copied))
+                .xsmall()
+                .flex_shrink_0()
+                .text_color(theme.colors.status.success);
+            let mut text = v_flex().flex_1().min_w_0().gap_0p5().child(
+                typography(div(), TypographyRole::Body, size, cx)
+                    .text_color(theme.colors.text.primary)
+                    .child(label),
+            );
+            if let Some(origin) = origin {
+                text = text.child(
+                    typography(div(), TypographyRole::Code, size, cx)
+                        .text_color(theme.colors.text.secondary)
+                        .child(origin),
+                );
+            }
+            h_flex()
+                .w_full()
+                .min_w_0()
+                .items_start()
+                .gap(theme.style.space.control_gap)
+                .child(check)
+                .child(text)
+                .into_any_element()
+        })
+        .collect()
+}
+
+fn permission_text(permission: &str) -> (SharedString, Option<SharedString>) {
+    if let Some(origin) = permission.strip_prefix("network_origin:") {
+        return (
+            t!("plugins.permission.network", origin = origin)
+                .into_owned()
+                .into(),
+            Some(origin.to_owned().into()),
+        );
+    }
+    if let Some(origin) = permission.strip_prefix("browser_control_origin:") {
+        return (
+            t!("plugins.permission.browser_control", origin = origin)
+                .into_owned()
+                .into(),
+            Some(origin.to_owned().into()),
+        );
+    }
+    if let Some(origin) = permission.strip_prefix("browser_external_origin:") {
+        return (
+            t!("plugins.permission.browser_external", origin = origin)
+                .into_owned()
+                .into(),
+            Some(origin.to_owned().into()),
+        );
+    }
+    if let Some(origin) = permission.strip_prefix("browser_signin_origin:") {
+        return (
+            t!("plugins.permission.browser_signin", origin = origin)
+                .into_owned()
+                .into(),
+            Some(origin.to_owned().into()),
+        );
+    }
+    let label = match permission {
+        "node_read" => t!("plugins.permission.node_read"),
+        "node_status" => t!("plugins.permission.node_status"),
+        "node_output" => t!("plugins.permission.node_output"),
+        "browser_attach" => t!("plugins.permission.browser_attach"),
+        "browser_capture" => t!("plugins.permission.browser_capture"),
+        other => return (SharedString::from(other.to_owned()), None),
+    };
+    (label.into_owned().into(), None)
+}
+
+pub fn plugin_status_row(
+    status: &app::PluginNodeStatus,
+    cancelling: bool,
+    on_cancel: Rc<dyn Fn(&mut Window, &mut App)>,
+    cx: &App,
+) -> AnyElement {
+    let theme = cx.global::<AppTheme>();
+    let size = theme.style.default_size;
+    let a11y = t!(
+        "canvas.semantic.plugin_status.by",
+        plugin = status.plugin().as_str(),
+        label = status.label()
+    );
+    let cancel = IconButton::new(
+        ElementId::Name(format!("plugin-status-cancel-{}", status.lease().as_str()).into()),
+        concept(Concept::Close),
+        t!("canvas.semantic.plugin_status.cancel"),
+    )
+    .xsmall()
+    .disabled(cancelling)
+    .on_click(move |_, window, cx| on_cancel(window, cx));
+    h_flex()
+        .id(ElementId::Name(
+            format!("plugin-status-{}", status.lease().as_str()).into(),
+        ))
+        .role(Role::Status)
+        .aria_label(a11y)
+        .w_full()
+        .min_w_0()
+        .items_center()
+        .gap(theme.style.space.control_gap)
+        .child(StatusDot::new(StatusTone::Running))
+        .child(
+            typography(
+                div().flex_1().min_w_0().truncate(),
+                TypographyRole::Caption,
+                size,
+                cx,
+            )
+            .text_color(theme.colors.text.muted)
+            .child(status.label().to_owned()),
+        )
+        .when(cancelling, |row| {
+            row.child(
+                typography(div(), TypographyRole::Caption, size, cx)
+                    .text_color(theme.colors.text.muted)
+                    .child(t!("canvas.semantic.plugin_status.cancelling")),
+            )
+        })
+        .when(status.cancellable(), |row| row.child(cancel))
+        .into_any_element()
+}
+
+pub fn plugin_node_actions_menu(
+    actions: &[app::PluginNodeAction],
+    on_select: Rc<dyn Fn(&app::PluginNodeAction, &mut Window, &mut App)>,
+) -> Option<AppMenu> {
+    if actions.is_empty() {
+        return None;
+    }
+    let mut counts: HashMap<&str, usize> = HashMap::new();
+    for action in actions {
+        *counts.entry(action.label()).or_default() += 1;
+    }
+    let mut menu = AppMenu::new();
+    for action in actions.iter().take(MAX_PLUGIN_NODE_MENU_ACTIONS) {
+        let label = if counts.get(action.label()).copied().unwrap_or_default() > 1 {
+            SharedString::from(format!("{} ({})", action.label(), action.plugin().as_str()))
+        } else {
+            SharedString::from(action.label().to_owned())
+        };
+        let action = action.clone();
+        let on_select = on_select.clone();
+        menu = menu.item(
+            AppMenuItem::new(label).on_select(move |_, window, cx| on_select(&action, window, cx)),
+        );
+    }
+    let hidden = actions.len().saturating_sub(MAX_PLUGIN_NODE_MENU_ACTIONS);
+    if hidden > 0 {
+        menu = menu.item(
+            AppMenuItem::new(t!(
+                "canvas.semantic.plugin_actions.overflow",
+                count = hidden
+            ))
+            .disabled(true),
+        );
+    }
+    Some(menu)
+}
+
+pub(crate) fn show_install_confirmation(
+    pending: app::PluginInspection,
+    source_name: String,
+    app_state: Entity<AppState>,
+    restore: FocusHandle,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if window.has_active_dialog(cx) {
+        return;
+    }
+    let state = Rc::new(RefCell::new(PluginDialogState::default()));
+    let dialog_state = state.clone();
+    let dialog_pending = pending.clone();
+    let dialog_source = source_name.clone();
+    let dialog_app_state = app_state.clone();
+    let dialog_restore = restore.clone();
+    restore.focus(window, cx);
+    window.open_app_dialog(cx, move |_, cx| {
+        let pending = &dialog_pending;
+        let state = dialog_state.borrow();
+        let actions = DialogActions::new()
+            .cancel(t!("shell.action.cancel"))
+            .primary(t!("plugins.permission.confirm"))
+            .primary_disabled(state.submitting);
+        let copy_digest = IconButton::new(
+            "plugin-install-copy-digest",
+            concept(Concept::Copy),
+            t!("plugins.permission.copy_digest"),
+        )
+        .xsmall()
+        .on_click({
+            let digest = pending.digest().to_hex();
+            move |_, _, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(digest.clone()));
+            }
+        });
+        let digest_text = pending.digest().to_hex();
+        let digest_display = digest_text.get(..16).unwrap_or(&digest_text);
+        let mut body = v_flex()
+            .w_full()
+            .min_w_0()
+            .gap(cx.global::<AppTheme>().style.layout.section_gap)
+            .child(field_value(
+                t!("plugins.permission.source"),
+                SharedString::from(dialog_source.clone()),
+                cx,
+            ))
+            .child(field_value(
+                t!("plugins.permission.id"),
+                SharedString::from(pending.plugin().as_str()),
+                cx,
+            ))
+            .child(
+                Field::new(t!("plugins.permission.digest")).child(
+                    h_flex()
+                        .w_full()
+                        .min_w_0()
+                        .items_center()
+                        .gap(cx.global::<AppTheme>().style.space.control_gap)
+                        .child(
+                            typography(
+                                div().flex_1().min_w_0().truncate(),
+                                TypographyRole::Code,
+                                cx.global::<AppTheme>().style.default_size,
+                                cx,
+                            )
+                            .child(SharedString::from(digest_display.to_owned())),
+                        )
+                        .child(copy_digest),
+                ),
+            );
+        if let Some(replaces) = pending.replaces() {
+            body = body.child(
+                InlineAlert::new(
+                    "plugin-install-upgrade",
+                    t!("plugins.permission.upgrade", version = replaces.to_string()),
+                )
+                .tone(StatusTone::Warning),
+            );
+        }
+        if pending.digest_changed() {
+            body = body.child(
+                InlineAlert::new(
+                    "plugin-install-digest-changed",
+                    t!(
+                        "plugins.permission.digest_changed",
+                        version = pending.version().to_string()
+                    ),
+                )
+                .tone(StatusTone::Warning),
+            );
+        }
+        let permissions = pending.permissions();
+        let rows = permission_rows(permissions, cx);
+        body = body
+            .child(SectionHeader::new(t!("plugins.permission.permissions")))
+            .children(rows);
+        if permissions.is_empty() {
+            body = body.child(
+                typography(
+                    div(),
+                    TypographyRole::Body,
+                    cx.global::<AppTheme>().style.default_size,
+                    cx,
+                )
+                .text_color(cx.global::<AppTheme>().colors.text.secondary)
+                .child(t!("plugins.permission.none")),
+            );
+        } else if permissions
+            .iter()
+            .any(|permission| permission.contains(':'))
+        {
+            body = body.child(
+                typography(
+                    div(),
+                    TypographyRole::Caption,
+                    cx.global::<AppTheme>().style.default_size,
+                    cx,
+                )
+                .text_color(cx.global::<AppTheme>().colors.text.muted)
+                .child(t!("plugins.permission.origin_note")),
+            );
+        }
+        if state.submitting {
+            body = body.child(
+                h_flex()
+                    .items_center()
+                    .gap(cx.global::<AppTheme>().style.space.control_gap)
+                    .child(Spinner::new())
+                    .child(SharedString::from(t!("settings.plugins.pending").into_owned())),
+            );
+        }
+        if let Some(error) = state.error.clone() {
+            body = body.child(error_alert("plugin-install-error", error, cx));
+        }
+        let state = dialog_state.clone();
+        let handle = dialog_app_state.read(cx).handle().clone();
+        let ticket = pending.ticket().clone();
+        let plugin_name = pending.name().to_owned();
+        AppDialog::new("plugin-install")
+            .variant(DialogVariant::Form)
+            .size(DialogSize::Medium)
+            .title(t!(
+                "plugins.permission.title",
+                name = pending.name(),
+                version = pending.version().to_string()
+            ))
+            .subtitle(t!("plugins.permission.body"))
+            .child(body)
+            .actions(actions)
+            .on_confirm(move |_, window, cx| {
+                if state.borrow().submitting {
+                    return false;
+                }
+                state.borrow_mut().submitting = true;
+                state.borrow_mut().error = None;
+                let request = app::PluginInstallRequest::new(ticket.clone()).approve_permissions();
+                let handle = handle.clone();
+                let state = state.clone();
+                let plugin_name = plugin_name.clone();
+                let window_handle = window.window_handle();
+                cx.spawn(async move |cx| {
+                    let result = handle
+                        .confirm_plugin_install(request, app::CancellationToken::new())
+                        .await;
+                    cx.update(|cx| {
+                        let Some(window) = cx.active_window() else {
+                            return;
+                        };
+                        if let Err(error) = window.update(cx, |_, window, cx| match result {
+                            Ok(_) => {
+                                window.close_dialog(cx);
+                                Toast::success(t!(
+                                    "plugins.notice.installed",
+                                    name = plugin_name.clone()
+                                ))
+                                .push(window, cx);
+                            }
+                            Err(error) => {
+                                state.borrow_mut().submitting = false;
+                                state.borrow_mut().error = Some(localize_error(&error));
+                                window.refresh();
+                            }
+                        }) {
+                            logging::warn!(reason = ?error, "plugin install dialog window unavailable");
+                        }
+                    });
+                })
+                .detach();
+                false
+            })
+            .on_cancel({
+                let restore = dialog_restore.clone();
+                move |_, window, cx| {
+                    let restore = restore.clone();
+                    window.defer(cx, move |window, cx| restore.focus(window, cx));
+                }
+            })
+    });
+}
+
+fn field_value(label: SharedString, value: SharedString, cx: &App) -> Field {
+    Field::new(label).child(
+        typography(
+            div().w_full().min_w_0(),
+            TypographyRole::Body,
+            cx.global::<AppTheme>().style.default_size,
+            cx,
+        )
+        .child(value),
+    )
+}
+
+fn error_alert(id: &'static str, error: LocalizedError, cx: &App) -> AnyElement {
+    let mut alert = InlineAlert::new(id, error.message).tone(StatusTone::Danger);
+    if let Some(quote) = error.external_quote {
+        alert = alert.detail(quote);
+    }
+    alert.into_any_element()
+}
+
+pub(crate) fn show_uninstall_confirmation(
+    plugin: app::InstalledPlugin,
+    app_state: Entity<AppState>,
+    restore: FocusHandle,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if window.has_active_dialog(cx) {
+        return;
+    }
+    let state = Rc::new(RefCell::new(PluginDialogState::default()));
+    let dialog_state = state.clone();
+    let dialog_plugin = plugin.clone();
+    let dialog_app_state = app_state.clone();
+    let dialog_restore = restore.clone();
+    restore.focus(window, cx);
+    window.open_app_dialog(cx, move |_, cx| {
+        let plugin = &dialog_plugin;
+        let state = dialog_state.borrow();
+        let delete = action_button("plugin-uninstall-delete-data", true, cx)
+            .outline()
+            .danger()
+            .label(t!("plugins.uninstall.delete_data"))
+            .on_click({
+                let plugin = dialog_plugin.clone();
+                let app_state = dialog_app_state.clone();
+                let restore = dialog_restore.clone();
+                move |_, window, cx| {
+                    window.close_dialog(cx);
+                    window.defer(cx, move |window, cx| {
+                        show_delete_data_confirmation(
+                            plugin.clone(),
+                            app_state.clone(),
+                            restore.clone(),
+                            window,
+                            cx,
+                        );
+                    });
+                }
+            });
+        let mut body = v_flex().w_full().min_w_0();
+        if let Some(error) = state.error.clone() {
+            body = body.child(error_alert("plugin-uninstall-error", error, cx));
+        }
+        let state = dialog_state.clone();
+        let handle = dialog_app_state.read(cx).handle().clone();
+        let plugin_id = plugin.plugin().clone();
+        let generation = plugin.generation();
+        let name = plugin.name().to_owned();
+        AppDialog::new("plugin-uninstall")
+            .variant(DialogVariant::Destructive)
+            .size(DialogSize::Small)
+            .title(t!("plugins.uninstall.title", name = name.clone()))
+            .subtitle(t!("plugins.uninstall.body"))
+            .child(body)
+            .actions(
+                DialogActions::new()
+                    .leading(delete)
+                    .cancel(t!("shell.action.cancel"))
+                    .primary(t!("plugins.uninstall.confirm"))
+                    .primary_disabled(state.submitting),
+            )
+            .on_confirm(move |_, window, cx| {
+                if state.borrow().submitting {
+                    return false;
+                }
+                state.borrow_mut().submitting = true;
+                state.borrow_mut().error = None;
+                let request = app::PluginUninstallRequest::new(plugin_id.clone(), generation);
+                let handle = handle.clone();
+                let state = state.clone();
+                let name = name.clone();
+                cx.spawn(async move |cx| {
+                    let result = handle.uninstall_plugin(request).await;
+                    cx.update(|cx| {
+                        let Some(window) = cx.active_window() else {
+                            return;
+                        };
+                        if let Err(error) = window.update(cx, |_, window, cx| match result {
+                            Ok(_) => {
+                                window.close_dialog(cx);
+                                Toast::success(t!(
+                                    "plugins.notice.uninstalled",
+                                    name = name.clone()
+                                ))
+                                .push(window, cx);
+                            }
+                            Err(error) => {
+                                state.borrow_mut().submitting = false;
+                                state.borrow_mut().error = Some(localize_error(&error));
+                                window.refresh();
+                            }
+                        }) {
+                            logging::warn!(reason = ?error, "plugin uninstall dialog window unavailable");
+                        }
+                    });
+                })
+                .detach();
+                false
+            })
+            .on_cancel(move |_, window, cx| {
+                let restore = dialog_restore.clone();
+                window.defer(cx, move |window, cx| restore.focus(window, cx));
+            })
+    });
+}
+
+pub(crate) fn show_delete_data_confirmation(
+    plugin: app::InstalledPlugin,
+    app_state: Entity<AppState>,
+    restore: FocusHandle,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if window.has_active_dialog(cx) {
+        return;
+    }
+    let state = Rc::new(RefCell::new(PluginDialogState::default()));
+    let dialog_state = state.clone();
+    let dialog_app_state = app_state.clone();
+    let dialog_restore = restore.clone();
+    restore.focus(window, cx);
+    window.open_app_dialog(cx, move |_, cx| {
+        let state = dialog_state.borrow();
+        let mut body = v_flex().w_full().min_w_0();
+        if let Some(error) = state.error.clone() {
+            body = body.child(error_alert("plugin-delete-data-error", error, cx));
+        }
+        let state = dialog_state.clone();
+        let handle = dialog_app_state.read(cx).handle().clone();
+        let plugin_id = plugin.plugin().clone();
+        let generation = plugin.generation();
+        let name = plugin.name().to_owned();
+        AppDialog::new("plugin-delete-data")
+            .variant(DialogVariant::Destructive)
+            .size(DialogSize::Small)
+            .title(t!("plugins.delete_data.title", name = name.clone()))
+            .subtitle(t!("plugins.delete_data.body"))
+            .child(body)
+            .actions(
+                DialogActions::new()
+                    .cancel(t!("shell.action.cancel"))
+                    .primary(t!("plugins.delete_data.confirm"))
+                    .primary_disabled(state.submitting),
+            )
+            .on_confirm(move |_, window, cx| {
+                if state.borrow().submitting {
+                    return false;
+                }
+                state.borrow_mut().submitting = true;
+                state.borrow_mut().error = None;
+                let handle = handle.clone();
+                let state = state.clone();
+                let plugin_id = plugin_id.clone();
+                let name = name.clone();
+                cx.spawn(async move |cx| {
+                    let result = async {
+                        handle
+                            .uninstall_plugin(app::PluginUninstallRequest::new(
+                                plugin_id.clone(),
+                                generation,
+                            ))
+                            .await?;
+                        let target = handle.plugin_deletion_target(&plugin_id).await?;
+                        let approval = target.confirmed_by_user();
+                        handle.delete_plugin_data(approval).await
+                    }
+                    .await;
+                    cx.update(|cx| {
+                        let Some(window) = cx.active_window() else {
+                            return;
+                        };
+                        if let Err(error) = window.update(cx, |_, window, cx| match result {
+                            Ok(()) => {
+                                window.close_dialog(cx);
+                                Toast::success(t!(
+                                    "plugins.notice.data_deleted",
+                                    name = name.clone()
+                                ))
+                                .push(window, cx);
+                            }
+                            Err(error) => {
+                                state.borrow_mut().submitting = false;
+                                state.borrow_mut().error = Some(localize_error(&error));
+                                window.refresh();
+                            }
+                        }) {
+                            logging::warn!(reason = ?error, "plugin delete data dialog window unavailable");
+                        }
+                    });
+                })
+                .detach();
+                false
+            })
+            .on_cancel(move |_, window, cx| {
+                let restore = dialog_restore.clone();
+                window.defer(cx, move |window, cx| restore.focus(window, cx));
+            })
+    });
+}
+
+pub(crate) fn show_plugin_action_confirmation(
+    action_label: SharedString,
+    plugin_name: SharedString,
+    node_title: SharedString,
+    destinations: Vec<String>,
+    restore: FocusHandle,
+    window: &mut Window,
+    cx: &mut App,
+    on_confirm: Rc<dyn Fn(&mut Window, &mut App)>,
+) {
+    if window.has_active_dialog(cx) {
+        return;
+    }
+    restore.focus(window, cx);
+    let dialog_restore = restore.clone();
+    window.open_app_dialog(cx, move |_, cx| {
+        let theme = cx.global::<AppTheme>();
+        let mut body = v_flex()
+            .w_full()
+            .min_w_0()
+            .gap(theme.style.layout.section_gap)
+            .child(
+                Field::new(t!("plugins.action.node")).child(
+                    typography(
+                        div().w_full().min_w_0(),
+                        TypographyRole::Body,
+                        theme.style.default_size,
+                        cx,
+                    )
+                    .child(node_title.clone()),
+                ),
+            );
+        for destination in &destinations {
+            body = body.child(
+                typography(
+                    div().w_full().min_w_0(),
+                    TypographyRole::Code,
+                    theme.style.default_size,
+                    cx,
+                )
+                .child(SharedString::from(destination.clone())),
+            );
+        }
+        if !destinations.is_empty() {
+            body = body.child(
+                typography(div(), TypographyRole::Caption, theme.style.default_size, cx)
+                    .text_color(theme.colors.text.muted)
+                    .child(t!("plugins.permission.origin_note")),
+            );
+        }
+        let on_confirm = on_confirm.clone();
+        AppDialog::new("plugin-action-confirm")
+            .variant(DialogVariant::Confirm)
+            .size(DialogSize::Medium)
+            .title(t!("plugins.action.title", action = action_label.clone()))
+            .subtitle(t!("plugins.action.body", plugin = plugin_name.clone()))
+            .child(body)
+            .actions(
+                DialogActions::new()
+                    .cancel(t!("shell.action.cancel"))
+                    .primary(t!("plugins.action.confirm")),
+            )
+            .on_confirm(move |_, window, cx| {
+                on_confirm(window, cx);
+                true
+            })
+            .on_cancel(move |_, window, cx| {
+                let restore = dialog_restore.clone();
+                window.defer(cx, move |window, cx| restore.focus(window, cx));
+            })
+    });
 }

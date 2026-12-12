@@ -16,6 +16,14 @@ pub enum LocalModelSummary {
 }
 
 #[derive(Clone, Debug)]
+pub enum PluginAvailability {
+    Loading,
+    Ready,
+    Unavailable(AppError),
+    Failed(AppError),
+}
+
+#[derive(Clone, Debug)]
 pub enum AppStateEvent {
     SnapshotReplaced,
     ProjectChanged,
@@ -33,6 +41,13 @@ pub enum AppStateEvent {
     UpdateChanged,
     RepositoryChanged,
     TrashChanged,
+    PluginsChanged,
+    PluginSettingsChanged {
+        plugin: app::PluginId,
+    },
+    PluginNodeStatusChanged {
+        canvas: WorkspacePath,
+    },
 }
 
 pub struct AppState {
@@ -56,6 +71,10 @@ pub struct AppState {
     generation: u64,
     last_error: Option<AppError>,
     notifications: u64,
+    plugin_availability: PluginAvailability,
+    installed_plugins: Vec<app::InstalledPlugin>,
+    plugin_statuses: Vec<app::PluginNodeStatus>,
+    plugin_locale: String,
 }
 
 impl AppState {
@@ -91,9 +110,14 @@ impl AppState {
             generation: 0,
             last_error: None,
             notifications: 0,
+            plugin_availability: PluginAvailability::Loading,
+            installed_plugins: Vec::new(),
+            plugin_statuses: Vec::new(),
+            plugin_locale: String::new(),
         };
         state.start_pump(events, cx);
         state.refresh_projects(cx);
+        state.refresh_plugins(cx);
         state
     }
 
@@ -213,6 +237,9 @@ impl AppState {
                 false
             }
             AppEvent::CapabilityUnavailable(error) => {
+                if error.code().as_str() == "plugins.capability_unavailable" {
+                    self.plugin_availability = PluginAvailability::Unavailable(error.clone());
+                }
                 self.last_error = Some(error);
                 cx.emit(AppStateEvent::CapabilitiesChanged);
                 true
@@ -247,7 +274,25 @@ impl AppState {
             }
             AppEvent::SettingsChanged { .. } => {
                 cx.emit(AppStateEvent::SettingsChanged);
+                if rust_i18n::locale().to_string() != self.plugin_locale {
+                    self.refresh_plugin_labels(cx);
+                }
                 false
+            }
+            AppEvent::PluginsChanged { .. } => {
+                self.refresh_plugins(cx);
+                true
+            }
+            AppEvent::PluginSettingsChanged { plugin, .. } => {
+                cx.emit(AppStateEvent::PluginSettingsChanged { plugin });
+                false
+            }
+            AppEvent::PluginNodeStatusChanged { canvas, .. } => {
+                if self.active_canvas().as_ref() == Some(&canvas) {
+                    self.refresh_plugin_statuses(cx);
+                }
+                cx.emit(AppStateEvent::PluginNodeStatusChanged { canvas });
+                true
             }
             AppEvent::RepositoryChanged { .. } => {
                 cx.emit(AppStateEvent::RepositoryChanged);
@@ -380,6 +425,71 @@ impl AppState {
         self.last_error.take()
     }
 
+    pub fn plugin_availability(&self) -> &PluginAvailability {
+        &self.plugin_availability
+    }
+
+    pub fn plugins(&self) -> &[app::InstalledPlugin] {
+        &self.installed_plugins
+    }
+
+    pub fn plugin_node_statuses(&self) -> &[app::PluginNodeStatus] {
+        &self.plugin_statuses
+    }
+
+    pub fn plugin_node_actions(
+        &self,
+        node: &app::SymbolId,
+    ) -> Result<Vec<app::PluginNodeAction>, AppError> {
+        self.handle
+            .plugin_node_actions(node, rust_i18n::locale().as_ref())
+    }
+
+    pub fn refresh_plugins(&mut self, cx: &mut gpui_kit::Context<Self>) {
+        let locale = rust_i18n::locale().to_string();
+        let canvas = self.active_canvas();
+        match self.handle.plugin_inventory() {
+            Ok(inventory) => {
+                self.installed_plugins = inventory.plugins().to_vec();
+                self.plugin_availability = PluginAvailability::Ready;
+                self.plugin_locale = locale.clone();
+                self.plugin_statuses = canvas
+                    .map(|canvas| self.handle.plugin_node_statuses(&canvas, &locale))
+                    .unwrap_or_default();
+            }
+            Err(error) => {
+                self.installed_plugins.clear();
+                self.plugin_statuses.clear();
+                self.plugin_locale = locale;
+                self.plugin_availability =
+                    if error.code().as_str() == "plugins.capability_unavailable" {
+                        PluginAvailability::Unavailable(error)
+                    } else {
+                        PluginAvailability::Failed(error)
+                    };
+            }
+        }
+        cx.emit(AppStateEvent::PluginsChanged);
+        cx.notify();
+    }
+
+    pub fn refresh_plugin_statuses(&mut self, cx: &mut gpui_kit::Context<Self>) {
+        let Some(canvas) = self.active_canvas() else {
+            self.plugin_statuses.clear();
+            cx.notify();
+            return;
+        };
+        let locale = rust_i18n::locale().to_string();
+        self.plugin_statuses = self.handle.plugin_node_statuses(&canvas, &locale);
+        cx.notify();
+    }
+
+    pub fn refresh_plugin_labels(&mut self, cx: &mut gpui_kit::Context<Self>) {
+        if rust_i18n::locale().to_string() != self.plugin_locale {
+            self.refresh_plugins(cx);
+        }
+    }
+
     pub fn resync(&mut self, cx: &mut gpui_kit::Context<Self>) {
         self.generation = self.generation.saturating_add(1);
         self.resync_count = self.resync_count.saturating_add(1);
@@ -401,6 +511,7 @@ impl AppState {
         self.queue.clear();
         self.start_pump(events, cx);
         self.refresh_projects(cx);
+        self.refresh_plugins(cx);
         cx.emit(AppStateEvent::SnapshotReplaced);
         cx.notify();
     }

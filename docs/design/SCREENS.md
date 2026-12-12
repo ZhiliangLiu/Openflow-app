@@ -138,8 +138,12 @@ Each screen's composition archetype is in [Page Layout · Page Archetypes](LAYOU
 
 | Goal | Component / token |
 | --- | --- |
-| Remove the hard-coded 402-high empty box; when unavailable in this build, show an InlineAlert Info explaining the reason and the available alternative (the connectors page) | InlineAlert, PageScaffold |
+| Remove the hard-coded 402-high empty box; when the environment lacks plugin support, show an InlineAlert Info explaining the reason and the Connectors alternative | InlineAlert, PageScaffold |
 | Keep the standard header and regular grid (minimum card width 280), with no feature row: the plugins page is the plain page among E1, contrasting with projects and assets | PageScaffold `Wide` |
+| Installed plugins sort by display name, then id; each card shows the badge, id and version, an enable switch and Configure when the plugin has a settings page | Surface, StatusBadge, `selection_switch` |
+| Install names the package, id, first 16 digest characters with a copy action, and every canonical permission with its origins before any write; upgrade and digest-change warnings sit above the permission list | AppDialog, Field, InlineAlert |
+| Uninstall and permanent local-data deletion are separate destructive confirmations; permanent deletion is reachable only through the uninstall dialog's leading action | AppDialog Destructive, DialogActions |
+| Legacy JavaScript entries form a read-only group with an Incompatible badge and a migration-guide action | SectionHeader, StatusBadge, InlineAlert |
 
 ### `previz` Previz
 
@@ -176,7 +180,7 @@ All settings pages: PageScaffold `Reading`; cards are Surface Card + SectionHead
 | `settings-appearance` | Style, palette, and appearance become ChoiceCards with ThemePreview; accent color is ColorSwatch; the UI scale slider track is visible; custom color input has a swatch before it; "恢复默认" (Reset to default) sits after a divider at the bottom of the card; add a three-state "减弱动态效果" (Reduce motion) setting | ChoiceCard, ThemePreview, ColorSwatch, [Open Questions](DESIGN_LANGUAGE.md#open-questions) #7 |
 | `settings-personalization` | Use an Inline empty state instead of placeholder text when memory is empty; "删除本地记忆" (Delete local memory) is DangerOutline in the danger zone, disabled when there is no memory; the two cards' button positions and semantics match | EmptyState, FormActions |
 | `settings-connectors` | Only the header "添加连接器" (Add connector) is Primary; MCP and A2A empty cards use Inline empty states with add entries; the web search summary becomes a labeled Field read-only value (provider display name, unit); the browser path has a "选择…" (Choose…) button | EmptyState, Field, FormActions |
-| `settings-plugins` | Button copy states the action ("打开插件页" (Open plugins page)); when the plugins page is unavailable, do not link there, show an InlineAlert instead | InlineAlert |
+| `settings-plugins` | Installed rows mirror the home cards; Configure opens the plugin's declarative settings page in place with a back action to the list; media tools stay as "Not available yet" rows; when plugins are unavailable, show an InlineAlert instead of linking home | SettingRow, InlineAlert, PageScaffold |
 | `settings-developer` | Keep only the single confirmation in the page card, no longer popping a dialog with the same content; the confirmation card has a Warning icon | InlineAlert Warning |
 | `settings-developer-unlocked` | The prompt text area shows the built-in prompt as a read-only reference or placeholder; "保存" (Save) is enabled only when modified | Field, FormActions |
 | `settings-logs` / `settings-logs-seeded` | The table sits directly on the card face, no bordered container, height follows content; timestamps `Metadata`; level column StatusBadge; the expand chevron is at the row start, and the detail area is indented + `surface.sunken` + left vertical line | Kit `DataTable` projection, StatusBadge, Disclosure |
@@ -204,6 +208,11 @@ All settings pages: PageScaffold `Reading`; cards are Surface Card + SectionHead
 | `settings-media-configure` | Title "配置 Snapshot Media" (Configure Snapshot Media) on one line; the provider name is no longer a second, larger title | AppDialog `subtitle` |
 | `settings-media-cost-reminder` | Unified field spacing and top labels; checkbox focus ring does not overflow the dialog padding; amounts have a currency prefix | Field, inset focus ring rule |
 | `settings-logs-export` | Labels baseline-aligned with controls (top labels); dialog edges clear in dark mode; export is a multi-state button + segmented progress | Field, `floating_shadow()`, MultiStateButton, StageProgress |
+| **NEW** `plugin-permission` | Permission confirmation names the package, id, version and digest, lists every granted permission with origins, and keeps the first 16 digest characters in Code with a copy action | AppDialog Form, Field, InlineAlert, IconButton |
+| **NEW** `plugin-uninstall` | Destructive confirmation names the plugin, states that configuration, credentials and project content are kept, and separates "Delete local data…" from the primary uninstall | AppDialog Destructive, DialogActions |
+| **NEW** `plugin-delete-data` | Second destructive confirmation lists exactly the retained local data that will be removed and the project content that stays | AppDialog Destructive |
+| **NEW** `plugin-action-permission` | Node-action confirmation names the action and node and lists every outbound destination before the plugin reads the node | AppDialog Confirm, Field, TypographyRole::Code |
+| **NEW** `canvas-plugin-node-menu` | The node menu appends a "Plugin actions" submenu with the permitted actions for the active node type; the semantic menu keeps remove and copy address above it | AppMenu, AppMenuItem |
 | **NEW** `media-viewer` | New overlay in `ui_snapshot` with fixed assets; neutral background, file name and "3 / 24", filmstrip, info column; also capture `media-viewer-compare` slider comparison | MediaViewer, CompareView |
 | **NEW** `task-center` | New overlay: two running, one queued, one failed task, showing progress, cancel, and retry | TaskCenter |
 | Toast (all) | Surface Floating + tone color bar on the left; motion from tokens; auto-dismiss varies by tone | Toast |

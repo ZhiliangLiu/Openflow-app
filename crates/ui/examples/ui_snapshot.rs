@@ -403,6 +403,18 @@ enum FixtureState {
     CreativeStudioMatrixShoot,
     CreativeStudioAudioFirst,
     PoseStudioInspector,
+    PluginsInstalled,
+}
+
+fn is_plugin_overlay(overlay: SnapshotOverlay) -> bool {
+    matches!(
+        overlay,
+        SnapshotOverlay::PluginPermission
+            | SnapshotOverlay::PluginUninstall
+            | SnapshotOverlay::PluginDeleteData
+            | SnapshotOverlay::PluginActionPermission
+            | SnapshotOverlay::CanvasPluginNodeMenu
+    )
 }
 
 fn is_semantic_fixture(fixture: FixtureState) -> bool {
@@ -431,7 +443,8 @@ fn workspace_fixture(fixture: FixtureState) -> Option<SnapshotFixture> {
         | FixtureState::SemanticLibrary
         | FixtureState::SemanticInspector
         | FixtureState::SemanticCanvas
-        | FixtureState::SemanticGeneration => None,
+        | FixtureState::SemanticGeneration
+        | FixtureState::PluginsInstalled => None,
     }
 }
 
@@ -562,6 +575,27 @@ const ROUTE_SPECS: &[RouteSpec] = &[
         slug: "settings-plugins",
         aliases: &[],
         fixture: FixtureState::Plain,
+        window_height: None,
+    },
+    RouteSpec {
+        route: Route::Plugins,
+        slug: "plugins-installed",
+        aliases: &[],
+        fixture: FixtureState::PluginsInstalled,
+        window_height: None,
+    },
+    RouteSpec {
+        route: Route::Settings(SettingsSection::Plugins),
+        slug: "settings-plugins-installed",
+        aliases: &[],
+        fixture: FixtureState::PluginsInstalled,
+        window_height: None,
+    },
+    RouteSpec {
+        route: Route::Settings(SettingsSection::Plugins),
+        slug: "settings-plugin-example",
+        aliases: &[],
+        fixture: FixtureState::PluginsInstalled,
         window_height: None,
     },
     RouteSpec {
@@ -1405,7 +1439,14 @@ fn overlay_gesture(overlay: SnapshotOverlay, window_size: WindowSize) -> Pointer
         SnapshotOverlay::HoverPrimaryButton => {
             PointerGesture::Hover(primary_button_point(window_size))
         }
-        SnapshotOverlay::NewProject
+        SnapshotOverlay::CanvasPluginNodeMenu => {
+            PointerGesture::RightClick(canvas_point(window_size, CanvasPoint::Node))
+        }
+        SnapshotOverlay::PluginPermission
+        | SnapshotOverlay::PluginUninstall
+        | SnapshotOverlay::PluginDeleteData
+        | SnapshotOverlay::PluginActionPermission
+        | SnapshotOverlay::NewProject
         | SnapshotOverlay::CommandPalette
         | SnapshotOverlay::QuickOpen
         | SnapshotOverlay::SettingsAddConnector
@@ -1908,6 +1949,7 @@ fn capture_route_inner(
                             });
                         }
                     }
+                    FixtureState::PluginsInstalled => {}
                     FixtureState::Plain
                     | FixtureState::DeveloperUnlocked
                     | FixtureState::LogsSeeded
@@ -1925,6 +1967,25 @@ fn capture_route_inner(
         .map_err(|error| format!("failed to open semantic panel: {error}"))?;
         settle(cx, ROUTE_SETTLE_DELAY);
         pump_frames(window_handle, POST_SETTLE_FRAMES, Some(POINTER_AWAY), cx)?;
+    }
+    if spec.slug == "settings-plugin-example" {
+        let opened = cx.update_window(window_handle, |_, window, cx| {
+            shell.update(cx, |shell, cx| {
+                shell.snapshot_open_plugin_settings("example.preferences", window, cx)
+            })
+        });
+        opened
+            .map_err(|error| format!("window unavailable for {slug}: {error}"))?
+            .map_err(|error| format!("failed to open the plugin settings page: {error}"))?;
+        for _ in 0..300 {
+            let ready = cx.update(|cx| shell.read(cx).snapshot_plugin_settings_ready(cx));
+            if ready {
+                break;
+            }
+            settle(cx, Duration::from_millis(10));
+            pump_frames(window_handle, 1, Some(POINTER_AWAY), cx)?;
+        }
+        settle(cx, ROUTE_SETTLE_DELAY);
     }
     if spec.route == Route::Settings(SettingsSection::Logs) {
         cx.update(|cx| {
@@ -2044,6 +2105,31 @@ fn capture_overlay(
         return Ok(());
     }
     let result = open_overlay(window_handle, shell, overlay, options.window_size, cx);
+    if result.is_ok()
+        && matches!(
+            overlay,
+            SnapshotOverlay::PluginPermission
+                | SnapshotOverlay::PluginUninstall
+                | SnapshotOverlay::PluginDeleteData
+                | SnapshotOverlay::PluginActionPermission
+        )
+    {
+        for _ in 0..300 {
+            let active = cx
+                .update_window(window_handle, |_, window, cx| window.has_active_dialog(cx))
+                .map_err(|error| {
+                    format!(
+                        "window unavailable while waiting for {}: {error}",
+                        overlay.slug()
+                    )
+                })?;
+            if active {
+                break;
+            }
+            settle(cx, Duration::from_millis(10));
+            pump_frames(window_handle, 1, Some(POINTER_AWAY), cx)?;
+        }
+    }
     if let Err(error) = result {
         eprintln!("skipped overlay {slug}: {error}");
         remove_stale_capture(&output_path, slug);
@@ -2057,6 +2143,12 @@ fn capture_overlay(
                 settle(cx, Duration::from_millis(10));
                 pump_frames(window_handle, 1, Some(POINTER_AWAY), cx)?;
             }
+        }
+        if overlay == SnapshotOverlay::CanvasPluginNodeMenu {
+            for key in ["down", "down", "down", "right"] {
+                dispatch_key(window_handle, key, None, Modifiers::default(), cx)?;
+            }
+            pump_frames(window_handle, POST_SETTLE_FRAMES, Some(POINTER_AWAY), cx)?;
         }
         if overlay == SnapshotOverlay::HoverPrimaryButton {
             let cursor = hovered_cursor_style(window_handle, cx);
@@ -2832,6 +2924,21 @@ fn run_snapshot(options: SnapshotOptions) -> Result<(), String> {
     let handle = harness.handle();
     let history_directory = harness.data_directory().join(HISTORY_SAMPLE_DIRECTORY);
     prepare_history_sample(&runtime, &handle, &history_directory)?;
+    let plugins_fixture = options
+        .routes
+        .iter()
+        .any(|route| route.fixture == FixtureState::PluginsInstalled)
+        || options
+            .overlays
+            .iter()
+            .any(|overlay| is_plugin_overlay(*overlay));
+    if plugins_fixture {
+        for fixture in ["example.preferences", "example.captions"] {
+            runtime
+                .block_on(harness.install_plugin_fixture(fixture))
+                .map_err(|error| format!("failed to install {fixture}: {error:?}"))?;
+        }
+    }
     let project_directory = harness.data_directory().join(SAMPLE_PROJECT_DIRECTORY);
     std::fs::create_dir_all(&project_directory).map_err(|error| {
         format!(

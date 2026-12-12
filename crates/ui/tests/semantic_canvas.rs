@@ -1307,3 +1307,31 @@ fn the_panel_restores_the_saved_viewport(cx: &mut TestAppContext) {
     assert_eq!(restored.zoom, 1.5);
     runtime.block_on(harness.shutdown()).expect("test shutdown");
 }
+
+#[test]
+fn card_plugin_media_type_maps_only_generation_and_media_cards() {
+    let runtime = start_runtime();
+    let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+    let handle = harness.handle();
+    let directory = tempfile::tempdir().expect("project directory");
+    create_project(&handle, &runtime, directory.path());
+    seed(&handle, &runtime);
+
+    let snapshot = snapshot(&handle);
+    let projection = project_semantic_canvas(&canvas_with_mounts(), &snapshot);
+    let shot = projection
+        .card(&NodeId::parse("c2").expect("node id"))
+        .expect("generation card");
+    assert_eq!(
+        ui::canvas::nodes::semantic::card_plugin_media_type(shot),
+        Some(app::PluginNodeMediaType::Video)
+    );
+    let entity = projection
+        .card(&NodeId::parse("c1").expect("node id"))
+        .expect("reference card");
+    assert_eq!(
+        ui::canvas::nodes::semantic::card_plugin_media_type(entity),
+        None
+    );
+    runtime.block_on(harness.shutdown()).expect("test shutdown");
+}

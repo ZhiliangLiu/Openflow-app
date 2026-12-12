@@ -484,6 +484,7 @@ pub struct SettingsShell {
     media_models: Entity<crate::settings::models::MediaModelsPage>,
     connectors: Entity<crate::settings::connectors::ConnectorsPage>,
     logs: Entity<crate::settings::logs::LogsDiagnosticsPage>,
+    plugins_page: Entity<crate::settings::plugins::PluginsSettingsPage>,
     personalization_state: DocumentState,
     memory_state: DocumentState,
     memory_editing: bool,
@@ -553,6 +554,9 @@ impl SettingsShell {
         let logs = cx.new(|cx| {
             crate::settings::logs::LogsDiagnosticsPage::new(app_state.clone(), window, cx)
         });
+        let plugins_page = cx.new(|cx| {
+            crate::settings::plugins::PluginsSettingsPage::new(app_state.clone(), window, cx)
+        });
         let sidebar_focus = cx.focus_handle();
         let page_focus = cx.focus_handle();
         let locale = prefs.read(cx).locale();
@@ -573,6 +577,7 @@ impl SettingsShell {
             media_models,
             connectors,
             logs,
+            plugins_page,
             personalization_state: DocumentState::loading(),
             memory_state: DocumentState::loading(),
             memory_editing: false,
@@ -721,6 +726,10 @@ impl SettingsShell {
                 }
             }),
         ];
+        let page_navigation = cx.subscribe(&shell.plugins_page, |_, _, event: &Navigate, cx| {
+            cx.emit(Navigate(event.0))
+        });
+        shell._subscriptions.push(page_navigation);
         shell.hydrate_reduce_motion(cx);
         shell.load_section(cx);
         shell
@@ -774,6 +783,9 @@ impl SettingsShell {
     }
 
     pub fn select_section(&mut self, section: SettingsSection, cx: &mut Context<Self>) {
+        if self.current_section == SettingsSection::Plugins && section != SettingsSection::Plugins {
+            self.plugins_page.update(cx, |page, cx| page.clear(cx));
+        }
         self.current_section = section;
         self.load_section(cx);
         cx.notify();
@@ -785,6 +797,39 @@ impl SettingsShell {
 
     pub fn current_section(&self) -> SettingsSection {
         self.current_section
+    }
+
+    pub fn page_focus(&self) -> FocusHandle {
+        self.page_focus.clone()
+    }
+
+    pub fn open_plugin_settings(
+        &mut self,
+        id: app::PluginId,
+        restore: FocusHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.current_section = SettingsSection::Plugins;
+        self.plugins_page.update(cx, |page, cx| {
+            page.open_plugin(id, restore, window, cx);
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn snapshot_plugin_settings_ready(&self, cx: &App) -> bool {
+        self.plugins_page.read(cx).is_ready()
+    }
+
+    pub(crate) fn snapshot_open_plugin_settings(
+        &mut self,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        self.current_section = SettingsSection::Plugins;
+        self.plugins_page
+            .update(cx, |page, cx| page.snapshot_open_plugin(id, window, cx))
     }
 
     pub(crate) fn snapshot_set_log_row_expanded(&mut self, expanded: bool, cx: &mut Context<Self>) {
@@ -842,7 +887,12 @@ impl SettingsShell {
             | SnapshotOverlay::MediaViewerCompare
             | SnapshotOverlay::TaskCenter
             | SnapshotOverlay::WorkspaceVersionHistory
-            | SnapshotOverlay::WorkspaceTrash => {
+            | SnapshotOverlay::WorkspaceTrash
+            | SnapshotOverlay::PluginPermission
+            | SnapshotOverlay::PluginUninstall
+            | SnapshotOverlay::PluginDeleteData
+            | SnapshotOverlay::PluginActionPermission
+            | SnapshotOverlay::CanvasPluginNodeMenu => {
                 Err(format!("{} is not a settings overlay", overlay.slug()))
             }
         }
@@ -2103,14 +2153,8 @@ impl SettingsShell {
             .into_any_element()
     }
 
-    fn render_plugins(&self, cx: &mut Context<Self>) -> AnyElement {
-        surface_card(cx)
-            .child(SectionHeader::new(t!("settings.section.plugins")))
-            .child(InlineAlert::new(
-                "settings-plugins-unavailable",
-                t!("settings.plugins.unavailable"),
-            ))
-            .into_any_element()
+    fn render_plugins(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        self.plugins_page.clone().into_any_element()
     }
 
     fn render_about(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
@@ -2348,10 +2392,23 @@ impl SettingsShell {
             }
         };
         let cap = theme.style.layout.reading_width + padding_x * 2.;
+        let plugin_detail =
+            section == SettingsSection::Plugins && self.plugins_page.read(cx).is_detail();
+        let plugin_title = (section == SettingsSection::Plugins)
+            .then(|| self.plugins_page.read(cx).page_title(cx))
+            .flatten();
         let mut page = PageScaffold::new(section.title())
             .width(PageWidth::Reading)
             .child(body);
-        if show_header {
+        if plugin_detail {
+            if let Some(title) = plugin_title {
+                page = page.title(title);
+            }
+            let plugins_page = self.plugins_page.clone();
+            page = page.back(t!("settings.plugins.all"), move |_, window, cx| {
+                plugins_page.update(cx, |page, cx| page.close_plugin(window, cx));
+            });
+        } else if show_header {
             page = page.title(t!(section.title()).into_owned());
         }
         if let Some(footer) = footer {

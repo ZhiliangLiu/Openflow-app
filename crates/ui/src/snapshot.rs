@@ -104,10 +104,15 @@ pub enum SnapshotOverlay {
     TaskCenter,
     WorkspaceVersionHistory,
     WorkspaceTrash,
+    PluginPermission,
+    PluginUninstall,
+    PluginDeleteData,
+    PluginActionPermission,
+    CanvasPluginNodeMenu,
 }
 
 impl SnapshotOverlay {
-    pub const ALL: [SnapshotOverlay; 25] = [
+    pub const ALL: [SnapshotOverlay; 30] = [
         SnapshotOverlay::CanvasContextMenu,
         SnapshotOverlay::CanvasNodeContextMenu,
         SnapshotOverlay::CanvasAddNodeMenu,
@@ -133,6 +138,11 @@ impl SnapshotOverlay {
         SnapshotOverlay::TaskCenter,
         SnapshotOverlay::WorkspaceVersionHistory,
         SnapshotOverlay::WorkspaceTrash,
+        SnapshotOverlay::PluginPermission,
+        SnapshotOverlay::PluginUninstall,
+        SnapshotOverlay::PluginDeleteData,
+        SnapshotOverlay::PluginActionPermission,
+        SnapshotOverlay::CanvasPluginNodeMenu,
     ];
 
     pub fn slug(self) -> &'static str {
@@ -162,6 +172,11 @@ impl SnapshotOverlay {
             SnapshotOverlay::TaskCenter => "task-center",
             SnapshotOverlay::WorkspaceVersionHistory => "workspace-version-history",
             SnapshotOverlay::WorkspaceTrash => "workspace-trash",
+            SnapshotOverlay::PluginPermission => "plugin-permission",
+            SnapshotOverlay::PluginUninstall => "plugin-uninstall",
+            SnapshotOverlay::PluginDeleteData => "plugin-delete-data",
+            SnapshotOverlay::PluginActionPermission => "plugin-action-permission",
+            SnapshotOverlay::CanvasPluginNodeMenu => "canvas-plugin-node-menu",
         }
     }
 
@@ -191,6 +206,9 @@ impl SnapshotOverlay {
                 Route::Settings(SettingsSection::MediaModels)
             }
             SnapshotOverlay::SettingsLogsExport => Route::Settings(SettingsSection::Logs),
+            SnapshotOverlay::PluginPermission
+            | SnapshotOverlay::PluginUninstall
+            | SnapshotOverlay::PluginDeleteData => Route::Plugins,
             SnapshotOverlay::QuickOpen
             | SnapshotOverlay::CanvasContextMenu
             | SnapshotOverlay::CanvasNodeContextMenu
@@ -203,7 +221,9 @@ impl SnapshotOverlay {
             | SnapshotOverlay::MediaViewerCompare
             | SnapshotOverlay::TaskCenter
             | SnapshotOverlay::WorkspaceVersionHistory
-            | SnapshotOverlay::WorkspaceTrash => Route::Workspace,
+            | SnapshotOverlay::WorkspaceTrash
+            | SnapshotOverlay::PluginActionPermission
+            | SnapshotOverlay::CanvasPluginNodeMenu => Route::Workspace,
         }
     }
 }
