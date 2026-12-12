@@ -15,7 +15,6 @@ use gpui_kit::component::input::{Textarea, TextareaState};
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::menu::DropdownMenu;
 use gpui_kit::component::progress::Progress;
-use gpui_kit::component::tag::Tag;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Disableable as _, Icon, Sizable as _, Size};
 use gpui_kit::prelude::FluentBuilder;
@@ -29,17 +28,16 @@ use crate::design::media::cache::{DecodeTier, ThumbnailCache, ThumbnailRequest};
 use crate::design::media::frame::{MediaFit, MediaFrame, MediaItem, MediaSource, MediaState};
 use crate::design::toast::Toast;
 use crate::design::{
-    AppMenu, AppMenuItem, CoverArt, DropZone, EmptyState, EmptyStateVariant, FeatureRow, Field,
-    HorizontalScroller, IconButton, InlineAlert, PageScaffold, PageWidth, Row, ScrollRegion,
-    SectionHeader, SegmentedControl, SegmentedItem, StatusBadge, StatusDot, StatusTone, Surface,
-    action_button, typography,
+    AppMenu, AppMenuItem, CoverArt, DropZone, EmptyState, EmptyStateVariant, Field, IconButton,
+    InlineAlert, PageScaffold, PageWidth, Row, ScrollRegion, SectionHeader, SegmentedControl,
+    SegmentedItem, StatusBadge, StatusDot, StatusTone, Surface, action_button, typography,
 };
 use crate::format;
 use crate::home::new_project::{
     OpenProjectCallback, ProjectOpenFailure, open_project_request, pick_and_open_project,
     show_identity_conflict_dialog, show_legacy_migration_dialog, show_new_project_dialog,
 };
-use crate::home::projects::{ProjectDetails, load_project_details};
+use crate::home::projects::{ProjectDetails, load_project_details, project_metadata};
 use crate::i18n::{localize_error, localize_stage};
 use crate::layout::{HeightClass, WindowClass};
 use crate::motion::{self, MotionChannel, MotionDuration, MotionEasing};
@@ -1148,8 +1146,6 @@ impl HomeView {
 
     fn render_greeting(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.global::<AppTheme>();
-        let layout = theme.style.layout;
-        let size = theme.style.default_size;
         let height_class = HeightClass::from_height(window.viewport_size().height);
         let role = match height_class {
             HeightClass::Short => TypographyRole::PageTitle,
@@ -1159,12 +1155,28 @@ impl HomeView {
         let button_height = theme.style.size_metrics(Size::Medium).button_height;
         let slot_height = title_line.max(button_height);
         let greeting = greeting_key(crate::snapshot::snapshot_local_now().hour());
+        let shortcut = window
+            .highest_precedence_binding_for_action_in_context(
+                &OpenCommandPalette,
+                KeyContext::default(),
+            )
+            .and_then(|binding| {
+                binding.keystrokes().first().map(|key| {
+                    Kbd::format(&Keystroke {
+                        modifiers: *key.modifiers(),
+                        key: key.key().into(),
+                        key_char: None,
+                    })
+                })
+            });
         let palette_label = t!("home.command_palette");
         h_flex()
+            .id("home-greeting")
+            .test_support()
             .w_full()
             .min_w_0()
             .items_start()
-            .gap(layout.grid_gutter)
+            .gap(theme.style.space.section_gap)
             .child(
                 div().flex_1().min_w_0().child(
                     crate::design::HeroHeader::new("home-hero", t!(greeting))
@@ -1184,17 +1196,14 @@ impl HomeView {
                             .icon(Icon::new(concept(Concept::Search)))
                             .label(palette_label.clone())
                             .accessibility_label(palette_label)
-                            .when_some(
-                                Kbd::global_binding_for_action(&OpenCommandPalette, window),
-                                |button, kbd| {
-                                    button.child(typography(
-                                        kbd,
-                                        TypographyRole::Shortcut,
-                                        size,
-                                        cx,
-                                    ))
-                                },
-                            )
+                            .when_some(shortcut, |button, shortcut| {
+                                button.child(
+                                    div()
+                                        .id("home-command-shortcut")
+                                        .test_support()
+                                        .child(Kbd::label(shortcut).appearance(false)),
+                                )
+                            })
                             .on_click(|_, window, cx| {
                                 window.dispatch_action(Box::new(OpenCommandPalette), cx);
                             }),
@@ -1328,7 +1337,7 @@ impl HomeView {
                 .into_any_element()
         } else if self.text_models_loaded || self.text_models_failed {
             action_button("home-configure-model", true, cx)
-                .ghost()
+                .outline()
                 .icon(Icon::new(concept(Concept::Model)))
                 .label(t!("home.composer.no_model"))
                 .on_click(cx.listener(|_, _, _, cx| {
@@ -1355,18 +1364,6 @@ impl HomeView {
             t!("home.composer.start").into_owned()
         };
         let start_tooltip = start_block.map(|block| t!(block_key(block)).into_owned());
-
-        let suggestions = [
-            (
-                "home.quickstart.storyboard_prompt",
-                "home.quickstart.storyboard",
-            ),
-            (
-                "home.quickstart.character_prompt",
-                "home.quickstart.character",
-            ),
-            ("home.quickstart.img2vid_prompt", "home.quickstart.img2vid"),
-        ];
 
         let field = DropZone::new("home-composer-drop")
             .frameless()
@@ -1408,7 +1405,8 @@ impl HomeView {
                             .with_size(size),
                     )
                     .when(!self.attachments.is_empty(), |field| {
-                        field.child(h_flex().flex_wrap().gap_2().children(
+                        let attachments = h_flex().flex_wrap().gap(style.space.control_gap);
+                        field.child(attachments.children(
                             self.attachments.iter().map(|attachment| {
                                 let item = attachment_item(attachment);
                                 let path = attachment.path().to_owned();
@@ -1465,7 +1463,7 @@ impl HomeView {
                                     });
                                 h_flex()
                                     .items_center()
-                                    .gap_1()
+                                    .gap(style.space.control_gap)
                                     .child(chip)
                                     .children(restore)
                                     .into_any_element()
@@ -1475,16 +1473,19 @@ impl HomeView {
                     .child(
                         h_flex()
                             .id("home-composer-toolbar")
+                            .border_t(style.border.width)
+                            .border_color(colors.border.default)
+                            .pt(style.space.control_gap)
                             .w_full()
                             .flex_wrap()
                             .items_center()
-                            .gap_2()
+                            .gap(style.space.control_gap)
                             .child(
                                 h_flex()
                                     .flex_auto()
                                     .min_w_0()
                                     .flex_wrap()
-                                    .gap_1()
+                                    .gap(style.space.control_gap)
                                     .items_center()
                                     .child(
                                         IconButton::new(
@@ -1510,7 +1511,6 @@ impl HomeView {
                                     .label(start_label)
                                     .ml_auto()
                                     .flex_shrink_0()
-                                    .when(start_block.is_some(), |button| button.opacity(1.))
                                     .when_some(start_tooltip, |button, reason| {
                                         button.tooltip(reason)
                                     })
@@ -1527,39 +1527,9 @@ impl HomeView {
             .w_full()
             .min_w_0()
             .gap(style.space.control_gap)
+            .id("home-composer")
+            .test_support()
             .child(field)
-            .child(
-                h_flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        typography(div(), TypographyRole::Caption, size, cx)
-                            .text_color(muted)
-                            .child(t!("home.composer.try")),
-                    )
-                    .children(suggestions.into_iter().map(|(prompt_key, label_key)| {
-                        action_button(
-                            ElementId::Name(format!("home-suggestion-{prompt_key}").into()),
-                            true,
-                            cx,
-                        )
-                        .ghost()
-                        .small()
-                        .accessibility_label(t!(label_key))
-                        .child(
-                            Tag::secondary()
-                                .outline()
-                                .with_size(Size::Small)
-                                .child(t!(label_key).into_owned()),
-                        )
-                        .on_click(cx.listener(
-                            move |this, _, window, cx| {
-                                this.fill_template(prompt_key, window, cx);
-                            },
-                        ))
-                    })),
-            )
             .when(self.text_models_failed, |column| {
                 column.child(
                     InlineAlert::new("home-model-error", t!("home.composer.model_failed"))
@@ -1669,7 +1639,7 @@ impl HomeView {
                     .children(templates.into_iter().map(
                         |(id, title_key, description_key, icon, category, prompt_key)| {
                             let title = t!(title_key).into_owned();
-                            Surface::new()
+                            let card = Surface::new()
                                 .interactive(id)
                                 .w_full()
                                 .min_w_0()
@@ -1707,7 +1677,15 @@ impl HomeView {
                                         }
                                         None => this.open_new_project(None, window, cx),
                                     },
-                                ))
+                                ));
+                            match prompt_key {
+                                Some(key) => div()
+                                    .id(ElementId::Name(format!("home-suggestion-{key}").into()))
+                                    .test_support()
+                                    .child(card)
+                                    .into_any_element(),
+                                None => card.into_any_element(),
+                            }
                         },
                     )),
             )
@@ -1728,41 +1706,29 @@ impl HomeView {
             .take(RECENT_LIMIT)
             .cloned()
             .collect::<Vec<_>>();
-        let body = if window_class == WindowClass::Compact {
-            HorizontalScroller::new("home-continue-compact")
-                .item_width(layout.reading_width / 3.0)
-                .fade_color(theme.home_background())
-                .children(projects.iter().map(|project| {
-                    self.project_card(project, current.as_deref(), false, window, cx)
-                }))
-                .into_any_element()
-        } else if let Some(first) = projects.first() {
-            let feature = div()
-                .when(projects.len() == 1, |slot| {
-                    slot.max_w(layout.reading_width / 2.0)
-                })
-                .child(self.project_card(first, current.as_deref(), true, window, cx))
-                .into_any_element();
-            if projects.len() == 1 {
-                FeatureRow::new("home-continue")
-                    .feature(feature)
-                    .into_any_element()
+        let compact = window_class == WindowClass::Compact;
+        let body = div()
+            .id(if compact {
+                "home-continue-compact"
             } else {
-                let items = projects
-                    .iter()
-                    .skip(1)
-                    .map(|project| {
-                        self.project_card(project, current.as_deref(), false, window, cx)
-                    })
-                    .collect::<Vec<_>>();
-                FeatureRow::new("home-continue")
-                    .feature(feature)
-                    .items(items)
-                    .into_any_element()
-            }
-        } else {
-            div().into_any_element()
-        };
+                "home-continue"
+            })
+            .test_support()
+            .w_full()
+            .min_w_0()
+            .when(projects.len() == 1, |grid| {
+                grid.max_w(layout.reading_width / 2.)
+            })
+            .grid()
+            .grid_cols(recent_columns(window_class, projects.len()))
+            .gap(if compact {
+                layout.grid_gutter_compact
+            } else {
+                layout.grid_gutter
+            })
+            .children(projects.iter().map(|project| {
+                self.project_card(project, current.as_deref(), window, cx)
+            }));
         v_flex()
             .w_full()
             .min_w_0()
@@ -1818,7 +1784,6 @@ impl HomeView {
         &self,
         project: &app::ProjectSummary,
         current: Option<&Path>,
-        feature: bool,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -1851,12 +1816,15 @@ impl HomeView {
         };
         let canvases = overview
             .and_then(|overview| overview.canvas_count())
-            .map(|count| crate::i18n::localize_count("projects.card.canvases", count))
-            .unwrap_or_else(|| "\u{2014}".to_owned());
+            .map(|count| crate::i18n::localize_count("projects.card.canvases", count));
         let opened_ms = overview.and_then(|overview| overview.last_opened_ms());
         let opened = opened_ms
-            .map(|opened| format::relative_time(opened, crate::snapshot::snapshot_now_millis()))
-            .unwrap_or_else(|| "\u{2014}".to_owned());
+            .map(|opened| format::relative_time(opened, crate::snapshot::snapshot_now_millis()));
+        let metadata = if missing {
+            Some(t!("projects.status.missing").into_owned())
+        } else {
+            project_metadata([canvases.as_deref(), opened.as_deref()])
+        };
         let exact = opened_ms.and_then(format::exact_timestamp);
         let name = overview
             .and_then(|overview| overview.name().map(str::to_owned))
@@ -1879,7 +1847,7 @@ impl HomeView {
             .w_full()
             .min_w_0()
             .overflow_hidden()
-            .when(feature, |card| card.h_full())
+            .h_full()
             .disabled(missing)
             .when(!missing, |card| {
                 card.on_click(cx.listener({
@@ -1892,7 +1860,7 @@ impl HomeView {
             .child(
                 div()
                     .w_full()
-                    .flex_1()
+                    .flex_shrink_0()
                     .min_h(min_cover)
                     .min_w_0()
                     .overflow_hidden()
@@ -1906,7 +1874,7 @@ impl HomeView {
                 v_flex()
                     .w_full()
                     .min_w_0()
-                    .gap_1()
+                    .gap(style.space.control_gap)
                     .p(style.space.panel_padding)
                     .child(
                         typography(div().truncate(), TypographyRole::Control, size, cx)
@@ -1920,19 +1888,17 @@ impl HomeView {
                                 .child(description),
                         )
                     })
-                    .child(
-                        typography(div().truncate(), TypographyRole::Caption, size, cx)
-                            .text_color(if missing {
-                                theme.colors.status.danger
-                            } else {
-                                theme.colors.text.secondary
-                            })
-                            .child(if missing {
-                                t!("projects.status.missing").into_owned()
-                            } else {
-                                format!("{canvases} · {opened}")
-                            }),
-                    ),
+                    .when_some(metadata, |card, metadata| {
+                        card.child(
+                            typography(div().truncate(), TypographyRole::Caption, size, cx)
+                                .text_color(if missing {
+                                    theme.colors.status.danger
+                                } else {
+                                    theme.colors.text.secondary
+                                })
+                                .child(metadata),
+                        )
+                    }),
             );
         let wrapper = div().id(ElementId::Name(
             format!("home-project-tooltip-{}", project.directory().display()).into(),
@@ -1977,6 +1943,7 @@ impl HomeView {
         if !checklist_visible(has_model, has_project, generation, dismissed) {
             return None;
         }
+        let metrics = style.size_metrics(size);
         let step = |id: &'static str, done: bool, label: String| {
             let accessible = if done {
                 t!("home.checklist.done", step = label.clone()).into_owned()
@@ -1985,21 +1952,23 @@ impl HomeView {
             };
             let leading = if done {
                 Icon::new(concept(Concept::Copied))
-                    .small()
+                    .with_size(metrics.icon)
                     .text_color(theme.colors.status.success)
                     .into_any_element()
             } else {
                 Icon::new(IconName::Circle)
-                    .small()
+                    .with_size(metrics.icon)
                     .text_color(theme.colors.text.muted)
                     .into_any_element()
             };
-            Row::new(id).leading(leading).label(accessible)
+            Row::new(id)
+                .with_size(size)
+                .leading(leading)
+                .label(accessible)
         };
         let model_label = t!("home.checklist.model").into_owned();
         let project_label = t!("home.checklist.project").into_owned();
         let generation_label = t!("home.checklist.generation").into_owned();
-        let metrics = style.size_metrics(size);
         let model_step = step("home-checklist-model", has_model, model_label);
         let model_step = if has_model {
             model_step
@@ -2040,7 +2009,7 @@ impl HomeView {
                     v_flex()
                         .w_full()
                         .min_w_0()
-                        .gap_1()
+                        .gap(style.space.control_gap)
                         .child(step(
                             "home-checklist-generation",
                             generation,
@@ -2051,7 +2020,7 @@ impl HomeView {
                                 .w_full()
                                 .min_w_0()
                                 .items_start()
-                                .gap_1()
+                                .gap(style.space.control_gap)
                                 .pl(style.space.control_padding_x + metrics.icon + metrics.gap)
                                 .child(
                                     typography(div(), TypographyRole::Caption, size, cx)
@@ -2060,9 +2029,10 @@ impl HomeView {
                                 )
                                 .child(
                                     action_button("home-checklist-media-models", true, cx)
-                                        .ghost()
-                                        .xsmall()
+                                        .outline()
+                                        .small()
                                         .label(t!("home.checklist.open_media_models"))
+                                        .child(Icon::new(concept(Concept::Expand)).small())
                                         .on_click(cx.listener(|_, _, _, cx| {
                                             cx.emit(Navigate(Route::Settings(
                                                 SettingsSection::MediaModels,
@@ -2121,7 +2091,7 @@ impl HomeView {
                                 .trailing(
                                     h_flex()
                                         .items_center()
-                                        .gap_2()
+                                        .gap(style.space.control_gap)
                                         .when_some(
                                             percent.filter(|_| active),
                                             |trailing, percent| {
@@ -2218,6 +2188,7 @@ impl HomeView {
                 )
                 .id("home-activity-filter-attention"),
             )
+            .full_width(false)
             .small()
             .on_change(cx.listener(|this, filter, _, cx| {
                 this.activity_filter = *filter;
@@ -2239,11 +2210,13 @@ impl HomeView {
             match empty {
                 ActivityEmpty::NoActivity => {
                     let actions = h_flex()
-                        .gap_2()
+                        .gap(style.space.control_gap)
                         .flex_wrap()
                         .child(
                             action_button("home-empty-new-project", true, cx)
-                                .ghost()
+                                .outline()
+                                .small()
+                                .icon(Icon::new(concept(Concept::Add)))
                                 .label(t!("home.composer.new_project"))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.open_new_project(None, window, cx);
@@ -2251,7 +2224,9 @@ impl HomeView {
                         )
                         .child(
                             action_button("home-empty-open-folder", true, cx)
-                                .ghost()
+                                .outline()
+                                .small()
+                                .icon(Icon::new(concept(Concept::FolderOpen)))
                                 .label(t!("home.activity.open_folder"))
                                 .on_click(cx.listener({
                                     let app_state = self.app_state.clone();
@@ -2306,7 +2281,7 @@ impl HomeView {
                 Surface::new()
                     .w_full()
                     .min_w_0()
-                    .gap(style.space.section_gap)
+                    .gap(style.space.control_gap)
                     .child(header)
                     .child(body),
             )
@@ -2434,7 +2409,7 @@ impl Render for PrevizHomeView {
             WindowClass::Compact => layout.page_padding_x_compact,
             WindowClass::Regular | WindowClass::Wide | WindowClass::Ultra => layout.page_padding_x,
         };
-        let available = f32::from((viewport.width - padding_x * 2.).min(layout.wide_width));
+        let available = f32::from((viewport.width - padding_x * 2.).min(layout.reading_width));
         let padding_top = match HeightClass::from_height(viewport.height) {
             HeightClass::Short => layout.page_padding_top_compact,
             HeightClass::Regular => layout.page_padding_top,
@@ -2453,14 +2428,8 @@ impl Render for PrevizHomeView {
             previz_preview_overhead(&theme),
             self.ratio.value(),
         );
-        let focused = self
-            .description
-            .read(cx)
-            .focus_handle(cx)
-            .is_focused(window);
         let generate = action_button("previz-generate", false, cx)
             .primary()
-            .opacity(1.)
             .icon(Icon::new(concept(Concept::Generate)))
             .label(t!("home.previz.generate"))
             .tooltip(t!("scene.generate.unavailable"));
@@ -2476,10 +2445,9 @@ impl Render for PrevizHomeView {
                     )
                 },
             )
-            .on_change(cx.listener(|this, ratio, _, cx| {
-                this.ratio = *ratio;
-                cx.notify();
-            }));
+            .with_size(size)
+            .full_width(true)
+            .disabled(true);
         let duration_control = PreviewDuration::ALL
             .into_iter()
             .fold(
@@ -2490,19 +2458,21 @@ impl Render for PrevizHomeView {
                     ))
                 },
             )
-            .on_change(cx.listener(|this, duration, _, cx| {
-                this.duration = *duration;
-                cx.notify();
-            }));
+            .with_size(size)
+            .full_width(true)
+            .disabled(true);
         PageScaffold::new("previz-page")
-            .width(PageWidth::Wide)
+            .width(PageWidth::Reading)
             .title(t!("home.previz.title"))
             .child(
-                v_flex()
-                    .w_full()
-                    .min_w_0()
-                    .gap(style.space.control_gap)
-                    .items_center()
+                div()
+                    .id("previz-frame")
+                    .test_support()
+                    .relative()
+                    .mx_auto()
+                    .w(px(preview_width))
+                    .h(px(preview_height))
+                    .flex_shrink_0()
                     .child(
                         MediaFrame::new(
                             "previz-preview",
@@ -2510,20 +2480,24 @@ impl Render for PrevizHomeView {
                         )
                         .asset_type(app::AssetType::Image)
                         .fit(MediaFit::Contain)
-                        .aspect(Some(self.ratio.value()))
-                        .paint_size(Some(gpui_kit::Size::new(
-                            px(preview_width),
-                            px(preview_height),
-                        ))),
+                        .show_state_icon(false)
+                        .fill_container(),
                     )
                     .child(
                         typography(div(), TypographyRole::Caption, size, cx)
+                            .id("previz-empty")
+                            .test_support()
+                            .absolute()
+                            .inset_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
                             .text_color(theme.colors.text.secondary)
                             .child(t!("scene.preview.empty")),
                     ),
             )
             .child(
-                div().w_full().max_w(layout.reading_width).mx_auto().child(
+                div().id("previz-form").test_support().w_full().child(
                     Surface::new()
                         .w_full()
                         .min_w_0()
@@ -2531,8 +2505,8 @@ impl Render for PrevizHomeView {
                         .child(Field::new(t!("scene.description.label")).child(
                             crate::design::textarea_style(
                                 Textarea::new(&self.description),
-                                true,
-                                focused,
+                                false,
+                                false,
                                 false,
                                 cx,
                             ),
@@ -2564,7 +2538,6 @@ fn previz_preview_overhead(theme: &AppTheme) -> f32 {
             .line_height,
     );
     let body_line = f32::from(style.typography(TypographyRole::Body, size).line_height);
-    let caption = f32::from(style.typography(TypographyRole::Caption, size).line_height);
     let gap = f32::from(style.space.control_gap);
     let textarea = body_line * 3.0 + f32::from(metrics.input_padding_x) * 2.0;
     let field = |control: f32| label + gap + control;
@@ -2578,7 +2551,7 @@ fn previz_preview_overhead(theme: &AppTheme) -> f32 {
         + f32::from(style.space.section_gap) * 4.0;
     let margin =
         f32::from(style.space.control_height) + f32::from(style.space.section_gap) + gap * 3.0;
-    form + caption + gap * 2.0 + margin
+    form + margin
 }
 
 fn preview_size(available_width: f32, body_height: f32, overhead: f32, ratio: f32) -> (f32, f32) {
@@ -2604,6 +2577,15 @@ fn greeting_key(hour: u32) -> &'static str {
         0..=11 => "home.greeting.morning",
         12..=17 => "home.greeting.afternoon",
         _ => "home.greeting.evening",
+    }
+}
+
+fn recent_columns(class: WindowClass, count: usize) -> u16 {
+    match (class, count) {
+        (_, 0 | 1) => 1,
+        (WindowClass::Compact, _) | (_, 2) => 2,
+        (_, 3) => 3,
+        _ => 4,
     }
 }
 
@@ -2924,6 +2906,32 @@ mod tests {
     }
 
     #[test]
+    fn recent_cards_share_columns_and_wrap_at_compact_width() {
+        let regular = WindowClass::from_width(px(1280.));
+        let compact = WindowClass::from_width(px(960.));
+        for count in 1..=4 {
+            assert_eq!(usize::from(super::recent_columns(regular, count)), count);
+            assert_eq!(
+                usize::from(super::recent_columns(compact, count)),
+                count.min(2)
+            );
+        }
+    }
+
+    #[test]
+    fn recent_metadata_omits_unavailable_fields() {
+        assert_eq!(super::project_metadata([None, Some("")]), None);
+        assert_eq!(
+            super::project_metadata([Some("2 canvases"), None]).as_deref(),
+            Some("2 canvases")
+        );
+        assert_eq!(
+            super::project_metadata([Some("2 canvases"), Some("now")]).as_deref(),
+            Some("2 canvases · now")
+        );
+    }
+
+    #[test]
     fn quick_start_switches_to_four_columns_at_reading_width() {
         let reading = px(720.);
         assert_eq!(
@@ -3155,10 +3163,12 @@ mod tests {
                             "activity panel right edge",
                         );
                         let filter = window.find("home-activity-filter-attention").bounds();
+                        let track = window.find("home-activity-filter").bounds();
                         assert!(filter.left() >= panel.left());
                         assert!(filter.right() <= panel.right());
                         assert!(filter.top() > panel.top());
                         let empty = window.find("home-activity-empty").bounds();
+                        assert!(track.size.width < empty.size.width);
                         assert!(empty.left() >= panel.left());
                         assert!(empty.right() <= panel.right());
                         for action in ["home-empty-new-project", "home-empty-open-folder"] {
@@ -3217,13 +3227,41 @@ mod tests {
             .expect("test runtime");
         let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
         cx.update(install_theme);
+        cx.update(|cx| {
+            cx.bind_keys([gpui_kit::KeyBinding::new(
+                "ctrl-k",
+                super::OpenCommandPalette,
+                None,
+            )]);
+        });
         let (_view, mut window) = open_home(cx, &harness, px(1280.), px(800.));
         window.update(|window, cx| {
             window.render_frame(cx);
+            let greeting = window.find("home-greeting").bounds();
+            let composer = window.find("home-composer").bounds();
+            assert_close(greeting.left(), composer.left(), "intro left edge");
+            assert_close(greeting.right(), composer.right(), "intro right edge");
+            let palette = window.find("home-command-palette").bounds();
+            let shortcut = window.find("home-command-shortcut").bounds();
+            assert_close(palette.center().y, shortcut.center().y, "shortcut center");
+            assert_eq!(window.find("home-start").disabled(), Some(true));
+            for id in [
+                "home-project-picker",
+                "home-checklist-media-models",
+                "home-empty-new-project",
+                "home-empty-open-folder",
+            ] {
+                assert_eq!(window.find(id).role(), Some(Role::Button), "{id}");
+            }
+            for name in ["storyboard", "character", "img2vid"] {
+                let alias = format!("home-suggestion-home.quickstart.{name}_prompt");
+                let card = window.find(format!("home-quick-{name}")).bounds();
+                let suggestions = window.find_all(alias);
+                assert_eq!(suggestions.len(), 1);
+                assert_close(suggestions[0].bounds().top(), card.top(), "one prompt row");
+            }
             assert!(window.try_find("home-activity-empty").is_some());
             assert!(window.try_find("home-tasks-panel").is_none());
-            assert!(window.try_find("home-empty-new-project").is_some());
-            assert!(window.try_find("home-empty-open-folder").is_some());
             assert!(window.try_find("home-activity-clear-filter").is_none());
         });
         runtime.block_on(harness.shutdown()).expect("test shutdown");
@@ -3417,7 +3455,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn previz_options_update_preview_and_generate_is_inert(cx: &mut TestAppContext) {
+    fn previz_unavailable_form_is_inert_and_empty_state_is_framed(cx: &mut TestAppContext) {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -3435,13 +3473,30 @@ mod tests {
                 window.find("previz-ratio-classic").role(),
                 Some(Role::RadioButton)
             );
-            window.click("previz-ratio-classic", cx);
-            window.render_frame(cx);
-            assert_eq!(view.read(cx).ratio, PreviewRatio::Classic);
-            assert_eq!(window.find("previz-generate").role(), Some(Role::Button));
-            window.click("previz-generate", cx);
-            window.render_frame(cx);
-            assert_eq!(view.read(cx).ratio, PreviewRatio::Classic);
+            let frame = window.find("previz-frame").bounds();
+            let empty = window.find("previz-empty").bounds();
+            let form = window.find("previz-form").bounds();
+            assert_close(frame.center().x, form.center().x, "preview center");
+            assert_close(frame.center().y, empty.center().y, "empty state center");
+            assert!(frame.bottom() <= form.top());
+            let notice = window.find("previz-generate-unavailable").bounds();
+            for id in ["previz-ratio", "previz-duration"] {
+                let track = window.find(id).bounds();
+                assert_close(track.left(), notice.left(), "field left edge");
+                assert_close(track.right(), notice.right(), "field right edge");
+            }
+            assert_eq!(window.find("previz-generate").disabled(), Some(true));
+            for id in [
+                "previz-ratio-classic",
+                "previz-duration-five",
+                "previz-generate",
+            ] {
+                window.click(id, cx);
+                window.render_frame(cx);
+            }
+            assert_eq!(view.read(cx).ratio, PreviewRatio::Wide);
+            assert_eq!(view.read(cx).duration, super::PreviewDuration::Auto);
+            assert!(view.read(cx).description.read(cx).value().is_empty());
         });
         runtime.block_on(harness.shutdown()).expect("test shutdown");
     }
