@@ -2903,7 +2903,7 @@ mod tests {
         });
         window.simulate_resize(size(width, height));
         window.update(|window, cx| window.render_frame(cx));
-        (view, window)
+        (view, window.clone())
     }
 
     fn assert_close(actual: Pixels, expected: Pixels, label: &str) {
