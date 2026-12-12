@@ -1560,6 +1560,7 @@ fn hover_primary_button(
     cx: &mut HeadlessAppContext,
 ) -> Result<bool, String> {
     cx.update_window(window_handle, |_, window, cx| {
+        window.render_frame(cx);
         if window.try_find("welcome-new").is_none() {
             return Ok(false);
         }
