@@ -364,3 +364,31 @@ fn package_accepts_bounded_assets_and_locales() {
     invalid_locale[2] = Entry::stored("i18n/en.json", b"[]");
     assert_invalid(&package_with(invalid_locale));
 }
+
+#[cfg(feature = "test-support")]
+#[test]
+fn fixture_components_build_and_package() {
+    use plugins::test_support::{
+        MEDIA_MANIFEST, SETTINGS_LOCALE_EN, SETTINGS_MANIFEST, interactive_limits,
+        interactive_minimal, media_minimal, package,
+    };
+
+    for component in [interactive_minimal(), interactive_limits()] {
+        let bytes = package(SETTINGS_MANIFEST, &component, &[("en", SETTINGS_LOCALE_EN)]);
+        assert!(!bytes.is_empty());
+        let inspected = inspect_package(&bytes).unwrap();
+        assert_eq!(inspected.manifest().id().as_str(), "example.preferences");
+        assert_eq!(inspected.entry_count(), 3);
+        assert!(inspected.unpacked_bytes() > 0);
+    }
+
+    let media = package(
+        MEDIA_MANIFEST,
+        &media_minimal(),
+        &[("en", SETTINGS_LOCALE_EN)],
+    );
+    assert!(!media.is_empty());
+    let inspected = inspect_package(&media).unwrap();
+    assert_eq!(inspected.manifest().id().as_str(), "example.media");
+    assert_eq!(inspected.manifest().world(), PluginWorld::MediaProvider);
+}
