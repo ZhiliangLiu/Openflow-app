@@ -202,7 +202,7 @@ pub(crate) async fn read_skill_content(
     }
     if let Some(project_ws) = project_workspace_for_id(handle, workspace_id) {
         for root in PROJECT_SKILLS_ROOTS {
-            if let SkillLookup::Resolved(document) = read_skill_from_workspace(
+            match read_skill_from_workspace(
                 &project_ws,
                 root,
                 name,
@@ -212,7 +212,8 @@ pub(crate) async fn read_skill_content(
             )
             .await?
             {
-                return Ok(document);
+                SkillLookup::Resolved(document) => return Ok(document),
+                SkillLookup::Missing => {}
             }
         }
     }
@@ -220,7 +221,7 @@ pub(crate) async fn read_skill_content(
         && let Ok(user_root) = WorkspaceRoot::open(user_dir).await
     {
         let user_ws = Workspace::new(user_root);
-        if let SkillLookup::Resolved(document) = read_skill_from_workspace(
+        match read_skill_from_workspace(
             &user_ws,
             GLOBAL_SKILLS_ROOT,
             name,
@@ -230,12 +231,13 @@ pub(crate) async fn read_skill_content(
         )
         .await?
         {
-            return Ok(document);
+            SkillLookup::Resolved(document) => return Ok(document),
+            SkillLookup::Missing => {}
         }
     }
     if let Ok(data_root) = WorkspaceRoot::open(&handle.0.data_directory).await {
         let data_ws = Workspace::new(data_root);
-        if let SkillLookup::Resolved(document) = read_skill_from_workspace(
+        match read_skill_from_workspace(
             &data_ws,
             GLOBAL_SKILLS_ROOT,
             name,
@@ -245,7 +247,8 @@ pub(crate) async fn read_skill_content(
         )
         .await?
         {
-            return Ok(document);
+            SkillLookup::Resolved(document) => return Ok(document),
+            SkillLookup::Missing => {}
         }
     }
     if let Some(reference) = find_builtin_skill_reference(name, &relative_target) {
