@@ -1,0 +1,85 @@
+package openflow:plugin@1.0.0;
+
+interface types {
+  record failure {
+    code: string,
+    detail-key: option<string>,
+  }
+
+  record config {
+    revision: string,
+    json: string,
+  }
+
+  record node-lease {
+    token: string,
+  }
+
+  record media-handle {
+    token: string,
+  }
+
+  enum media-type {
+    image,
+    video,
+    audio,
+  }
+
+  record reference {
+    role: string,
+    media: media-handle,
+    media-type: media-type,
+  }
+
+  record action-input {
+    node: node-lease,
+    media-type: media-type,
+  }
+
+  record node-input {
+    prompt: string,
+    references: list<reference>,
+  }
+}
+
+interface host-core {
+  use types.{config, failure};
+  get-config: func() -> result<config, failure>;
+  set-config: func(expected-revision: string, json: string) -> result<config, failure>;
+}
+
+interface host-node {
+  use types.{failure, node-input, node-lease};
+  read-input: func(node: node-lease) -> result<node-input, failure>;
+  set-status: func(node: node-lease, label-key: string, cancellable: bool) -> result<_, failure>;
+  clear-status: func(node: node-lease) -> result<_, failure>;
+}
+
+interface guest-lifecycle {
+  use types.{failure};
+  activate: func() -> result<_, failure>;
+  deactivate: func();
+}
+
+interface guest-ui {
+  use types.{failure};
+  render-settings: func() -> result<string, failure>;
+  on-settings-event: func(event-json: string) -> result<string, failure>;
+}
+
+interface guest-node-actions {
+  use types.{action-input, failure};
+  invoke: func(action-id: string, input: action-input) -> result<_, failure>;
+}
+
+world settings-page-plugin {
+  import host-core;
+  export guest-lifecycle;
+  export guest-ui;
+}
+
+world node-action-plugin {
+  import host-node;
+  export guest-lifecycle;
+  export guest-node-actions;
+}

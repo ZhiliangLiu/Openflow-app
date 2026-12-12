@@ -11,3 +11,10 @@ path = "src/plugins.rs"
 [dependencies]
 logging.workspace = true
 types.workspace = true
+wasmtime.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true
+wat.workspace = true
+wit-component.workspace = true
+wit-parser.workspace = true

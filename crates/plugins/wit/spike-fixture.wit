@@ -1,0 +1,12 @@
+package openflow:plugin@1.0.0;
+
+interface guest-fixture {
+  use types.{failure};
+  spin: func() -> result<_, failure>;
+  grow: func(pages: u32) -> result<u32, failure>;
+  trap: func();
+}
+
+world spike-fixture-plugin {
+  export guest-fixture;
+}
