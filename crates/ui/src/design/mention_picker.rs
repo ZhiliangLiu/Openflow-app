@@ -499,6 +499,18 @@ fn resolved_display(
     )
 }
 
+pub fn reference_display_name(
+    snapshot: &project_model::SemanticSnapshot,
+    source: &str,
+) -> Option<String> {
+    let address = reference_source_address(source)?;
+    Some(
+        resolved_display(snapshot, source)
+            .map(|display| display.name)
+            .unwrap_or_else(|| address.to_owned()),
+    )
+}
+
 fn accessibility_label(category: SymbolCategory, name: &str) -> String {
     format!("{} {name}", category_name(category))
 }
@@ -704,6 +716,13 @@ impl RenderOnce for MentionPicker {
         let theme = cx.global::<AppTheme>();
         let size = theme.style.default_size;
         let muted = theme.colors.text.muted;
+        let secondary = theme.colors.text.secondary;
+        let header_id = ElementId::Name(format!("{}-header", self.id).into());
+        let title_id = ElementId::Name(format!("{}-title", self.id).into());
+        let hint_id = ElementId::Name(format!("{}-hint", self.id).into());
+        let preview_id = ElementId::Name(format!("{}-preview", self.id).into());
+        let preview_name_id = ElementId::Name(format!("{}-preview-name", self.id).into());
+        let preview_text_id = ElementId::Name(format!("{}-preview-text", self.id).into());
         let selected = self.state.selected_index();
         let preview = self
             .state
@@ -759,7 +778,7 @@ impl RenderOnce for MentionPicker {
             .hide_label()
             .child(
                 typography(
-                    div().min_w_0().truncate(),
+                    div().flex_1().min_w_0().truncate(),
                     TypographyRole::Control,
                     size,
                     cx,
@@ -768,7 +787,7 @@ impl RenderOnce for MentionPicker {
             )
             .child(
                 typography(
-                    div().min_w_0().truncate(),
+                    div().min_w_0().max_w_1_2().truncate(),
                     TypographyRole::Metadata,
                     size,
                     cx,
@@ -792,8 +811,10 @@ impl RenderOnce for MentionPicker {
             });
         }
         v_flex()
-            .id(self.id)
+            .id(self.id.clone())
+            .test_support()
             .w_full()
+            .min_w_0()
             .gap(theme.style.space.control_gap)
             .p(theme.style.space.panel_padding)
             .rounded(theme.style.radius.md)
@@ -801,38 +822,83 @@ impl RenderOnce for MentionPicker {
             .border_color(theme.colors.border.default)
             .bg(theme.colors.surface.raised)
             .shadow(theme.floating_shadow(Elevation::Popover))
+            .cursor_default()
             .role(Role::List)
             .aria_label(t!("doc.mention.title").into_owned())
             .child(
                 h_flex()
+                    .id(header_id)
+                    .test_support()
+                    .w_full()
+                    .min_w_0()
                     .gap_2()
                     .items_center()
                     .child(
-                        typography(div(), TypographyRole::Caption, size, cx)
-                            .text_color(muted)
-                            .child(self.state.breadcrumb().cloned().unwrap_or_else(|| {
-                                SharedString::from(t!("doc.mention.title").into_owned())
-                            })),
+                        typography(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .id(title_id)
+                                .test_support(),
+                            TypographyRole::Caption,
+                            size,
+                            cx,
+                        )
+                        .text_color(secondary)
+                        .child(self.state.breadcrumb().cloned().unwrap_or_else(|| {
+                            SharedString::from(t!("doc.mention.title").into_owned())
+                        })),
                     )
                     .child(
-                        typography(div(), TypographyRole::Caption, size, cx)
-                            .text_color(muted)
-                            .child(t!("doc.mention.hint").into_owned()),
+                        typography(
+                            div().flex_shrink_0().id(hint_id).test_support(),
+                            TypographyRole::Caption,
+                            size,
+                            cx,
+                        )
+                        .text_color(muted)
+                        .child(t!("doc.mention.hint").into_owned()),
                     ),
             )
             .children(rows)
             .when(!preview.1.is_empty(), |popup| {
                 popup.child(
                     v_flex()
+                        .id(preview_id)
+                        .test_support()
+                        .w_full()
+                        .min_w_0()
                         .gap_0p5()
+                        .pt(theme.style.space.control_gap)
+                        .border_t(theme.style.border.divider_width)
+                        .border_color(theme.border_hairline())
                         .child(
-                            typography(div(), TypographyRole::Caption, size, cx)
-                                .child(SharedString::from(preview.0)),
+                            typography(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .id(preview_name_id)
+                                    .test_support(),
+                                TypographyRole::Control,
+                                size,
+                                cx,
+                            )
+                            .child(SharedString::from(preview.0)),
                         )
                         .child(
-                            typography(div(), TypographyRole::Metadata, size, cx)
-                                .text_color(muted)
-                                .child(SharedString::from(preview.1)),
+                            typography(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .id(preview_text_id)
+                                    .test_support(),
+                                TypographyRole::Metadata,
+                                size,
+                                cx,
+                            )
+                            .text_color(muted)
+                            .child(SharedString::from(preview.1)),
                         ),
                 )
             })
@@ -1074,13 +1140,35 @@ fn chip_display(snapshot: &project_model::SemanticSnapshot, source: &str) -> Opt
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        MentionAcceptance, MentionCandidate, MentionCandidateKind, MentionState, candidate_badge,
-        candidate_group_label, diagnostic_key, diagnostic_message, reference_addresses,
-        reference_at_offset,
+    use std::sync::Arc;
+
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{
+        Context, ElementId, IntoElement, ParentElement as _, Pixels, Render, SharedString,
+        Styled as _, TestAppContext, Window, div, px,
     };
-    use project_model::SymbolCategory;
+    use project_model::{
+        CreativeDefaults, SemanticSnapshot, SemanticUpdate, SourceFile, SymbolCategory,
+        parse_source, update_snapshot,
+    };
     use rust_i18n::t;
+    use theme::{ThemePreference, ThemeRegistry};
+
+    use super::{
+        MentionAcceptance, MentionCandidate, MentionCandidateKind, MentionPicker, MentionState,
+        candidate_badge, candidate_group_label, diagnostic_key, diagnostic_message,
+        reference_addresses, reference_at_offset, reference_display_name,
+    };
+
+    const LINXIAO: &str = r#"<entity id="linxiao" kind="character" name="林霄">
+  <variant id="default" name="少年">
+    <desc>黑发微乱，穿青色布衣。</desc>
+  </variant>
+  <variant id="elder" name="老年">
+    <desc>须发花白。</desc>
+  </variant>
+</entity>
+"#;
 
     fn candidate(label: &str, address: &str) -> MentionCandidate {
         MentionCandidate {
@@ -1091,6 +1179,68 @@ mod tests {
             category: SymbolCategory::Entity,
             kind: MentionCandidateKind::Symbol(SymbolCategory::Entity),
         }
+    }
+
+    fn reference_snapshot() -> SemanticSnapshot {
+        let source = SourceFile::new(
+            "entities/linxiao.xml".to_owned(),
+            "rev-1".to_owned(),
+            Arc::from(LINXIAO.as_bytes()),
+        );
+        let update = SemanticUpdate::new()
+            .with_defaults(CreativeDefaults::default())
+            .with_file(parse_source(source, None));
+        update_snapshot(None, update)
+    }
+
+    fn picker_state(breadcrumb: &str) -> MentionState {
+        let mut state = MentionState::default();
+        state.refresh_with_breadcrumb(
+            vec![MentionCandidate {
+                label: "林霄".to_owned(),
+                address: "entity/linxiao".to_owned(),
+                insert_text: "@{entity/linxiao}".to_owned(),
+                preview: "主角，左眉尾有一道浅疤".to_owned(),
+                category: SymbolCategory::Entity,
+                kind: MentionCandidateKind::Symbol(SymbolCategory::Entity),
+            }],
+            0..6,
+            Some(SharedString::from(breadcrumb.to_owned())),
+        );
+        state
+    }
+
+    fn install_theme(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::install(
+                ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None),
+                cx,
+            );
+        });
+    }
+
+    struct PickerHost {
+        state: MentionState,
+        width: Pixels,
+    }
+
+    impl Render for PickerHost {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .w(self.width)
+                .child(MentionPicker::new("mention-picker-test", &self.state))
+        }
+    }
+
+    fn picker_id(suffix: &str) -> ElementId {
+        ElementId::Name(SharedString::from(format!("mention-picker-test-{suffix}")))
+    }
+
+    fn row_id(index: usize, address: &str) -> ElementId {
+        ElementId::Name(SharedString::from(format!(
+            "mention-picker-test-{index}-{address}"
+        )))
     }
 
     #[test]
@@ -1228,5 +1378,125 @@ mod tests {
             diagnostic_message("project_model.ref.unknown_code"),
             "translation missing"
         );
+    }
+
+    #[test]
+    fn reference_display_name_resolves_symbols_and_falls_back_to_the_raw_address() {
+        let snapshot = reference_snapshot();
+        assert_eq!(
+            reference_display_name(&snapshot, "@{linxiao}"),
+            Some("林霄".to_owned())
+        );
+        assert_eq!(
+            reference_display_name(&snapshot, "@{linxiao/elder}"),
+            Some("林霄 · 老年".to_owned())
+        );
+        assert_eq!(
+            reference_display_name(&snapshot, "@{missing}"),
+            Some("missing".to_owned())
+        );
+        assert_eq!(
+            reference_display_name(&snapshot, "@{林"),
+            Some("林".to_owned())
+        );
+        assert_eq!(reference_display_name(&snapshot, "plain text"), None);
+        assert_eq!(reference_display_name(&snapshot, "甲 @{linxiao}"), None);
+    }
+
+    #[test]
+    fn reference_display_name_accepts_sources_extracted_after_unicode_text() {
+        let snapshot = reference_snapshot();
+        let sources = reference_addresses("甲 @{linxiao} 乙");
+        assert_eq!(sources.len(), 1);
+        assert_eq!(
+            reference_display_name(&snapshot, &sources[0]),
+            Some("林霄".to_owned())
+        );
+    }
+
+    #[gpui_kit::test]
+    fn header_truncates_the_title_before_the_shortcut_hint(cx: &mut TestAppContext) {
+        let _locale_guard = crate::i18n::scope_locale(crate::i18n::LocalePreference::ZhCn, None);
+        install_theme(cx);
+        let state = picker_state(
+            "角色 › 林霄 · 少年 · 第一幕 · 雨夜客栈 · 远处灯火 · 完整路径 · 更长的面包屑",
+        );
+        let (_, window) = cx.add_window_view(|_, _| PickerHost {
+            state,
+            width: px(400.),
+        });
+        window.update(|window, cx| window.render_frame(cx));
+        let popover = window.update(|window, _| window.find("mention-picker-test").bounds());
+        let title = window.update(|window, _| window.find(picker_id("title")).bounds());
+        let hint = window.update(|window, _| window.find(picker_id("hint")).bounds());
+        assert_eq!(popover.size.width, px(400.));
+        assert!(title.size.width > Pixels::ZERO);
+        assert!(title.right() <= hint.origin.x);
+        assert!(hint.right() <= popover.right());
+    }
+
+    #[gpui_kit::test]
+    fn preview_is_separated_from_the_last_row_by_a_divider_and_padding(cx: &mut TestAppContext) {
+        install_theme(cx);
+        let state = picker_state("角色");
+        let (_, window) = cx.add_window_view(|_, _| PickerHost {
+            state,
+            width: px(420.),
+        });
+        window.update(|window, cx| window.render_frame(cx));
+        let popover = window.update(|window, _| window.find("mention-picker-test").bounds());
+        let last_row =
+            window.update(|window, _| window.find(row_id(0, "entity/linxiao")).bounds());
+        let preview = window.update(|window, _| window.find(picker_id("preview")).bounds());
+        let preview_name =
+            window.update(|window, _| window.find(picker_id("preview-name")).bounds());
+        let preview_text =
+            window.update(|window, _| window.find(picker_id("preview-text")).bounds());
+        let app_theme = ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None);
+        assert_eq!(
+            preview.origin.y - last_row.bottom(),
+            app_theme.style.space.control_gap
+        );
+        assert!(preview_name.origin.y - preview.origin.y >= app_theme.style.space.control_gap);
+        assert!(preview_text.origin.y >= preview_name.bottom());
+        assert!(preview.right() <= popover.right());
+        assert!(preview_name.right() <= popover.right());
+        assert!(preview_text.right() <= popover.right());
+    }
+
+    #[gpui_kit::test]
+    fn long_labels_and_addresses_stay_inside_the_callers_width(cx: &mut TestAppContext) {
+        install_theme(cx);
+        let long_address = format!("entity/{}", "segment/".repeat(80));
+        let mut state = MentionState::default();
+        state.refresh_with_breadcrumb(
+            vec![MentionCandidate {
+                label: "极长候选名称".repeat(40),
+                address: long_address.clone(),
+                insert_text: format!("@{{{long_address}}}"),
+                preview: "极长的预览文本".repeat(80),
+                category: SymbolCategory::Entity,
+                kind: MentionCandidateKind::Symbol(SymbolCategory::Entity),
+            }],
+            0..6,
+            Some(SharedString::from("角色")),
+        );
+        let (_, window) = cx.add_window_view(|_, _| PickerHost {
+            state,
+            width: px(280.),
+        });
+        window.update(|window, cx| window.render_frame(cx));
+        let popover = window.update(|window, _| window.find("mention-picker-test").bounds());
+        let row = window.update(|window, _| window.find(row_id(0, &long_address)).bounds());
+        let preview = window.update(|window, _| window.find(picker_id("preview")).bounds());
+        let preview_name =
+            window.update(|window, _| window.find(picker_id("preview-name")).bounds());
+        let preview_text =
+            window.update(|window, _| window.find(picker_id("preview-text")).bounds());
+        assert_eq!(popover.size.width, px(280.));
+        assert!(row.right() <= popover.right());
+        assert!(preview.right() <= popover.right());
+        assert!(preview_name.right() <= popover.right());
+        assert!(preview_text.right() <= popover.right());
     }
 }
