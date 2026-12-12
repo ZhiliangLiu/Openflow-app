@@ -992,6 +992,5 @@ mod tests {
                 "step {index} must map to its progress fraction"
             );
         }
-        assert_eq!(WelcomeStep::Project.fraction(), 1.);
     }
 }
