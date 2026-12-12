@@ -2821,10 +2821,14 @@ pub(crate) async fn active_semantic_media_inputs(
 
 impl AppHandle {
     pub async fn active_media_inputs(&self) -> Result<Vec<WorkspacePath>, AppError> {
-        let (workspace, semantic) = self.semantic_workspace()?;
-        let project_id = semantic.manifest().id().as_str().to_owned();
-        let cancel = CancellationToken::new();
-        active_semantic_media_inputs(&workspace, &project_id, &cancel).await
+        let handle = self.clone();
+        self.on_runtime(async move {
+            let (workspace, semantic) = handle.semantic_workspace()?;
+            let project_id = semantic.manifest().id().as_str().to_owned();
+            let cancel = CancellationToken::new();
+            active_semantic_media_inputs(&workspace, &project_id, &cancel).await
+        })
+        .await
     }
 
     pub(crate) async fn resume_semantic_generation_inner(
