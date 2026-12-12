@@ -84,7 +84,7 @@ Each route belongs to one archetype. The archetype decides composition, width, a
 | E Editor | Workspace document area | Body text | E1 |
 | F Canvas | Workspace canvas area, Previz | Artwork | E2 |
 | G Full-screen media viewer | Asset preview, generation result viewing | Media | E2 |
-| H Wizard / onboarding | `welcome`, new project, first run | Current step | E3 first step, E0 subsequent steps |
+| H Wizard / onboarding | `welcome`, new project, first run | Current step | E3 first step; E0 form content on later steps |
 
 ### A Home
 
@@ -184,7 +184,7 @@ Each route belongs to one archetype. The archetype decides composition, width, a
 ```
 
 - Content column is capped at `layout.dialog_lg` 560 on the first step and `layout.reading_width` 720 on later steps. The first step centers the content column and artwork as a group; later steps are left-aligned at the page inset. The first step centers vertically in the body; later steps start at `page_padding_top` (24 under Short). The step toolbar pads its top and bottom by `space.panel_padding`.
-- The first step uses the page canvas directly, with no `Surface` frame: a left-aligned content column beside an uncropped curated `4:3` studio arch that blends into the page canvas at its edges; under Compact the art recedes behind the content (E3). Subsequent steps are E0.
+- The first step uses the page canvas directly, with no `Surface` frame: a left-aligned content column beside an uncropped curated `4:3` studio arch that blends into the page canvas at its edges; under Compact the art recedes behind the content (E3). Later steps keep E0 form content below a fixed 16:9 banner.
 - Each step has exactly one primary action inside the content; `Back` sits in the fixed footer, `Skip` is an Outline button at the top right, and the Welcome step's language dropdown is an Outline control showing the current language. Step count ≤ 4.
 - When the new project is presented as a Dialog `dialog_md`, it also follows "one primary action per step".
 
