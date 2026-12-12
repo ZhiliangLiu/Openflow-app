@@ -191,6 +191,29 @@ struct PaletteEntry {
     disabled_reason: Option<SharedString>,
 }
 
+fn shortcut_keycap(shortcut: Kbd, theme: &AppTheme, cx: &App) -> Kbd {
+    typography(
+        shortcut,
+        TypographyRole::Shortcut,
+        theme.style.default_size,
+        cx,
+    )
+    .text_color(theme.colors.text.secondary)
+    .flex_shrink_0()
+    .px(theme.style.space.control_padding_x)
+    .py(theme.style.border.width)
+    .rounded(theme.style.radius.xs)
+    .border(theme.style.border.width)
+    .border_color(theme.colors.border.subtle)
+    .bg(theme.colors.surface.sunken)
+}
+
+fn footer_label(text: SharedString, theme: &AppTheme, cx: &App) -> Div {
+    typography(div(), TypographyRole::Caption, theme.style.default_size, cx)
+        .text_color(theme.colors.text.muted)
+        .child(text)
+}
+
 impl PaletteEntry {
     fn new(
         section: PaletteSection,
@@ -277,12 +300,17 @@ impl PaletteEntry {
                     .filter(|_| !disabled)
                     .and_then(|action| Kbd::global_binding_for_action(action, window));
                 let label_color = if disabled { Some(muted) } else { None };
+                let icon_color = disabled.then_some(muted);
                 h_flex()
                     .w_full()
                     .min_w_0()
                     .gap_2()
                     .items_center()
-                    .child(Icon::new(icon).size_4().text_color(muted))
+                    .child(
+                        Icon::new(icon)
+                            .size_4()
+                            .when_some(icon_color, |icon, color| icon.text_color(color)),
+                    )
                     .child(
                         v_flex()
                             .flex_1()
@@ -328,14 +356,7 @@ impl PaletteEntry {
                         )
                     })
                     .when_some(shortcut, |row, shortcut| {
-                        row.child(
-                            typography(shortcut, TypographyRole::Shortcut, size, cx)
-                                .text_color(muted)
-                                .flex_shrink_0()
-                                .p_0()
-                                .border_0()
-                                .bg(theme.colors.surface.raised.alpha(0.0)),
-                        )
+                        row.child(shortcut_keycap(shortcut, theme, cx))
                     })
             });
         let item = item.disabled(disabled);
@@ -805,7 +826,7 @@ fn build_entries(app_state: &AppState) -> Vec<PaletteEntry> {
         PaletteEntry::new(
             PaletteSection::Commands,
             t!("command.item.toggle_left_panel").into_owned(),
-            concept(Concept::Sidebar),
+            concept(Concept::LeftPanel),
             PaletteCommand::ToggleLeftPanel,
         )
         .aliases([
@@ -821,7 +842,7 @@ fn build_entries(app_state: &AppState) -> Vec<PaletteEntry> {
         PaletteEntry::new(
             PaletteSection::Commands,
             t!("command.item.toggle_right_panel").into_owned(),
-            concept(Concept::Sidebar),
+            concept(Concept::RightPanel),
             PaletteCommand::ToggleRightPanel,
         )
         .aliases([
@@ -851,7 +872,7 @@ fn build_entries(app_state: &AppState) -> Vec<PaletteEntry> {
         PaletteEntry::new(
             PaletteSection::Commands,
             t!("workspace.inspector.open_command").into_owned(),
-            concept(Concept::Projects),
+            concept(Concept::Inspector),
             PaletteCommand::OpenInspector,
         )
         .aliases(["inspector", "entity", "properties", "检查器", "属性"]),
@@ -1100,9 +1121,6 @@ impl Render for CommandPalette {
         let theme = cx.global::<AppTheme>();
         let size = theme.style.default_size;
         let muted = theme.colors.text.muted;
-        let footer_width = theme.style.border.width;
-        let footer_border = theme.colors.border.subtle;
-        let footer_background = theme.colors.surface.sunken;
         let query = self.command.read(cx).query(cx);
         let mode = parse_query(&query).0;
         let project = self.app_state.read(cx).project();
@@ -1155,7 +1173,7 @@ impl Render for CommandPalette {
             .unzip();
         let palette = cx.weak_entity();
         let command = Command::new(&self.command)
-            .large()
+            .with_size(theme.style.default_size)
             .filterable(false)
             .bordered(false)
             .max_h(px(380.0))
@@ -1191,30 +1209,77 @@ impl Render for CommandPalette {
                     .child(empty_message.clone())
             })
             .footer(move |_, _, cx| {
+                let theme = cx.global::<AppTheme>();
                 h_flex()
                     .w_full()
                     .px_3()
                     .py_2()
-                    .border_t(footer_width)
-                    .border_color(footer_border)
-                    .bg(footer_background)
-                    .gap_2()
+                    .mt(theme.style.space.control_gap)
+                    .border_t(theme.style.border.width)
+                    .border_color(theme.colors.border.subtle)
+                    .bg(theme.colors.surface.sunken)
+                    .gap_3()
                     .flex_wrap()
                     .justify_between()
                     .child(
-                        typography(div(), TypographyRole::Caption, size, cx)
-                            .text_color(muted)
-                            .child(t!("command.footer.hints")),
+                        h_flex()
+                            .items_center()
+                            .gap_3()
+                            .flex_wrap()
+                            .child(
+                                h_flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(shortcut_keycap(Kbd::label("↑↓"), theme, cx))
+                                    .child(footer_label(
+                                        t!("command.footer.select").into_owned().into(),
+                                        theme,
+                                        cx,
+                                    )),
+                            )
+                            .child(
+                                h_flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(shortcut_keycap(Kbd::label("↵"), theme, cx))
+                                    .child(footer_label(
+                                        t!("command.footer.open").into_owned().into(),
+                                        theme,
+                                        cx,
+                                    )),
+                            )
+                            .child(
+                                h_flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(shortcut_keycap(Kbd::label("Esc"), theme, cx))
+                                    .child(footer_label(
+                                        t!("command.footer.close").into_owned().into(),
+                                        theme,
+                                        cx,
+                                    )),
+                            ),
                     )
                     .when_some(truncated_file_count, |footer, count| {
-                        footer.child(
-                            typography(div(), TypographyRole::Caption, size, cx)
-                                .text_color(muted)
-                                .child(t!("command.files.truncated", count = count)),
-                        )
+                        footer.child(footer_label(
+                            t!("command.files.truncated", count = count)
+                                .into_owned()
+                                .into(),
+                            theme,
+                            cx,
+                        ))
                     })
             });
-        let command = groups.into_iter().fold(command, Command::group);
+        let command = groups
+            .into_iter()
+            .enumerate()
+            .fold(command, |command, (index, group)| {
+                if index == 0 {
+                    command.group(group)
+                } else {
+                    command.separator().group(group)
+                }
+            });
         let edge = theme.style.layout.overlay_edge_margin;
         div()
             .absolute()

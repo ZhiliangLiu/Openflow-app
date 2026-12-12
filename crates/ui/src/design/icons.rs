@@ -51,6 +51,9 @@ pub enum Concept {
     Personalization,
     About,
     Sidebar,
+    LeftPanel,
+    RightPanel,
+    Inspector,
     Focus,
     AutoArrange,
     SnapToGrid,
@@ -103,6 +106,9 @@ pub fn concept(concept: Concept) -> IconName {
         Concept::Personalization => IconName::UserPen,
         Concept::About => IconName::Info,
         Concept::Sidebar => IconName::PanelLeft,
+        Concept::LeftPanel => IconName::PanelLeftOpen,
+        Concept::RightPanel => IconName::PanelRight,
+        Concept::Inspector => IconName::Inspector,
         Concept::Focus => IconName::Focus,
         Concept::AutoArrange => IconName::LayoutGrid,
         Concept::SnapToGrid => IconName::Magnet,
@@ -185,6 +191,9 @@ mod tests {
         assert_eq!(concept(Concept::Personalization), IconName::UserPen);
         assert_eq!(concept(Concept::About), IconName::Info);
         assert_eq!(concept(Concept::Sidebar), IconName::PanelLeft);
+        assert_eq!(concept(Concept::LeftPanel), IconName::PanelLeftOpen);
+        assert_eq!(concept(Concept::RightPanel), IconName::PanelRight);
+        assert_eq!(concept(Concept::Inspector), IconName::Inspector);
         assert_eq!(concept(Concept::Focus), IconName::Focus);
         assert_eq!(concept(Concept::AutoArrange), IconName::LayoutGrid);
         assert_eq!(concept(Concept::SnapToGrid), IconName::Magnet);
@@ -205,6 +214,22 @@ mod tests {
             IconName::Repeat,
             IconName::Volume2,
             IconName::VolumeX,
+        ] {
+            let path = icon.path();
+            assert!(
+                matches!(AppAssets.load(&path), Ok(Some(bytes)) if !bytes.is_empty()),
+                "{path}"
+            );
+        }
+    }
+
+    #[test]
+    fn app_assets_serve_the_panel_and_inspector_icons() {
+        for icon in [
+            concept(Concept::Sidebar),
+            concept(Concept::LeftPanel),
+            concept(Concept::RightPanel),
+            concept(Concept::Inspector),
         ] {
             let path = icon.path();
             assert!(
