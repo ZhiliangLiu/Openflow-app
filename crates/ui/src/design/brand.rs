@@ -379,6 +379,8 @@ fn watermark_paths(bounds: Bounds<Pixels>, mode: ResolvedMode) -> WatermarkPaths
 
 #[cfg(test)]
 mod tests {
+    extern crate gpui_kit as gpui;
+
     use super::{
         Bounds, CoverArt, SharedString, StatusBadge, cover_fallback_seed, cover_seed, point, px,
         watermark_opacity, watermark_paths,
@@ -386,8 +388,8 @@ mod tests {
     use crate::design::status::StatusTone;
     use gpui::test::TestWindowExt as _;
     use gpui::{
-        App, Background, Context, ImageCacheError, ImageSource, IntoElement, Render,
-        TestAppContext, Window, div,
+        App, Background, Context, ImageCacheError, ImageSource, IntoElement, ParentElement as _,
+        Render, Styled as _, TestAppContext, Window, div,
     };
     use gpui_kit::Size as Dimensions;
     use std::collections::HashSet;
