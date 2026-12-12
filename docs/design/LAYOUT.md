@@ -119,7 +119,7 @@ Each route belongs to one archetype. The archetype decides composition, width, a
 ```
 
 - Content max width **NEW** `layout.browse_max_width` 1440, centered at Wide and above.
-- The folder column shows when the content area width ≥ 900 (`home/assets.rs:442-444`); the details column shows as a split when there is a selection and the content area width ≥ 1100, and at narrower widths appears as a right-side overlay (`Elevation::Popover`, dismissed with Esc or by clicking empty grid space).
+- The folder column shows when the content area width ≥ 900 (`home/assets.rs:442-444`); the details column shows as a split when there is a selection and the content area width ≥ 1100, and at narrower widths appears as a right-side overlay (`Elevation::Panel`, dismissed with Esc or by clicking empty grid space).
 - Grid and list rules are in [Interaction Guidelines · Lists, Tables, and Cards](UX_GUIDELINES.md#lists-tables-and-cards) and [Media Presentation · Views and Density](MEDIA.md#views-and-density).
 
 ### C Detail
@@ -264,7 +264,7 @@ Controls in the same toolbar group share a height (the `button_height` row of th
 - Double-clicking the divider restores the default width.
 - Continuous updates during dragging; one write to persistence on release (the same 500 ms debounce as window geometry, `root.rs:683-688`).
 - When space runs short, the main area always keeps at least 420. With the assistant in the right panel, follow the existing order: collapse the right panel first, then squeeze the left panel to its minimum width (`fit_side_panels` in `workspace.rs`); with Inspector in the right panel, keep the Inspector's 320 and collapse the left panel first instead, because the object being edited matters more than a browse list. See [User experience and interaction flow](../architecture/modules/project-model.md#user-experience-and-interaction-flows) for the concrete result at 960×700. When space returns, panels collapsed because of insufficient space are restored automatically; panels the user collapsed manually do not reopen automatically.
-- Under Compact, manually opening a panel that was collapsed to yield: the panel appears as an overlay above the main area (`Elevation::Popover`, without pushing the main area), and is dismissed by clicking the main area or pressing Esc.
+- Under Compact, manually opening a panel that was collapsed to yield: the panel appears as an overlay above the main area (`Elevation::Panel`, without pushing the main area), and is dismissed by clicking the main area or pressing Esc.
 - Dividers are not in the Tab order; keyboard users restore the default through the command palette command "Reset panel widths".
 
 ## Scrolling and Sticky Elements

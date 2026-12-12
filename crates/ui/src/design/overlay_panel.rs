@@ -283,7 +283,7 @@ impl RenderOnce for OverlayPanel {
                                     .gap(control_gap)
                                     .child(
                                         typography(
-                                            div().min_w_0(),
+                                            div().min_w_0().truncate(),
                                             TypographyRole::PanelTitle,
                                             size,
                                             cx,

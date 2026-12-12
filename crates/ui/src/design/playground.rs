@@ -39,7 +39,7 @@ use super::{
     FeatureRow, Field, FieldRow, FilterBar, FloatingToolbar, FormActions, FormSection,
     GenerativeArt, HeroHeader, HeroHeaderVariant, HoldToConfirmButton, HorizontalScroller,
     IconButton, IconButtonVariant, InlineAlert, MentionCandidate, MentionPicker, MentionState,
-    MultiStateButton, NavItem, NavSection, OverlayPanel, ReferenceDetailsContent,
+    MultiStateButton, NavItem, NavSection, OverlayHeader, OverlayPanel, ReferenceDetailsContent,
     ReferenceDetailsPanel, ReferenceEditChoice, ReferenceEditCursor, ReferenceEditField,
     ReferenceEditOptions, RollingMode, RollingNumber, Row, ScrollRegion, SearchField,
     SectionHeader, SegmentedControl, SegmentedItem, SelectionBar, SettingRow, SimpleTable,
@@ -658,6 +658,23 @@ impl OverlaySideKind {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OverlayHeaderMode {
+    Close,
+    Title,
+    None,
+}
+
+impl OverlayHeaderMode {
+    fn header(self) -> OverlayHeader {
+        match self {
+            Self::Close => OverlayHeader::Close,
+            Self::Title => OverlayHeader::Title(SharedString::from("Overlay panel")),
+            Self::None => OverlayHeader::None,
+        }
+    }
+}
+
 struct PlaygroundProps {
     size: Size,
     disabled: bool,
@@ -737,6 +754,8 @@ struct PlaygroundProps {
     overlay_present: bool,
     overlay_side: OverlaySideKind,
     overlay_width: usize,
+    overlay_header: OverlayHeaderMode,
+    overlay_elevated: bool,
     media_state: MediaStateKind,
     media_fit: MediaFit,
     media_backdrop: MediaBackdrop,
@@ -834,6 +853,8 @@ impl Default for PlaygroundProps {
             overlay_present: true,
             overlay_side: OverlaySideKind::Left,
             overlay_width: 300,
+            overlay_header: OverlayHeaderMode::Close,
+            overlay_elevated: false,
             media_state: MediaStateKind::Loading,
             media_fit: MediaFit::Contain,
             media_backdrop: MediaBackdrop::Checker,
@@ -2676,6 +2697,19 @@ impl ComponentGalleryView {
                 let panel = OverlayPanel::new("demo-overlay-panel", p.overlay_side.side())
                     .width(px(p.overlay_width as f32))
                     .present(p.overlay_present)
+                    .header(p.overlay_header.header())
+                    .header_meta(format!("{} px", p.overlay_width))
+                    .header_trailing(
+                        action_button("overlay-panel-trailing", true, cx)
+                            .small()
+                            .label("Action")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.props.last_event =
+                                    SharedString::from("OverlayPanel trailing action");
+                                cx.notify();
+                            })),
+                    )
+                    .elevated(p.overlay_elevated)
                     .focus_handle(self.overlay_focus.clone())
                     .on_dismiss(move |_, cx| {
                         if let Some(view) = view.upgrade() {
@@ -3740,6 +3774,18 @@ impl ComponentGalleryView {
                     },
                 ),
                 self.prop_row(
+                    "Header",
+                    SegmentedControl::new("prop-ov-header", p.overlay_header)
+                        .small()
+                        .item(SegmentedItem::text(OverlayHeaderMode::Close, "Close"))
+                        .item(SegmentedItem::text(OverlayHeaderMode::Title, "Title"))
+                        .item(SegmentedItem::text(OverlayHeaderMode::None, "None"))
+                        .on_change(cx.listener(|this, value: &OverlayHeaderMode, _, cx| {
+                            this.props.overlay_header = *value;
+                            cx.notify();
+                        })),
+                ),
+                self.prop_row(
                     "Side",
                     SegmentedControl::new("prop-ov-side", p.overlay_side)
                         .small()
@@ -3761,6 +3807,15 @@ impl ComponentGalleryView {
                             this.props.overlay_width = *value;
                             cx.notify();
                         })),
+                ),
+                self.bool_control_row(
+                    "Elevated",
+                    "prop-ov-elevated",
+                    p.overlay_elevated,
+                    cx,
+                    |p, v| {
+                        p.overlay_elevated = v;
+                    },
                 ),
             ],
             StoryId::MediaFrame => vec![
@@ -4373,6 +4428,23 @@ mod tests {
                 gallery.update(cx, |this, cx| {
                     this.select_story(super::StoryId::OverlayPanel, cx);
                     this.props.overlay_present = present;
+                    cx.notify();
+                });
+                window.draw(cx).clear(cx);
+            });
+        }
+
+        for (header, elevated) in [
+            (super::OverlayHeaderMode::Close, false),
+            (super::OverlayHeaderMode::Title, false),
+            (super::OverlayHeaderMode::Title, true),
+            (super::OverlayHeaderMode::None, false),
+        ] {
+            window.update(|window, cx| {
+                gallery.update(cx, |this, cx| {
+                    this.select_story(super::StoryId::OverlayPanel, cx);
+                    this.props.overlay_header = header;
+                    this.props.overlay_elevated = elevated;
                     cx.notify();
                 });
                 window.draw(cx).clear(cx);
