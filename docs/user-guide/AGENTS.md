@@ -56,6 +56,8 @@ As soon as any stubbed or restricted feature ships, remove the limitation note a
 
 ## Screenshot Workflow and Placeholder Format
 
+The complete 40-group bilingual capture list, current `ui_snapshot` routes/overlays, per-route window heights and the copy/verify steps live in [SCREENSHOT_CHECKLIST.md](SCREENSHOT_CHECKLIST.md). Regenerate the full set after the final UI build/test pass, not from an intermediate branch.
+
 Do **not** write broken Markdown image links (`![](...)`) for screenshots that do not exist on disk yet. Until a PNG is captured and committed, insert the exact standardized placeholder blockquote below at the target location:
 
 ```markdown
