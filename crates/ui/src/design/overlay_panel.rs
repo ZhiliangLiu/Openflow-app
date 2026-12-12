@@ -1,23 +1,45 @@
-use std::rc::Rc;
+use std::{cell::Cell, collections::HashMap, rc::Rc};
 
-use gpui_kit::base::motion::Presence;
-use gpui_kit::base::{FocusTrapElement as _, Side, StyledExt as _, v_flex};
+use gpui_kit::base::{ElementExt as _, FocusTrapElement as _, Side, StyledExt as _, v_flex};
 use gpui_kit::component::h_flex;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    AnyElement, App, Bounds, Element, ElementId, FocusHandle, GlobalElementId, InspectorElementId,
-    InteractiveElement as _, IntoElement, KeyDownEvent, LayoutId, MouseButton, MouseDownEvent,
-    ParentElement, Pixels, Position, RenderOnce, SharedString, Style, StyleRefinement, Styled,
-    TestSupportExt as _, Window, div, px, relative,
+    AnyElement, App, Bounds, Element, ElementId, EntityId, FocusHandle, Global, GlobalElementId,
+    InspectorElementId, InteractiveElement as _, IntoElement, KeyDownEvent, LayoutId, MouseButton,
+    MouseDownEvent, ParentElement, Pixels, Position, RenderOnce, SharedString, Style,
+    StyleRefinement, Styled, TestSupportExt as _, Window, WindowId, div, px, relative,
 };
 use rust_i18n::t;
 use theme::{AppTheme, Elevation};
 
 use super::icon_button;
 use super::icons::{Concept, concept};
-use crate::motion::{MotionChannel, MotionDuration, MotionEasing, transition_policy};
+use crate::motion::{MotionChannel, transition_asymmetric};
 
 type DismissHandler = Rc<dyn Fn(&mut Window, &mut App)>;
+
+#[derive(Default)]
+struct RightDetailOwners(HashMap<WindowId, (EntityId, DismissHandler)>);
+
+impl Global for RightDetailOwners {}
+
+pub(crate) fn claim_right_details(
+    owner: EntityId,
+    dismiss_previous: impl Fn(&mut Window, &mut App) + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let windows = cx.windows();
+    let owners = &mut cx.default_global::<RightDetailOwners>().0;
+    owners.retain(|id, _| windows.iter().any(|window| window.window_id() == *id));
+    let previous = owners.insert(
+        window.window_handle().window_id(),
+        (owner, Rc::new(dismiss_previous)),
+    );
+    if let Some((previous_owner, dismiss)) = previous && previous_owner != owner {
+        dismiss(window, cx);
+    }
+}
 
 #[derive(IntoElement)]
 pub struct OverlayPanel {
@@ -28,6 +50,7 @@ pub struct OverlayPanel {
     focus: Option<FocusHandle>,
     restore: Option<FocusHandle>,
     on_dismiss: Option<DismissHandler>,
+    on_exited: Option<DismissHandler>,
     style: StyleRefinement,
     children: Vec<AnyElement>,
 }
@@ -42,6 +65,7 @@ impl OverlayPanel {
             focus: None,
             restore: None,
             on_dismiss: None,
+            on_exited: None,
             style: StyleRefinement::default(),
             children: Vec::new(),
         }
@@ -69,6 +93,11 @@ impl OverlayPanel {
 
     pub fn on_dismiss(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.on_dismiss = Some(Rc::new(handler));
+        self
+    }
+
+    pub(crate) fn on_exited(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_exited = Some(Rc::new(handler));
         self
     }
 }
@@ -107,20 +136,45 @@ impl RenderOnce for OverlayPanel {
         let focus = self.focus;
         let restore = self.restore;
         let on_dismiss = self.on_dismiss;
-        let sample = Presence::new(("overlay-panel", id.clone()), present)
-            .transition(transition_policy(
-                MotionDuration::Normal,
-                MotionEasing::Enter,
-                MotionChannel::Spatial,
-                cx,
-            ))
-            .sample(window, cx);
-        if !sample.should_render() {
-            return div().id(id).into_any_element();
+        let motion_id = ElementId::from((ElementId::Name(id.clone()), "overlay-panel"));
+        let opacity_id = ElementId::from((motion_id.clone(), "opacity"));
+        let offset_id = ElementId::from((motion_id.clone(), "offset"));
+        let mounted = window.use_keyed_state((motion_id, "mounted"), cx, |_, _| Cell::new(false));
+        if !mounted.read(cx).replace(true) && present {
+            transition_asymmetric(opacity_id.clone(), false, MotionChannel::Opacity, window, cx);
+            transition_asymmetric(offset_id.clone(), false, MotionChannel::Spatial, window, cx);
+        }
+        let progress = transition_asymmetric(
+            opacity_id,
+            present,
+            MotionChannel::Opacity,
+            window,
+            cx,
+        );
+        let spatial = transition_asymmetric(
+            offset_id,
+            present,
+            MotionChannel::Spatial,
+            window,
+            cx,
+        );
+        if !present && progress <= 0. && spatial <= 0. {
+            return div()
+                .id(id)
+                .when_some(self.on_exited, |panel, handler| {
+                    panel.on_prepaint(move |_, window, cx| {
+                        let handler = handler.clone();
+                        window.defer(cx, move |window, cx| handler(window, cx));
+                    })
+                })
+                .into_any_element();
         }
         let theme = cx.global::<AppTheme>();
-        let progress = sample.progress.clamp(0., 1.);
-        let offset = theme.style.motion.distance_medium * (1. - progress);
+        let offset = if cx.reduce_motion() {
+            px(0.)
+        } else {
+            theme.style.motion.distance_medium * (1. - spatial)
+        };
         let key_dismiss = on_dismiss.clone();
         let key_restore = restore.clone();
         let click_dismiss = on_dismiss.clone();
@@ -171,6 +225,7 @@ impl RenderOnce for OverlayPanel {
                 )
             })
             .children(self.children)
+            .when(!present, |panel| panel.child(div().absolute().inset_0().occlude()))
             .when(present, |panel| {
                 panel.child(PanelDismissArea {
                     handler: click_dismiss,
@@ -287,7 +342,7 @@ mod tests {
     };
     use theme::{ThemePreference, ThemeRegistry};
 
-    use super::OverlayPanel;
+    use super::{OverlayPanel, claim_right_details};
 
     struct Harness {
         trigger: FocusHandle,
@@ -388,6 +443,26 @@ mod tests {
             window.render_frame(cx);
             window.click("overlay-trigger", cx);
             assert!(trigger.is_focused(window));
+        });
+        assert_eq!(dismissed.get(), 1);
+    }
+
+    #[gpui_kit::test]
+    fn claiming_right_details_dismisses_the_previous_panel(cx: &mut TestAppContext) {
+        let (window, _, _, _) = open_panel(cx);
+        let dismissed = Rc::new(Cell::new(0));
+        window.update(|window, cx| {
+            let first = cx.new(|_| ());
+            let second = cx.new(|_| ());
+            let count = dismissed.clone();
+            claim_right_details(
+                first.entity_id(),
+                move |_, _| count.set(count.get() + 1),
+                window,
+                cx,
+            );
+            claim_right_details(second.entity_id(), |_, _| {}, window, cx);
+            claim_right_details(second.entity_id(), |_, _| {}, window, cx);
         });
         assert_eq!(dismissed.get(), 1);
     }
