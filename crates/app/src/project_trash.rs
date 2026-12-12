@@ -230,10 +230,16 @@ impl TrashReport {
 }
 
 #[derive(Clone, Debug)]
+enum MediaTrashExpectation {
+    Revision(FileRevision),
+    Listing(FileInfo),
+}
+
+#[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct MediaTrashCandidate {
     path: WorkspacePath,
-    expected: FileRevision,
+    expected: MediaTrashExpectation,
     reason: TrashReason,
     symbol: Option<String>,
     candidate: Option<String>,
@@ -243,7 +249,17 @@ impl MediaTrashCandidate {
     pub fn new(path: WorkspacePath, expected: FileRevision, reason: TrashReason) -> Self {
         Self {
             path,
-            expected,
+            expected: MediaTrashExpectation::Revision(expected),
+            reason,
+            symbol: None,
+            candidate: None,
+        }
+    }
+
+    pub fn from_listing(info: FileInfo, reason: TrashReason) -> Self {
+        Self {
+            path: info.path().clone(),
+            expected: MediaTrashExpectation::Listing(info),
             reason,
             symbol: None,
             candidate: None,
@@ -264,12 +280,19 @@ impl MediaTrashCandidate {
         &self.path
     }
 
-    pub fn expected(&self) -> &FileRevision {
-        &self.expected
+    pub fn expected(&self) -> Option<&FileRevision> {
+        match &self.expected {
+            MediaTrashExpectation::Revision(revision) => Some(revision),
+            MediaTrashExpectation::Listing(_) => None,
+        }
     }
 
     pub fn reason(&self) -> TrashReason {
         self.reason
+    }
+
+    fn expectation(&self) -> &MediaTrashExpectation {
+        &self.expected
     }
 }
 
@@ -627,25 +650,47 @@ impl AppHandle {
                 retained.push(path.clone());
                 continue;
             }
-            let content = match workspace
-                .read_checked(path, candidate.expected(), &cancel)
-                .await
-            {
-                Ok(content) => content,
+            let digest = match candidate.expectation() {
+                MediaTrashExpectation::Revision(revision) => {
+                    workspace
+                        .digest_file_checked(path, Some(revision), &cancel)
+                        .await
+                }
+                MediaTrashExpectation::Listing(info) => match workspace.stat(path).await {
+                    Ok(Some(current)) if info.matches(&current) => {
+                        match workspace.digest_file_checked(path, None, &cancel).await {
+                            Ok(digest) if info.matches_metadata(digest.metadata_before()) => {
+                                Ok(digest)
+                            }
+                            Ok(_) => Err(WorkspaceError::Conflict),
+                            Err(error) => Err(error),
+                        }
+                    }
+                    Ok(Some(_)) => Err(WorkspaceError::Conflict),
+                    Ok(None) => Err(WorkspaceError::NotFound),
+                    Err(WorkspaceError::NotFound) => Err(WorkspaceError::NotFound),
+                    Err(error) => Err(error),
+                },
+            };
+            let digest = match digest {
+                Ok(digest) => digest,
                 Err(WorkspaceError::NotFound) => return Err(app_error("app.not_found")),
-                Err(WorkspaceError::Conflict) => {
+                Err(WorkspaceError::Conflict | WorkspaceError::FileChanged) => {
                     return Err(app_error("project_model.revision_conflict"));
                 }
                 Err(WorkspaceError::Cancelled) => return Err(app_error("app.cancelled")),
                 Err(error) => return Err(error.into()),
             };
-            let (bytes, revision) = content.into_parts();
+            let revision = digest
+                .revision()
+                .cloned()
+                .ok_or_else(|| app_error("app.semantic_transaction_invalid"))?;
             let id = TrashId::new();
             let entry = TrashEntry {
                 id: id.clone(),
                 original_path: path.clone(),
-                blake3: blake3::hash(&bytes).to_hex().to_string(),
-                size: bytes.len() as u64,
+                blake3: digest.blake3().to_owned(),
+                size: digest.size(),
                 reason: candidate.reason(),
                 removed_at: Utc::now(),
                 symbol: candidate.symbol.clone(),

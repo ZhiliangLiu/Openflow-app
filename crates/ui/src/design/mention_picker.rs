@@ -82,6 +82,17 @@ impl MentionCandidate {
             },
         }
     }
+
+    pub(crate) fn symbol_fixture(label: &str, address: &str) -> Self {
+        Self {
+            label: label.to_owned(),
+            address: address.to_owned(),
+            insert_text: format!("@{{{address}}}"),
+            preview: String::new(),
+            category: SymbolCategory::Entity,
+            kind: MentionCandidateKind::Symbol(SymbolCategory::Entity),
+        }
+    }
 }
 
 impl MentionCandidate {

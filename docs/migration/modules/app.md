@@ -149,7 +149,7 @@ Each legacy route or desktop entry maps to one `AppHandle` method or `PlatformPo
 | `workspaces/clone` | `clone_project(request) -> TaskHandle<ProjectSummary>` | Obtain the package through `WebClient::download` (HTTPS, 512 MiB, 300 seconds), then validate and publish per [Project file operations](#project-file-operations); the deadline and cancellation follow the task |
 | `files/list`, `read`, `write`, `rename`, `remove` | `list_project_entries`, `read_project_file`, the canvas save chain, `rename_project_entry`, `delete_project_entry` | Writes go only through the save chain and `workspace`; writing a non-canvas file must carry a content revision |
 | `files/copy`, `mkdir` | `copy_project_entry(source, target)`, `create_project_directory(path)` | Protect the project root; report already published content when a copy partially fails |
-| `files/link`, `files/stream` | `project_file_source(path) -> ProjectFileSource` | No signed links or HTTP; returns a validated read-only source (canonical path, size, MIME) that the view reads directly |
+| `files/link`, `files/stream` | `project_file_source(path) -> ProjectFileSource`, `project_file_revision(path)` | No signed links or HTTP; returns a validated read-only source (canonical path, file identity, size, modification time, MIME) that the view reads directly. The source carries the cached content revision when the project already recorded it; `project_file_revision` resolves the revision on demand and reuses the metadata and content cache instead of hashing unchanged files again. A trash request built from the source compares the listed identity before the move and streams the file through the revision and BLAKE3 digests instead of sending the media bytes to the view |
 | `files/export` | `export_project(target) -> TaskHandle<ProjectExport>` | Executed by `workspace`'s project export ZIP; the target `SaveTarget` comes from `Dialogs::select_save_file` and authorizes exactly one write |
 | `files/reveal` | `reveal_project_entry(path)`, `FileManager::reveal` | Validate that the path is inside the project, then hand it to the platform port |
 | `files/importImage` | `import_chat_image(url) -> ImportedImage` | Through `WebClient::download` (20 MiB, 30 seconds); detect the format by magic number and reject SVG; write to `assets/chatImages` through `workspace` under the SHA-256 of the URL |
@@ -536,6 +536,7 @@ impl AppHandle {
     pub async fn copy_project_entry(&self, source: &WorkspacePath, target: &WorkspacePath) -> Result<(), AppError>;
     pub async fn create_project_directory(&self, path: &WorkspacePath) -> Result<(), AppError>;
     pub async fn project_file_source(&self, path: &WorkspacePath) -> Result<ProjectFileSource, AppError>;
+    pub async fn project_file_revision(&self, path: &WorkspacePath) -> Result<Option<FileRevision>, AppError>;
     pub async fn reveal_project_entry(&self, path: &WorkspacePath) -> Result<(), AppError>;
     pub async fn import_chat_image(&self, url: &str) -> Result<ImportedImage, AppError>;
     pub async fn save_project_file_as(&self, path: &WorkspacePath, target: SaveTarget) -> Result<(), AppError>;

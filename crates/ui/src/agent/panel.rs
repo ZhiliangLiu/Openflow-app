@@ -42,13 +42,6 @@ struct LastMessage {
     selection: Option<app::ModelSelection>,
 }
 
-#[derive(Clone)]
-struct PendingPrompt {
-    text: String,
-    mentions: Vec<PendingMention>,
-    selection: Option<app::ModelSelection>,
-}
-
 #[derive(Clone, Debug)]
 pub struct LocateMention(app::AgentMention);
 
@@ -82,7 +75,7 @@ pub struct AgentPanel {
     templates_task: Option<Task<()>>,
     templates: Vec<app::TemplateEntry>,
     last_message: Option<LastMessage>,
-    pending_prompt: Option<PendingPrompt>,
+    pending_prompt: Option<LastMessage>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -125,9 +118,12 @@ impl AgentPanel {
                 |this, _, event: &AppStateEvent, cx| match event {
                     AppStateEvent::ProjectChanged => {
                         this.pending_prompt = None;
+                        this.last_message = None;
                         this.templates.clear();
-                        this.composer
-                            .update(cx, |composer, cx| composer.set_templates(Vec::new(), cx));
+                        this.composer.update(cx, |composer, cx| {
+                            composer.set_templates(Vec::new(), cx);
+                            composer.clear_pending_mentions(cx);
+                        });
                         this.open_session(cx);
                         this.load_templates(cx);
                     }
@@ -297,9 +293,9 @@ impl AgentPanel {
                     load.await;
                     if let Err(error) = this.update(cx, |panel, cx| {
                         if panel.generation == generation
-                            && let Some(prompt) = panel.pending_prompt.take()
+                            && let Some(pending) = panel.pending_prompt.take()
                         {
-                            panel.send(prompt.text, prompt.mentions, prompt.selection, cx);
+                            panel.send(pending.text, pending.mentions, pending.selection, cx);
                         }
                     }) {
                         logging::warn!(
@@ -583,7 +579,7 @@ impl AgentPanel {
             return;
         }
         let Some(session) = self.session.clone() else {
-            self.pending_prompt = Some(PendingPrompt {
+            self.pending_prompt = Some(LastMessage {
                 text,
                 mentions,
                 selection,

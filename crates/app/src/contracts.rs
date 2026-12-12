@@ -4,7 +4,7 @@ use std::future::{Future, poll_fn};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -66,8 +66,8 @@ pub use types::{
     StageCode, TaskId, TaskProgress,
 };
 pub use workspace::{
-    BlobId, CheckpointSummary as CommitSummary, CommitId, EntryType, ExportSummary, FileRevision,
-    RepositoryAuthor, RepositoryCommit, SettingsRevision, WorkspacePath,
+    BlobId, CheckpointSummary as CommitSummary, CommitId, EntryType, ExportSummary, FileIdentity,
+    FileInfo, FileRevision, RepositoryAuthor, RepositoryCommit, SettingsRevision, WorkspacePath,
 };
 
 use crate::project_history::RepositoryStatus;
@@ -86,9 +86,10 @@ pub use crate::semantic::{
     SemanticRelinkScope,
 };
 pub use crate::semantic_canvas::{
-    SemanticCanvasCopyReceipt, SemanticCanvasCreation, SemanticCanvasEdit, SemanticCanvasMount,
-    SemanticCanvasPaste, SemanticCanvasReceipt, SemanticCanvasView, SemanticEntityMountReceipt,
-    SemanticInputBindingRequest, SemanticInputRemoval, SemanticMediaImport,
+    MOUNT_ROW_STEP, SemanticCanvasCopyReceipt, SemanticCanvasCreation, SemanticCanvasEdit,
+    SemanticCanvasMount, SemanticCanvasPaste, SemanticCanvasReceipt, SemanticCanvasView,
+    SemanticEntityMountReceipt, SemanticImageDrop, SemanticImageDropReceipt,
+    SemanticImagePlacement, SemanticInputBindingRequest, SemanticInputRemoval, SemanticMediaImport,
     SemanticMediaImportReceipt, SemanticMediaMount,
 };
 pub use crate::semantic_recipe::{
@@ -144,6 +145,7 @@ pub struct AppConfig {
     pub(crate) data_directory: PathBuf,
     pub(crate) installation_directory: PathBuf,
     pub(crate) user_directory: Option<PathBuf>,
+    pub(crate) lock_directory: Option<PathBuf>,
     pub(crate) log_config: LogConfig,
     pub(crate) runtime: Option<tokio::runtime::Handle>,
     pub(crate) credential_store: Option<Arc<dyn CredentialStore>>,
@@ -161,6 +163,7 @@ impl AppConfig {
             data_directory,
             installation_directory,
             user_directory: None,
+            lock_directory: None,
             log_config,
             runtime: None,
             credential_store: None,
@@ -171,6 +174,11 @@ impl AppConfig {
 
     pub fn with_user_directory(mut self, directory: PathBuf) -> Self {
         self.user_directory = Some(directory);
+        self
+    }
+
+    pub fn with_lock_directory(mut self, directory: PathBuf) -> Self {
+        self.lock_directory = Some(directory);
         self
     }
 
@@ -1537,9 +1545,9 @@ impl ProjectEntry {
 pub struct ProjectFileSource {
     pub(crate) path: WorkspacePath,
     pub(crate) absolute_path: PathBuf,
-    pub(crate) size: u64,
-    pub(crate) modified_ms: u64,
+    pub(crate) info: FileInfo,
     pub(crate) mime_type: String,
+    pub(crate) revision: Option<FileRevision>,
 }
 
 impl ProjectFileSource {
@@ -1551,16 +1559,28 @@ impl ProjectFileSource {
         &self.absolute_path
     }
 
+    pub fn info(&self) -> &FileInfo {
+        &self.info
+    }
+
     pub fn size(&self) -> u64 {
-        self.size
+        self.info.size()
     }
 
     pub fn modified_ms(&self) -> u64 {
-        self.modified_ms
+        self.info
+            .modified()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map(|duration| duration.as_millis() as u64)
+            .unwrap_or_default()
     }
 
     pub fn mime_type(&self) -> &str {
         &self.mime_type
+    }
+
+    pub fn revision(&self) -> Option<&FileRevision> {
+        self.revision.as_ref()
     }
 }
 

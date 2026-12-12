@@ -56,9 +56,9 @@ pub use hold_confirm::HoldToConfirmButton;
 pub use icon_button::{IconButton, IconButtonVariant};
 pub use inline_alert::InlineAlert;
 pub use mention_picker::{
-    MentionAcceptance, MentionCandidate, MentionCandidateKind, MentionCompletion, MentionPicker,
-    MentionState, ReferenceChip, apply_mention, category_name, completion, diagnostic_key,
-    diagnostic_message, insert_reference, reference_addresses, reference_catalog,
+    MENTION_WINDOW, MentionAcceptance, MentionCandidate, MentionCandidateKind, MentionCompletion,
+    MentionPicker, MentionState, ReferenceChip, apply_mention, category_name, completion,
+    diagnostic_key, diagnostic_message, insert_reference, reference_addresses, reference_catalog,
     reference_catalog_for, reference_category, reference_chips, reference_preview,
     reference_source_address,
 };

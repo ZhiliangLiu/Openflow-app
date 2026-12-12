@@ -16,9 +16,10 @@ use theme::{AppTheme, FocusRingPlacement, TypographyRole};
 
 use crate::design::icons::{Concept, concept};
 use crate::design::{
-    ActionState, MentionAcceptance, MentionCandidate, MentionCandidateKind, MentionPicker,
-    MentionState, MultiStateButton, action_button, apply_mention, check_menu_item, completion,
-    icon_button, insert_reference, reference_addresses, reference_catalog_for, typography,
+    ActionState, MENTION_WINDOW, MentionAcceptance, MentionCandidate, MentionCandidateKind,
+    MentionPicker, MentionState, MultiStateButton, action_button, apply_mention, check_menu_item,
+    completion, icon_button, insert_reference, reference_addresses, reference_catalog_for,
+    typography,
 };
 use crate::format;
 use crate::workspace::semantic_library::SemanticLibraryDrag;
@@ -177,6 +178,10 @@ fn parse_at_trigger(text: &str, cursor: usize) -> Option<AtTrigger> {
     })
 }
 
+const UNIFIED_CATEGORY_SLOTS: usize = 3;
+const UNIFIED_MAX_SYMBOLS_EMPTY: usize = 3;
+const UNIFIED_MAX_SYMBOLS_FILTERED: usize = 4;
+
 fn matches_template(entry: &app::TemplateEntry, query: &str) -> bool {
     let query = query.trim().to_ascii_lowercase();
     if query.is_empty() {
@@ -185,6 +190,64 @@ fn matches_template(entry: &app::TemplateEntry, query: &str) -> bool {
     entry.id().to_ascii_lowercase().contains(&query)
         || entry.display_name().to_ascii_lowercase().contains(&query)
         || entry.description().to_ascii_lowercase().contains(&query)
+}
+
+fn unified_candidates(
+    symbols: &[MentionCandidate],
+    templates: &[MentionCandidate],
+    query_empty: bool,
+) -> Vec<MentionCandidate> {
+    let mut candidates = Vec::new();
+    if query_empty {
+        let non_category_budget = MENTION_WINDOW.saturating_sub(UNIFIED_CATEGORY_SLOTS);
+        let symbol_count = symbols
+            .len()
+            .min(UNIFIED_MAX_SYMBOLS_EMPTY.min(non_category_budget));
+        candidates.extend(symbols.iter().take(symbol_count).cloned());
+        let template_budget = non_category_budget.saturating_sub(symbol_count);
+        candidates.extend(templates.iter().take(template_budget).cloned());
+        candidates.push(MentionCandidate::category_entry(
+            "template",
+            t!("agent.mention.group.templates").into_owned(),
+            "@template:",
+            t!("agent.mention.scope_hint.templates").into_owned(),
+        ));
+        candidates.push(MentionCandidate::category_entry(
+            "canvas",
+            t!("agent.mention.group.canvas").into_owned(),
+            "@canvas:",
+            t!("agent.mention.scope_hint.canvas").into_owned(),
+        ));
+        candidates.push(MentionCandidate::category_entry(
+            "asset",
+            t!("agent.mention.group.assets").into_owned(),
+            "@asset:",
+            t!("agent.mention.scope_hint.assets").into_owned(),
+        ));
+    } else {
+        candidates.extend(symbols.iter().take(UNIFIED_MAX_SYMBOLS_FILTERED).cloned());
+        let remaining = MENTION_WINDOW.saturating_sub(candidates.len());
+        candidates.extend(templates.iter().take(remaining).cloned());
+    }
+    candidates
+}
+
+fn refinement_marker(key: &str, shift: bool) -> Option<char> {
+    if key == "/" || key == "slash" {
+        Some('/')
+    } else if key == "#" || (key == "3" && shift) {
+        Some('#')
+    } else {
+        None
+    }
+}
+
+fn refinement_acceptance(
+    state: &MentionState,
+    key: &str,
+    shift: bool,
+) -> Option<MentionAcceptance> {
+    state.refinement(refinement_marker(key, shift)?)
 }
 
 fn scope_breadcrumb(scope: &app::MentionScope) -> SharedString {
@@ -358,6 +421,13 @@ impl Composer {
         }
     }
 
+    pub fn clear_pending_mentions(&mut self, cx: &mut Context<Self>) {
+        if !self.pending_mentions.is_empty() {
+            self.pending_mentions.clear();
+            cx.notify();
+        }
+    }
+
     pub fn apply_remote_mentions(
         &mut self,
         request_id: u64,
@@ -466,39 +536,23 @@ impl Composer {
                 AtTriggerKind::Unified => {
                     self.mention_request_id = self.mention_request_id.wrapping_add(1);
                     self.active_scope = None;
-                    let mut candidates = Vec::new();
-                    if let Some(snapshot) = self.snapshot.as_ref() {
-                        let result = completion(snapshot.core(), caret.text(), caret.offset());
-                        candidates.extend(result.candidates().iter().take(4).cloned());
-                    }
+                    let symbols = self
+                        .snapshot
+                        .as_ref()
+                        .map(|snapshot| {
+                            completion(snapshot.core(), caret.text(), caret.offset())
+                                .candidates()
+                                .to_vec()
+                        })
+                        .unwrap_or_default();
                     let template_matches: Vec<MentionCandidate> = self
                         .templates
                         .iter()
                         .filter(|entry| matches_template(entry, &trigger.query))
-                        .take(3)
                         .map(MentionCandidate::from_template)
                         .collect();
-                    candidates.extend(template_matches);
-                    if trigger.query.is_empty() {
-                        candidates.push(MentionCandidate::category_entry(
-                            "template",
-                            t!("agent.mention.group.templates").into_owned(),
-                            "@template:",
-                            t!("agent.mention.scope_hint.templates").into_owned(),
-                        ));
-                        candidates.push(MentionCandidate::category_entry(
-                            "canvas",
-                            t!("agent.mention.group.canvas").into_owned(),
-                            "@canvas:",
-                            t!("agent.mention.scope_hint.canvas").into_owned(),
-                        ));
-                        candidates.push(MentionCandidate::category_entry(
-                            "asset",
-                            t!("agent.mention.group.assets").into_owned(),
-                            "@asset:",
-                            t!("agent.mention.scope_hint.assets").into_owned(),
-                        ));
-                    }
+                    let candidates =
+                        unified_candidates(&symbols, &template_matches, trigger.query.is_empty());
                     if candidates.is_empty() {
                         self.mention.clear();
                     } else {
@@ -674,17 +728,8 @@ impl Composer {
                 self.accept_selected_mention(None, window, cx);
                 return true;
             }
-            let marker = if key == "/" || key == "slash" {
-                Some('/')
-            } else if key == "#" || (key == "3" && shift) {
-                Some('#')
-            } else {
-                None
-            };
-            if let Some(marker) = marker {
-                if let Some(acceptance) = self.mention.refinement(marker) {
-                    self.apply_mention(acceptance, window, cx);
-                }
+            if let Some(acceptance) = refinement_acceptance(&self.mention, key, shift) {
+                self.apply_mention(acceptance, window, cx);
                 return true;
             }
         }
@@ -1232,11 +1277,12 @@ mod tests {
 
     use theme::{ThemePreference, ThemeRegistry};
 
-    use crate::design::MentionCandidate;
+    use crate::design::{MENTION_WINDOW, MentionCandidate, MentionCandidateKind, MentionState};
 
     use super::{
         AtTriggerKind, Composer, ComposerEvent, EnterAction, PendingMention, context_warning,
-        enter_action, parse_at_trigger, push_pending_mention,
+        enter_action, parse_at_trigger, push_pending_mention, refinement_acceptance,
+        refinement_marker, unified_candidates,
     };
 
     #[test]
@@ -1437,5 +1483,82 @@ mod tests {
 
         assert!(parse_at_trigger("user@example.com", 16).is_none());
         assert!(parse_at_trigger("@{entity/hero}", 14).is_none());
+    }
+
+    #[test]
+    fn unified_empty_query_keeps_all_three_scope_entries_within_window() {
+        let symbols: Vec<MentionCandidate> = (0..5)
+            .map(|idx| {
+                MentionCandidate::symbol_fixture(
+                    &format!("Hero {idx}"),
+                    &format!("entity/hero-{idx}"),
+                )
+            })
+            .collect();
+        let templates: Vec<MentionCandidate> = (0..5)
+            .map(|idx| {
+                MentionCandidate::template_fixture(
+                    &format!("character/profile-{idx}"),
+                    app::TemplateKind::Drafting,
+                    app::TemplateScope::Builtin,
+                )
+            })
+            .collect();
+
+        let candidates = unified_candidates(&symbols, &templates, true);
+        assert_eq!(candidates.len(), MENTION_WINDOW);
+        let categories: Vec<&str> = candidates
+            .iter()
+            .filter_map(|candidate| match candidate.kind() {
+                MentionCandidateKind::Category { scope } => Some(*scope),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(categories, vec!["template", "canvas", "asset"]);
+    }
+
+    #[test]
+    fn unified_filtered_query_fills_remaining_window_with_templates() {
+        let symbols = vec![MentionCandidate::symbol_fixture("Hero", "entity/hero")];
+        let templates: Vec<MentionCandidate> = (0..8)
+            .map(|idx| {
+                MentionCandidate::template_fixture(
+                    &format!("character/profile-{idx}"),
+                    app::TemplateKind::Drafting,
+                    app::TemplateScope::Builtin,
+                )
+            })
+            .collect();
+
+        let candidates = unified_candidates(&symbols, &templates, false);
+        assert_eq!(candidates.len(), MENTION_WINDOW);
+        assert!(matches!(
+            candidates[0].kind(),
+            MentionCandidateKind::Symbol(_)
+        ));
+        assert!(
+            candidates[1..]
+                .iter()
+                .all(|candidate| matches!(candidate.kind(), MentionCandidateKind::Template { .. }))
+        );
+    }
+
+    #[test]
+    fn template_candidates_do_not_consume_slash_or_hash_refinement() {
+        assert_eq!(refinement_marker("/", false), Some('/'));
+        assert_eq!(refinement_marker("#", false), Some('#'));
+        assert_eq!(refinement_marker("a", false), None);
+
+        let mut state = MentionState::default();
+        state.refresh(
+            vec![MentionCandidate::template_fixture(
+                "character/profile",
+                app::TemplateKind::Drafting,
+                app::TemplateScope::Builtin,
+            )],
+            0..1,
+        );
+        assert!(refinement_acceptance(&state, "/", false).is_none());
+        assert!(refinement_acceptance(&state, "#", false).is_none());
     }
 }

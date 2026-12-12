@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::slice::from_ref;
 use std::sync::Arc;
 use std::sync::Mutex as StdMutex;
+use std::time::SystemTime;
 
 use chrono::SecondsFormat;
 use chrono::Utc;
@@ -39,6 +40,8 @@ use serde_json::json;
 use types::CancellationToken;
 use workspace::DirectoryEntry;
 use workspace::EntryType;
+use workspace::FileIdentity;
+use workspace::FileInfo;
 use workspace::FileRevision;
 use workspace::LocalStateStatus;
 use workspace::RepositoryInit;
@@ -99,7 +102,7 @@ impl SemanticRenameRequest {
     }
 }
 
-const ENTITY_IMAGE_BYTE_LIMIT: usize = 100 * 1024 * 1024;
+pub(crate) const ENTITY_IMAGE_BYTE_LIMIT: usize = 100 * 1024 * 1024;
 const ENTITY_CATEGORIES: [&str; 6] = ["character", "location", "prop", "style", "voice", "other"];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -992,6 +995,7 @@ struct SemanticData {
     manifest: ProjectManifest,
     snapshot: Arc<SemanticSnapshot>,
     sources: BTreeMap<String, SemanticSourceRecord>,
+    revisions: BTreeMap<String, CachedFileRevision>,
     scanner_diagnostics: BTreeMap<String, Arc<[Diagnostic]>>,
     local_state: ProjectLocalState,
     local_state_revision: Option<FileRevision>,
@@ -1002,6 +1006,22 @@ struct SemanticData {
     watch_generation: u64,
     checkpointed_turns: HashSet<AgentTurnKey>,
     repair_evidence: BTreeMap<String, RepairEvidence>,
+}
+
+#[derive(Clone)]
+struct CachedFileRevision {
+    size: u64,
+    modified: SystemTime,
+    identity: FileIdentity,
+    revision: FileRevision,
+}
+
+impl CachedFileRevision {
+    fn matches(&self, info: &FileInfo) -> bool {
+        self.size == info.size()
+            && self.modified == info.modified()
+            && &self.identity == info.identity()
+    }
 }
 
 impl SemanticProject {
@@ -1034,6 +1054,7 @@ impl SemanticProject {
                     manifest,
                     snapshot,
                     sources,
+                    revisions: BTreeMap::new(),
                     scanner_diagnostics,
                     local_state,
                     local_state_revision,
@@ -1146,6 +1167,69 @@ impl SemanticProject {
         data.sources
             .get(path.as_str())
             .map(|source| source.revision.clone())
+    }
+
+    pub(crate) fn cached_file_revision(
+        &self,
+        path: &WorkspacePath,
+        info: &FileInfo,
+    ) -> Option<FileRevision> {
+        let data = self.data.lock().unwrap_or_else(|error| error.into_inner());
+        data.revisions
+            .get(path.as_str())
+            .filter(|cached| cached.matches(info))
+            .map(|cached| cached.revision.clone())
+    }
+
+    pub(crate) fn remember_file_revision(
+        &self,
+        path: &WorkspacePath,
+        info: &FileInfo,
+        revision: FileRevision,
+    ) {
+        let mut data = self.data.lock().unwrap_or_else(|error| error.into_inner());
+        data.revisions.insert(
+            path.as_str().to_owned(),
+            CachedFileRevision {
+                size: info.size(),
+                modified: info.modified(),
+                identity: info.identity().clone(),
+                revision,
+            },
+        );
+    }
+
+    pub(crate) fn forget_file_revision(&self, path: &WorkspacePath) {
+        let mut data = self.data.lock().unwrap_or_else(|error| error.into_inner());
+        data.revisions.remove(path.as_str());
+    }
+
+    pub(crate) fn forget_stale_file_revision(&self, path: &WorkspacePath, info: Option<&FileInfo>) {
+        let mut data = self.data.lock().unwrap_or_else(|error| error.into_inner());
+        let stale = match (data.revisions.get(path.as_str()), info) {
+            (Some(cached), Some(info)) => !cached.matches(info),
+            (Some(_), None) => true,
+            (None, _) => false,
+        };
+        if stale {
+            data.revisions.remove(path.as_str());
+        }
+    }
+
+    pub(crate) fn forget_all_file_revisions(&self) {
+        let mut data = self.data.lock().unwrap_or_else(|error| error.into_inner());
+        data.revisions.clear();
+    }
+
+    pub(crate) fn forget_file_revisions_below(&self, path: &WorkspacePath) {
+        let mut data = self.data.lock().unwrap_or_else(|error| error.into_inner());
+        let prefix = path.as_str();
+        let mut nested = format!("{prefix}/");
+        if prefix.is_empty() {
+            nested = String::new();
+        }
+        data.revisions
+            .retain(|candidate, _| candidate.as_str() != prefix && !candidate.starts_with(&nested));
     }
 
     pub(crate) fn apply_source_changes(
@@ -1583,9 +1667,12 @@ impl AppHandle {
         request: SemanticEntityRequest,
         cancel: CancellationToken,
     ) -> Result<SemanticEntityReceipt, AppError> {
-        self.create_semantic_entity_inner(request, None, cancel)
-            .await
-            .map(|(receipt, _)| receipt)
+        let (mut receipts, _) = self
+            .create_semantic_entities_inner(vec![request], None, cancel)
+            .await?;
+        receipts
+            .pop()
+            .ok_or_else(|| app_error("app.semantic_transaction_invalid"))
     }
 
     pub async fn create_semantic_entity_on_canvas(
@@ -1594,103 +1681,164 @@ impl AppHandle {
         mount: crate::semantic_canvas::SemanticCanvasMount,
         cancel: CancellationToken,
     ) -> Result<crate::semantic_canvas::SemanticEntityMountReceipt, AppError> {
-        let (receipt, canvas) = self
-            .create_semantic_entity_inner(request, Some(mount), cancel)
+        let (mut receipts, canvas) = self
+            .create_semantic_entities_inner(vec![request], Some(mount), cancel)
             .await?;
+        let receipt = receipts
+            .pop()
+            .ok_or_else(|| app_error("app.semantic_transaction_invalid"))?;
         let canvas = canvas.ok_or_else(|| app_error("app.semantic_transaction_invalid"))?;
         Ok(crate::semantic_canvas::SemanticEntityMountReceipt::new(
             receipt, canvas,
         ))
     }
 
-    async fn create_semantic_entity_inner(
+    pub(crate) async fn create_semantic_entities_from_images_on_canvas(
         &self,
-        request: SemanticEntityRequest,
+        images: Vec<PathBuf>,
+        category: &str,
+        mount: crate::semantic_canvas::SemanticCanvasMount,
+        cancel: CancellationToken,
+    ) -> Result<crate::semantic_canvas::SemanticImageDropReceipt, AppError> {
+        if images.is_empty() {
+            return Err(app_error("app.semantic_transaction_invalid"));
+        }
+        let requests = images
+            .into_iter()
+            .map(|image| {
+                let name = entity_name_from_image(&image);
+                SemanticEntityRequest::new(name, category).with_image(image)
+            })
+            .collect();
+        let (entities, canvas) = self
+            .create_semantic_entities_inner(requests, Some(mount), cancel)
+            .await?;
+        let canvas = canvas.ok_or_else(|| app_error("app.semantic_transaction_invalid"))?;
+        Ok(crate::semantic_canvas::SemanticImageDropReceipt::new(
+            canvas, entities,
+        ))
+    }
+
+    async fn create_semantic_entities_inner(
+        &self,
+        requests: Vec<SemanticEntityRequest>,
         mount: Option<crate::semantic_canvas::SemanticCanvasMount>,
         cancel: CancellationToken,
     ) -> Result<
         (
-            SemanticEntityReceipt,
+            Vec<SemanticEntityReceipt>,
             Option<crate::semantic_canvas::SemanticCanvasReceipt>,
         ),
         AppError,
     > {
         let handle = self.clone();
         self.on_runtime(async move {
-            let name = request.name.trim().to_owned();
-            if name.is_empty() || name.chars().any(char::is_control) {
-                return Err(app_error("project_model.invalid_schema"));
+            if requests.is_empty() {
+                return Err(app_error("app.semantic_transaction_invalid"));
             }
-            if !ENTITY_CATEGORIES.contains(&request.category.as_str()) {
-                return Err(app_error("project_model.invalid_schema"));
-            }
-            let image = match request.image.as_ref() {
-                Some(path) => {
-                    let extension = entity_image_extension(path)?;
-                    let bytes = tokio::fs::read(path).await.map_err(|error| {
-                        AppError::builder(ErrorCode::from_static("agent.attachment_read_failed"))
+            let mut prepared = Vec::with_capacity(requests.len());
+            for request in requests {
+                let name = request.name.trim().to_owned();
+                if name.is_empty() || name.chars().any(char::is_control) {
+                    return Err(app_error("project_model.invalid_schema"));
+                }
+                if !ENTITY_CATEGORIES.contains(&request.category.as_str()) {
+                    return Err(app_error("project_model.invalid_schema"));
+                }
+                let image = match request.image.as_ref() {
+                    Some(path) => {
+                        let extension = entity_image_extension(path)?;
+                        let bytes = tokio::fs::read(path).await.map_err(|error| {
+                            AppError::builder(ErrorCode::from_static(
+                                "agent.attachment_read_failed",
+                            ))
                             .source(error)
                             .build()
-                    })?;
-                    if bytes.is_empty() || bytes.len() > ENTITY_IMAGE_BYTE_LIMIT {
-                        return Err(app_error("agent.attachment_invalid"));
+                        })?;
+                        if bytes.is_empty() || bytes.len() > ENTITY_IMAGE_BYTE_LIMIT {
+                            return Err(app_error("agent.attachment_invalid"));
+                        }
+                        Some((extension, bytes))
                     }
-                    Some((extension, bytes))
-                }
-                None => None,
-            };
+                    None => None,
+                };
+                prepared.push((name, request.category, image));
+            }
             let epoch = handle.project_epoch()?;
             let (_project_id, workspace, semantic) = handle.transaction_target(Some(&epoch))?;
             let lane = semantic.lane.lock().await;
             handle.validate_epoch(&semantic, Some(&epoch))?;
             let snapshot = semantic.snapshot();
-            let id =
-                project_model::generate_id(&name, &request.category, &occupied_root_ids(&snapshot));
-            let path = WorkspacePath::parse(&format!("entities/{}.xml", id.as_str()))?;
+            let mut occupied = occupied_root_ids(&snapshot);
             let mut patches = Vec::new();
+            let mut receipts = Vec::with_capacity(prepared.len());
             let mut canvas_mount = None;
-            let media_source = match image {
-                Some((extension, bytes)) => {
-                    let media_text = format!("media/imports/{}-primary.{extension}", id.as_str());
-                    let media_path = WorkspacePath::parse(&media_text)?;
-                    patches.push(ProjectPatch::write(media_path, bytes, None));
-                    Some(media_text)
-                }
-                None => None,
-            };
-            let source = entity_source(&id, &request.category, &name, media_source.as_deref());
-            patches.push(ProjectPatch::write(
-                path.clone(),
-                source.as_bytes().to_vec(),
-                None,
-            ));
-            if let Some(mount) = mount {
+            if let Some(mount) = mount.as_ref() {
                 let content = workspace.read(mount.path(), &cancel).await?;
                 let (bytes, revision) = content.into_parts();
                 let document = CanvasDocumentV2::parse(&bytes)?;
                 let index = mount.index().unwrap_or(document.nodes().len());
-                let node_id = NodeId::new();
-                let node =
-                    crate::semantic_canvas::mount_node(node_id.clone(), &id, mount.position())?;
-                patches.push(ProjectPatch::canvas(
-                    mount.path().clone(),
-                    revision,
-                    vec![canvas::ViewPatch::AddNode { index, node }],
-                ));
-                canvas_mount = Some((mount.path().clone(), node_id));
+                canvas_mount = Some((mount.path().clone(), revision, index));
             }
-            let revision = FileRevision::from_bytes(source.as_bytes());
+            let mut canvas_patches = Vec::new();
+            let mut canvas_nodes = Vec::new();
+            for (offset, (name, category, image)) in prepared.into_iter().enumerate() {
+                let id = project_model::generate_id(&name, &category, &occupied);
+                occupied.insert(id.clone());
+                let path = WorkspacePath::parse(&format!("entities/{}.xml", id.as_str()))?;
+                let media_source = match image {
+                    Some((extension, bytes)) => {
+                        let media_text =
+                            format!("media/imports/{}-primary.{extension}", id.as_str());
+                        let media_path = WorkspacePath::parse(&media_text)?;
+                        patches.push(ProjectPatch::write(media_path, bytes, None));
+                        Some(media_text)
+                    }
+                    None => None,
+                };
+                let source = entity_source(&id, &category, &name, media_source.as_deref());
+                patches.push(ProjectPatch::write(
+                    path.clone(),
+                    source.as_bytes().to_vec(),
+                    None,
+                ));
+                let revision = FileRevision::from_bytes(source.as_bytes());
+                receipts.push(SemanticEntityReceipt {
+                    id: id.clone(),
+                    path,
+                    revision,
+                });
+                if let (Some(mount), Some((_, _, index))) = (mount.as_ref(), canvas_mount.as_ref())
+                {
+                    let shift = crate::semantic_canvas::MOUNT_ROW_STEP * offset as f64;
+                    let position = Point::new(mount.position().x() + shift, mount.position().y())?;
+                    let node_id = NodeId::new();
+                    let node = crate::semantic_canvas::mount_node(node_id.clone(), &id, position)?;
+                    canvas_patches.push(canvas::ViewPatch::AddNode {
+                        index: index + offset,
+                        node,
+                    });
+                    canvas_nodes.push(node_id);
+                }
+            }
+            let canvas = match canvas_mount {
+                Some((path, revision, _)) => {
+                    patches.push(ProjectPatch::canvas(path.clone(), revision, canvas_patches));
+                    Some((path, canvas_nodes))
+                }
+                None => None,
+            };
             let transaction = ProjectTransaction::new(epoch).with_patches(patches);
             let receipt = handle.commit_locked(transaction, cancel).await?;
             drop(lane);
-            let canvas = canvas_mount.map(|(path, node_id)| {
+            let canvas = canvas.map(|(path, nodes)| {
                 crate::semantic_canvas::SemanticCanvasReceipt::new(
                     path,
                     receipt.snapshot_version(),
-                    vec![node_id],
+                    nodes,
                 )
             });
-            Ok((SemanticEntityReceipt { id, path, revision }, canvas))
+            Ok((receipts, canvas))
         })
         .await
     }
@@ -2363,6 +2511,17 @@ impl AppHandle {
         semantic.history.note_activity();
         match change {
             WorkspaceChange::PathChanged(path) => {
+                match workspace.stat(path).await {
+                    Ok(Some(info)) if info.entry_type() == EntryType::Directory => {
+                        semantic.forget_file_revisions_below(path);
+                    }
+                    Ok(Some(info)) => semantic.forget_stale_file_revision(path, Some(&info)),
+                    Ok(None) => semantic.forget_stale_file_revision(path, None),
+                    Err(WorkspaceError::NotFound) => {
+                        semantic.forget_stale_file_revision(path, None);
+                    }
+                    Err(error) => return Err(error.into()),
+                }
                 if source_kind(path).is_some() {
                     self.rescan_semantic(&workspace, &semantic, Some(vec![path.clone()]))
                         .await?;
@@ -2372,6 +2531,7 @@ impl AppHandle {
                 }
             }
             WorkspaceChange::RescanRequired => {
+                semantic.forget_all_file_revisions();
                 semantic.bump_watch_generation();
                 let updated = self.rescan_semantic(&workspace, &semantic, None).await?;
                 if updated.is_none() {
@@ -3180,6 +3340,23 @@ fn occupied_root_ids(snapshot: &SemanticSnapshot) -> BTreeSet<SymbolId> {
         .collect()
 }
 
+fn entity_name_from_image(path: &Path) -> String {
+    let stem = path
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap_or_default();
+    let cleaned = stem
+        .chars()
+        .filter(|character| !character.is_control())
+        .collect::<String>();
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
+        "image".to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
 fn entity_source(id: &SymbolId, category: &str, name: &str, media: Option<&str>) -> String {
     let escaped_name = escape_xml_attribute(name);
     let media_element = match media {
@@ -3208,7 +3385,7 @@ fn escape_xml_attribute(value: &str) -> String {
         .replace('"', "&quot;")
 }
 
-fn entity_image_extension(path: &Path) -> Result<String, AppError> {
+pub(crate) fn entity_image_extension(path: &Path) -> Result<String, AppError> {
     let extension = path
         .extension()
         .and_then(|extension| extension.to_str())

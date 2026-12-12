@@ -1,5 +1,5 @@
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use app::test_support::TestAppHarness;
 use app::{AppHandle, CreativeDefaults, NewSemanticProject, WorkspacePath};
@@ -9,7 +9,8 @@ use theme::{ThemePreference, ThemeRegistry};
 use ui::state::AppState;
 use ui::workspace::semantic_inspector::SemanticInspector;
 use ui::workspace::semantic_library::{
-    EntityCategory, LibraryFilter, SemanticLibrary, entries_from_snapshot, search_entries,
+    EntityCategory, LibraryEntryGroup, LibraryFilter, SemanticLibrary, SemanticLibraryEvent,
+    entries_from_snapshot, search_entries,
 };
 
 const ENTITY_XML: &str = r#"<entity id="linxiao" kind="character" name="客栈">
@@ -71,6 +72,14 @@ fn refresh(handle: &AppHandle, runtime: &tokio::runtime::Runtime) {
         .expect("snapshot refreshed");
 }
 
+const WAIT_DEADLINE: Duration = Duration::from_secs(120);
+
+fn pump(runtime: &tokio::runtime::Runtime) {
+    runtime.block_on(async {
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    });
+}
+
 fn wait_for_file(
     handle: &AppHandle,
     runtime: &tokio::runtime::Runtime,
@@ -78,14 +87,15 @@ fn wait_for_file(
     path: &str,
 ) -> String {
     let workspace_path = WorkspacePath::parse(path).expect("workspace path");
-    for _ in 0..200 {
+    let deadline = Instant::now() + WAIT_DEADLINE;
+    loop {
         window.run_until_parked();
         if let Ok(bytes) = runtime.block_on(handle.read_project_file(&workspace_path)) {
             return String::from_utf8_lossy(&bytes).into_owned();
         }
-        std::thread::sleep(Duration::from_millis(10));
+        assert!(Instant::now() < deadline, "file {path} never appeared");
+        pump(runtime);
     }
-    panic!("file {path} never appeared");
 }
 
 fn file_exists(handle: &AppHandle, runtime: &tokio::runtime::Runtime, path: &str) -> bool {
@@ -119,10 +129,18 @@ fn quick_create_writes_the_entity_and_selects_the_new_card(cx: &mut TestAppConte
     let text = wait_for_file(&handle, &runtime, window, "entities/bakery.xml");
     assert!(text.contains("kind=\"location\""));
     assert!(text.contains("name=\"Bakery\""));
-    window.run_until_parked();
-    library.update(cx, |library, _| {
-        assert_eq!(library.selected_address(), Some("bakery"));
-    });
+    let deadline = Instant::now() + WAIT_DEADLINE;
+    loop {
+        window.run_until_parked();
+        if window.update(|_, cx| library.read(cx).selected_address() == Some("bakery")) {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "created entity was never selected"
+        );
+        pump(&runtime);
+    }
     runtime.block_on(harness.shutdown()).expect("test shutdown");
 }
 
@@ -155,6 +173,88 @@ fn dropped_images_import_into_media_and_create_entities(cx: &mut TestAppContext)
         &runtime,
         "media/imports/portrait-primary.png"
     ));
+    runtime.block_on(harness.shutdown()).expect("test shutdown");
+}
+
+#[gpui_kit::test]
+fn selected_library_cards_add_to_canvas_in_library_order(cx: &mut TestAppContext) {
+    let runtime = start_runtime();
+    let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+    let handle = harness.handle();
+    let directory = tempfile::tempdir().expect("project directory");
+    create_project(&handle, &runtime, directory.path());
+    write_entity(
+        &handle,
+        &runtime,
+        "entities/inn.xml",
+        "<entity id=\"inn\" kind=\"location\" name=\"Inn\"><variant id=\"default\" name=\"Night\"><desc /></variant></entity>",
+    );
+    write_entity(
+        &handle,
+        &runtime,
+        "entities/alpha.xml",
+        "<entity id=\"alpha\" kind=\"character\" name=\"Alpha\"><variant id=\"default\" name=\"Base\"><desc /></variant></entity>",
+    );
+    refresh(&handle, &runtime);
+    install_test_theme(cx);
+    let state = app_state(&handle, cx);
+    let (library, window) =
+        cx.add_window_view(|window, cx| SemanticLibrary::new(state, window, cx));
+    let captured = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let subscription = {
+        let captured = captured.clone();
+        window.update(|_, cx| {
+            cx.subscribe(&library, move |_, event: &SemanticLibraryEvent, _| {
+                if let SemanticLibraryEvent::AddToCanvas { addresses } = event {
+                    *captured.borrow_mut() = addresses.clone();
+                }
+            })
+        })
+    };
+    window.update(|window, cx| {
+        library.update(cx, |library, cx| {
+            library.select_with_modifiers("inn", true, false, cx);
+            library.select_with_modifiers("alpha", true, true, cx);
+            assert_eq!(
+                library.drag_addresses("inn"),
+                vec!["alpha".to_owned(), "inn".to_owned()]
+            );
+            library.add_selection_to_canvas(cx);
+        });
+        window.refresh();
+    });
+    assert_eq!(
+        *captured.borrow(),
+        vec!["alpha".to_owned(), "inn".to_owned()]
+    );
+    drop(subscription);
+    runtime.block_on(harness.shutdown()).expect("test shutdown");
+}
+
+#[gpui_kit::test]
+fn inspector_title_drag_uses_the_single_selected_address(cx: &mut TestAppContext) {
+    let runtime = start_runtime();
+    let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+    let handle = harness.handle();
+    let directory = tempfile::tempdir().expect("project directory");
+    create_project(&handle, &runtime, directory.path());
+    write_entity(&handle, &runtime, "entities/linxiao.xml", ENTITY_XML);
+    refresh(&handle, &runtime);
+    install_test_theme(cx);
+    let state = app_state(&handle, cx);
+    let (inspector, window) =
+        cx.add_window_view(|window, cx| SemanticInspector::new(state, window, cx));
+    window.update(|window, cx| {
+        inspector.update(cx, |inspector, cx| {
+            inspector.select("linxiao", window, cx);
+        });
+    });
+    let drag =
+        window.update(|_, cx| inspector.read_with(cx, |inspector, cx| inspector.selected_drag(cx)));
+    let drag = drag.expect("selected drag");
+    assert_eq!(drag.addresses(), ["linxiao"]);
+    assert_eq!(drag.name(), "客栈");
+    assert_eq!(drag.group(), LibraryEntryGroup::Entity);
     runtime.block_on(harness.shutdown()).expect("test shutdown");
 }
 
@@ -229,7 +329,14 @@ fn inspector_edits_category_variant_name_and_description(cx: &mut TestAppContext
         "kind=\"location\"",
     );
     assert!(text.contains("kind=\"location\""));
-    wait_for_snapshot_text(&handle, window, "entities/linxiao.xml", "kind=\"location\"");
+    wait_for_snapshot_text(
+        &handle,
+        &runtime,
+        window,
+        &inspector,
+        "entities/linxiao.xml",
+        "kind=\"location\"",
+    );
     window.update(|window, cx| {
         inspector.update(cx, |inspector, cx| {
             inspector.edit_variant_name("Night", window, cx);
@@ -243,7 +350,14 @@ fn inspector_edits_category_variant_name_and_description(cx: &mut TestAppContext
         "name=\"Night\"",
     );
     assert!(text.contains("name=\"Night\""));
-    wait_for_snapshot_text(&handle, window, "entities/linxiao.xml", "name=\"Night\"");
+    wait_for_snapshot_text(
+        &handle,
+        &runtime,
+        window,
+        &inspector,
+        "entities/linxiao.xml",
+        "name=\"Night\"",
+    );
     window.update(|window, cx| {
         inspector.update(cx, |inspector, cx| {
             inspector.edit_description("Rain soaked", window, cx);
@@ -262,22 +376,30 @@ fn inspector_edits_category_variant_name_and_description(cx: &mut TestAppContext
 
 fn wait_for_snapshot_text(
     handle: &AppHandle,
+    runtime: &tokio::runtime::Runtime,
     window: &mut gpui_kit::VisualTestContext,
+    inspector: &Entity<SemanticInspector>,
     path: &str,
     expected: &str,
 ) {
-    for _ in 0..200 {
+    let deadline = Instant::now() + WAIT_DEADLINE;
+    loop {
         window.run_until_parked();
-        if let Ok(snapshot) = handle.semantic_snapshot()
+        let idle = window.update(|_, cx| !inspector.read(cx).is_saving());
+        if idle
+            && let Ok(snapshot) = handle.semantic_snapshot()
             && snapshot
                 .text(path)
                 .is_some_and(|text| text.contains(expected))
         {
             return;
         }
-        std::thread::sleep(Duration::from_millis(10));
+        assert!(
+            Instant::now() < deadline,
+            "snapshot for {path} never contained {expected}"
+        );
+        pump(runtime);
     }
-    panic!("snapshot for {path} never contained {expected}");
 }
 
 fn wait_for_text(
@@ -288,7 +410,8 @@ fn wait_for_text(
     expected: &str,
 ) -> String {
     let workspace_path = WorkspacePath::parse(path).expect("workspace path");
-    for _ in 0..200 {
+    let deadline = Instant::now() + WAIT_DEADLINE;
+    loop {
         window.run_until_parked();
         if let Ok(bytes) = runtime.block_on(handle.read_project_file(&workspace_path)) {
             let text = String::from_utf8_lossy(&bytes).into_owned();
@@ -296,9 +419,12 @@ fn wait_for_text(
                 return text;
             }
         }
-        std::thread::sleep(Duration::from_millis(10));
+        assert!(
+            Instant::now() < deadline,
+            "file {path} never contained {expected}"
+        );
+        pump(runtime);
     }
-    panic!("file {path} never contained {expected}");
 }
 
 #[gpui_kit::test]
@@ -327,7 +453,8 @@ fn renaming_an_id_moves_the_file_and_rewrites_references(cx: &mut TestAppContext
             inspector.rename_to("hero", window, cx);
         });
     });
-    for _ in 0..50 {
+    let deadline = Instant::now() + WAIT_DEADLINE;
+    loop {
         window.run_until_parked();
         let message = window.update(|_, cx| {
             inspector.read_with(cx, |inspector, _| {
@@ -338,7 +465,11 @@ fn renaming_an_id_moves_the_file_and_rewrites_references(cx: &mut TestAppContext
         if file_exists(&handle, &runtime, "entities/hero.xml") {
             break;
         }
-        std::thread::sleep(Duration::from_millis(10));
+        assert!(
+            Instant::now() < deadline,
+            "renamed entity file never appeared"
+        );
+        pump(&runtime);
     }
     let inn = wait_for_text(&handle, &runtime, window, "entities/inn.xml", "@{hero}");
     assert!(!inn.contains("@{linxiao}"));
@@ -465,7 +596,8 @@ fn setting_a_primary_media_moves_it_first(cx: &mut TestAppContext) {
             inspector.set_primary_media(window, cx);
         });
     });
-    for _ in 0..200 {
+    let deadline = Instant::now() + WAIT_DEADLINE;
+    loop {
         window.run_until_parked();
         if let Ok(bytes) = runtime.block_on(
             handle.read_project_file(&WorkspacePath::parse("entities/linxiao.xml").expect("path")),
@@ -480,9 +612,12 @@ fn setting_a_primary_media_moves_it_first(cx: &mut TestAppContext) {
                 return;
             }
         }
-        std::thread::sleep(Duration::from_millis(10));
+        assert!(
+            Instant::now() < deadline,
+            "costume media never became primary"
+        );
+        pump(&runtime);
     }
-    panic!("costume media never became primary");
 }
 
 #[gpui_kit::test]

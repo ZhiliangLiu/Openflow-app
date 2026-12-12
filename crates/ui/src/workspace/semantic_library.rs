@@ -496,6 +496,18 @@ pub struct SemanticLibraryDrag {
 }
 
 impl SemanticLibraryDrag {
+    pub fn single(
+        address: impl Into<String>,
+        name: impl Into<String>,
+        group: LibraryEntryGroup,
+    ) -> Self {
+        Self {
+            addresses: vec![address.into()],
+            name: name.into(),
+            group,
+        }
+    }
+
     pub fn addresses(&self) -> &[String] {
         &self.addresses
     }
@@ -1194,7 +1206,7 @@ fn library_card(
             });
         }
         let name = value.name.clone();
-        cx.new(|_| LibraryDragPreview { name })
+        cx.new(|_| SemanticLibraryDragPreview::new(name))
     };
     let thumbnail_source = entry
         .thumbnail()
@@ -1305,11 +1317,17 @@ fn library_card(
         .into_any_element()
 }
 
-struct LibraryDragPreview {
+pub struct SemanticLibraryDragPreview {
     name: String,
 }
 
-impl Render for LibraryDragPreview {
+impl SemanticLibraryDragPreview {
+    pub fn new(name: impl Into<String>) -> Self {
+        Self { name: name.into() }
+    }
+}
+
+impl Render for SemanticLibraryDragPreview {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.global::<AppTheme>();
         div()
@@ -1781,7 +1799,13 @@ impl Render for SemanticLibrary {
                             "left" => this.move_selection_grid(-1, 0, cx),
                             "right" => this.move_selection_grid(1, 0, cx),
                             "enter" => this.activate_selected(cx),
-                            "escape" => this.cancel_create(window, cx),
+                            "escape" => {
+                                if cx.stop_active_drag(window) {
+                                    cx.stop_propagation();
+                                } else {
+                                    this.cancel_create(window, cx);
+                                }
+                            }
                             _ => {}
                         }
                     }))
@@ -1875,7 +1899,7 @@ impl Render for SemanticLibrary {
     }
 }
 
-fn is_image_path(path: &std::path::Path) -> bool {
+pub(crate) fn is_image_path(path: &std::path::Path) -> bool {
     let extension = path
         .extension()
         .and_then(|extension| extension.to_str())

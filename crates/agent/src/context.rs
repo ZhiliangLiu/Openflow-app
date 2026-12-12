@@ -769,10 +769,10 @@ fn append_template_mention_blocks(
         if body.is_empty() {
             continue;
         }
+        let escaped_id = escape_xml_attr(id);
+        let escaped_kind = escape_xml_attr(template_kind);
         blocks.push(providers::MessageBlock::text(format!(
-            "<template id=\"{id}\" kind=\"{template_kind}\">
-{body}
-</template>"
+            "<template id=\"{escaped_id}\" kind=\"{escaped_kind}\">\n{body}\n</template>"
         )));
     }
 }
@@ -1009,6 +1009,10 @@ fn escape_xml(text: &str) -> String {
         .replace('>', "&gt;")
 }
 
+fn escape_xml_attr(text: &str) -> String {
+    escape_xml(text).replace('"', "&quot;")
+}
+
 fn first_line(text: &str) -> String {
     text.lines()
         .find(|line| !line.trim().is_empty())
@@ -1213,5 +1217,29 @@ mod tests {
         };
         assert!(text.contains("<template id=\"character/profile\" kind=\"drafting\">"));
         assert!(text.contains(&long_body));
+    }
+
+    #[test]
+    fn template_mention_blocks_escape_xml_attributes() {
+        let mentions = vec![crate::contracts::AgentMention {
+            id: "m2".to_owned(),
+            label: "template:custom".to_owned(),
+            source: crate::contracts::MentionSource::Template {
+                id: "a\"b&<c>".to_owned(),
+                template_kind: "draft\"ing".to_owned(),
+            },
+            data_type: "STRING".to_owned(),
+            value: serde_json::Value::String("# Heading".to_owned()),
+        }];
+        let mut blocks = Vec::new();
+        super::append_template_mention_blocks(&mentions, &mut blocks);
+        assert_eq!(blocks.len(), 1);
+        let providers::MessageBlock::Text(text) = &blocks[0] else {
+            panic!("template mention must append a text block");
+        };
+        assert_eq!(
+            text,
+            "<template id=\"a&quot;b&amp;&lt;c&gt;\" kind=\"draft&quot;ing\">\n# Heading\n</template>"
+        );
     }
 }

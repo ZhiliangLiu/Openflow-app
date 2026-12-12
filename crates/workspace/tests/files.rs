@@ -673,6 +673,80 @@ async fn digest_file_honors_cancellation_before_reading() {
 }
 
 #[tokio::test]
+async fn revision_file_matches_the_checked_read_revision() {
+    let (_directory, workspace) = temporary_workspace().await;
+    let path = WorkspacePath::parse("clip.mp4").expect("path");
+    let bytes = vec![4_u8; 2 * 1024 * 1024];
+    workspace
+        .write(&path, &bytes, WriteMode::CreateNew)
+        .await
+        .expect("write");
+    let content = workspace
+        .read(&path, &CancellationToken::new())
+        .await
+        .expect("read");
+    let (_, revision) = content.into_parts();
+    assert_eq!(
+        workspace
+            .revision_file(&path, &CancellationToken::new())
+            .await
+            .expect("revision"),
+        revision
+    );
+    let cancel = CancellationToken::new();
+    cancel.cancel();
+    assert!(matches!(
+        workspace.revision_file(&path, &cancel).await,
+        Err(WorkspaceError::Cancelled)
+    ));
+    let missing = WorkspacePath::parse("missing.mp4").expect("path");
+    assert!(matches!(
+        workspace
+            .revision_file(&missing, &CancellationToken::new())
+            .await,
+        Err(WorkspaceError::NotFound)
+    ));
+}
+
+#[tokio::test]
+async fn checked_digest_streams_the_revision_and_refuses_a_stale_expectation() {
+    let (_directory, workspace) = temporary_workspace().await;
+    let path = WorkspacePath::parse("clip.mp4").expect("path");
+    let bytes = vec![9_u8; 3 * 1024 * 1024];
+    workspace
+        .write(&path, &bytes, WriteMode::CreateNew)
+        .await
+        .expect("write");
+    let expected = workspace::FileRevision::from_bytes(&bytes);
+    let digest = workspace
+        .digest_file_checked(&path, Some(&expected), &CancellationToken::new())
+        .await
+        .expect("checked digest");
+    assert_eq!(digest.revision(), Some(&expected));
+    assert_eq!(digest.blake3(), blake3::hash(&bytes).to_hex().as_str());
+    assert_eq!(digest.size(), bytes.len() as u64);
+    let stale = workspace::FileRevision::from_bytes(b"stale");
+    assert!(matches!(
+        workspace
+            .digest_file_checked(&path, Some(&stale), &CancellationToken::new())
+            .await,
+        Err(WorkspaceError::Conflict)
+    ));
+    let unchecked = workspace
+        .digest_file_checked(&path, None, &CancellationToken::new())
+        .await
+        .expect("unchecked digest");
+    assert_eq!(unchecked.revision(), Some(&expected));
+    let missing = WorkspacePath::parse("missing.mp4").expect("path");
+    assert!(matches!(
+        workspace
+            .digest_file_checked(&missing, None, &CancellationToken::new())
+            .await,
+        Err(WorkspaceError::NotFound)
+    ));
+}
+
+#[tokio::test]
 async fn staged_input_copies_verified_bytes_into_the_private_directory() {
     let directory = tempfile::tempdir().expect("tempdir");
     let root = WorkspaceRoot::open(directory.path()).await.expect("root");
