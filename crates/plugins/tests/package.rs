@@ -171,10 +171,8 @@ fn package_rejects_duplicate_case_folded_and_normalized_names() {
         b"other",
     )));
 
-    assert_invalid(&package_with_entry(Entry::stored(
-        "assets/café.txt",
-        b"one",
-    )));
+    let single_normalized = package_with_entry(Entry::stored("assets/café.txt", b"one"));
+    VerifiedPackage::parse(&single_normalized).unwrap();
     let mut normalized = interactive_entries();
     normalized.push(Entry::stored("assets/cafe\u{301}.txt", b"two"));
     normalized.push(Entry::stored("assets/café.txt", b"one"));
