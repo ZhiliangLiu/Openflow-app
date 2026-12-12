@@ -50,6 +50,9 @@ error.project_model.git_conflict:
 error.project_model.git_unavailable:
   en: 'Git is busy or unavailable. Try again shortly.'
   zh-CN: 'Git 正忙或不可用，请稍后重试。'
+error.project_model.recovery_required:
+  en: 'This project needs recovery before it can be edited. Reopen the project to finish recovery, then try again.'
+  zh-CN: '该项目需要恢复后才能编辑。请重新打开项目以完成恢复，然后重试。'
 error.app.conflict:
   en: 'The data changed. Reload and try again.'
   zh-CN: '数据已变化，请重新读取后重试。'
