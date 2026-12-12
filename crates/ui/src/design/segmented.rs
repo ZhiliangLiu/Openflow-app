@@ -135,25 +135,33 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
             .flex_row()
             .items_center()
             .h(scaled(metrics.tab_height, cx))
+            .p_0p5()
             .bg(theme.colors.surface.sunken)
             .rounded(theme.style.radius.md)
             .border(theme.style.border.width)
             .border_color(theme.border_hairline())
             .cursor_default();
+        let mut content = div()
+            .relative()
+            .size_full()
+            .flex()
+            .flex_row()
+            .items_center();
         if let Some(left) = indicator {
-            track = track.child(
+            content = content.child(
                 div()
                     .absolute()
                     .top_0()
                     .bottom_0()
                     .left(relative(left))
                     .w(relative(1. / count as f32))
-                    .p_0p5()
                     .child(
                         div()
                             .size_full()
                             .rounded(theme.style.radius.sm)
                             .bg(selected_fill)
+                            .border(selected_surface_border(&theme))
+                            .border_color(theme.colors.border.default)
                             .shadow(theme.shadow(Elevation::Control)),
                     ),
             );
@@ -205,6 +213,8 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
                     if !equal {
                         segment = segment
                             .bg(selected_fill)
+                            .border(selected_surface_border(&theme))
+                            .border_color(theme.colors.border.default)
                             .shadow(theme.shadow(Elevation::Control));
                     }
                 } else {
@@ -251,10 +261,18 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
                 segment.test_support()
             })
             .collect();
-        track.children(segments).when(disabled, |track| {
-            track.opacity(theme.style.disabled_opacity())
-        })
+        content = content.children(segments);
+        track
+            .child(content)
+            .when(disabled, |track| {
+                track.opacity(theme.style.disabled_opacity())
+            })
+            .test_support()
     }
+}
+
+fn selected_surface_border(theme: &AppTheme) -> Pixels {
+    theme.style.border.control_width
 }
 
 fn equal_widths(mut widths: impl Iterator<Item = Option<(Pixels, Pixels)>>) -> bool {
@@ -306,8 +324,57 @@ fn item_glyph_width<T>(
 
 #[cfg(test)]
 mod tests {
-    use super::equal_widths;
-    use gpui_kit::px;
+    extern crate gpui_kit as gpui;
+
+    use super::{SegmentedControl, SegmentedItem, equal_widths, selected_surface_border};
+    use gpui_kit::component::{Icon, IconName, v_flex};
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{
+        App, Context, IntoElement, ParentElement as _, Render, Styled as _, TestAppContext, Window,
+        px,
+    };
+    use theme::{AppTheme, StyleTheme, ThemePreference, ThemeRegistry};
+
+    fn theme() -> AppTheme {
+        ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None)
+    }
+
+    fn styled_theme(style: StyleTheme) -> AppTheme {
+        let mut preference = ThemePreference::default();
+        preference.style = style;
+        ThemeRegistry::with_builtins().resolve(&preference, None)
+    }
+
+    fn install_theme(cx: &mut App) {
+        gpui_kit::init(cx);
+        theme::install(theme(), cx);
+    }
+
+    struct SegmentedHost;
+
+    impl Render for SegmentedHost {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            v_flex()
+                .size_full()
+                .gap_4()
+                .child(
+                    SegmentedControl::new("segmented-equal", 0)
+                        .item(
+                            SegmentedItem::icon(0, Icon::new(IconName::Check), "Same")
+                                .id("equal-one"),
+                        )
+                        .item(
+                            SegmentedItem::icon(1, Icon::new(IconName::Check), "Same")
+                                .id("equal-two"),
+                        ),
+                )
+                .child(
+                    SegmentedControl::new("segmented-unequal", 0)
+                        .item(SegmentedItem::text(0, "Short").id("unequal-one"))
+                        .item(SegmentedItem::text(1, "A much longer label").id("unequal-two")),
+                )
+        }
+    }
 
     #[test]
     fn indicator_only_springs_when_items_share_a_width() {
@@ -316,5 +383,33 @@ mod tests {
         assert!(!equal_widths([first, Some((px(14.), px(15.)))].into_iter()));
         assert!(!equal_widths([first, None].into_iter()));
         assert!(!equal_widths(std::iter::empty()));
+    }
+
+    #[test]
+    fn selected_surface_outline_follows_the_style_border() {
+        assert_eq!(selected_surface_border(&theme()), px(1.));
+        assert_eq!(
+            selected_surface_border(&styled_theme(StyleTheme::Tactile)),
+            px(0.)
+        );
+    }
+
+    #[gpui_kit::test]
+    fn equal_and_unequal_segments_keep_the_track_inset(cx: &mut TestAppContext) {
+        cx.update(install_theme);
+        let inset = theme().style.border.width + px(2.);
+        let (_, window) = cx.add_window_view(|_, _| SegmentedHost);
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            for (track_id, segment_id) in [
+                ("segmented-equal", "equal-one"),
+                ("segmented-unequal", "unequal-one"),
+            ] {
+                let track = window.find(track_id).bounds();
+                let segment = window.find(segment_id).bounds();
+                assert_eq!(segment.origin.x - track.origin.x, inset);
+                assert_eq!(segment.origin.y - track.origin.y, inset);
+            }
+        });
     }
 }
