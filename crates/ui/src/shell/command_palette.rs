@@ -27,7 +27,7 @@ use crate::shell::menu_and_window::{
 };
 use crate::shell::root::{Route, SettingsSection};
 use crate::state::{AppState, AppStateEvent, ErrorCenter, UiPreferences};
-use crate::workspace::file_tree::{is_canvas_path, is_document_path};
+use crate::workspace::file_tree::{is_canvas_path, is_document_path, is_hidden_path};
 use crate::workspace::semantic_library::BeginEntityCreation;
 use crate::workspace::tabs::WorkspaceTabTarget;
 use crate::workspace::workspace::{OpenInspector, OpenLibrary, ToggleLeftPanel, ToggleRightPanel};
@@ -722,7 +722,7 @@ where
             }
         };
         for entry in entries {
-            if is_internal_entry(entry.path().as_str()) {
+            if is_hidden_path(entry.path().as_str()) {
                 continue;
             }
             visited += 1;
@@ -744,14 +744,6 @@ where
             .map(|path| PaletteEntry::file(project, path))
             .collect(),
         truncated,
-    })
-}
-
-fn is_internal_entry(path: &str) -> bool {
-    path.rsplit('/').next().is_some_and(|name| {
-        name.eq_ignore_ascii_case(".agent")
-            || name.eq_ignore_ascii_case(".git")
-            || name.eq_ignore_ascii_case(".openflow")
     })
 }
 
