@@ -1,0 +1,1724 @@
+# Plugin Authoring Guide
+
+An Openflow plugin is a locally installed `.ofplugin` package: a ZIP archive with a TOML manifest, one WebAssembly Component that implements a single WIT world, and localization files. Openflow verifies the package and its ABI, shows the requested permissions for approval, and runs the component in a Wasmtime sandbox where every host call is limited by the manifest declaration, the approved grants, and the purpose of the current call.
+
+This guide is self-contained. It defines the package format, every manifest field, the complete WIT contract, the declarative UI format, the localization format, the stable error codes, and the exact build, validation, packaging, install, and upgrade steps. It ends with three complete example plugins whose files can be copied into an empty directory and built without the Openflow repository.
+
+## Plugin Worlds
+
+A package declares exactly one world. The world fixes the host interfaces the component may import and the interfaces the component must export. All exports listed for a world are mandatory, whether or not the manifest contributes that capability. The manifest controls visibility and grants only.
+
+| World | State in this release | Imports | Mandatory exports | Allowed contributions |
+| --- | --- | --- | --- | --- |
+| `interactive-plugin` | Activatable | `host-core`, `host-node`, `host-http` | `guest-lifecycle`, `guest-ui`, `guest-node-actions` | `settings_page`, `node_actions` |
+| `media-provider-plugin` | Activatable | `host-core`, `host-http` | `guest-lifecycle`, `guest-media-provider` | `media_providers` (at least one) |
+| `browser-plugin` | Inspect-only | All `interactive-plugin` imports plus `host-browser` | `guest-lifecycle`, `guest-ui`, `guest-node-actions` | `settings_page`, `node_actions` |
+
+`browser-plugin` packages pass package and manifest validation, but Openflow does not load them in this release: loading returns `plugins.capability_unavailable`. Do not target that world.
+
+Every world also imports the type-only `types` interface, which declares the shared records and has no functions. It does not appear in the table because authors never call it directly.
+
+Inside the sandbox a plugin has no filesystem, no clock, no threads, no randomness, and no network access other than the `host-http` import. All external data comes through WIT host calls. A component that imports WASI or any other interface fails ABI validation. Panics and traps are not recoverable: they fault the running plugin generation.
+
+## Toolchain
+
+| Tool | Requirement |
+| --- | --- |
+| Rust | 1.85 or newer, edition 2024 |
+| Rust target | `wasm32-unknown-unknown` |
+| `wit-bindgen` | `=0.60.0` |
+| `wasm-tools` | A release from the 1.254 line, which is built on `wit-component` 0.254 |
+| `zip` | Info-ZIP `zip` 3.0 or a compatible implementation with `-X`, `-D`, `-9`, and `-r` |
+
+The host compiles components with Wasmtime 48.0.11 and parses WIT with `wit-component` and `wit-parser` pinned to `=0.254.2` in the workspace `Cargo.toml`. `wit-bindgen` 0.60.0 is built on `wit-parser` and `wit-component` 0.254, so guest bindings and host type checking use the same wasm-tools line. `wit-bindgen` 0.57.1 is built on 0.247 and 0.61 on 0.258; those are different lines and are not the tested pairing. Confirm the resolved line with:
+
+```sh
+cargo tree -p example-settings-page -i wit-parser
+```
+
+The host rejects a component whose binary encoding version is not 13. `wasm-tools` releases that emit encoding version 13 produce valid input; the package validator checks the first eight bytes of `plugin.wasm` (`\0asm` followed by `0d 00 01 00`).
+
+## Project Layout
+
+```text
+my-plugin/
+├── Cargo.toml
+├── plugin.toml
+├── src/lib.rs
+├── wit/plugin.wit
+└── i18n/
+    ├── en.json
+    └── zh-CN.json
+```
+
+`wit/plugin.wit` is the host contract printed in [The WIT Contract](#the-wit-contract). Copy it verbatim, including the package declaration and all three worlds, even when the package targets only one of them. `i18n/en.json` is mandatory. `i18n/<locale>.json` files for other locales are optional. Cargo build output, `src/`, `Cargo.toml`, and the WIT file are build inputs and must never appear inside the `.ofplugin` archive.
+
+## The WIT Contract
+
+`wit/plugin.wit` is the complete contract. It is identical for every package and must not be edited. The host selects the world named in `plugin.toml`. The file's SHA-256 is `e8c0f9401056c3d8d5a0c803f504ea5adb2a3f9c255f11f84de8a2e24605909b`; the three examples at the end of this guide ship exactly these bytes.
+
+```wit
+package openflow:plugin@1.0.0;
+
+interface types {
+  record failure {
+    code: string,
+    detail-key: option<string>,
+  }
+
+  record config {
+    revision: string,
+    json: string,
+  }
+
+  record node-lease {
+    token: string,
+  }
+
+  record media-handle {
+    token: string,
+  }
+
+  record tab-lease {
+    token: string,
+  }
+
+  record capture-lease {
+    token: string,
+  }
+
+  record download-handle {
+    token: string,
+  }
+
+  enum media-type {
+    image,
+    video,
+    audio,
+  }
+
+  record reference {
+    role: string,
+    media: media-handle,
+    media-type: media-type,
+  }
+
+  record action-input {
+    node: node-lease,
+    media-type: media-type,
+  }
+
+  record node-input {
+    prompt: string,
+    references: list<reference>,
+  }
+
+  record download-ready {
+    capture: capture-lease,
+    download: download-handle,
+    media-type: media-type,
+    size-bytes: u64,
+  }
+
+  variant host-event {
+    node-cancelled(node-lease),
+    download-completed(download-ready),
+    browser-closed,
+  }
+}
+
+interface host-core {
+  use types.{config, failure};
+  get-config: func() -> result<config, failure>;
+  set-config: func(expected-revision: string, json: string) -> result<config, failure>;
+}
+
+interface host-node {
+  use types.{failure, node-input, node-lease};
+  read-input: func(node: node-lease) -> result<node-input, failure>;
+  set-status: func(node: node-lease, label-key: string, cancellable: bool) -> result<_, failure>;
+  clear-status: func(node: node-lease) -> result<_, failure>;
+}
+
+interface host-http {
+  use types.{failure, media-handle};
+
+  enum method {
+    get,
+    post,
+    put,
+    patch,
+    delete,
+  }
+
+  record header {
+    name: string,
+    value: string,
+  }
+
+  variant part-data {
+    text(string),
+    media(media-handle),
+  }
+
+  record part {
+    name: string,
+    data: part-data,
+  }
+
+  variant body {
+    empty,
+    bytes(list<u8>),
+    multipart(list<part>),
+  }
+
+  record request {
+    method: method,
+    url: string,
+    headers: list<header>,
+    body: body,
+    use-bound-auth: bool,
+  }
+
+  record response {
+    status: u16,
+    headers: list<header>,
+    body: list<u8>,
+  }
+
+  send: func(value: request) -> result<response, failure>;
+}
+
+interface host-browser {
+  use types.{capture-lease, download-handle, failure, media-handle, node-lease, tab-lease};
+
+  enum page-state {
+    ready,
+    sign-in,
+    unavailable,
+  }
+
+  open-tab: func(url: string) -> result<tab-lease, failure>;
+  query-state: func(tab: tab-lease) -> result<page-state, failure>;
+  element-present: func(tab: tab-lease, selector: string) -> result<bool, failure>;
+  fill-text: func(tab: tab-lease, selector: string, value: string) -> result<_, failure>;
+  attach-files: func(tab: tab-lease, selector: string, files: list<media-handle>) -> result<_, failure>;
+  arm-capture: func(tab: tab-lease, node: node-lease) -> result<capture-lease, failure>;
+  disarm-capture: func(capture: capture-lease) -> result<_, failure>;
+  adopt-download: func(capture: capture-lease, download: download-handle) -> result<_, failure>;
+}
+
+interface guest-lifecycle {
+  use types.{failure, host-event};
+  activate: func() -> result<_, failure>;
+  deactivate: func();
+  on-host-event: func(event: host-event) -> result<_, failure>;
+}
+
+interface guest-ui {
+  use types.{failure};
+  render-settings: func() -> result<string, failure>;
+  on-settings-event: func(event-json: string) -> result<string, failure>;
+}
+
+interface guest-node-actions {
+  use types.{action-input, failure};
+  invoke: func(action-id: string, input: action-input) -> result<_, failure>;
+}
+
+interface guest-media-provider {
+  use types.{failure, media-type, reference};
+
+  record binding {
+    provider-id: string,
+    settings-json: string,
+  }
+
+  record legacy-mapping {
+    format-id: string,
+    remote-id-key: option<string>,
+    model-key: option<string>,
+    media-type-key: string,
+  }
+
+  record catalog {
+    descriptor-json: string,
+    model-schemas-json: string,
+    legacy-mappings: list<legacy-mapping>,
+  }
+
+  record generate-request {
+    model-id: string,
+    media-type: media-type,
+    prompt: string,
+    negative-prompt: option<string>,
+    mode: string,
+    parameters-json: string,
+    references: list<reference>,
+    reference-order: list<u32>,
+  }
+
+  record task-data {
+    remote-id: option<string>,
+    extra-json: string,
+  }
+
+  record remote-artifact {
+    url: string,
+    expires-at-unix-ms: option<u64>,
+  }
+
+  record inline-artifact {
+    media-type: media-type,
+    bytes: list<u8>,
+  }
+
+  variant artifact {
+    remote(remote-artifact),
+    inline(inline-artifact),
+  }
+
+  variant submission {
+    pending(task-data),
+    completed(list<artifact>),
+  }
+
+  variant poll {
+    waiting(option<f32>),
+    completed(list<artifact>),
+    failed,
+    cancelled,
+  }
+
+  enum cancel-outcome {
+    cancelled,
+    already-finished,
+    unsupported,
+    unconfirmed,
+  }
+
+  record price-request {
+    model-id: string,
+    media-type: option<media-type>,
+    parameters-json: string,
+    reference-metadata-json: string,
+  }
+
+  bind: func(value: binding) -> result<catalog, failure>;
+  generate: func(request: generate-request) -> result<submission, failure>;
+  resume: func(task: task-data) -> result<poll, failure>;
+  cancel: func(task: task-data) -> result<cancel-outcome, failure>;
+  price: func(request: price-request) -> result<option<string>, failure>;
+  balance: func() -> result<option<string>, failure>;
+}
+
+world interactive-plugin {
+  import host-core;
+  import host-node;
+  import host-http;
+  export guest-lifecycle;
+  export guest-ui;
+  export guest-node-actions;
+}
+
+world media-provider-plugin {
+  import host-core;
+  import host-http;
+  export guest-lifecycle;
+  export guest-media-provider;
+}
+
+world browser-plugin {
+  include interactive-plugin;
+  import host-browser;
+}
+```
+
+### Worlds and Interfaces
+
+`interactive-plugin` must export every function in `guest-lifecycle`, `guest-ui`, and `guest-node-actions`. It may import `host-core`, `host-node`, and `host-http`.
+
+`media-provider-plugin` must export every function in `guest-lifecycle` and `guest-media-provider`. It may import `host-core` and `host-http`.
+
+`browser-plugin` includes `interactive-plugin` and additionally imports `host-browser`. It has the same mandatory exports as `interactive-plugin`.
+
+The world passed to `wit_bindgen::generate!` must equal the `world` value in `plugin.toml`. The host type-checks the resulting component against the declared world, and a mismatch fails with `plugins.incompatible_version`.
+
+### Lifecycle
+
+| Export | Contract |
+| --- | --- |
+| `activate() -> result<_, failure>` | Called once when the generation starts, with a 5 second budget. It may read configuration but must not write configuration or send HTTP. A failure aborts activation and the package does not become active. |
+| `deactivate()` | Called when the plugin is disabled, uninstalled, or replaced by an upgrade, with a 500 millisecond budget. It takes no result. Keep it short and free of side effects. The host drops the store after the budget expires. |
+| `on-host-event(event) -> result<_, failure>` | Delivers `node-cancelled`, `download-completed`, and `browser-closed`. The call purpose is not a node action, so `read-input`, `set-status`, and `clear-status` are rejected inside it. A returned failure is logged and does not fault the generation. |
+
+Exports of one plugin run one at a time on the same store. State kept in a `static` persists across calls until the generation is dropped.
+
+### Settings Page
+
+| Export | Contract |
+| --- | --- |
+| `render-settings() -> result<string, failure>` | Returns a complete declarative UI tree as JSON. The host assigns revision 1 to the first accepted tree and increments the revision for every accepted response. |
+| `on-settings-event(event-json) -> result<string, failure>` | Receives one host-validated event as JSON and returns a complete replacement tree. |
+
+`render-settings` and `on-settings-event` are only called when `contributions.settings_page = true`. Calling them on a plugin without that contribution returns `plugins.capability_unavailable`.
+
+The event JSON has the form `{"revision":1,"id":"settings.save","kind":"click","value":null}`. `kind` is `click` for buttons and `commit` for switches and text inputs. `value` is `null` for a click, a boolean for a switch commit, and a string of at most 4096 characters for a text input commit. Events whose revision does not match the latest accepted tree, whose node does not accept that event kind, or whose value has the wrong type are rejected before the guest is called, with `plugins.stale_handle` or `plugins.invalid_ui`.
+
+### Node Actions
+
+`invoke(action-id, input)` runs one declared node action. `input.node` is a lease for the selected node and `input.media-type` is its media type. The lease is only valid for this invocation. The host calls `invoke` only when the action id is declared in the manifest and lists that media type, and only for a single selected node.
+
+| Host call | Requirement |
+| --- | --- |
+| `read-input(node)` | `permissions.node_read = true`; only during a node action |
+| `set-status(node, label-key, cancellable)` | `permissions.node_status = true`; only during a node action; `label-key` must exist in `i18n/en.json` |
+| `clear-status(node)` | `permissions.node_status = true`; only during a node action |
+
+A status with `cancellable = true` shows a cancel button on the node card. Cancelling revokes the host-side lease and interrupts the running call; the host then attempts to deliver `node-cancelled` for the same lease. Cancellation is terminal for the running generation: the store is destroyed and the action is not replayed. Because the cancellation event arrives under a different call purpose, clear or change status only inside `invoke`, never inside `on-host-event`.
+
+### Media Provider
+
+| Export | Contract |
+| --- | --- |
+| `bind(binding) -> result<catalog, failure>` | Called for one provider instance. `binding.provider-id` must equal the declared contribution id. `settings-json` is supplied by the host binding. Returns a descriptor, model schemas, and legacy mappings. |
+| `generate(request) -> result<submission, failure>` | Starts one generation. Return `submission::pending(task-data)` with a `remote-id` and opaque `extra-json`, or `submission::completed(artifacts)` when the result is already available. |
+| `resume(task) -> result<poll, failure>` | Polls one task. Return `poll::waiting(progress)` with an optional progress value in `0.0..=1.0`, `poll::completed(artifacts)`, `poll::failed`, or `poll::cancelled`. `task.extra-json` is the value returned to the host by `generate`. |
+| `cancel(task) -> result<cancel-outcome, failure>` | Returns `cancelled`, `already-finished`, `unsupported`, or `unconfirmed`. |
+| `price(request) -> result<option<string>, failure>` | Returns an opaque JSON string, or `none` when no price is known. |
+| `balance() -> result<option<string>, failure>` | Returns an opaque JSON string, or `none` when no balance is known. |
+
+`descriptor-json`, `model-schemas-json`, price, and balance are opaque to the kernel. The shapes consumed by the host provider wiring are `{"provider":"<id>","models":[{"id":"<model>","mediaType":"image"}]}`, `{"<model>":{"prompt":{"type":"string"}}}`, and `{"amount":"1.00","currency":"USD"}`.
+
+Artifacts are either `artifact::remote(remote-artifact)` with a URL and an optional expiry, or `artifact::inline(inline-artifact)` with the media type and the encoded bytes. Inline bytes count against the per-call memory budget.
+
+### Host HTTP
+
+`host-http.send(request)` sends one request to an origin listed in `permissions.network_origins`. `method` is one of `get`, `post`, `put`, `patch`, and `delete`. `body` is `empty`, `bytes`, or `multipart`; multipart bodies are not available in this release and return `plugins.capability_unavailable`. `use-bound-auth` asks the host to attach a bound credential; no credential binding exists in this release, so pass `false`.
+
+Every request is checked against the live grants for the current call. A URL whose canonical origin is not approved returns `plugins.permission_denied`. HTTP calls are rejected during `activate`. The host applies its own timeout, response size cap, redirect policy, and header policy; do not assume a response larger than 2 MiB.
+
+### Host Configuration
+
+`get-config()` returns `config { revision, json }` in every call purpose, including `activate`. `set-config(expected-revision, json)` is rejected during `activate` and requires `expected-revision` to equal the revision returned by the most recent read or write.
+
+`json` is a JSON object whose keys are exactly the fields declared under `[config.fields]` in the manifest. Writing a key that is not declared returns `plugins.invalid_package`. A value whose type does not match the declaration returns `plugins.invalid_package`. A stale `expected-revision` returns `plugins.config_conflict`.
+
+Writes are merges, not replacements, but the merge resets any omitted declared field to its manifest default. Always send the complete configuration object:
+
+```json
+{"compact":false,"display_name":"Openflow","refresh_minutes":5}
+```
+
+Configuration is validated against the manifest on every write. The serialized object is capped at 64 KiB, string values at 4096 bytes, and integers must fit a signed 64-bit value. Values returned to the guest always include every declared field that has a default; fields without a default are present only when stored.
+
+A required field without a default has no value to build the initial configuration from, so the package fails installation with `plugins.invalid_package`. Give every required field a default, or make it optional.
+
+### Leases and Handles
+
+`node-lease`, `media-handle`, `tab-lease`, `capture-lease`, and `download-handle` contain opaque host tokens. A token authorizes exactly the operation it was issued for, in the current call and generation. Pass tokens back to the host as values; never persist them, compare them across calls or generations, or treat them as paths, URLs, or credentials. An expired, revoked, or foreign token returns `plugins.stale_handle` or `plugins.permission_denied`.
+
+## Manifest Reference
+
+`plugin.toml` is TOML encoded as UTF-8. Unknown keys are rejected at every level, including inside permission, contribution, and configuration tables. A TOML type mismatch is rejected. All manifest failures report `plugins.invalid_package` unless the table states otherwise. The manifest is capped at 64 KiB.
+
+### Top-Level Fields
+
+| Field | Type | Required | Constraint | Error |
+| --- | --- | --- | --- | --- |
+| `schema_version` | integer | yes | Exactly `1` | `plugins.invalid_package` |
+| `id` | string | yes | 3–96 ASCII bytes, at least two dot-separated segments. Each segment starts with a lowercase letter, continues with lowercase letters, digits, or `-`, and does not end with `-` | `plugins.invalid_package` |
+| `name` | string | yes | 1–128 Unicode characters, no control characters | `plugins.invalid_package` |
+| `version` | string | yes | SemVer 2.0.0. An upgrade requires strictly greater precedence | `plugins.invalid_package` or `plugins.not_newer` |
+| `world` | string | yes | Exactly `interactive-plugin`, `media-provider-plugin`, or `browser-plugin` | `plugins.invalid_package` |
+| `wit_version` | string | yes | SemVer that equals `1.0.0` | `plugins.incompatible_version` |
+| `permissions` | table | no | See below | `plugins.invalid_package` |
+| `contributions` | table | no | See below | `plugins.invalid_package` |
+| `config` | table | no | Only the `fields` key is accepted | `plugins.invalid_package` |
+
+Examples of valid ids are `example.settings-page`, `com.acme.media`, and `a.b`. `myplugin` is invalid because it has one segment; `Example.Plugin` is invalid because segments start with lowercase letters; `example.trailing-` is invalid because a segment ends with `-`.
+
+### Permissions
+
+All permissions default to empty or `false`. A plugin runs with the intersection of its manifest declaration and the permissions the user approved at install time.
+
+| Field | Type | Default | What it allows |
+| --- | --- | --- | --- |
+| `network_origins` | array of strings | empty | `host-http.send` to exactly these origins |
+| `node_read` | boolean | `false` | `read-input` for the node of the running action |
+| `node_status` | boolean | `false` | `set-status` and `clear-status` for the node of the running action |
+| `node_output` | boolean | `false` | Reserved. No host function writes node output in this release |
+| `browser_control_origins` | array of strings | empty | Browser tab control for `browser-plugin` only |
+| `browser_external_origins` | array of strings | empty | Opening pages for `browser-plugin` only |
+| `browser_signin_origins` | array of strings | empty | Signed-in sessions for `browser-plugin` only |
+| `browser_attach` | boolean | `false` | Attaching project files for `browser-plugin` only |
+| `browser_capture` | boolean | `false` | Capturing downloads for `browser-plugin` only |
+
+Each origin entry is a complete origin URL, not a pattern. It must use `https`, contain no user name or password, no path other than `/`, no query, no fragment, and no port other than the default. The host must be a DNS name containing a dot; `localhost`, names ending in `.local`, IP addresses, and names with a leading or trailing dot are rejected. Entries are canonicalized to `https://host`. Duplicate entries collapse. Wildcards and subdomain matching do not exist: `https://api.example.com` does not allow `https://cdn.example.com` or `https://api.example.com:8443`.
+
+The browser permissions are declared and displayed but cannot be exercised in this release because `browser-plugin` does not activate.
+
+### Contributions
+
+| Field | Type | Constraint |
+| --- | --- | --- |
+| `settings_page` | boolean | `interactive-plugin` or `browser-plugin` only; `true` requires a working `render-settings` export |
+| `node_actions` | array of tables | `interactive-plugin` or `browser-plugin` only; each table has exactly `id`, `label_key`, and `node_types` |
+| `media_providers` | array of tables | `media-provider-plugin` only; at least one entry; each table has exactly `id` |
+
+`node_actions` rules:
+
+| Key | Constraint |
+| --- | --- |
+| `id` | 1–96 ASCII bytes of lowercase letters, digits, `.`, `-`, or `_`; the first and last characters must be letters or digits; unique among node actions |
+| `label_key` | 1–128 ASCII bytes of letters, digits, `.`, `-`, or `_`; must exist in `i18n/en.json` |
+| `node_types` | Non-empty array of `image`, `video`, or `audio`; no duplicates |
+
+`media_providers` rules:
+
+| Key | Constraint |
+| --- | --- |
+| `id` | Same identifier rule as a node action id; unique among providers |
+
+The contribution table is validated against the world. An `interactive-plugin` or `browser-plugin` that declares `media_providers` is rejected. A `media-provider-plugin` that declares `settings_page = true`, any node action, or zero media providers is rejected.
+
+### Configuration Fields
+
+`[config.fields.<key>]` declares one plain configuration value. The key rule is 1–64 ASCII bytes of letters, digits, `.`, `-`, or `_`. Each field table accepts exactly three keys:
+
+| Key | Type | Required | Constraint |
+| --- | --- | --- | --- |
+| `type` | string | yes | `string`, `boolean`, or `integer` |
+| `default` | matching TOML value | no | For strings, at most 4096 bytes. For integers, a signed 64-bit value |
+| `required` | boolean | no | Defaults to `false` |
+
+Configuration is plain data. It is stored per plugin id and package digest and is never returned to the host UI except through the plugin's own UI tree.
+
+## Declarative UI
+
+A settings page is a JSON tree returned by `render-settings` and `on-settings-event`. The host parses and validates the whole tree before rendering it. The root is a single node. Containers nest children; every other node is a leaf.
+
+### Component Reference
+
+| `type` | Required keys | Optional keys | Behavior |
+| --- | --- | --- | --- |
+| `column` | `id`, `type` | `children`, `spacing`, `alignment`, `labelKey`, `a11yKey` | Vertical container |
+| `row` | `id`, `type` | `children`, `spacing`, `alignment`, `labelKey`, `a11yKey` | Horizontal container |
+| `heading` | `id`, `type`, `labelKey` | `a11yKey` | Section heading |
+| `text` | `id`, `type`, `labelKey` | `a11yKey` | Body text |
+| `divider` | `id`, `type` | `labelKey`, `a11yKey` | Horizontal rule |
+| `badge` | `id`, `type`, `labelKey` | `tone`, `a11yKey` | Small status label |
+| `callout` | `id`, `type`, `labelKey` | `tone`, `a11yKey` | Highlighted message |
+| `button` | `id`, `type`, `labelKey`, `a11yKey` | `variant`, `disabled` | Click event, value `null` |
+| `switch` | `id`, `type`, `labelKey`, `a11yKey` | `value`, `disabled` | Commit event, boolean value |
+| `textInput` | `id`, `type`, `labelKey`, `a11yKey` | `value`, `placeholderKey`, `disabled` | Commit event, string value |
+| `progress` | `id`, `type` | `labelKey`, `a11yKey` | Read-only progress |
+
+Field names are camelCase. A field that is not listed for a component in this table is rejected even when it is valid for another component. Every unknown key, unknown component name, and unknown enumeration value fails with `plugins.invalid_ui`.
+
+### Field Values
+
+| Field | Values | Default |
+| --- | --- | --- |
+| `spacing` | `tight`, `normal`, `loose` | `normal` |
+| `alignment` | `start`, `center`, `end` | `start` |
+| `tone` | `neutral`, `success`, `warning`, `danger` | `neutral` |
+| `variant` | `primary`, `secondary`, `danger` | `secondary` |
+| `disabled` | boolean | `false` |
+| `switch.value` | boolean | `false` |
+| `textInput.value` | string, at most 4096 characters | empty string |
+| `progress.value` | `null` or a finite number in `0.0..=1.0` | `null` |
+
+`labelKey`, `a11yKey`, and `placeholderKey` are non-empty strings of at most 4096 characters. They are dictionary keys resolved against the package localization for the interface locale, then the base language, then `en`. When no entry exists, the raw string is displayed, so a literal value is allowed for dynamic text. All text-bearing components (`heading`, `text`, `badge`, `callout`, `button`, `switch`, `textInput`) require `labelKey`. All interactive components (`button`, `switch`, `textInput`) require `a11yKey`. `column`, `row`, `divider`, and `progress` do not require either key.
+
+### Tree Limits
+
+| Limit | Value |
+| --- | --- |
+| Raw JSON size | 256 KiB, measured before parsing |
+| Nodes per tree | 512 |
+| Depth | 16, with the root at depth 1 |
+| Node ids | 1–64 characters, unique within the tree |
+| Any label, accessibility, or placeholder string | 4096 characters |
+| Primary buttons | At most one per tree |
+
+An empty container is valid. A tree may use any node as its root; a root `column` is the usual choice.
+
+### Events and Revisions
+
+The host owns revisions. The first accepted tree has revision 1 and every accepted `on-settings-event` response increments it by one. The guest receives the revision of the tree the event belongs to; it never chooses a revision and never needs to store one for validation, because the host drops events for older trees before calling the guest.
+
+Only one interaction is in flight. A click on a button, a committed switch value, or a committed text input value produces one event. The tree returned from the handler replaces the previous tree; it must be complete and independently valid. Returning a tree that fails validation surfaces `plugins.invalid_ui` and keeps the last valid tree on screen.
+
+This tree is valid and contains one primary button, one switch, one text input, and a callout:
+
+```json
+{
+  "id": "example.root",
+  "type": "column",
+  "spacing": "normal",
+  "alignment": "start",
+  "children": [
+    {"id": "example.heading", "type": "heading", "labelKey": "example.heading"},
+    {"id": "example.callout", "type": "callout", "labelKey": "example.callout", "tone": "neutral"},
+    {"id": "example.compact", "type": "switch", "labelKey": "example.compact", "a11yKey": "example.compact.a11y", "value": false},
+    {"id": "example.name", "type": "textInput", "labelKey": "example.name", "a11yKey": "example.name.a11y", "value": "Openflow", "placeholderKey": "example.name.placeholder"},
+    {"id": "example.save", "type": "button", "labelKey": "example.save", "a11yKey": "example.save.a11y", "variant": "primary"}
+  ]
+}
+```
+
+## Localization
+
+Every package contains `i18n/<locale>.json`, and `i18n/en.json` is mandatory. The locale part is 1–64 ASCII bytes, starts with a letter, and continues with letters, digits, `-`, or `_`; `en`, `zh-CN`, and `pt_BR` are valid names. A locale file is at most 256 KiB.
+
+A locale file is UTF-8 and a flat JSON object mapping string keys to string values. Nested objects, arrays, numbers, booleans, and null values are invalid. Duplicate keys are invalid. Keys are at most 128 characters and values at most 4096 characters.
+
+Lookups use the interface locale first, then its base language (the part before `-` or `_`), then `en`. There is no interpolation and no plural handling; a plugin that needs dynamic text puts the final string in a `labelKey` value and lets the raw fallback display it.
+
+`en.json` is validated at install time for every node action `label_key`. A missing key rejects the package with `plugins.invalid_package`. Node status labels are checked at runtime against the same dictionary, and a missing key returns `plugins.permission_denied`. UI labels are not checked at install time because the tree is dynamic, but every key used by a UI tree should exist in `en.json`.
+
+## Error Codes
+
+All stable codes start with `plugins.`. They are the only codes a plugin can observe or return.
+
+| Code | When it happens |
+| --- | --- |
+| `plugins.invalid_package` | The archive, manifest, configuration JSON, or localization file violates a structural rule. Also returned for a manifest field with the wrong type or an unknown key, and for a config write with an undeclared key or wrong value type |
+| `plugins.incompatible_version` | `wit_version` is not `1.0.0`, or the component's imports and exports do not match the declared world. Unknown imports, missing exports, and mismatched signatures all fail ABI validation with this code |
+| `plugins.not_newer` | An install would replace an existing plugin id with a version whose precedence is not strictly greater, or with the same version and different package bytes |
+| `plugins.permission_denied` | A host call is outside the manifest declaration, the approved grants, or the current call purpose. Also returned for an undeclared node action or provider id, and for a status label missing from `en.json` |
+| `plugins.capability_unavailable` | The capability does not exist for this plugin: a settings page that was not declared, provider calls on a non-provider world, a browser world load, multipart HTTP, or an absent host facility |
+| `plugins.resource_limit` | The guest exceeded 10,000,000 fuel units in one call, grew total linear memory beyond 64 MiB, exceeded the table limit, or the package source exceeded 20 MiB |
+| `plugins.trap` | The guest trapped: a panic, an `unreachable`, an out-of-bounds access, or an integer division by zero. The generation is marked faulted and stops serving calls |
+| `plugins.timeout` | A call exceeded 10 seconds or activation exceeded 5 seconds |
+| `plugins.cancelled` | The host cancelled the call, for example because the plugin was disabled, uninstalled, replaced, or the node action was cancelled |
+| `plugins.legacy_unsupported` | Reserved for legacy JavaScript plugins. This release lists those plugins read-only and never loads them |
+| `plugins.invalid_ui` | A UI tree exceeds a limit, contains an unknown component, key, or enumeration value, has duplicate ids or two primary buttons, or an event value does not match the node |
+| `plugins.stale_handle` | A call targets a generation that is no longer active, a UI event uses an old revision, or a node or media lease is no longer valid |
+| `plugins.config_conflict` | `set-config` used an `expected-revision` that is not the current configuration revision |
+
+A guest returns a failure from any export as `failure { code, detail-key }`. `code` may be the full stable string (`plugins.permission_denied`) or only the suffix (`permission_denied`); an unrecognized value becomes `plugins.trap`. `detail-key` is forwarded to the host only when the key exists in `en.json`; otherwise it is dropped. Returning a failure does not fault the plugin, even when the code maps to `plugins.trap`; only an actual Wasm trap faults the generation.
+
+## Packaging
+
+An `.ofplugin` package is a ZIP archive with this layout:
+
+```text
+plugin.toml
+plugin.wasm
+i18n/en.json
+i18n/zh-CN.json
+assets/example.png
+```
+
+`plugin.toml` and `plugin.wasm` are required and live at the archive root, exactly once each. `i18n/<locale>.json` files are optional except `en`. `assets/**` entries are accepted and stored, but no host interface exposes them in this release. No other path is accepted: `src/`, `Cargo.toml`, `README.md`, `target/`, `dist/`, `.DS_Store`, `__MACOSX/`, and nested package directories are all rejected.
+
+### Package Limits
+
+| Limit | Value |
+| --- | --- |
+| Archive size | 20 MiB |
+| Total uncompressed size | 20 MiB |
+| Entries | 1–2000 |
+| Path | 1024 bytes, at most 32 segments, each at most 255 bytes |
+| Manifest | 64 KiB |
+| Locale file | 256 KiB |
+
+Entries must use UTF-8 names without backslashes, colons, or control characters. Absolute paths, empty segments, `.` and `..` segments, segments ending in a dot or space, and reserved Windows device names (`CON`, `PRN`, `AUX`, `NUL`, `COM1`–`COM9`, `LPT1`–`LPT9`, case-insensitive) are rejected. Paths that collide after case folding and Unicode NFC normalization are rejected, as are file and directory prefix conflicts such as `i18n` as a file and `i18n/en.json` as a child.
+
+Compression must be Stored or Deflated. Stored entries must declare equal compressed and uncompressed sizes. Encrypted entries, symlinks, special files, ZIP64 archives, multi-volume archives, data descriptors with inconsistent headers, and CRCs that do not match are rejected. Directory entries are accepted only for `i18n`, `assets`, and below `assets/`; avoid them entirely.
+
+### Build and Package Commands
+
+These commands use the settings page example; substitute the crate name and archive name for the other examples:
+
+```sh
+rustup target add wasm32-unknown-unknown
+cargo generate-lockfile
+cargo build --locked --release --target wasm32-unknown-unknown
+wasm-tools component new target/wasm32-unknown-unknown/release/example_settings_page.wasm -o plugin.wasm
+wasm-tools validate plugin.wasm
+rm -rf dist
+mkdir dist
+cp plugin.toml dist/plugin.toml
+cp plugin.wasm dist/plugin.wasm
+cp -R i18n dist/
+cd dist
+rm -f ../example-settings-page.ofplugin
+zip -X -D -9 -r ../example-settings-page.ofplugin plugin.toml plugin.wasm i18n
+cd ..
+unzip -l example-settings-page.ofplugin
+```
+
+`cargo generate-lockfile` is needed once because the examples ship without a `Cargo.lock`; after that, `--locked` builds reproduce the resolved versions. `wasm-tools component new` wraps the core module into a component and embeds the component type generated by `wit-bindgen`; do not strip custom sections before this step. `wasm-tools validate` checks the resulting component.
+
+`zip -X` omits extra file attributes, `-D` omits directory entries, `-9` uses Deflate, and `-r` recurses into `i18n`. The archive is created one directory above `dist`, so the `plugin.toml`, `plugin.wasm`, and `i18n/` entries are at the root of the archive. The `rm -f` makes the command repeatable instead of updating an old archive. Never create the archive with a file manager that adds `__MACOSX/` or `.DS_Store`.
+
+A package with `assets/` also copies that directory into `dist` and adds `assets` to the `zip` file list after `i18n`.
+
+`unzip -l` must show only the intended files. `wasm-tools component wit plugin.wasm` prints the component's worlds, imports, and exports for comparison with the WIT contract.
+
+## Installing and Running in Openflow
+
+1. Open the **Plugins** route from the sidebar.
+2. Choose **Install plugin…** and select the `.ofplugin` file.
+3. Openflow reads the file once, verifies the package, computes its SHA-256 digest, and type-checks the component against the declared world. A package that fails any check shows an error and is not installed.
+4. Review the permission dialog. It names the package, the plugin ID, the version, the first 16 characters of the SHA-256 digest with a **Copy SHA-256** action, and every requested permission with its exact origins, or states that the plugin requests no permissions.
+5. Choose **Install**. The plugin is copied into the Openflow data directory, its grants are stored, and it is activated.
+
+The plugin card shows the name, id, version, status badge, enable switch, and a **Configure…** action when the package contributes a settings page. Disabling stops the plugin but keeps its approved permissions and configuration; enabling it again does not ask for approval. **Uninstall…** in the card menu stops the plugin and revokes its permissions while keeping configuration; a separate **Delete local data…** confirmation removes the package copy, configuration, and credentials.
+
+Packages are local files and are not signed in this release. The SHA-256 digest in the dialog identifies the exact bytes that were verified and installed.
+
+### Where the Contributions Appear
+
+Settings pages open from **Configure…** on the plugin card, under **Settings > Plugins**. The page is rendered entirely from the plugin's declarative tree; it contains host-rendered headings, text, callouts, badges, buttons, switches, text inputs, and progress bars.
+
+Node actions appear in the semantic node context menu under **Plugin actions** when exactly one node is selected and the action lists that node's media type. If the action can contact network origins, Openflow first shows a confirmation that names the destinations; an action without destinations runs directly. While the action runs, the node card shows a read-only status row with the plugin label and, when the status is cancellable, a cancel button.
+
+Media provider packages appear in the installed list and pass the same verification, but they contribute no settings page and no node actions. Their provider functions are reached through the host provider API; product screens do not call them in this release.
+
+## Iterating and Upgrading
+
+Rebuild, repackage, and install again. A package with the same plugin id replaces the installed one only when its SemVer precedence is strictly greater. Build metadata does not count: `1.0.0+build2` is not newer than `1.0.0+build1`, and `1.0.0-rc.1` is older than `1.0.0`. The same version with identical bytes is accepted as a reinstall; the same version with different bytes returns `plugins.not_newer`.
+
+An upgrade requires permission approval again, even when the permission list is unchanged. Configuration for fields that still exist is carried over; fields removed from the new manifest are dropped and new fields take their defaults. If the new version fails validation or activation, the previous version, grants, and configuration are restored.
+
+During development, either bump the patch version for each package or uninstall and reinstall. Uninstalling keeps configuration but removes the registration, so reinstalling starts the plugin from its manifest defaults rather than the retained values; permissions are always approved again.
+
+## Common Rejections
+
+| Code | Cause | Fix |
+| --- | --- | --- |
+| `plugins.invalid_package` | `plugin.wasm` is a core Wasm module, not a component | Run `wasm-tools component new` on the `cargo build` output |
+| `plugins.invalid_package` | `plugin.wasm` is missing, duplicated, or not at the archive root | Include exactly one root `plugin.wasm` from `wasm-tools component new` |
+| `plugins.incompatible_version` | An export is missing, a signature differs, or the component imports an unknown interface such as WASI | Implement every interface of the world; check `wasm-tools component wit` against the WIT contract |
+| `plugins.invalid_package` | The archive contains `my-plugin/plugin.toml` instead of a root `plugin.toml` | Zip from inside the staging directory and name only `plugin.toml`, `plugin.wasm`, and `i18n` |
+| `plugins.invalid_package` | Extra root entries such as `Cargo.toml`, `README.md`, `src/`, or `.DS_Store` | Include only the four allowed path kinds |
+| `plugins.invalid_package` | Directory entries other than `i18n`, `assets`, and `assets/...` | Use `zip -D` |
+| `plugins.invalid_package` | `i18n/en.json` is missing | Add it; `en` is mandatory |
+| `plugins.invalid_package` | A node action `label_key` is missing from `en.json` | Add the exact key to `i18n/en.json` |
+| `plugins.invalid_package` | A manifest key is misspelled or unknown, for example `wit-version` or `nodeActions` | Use the exact snake_case keys in this guide |
+| `plugins.invalid_package` | `world` is `interactive` instead of `interactive-plugin` | Use one of the three exact world names |
+| `plugins.incompatible_version` | `wit_version` is not `1.0.0` | Set `wit_version = "1.0.0"` |
+| `plugins.invalid_package` | A `media-provider-plugin` declares a settings page, node actions, or no media providers | Remove settings and actions; declare at least one `[[contributions.media_providers]]` |
+| `plugins.invalid_package` | An `interactive-plugin` or `browser-plugin` declares media providers | Move the provider to a `media-provider-plugin` package |
+| `plugins.invalid_package` | The plugin id has one segment, uppercase letters, or a trailing hyphen | Use at least two lowercase dotted segments such as `com.example.my-plugin` |
+| `plugins.invalid_package` | The version is `1.0` or `v1.0.0` | Use three numeric components such as `1.0.0` |
+| `plugins.not_newer` | Reinstalling changed bytes with an unchanged version | Increase the patch version |
+| `plugins.invalid_package` | A network origin uses `http`, has a path, or is `localhost` | Use a public `https://host` origin with no path or port |
+| `plugins.invalid_package` | A locale file contains nested objects, numbers, or duplicate keys | Use a flat object of unique string keys and string values |
+| `plugins.invalid_package` | A config string default exceeds 4096 bytes | Shorten it |
+| `plugins.invalid_package` | The archive or its unpacked content exceeds 20 MiB, or the source package exceeds 20 MiB at install | Build release, remove build artifacts and unused assets, and keep only the packaged files |
+| `plugins.invalid_package` | A required config field has no default, so installation cannot build the initial configuration | Add a default or make the field optional |
+| `plugins.invalid_ui` | A text-bearing node has no `labelKey`, or an interactive node has no `a11yKey` | Add both keys |
+| `plugins.invalid_ui` | A tree has two `primary` buttons | Keep one primary button and use `secondary` for the rest |
+| `plugins.invalid_ui` | Two nodes share an id | Make ids unique within the tree |
+| `plugins.invalid_ui` | A component uses `text-input`, `text_input`, or an unsupported key such as `tooltip` | Use the exact camelCase type and only the fields listed for it |
+| `plugins.invalid_ui` | `progress.value` is outside `0.0..=1.0` | Use `null` or a value in range |
+| `plugins.permission_denied` | `set-status` uses a label key that is not in `en.json` | Add the key to `i18n/en.json` |
+| `plugins.permission_denied` | `read-input` or status calls run without `node_read` or `node_status` | Declare the permission, reinstall, and re-approve |
+| `plugins.permission_denied` | A node host call runs from `on-host-event` or `render-settings`, or `set-config` runs from `activate` | Keep node calls in `invoke`; write configuration outside `activate` |
+| `plugins.config_conflict` | `set-config` sends an old revision | Always pass the revision from the latest `get-config` or `set-config` response |
+| `plugins.trap` | The guest panicked, unwrapped an error, or indexed out of bounds | Return failures instead; rebuild with checked code |
+| `plugins.resource_limit` | One call used more than 10,000,000 fuel or the plugin grew past 64 MiB | Shorten the work and allocate less |
+| `plugins.timeout` | A call ran longer than 10 seconds or activation longer than 5 seconds | Split work into calls and remove blocking loops |
+| `plugins.capability_unavailable` | `render-settings` ran without `settings_page = true`, or provider calls ran on a non-provider world | Declare the contribution or stop calling the export |
+
+## Resource Budgets
+
+| Budget | Value |
+| --- | --- |
+| General call timeout | 10 seconds |
+| Activation timeout | 5 seconds |
+| Deactivation timeout | 500 milliseconds |
+| Fuel per call | 10,000,000 units |
+| Total linear memory per store | 64 MiB |
+| Wasm stack | 1 MiB |
+| Queued calls per generation | 32 |
+| In-flight calls per application | 8 |
+| Live plugin stores | 16 |
+| HTTP response | 2 MiB |
+| UI JSON, nodes, depth | 256 KiB, 512 nodes, 16 levels |
+| Configuration object and strings | 64 KiB and 4096 bytes |
+
+Any call that traps, times out, or is cancelled destroys the store. A fault keeps the plugin faulted until it is disabled and enabled again; calls are never replayed automatically.
+
+## Example: Settings Page
+
+`examples/plugins/settingsPage` is an `interactive-plugin` with a settings page. It reads and writes three configuration fields through `get-config` and `set-config` and renders a column with a heading, text, a callout, a divider, a switch, a text input, a badge, and a primary button. Switch and text input commits update local state; the Save button writes the complete configuration object. A configuration conflict reloads the stored configuration and reports it in a callout.
+
+`wit/plugin.wit` is byte-for-byte the listing in [The WIT Contract](#the-wit-contract).
+
+| File | Purpose |
+| --- | --- |
+| `Cargo.toml` | Package metadata and dependencies |
+| `plugin.toml` | Manifest with `settings_page = true` and three config fields |
+| `src/lib.rs` | Plugin implementation |
+| `i18n/en.json` | English labels |
+| `i18n/zh-CN.json` | Simplified Chinese labels |
+| `README.md` | Build, package, and install steps for this example |
+
+### `Cargo.toml`
+
+```toml
+[package]
+name = "example-settings-page"
+version = "1.0.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+wit-bindgen = "=0.60.0"
+
+[workspace]
+```
+
+### `plugin.toml`
+
+```toml
+schema_version = 1
+id = "example.settings-page"
+name = "Example Settings Page"
+version = "1.0.0"
+world = "interactive-plugin"
+wit_version = "1.0.0"
+
+[permissions]
+
+[contributions]
+settings_page = true
+
+[config.fields.compact]
+type = "boolean"
+default = false
+
+[config.fields.display_name]
+type = "string"
+default = "Openflow"
+
+[config.fields.refresh_minutes]
+type = "integer"
+default = 5
+```
+
+### `i18n/en.json`
+
+```json
+{
+  "settings.title": "Example settings",
+  "settings.description": "This page is rendered from the plugin's declarative UI tree.",
+  "settings.callout": "Changes stay on this page until you choose Save.",
+  "settings.compact": "Compact mode",
+  "settings.compact.a11y": "Enable compact mode",
+  "settings.display_name": "Display name",
+  "settings.display_name.a11y": "Display name",
+  "settings.display_name.placeholder": "Enter a display name",
+  "settings.refresh": "Refresh interval",
+  "settings.save": "Save",
+  "settings.save.a11y": "Save plugin settings",
+  "settings.saved": "Settings saved.",
+  "settings.reloaded": "Settings changed elsewhere and were reloaded.",
+  "settings.error": "The settings could not be saved."
+}
+```
+
+### `i18n/zh-CN.json`
+
+```json
+{
+  "settings.title": "示例设置",
+  "settings.description": "此页面由插件的声明式 UI 树渲染。",
+  "settings.callout": "在你选择“保存”之前，更改只保留在此页面。",
+  "settings.compact": "紧凑模式",
+  "settings.compact.a11y": "启用紧凑模式",
+  "settings.display_name": "显示名称",
+  "settings.display_name.a11y": "显示名称",
+  "settings.display_name.placeholder": "输入显示名称",
+  "settings.refresh": "刷新间隔",
+  "settings.save": "保存",
+  "settings.save.a11y": "保存插件设置",
+  "settings.saved": "设置已保存。",
+  "settings.reloaded": "设置已在别处更改并已重新加载。",
+  "settings.error": "无法保存设置。"
+}
+```
+
+### `src/lib.rs`
+
+```rust
+wit_bindgen::generate!({
+    path: "wit",
+    world: "interactive-plugin",
+});
+
+use std::sync::{Mutex, MutexGuard, OnceLock};
+
+use exports::openflow::plugin::guest_lifecycle::Guest as LifecycleGuest;
+use exports::openflow::plugin::guest_node_actions::Guest as NodeActionsGuest;
+use exports::openflow::plugin::guest_ui::Guest as UiGuest;
+use openflow::plugin::host_core::{get_config, set_config};
+use openflow::plugin::types::{ActionInput, Failure, HostEvent};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(default)]
+struct Config {
+    compact: bool,
+    display_name: String,
+    refresh_minutes: i64,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            compact: false,
+            display_name: "Openflow".to_owned(),
+            refresh_minutes: 5,
+        }
+    }
+}
+
+struct State {
+    config: Config,
+    revision: String,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            config: Config::default(),
+            revision: String::new(),
+        }
+    }
+}
+
+fn state() -> &'static Mutex<State> {
+    static STATE: OnceLock<Mutex<State>> = OnceLock::new();
+    STATE.get_or_init(|| Mutex::new(State::default()))
+}
+
+fn lock_state() -> MutexGuard<'static, State> {
+    match state().lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    }
+}
+
+fn failure(code: &str) -> Failure {
+    Failure {
+        code: code.to_owned(),
+        detail_key: None,
+    }
+}
+
+fn parse_config(json: &str) -> Config {
+    match serde_json::from_str(json) {
+        Ok(config) => config,
+        Err(_) => Config::default(),
+    }
+}
+
+fn config_json(config: &Config) -> String {
+    json!({
+        "compact": config.compact,
+        "display_name": config.display_name.clone(),
+        "refresh_minutes": config.refresh_minutes,
+    })
+    .to_string()
+}
+
+fn render(config: &Config, notice: Option<&str>, notice_tone: &str) -> String {
+    let mut children = vec![
+        json!({"id": "settings.title", "type": "heading", "labelKey": "settings.title"}),
+        json!({"id": "settings.description", "type": "text", "labelKey": "settings.description"}),
+        json!({"id": "settings.callout", "type": "callout", "labelKey": "settings.callout", "tone": "neutral"}),
+        json!({"id": "settings.divider", "type": "divider"}),
+        json!({
+            "id": "settings.compact",
+            "type": "switch",
+            "labelKey": "settings.compact",
+            "a11yKey": "settings.compact.a11y",
+            "value": config.compact,
+        }),
+        json!({
+            "id": "settings.display_name",
+            "type": "textInput",
+            "labelKey": "settings.display_name",
+            "a11yKey": "settings.display_name.a11y",
+            "value": config.display_name.clone(),
+            "placeholderKey": "settings.display_name.placeholder",
+        }),
+        json!({
+            "id": "settings.refresh.row",
+            "type": "row",
+            "spacing": "tight",
+            "alignment": "center",
+            "children": [
+                {"id": "settings.refresh.label", "type": "text", "labelKey": "settings.refresh"},
+                {"id": "settings.refresh.badge", "type": "badge", "labelKey": format!("{} min", config.refresh_minutes), "tone": "neutral"},
+            ],
+        }),
+        json!({
+            "id": "settings.save.row",
+            "type": "row",
+            "spacing": "tight",
+            "alignment": "center",
+            "children": [
+                {
+                    "id": "settings.save",
+                    "type": "button",
+                    "labelKey": "settings.save",
+                    "a11yKey": "settings.save.a11y",
+                    "variant": "primary",
+                },
+            ],
+        }),
+    ];
+    if let Some(notice) = notice {
+        children.push(json!({
+            "id": "settings.notice",
+            "type": "callout",
+            "labelKey": notice,
+            "tone": notice_tone,
+        }));
+    }
+    json!({
+        "id": "settings.root",
+        "type": "column",
+        "spacing": "normal",
+        "alignment": "start",
+        "children": children,
+    })
+    .to_string()
+}
+
+fn render_current(notice: Option<&str>, notice_tone: &str) -> String {
+    let state = lock_state();
+    render(&state.config, notice, notice_tone)
+}
+
+fn reload() -> String {
+    match get_config() {
+        Ok(config) => {
+            let parsed = parse_config(&config.json);
+            let mut state = lock_state();
+            state.config = parsed;
+            state.revision = config.revision;
+            drop(state);
+            render_current(Some("settings.reloaded"), "warning")
+        }
+        Err(_) => render_current(Some("settings.error"), "danger"),
+    }
+}
+
+fn save() -> String {
+    let (revision, json) = {
+        let state = lock_state();
+        (state.revision.clone(), config_json(&state.config))
+    };
+    match set_config(revision, json) {
+        Ok(config) => {
+            let parsed = parse_config(&config.json);
+            let mut state = lock_state();
+            state.config = parsed;
+            state.revision = config.revision;
+            drop(state);
+            render_current(Some("settings.saved"), "success")
+        }
+        Err(error)
+            if error.code == "plugins.config_conflict" || error.code == "config_conflict" =>
+        {
+            reload()
+        }
+        Err(_) => render_current(Some("settings.error"), "danger"),
+    }
+}
+
+fn event_text(event: &Value) -> Option<String> {
+    event
+        .get("value")
+        .and_then(|value| value.as_str())
+        .map(ToOwned::to_owned)
+}
+
+fn apply_switch(event: &Value) -> Result<String, Failure> {
+    let Some(value) = event.get("value").and_then(|value| value.as_bool()) else {
+        return Err(failure("plugins.invalid_ui"));
+    };
+    {
+        let mut state = lock_state();
+        state.config.compact = value;
+    }
+    Ok(render_current(None, "neutral"))
+}
+
+fn apply_display_name(event: &Value) -> Result<String, Failure> {
+    let Some(value) = event_text(event) else {
+        return Err(failure("plugins.invalid_ui"));
+    };
+    if value.len() > 4096 {
+        return Ok(render_current(Some("settings.error"), "danger"));
+    }
+    {
+        let mut state = lock_state();
+        state.config.display_name = value;
+    }
+    Ok(render_current(None, "neutral"))
+}
+
+struct Plugin;
+
+impl LifecycleGuest for Plugin {
+    fn activate() -> Result<(), Failure> {
+        Ok(())
+    }
+
+    fn deactivate() {}
+
+    fn on_host_event(_event: HostEvent) -> Result<(), Failure> {
+        Ok(())
+    }
+}
+
+impl UiGuest for Plugin {
+    fn render_settings() -> Result<String, Failure> {
+        let config = get_config()?;
+        let parsed = parse_config(&config.json);
+        {
+            let mut state = lock_state();
+            state.config = parsed;
+            state.revision = config.revision;
+        }
+        Ok(render_current(None, "neutral"))
+    }
+
+    fn on_settings_event(event_json: String) -> Result<String, Failure> {
+        let event: Value = match serde_json::from_str(&event_json) {
+            Ok(event) => event,
+            Err(_) => return Err(failure("plugins.invalid_ui")),
+        };
+        let Some(id) = event.get("id").and_then(|value| value.as_str()) else {
+            return Err(failure("plugins.invalid_ui"));
+        };
+        let Some(kind) = event.get("kind").and_then(|value| value.as_str()) else {
+            return Err(failure("plugins.invalid_ui"));
+        };
+        match (id, kind) {
+            ("settings.compact", "commit") => apply_switch(&event),
+            ("settings.display_name", "commit") => apply_display_name(&event),
+            ("settings.save", "click") => Ok(save()),
+            _ => Err(failure("plugins.invalid_ui")),
+        }
+    }
+}
+
+impl NodeActionsGuest for Plugin {
+    fn invoke(_action_id: String, _input: ActionInput) -> Result<(), Failure> {
+        Err(failure("plugins.capability_unavailable"))
+    }
+}
+
+export!(Plugin);
+```
+
+### `README.md`
+
+````markdown
+# settingsPage example
+
+An `interactive-plugin` that contributes a settings page. The page reads and writes three configuration fields with `get-config` and `set-config`, and it uses columns, rows, headings, text, a divider, a callout, a switch, a text input, a badge, and a primary button.
+
+## Files
+
+| File | Contents |
+| --- | --- |
+| `Cargo.toml` | `cdylib` crate with `wit-bindgen` 0.60.0 |
+| `src/lib.rs` | Plugin implementation |
+| `wit/plugin.wit` | Host WIT 1.0.0, copied verbatim |
+| `plugin.toml` | Manifest |
+| `i18n/en.json` | English labels, required |
+| `i18n/zh-CN.json` | Simplified Chinese labels |
+
+## Build and package
+
+Prerequisites: Rust 1.85 or newer with the `wasm32-unknown-unknown` target, `wasm-tools` from the 1.254 release line, and Info-ZIP `zip`.
+
+```sh
+rustup target add wasm32-unknown-unknown
+cargo generate-lockfile
+cargo build --locked --release --target wasm32-unknown-unknown
+wasm-tools component new target/wasm32-unknown-unknown/release/example_settings_page.wasm -o plugin.wasm
+wasm-tools validate plugin.wasm
+rm -rf dist
+mkdir dist
+cp plugin.toml dist/plugin.toml
+cp plugin.wasm dist/plugin.wasm
+cp -R i18n dist/
+cd dist
+rm -f ../example-settings-page.ofplugin
+zip -X -D -9 -r ../example-settings-page.ofplugin plugin.toml plugin.wasm i18n
+cd ..
+unzip -l example-settings-page.ofplugin
+```
+
+The package is `example-settings-page.ofplugin` in this directory. It contains exactly `plugin.toml`, `plugin.wasm`, `i18n/en.json`, and `i18n/zh-CN.json`.
+
+## Install and run
+
+1. Open **Plugins**.
+2. Choose **Install plugin…** and select `example-settings-page.ofplugin`.
+3. Review the permission dialog and choose **Install**.
+4. On the plugin card, choose **Configure…**.
+
+The settings page opens under **Settings > Plugins**. Toggle **Compact mode**, edit **Display name**, then choose **Save**. The save writes the complete configuration object with `set-config`; reopening the page reads the stored values with `get-config`.
+````
+
+## Example: Node Action
+
+`examples/plugins/nodeAction` is an `interactive-plugin` with one image node action. It reads the selected node through `read-input`, sets a cancellable status before doing its work, clears the status on completion, and records `node-cancelled` events so it never clears a status for a lease the host already revoked. The world still requires a settings page export and a node action export; the settings export returns `plugins.capability_unavailable` because the manifest does not declare a settings page. The example does not persist output because WIT 1.0.0 has no host call that writes node output.
+
+`wit/plugin.wit` is byte-for-byte the listing in [The WIT Contract](#the-wit-contract).
+
+| File | Purpose |
+| --- | --- |
+| `Cargo.toml` | Package metadata and dependencies |
+| `plugin.toml` | Manifest with `node_read`, `node_status`, and one image node action |
+| `src/lib.rs` | Plugin implementation |
+| `i18n/en.json` | English labels, including the action label and status label |
+| `i18n/zh-CN.json` | Simplified Chinese labels |
+| `README.md` | Build, package, and install steps for this example |
+
+### `Cargo.toml`
+
+```toml
+[package]
+name = "example-node-action"
+version = "1.0.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wit-bindgen = "=0.60.0"
+
+[workspace]
+```
+
+### `plugin.toml`
+
+```toml
+schema_version = 1
+id = "example.node-action"
+name = "Example Node Action"
+version = "1.0.0"
+world = "interactive-plugin"
+wit_version = "1.0.0"
+
+[permissions]
+node_read = true
+node_status = true
+
+[contributions]
+
+[[contributions.node_actions]]
+id = "tag-image"
+label_key = "actions.tag-image"
+node_types = ["image"]
+```
+
+### `i18n/en.json`
+
+```json
+{
+  "actions.tag-image": "Tag image",
+  "actions.working": "Tagging image..."
+}
+```
+
+### `i18n/zh-CN.json`
+
+```json
+{
+  "actions.tag-image": "为图像添加标签",
+  "actions.working": "正在为图像添加标签..."
+}
+```
+
+### `src/lib.rs`
+
+```rust
+wit_bindgen::generate!({
+    path: "wit",
+    world: "interactive-plugin",
+});
+
+use std::sync::{Mutex, MutexGuard, OnceLock};
+
+use exports::openflow::plugin::guest_lifecycle::Guest as LifecycleGuest;
+use exports::openflow::plugin::guest_node_actions::Guest as NodeActionsGuest;
+use exports::openflow::plugin::guest_ui::Guest as UiGuest;
+use openflow::plugin::host_node::{clear_status, read_input, set_status};
+use openflow::plugin::types::{ActionInput, Failure, HostEvent};
+
+const ACTION_ID: &str = "tag-image";
+const STATUS_WORKING: &str = "actions.working";
+const MAX_REMEMBERED_CANCELLATIONS: usize = 64;
+
+#[derive(Default)]
+struct State {
+    cancelled: Vec<String>,
+}
+
+fn state() -> &'static Mutex<State> {
+    static STATE: OnceLock<Mutex<State>> = OnceLock::new();
+    STATE.get_or_init(|| Mutex::new(State::default()))
+}
+
+fn lock_state() -> MutexGuard<'static, State> {
+    match state().lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    }
+}
+
+fn failure(code: &str) -> Failure {
+    Failure {
+        code: code.to_owned(),
+        detail_key: None,
+    }
+}
+
+fn is_cancelled(token: &str) -> bool {
+    lock_state()
+        .cancelled
+        .iter()
+        .any(|cancelled| cancelled == token)
+}
+
+fn remember_cancel(token: String) {
+    let mut state = lock_state();
+    if state.cancelled.len() >= MAX_REMEMBERED_CANCELLATIONS {
+        state.cancelled.remove(0);
+    }
+    state.cancelled.push(token);
+}
+
+struct Plugin;
+
+impl LifecycleGuest for Plugin {
+    fn activate() -> Result<(), Failure> {
+        Ok(())
+    }
+
+    fn deactivate() {
+        lock_state().cancelled.clear();
+    }
+
+    fn on_host_event(event: HostEvent) -> Result<(), Failure> {
+        match event {
+            HostEvent::NodeCancelled(lease) => remember_cancel(lease.token),
+            HostEvent::DownloadCompleted(_) => {}
+            HostEvent::BrowserClosed => {}
+        }
+        Ok(())
+    }
+}
+
+impl UiGuest for Plugin {
+    fn render_settings() -> Result<String, Failure> {
+        Err(failure("plugins.capability_unavailable"))
+    }
+
+    fn on_settings_event(_event_json: String) -> Result<String, Failure> {
+        Err(failure("plugins.capability_unavailable"))
+    }
+}
+
+impl NodeActionsGuest for Plugin {
+    fn invoke(action_id: String, input: ActionInput) -> Result<(), Failure> {
+        if action_id != ACTION_ID {
+            return Err(failure("plugins.permission_denied"));
+        }
+        let node = input.node;
+        let node_input = read_input(node.clone())?;
+        let reference_count = node_input.references.len();
+        if node_input.prompt.trim().is_empty() && reference_count == 0 {
+            return Ok(());
+        }
+        set_status(node.clone(), STATUS_WORKING.to_owned(), true)?;
+        if is_cancelled(&node.token) {
+            return Ok(());
+        }
+        clear_status(node)?;
+        Ok(())
+    }
+}
+
+export!(Plugin);
+```
+
+### `README.md`
+
+````markdown
+# nodeAction example
+
+An `interactive-plugin` that contributes the image node action `tag-image`. The action reads the node prompt and references, shows a cancellable status while it runs, clears the status when it finishes, and records `node-cancelled` host events.
+
+## Files
+
+| File | Contents |
+| --- | --- |
+| `Cargo.toml` | `cdylib` crate with `wit-bindgen` 0.60.0 |
+| `src/lib.rs` | Plugin implementation |
+| `wit/plugin.wit` | Host WIT 1.0.0, copied verbatim |
+| `plugin.toml` | Manifest with `node_read` and `node_status` permissions and one image node action |
+| `i18n/en.json` | English labels, required |
+| `i18n/zh-CN.json` | Simplified Chinese labels |
+
+## Build and package
+
+Prerequisites: Rust 1.85 or newer with the `wasm32-unknown-unknown` target, `wasm-tools` from the 1.254 release line, and Info-ZIP `zip`.
+
+```sh
+rustup target add wasm32-unknown-unknown
+cargo generate-lockfile
+cargo build --locked --release --target wasm32-unknown-unknown
+wasm-tools component new target/wasm32-unknown-unknown/release/example_node_action.wasm -o plugin.wasm
+wasm-tools validate plugin.wasm
+rm -rf dist
+mkdir dist
+cp plugin.toml dist/plugin.toml
+cp plugin.wasm dist/plugin.wasm
+cp -R i18n dist/
+cd dist
+rm -f ../example-node-action.ofplugin
+zip -X -D -9 -r ../example-node-action.ofplugin plugin.toml plugin.wasm i18n
+cd ..
+unzip -l example-node-action.ofplugin
+```
+
+The package is `example-node-action.ofplugin` in this directory.
+
+## Install and run
+
+1. Open **Plugins**.
+2. Choose **Install plugin…** and select `example-node-action.ofplugin`.
+3. Review the permission dialog and choose **Install**.
+4. Open a project, select a single image node, and open its context menu.
+5. Choose **Plugin actions**, then **Tag image**, then **Run action**.
+
+The action reads the node through `read-input` and calls `set-status` with `cancellable = true` before it does its work, then `clear-status`. While the status is set, the node card shows a status row with a cancel button. Cancelling stops the plugin generation and interrupts the call; the host then attempts to deliver a `node-cancelled` event for the lease. The plugin records such events and checks the record before clearing status, so it never touches a revoked lease.
+
+This example exercises the read, status, and cancellation flow only. WIT 1.0.0 has no host call that writes node output or project content, so the action does not persist a result; a real action would send the prompt to an approved origin with `host-http` instead.
+````
+
+## Example: Media Provider
+
+`examples/plugins/mediaProvider` is a `media-provider-plugin` with one provider id. It keeps tasks in an in-memory table: `bind` returns a two-model catalog, `generate` returns a pending task, the first `resume` reports half progress, the second returns one inline artifact, `cancel` removes a waiting task and reports `already-finished` otherwise, and `price` and `balance` return fixed USD amounts. It performs no network access and stores no secrets.
+
+`wit/plugin.wit` is byte-for-byte the listing in [The WIT Contract](#the-wit-contract).
+
+| File | Purpose |
+| --- | --- |
+| `Cargo.toml` | Package metadata and dependencies |
+| `plugin.toml` | Manifest with one media provider contribution |
+| `src/lib.rs` | Plugin implementation |
+| `i18n/en.json` | English labels |
+| `i18n/zh-CN.json` | Simplified Chinese labels |
+| `README.md` | Build, package, and install steps for this example |
+
+### `Cargo.toml`
+
+```toml
+[package]
+name = "example-media-provider"
+version = "1.0.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wit-bindgen = "=0.60.0"
+
+[workspace]
+```
+
+### `plugin.toml`
+
+```toml
+schema_version = 1
+id = "example.media-provider"
+name = "Example Media Provider"
+version = "1.0.0"
+world = "media-provider-plugin"
+wit_version = "1.0.0"
+
+[permissions]
+
+[contributions]
+
+[[contributions.media_providers]]
+id = "fake-media"
+```
+
+### `i18n/en.json`
+
+```json
+{
+  "media.catalog": "Fake media provider"
+}
+```
+
+### `i18n/zh-CN.json`
+
+```json
+{
+  "media.catalog": "示例媒体提供方"
+}
+```
+
+### `src/lib.rs`
+
+```rust
+wit_bindgen::generate!({
+    path: "wit",
+    world: "media-provider-plugin",
+});
+
+use std::collections::BTreeMap;
+use std::sync::{Mutex, MutexGuard, OnceLock};
+
+use exports::openflow::plugin::guest_lifecycle::Guest as LifecycleGuest;
+use exports::openflow::plugin::guest_media_provider::{
+    Artifact, Binding, CancelOutcome, Catalog, GenerateRequest, Guest as MediaProviderGuest,
+    InlineArtifact, Poll, PriceRequest, Submission, TaskData,
+};
+use openflow::plugin::types::{Failure, HostEvent, MediaType};
+
+const PROVIDER_ID: &str = "fake-media";
+const IMAGE_MODEL: &str = "fake-image";
+const VIDEO_MODEL: &str = "fake-video";
+const POLLS_BEFORE_COMPLETION: u32 = 2;
+
+struct Task {
+    media_type: MediaType,
+    prompt: String,
+    polls: u32,
+}
+
+#[derive(Default)]
+struct State {
+    next_id: u64,
+    tasks: BTreeMap<String, Task>,
+}
+
+fn state() -> &'static Mutex<State> {
+    static STATE: OnceLock<Mutex<State>> = OnceLock::new();
+    STATE.get_or_init(|| Mutex::new(State::default()))
+}
+
+fn lock_state() -> MutexGuard<'static, State> {
+    match state().lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    }
+}
+
+fn failure(code: &str) -> Failure {
+    Failure {
+        code: code.to_owned(),
+        detail_key: None,
+    }
+}
+
+fn expected_model(media_type: &MediaType) -> Option<&'static str> {
+    match media_type {
+        MediaType::Image => Some(IMAGE_MODEL),
+        MediaType::Video => Some(VIDEO_MODEL),
+        MediaType::Audio => None,
+    }
+}
+
+fn inline_bytes(prompt: &str) -> Vec<u8> {
+    format!("fake media for: {prompt}").into_bytes()
+}
+
+struct Plugin;
+
+impl LifecycleGuest for Plugin {
+    fn activate() -> Result<(), Failure> {
+        Ok(())
+    }
+
+    fn deactivate() {
+        lock_state().tasks.clear();
+    }
+
+    fn on_host_event(_event: HostEvent) -> Result<(), Failure> {
+        Ok(())
+    }
+}
+
+impl MediaProviderGuest for Plugin {
+    fn bind(binding: Binding) -> Result<Catalog, Failure> {
+        if binding.provider_id != PROVIDER_ID {
+            return Err(failure("plugins.permission_denied"));
+        }
+        Ok(Catalog {
+            descriptor_json: r#"{"provider":"fake-media","models":[{"id":"fake-image","mediaType":"image"},{"id":"fake-video","mediaType":"video"}]}"#.to_owned(),
+            model_schemas_json: r#"{"fake-image":{"prompt":{"type":"string"}},"fake-video":{"prompt":{"type":"string"}}}"#.to_owned(),
+            legacy_mappings: Vec::new(),
+        })
+    }
+
+    fn generate(request: GenerateRequest) -> Result<Submission, Failure> {
+        let Some(expected) = expected_model(&request.media_type) else {
+            return Err(failure("plugins.capability_unavailable"));
+        };
+        if request.model_id != expected {
+            return Err(failure("plugins.permission_denied"));
+        }
+        let mut state = lock_state();
+        state.next_id += 1;
+        let remote_id = format!("{PROVIDER_ID}-{}", state.next_id);
+        state.tasks.insert(
+            remote_id.clone(),
+            Task {
+                media_type: request.media_type,
+                prompt: request.prompt,
+                polls: 0,
+            },
+        );
+        Ok(Submission::Pending(TaskData {
+            remote_id: Some(remote_id),
+            extra_json: "{}".to_owned(),
+        }))
+    }
+
+    fn resume(task: TaskData) -> Result<Poll, Failure> {
+        let Some(remote_id) = task.remote_id else {
+            return Err(failure("plugins.stale_handle"));
+        };
+        let mut state = lock_state();
+        let (media_type, prompt) = {
+            let Some(entry) = state.tasks.get_mut(&remote_id) else {
+                return Err(failure("plugins.stale_handle"));
+            };
+            entry.polls += 1;
+            if entry.polls < POLLS_BEFORE_COMPLETION {
+                return Ok(Poll::Waiting(Some(0.5)));
+            }
+            (entry.media_type.clone(), entry.prompt.clone())
+        };
+        state.tasks.remove(&remote_id);
+        let bytes = inline_bytes(&prompt);
+        Ok(Poll::Completed(vec![Artifact::Inline(InlineArtifact {
+            media_type,
+            bytes,
+        })]))
+    }
+
+    fn cancel(task: TaskData) -> Result<CancelOutcome, Failure> {
+        let Some(remote_id) = task.remote_id else {
+            return Ok(CancelOutcome::AlreadyFinished);
+        };
+        let mut state = lock_state();
+        let finished = match state.tasks.get(&remote_id) {
+            Some(entry) => entry.polls >= POLLS_BEFORE_COMPLETION,
+            None => true,
+        };
+        if finished {
+            return Ok(CancelOutcome::AlreadyFinished);
+        }
+        state.tasks.remove(&remote_id);
+        Ok(CancelOutcome::Cancelled)
+    }
+
+    fn price(_request: PriceRequest) -> Result<Option<String>, Failure> {
+        Ok(Some(r#"{"amount":"1.00","currency":"USD"}"#.to_owned()))
+    }
+
+    fn balance() -> Result<Option<String>, Failure> {
+        Ok(Some(r#"{"amount":"10.00","currency":"USD"}"#.to_owned()))
+    }
+}
+
+export!(Plugin);
+```
+
+### `README.md`
+
+````markdown
+# mediaProvider example
+
+A `media-provider-plugin` that implements `bind`, `generate`, `resume`, `cancel`, `price`, and `balance` against an in-memory task table. It makes no network requests and contains no secrets.
+
+## Files
+
+| File | Contents |
+| --- | --- |
+| `Cargo.toml` | `cdylib` crate with `wit-bindgen` 0.60.0 |
+| `src/lib.rs` | Plugin implementation |
+| `wit/plugin.wit` | Host WIT 1.0.0, copied verbatim |
+| `plugin.toml` | Manifest with one media provider contribution |
+| `i18n/en.json` | English labels, required |
+| `i18n/zh-CN.json` | Simplified Chinese labels |
+
+## Build and package
+
+Prerequisites: Rust 1.85 or newer with the `wasm32-unknown-unknown` target, `wasm-tools` from the 1.254 release line, and Info-ZIP `zip`.
+
+```sh
+rustup target add wasm32-unknown-unknown
+cargo generate-lockfile
+cargo build --locked --release --target wasm32-unknown-unknown
+wasm-tools component new target/wasm32-unknown-unknown/release/example_media_provider.wasm -o plugin.wasm
+wasm-tools validate plugin.wasm
+rm -rf dist
+mkdir dist
+cp plugin.toml dist/plugin.toml
+cp plugin.wasm dist/plugin.wasm
+cp -R i18n dist/
+cd dist
+rm -f ../example-media-provider.ofplugin
+zip -X -D -9 -r ../example-media-provider.ofplugin plugin.toml plugin.wasm i18n
+cd ..
+unzip -l example-media-provider.ofplugin
+```
+
+The package is `example-media-provider.ofplugin` in this directory.
+
+## Install and run
+
+1. Open **Plugins**.
+2. Choose **Install plugin…** and select `example-media-provider.ofplugin`.
+3. Review the permission dialog and choose **Install**.
+
+`media-provider-plugin` packages have no settings page and no node actions. Openflow verifies the package and its WIT ABI at install time. In this release the provider functions are reached through the host provider API rather than a product screen: `bind` returns a two-model catalog, `generate` returns a pending task with a `remote_id`, the first `resume` returns `waiting(0.5)`, the second returns one inline artifact, `cancel` removes a waiting task and reports `already-finished` for a completed or unknown task, and `price` and `balance` return USD amounts. The fake backend uses only the model id, the media type, and the prompt; it ignores the negative prompt, mode, parameters, and references.
+
+The descriptor, model schema, price, and balance values are opaque JSON strings. They follow the shapes that the host ABI fixtures assert: `{"provider":"fake-media","models":[{"id":"fake-image","mediaType":"image"},{"id":"fake-video","mediaType":"video"}]}`, `{"fake-image":{"prompt":{"type":"string"}},"fake-video":{"prompt":{"type":"string"}}}`, and `{"amount":"1.00","currency":"USD"}`. The fake backend ignores `settings_json` and never performs I/O.
+````
+
+## Reference Sources
+
+| Subject | Source |
+| --- | --- |
+| WIT contract | `crates/plugins/wit/plugin.wit` |
+| Manifest fields and constraints | `crates/plugins/src/manifest.rs` |
+| Package validation | `crates/plugins/src/package.rs` |
+| Declarative UI schema | `crates/plugins/src/ui_schema.rs` |
+| Plugin ids, worlds, permissions, error codes, config types | `crates/plugins/src/contracts.rs` |
+| Runtime limits, call purposes, provider API | `crates/plugins/src/runtime.rs` |
+| Acceptance fixtures for manifests, packages, UI, and providers | `crates/plugins/tests/` |

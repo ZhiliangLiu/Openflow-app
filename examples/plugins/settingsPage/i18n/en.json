@@ -1,0 +1,16 @@
+{
+  "settings.title": "Example settings",
+  "settings.description": "This page is rendered from the plugin's declarative UI tree.",
+  "settings.callout": "Changes stay on this page until you choose Save.",
+  "settings.compact": "Compact mode",
+  "settings.compact.a11y": "Enable compact mode",
+  "settings.display_name": "Display name",
+  "settings.display_name.a11y": "Display name",
+  "settings.display_name.placeholder": "Enter a display name",
+  "settings.refresh": "Refresh interval",
+  "settings.save": "Save",
+  "settings.save.a11y": "Save plugin settings",
+  "settings.saved": "Settings saved.",
+  "settings.reloaded": "Settings changed elsewhere and were reloaded.",
+  "settings.error": "The settings could not be saved."
+}
