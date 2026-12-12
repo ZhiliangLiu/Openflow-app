@@ -597,8 +597,13 @@ impl AppHandle {
         let cancel = CancellationToken::new();
         let task_cancel = cancel.clone();
         let future = async move {
-            handle
-                .semantic_candidate_takes_inner(node, task_cancel)
+            let runtime = handle.clone();
+            runtime
+                .on_runtime(async move {
+                    handle
+                        .semantic_candidate_takes_inner(node, task_cancel)
+                        .await
+                })
                 .await
         };
         Ok(crate::project_history::task_handle(future, Some(cancel)))
