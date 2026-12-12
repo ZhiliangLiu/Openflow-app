@@ -109,6 +109,7 @@ const CLASSIFIED_CODES: &[(&str, ErrorClass)] = &[
         "workspace.revision_conflict",
         ErrorClass::ExternalModification,
     ),
+    ("workspace.file_changed", ErrorClass::ExternalModification),
     (
         "project_model.revision_conflict",
         ErrorClass::ExternalModification,
@@ -176,6 +177,23 @@ const CLASSIFIED_CODES: &[(&str, ErrorClass)] = &[
     ("workspace.file_too_large", ErrorClass::Program),
     ("workspace.invalid_path", ErrorClass::Program),
     ("workspace.io", ErrorClass::Program),
+    ("workspace.already_exists", ErrorClass::Program),
+    ("workspace.ambiguous_alias", ErrorClass::Program),
+    ("workspace.archive_limit", ErrorClass::Program),
+    ("workspace.busy", ErrorClass::Program),
+    ("workspace.copy_incomplete", ErrorClass::Program),
+    ("workspace.invalid_archive", ErrorClass::Program),
+    ("workspace.invalid_name", ErrorClass::Program),
+    ("workspace.invalid_range", ErrorClass::Program),
+    ("workspace.invalid_settings_value", ErrorClass::Program),
+    ("workspace.outside_root", ErrorClass::Program),
+    ("workspace.project_in_use", ErrorClass::Program),
+    ("workspace.recovery_required", ErrorClass::Program),
+    ("workspace.settings_corrupt", ErrorClass::Program),
+    ("workspace.stale_cursor", ErrorClass::Program),
+    ("workspace.symlink_rejected", ErrorClass::Program),
+    ("workspace.unsupported_entry", ErrorClass::Program),
+    ("workspace.unsupported_filesystem", ErrorClass::Program),
 ];
 
 impl ErrorClass {

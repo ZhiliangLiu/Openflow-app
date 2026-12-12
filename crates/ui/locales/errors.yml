@@ -320,3 +320,57 @@ error.app.migration_incomplete:
 error.app.migration_adoption_invalid:
   en: 'An adopted output does not map to an existing generation node or imported file.'
   zh-CN: '一个采纳的输出没有对应到现有的生成节点或已导入的文件。'
+error.workspace.outside_root:
+  en: 'This path is outside the project folder. Choose a location inside the project.'
+  zh-CN: '该路径位于项目文件夹之外。请选择项目内的位置。'
+error.workspace.symlink_rejected:
+  en: 'Symbolic links are not supported here. Choose the original file or folder instead.'
+  zh-CN: '此处不支持符号链接。请改用原始文件或文件夹。'
+error.workspace.unsupported_filesystem:
+  en: 'This drive or filesystem does not support the operation. Use a different location.'
+  zh-CN: '该磁盘或文件系统不支持此操作。请换一个位置。'
+error.workspace.unsupported_entry:
+  en: 'This item is not a supported file or folder. Choose a different target.'
+  zh-CN: '该项目不是受支持的文件或文件夹。请选择其他目标。'
+error.workspace.already_exists:
+  en: 'A file or folder with this name already exists. Choose another name or remove the existing one.'
+  zh-CN: '同名文件或文件夹已存在。请换一个名称，或先移除已有的文件或文件夹。'
+error.workspace.busy:
+  en: 'This item is busy. Wait a moment and try again.'
+  zh-CN: '该项目正被占用。请稍候再试。'
+error.workspace.project_in_use:
+  en: 'This project is open in another window or application. Close it there, then try again.'
+  zh-CN: '该项目正在另一个窗口或应用中打开。请先在那里关闭，再重试。'
+error.workspace.recovery_required:
+  en: 'This project was interrupted while saving and must finish recovering. Reopen the project, then try again.'
+  zh-CN: '该项目在保存时中断，需要先完成恢复。请重新打开项目后再试。'
+error.workspace.file_changed:
+  en: 'The file changed while it was being read. Read it again and retry.'
+  zh-CN: '读取期间文件发生了变化。请重新读取后再试。'
+error.workspace.copy_incomplete:
+  en: 'The copy did not finish. Check the target folder and try again.'
+  zh-CN: '复制未完成。请检查目标文件夹后重试。'
+error.workspace.settings_corrupt:
+  en: 'A settings file is damaged and cannot be read. Restore a backup or reset the settings, then try again.'
+  zh-CN: '设置文件已损坏，无法读取。请恢复备份或重置设置后重试。'
+error.workspace.invalid_settings_value:
+  en: 'A setting has an unsupported value. Review the settings and try again.'
+  zh-CN: '某项设置的值不受支持。请检查设置后重试。'
+error.workspace.archive_limit:
+  en: 'The archive is too large or contains too many files. Use a smaller archive.'
+  zh-CN: '压缩包过大或包含的文件过多。请使用更小的压缩包。'
+error.workspace.invalid_archive:
+  en: 'This archive cannot be read. Check that it is a supported archive and try again.'
+  zh-CN: '无法读取该压缩包。请确认它是受支持的格式后重试。'
+error.workspace.invalid_range:
+  en: 'The requested part of the file is outside its contents. Reload the file and try again.'
+  zh-CN: '请求的文件范围超出文件内容。请重新载入文件后再试。'
+error.workspace.ambiguous_alias:
+  en: 'This name matches more than one item. Use the full path instead.'
+  zh-CN: '该名称匹配到多个项目。请改用完整路径。'
+error.workspace.invalid_name:
+  en: 'This name cannot be used. Enter a different name.'
+  zh-CN: '该名称不可用。请换一个名称。'
+error.workspace.stale_cursor:
+  en: 'This list position is out of date. Refresh the list and try again.'
+  zh-CN: '该列表位置已过期。请刷新列表后重试。'
