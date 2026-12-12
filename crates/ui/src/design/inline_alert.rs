@@ -5,7 +5,7 @@ use gpui_kit::component::{Icon, Sizable as _, alert::Alert, button::Button};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     App, ClickEvent, ElementId, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
-    RenderOnce, SharedString, Styled, TestSupportExt as _, Window, div, px, transparent_white,
+    RenderOnce, SharedString, Styled, TestSupportExt as _, Window, div, px,
 };
 use theme::{AppTheme, TypographyRole};
 
@@ -101,7 +101,7 @@ impl RenderOnce for InlineAlert {
         .p(Pixels::ZERO)
         .border(Pixels::ZERO)
         .rounded(Pixels::ZERO)
-        .bg(transparent_white())
+        .bg(theme.transparent())
         .text_color(theme.colors.text.primary);
         let close = self
             .dismissible

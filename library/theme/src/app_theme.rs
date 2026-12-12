@@ -294,6 +294,10 @@ impl AppTheme {
         self.colors.surface.scrim.opacity(0.6)
     }
 
+    pub fn transparent(&self) -> Hsla {
+        self.colors.surface.panel.alpha(0.)
+    }
+
     pub fn surface_tint(&self, color: Hsla) -> Hsla {
         color.alpha(match self.mode {
             ResolvedMode::Light => 0.10,
