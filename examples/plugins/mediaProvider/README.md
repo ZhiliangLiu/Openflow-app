@@ -23,7 +23,8 @@ Prerequisites: Rust 1.85 or newer with the `wasm32-unknown-unknown` target, `was
 rustup target add wasm32-unknown-unknown
 cargo generate-lockfile
 cargo build --locked --release --target wasm32-unknown-unknown
-wasm-tools component new target/wasm32-unknown-unknown/release/example_media_provider.wasm -o plugin.wasm
+target_dir="${CARGO_TARGET_DIR:-target}"
+wasm-tools component new "$target_dir/wasm32-unknown-unknown/release/example_media_provider.wasm" -o plugin.wasm
 wasm-tools validate plugin.wasm
 rm -rf dist
 mkdir dist
@@ -36,6 +37,8 @@ zip -X -D -9 -r ../example-media-provider.ofplugin plugin.toml plugin.wasm i18n
 cd ..
 unzip -l example-media-provider.ofplugin
 ```
+
+Cargo writes the component input to `${CARGO_TARGET_DIR:-target}/wasm32-unknown-unknown/release/<crate>.wasm`, where `CARGO_TARGET_DIR` defaults to `target/`. Cargo replaces each `-` in the crate name with `_`: this crate is `example-media-provider`, so the file is `example_media_provider.wasm`.
 
 The package is `example-media-provider.ofplugin` in this directory. It contains exactly `plugin.toml`, `plugin.wasm`, `i18n/en.json`, and `i18n/zh-CN.json`.
 
