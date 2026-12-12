@@ -7,9 +7,9 @@ use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::{Icon, IconName, Sizable as _, Size};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, ElementId, InteractiveElement as _, IntoElement, ParentElement, Pixels,
-    RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _, ViewElement, Window,
-    div,
+    AnyElement, App, ElementId, FontWeight, InteractiveElement as _, IntoElement, ParentElement,
+    Pixels, RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _, ViewElement,
+    Window, div,
 };
 use theme::{AppTheme, TypographyRole};
 
@@ -369,7 +369,7 @@ impl ParentElement for FormSection {
 
 impl RenderOnce for FormSection {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let theme = cx.global::<AppTheme>();
+        let theme = cx.global::<AppTheme>().clone();
         let size = theme.style.default_size;
         let description_color = theme.colors.text.secondary;
         let expanded = (self.collapsible && self.title.is_some())
@@ -443,9 +443,11 @@ impl RenderOnce for FormSection {
                 let header = focusable_row(
                     div()
                         .id((self.id.clone(), "toggle"))
+                        .w_full()
                         .flex()
                         .items_center()
-                        .gap_1()
+                        .gap_1p5()
+                        .py_1()
                         .cursor_default(),
                     title.clone(),
                     cx,
@@ -458,14 +460,25 @@ impl RenderOnce for FormSection {
                     });
                 });
                 section = section.child(
-                    header
+                    div()
+                        .w_full()
+                        .border_t(theme.style.border.width)
+                        .border_color(theme.border_hairline())
+                        .pt(theme.style.space.control_padding_x)
                         .child(
-                            Icon::new(IconName::ChevronRight)
-                                .with_size(Size::Small)
-                                .rotate(gpui_kit::radians(FRAC_PI_2 * rotation)),
-                        )
-                        .child(
-                            typography(div(), TypographyRole::SectionTitle, size, cx).child(title),
+                            header
+                                .child(
+                                    Icon::new(IconName::ChevronRight)
+                                        .with_size(Size::Small)
+                                        .text_color(theme.colors.text.secondary)
+                                        .rotate(gpui_kit::radians(FRAC_PI_2 * rotation)),
+                                )
+                                .child(
+                                    typography(div(), TypographyRole::Control, size, cx)
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(theme.colors.text.primary)
+                                        .child(title),
+                                ),
                         ),
                 );
             } else {
@@ -507,6 +520,7 @@ pub struct SettingRow {
     title: SharedString,
     description: Option<SharedString>,
     control: Option<AnyElement>,
+    divider: bool,
 }
 
 impl SettingRow {
@@ -515,6 +529,7 @@ impl SettingRow {
             title: title.into(),
             description: None,
             control: None,
+            divider: true,
         }
     }
 
@@ -525,6 +540,11 @@ impl SettingRow {
 
     pub fn control(mut self, control: impl IntoElement) -> Self {
         self.control = Some(control.into_any_element());
+        self
+    }
+
+    pub fn divider(mut self, divider: bool) -> Self {
+        self.divider = divider;
         self
     }
 }
@@ -557,9 +577,13 @@ impl RenderOnce for SettingRow {
                 row.flex_row().flex_wrap().items_center().justify_between()
             })
             .gap_3()
-            .py_2p5()
-            .border_b(theme.style.border.divider_width)
-            .border_color(theme.border_hairline())
+            .pt_2p5()
+            .when(self.divider, |row| {
+                row.pb_2p5()
+                    .border_b(theme.style.border.divider_width)
+                    .border_color(theme.border_hairline())
+            })
+            .when(!self.divider, |row| row.pb_0())
             .child(label)
             .when_some(self.control, |row, control| {
                 row.child(div().max_w_full().min_w_0().flex_shrink_0().child(control))
@@ -658,7 +682,14 @@ mod tests {
 
     use theme::MotionTokens;
 
-    use super::{Field, Rejection, rejection_offset};
+    use super::{Field, Rejection, SettingRow, rejection_offset};
+
+    #[test]
+    fn setting_row_dividers_default_on_and_can_be_removed_for_the_last_row() {
+        assert!(SettingRow::new("Language").divider);
+        assert!(!SettingRow::new("Language").divider(false).divider);
+        assert!(SettingRow::new("Language").divider(true).divider);
+    }
 
     #[test]
     fn rejection_hits_each_keyframe_and_can_restart_from_the_sample() {

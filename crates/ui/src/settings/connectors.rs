@@ -1,10 +1,11 @@
 use std::collections::BTreeMap;
+use std::path::Path;
 use std::time::Duration;
 
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::IndexPath;
 use gpui_kit::component::button::ButtonVariants;
-use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
+use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
 use gpui_kit::component::{Icon, Selectable as _, WindowExt};
 use gpui_kit::prelude::FluentBuilder;
@@ -17,8 +18,8 @@ use crate::design::icons::{Concept, concept};
 use crate::design::{
     AppDialog, ColumnWidth, DialogActions, DialogSize, DialogVariant, EmptyState,
     EmptyStateVariant, Field, FieldRow, FormActions, FormSection, InlineAlert, SectionHeader,
-    SimpleTable, StatusBadge, StatusTone, Surface, TableColumn, TableRow, action_button,
-    select_style, selection_switch, settings_row, typography,
+    SimpleTable, StatusBadge, StatusTone, Surface, SurfaceVariant, TableColumn, TableRow,
+    action_button, select_style, selection_switch, settings_row, typography,
 };
 use crate::format;
 use crate::i18n::{localize_count, localize_error};
@@ -120,6 +121,117 @@ fn set_select_choice<T: Clone + PartialEq + 'static>(
     }
 }
 
+fn selected_choice<T: Clone + PartialEq + 'static>(
+    state: &SelectState<Vec<SettingsChoice<T>>>,
+    fallback: T,
+) -> T {
+    state.selected_value().cloned().unwrap_or(fallback)
+}
+
+fn notify_on_input(input: &Entity<InputState>, cx: &mut Context<ConnectorsPage>) -> Subscription {
+    cx.subscribe(input, |_, _, event: &InputEvent, cx| {
+        if matches!(event, InputEvent::Change) {
+            cx.notify();
+        }
+    })
+}
+
+fn notify_on_select<T: Clone + PartialEq + 'static>(
+    select: &Entity<SelectState<Vec<SettingsChoice<T>>>>,
+    cx: &mut Context<ConnectorsPage>,
+) -> Subscription {
+    cx.subscribe(
+        select,
+        |_, _, _: &SelectEvent<Vec<SettingsChoice<T>>>, cx| cx.notify(),
+    )
+}
+
+fn secret_value(input: &Entity<InputState>, cx: &App) -> Option<String> {
+    let value = input.read(cx).value().to_string();
+    (!value.is_empty()).then_some(value)
+}
+
+fn browser_dirty(saved_path: Option<&Path>, current_path: &str) -> bool {
+    let saved_path = saved_path
+        .map(|path| path.display().to_string())
+        .unwrap_or_default();
+    current_path.trim() != saved_path
+}
+
+fn parsed_dirty<T: std::str::FromStr + PartialEq>(current: &str, saved: T) -> bool {
+    current
+        .trim()
+        .parse::<T>()
+        .ok()
+        .is_none_or(|value| value != saved)
+}
+
+struct SearchDirty<'a> {
+    saved_provider: &'a str,
+    saved_max_results: u8,
+    saved_timeout_ms: u64,
+    provider: &'a str,
+    max_results: &'a str,
+    timeout_ms: &'a str,
+    deepseek_key: &'a str,
+    tavily_key: &'a str,
+}
+
+fn search_dirty(draft: SearchDirty<'_>) -> bool {
+    let active_key = match draft.provider {
+        "deepseek" => draft.deepseek_key,
+        "tavily" => draft.tavily_key,
+        _ => "",
+    };
+    draft.provider != draft.saved_provider
+        || parsed_dirty(draft.max_results, draft.saved_max_results)
+        || parsed_dirty(draft.timeout_ms, draft.saved_timeout_ms)
+        || !active_key.is_empty()
+}
+
+fn fetch_dirty(
+    saved_max_chars: usize,
+    saved_timeout_ms: u64,
+    saved_network: &str,
+    max_chars: &str,
+    timeout_ms: &str,
+    network: &str,
+) -> bool {
+    parsed_dirty(max_chars, saved_max_chars)
+        || parsed_dirty(timeout_ms, saved_timeout_ms)
+        || network != saved_network
+}
+
+fn metadata_input(input: Input, cx: &App) -> Input {
+    let theme = cx.global::<AppTheme>();
+    input.font_family(
+        theme
+            .style
+            .typography(TypographyRole::Metadata, theme.style.default_size)
+            .family,
+    )
+}
+
+fn code_input(input: Input, cx: &App) -> Input {
+    let theme = cx.global::<AppTheme>();
+    input.font_family(
+        theme
+            .style
+            .typography(TypographyRole::Code, theme.style.default_size)
+            .family,
+    )
+}
+
+fn code_textarea(input: Textarea, cx: &App) -> Textarea {
+    let theme = cx.global::<AppTheme>();
+    input.font_family(
+        theme
+            .style
+            .typography(TypographyRole::Code, theme.style.default_size)
+            .family,
+    )
+}
+
 struct AddConnectorDialog {
     page: WeakEntity<ConnectorsPage>,
     name: Entity<InputState>,
@@ -139,22 +251,35 @@ struct AddConnectorDialog {
 
 impl AddConnectorDialog {
     fn new(page: WeakEntity<ConnectorsPage>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let name = cx.new(|cx| InputState::new(window, cx));
-        let command = cx.new(|cx| InputState::new(window, cx));
+        let name = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(t!("connectors.mcp.name_hint").into_owned())
+        });
+        let command = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(t!("connectors.mcp.command_hint").into_owned())
+        });
         let args = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .placeholder(t!("connectors.mcp.arguments_hint").into_owned())
         });
-        let cwd = cx.new(|cx| InputState::new(window, cx));
+        let cwd = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(t!("connectors.mcp.working_directory_hint").into_owned())
+        });
         let env = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .placeholder(t!("connectors.mcp.environment_hint").into_owned())
         });
-        let url = cx.new(|cx| InputState::new(window, cx));
+        let url = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(t!("connectors.mcp.service_url_hint").into_owned())
+        });
         let headers = cx.new(|cx| {
             InputState::new(window, cx).placeholder(t!("connectors.mcp.headers_hint").into_owned())
         });
-        let import = cx.new(|cx| TextareaState::new(window, cx));
+        let import = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .placeholder(t!("connectors.mcp.import_hint").into_owned())
+        });
         let transport = choice_select(
             vec![
                 SettingsChoice::new(t!("connectors.mcp.transport_stdio"), false),
@@ -316,43 +441,52 @@ impl Render for AddConnectorDialog {
             .min_w_0()
             .gap(cx.global::<AppTheme>().style.space.section_gap)
             .child(
-                Field::new(t!("connectors.mcp.name"))
-                    .required()
-                    .error(self.errors.name.clone())
+                FieldRow::new()
                     .child(
-                        input_field(&self.name, true, self.errors.name.is_some(), window, cx)
-                            .aria_label(t!("connectors.mcp.name").into_owned()),
+                        Field::new(t!("connectors.mcp.name"))
+                            .required()
+                            .error(self.errors.name.clone())
+                            .child(
+                                input_field(
+                                    &self.name,
+                                    true,
+                                    self.errors.name.is_some(),
+                                    window,
+                                    cx,
+                                )
+                                .aria_label(t!("connectors.mcp.name").into_owned()),
+                            ),
+                    )
+                    .child(
+                        Field::new(t!("connectors.mcp.transport")).child(select_style(
+                            Select::new(&self.transport)
+                                .w_full()
+                                .accessibility_label(t!("connectors.mcp.transport").into_owned()),
+                            control_size(cx),
+                            true,
+                            cx,
+                        )),
                     ),
-            )
-            .child(
-                Field::new(t!("connectors.mcp.transport")).child(select_style(
-                    Select::new(&self.transport)
-                        .w_full()
-                        .accessibility_label(t!("connectors.mcp.transport").into_owned()),
-                    control_size(cx),
-                    true,
-                    cx,
-                )),
             )
             .when(self.transport_http, |form| {
                 form.child(
                     Field::new(t!("connectors.mcp.service_url"))
                         .required()
                         .error(self.errors.connection.clone())
-                        .child(input_field(
-                            &self.url,
-                            true,
-                            self.errors.connection.is_some(),
-                            window,
+                        .child(code_input(
+                            input_field(
+                                &self.url,
+                                true,
+                                self.errors.connection.is_some(),
+                                window,
+                                cx,
+                            ),
                             cx,
                         )),
                 )
                 .child(
-                    Field::new(t!("connectors.mcp.request_headers")).child(input_field(
-                        &self.headers,
-                        true,
-                        false,
-                        window,
+                    Field::new(t!("connectors.mcp.request_headers")).child(code_input(
+                        input_field(&self.headers, true, false, window, cx),
                         cx,
                     )),
                 )
@@ -362,25 +496,34 @@ impl Render for AddConnectorDialog {
                     Field::new(t!("connectors.mcp.command"))
                         .required()
                         .error(self.errors.connection.clone())
-                        .child(input_field(
-                            &self.command,
-                            true,
-                            self.errors.connection.is_some(),
-                            window,
+                        .child(code_input(
+                            input_field(
+                                &self.command,
+                                true,
+                                self.errors.connection.is_some(),
+                                window,
+                                cx,
+                            ),
                             cx,
                         )),
                 )
                 .child(
-                    Field::new(t!("connectors.mcp.arguments"))
-                        .child(textarea_field(&self.args, true, false, window, cx).h(px(96.0))),
+                    Field::new(t!("connectors.mcp.arguments")).child(code_textarea(
+                        textarea_field(&self.args, true, false, window, cx).h(px(68.0)),
+                        cx,
+                    )),
                 )
                 .child(
-                    Field::new(t!("connectors.mcp.working_directory"))
-                        .child(input_field(&self.cwd, true, false, window, cx)),
+                    Field::new(t!("connectors.mcp.working_directory")).child(code_input(
+                        input_field(&self.cwd, true, false, window, cx),
+                        cx,
+                    )),
                 )
                 .child(
-                    Field::new(t!("connectors.mcp.environment"))
-                        .child(textarea_field(&self.env, true, false, window, cx).h(px(96.0))),
+                    Field::new(t!("connectors.mcp.environment")).child(code_textarea(
+                        textarea_field(&self.env, true, false, window, cx).h(px(68.0)),
+                        cx,
+                    )),
                 )
             })
             .child(
@@ -393,7 +536,7 @@ impl Render for AddConnectorDialog {
                                 .tone(StatusTone::Danger),
                         )
                     })
-                    .child(
+                    .child(code_textarea(
                         textarea_field(
                             &self.import,
                             true,
@@ -401,8 +544,9 @@ impl Render for AddConnectorDialog {
                             window,
                             cx,
                         )
-                        .h(px(96.0)),
-                    )
+                        .h(px(88.0)),
+                        cx,
+                    ))
                     .child(
                         h_flex().w_full().justify_end().child(
                             action_button("connector-import", true, cx)
@@ -442,11 +586,15 @@ pub struct ConnectorsPage {
     test_generation: BTreeMap<String, u64>,
     test_rejection: u64,
     reload_generation: u64,
+    _subscriptions: Vec<Subscription>,
 }
 
 impl ConnectorsPage {
     pub fn new(app_state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let browser_path = cx.new(|cx| InputState::new(window, cx));
+        let browser_path = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(t!("connectors.browser.path_placeholder").into_owned())
+        });
         let search_provider = choice_select(
             vec![
                 SettingsChoice::new("DuckDuckGo", "duckduckgo".to_owned()),
@@ -472,6 +620,17 @@ impl ConnectorsPage {
             window,
             cx,
         );
+        let subscriptions = vec![
+            notify_on_select(&search_provider, cx),
+            notify_on_select(&fetch_network, cx),
+            notify_on_input(&browser_path, cx),
+            notify_on_input(&search_max, cx),
+            notify_on_input(&search_timeout, cx),
+            notify_on_input(&search_deepseek_key, cx),
+            notify_on_input(&search_tavily_key, cx),
+            notify_on_input(&fetch_chars, cx),
+            notify_on_input(&fetch_timeout, cx),
+        ];
         let mut page = Self {
             app_state,
             snapshot: None,
@@ -491,6 +650,7 @@ impl ConnectorsPage {
             test_generation: BTreeMap::new(),
             test_rejection: 0,
             reload_generation: 0,
+            _subscriptions: subscriptions,
         };
         page.reload(cx);
         page
@@ -578,6 +738,19 @@ impl ConnectorsPage {
         set_select_choice(&self.fetch_network, network_index, cx);
     }
 
+    fn selected_search_provider(&self, cx: &App) -> String {
+        selected_choice(self.search_provider.read(cx), "duckduckgo".to_owned())
+    }
+
+    fn selected_network(&self, cx: &App) -> String {
+        selected_choice(self.fetch_network.read(cx), "direct".to_owned())
+    }
+
+    fn clear_search_keys(&self, cx: &mut Context<Self>) {
+        set_input_text(&self.search_deepseek_key, String::new(), cx);
+        set_input_text(&self.search_tavily_key, String::new(), cx);
+    }
+
     fn choose_browser_path(&mut self, cx: &mut Context<Self>) {
         let handle = self.app_state.read(cx).handle().clone();
         cx.spawn(async move |this, cx| {
@@ -611,6 +784,10 @@ impl ConnectorsPage {
         };
         let revision = snapshot.revision().clone();
         let handle = self.app_state.read(cx).handle().clone();
+        let clears_search_keys = matches!(
+            &command,
+            app::ConnectorSettingsCommand::ReplaceWebSearch { .. }
+        );
         self.notice = None;
         cx.spawn(async move |this, cx| {
             let result = handle.apply_connector_command(revision, command).await;
@@ -623,6 +800,9 @@ impl ConnectorsPage {
                     match result {
                         Ok(snapshot) => {
                             page.snapshot = Some(snapshot);
+                            if clears_search_keys {
+                                page.clear_search_keys(cx);
+                            }
                             page.prune_test_generations();
                             page.notice = Some(t!("connectors.saved").into_owned());
                         }
@@ -1145,7 +1325,7 @@ impl Render for ConnectorsPage {
         let Some(snapshot) = self.snapshot.as_ref() else {
             return v_flex()
                 .w_full()
-                .gap_5()
+                .gap(cx.global::<AppTheme>().style.layout.section_gap)
                 .child(page_header(
                     t!("settings.section.connectors"),
                     None,
@@ -1160,6 +1340,34 @@ impl Render for ConnectorsPage {
         let browser = view.browser.clone();
         let search = view.web_search.clone();
         let fetch = view.web_fetch.clone();
+        let provider = self.selected_search_provider(cx);
+        let network = self.selected_network(cx);
+        let browser_path = self.browser_path.read(cx).value();
+        let search_max = self.search_max.read(cx).value();
+        let search_timeout = self.search_timeout.read(cx).value();
+        let search_deepseek_key = self.search_deepseek_key.read(cx).value();
+        let search_tavily_key = self.search_tavily_key.read(cx).value();
+        let fetch_chars = self.fetch_chars.read(cx).value();
+        let fetch_timeout = self.fetch_timeout.read(cx).value();
+        let browser_changed = browser_dirty(browser.executable_path.as_deref(), &browser_path);
+        let search_changed = search_dirty(SearchDirty {
+            saved_provider: &search.provider,
+            saved_max_results: search.max_results,
+            saved_timeout_ms: search.timeout_ms,
+            provider: &provider,
+            max_results: &search_max,
+            timeout_ms: &search_timeout,
+            deepseek_key: &search_deepseek_key,
+            tavily_key: &search_tavily_key,
+        });
+        let fetch_changed = fetch_dirty(
+            fetch.max_chars,
+            fetch.timeout_ms,
+            &fetch.network,
+            &fetch_chars,
+            &fetch_timeout,
+            &network,
+        );
         let add_button = action_button("connector-add", true, cx)
             .primary()
             .icon(Icon::new(concept(Concept::Add)))
@@ -1213,24 +1421,31 @@ impl Render for ConnectorsPage {
                     card.child(caption(path.display().to_string(), cx))
                 })
                 .child(
-                    FormActions::new().secondary(
-                        action_button("connector-browser-save", true, cx)
-                            .outline()
-                            .label(t!("doc.action.save"))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                let path = this.browser_path.read(cx).value().trim().to_owned();
-                                this.apply(
-                                    app::ConnectorSettingsCommand::ReplaceBrowser {
-                                        executable_path: if path.is_empty() {
-                                            None
-                                        } else {
-                                            Some(path.into())
-                                        },
-                                    },
-                                    cx,
-                                );
-                            })),
-                    ),
+                    div()
+                        .w_full()
+                        .border_t(theme.style.border.width)
+                        .border_color(theme.border_hairline())
+                        .child(
+                            FormActions::new().secondary(
+                                action_button("connector-browser-save", browser_changed, cx)
+                                    .outline()
+                                    .label(t!("doc.action.save"))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        let path =
+                                            this.browser_path.read(cx).value().trim().to_owned();
+                                        this.apply(
+                                            app::ConnectorSettingsCommand::ReplaceBrowser {
+                                                executable_path: if path.is_empty() {
+                                                    None
+                                                } else {
+                                                    Some(path.into())
+                                                },
+                                            },
+                                            cx,
+                                        );
+                                    })),
+                            ),
+                        ),
                 )
                 .into_any_element(),
             &theme,
@@ -1253,111 +1468,173 @@ impl Render for ConnectorsPage {
                 )
                 .child(
                     FieldRow::new()
-                        .child(
-                            Field::new(t!("connectors.web_search.max_results")).child(
+                        .child(Field::new(t!("connectors.web_search.max_results")).child(
+                            metadata_input(
                                 input_field(&self.search_max, true, false, window, cx).aria_label(
                                     t!("connectors.web_search.max_results").into_owned(),
-                                ),
-                            ),
-                        )
-                        .child(
-                            Field::new(t!("connectors.web_search.timeout")).child(
-                                input_field(&self.search_timeout, true, false, window, cx)
-                                    .aria_label(t!("connectors.web_search.timeout").into_owned()),
-                            ),
-                        ),
-                )
-                .child(
-                    Field::new(t!("connectors.web_search.deepseek_key")).child(
-                        input_field(&self.search_deepseek_key, true, false, window, cx)
-                            .mask_toggle()
-                            .aria_label(t!("connectors.web_search.deepseek_key").into_owned()),
-                    ),
-                )
-                .child(
-                    Field::new(t!("connectors.web_search.tavily_key")).child(
-                        input_field(&self.search_tavily_key, true, false, window, cx)
-                            .mask_toggle()
-                            .aria_label(t!("connectors.web_search.tavily_key").into_owned()),
-                    ),
-                )
-                .child(
-                    FieldRow::new()
-                        .child(
-                            Field::new(t!("connectors.web_search.provider"))
-                                .child(read_only_value(provider_label(&search.provider), cx)),
-                        )
-                        .child(Field::new(t!("connectors.web_search.max_results")).child(
-                            read_only_value(
-                                localize_count(
-                                    "connectors.web_search.results_value",
-                                    usize::from(search.max_results),
                                 ),
                                 cx,
                             ),
                         ))
-                        .child(Field::new(t!("connectors.web_search.timeout")).child(
-                            read_only_value(
-                                format::elapsed(Duration::from_millis(search.timeout_ms)),
+                        .child(
+                            Field::new(t!("connectors.web_search.timeout")).child(metadata_input(
+                                input_field(&self.search_timeout, true, false, window, cx)
+                                    .aria_label(t!("connectors.web_search.timeout").into_owned()),
                                 cx,
-                            ),
-                        )),
+                            )),
+                        ),
                 )
-                .child(caption(
-                    if search.deepseek_configured {
-                        t!("connectors.web_search.deepseek_ready")
-                    } else {
-                        t!("connectors.web_search.deepseek_missing")
-                    },
-                    cx,
-                ))
+                .when(provider == "deepseek", |card| {
+                    card.child(
+                        div()
+                            .id("connector-search-deepseek-key")
+                            .test_support()
+                            .w_full()
+                            .min_w_0()
+                            .child(
+                                Field::new(t!("connectors.web_search.deepseek_key"))
+                                    .description(if search.deepseek_configured {
+                                        t!("connectors.web_search.deepseek_ready").into_owned()
+                                    } else {
+                                        t!("connectors.web_search.deepseek_missing").into_owned()
+                                    })
+                                    .child(
+                                        input_field(
+                                            &self.search_deepseek_key,
+                                            true,
+                                            false,
+                                            window,
+                                            cx,
+                                        )
+                                        .mask_toggle()
+                                        .aria_label(
+                                            t!("connectors.web_search.deepseek_key").into_owned(),
+                                        ),
+                                    ),
+                            ),
+                    )
+                })
+                .when(provider == "tavily", |card| {
+                    card.child(
+                        div()
+                            .id("connector-search-tavily-key")
+                            .test_support()
+                            .w_full()
+                            .min_w_0()
+                            .child(
+                                Field::new(t!("connectors.web_search.tavily_key"))
+                                    .description(if search.tavily_configured {
+                                        t!("connectors.web_search.tavily_ready").into_owned()
+                                    } else {
+                                        t!("connectors.web_search.tavily_missing").into_owned()
+                                    })
+                                    .child(
+                                        input_field(
+                                            &self.search_tavily_key,
+                                            true,
+                                            false,
+                                            window,
+                                            cx,
+                                        )
+                                        .mask_toggle()
+                                        .aria_label(
+                                            t!("connectors.web_search.tavily_key").into_owned(),
+                                        ),
+                                    ),
+                            ),
+                    )
+                })
                 .child(
-                    FormActions::new().secondary(
-                        action_button("connector-search-save", true, cx)
-                            .outline()
-                            .label(t!("doc.action.save"))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                let Ok(max_results) =
-                                    this.search_max.read(cx).value().parse::<u8>()
-                                else {
-                                    ErrorCenter::report(
-                                        "settings.connectors",
-                                        invalid_config(),
-                                        cx,
-                                    );
-                                    return;
-                                };
-                                let Ok(timeout_ms) =
-                                    this.search_timeout.read(cx).value().parse::<u64>()
-                                else {
-                                    ErrorCenter::report(
-                                        "settings.connectors",
-                                        invalid_config(),
-                                        cx,
-                                    );
-                                    return;
-                                };
-                                let deepseek =
-                                    this.search_deepseek_key.read(cx).value().to_string();
-                                let tavily = this.search_tavily_key.read(cx).value().to_string();
-                                this.apply(
-                                    app::ConnectorSettingsCommand::ReplaceWebSearch {
-                                        provider: this
-                                            .search_provider
-                                            .read(cx)
-                                            .selected_value()
-                                            .cloned()
-                                            .unwrap_or_else(|| "duckduckgo".to_owned()),
-                                        max_results,
-                                        timeout_ms,
-                                        deepseek_api_key: (!deepseek.is_empty())
-                                            .then_some(deepseek),
-                                        tavily_api_key: (!tavily.is_empty()).then_some(tavily),
-                                    },
+                    Surface::new().variant(SurfaceVariant::Inset).child(
+                        h_flex()
+                            .w_full()
+                            .min_w_0()
+                            .gap(theme.style.space.section_gap)
+                            .child(summary_item(
+                                t!("connectors.web_search.provider"),
+                                read_only_value(provider_label(&search.provider), cx),
+                                cx,
+                            ))
+                            .child(summary_item(
+                                t!("connectors.web_search.max_results"),
+                                read_only_metadata(
+                                    localize_count(
+                                        "connectors.web_search.results_value",
+                                        usize::from(search.max_results),
+                                    ),
                                     cx,
-                                );
-                            })),
+                                ),
+                                cx,
+                            ))
+                            .child(summary_item(
+                                t!("connectors.web_search.timeout"),
+                                read_only_metadata(
+                                    format::elapsed(Duration::from_millis(search.timeout_ms)),
+                                    cx,
+                                ),
+                                cx,
+                            )),
                     ),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .border_t(theme.style.border.width)
+                        .border_color(theme.border_hairline())
+                        .child(
+                            FormActions::new().secondary(
+                                action_button("connector-search-save", search_changed, cx)
+                                    .outline()
+                                    .label(t!("doc.action.save"))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        let Ok(max_results) =
+                                            this.search_max.read(cx).value().trim().parse::<u8>()
+                                        else {
+                                            ErrorCenter::report(
+                                                "settings.connectors",
+                                                invalid_config(),
+                                                cx,
+                                            );
+                                            return;
+                                        };
+                                        let Ok(timeout_ms) = this
+                                            .search_timeout
+                                            .read(cx)
+                                            .value()
+                                            .trim()
+                                            .parse::<u64>()
+                                        else {
+                                            ErrorCenter::report(
+                                                "settings.connectors",
+                                                invalid_config(),
+                                                cx,
+                                            );
+                                            return;
+                                        };
+                                        let provider = this.selected_search_provider(cx);
+                                        let deepseek_api_key = if provider == "deepseek" {
+                                            secret_value(&this.search_deepseek_key, cx)
+                                        } else {
+                                            None
+                                        };
+                                        let tavily_api_key = if provider == "tavily" {
+                                            secret_value(&this.search_tavily_key, cx)
+                                        } else {
+                                            None
+                                        };
+                                        this.apply(
+                                            app::ConnectorSettingsCommand::ReplaceWebSearch {
+                                                provider,
+                                                max_results,
+                                                timeout_ms,
+                                                deepseek_api_key,
+                                                tavily_api_key,
+                                            },
+                                            cx,
+                                        );
+                                    })),
+                            ),
+                        ),
                 )
                 .into_any_element(),
             &theme,
@@ -1371,16 +1648,18 @@ impl Render for ConnectorsPage {
                 .child(
                     FieldRow::new()
                         .child(
-                            Field::new(t!("connectors.web_fetch.max_chars")).child(
+                            Field::new(t!("connectors.web_fetch.max_chars")).child(metadata_input(
                                 input_field(&self.fetch_chars, true, false, window, cx)
                                     .aria_label(t!("connectors.web_fetch.max_chars").into_owned()),
-                            ),
+                                cx,
+                            )),
                         )
                         .child(
-                            Field::new(t!("connectors.web_fetch.timeout")).child(
+                            Field::new(t!("connectors.web_fetch.timeout")).child(metadata_input(
                                 input_field(&self.fetch_timeout, true, false, window, cx)
                                     .aria_label(t!("connectors.web_fetch.timeout").into_owned()),
-                            ),
+                                cx,
+                            )),
                         ),
                 )
                 .child(
@@ -1393,56 +1672,87 @@ impl Render for ConnectorsPage {
                         cx,
                     )),
                 )
-                .child(Field::new(t!("connectors.current")).child(read_only_value(
-                    format!(
-                        "{} · {} · {}",
-                        format::integer(i64::try_from(fetch.max_chars).unwrap_or_default()),
-                        format::elapsed(Duration::from_millis(fetch.timeout_ms)),
-                        network_label(&fetch.network),
-                    ),
-                    cx,
-                )))
                 .child(
-                    FormActions::new().secondary(
-                        action_button("connector-fetch-save", true, cx)
-                            .outline()
-                            .label(t!("doc.action.save"))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                let Ok(max_chars) =
-                                    this.fetch_chars.read(cx).value().parse::<usize>()
-                                else {
-                                    ErrorCenter::report(
-                                        "settings.connectors",
-                                        invalid_config(),
-                                        cx,
-                                    );
-                                    return;
-                                };
-                                let Ok(timeout_ms) =
-                                    this.fetch_timeout.read(cx).value().parse::<u64>()
-                                else {
-                                    ErrorCenter::report(
-                                        "settings.connectors",
-                                        invalid_config(),
-                                        cx,
-                                    );
-                                    return;
-                                };
-                                this.apply(
-                                    app::ConnectorSettingsCommand::ReplaceWebFetch {
-                                        max_chars,
-                                        timeout_ms,
-                                        network: this
-                                            .fetch_network
-                                            .read(cx)
-                                            .selected_value()
-                                            .cloned()
-                                            .unwrap_or_else(|| "direct".to_owned()),
-                                    },
+                    Surface::new().variant(SurfaceVariant::Inset).child(
+                        h_flex()
+                            .w_full()
+                            .min_w_0()
+                            .gap(theme.style.space.section_gap)
+                            .child(summary_item(
+                                t!("connectors.web_fetch.max_chars"),
+                                read_only_metadata(
+                                    format::integer(
+                                        i64::try_from(fetch.max_chars).unwrap_or_default(),
+                                    ),
                                     cx,
-                                );
-                            })),
+                                ),
+                                cx,
+                            ))
+                            .child(summary_item(
+                                t!("connectors.web_fetch.timeout"),
+                                read_only_metadata(
+                                    format::elapsed(Duration::from_millis(fetch.timeout_ms)),
+                                    cx,
+                                ),
+                                cx,
+                            ))
+                            .child(summary_item(
+                                t!("connectors.web_fetch.network"),
+                                read_only_value(network_label(&fetch.network), cx),
+                                cx,
+                            )),
                     ),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .border_t(theme.style.border.width)
+                        .border_color(theme.border_hairline())
+                        .child(
+                            FormActions::new().secondary(
+                                action_button("connector-fetch-save", fetch_changed, cx)
+                                    .outline()
+                                    .label(t!("doc.action.save"))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        let Ok(max_chars) = this
+                                            .fetch_chars
+                                            .read(cx)
+                                            .value()
+                                            .trim()
+                                            .parse::<usize>()
+                                        else {
+                                            ErrorCenter::report(
+                                                "settings.connectors",
+                                                invalid_config(),
+                                                cx,
+                                            );
+                                            return;
+                                        };
+                                        let Ok(timeout_ms) = this
+                                            .fetch_timeout
+                                            .read(cx)
+                                            .value()
+                                            .trim()
+                                            .parse::<u64>()
+                                        else {
+                                            ErrorCenter::report(
+                                                "settings.connectors",
+                                                invalid_config(),
+                                                cx,
+                                            );
+                                            return;
+                                        };
+                                        this.apply(
+                                            app::ConnectorSettingsCommand::ReplaceWebFetch {
+                                                max_chars,
+                                                timeout_ms,
+                                                network: this.selected_network(cx),
+                                            },
+                                            cx,
+                                        );
+                                    })),
+                            ),
+                        ),
                 )
                 .into_any_element(),
             &theme,
@@ -1450,7 +1760,7 @@ impl Render for ConnectorsPage {
         v_flex()
             .w_full()
             .min_w_0()
-            .gap_5()
+            .gap(theme.style.layout.section_gap)
             .child(page_header(
                 t!("settings.section.connectors"),
                 None,
@@ -1493,6 +1803,31 @@ fn read_only_value(value: String, cx: &App) -> Div {
     .child(value)
 }
 
+fn read_only_metadata(value: String, cx: &App) -> Div {
+    typography(
+        div(),
+        TypographyRole::Metadata,
+        cx.global::<AppTheme>().style.default_size,
+        cx,
+    )
+    .text_color(cx.global::<AppTheme>().colors.text.primary)
+    .child(value)
+}
+
+fn summary_item(label: impl Into<SharedString>, value: Div, cx: &App) -> Div {
+    let theme = cx.global::<AppTheme>();
+    v_flex()
+        .flex_1()
+        .min_w_0()
+        .gap_1()
+        .child(
+            typography(div(), TypographyRole::Caption, theme.style.default_size, cx)
+                .text_color(theme.colors.text.muted)
+                .child(label.into()),
+        )
+        .child(value)
+}
+
 fn provider_label(provider: &str) -> String {
     match provider {
         "duckduckgo" => "DuckDuckGo".to_owned(),
@@ -1514,16 +1849,57 @@ fn network_label(network: &str) -> String {
 mod tests {
     extern crate gpui_kit as gpui;
 
+    use std::path::Path;
+
     use app::test_support::TestAppHarness;
+    use gpui_kit::component::IndexPath;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{AppContext as _, Role, TestAppContext};
+    use rust_i18n::t;
     use theme::{ThemePreference, ThemeRegistry};
 
     use super::{
-        ConnectorsPage, MAX_JSON_BYTES, MAX_NAME_LENGTH, command_error, import_error, name_error,
-        url_error,
+        ConnectorsPage, MAX_JSON_BYTES, MAX_NAME_LENGTH, SearchDirty, browser_dirty, command_error,
+        fetch_dirty, import_error, name_error, search_dirty, url_error,
     };
     use crate::state::AppState;
+
+    fn search_draft<'a>(
+        provider: &'a str,
+        max_results: &'a str,
+        timeout_ms: &'a str,
+        deepseek_key: &'a str,
+        tavily_key: &'a str,
+    ) -> SearchDirty<'a> {
+        search_draft_for(
+            "duckduckgo",
+            provider,
+            max_results,
+            timeout_ms,
+            deepseek_key,
+            tavily_key,
+        )
+    }
+
+    fn search_draft_for<'a>(
+        saved_provider: &'a str,
+        provider: &'a str,
+        max_results: &'a str,
+        timeout_ms: &'a str,
+        deepseek_key: &'a str,
+        tavily_key: &'a str,
+    ) -> SearchDirty<'a> {
+        SearchDirty {
+            saved_provider,
+            saved_max_results: 8,
+            saved_timeout_ms: 30_000,
+            provider,
+            max_results,
+            timeout_ms,
+            deepseek_key,
+            tavily_key,
+        }
+    }
 
     #[test]
     fn form_validation_reports_each_invalid_field() {
@@ -1543,6 +1919,174 @@ mod tests {
         assert!(url_error("https://example.com").is_none());
         assert!(import_error(MAX_JSON_BYTES).is_none());
         assert!(import_error(MAX_JSON_BYTES + 1).is_some());
+    }
+
+    #[test]
+    fn card_dirty_predicates_follow_the_saved_values_and_secrets() {
+        assert!(!browser_dirty(None, ""));
+        assert!(!browser_dirty(
+            Some(Path::new("/usr/bin/chromium")),
+            "/usr/bin/chromium"
+        ));
+        assert!(browser_dirty(
+            Some(Path::new("/usr/bin/chromium")),
+            "/usr/bin/chrome"
+        ));
+
+        assert!(!search_dirty(search_draft(
+            "duckduckgo",
+            "8",
+            "30000",
+            "",
+            ""
+        )));
+        assert!(!search_dirty(search_draft(
+            "duckduckgo",
+            "08",
+            "030000",
+            "",
+            ""
+        )));
+        assert!(search_dirty(search_draft("deepseek", "8", "30000", "", "")));
+        assert!(search_dirty(search_draft(
+            "duckduckgo",
+            "9",
+            "30000",
+            "",
+            ""
+        )));
+        assert!(search_dirty(search_draft(
+            "duckduckgo",
+            "8",
+            "31000",
+            "",
+            ""
+        )));
+        assert!(!search_dirty(search_draft(
+            "duckduckgo",
+            "8",
+            "30000",
+            "deepseek-secret",
+            "tavily-secret"
+        )));
+        assert!(!search_dirty(search_draft_for(
+            "deepseek",
+            "deepseek",
+            "8",
+            "30000",
+            "",
+            "tavily-secret"
+        )));
+        assert!(search_dirty(search_draft_for(
+            "deepseek",
+            "deepseek",
+            "8",
+            "30000",
+            "deepseek-secret",
+            ""
+        )));
+        assert!(!search_dirty(search_draft_for(
+            "tavily",
+            "tavily",
+            "8",
+            "30000",
+            "deepseek-secret",
+            ""
+        )));
+        assert!(search_dirty(search_draft_for(
+            "tavily",
+            "tavily",
+            "8",
+            "30000",
+            "",
+            "tavily-secret"
+        )));
+
+        assert!(!fetch_dirty(
+            20_000, 30_000, "direct", "20000", "30000", "direct"
+        ));
+        assert!(fetch_dirty(
+            20_000, 30_000, "direct", "30000", "30000", "direct"
+        ));
+        assert!(fetch_dirty(
+            20_000, 30_000, "direct", "20000", "31000", "direct"
+        ));
+        assert!(fetch_dirty(
+            20_000,
+            30_000,
+            "direct",
+            "20000",
+            "30000",
+            "system_proxy"
+        ));
+    }
+
+    #[test]
+    fn browser_path_placeholder_is_localized() {
+        let locale = crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
+        assert_eq!(
+            t!("connectors.browser.path_placeholder").into_owned(),
+            "System default"
+        );
+        drop(locale);
+        let locale = crate::i18n::scope_locale(crate::i18n::LocalePreference::ZhCn, None);
+        assert_eq!(
+            t!("connectors.browser.path_placeholder").into_owned(),
+            "系统默认"
+        );
+        drop(locale);
+    }
+
+    #[gpui_kit::test]
+    fn search_keys_follow_the_selected_provider(cx: &mut TestAppContext) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime");
+        let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+        let handle = harness.handle();
+        let snapshot = runtime
+            .block_on(handle.connector_settings())
+            .expect("read connectors");
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::install(
+                ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None),
+                cx,
+            );
+        });
+        let (page, window) = cx.add_window_view(|window, cx| {
+            let app_state = cx.new(|cx| AppState::new(handle, cx));
+            let mut page = ConnectorsPage::new(app_state, window, cx);
+            page.snapshot = Some(snapshot);
+            page
+        });
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("connector-search-deepseek-key").is_none());
+            assert!(window.try_find("connector-search-tavily-key").is_none());
+
+            page.update(cx, |page, cx| {
+                page.search_provider.update(cx, |state, cx| {
+                    state.set_selected_index(Some(IndexPath::default().row(1)), window, cx);
+                });
+                cx.notify();
+            });
+            window.render_frame(cx);
+            assert!(window.try_find("connector-search-deepseek-key").is_some());
+            assert!(window.try_find("connector-search-tavily-key").is_none());
+
+            page.update(cx, |page, cx| {
+                page.search_provider.update(cx, |state, cx| {
+                    state.set_selected_index(Some(IndexPath::default().row(2)), window, cx);
+                });
+                cx.notify();
+            });
+            window.render_frame(cx);
+            assert!(window.try_find("connector-search-deepseek-key").is_none());
+            assert!(window.try_find("connector-search-tavily-key").is_some());
+        });
+        runtime.block_on(harness.shutdown()).expect("test shutdown");
     }
 
     #[gpui_kit::test]

@@ -277,8 +277,6 @@ pub fn textarea_style(
         invalid,
         cx,
     )
-    .px(scaled(style.space.control_padding_x, cx))
-    .py(scaled(style.size_metrics(Size::Small).input_padding_x, cx))
     .line_height(scaled(
         style
             .typography(TypographyRole::Multiline, style.default_size)
