@@ -20,22 +20,22 @@ The application enforces a minimum window size of **960 × 700** pixels and defa
 
 ## Launching Openflow and the Welcome Wizard
 
-When you launch Openflow for the first time (before a project has been opened), the **Welcome to Openflow** wizard guides you through three setup steps (`Step 1 of 3` through `Step 3 of 3`):
+When you launch Openflow for the first time (before a project has been opened), the **Welcome to Openflow** wizard guides you through three setup steps (`Step 1 of 3` through `Step 3 of 3`). The progress label appears at the top; `Skip` moves past the current step, and `Back` returns to the previous one. The first step shows the welcome content beside a 4:3 studio illustration that blends into the page background; in a narrow window the illustration moves behind the content.
 
-1. **Choose interface language**: Under `Language`, select `System` (follows your OS locale), `English`, or `简体中文`. You can change this later in `Settings`.
-2. **Connect a text model**: Click `Connect a text model…` to configure an AI provider so the Assistant can help write scripts, break down storyboards, and edit nodes. You can click `Skip` to configure models later, or `Continue` once the status shows `A text model is connected.`.
-3. **Start your first project**: Choose `New project…` to create a fresh project folder, `Open folder…` to open an existing Openflow project directory, or `Continue last project` if a previous project is already registered.
+1. **Choose interface language**: Use the language dropdown at the top right; it shows the current language. Choose `System` (follows your OS locale), `English`, or `简体中文`. You can change this later in `Settings`.
+2. **Connect a text model**: Click `Connect a text model…` to configure an AI provider so the Assistant can help write scripts, break down storyboards, and edit nodes. You can click the `Skip` button at the top right to configure models later, or `Continue` once the status shows `A text model is connected.`.
+3. **Start your first project**: On the first or third step, choose `New project…` to create a fresh project folder or `Open folder…` to open an existing Openflow project directory. `Continue last project` on the first step reopens the most recently registered project.
 
 ![Openflow First-Run Welcome Wizard](../assets/screenshots/en/welcome-wizard.png)
 
 ## Navigating the Global Sidebar
 
-The Global Sidebar sits on the left edge of the window and provides top-level navigation across the application. Collapse or expand it at any time with the `Collapse sidebar` / `Expand sidebar` button or `Cmd/Ctrl+\`.
+The Global Sidebar sits on the left edge of the window and provides top-level navigation across the application. Collapse or expand it at any time with the `Collapse sidebar` / `Expand sidebar` button or `Cmd/Ctrl+\`. Groups with a heading show a smaller, dimmer heading aligned with the navigation labels; the headings are hidden when the sidebar collapses to icons.
 
 | Sidebar Item | Description |
 | :--- | :--- |
 | `Search projects, assets, commands` | Opens the Command Palette (`Cmd/Ctrl+K`, or `Cmd/Ctrl+P` for `Quick Open…`) to search projects, files, canvas nodes, assets, skills, and commands. Prefix with `>` to filter commands only. |
-| `Home` | Opens the launchpad with the prompt composer, `Quick start` templates, recent projects, `Get started` checklist, `Task queue`, and `Assistant activity`. |
+| `Home` | Opens the launchpad with the prompt composer, `Quick start` templates, `Continue creating` recent projects, `Get started` checklist, `Task queue`, and `Assistant activity`. |
 | `Projects` | Opens the full Projects directory to create, open, filter, sort, rename, export, relocate, or remove recent projects. |
 | `Assets` | Opens the global Asset Library shared across projects. |
 | `Plugins` | Currently unavailable in this build; displays a notice with an `Open Connectors` button that opens `Settings` -> `Connectors` for external services. |
@@ -63,7 +63,7 @@ At the top of `Home`, the composer (`Describe what you want to create and let th
 
 ### Quick Start Cards
 
-Below the composer, `Quick start` offers four one-click entry workflows:
+Below the composer, `Quick start` offers four one-click entry workflows. The cards are equal size: four across when there is room, otherwise a 2×2 grid; a narrow window always shows two columns.
 
 | Card | Purpose |
 | :--- | :--- |
@@ -74,7 +74,7 @@ Below the composer, `Quick start` offers four one-click entry workflows:
 
 ### Continue Creating
 
-`Continue creating` shows your most recent projects so you can jump back into a workspace immediately. Click `All projects` to open the full `Projects` directory.
+`Continue creating` appears directly below `Quick start` and shows your most recent projects so you can jump back into a workspace immediately. In a narrow window it becomes a row you can scroll sideways. Click `All projects` to open the full `Projects` directory.
 
 ### Get Started Checklist
 
@@ -91,7 +91,7 @@ Completed items are marked automatically. Click `Dismiss getting started` to hid
 Two live feeds on `Home` keep long-running work visible across projects:
 
 - **`Task queue`**: Displays active and queued background jobs (image, video, and audio generation, canvas runs, exports) and reflects cancellation requests (`Cancellation requested`).
-- **`Assistant activity`**: Lists recent Assistant actions with an `All` / `Needs attention` filter. Status badges highlight items that are `Waiting for approval`, `Completed`, `Cancelled`, `Interrupted`, or `Result needs review`.
+- **`Assistant activity`**: This bordered panel groups recent Assistant actions under an `All` / `Needs attention` filter. With no activity yet, it offers actions to create or open a project; with nothing to review, it shows a short message. In a narrow window it appears below the rest of the Home content. Status badges highlight items that are `Waiting for approval`, `Completed`, `Cancelled`, `Interrupted`, or `Result needs review`.
 
 ---
 

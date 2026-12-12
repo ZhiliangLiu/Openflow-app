@@ -131,6 +131,9 @@ projects.welcome.body:
 projects.welcome.language:
   en: 'Language'
   zh-CN: '语言'
+projects.welcome.language_accessible:
+  en: 'Language: %{language}'
+  zh-CN: '语言：%{language}'
 projects.welcome.configure_model:
   en: 'Connect a text model…'
   zh-CN: '连接文本模型…'
