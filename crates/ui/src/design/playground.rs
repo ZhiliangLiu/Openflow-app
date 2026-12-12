@@ -2569,7 +2569,7 @@ impl ComponentGalleryView {
                         .rounded(theme.style.radius.md)
                         .bg(theme.colors.surface.panel)
                         .border(theme.style.border.width)
-                        .border_color(theme.colors.border.strong)
+                        .border_color(theme.colors.border.default)
                 })
                 .into_any_element(),
             StoryId::Toast => {
