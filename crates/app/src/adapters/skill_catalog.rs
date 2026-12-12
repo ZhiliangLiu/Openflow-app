@@ -15,8 +15,8 @@ const PROJECT_INSTRUCTIONS_PATHS: [&str; 3] =
     [".agents/AGENTS.md", ".agent/AGENTS.md", "AGENTS.md"];
 const PROJECT_SKILLS_ROOTS: [&str; 2] = [".agents/skills", ".agent/skills"];
 const GLOBAL_SKILLS_ROOT: &str = "skills";
-const GLOBAL_AGENTS_PATHS: [&str; 1] = ["AGENTS.md"];
 const MAX_SKILL_BYTES: u64 = 256 * 1024;
+const MAX_PROJECT_INSTRUCTIONS_BYTES: u64 = 64 * 1024;
 
 pub(crate) struct AppSkillCatalog {
     handle: Weak<Shared>,
@@ -90,10 +90,6 @@ impl SkillCatalog for AppSkillCatalog {
                 && let Ok(user_root) = WorkspaceRoot::open(user_dir).await
             {
                 let user_ws = Workspace::new(user_root);
-                if let Some(text) = read_first_text(&user_ws, &GLOBAL_AGENTS_PATHS, &cancel).await?
-                {
-                    resources.global_instructions = text;
-                }
                 collect_skills(
                     &user_ws,
                     GLOBAL_SKILLS_ROOT,
@@ -103,40 +99,38 @@ impl SkillCatalog for AppSkillCatalog {
                 )
                 .await?;
             }
+            match crate::personalization::read_personalization_for_prompt(
+                &handle,
+                crate::PersonalizationDocument::Agents,
+            )
+            .await
+            {
+                Ok(Some(text)) => resources.global_instructions = text,
+                Ok(None) => {}
+                Err(error) => logging::warn!(
+                    error.code = %error.code(),
+                    target = "agents",
+                    "personalization document unavailable"
+                ),
+            }
+            if memory_enabled(&handle) {
+                match crate::personalization::read_personalization_for_prompt(
+                    &handle,
+                    crate::PersonalizationDocument::Memory,
+                )
+                .await
+                {
+                    Ok(Some(text)) => resources.memory = Some(text),
+                    Ok(None) => {}
+                    Err(error) => logging::warn!(
+                        error.code = %error.code(),
+                        target = "memory",
+                        "personalization document unavailable"
+                    ),
+                }
+            }
             if let Ok(data_root) = WorkspaceRoot::open(&handle.0.data_directory).await {
                 let data_ws = Workspace::new(data_root);
-                if resources.global_instructions.is_empty() {
-                    match crate::personalization::read_personalization_for_prompt(
-                        &handle,
-                        crate::PersonalizationDocument::Agents,
-                    )
-                    .await
-                    {
-                        Ok(Some(text)) => resources.global_instructions = text,
-                        Ok(None) => {}
-                        Err(error) => logging::warn!(
-                            error.code = %error.code(),
-                            target = "agents",
-                            "personalization document unavailable"
-                        ),
-                    }
-                }
-                if memory_enabled(&handle) {
-                    match crate::personalization::read_personalization_for_prompt(
-                        &handle,
-                        crate::PersonalizationDocument::Memory,
-                    )
-                    .await
-                    {
-                        Ok(Some(text)) => resources.memory = Some(text),
-                        Ok(None) => {}
-                        Err(error) => logging::warn!(
-                            error.code = %error.code(),
-                            target = "memory",
-                            "personalization document unavailable"
-                        ),
-                    }
-                }
                 collect_skills(
                     &data_ws,
                     GLOBAL_SKILLS_ROOT,
@@ -208,7 +202,7 @@ pub(crate) async fn read_skill_content(
     }
     if let Some(project_ws) = project_workspace_for_id(handle, workspace_id) {
         for root in PROJECT_SKILLS_ROOTS {
-            if let Some(document) = read_skill_from_workspace(
+            if let SkillLookup::Resolved(document) = read_skill_from_workspace(
                 &project_ws,
                 root,
                 name,
@@ -218,7 +212,7 @@ pub(crate) async fn read_skill_content(
             )
             .await?
             {
-                return Ok(Some(document));
+                return Ok(document);
             }
         }
     }
@@ -226,7 +220,7 @@ pub(crate) async fn read_skill_content(
         && let Ok(user_root) = WorkspaceRoot::open(user_dir).await
     {
         let user_ws = Workspace::new(user_root);
-        if let Some(document) = read_skill_from_workspace(
+        if let SkillLookup::Resolved(document) = read_skill_from_workspace(
             &user_ws,
             GLOBAL_SKILLS_ROOT,
             name,
@@ -236,12 +230,12 @@ pub(crate) async fn read_skill_content(
         )
         .await?
         {
-            return Ok(Some(document));
+            return Ok(document);
         }
     }
     if let Ok(data_root) = WorkspaceRoot::open(&handle.0.data_directory).await {
         let data_ws = Workspace::new(data_root);
-        if let Some(document) = read_skill_from_workspace(
+        if let SkillLookup::Resolved(document) = read_skill_from_workspace(
             &data_ws,
             GLOBAL_SKILLS_ROOT,
             name,
@@ -251,7 +245,7 @@ pub(crate) async fn read_skill_content(
         )
         .await?
         {
-            return Ok(Some(document));
+            return Ok(document);
         }
     }
     if let Some(reference) = find_builtin_skill_reference(name, &relative_target) {
@@ -275,6 +269,11 @@ pub(crate) async fn read_skill_content(
     Ok(None)
 }
 
+enum SkillLookup {
+    Missing,
+    Resolved(Option<ResolvedSkillDocument>),
+}
+
 async fn read_skill_from_workspace(
     workspace: &Workspace,
     root_path: &str,
@@ -282,17 +281,19 @@ async fn read_skill_from_workspace(
     relative_target: &str,
     scope: &'static str,
     cancel: &CancellationToken,
-) -> Result<Option<ResolvedSkillDocument>, AgentError> {
+) -> Result<SkillLookup, AgentError> {
     let Ok(root) = WorkspacePath::parse(root_path) else {
-        return Ok(None);
+        return Ok(SkillLookup::Missing);
     };
     let mut entries = match workspace.list(&root).await {
         Ok(entries) => entries,
-        Err(WorkspaceError::NotFound | WorkspaceError::UnsupportedEntry) => return Ok(None),
+        Err(WorkspaceError::NotFound | WorkspaceError::UnsupportedEntry) => {
+            return Ok(SkillLookup::Missing);
+        }
         Err(WorkspaceError::Cancelled) => return Err(AgentError::Cancelled),
         Err(error) => {
             logging::debug!(error = %error, "skill directory unavailable");
-            return Ok(None);
+            return Ok(SkillLookup::Missing);
         }
     };
     entries.sort_by(|left, right| left.path().as_str().cmp(right.path().as_str()));
@@ -333,34 +334,36 @@ async fn read_skill_from_workspace(
             continue;
         }
         if relative_target == "SKILL.md" {
-            return Ok(Some(ResolvedSkillDocument {
+            return Ok(SkillLookup::Resolved(Some(ResolvedSkillDocument {
                 name: name.to_owned(),
                 scope,
                 location: skill_file.as_str().to_owned(),
                 content: skill_text,
-            }));
+            })));
         }
         let candidate = format!("{}/{relative_target}", entry.path().as_str());
         let Ok(path) = WorkspacePath::parse(&candidate) else {
-            continue;
+            return Ok(SkillLookup::Resolved(None));
         };
         return match workspace.read_limited(&path, MAX_SKILL_BYTES, cancel).await {
-            Ok(content) => Ok(String::from_utf8(content.into_parts().0)
-                .ok()
-                .map(|content| ResolvedSkillDocument {
-                    name: name.to_owned(),
-                    scope,
-                    location: candidate,
-                    content,
-                })),
+            Ok(content) => Ok(SkillLookup::Resolved(
+                String::from_utf8(content.into_parts().0)
+                    .ok()
+                    .map(|content| ResolvedSkillDocument {
+                        name: name.to_owned(),
+                        scope,
+                        location: candidate,
+                        content,
+                    }),
+            )),
             Err(WorkspaceError::Cancelled) => Err(AgentError::Cancelled),
             Err(error) => {
                 logging::debug!(error = %error, "skill reference unavailable");
-                Ok(None)
+                Ok(SkillLookup::Resolved(None))
             }
         };
     }
-    Ok(None)
+    Ok(SkillLookup::Missing)
 }
 
 fn project_workspace_for_id(handle: &AppHandle, workspace: &WorkspaceId) -> Option<Workspace> {
@@ -404,12 +407,9 @@ async fn read_first_text(
         let Ok(path) = WorkspacePath::parse(candidate) else {
             continue;
         };
-        match workspace.read(&path, cancel).await {
-            Ok(content) => {
-                let (bytes, _) = content.into_parts();
-                if let Ok(text) = String::from_utf8(bytes) {
-                    return Ok(Some(text));
-                }
+        match workspace.read_range(&path, 0..MAX_PROJECT_INSTRUCTIONS_BYTES, cancel).await {
+            Ok(bytes) => {
+                return Ok(Some(String::from_utf8_lossy(&bytes).into_owned()));
             }
             Err(WorkspaceError::Cancelled) => return Err(AgentError::Cancelled),
             Err(error) => logging::debug!(error = %error, "instructions file unavailable"),
@@ -534,5 +534,179 @@ fn parse_skill(folder_name: &str, location: &str, content: &str) -> SkillEntry {
         description,
         location: location.to_owned(),
         disable_model_invocation,
+    }
+}
+
+#[cfg(all(test, feature = "test-support"))]
+mod workspace_tests {
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::NewSemanticProject;
+    use crate::PersonalizationDocument;
+    use crate::test_support::TestAppHarness;
+
+    #[tokio::test]
+    async fn global_instructions_use_the_settings_source_and_migrate_legacy_data_copy() {
+        let harness = TestAppHarness::start().await.expect("harness");
+        let handle = harness.handle();
+        let cancel = CancellationToken::new();
+        std::fs::write(
+            harness.data_directory().join("AGENTS.md"),
+            "Legacy data instructions",
+        )
+        .expect("legacy instructions");
+
+        let migrated = crate::personalization::read_personalization_for_prompt(
+            &handle,
+            PersonalizationDocument::Agents,
+        )
+        .await
+        .expect("read instructions")
+        .expect("migrated instructions");
+        assert_eq!(migrated, "Legacy data instructions");
+        let user_path = harness.data_directory().join("user/AGENTS.md");
+        assert_eq!(
+            std::fs::read_to_string(&user_path).expect("user instructions"),
+            "Legacy data instructions"
+        );
+
+        let snapshot = handle
+            .personalization_document(PersonalizationDocument::Agents)
+            .await
+            .expect("snapshot");
+        handle
+            .save_personalization_document(
+                PersonalizationDocument::Agents,
+                snapshot.revision(),
+                "Updated instructions".to_owned(),
+            )
+            .await
+            .expect("save instructions");
+        assert_eq!(
+            std::fs::read_to_string(&user_path).expect("updated user instructions"),
+            "Updated instructions"
+        );
+
+        let catalog = AppSkillCatalog::new(Arc::downgrade(&handle.0));
+        let resources = catalog
+            .load(WorkspaceId::new(), cancel)
+            .await
+            .expect("load resources");
+        assert_eq!(resources.global_instructions, "Updated instructions");
+        assert_eq!(
+            std::fs::read_to_string(harness.data_directory().join("AGENTS.md"))
+                .expect("legacy file kept"),
+            "Legacy data instructions"
+        );
+    }
+
+    #[tokio::test]
+    async fn skill_reference_is_locked_to_the_source_of_the_read_body() {
+        let harness = TestAppHarness::start().await.expect("harness");
+        let handle = harness.handle();
+        let cancel = CancellationToken::new();
+        let project_directory = tempfile::tempdir().expect("project directory");
+        let project_path = project_directory.path().join("project");
+        std::fs::create_dir_all(&project_path).expect("project directory");
+        handle
+            .create_semantic_project(NewSemanticProject::new(project_path.clone(), "Skills"))
+            .await
+            .expect("create project");
+        let project_id = handle
+            .state()
+            .project
+            .as_ref()
+            .map(|project| project.id)
+            .expect("project");
+        let project_workspace =
+            WorkspaceId::parse(&format!("project-{project_id}")).expect("workspace id");
+        let workflow = project_path.join(".agents/skills/workflow");
+        std::fs::create_dir_all(&workflow).expect("workflow directory");
+        std::fs::write(
+            workflow.join("SKILL.md"),
+            "---\nname: workflow\ndescription: Project workflow.\n---\n\n# Project workflow\n",
+        )
+        .expect("workflow");
+        std::fs::write(workflow.join("local.md"), "local reference").expect("local reference");
+
+        let project_reference = read_skill_content(
+            &handle,
+            &project_workspace,
+            "workflow",
+            Some("references/responseStyle.md"),
+            &cancel,
+        )
+        .await
+        .expect("project reference");
+        assert!(
+            project_reference.is_none(),
+            "a project body must not borrow a same-name builtin reference"
+        );
+        let local_reference = read_skill_content(
+            &handle,
+            &project_workspace,
+            "workflow",
+            Some("local.md"),
+            &cancel,
+        )
+        .await
+        .expect("local reference")
+        .expect("local reference document");
+        assert_eq!(local_reference.content, "local reference");
+
+        let builtin_reference = read_skill_content(
+            &handle,
+            &WorkspaceId::new(),
+            "workflow",
+            Some("references/responseStyle.md"),
+            &cancel,
+        )
+        .await
+        .expect("builtin reference")
+        .expect("builtin reference document");
+        assert_eq!(builtin_reference.scope, "builtin");
+    }
+
+    #[tokio::test]
+    async fn oversized_project_instructions_are_bounded() {
+        let harness = TestAppHarness::start().await.expect("harness");
+        let handle = harness.handle();
+        let cancel = CancellationToken::new();
+        let project_directory = tempfile::tempdir().expect("project directory");
+        let project_path = project_directory.path().join("project");
+        std::fs::create_dir_all(&project_path).expect("project directory");
+        handle
+            .create_semantic_project(NewSemanticProject::new(project_path.clone(), "Instructions"))
+            .await
+            .expect("create project");
+        let project_id = handle
+            .state()
+            .project
+            .as_ref()
+            .map(|project| project.id)
+            .expect("project");
+        let project_workspace =
+            WorkspaceId::parse(&format!("project-{project_id}")).expect("workspace id");
+        std::fs::write(project_path.join("AGENTS.md"), "Keep answers short.")
+            .expect("instructions");
+        let catalog = AppSkillCatalog::new(Arc::downgrade(&handle.0));
+        let resources = catalog
+            .load(project_workspace.clone(), cancel.clone())
+            .await
+            .expect("load resources");
+        assert_eq!(resources.instructions, "Keep answers short.");
+
+        let oversized = "x".repeat(MAX_PROJECT_INSTRUCTIONS_BYTES as usize + 1);
+        std::fs::write(project_path.join("AGENTS.md"), oversized).expect("oversized instructions");
+        let resources = catalog
+            .load(project_workspace, cancel)
+            .await
+            .expect("load resources");
+        assert_eq!(
+            resources.instructions.len(),
+            MAX_PROJECT_INSTRUCTIONS_BYTES as usize
+        );
+        assert!(resources.instructions.chars().all(|character| character == 'x'));
     }
 }

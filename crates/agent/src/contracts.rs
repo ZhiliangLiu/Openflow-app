@@ -2186,6 +2186,10 @@ pub struct MemoryEntry {
     pub tags: Vec<String>,
     #[serde(default)]
     pub updated_at: String,
+    #[serde(default)]
+    pub version: String,
+    #[serde(default)]
+    pub location: String,
 }
 
 impl MemoryEntry {
@@ -2204,6 +2208,8 @@ impl MemoryEntry {
             content: content.into(),
             tags: Vec::new(),
             updated_at: String::new(),
+            version: String::new(),
+            location: String::new(),
         }
     }
 }
@@ -2219,6 +2225,8 @@ pub struct MemoryWrite {
     pub content: String,
     #[serde(default)]
     pub tags: Vec<String>,
+    #[serde(default)]
+    pub expected_version: Option<String>,
 }
 
 impl MemoryWrite {
@@ -2236,7 +2244,13 @@ impl MemoryWrite {
             summary: summary.into(),
             content: content.into(),
             tags: Vec::new(),
+            expected_version: None,
         }
+    }
+
+    pub fn with_expected_version(mut self, version: impl Into<String>) -> Self {
+        self.expected_version = Some(version.into());
+        self
     }
 }
 
@@ -2268,6 +2282,7 @@ pub trait MemoryStore: Send + Sync {
         workspace: WorkspaceId,
         scope: MemoryScope,
         id: String,
+        expected_version: String,
         cancel: CancellationToken,
     ) -> BoxFuture<'_, Result<bool, AgentError>>;
 

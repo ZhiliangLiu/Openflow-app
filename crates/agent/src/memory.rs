@@ -4,8 +4,9 @@ use futures::future::BoxFuture;
 use serde_json::{Value, json};
 
 use crate::contracts::{
-    AgentError, ExecutionMode, MemoryScope, MemoryStore, MemorySummary, MemoryWrite, Tool,
-    ToolAccess, ToolContext, ToolDefinition, ToolError, ToolInvocation, ToolOutput, WorkspaceId,
+    AgentError, ApprovalDecision, ApprovalRequest, ExecutionMode, MemoryScope, MemoryStore,
+    MemorySummary, MemoryWrite, PatchApproval, PatchFileView, Tool, ToolAccess, ToolContext,
+    ToolDefinition, ToolError, ToolInvocation, ToolOutput, WorkspaceId,
 };
 
 const MAX_INDEX_ENTRIES: usize = 40;
@@ -14,6 +15,7 @@ const MAX_ID_LENGTH: usize = 96;
 const MAX_TITLE_LENGTH: usize = 160;
 const MAX_SUMMARY_LENGTH: usize = 300;
 const MAX_CONTENT_LENGTH: usize = 16000;
+const MAX_VERSION_LENGTH: usize = 128;
 const MAX_SEARCH_LIMIT: usize = 20;
 
 pub(crate) fn render_memory_index(memories: &[MemorySummary]) -> String {
@@ -112,6 +114,20 @@ fn parse_optional_scope(arguments: &Value) -> Result<Option<MemoryScope>, ToolEr
         None | Some(Value::Null) => Ok(None),
         Some(Value::String(text)) => parse_scope(text).map(Some),
         Some(_) => Err(ToolError::InvalidArguments("scope".to_owned())),
+    }
+}
+
+fn parse_optional_version(arguments: &Value) -> Result<Option<String>, ToolError> {
+    match arguments.get("expectedVersion") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(text)) => {
+            let trimmed = text.trim();
+            if trimmed.is_empty() || trimmed.chars().count() > MAX_VERSION_LENGTH {
+                return Err(ToolError::InvalidArguments("expectedVersion".to_owned()));
+            }
+            Ok(Some(trimmed.to_owned()))
+        }
+        Some(_) => Err(ToolError::InvalidArguments("expectedVersion".to_owned())),
     }
 }
 
@@ -380,6 +396,12 @@ impl Tool for MemorySaveTool {
                         "minLength": 1,
                         "maxLength": MAX_CONTENT_LENGTH
                     },
+                    "expectedVersion": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": MAX_VERSION_LENGTH,
+                        "description": "Version returned by memory_read. Omit only when creating a new entry; updating an existing entry requires the version you read."
+                    },
                     "tags": {
                         "type": "array",
                         "items": {
@@ -395,7 +417,7 @@ impl Tool for MemorySaveTool {
             }),
         )
         .with_prompt_snippet("保存或更新跨轮次、跨会话的长期记忆")
-        .with_guideline("仅保存经用户确认的持久偏好、创作规则或项目决策；更新既有主题时复用原 id，避免重复碎片记忆。")
+        .with_guideline("仅保存经用户确认的持久偏好、创作规则或项目决策；更新既有主题时复用原 id，避免重复碎片记忆。新建时省略 expectedVersion；更新前先用 memory_read 取得 version 并原样回传，避免覆盖并行会话或外部编辑。")
         .with_execution_mode(ExecutionMode::Sequential)
         .with_access(ToolAccess::Mutating)
     }
@@ -460,13 +482,27 @@ impl Tool for MemorySaveTool {
                 }
                 Some(_) => return Err(ToolError::InvalidArguments("tags".to_owned())),
             };
+            let expected_version = parse_optional_version(&call.arguments)?;
             let mut write = MemoryWrite::new(scope, id, title, summary, content);
             write.tags = tags;
+            write.expected_version = expected_version.clone();
             let saved = self
                 .store
                 .save(self.workspace.clone(), write, context.cancel)
                 .await
-                .map_err(map_store_error)?;
+                .map_err(|error| match error {
+                    AgentError::SessionWriteConflict if expected_version.is_none() => {
+                        ToolError::Failed(
+                            "该记忆 ID 已存在；更新前请先用 memory_read 获取 version 并携带 expectedVersion"
+                                .to_owned(),
+                        )
+                    }
+                    AgentError::SessionWriteConflict => ToolError::Failed(
+                        "记忆已被其他会话或外部编辑修改，请先用 memory_read 获取最新 version 后再保存"
+                            .to_owned(),
+                    ),
+                    other => map_store_error(other),
+                })?;
             let payload = serde_json::to_string(&saved)
                 .map_err(|_| ToolError::Failed("memory_serialize".to_owned()))?;
             Ok(ToolOutput::text(payload))
@@ -508,6 +544,7 @@ impl Tool for MemoryDeleteTool {
             }),
         )
         .with_prompt_snippet("删除过时或错误的记忆条目")
+        .with_guideline("删除前先读取条目；删除会弹出操作审批，只有用户确认且内容版本未变化时才真正移除。")
         .with_execution_mode(ExecutionMode::Sequential)
         .with_access(ToolAccess::Mutating)
     }
@@ -530,11 +567,72 @@ impl Tool for MemoryDeleteTool {
                 .and_then(Value::as_str)
                 .ok_or_else(|| ToolError::InvalidArguments("id".to_owned()))
                 .and_then(validate_memory_id)?;
-            let deleted = self
+            let entry = self
                 .store
-                .delete(self.workspace.clone(), scope, id.clone(), context.cancel)
+                .get(
+                    self.workspace.clone(),
+                    scope,
+                    id.clone(),
+                    context.cancel.clone(),
+                )
                 .await
                 .map_err(map_store_error)?;
+            let Some(entry) = entry else {
+                return Ok(ToolOutput::failure("未找到指定记忆"));
+            };
+            let location = if entry.location.trim().is_empty() {
+                format!("{}/{}", scope_name(scope), entry.id)
+            } else {
+                entry.location.clone()
+            };
+            let deletions = entry.content.lines().count().max(1);
+            let request = ApprovalRequest::Patch(
+                PatchApproval::new(
+                    call.call_id.clone(),
+                    vec![PatchFileView {
+                        path: location,
+                        additions: 0,
+                        deletions,
+                    }],
+                )
+                .with_reason(format!(
+                    "删除{}记忆「{}」（{}，版本 {}）",
+                    if scope == MemoryScope::Project {
+                        "项目"
+                    } else {
+                        "全局"
+                    },
+                    entry.title,
+                    entry.id,
+                    entry.version
+                ))
+                .with_run_id(context.run_id.clone()),
+            );
+            match context.questions.approve(request, context.cancel.clone()).await {
+                Ok(ApprovalDecision::Approved) => {}
+                Ok(ApprovalDecision::Denied) => {
+                    return Ok(ToolOutput::failure("用户未批准删除该记忆；没有新的用户指示时不要重试"));
+                }
+                Ok(ApprovalDecision::Abort) => return Err(ToolError::Cancelled),
+                Err(AgentError::Cancelled) => return Err(ToolError::Cancelled),
+                Err(error) => return Err(map_store_error(error)),
+            }
+            let deleted = self
+                .store
+                .delete(
+                    self.workspace.clone(),
+                    scope,
+                    id.clone(),
+                    entry.version,
+                    context.cancel,
+                )
+                .await
+                .map_err(|error| match error {
+                    AgentError::SessionWriteConflict => ToolError::Failed(
+                        "记忆在确认前已被修改，未删除；请重新读取后再试".to_owned(),
+                    ),
+                    other => map_store_error(other),
+                })?;
             Ok(ToolOutput::text(
                 json!({
                     "deleted": deleted,
@@ -560,7 +658,26 @@ mod tests {
         QuestionSink, SessionFile, SessionHandle,
     };
 
-    struct TestQuestions;
+    struct TestQuestions {
+        requests: Mutex<Vec<ApprovalRequest>>,
+        decision: ApprovalDecision,
+    }
+
+    impl TestQuestions {
+        fn new(decision: ApprovalDecision) -> Self {
+            Self {
+                requests: Mutex::new(Vec::new()),
+                decision,
+            }
+        }
+
+        fn requests(&self) -> Vec<ApprovalRequest> {
+            self.requests
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .clone()
+        }
+    }
 
     impl QuestionSink for TestQuestions {
         fn ask(
@@ -573,10 +690,15 @@ mod tests {
 
         fn approve<'a>(
             &'a self,
-            _request: ApprovalRequest,
+            request: ApprovalRequest,
             _cancel: CancellationToken,
         ) -> BoxFuture<'a, Result<ApprovalDecision, AgentError>> {
-            Box::pin(async { Ok(ApprovalDecision::Denied) })
+            self.requests
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .push(request);
+            let decision = self.decision;
+            Box::pin(async move { Ok(decision) })
         }
     }
 
@@ -634,6 +756,19 @@ mod tests {
             write: MemoryWrite,
             _cancel: CancellationToken,
         ) -> BoxFuture<'_, Result<MemoryEntry, AgentError>> {
+            let mut entries = self
+                .entries
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let existing = entries.get(&(write.scope, write.id.clone()));
+            let version_matches = match write.expected_version.as_deref() {
+                None => existing.is_none(),
+                Some(expected) => existing.is_some_and(|entry| entry.version.as_str() == expected),
+            };
+            if !version_matches {
+                return Box::pin(async { Err(AgentError::SessionWriteConflict) });
+            }
+            let version = format!("version-{}", entries.len() + 1);
             let mut entry = MemoryEntry::new(
                 write.scope,
                 write.id.clone(),
@@ -643,10 +778,8 @@ mod tests {
             );
             entry.tags = write.tags;
             entry.updated_at = "2026-12-10T00:00:00Z".to_owned();
-            self.entries
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .insert((write.scope, write.id), entry.clone());
+            entry.version = version;
+            entries.insert((write.scope, write.id), entry.clone());
             Box::pin(async move { Ok(entry) })
         }
 
@@ -655,15 +788,21 @@ mod tests {
             _workspace: WorkspaceId,
             scope: MemoryScope,
             id: String,
+            expected_version: String,
             _cancel: CancellationToken,
         ) -> BoxFuture<'_, Result<bool, AgentError>> {
-            let removed = self
+            let mut entries = self
                 .entries
                 .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .remove(&(scope, id))
-                .is_some();
-            Box::pin(async move { Ok(removed) })
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let Some(entry) = entries.get(&(scope, id.clone())) else {
+                return Box::pin(async { Ok(false) });
+            };
+            if entry.version != expected_version {
+                return Box::pin(async { Err(AgentError::SessionWriteConflict) });
+            }
+            entries.remove(&(scope, id));
+            Box::pin(async { Ok(true) })
         }
 
         fn search(
@@ -703,6 +842,10 @@ mod tests {
     }
 
     fn test_context(workspace: &WorkspaceId) -> ToolContext {
+        test_context_with(Arc::new(TestQuestions::new(ApprovalDecision::Denied)), workspace)
+    }
+
+    fn test_context_with(questions: Arc<TestQuestions>, workspace: &WorkspaceId) -> ToolContext {
         ToolContext::new(
             types::RunId::new(),
             SessionHandle::new(
@@ -711,7 +854,7 @@ mod tests {
                 types::SessionId::new(),
             ),
             CancellationToken::new(),
-            Arc::new(TestQuestions),
+            questions,
         )
     }
 
@@ -925,10 +1068,260 @@ mod tests {
                     name: "memory_delete".to_owned(),
                     arguments: json!({ "scope": "project", "id": "visual-style" }),
                 },
-                test_context(&workspace),
+                test_context_with(
+                    Arc::new(TestQuestions::new(ApprovalDecision::Approved)),
+                    &workspace,
+                ),
             )
             .await
             .expect("delete");
         assert!(deleted.text_content().contains("\"deleted\":true"));
+    }
+
+    fn seed_entry(store: &TestMemoryStore, entry: MemoryEntry) {
+        store
+            .entries
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert((entry.scope, entry.id.clone()), entry);
+    }
+
+    #[tokio::test]
+    async fn memory_delete_requires_approval_before_removing_the_entry() {
+        let store = Arc::new(TestMemoryStore::default());
+        let workspace = WorkspaceId::new();
+        let mut entry = MemoryEntry::new(
+            MemoryScope::Global,
+            "tone",
+            "Global Tone",
+            "Prefer concise lines",
+            "Keep sentences short.",
+        );
+        entry.version = "version-1".to_owned();
+        entry.location = "AGENTS.md".to_owned();
+        seed_entry(&store, entry);
+        let questions = Arc::new(TestQuestions::new(ApprovalDecision::Denied));
+        let tool = MemoryDeleteTool::new(store.clone(), workspace.clone());
+
+        let denied = tool
+            .execute(
+                ToolInvocation {
+                    call_id: "delete-1".to_owned(),
+                    name: "memory_delete".to_owned(),
+                    arguments: json!({ "scope": "global", "id": "tone" }),
+                },
+                test_context_with(questions.clone(), &workspace),
+            )
+            .await
+            .expect("delete denied");
+        assert!(denied.failed);
+        assert!(
+            store
+                .entries
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .contains_key(&(MemoryScope::Global, "tone".to_owned()))
+        );
+        let requests = questions.requests();
+        assert_eq!(requests.len(), 1);
+        let ApprovalRequest::Patch(approval) = &requests[0] else {
+            panic!("memory delete must request a patch-style approval");
+        };
+        assert_eq!(approval.files.len(), 1);
+        assert_eq!(approval.files[0].additions, 0);
+        assert!(
+            approval
+                .reason
+                .as_deref()
+                .is_some_and(|reason| reason.contains("version-1"))
+        );
+
+        let approved_questions = Arc::new(TestQuestions::new(ApprovalDecision::Approved));
+        let deleted = tool
+            .execute(
+                ToolInvocation {
+                    call_id: "delete-2".to_owned(),
+                    name: "memory_delete".to_owned(),
+                    arguments: json!({ "scope": "global", "id": "tone" }),
+                },
+                test_context_with(approved_questions, &workspace),
+            )
+            .await
+            .expect("delete approved");
+        assert!(deleted.text_content().contains("\"deleted\":true"));
+    }
+
+    struct ChangeVersionOnApprove {
+        store: Arc<TestMemoryStore>,
+        scope: MemoryScope,
+        id: String,
+        version: String,
+    }
+
+    impl QuestionSink for ChangeVersionOnApprove {
+        fn ask(
+            &self,
+            _request: QuestionRequest,
+            _cancel: CancellationToken,
+        ) -> BoxFuture<'_, Result<QuestionAnswer, AgentError>> {
+            Box::pin(async { Err(AgentError::Cancelled) })
+        }
+
+        fn approve<'a>(
+            &'a self,
+            _request: ApprovalRequest,
+            _cancel: CancellationToken,
+        ) -> BoxFuture<'a, Result<ApprovalDecision, AgentError>> {
+            if let Some(entry) = self
+                .store
+                .entries
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .get_mut(&(self.scope, self.id.clone()))
+            {
+                entry.version = self.version.clone();
+            }
+            Box::pin(async { Ok(ApprovalDecision::Approved) })
+        }
+    }
+
+    #[tokio::test]
+    async fn memory_delete_rejects_an_entry_changed_after_approval() {
+        let store = Arc::new(TestMemoryStore::default());
+        let workspace = WorkspaceId::new();
+        let mut entry = MemoryEntry::new(
+            MemoryScope::Project,
+            "hero",
+            "Hero Rules",
+            "Bronze pendant",
+            "The protagonist always wears a bronze pendant.",
+        );
+        entry.version = "version-1".to_owned();
+        seed_entry(&store, entry);
+        let questions = Arc::new(ChangeVersionOnApprove {
+            store: store.clone(),
+            scope: MemoryScope::Project,
+            id: "hero".to_owned(),
+            version: "version-2".to_owned(),
+        });
+        let tool = MemoryDeleteTool::new(store.clone(), workspace.clone());
+
+        let error = tool
+            .execute(
+                ToolInvocation {
+                    call_id: "delete-3".to_owned(),
+                    name: "memory_delete".to_owned(),
+                    arguments: json!({ "scope": "project", "id": "hero" }),
+                },
+                ToolContext::new(
+                    types::RunId::new(),
+                    SessionHandle::new(
+                        workspace.clone(),
+                        SessionFile::new(),
+                        types::SessionId::new(),
+                    ),
+                    CancellationToken::new(),
+                    questions,
+                ),
+            )
+            .await
+            .expect_err("stale version");
+        assert!(matches!(error, ToolError::Failed(message) if message.contains("已被修改")));
+        assert!(
+            store
+                .entries
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .contains_key(&(MemoryScope::Project, "hero".to_owned()))
+        );
+    }
+
+    #[tokio::test]
+    async fn memory_save_creates_exclusively_and_requires_the_read_version_to_update() {
+        let store = Arc::new(TestMemoryStore::default());
+        let workspace = WorkspaceId::new();
+        let tool = MemorySaveTool::new(store.clone(), workspace.clone());
+        let read_tool = MemoryReadTool::new(store.clone(), workspace.clone());
+        let arguments = json!({
+            "scope": "project",
+            "id": "hero",
+            "title": "Hero Rules",
+            "summary": "Bronze pendant",
+            "content": "The protagonist always wears a bronze pendant."
+        });
+
+        tool.execute(
+            ToolInvocation {
+                call_id: "save-1".to_owned(),
+                name: "memory_save".to_owned(),
+                arguments: arguments.clone(),
+            },
+            test_context(&workspace),
+        )
+        .await
+        .expect("create");
+
+        let duplicate = tool
+            .execute(
+                ToolInvocation {
+                    call_id: "save-2".to_owned(),
+                    name: "memory_save".to_owned(),
+                    arguments: arguments.clone(),
+                },
+                test_context(&workspace),
+            )
+            .await
+            .expect_err("duplicate create");
+        assert!(
+            matches!(duplicate, ToolError::Failed(message) if message.contains("expectedVersion"))
+        );
+
+        let read = read_tool
+            .execute(
+                ToolInvocation {
+                    call_id: "read-1".to_owned(),
+                    name: "memory_read".to_owned(),
+                    arguments: json!({ "scope": "project", "id": "hero" }),
+                },
+                test_context(&workspace),
+            )
+            .await
+            .expect("read");
+        let version = serde_json::from_str::<serde_json::Value>(&read.text_content())
+            .ok()
+            .and_then(|value| value.get("version").and_then(Value::as_str).map(str::to_owned))
+            .expect("version");
+
+        let mut stale = arguments.clone();
+        stale["content"] = Value::String("stale update".to_owned());
+        stale["expectedVersion"] = Value::String("version-stale".to_owned());
+        let error = tool
+            .execute(
+                ToolInvocation {
+                    call_id: "save-3".to_owned(),
+                    name: "memory_save".to_owned(),
+                    arguments: stale,
+                },
+                test_context(&workspace),
+            )
+            .await
+            .expect_err("stale version");
+        assert!(matches!(error, ToolError::Failed(message) if message.contains("已被修改")));
+
+        let mut current = arguments;
+        current["content"] = Value::String("updated body".to_owned());
+        current["expectedVersion"] = Value::String(version);
+        let saved = tool
+            .execute(
+                ToolInvocation {
+                    call_id: "save-4".to_owned(),
+                    name: "memory_save".to_owned(),
+                    arguments: current,
+                },
+                test_context(&workspace),
+            )
+            .await
+            .expect("update");
+        assert!(saved.text_content().contains("updated body"));
     }
 }
