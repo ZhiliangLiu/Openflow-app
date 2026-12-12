@@ -761,10 +761,10 @@ fn write_checkpoint_marker(
     for entry in state.entries() {
         let entry_path: &[u8] = entry.path(state).as_ref();
         hasher.update(entry_path);
-        hasher.update([0]);
-        hasher.update(entry.mode.bits().to_le_bytes());
+        hasher.update(&[0]);
+        hasher.update(&entry.mode.bits().to_le_bytes());
         hasher.update(entry.id.as_slice());
-        hasher.update(entry.stage_raw().to_le_bytes());
+        hasher.update(&entry.stage_raw().to_le_bytes());
     }
     let marker = serde_json::json!({
         "version": 1,
