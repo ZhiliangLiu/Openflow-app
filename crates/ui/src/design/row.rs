@@ -455,7 +455,7 @@ mod tests {
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
         App, Context, FontWeight, IntoElement, ParentElement as _, Pixels, Render, Styled as _,
-        TestAppContext, Window,
+        TestAppContext, Window, div,
     };
     use std::cell::Cell;
     use std::rc::Rc;
