@@ -49,9 +49,9 @@ Open **Settings** at any time by pressing `Cmd+,` (macOS) or `Ctrl+,` (Windows/L
 
 ## Appearance
 
-**Settings > Appearance** gives you fine-grained control over visual density, surface styling, color palettes, accent hues, and motion, with a built-in **Live preview** card that updates immediately.
+**Settings > Appearance** gives you fine-grained control over visual density, surface styling, color palettes, accent hues, and motion. Theme cards preview each style, palette, and appearance mode before you apply it.
 
-![Appearance settings page with theme, palette, accent, and scale controls](../assets/screenshots/en/settings-appearance.png)
+![Appearance settings page with theme style, palette, appearance mode, and accent controls](../assets/screenshots/en/settings-appearance.png)
 
 ### Theme
 
@@ -79,7 +79,7 @@ Open **Settings** at any time by pressing `Cmd+,` (macOS) or `Ctrl+,` (Windows/L
 - **Interface scale**: Drag the slider between **85%** and **125%** to scale UI typography and spacing globally.
 - **Reduce motion**: Choose **Follow system**, **On**, or **Off** to adjust animations and transitions across the app.
 - **Startup animation**: Toggle the launch animation shown when Openflow opens.
-- **Live preview** and **Reset to default**: Inspect your active combination in **Live preview**, or click **Reset to default** to restore factory appearance settings.
+- **Reset to default**: Click **Reset to default** to restore factory appearance settings.
 
 ---
 
