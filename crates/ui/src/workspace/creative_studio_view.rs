@@ -630,7 +630,7 @@ impl CreativeStudioPanel {
             for entry in group.iter().copied() {
                 let selected = self.state.active_drawer == entry.drawer;
                 let underline = div()
-                    .h(metrics.tab_underline_height)
+                    .h(theme.style.border.width * 2.)
                     .w(metrics.icon)
                     .rounded(theme.style.radius.full)
                     .bg(if selected {
@@ -1046,7 +1046,8 @@ impl CreativeStudioPanel {
             } else {
                 t!("studio.lightbox.adopt").to_string()
             };
-            let adopt_action = take_adopt_action(take.decision, is_active);
+            let adopt_action =
+                take_adopt_action(take.decision, is_active, !take.annotations.is_empty());
             let node_id = session.node_id.clone();
             let take_id = take.take_id.clone();
             let (media_source, asset_type, can_open_media) = lightbox_media_source(take);
@@ -1255,6 +1256,7 @@ impl CreativeStudioPanel {
             .is_some_and(|take| !take.annotations.is_empty());
         let add_button = action_button("pin-to-fix-add", note_present, cx)
             .label(t!("studio.lightbox.pin_to_fix.add").to_string())
+            .outline()
             .with_size(ControlSize::Small)
             .when(!note_present, |button| {
                 button.tooltip(
@@ -1276,11 +1278,6 @@ impl CreativeStudioPanel {
                 }
                 cx.notify();
             }));
-        let add_button = if has_annotations {
-            add_button.outline()
-        } else {
-            add_button.primary()
-        };
         let pin_section = Surface::new()
             .variant(SurfaceVariant::Card)
             .padding(space.control_gap)
@@ -2672,11 +2669,15 @@ fn cut_warning_key(code: &str) -> &'static str {
     }
 }
 
-fn take_adopt_action(decision: TakeDecision, active: bool) -> TakeAdoptAction {
+fn take_adopt_action(
+    decision: TakeDecision,
+    active: bool,
+    has_annotations: bool,
+) -> TakeAdoptAction {
     match decision {
         TakeDecision::Adopted | TakeDecision::Rejected => TakeAdoptAction::Hidden,
         TakeDecision::Pending | TakeDecision::Shortlisted => {
-            if active {
+            if active && !has_annotations {
                 TakeAdoptAction::Primary
             } else {
                 TakeAdoptAction::Secondary
@@ -3332,19 +3333,23 @@ mod tests {
     #[test]
     fn take_actions_hide_adopted_and_rejected_takes() {
         assert_eq!(
-            take_adopt_action(TakeDecision::Adopted, true),
+            take_adopt_action(TakeDecision::Adopted, true, false),
             TakeAdoptAction::Hidden
         );
         assert_eq!(
-            take_adopt_action(TakeDecision::Rejected, false),
+            take_adopt_action(TakeDecision::Rejected, false, false),
             TakeAdoptAction::Hidden
         );
         assert_eq!(
-            take_adopt_action(TakeDecision::Pending, true),
+            take_adopt_action(TakeDecision::Pending, true, false),
             TakeAdoptAction::Primary
         );
         assert_eq!(
-            take_adopt_action(TakeDecision::Shortlisted, false),
+            take_adopt_action(TakeDecision::Pending, true, true),
+            TakeAdoptAction::Secondary
+        );
+        assert_eq!(
+            take_adopt_action(TakeDecision::Shortlisted, false, true),
             TakeAdoptAction::Secondary
         );
         assert_eq!(
