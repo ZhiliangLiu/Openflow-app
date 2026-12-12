@@ -44,6 +44,9 @@ file_tree.action.delete:
 file_tree.action.reveal:
   en: 'Reveal in Finder'
   zh-CN: '在访达中显示'
+file_tree.action.show_hidden:
+  en: 'Show hidden files'
+  zh-CN: '显示隐藏文件'
 file_tree.filter.placeholder:
   en: 'Filter files and nodes'
   zh-CN: '筛选文件与节点'

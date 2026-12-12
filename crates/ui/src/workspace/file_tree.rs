@@ -130,6 +130,7 @@ pub struct LeftSidebarPanel {
     expanded: HashSet<String>,
     selected: Option<String>,
     active_tab: Option<String>,
+    show_hidden: bool,
     filter_query: String,
     filter_task: Option<Task<()>>,
     generation: u64,
@@ -194,6 +195,7 @@ impl LeftSidebarPanel {
             expanded: HashSet::new(),
             selected: None,
             active_tab: None,
+            show_hidden: false,
             filter_query: String::new(),
             filter_task: None,
             generation: 0,
@@ -722,7 +724,12 @@ impl LeftSidebarPanel {
     }
 
     fn visible_rows(&self) -> Vec<TreeRow> {
-        flatten_visible_rows(&self.children, &self.expanded, &self.filter_query)
+        visible_rows(
+            &self.children,
+            &self.expanded,
+            &self.filter_query,
+            self.show_hidden,
+        )
     }
 
     fn find_entry(&self, path: &str) -> Option<TreeEntry> {
@@ -1130,6 +1137,21 @@ impl LeftSidebarPanel {
                         )
                         .xsmall()
                         .on_click(cx.listener(|this, _, _, cx| this.refresh(false, cx))),
+                    )
+                    .child(
+                        icon_button(
+                            "file-tree-show-hidden",
+                            IconName::Eye,
+                            t!("file_tree.action.show_hidden").into_owned(),
+                            true,
+                            cx,
+                        )
+                        .xsmall()
+                        .selected(self.show_hidden)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.show_hidden = !this.show_hidden;
+                            cx.notify();
+                        })),
                     ),
             )
             .child(
@@ -1274,7 +1296,7 @@ impl Render for LeftSidebarPanel {
         v_flex()
             .size_full()
             .min_h_0()
-            .px_2()
+            .px(theme.style.space.control_padding_x)
             .pb_2()
             .gap_2()
             .bg(theme.colors.surface.panel)
@@ -1282,6 +1304,8 @@ impl Render for LeftSidebarPanel {
                 TabBar::new("file-tree-tabs")
                     .underline()
                     .with_size(Size::XSmall)
+                    .menu(true)
+                    .px(theme.style.space.control_gap)
                     .selected_index(index)
                     .children(tabs.iter().map(|(_, key)| {
                         tab_style(Tab::new(), Size::XSmall, true, cx).label(t!(*key))
@@ -1549,6 +1573,23 @@ fn flatten_visible_rows(
     }
 }
 
+fn visible_rows(
+    cache: &HashMap<String, Vec<TreeEntry>>,
+    expanded: &HashSet<String>,
+    filter: &str,
+    show_hidden: bool,
+) -> Vec<TreeRow> {
+    let mut rows = flatten_visible_rows(cache, expanded, filter);
+    if !show_hidden {
+        rows.retain(|row| !is_hidden_path(&row.path));
+    }
+    rows
+}
+
+pub(crate) fn is_hidden_path(path: &str) -> bool {
+    path.split('/').any(|segment| segment.starts_with('.'))
+}
+
 fn cache_entries(entries: Vec<app::ProjectEntry>) -> Vec<TreeEntry> {
     let mut cached = entries
         .iter()
@@ -1698,8 +1739,8 @@ mod tests {
     use theme::{AppTheme, ThemePreference, ThemeRegistry};
 
     use super::{
-        TreeEntry, chevron_angle, flatten_visible_rows, is_canvas_path, replace_path_prefix,
-        sort_entries, unique_name,
+        TreeEntry, chevron_angle, flatten_visible_rows, is_canvas_path, is_hidden_path,
+        replace_path_prefix, sort_entries, unique_name, visible_rows,
     };
     use crate::design::dialog::AppDialogWindowExt;
     use crate::design::{AppDialog, DialogActions, DialogVariant};
@@ -1779,6 +1820,85 @@ mod tests {
             rows.iter().map(|row| row.path.as_str()).collect::<Vec<_>>(),
             vec!["folder", "a.md", "b.txt"]
         );
+    }
+
+    #[test]
+    fn hidden_paths_are_dot_segments() {
+        assert!(is_hidden_path("a/.git"));
+        assert!(is_hidden_path(".agent"));
+        assert!(is_hidden_path("docs/.draft"));
+        assert!(!is_hidden_path("openflow.toml"));
+        assert!(!is_hidden_path("a/b"));
+    }
+
+    #[test]
+    fn visible_rows_hide_dot_entries_unless_enabled() {
+        let mut cache = cache(
+            vec![
+                (".git", true),
+                (".openflow", true),
+                (".agent", true),
+                (".gitignore", false),
+                ("canvases", true),
+                ("docs", true),
+                ("openflow.toml", false),
+            ],
+            vec![],
+        );
+        cache.insert(
+            ".git".to_owned(),
+            vec![TreeEntry::new(".git/config", false)],
+        );
+        let expanded = HashSet::from([".git".to_owned()]);
+
+        let hidden_off = visible_rows(&cache, &expanded, "", false);
+        assert_eq!(
+            hidden_off
+                .iter()
+                .map(|row| row.path.as_str())
+                .collect::<Vec<_>>(),
+            vec!["canvases", "docs", "openflow.toml"]
+        );
+
+        let hidden_on = visible_rows(&cache, &expanded, "", true);
+        assert_eq!(
+            hidden_on
+                .iter()
+                .map(|row| row.path.as_str())
+                .collect::<Vec<_>>(),
+            vec![
+                ".agent",
+                ".git",
+                ".git/config",
+                ".openflow",
+                "canvases",
+                "docs",
+                ".gitignore",
+                "openflow.toml",
+            ]
+        );
+
+        assert!(visible_rows(&cache, &expanded, "git", false).is_empty());
+        assert_eq!(
+            visible_rows(&cache, &expanded, "git", true)
+                .iter()
+                .map(|row| row.path.as_str())
+                .collect::<Vec<_>>(),
+            vec![".git", ".git/config", ".gitignore"]
+        );
+    }
+
+    #[test]
+    fn hidden_only_projects_have_no_visible_rows() {
+        let cache = HashMap::from([(
+            String::new(),
+            vec![
+                TreeEntry::new(".git", true),
+                TreeEntry::new(".gitignore", false),
+            ],
+        )]);
+        assert!(visible_rows(&cache, &HashSet::new(), "", false).is_empty());
+        assert_eq!(visible_rows(&cache, &HashSet::new(), "", true).len(), 2);
     }
 
     #[test]
