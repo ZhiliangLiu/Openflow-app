@@ -401,7 +401,11 @@ fn pointer_down_commits_the_current_sample_and_stops_the_transition(cx: &mut Tes
     frame(cx);
     let sampled = host.read_with(cx, |host, _| host.viewport);
     assert!(sampled.offset.x > 0. && sampled.offset.x < 400.);
-    cx.simulate_mouse_down(host_point(60., 80.), MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_down(
+        host_point(60., 80.),
+        MouseButton::Left,
+        Modifiers::default(),
+    );
     assert_eq!(commits(&host, cx), vec![sampled]);
     cx.background_executor.advance_clock(duration);
     frame(cx);

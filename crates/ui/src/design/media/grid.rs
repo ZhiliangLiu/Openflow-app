@@ -1085,7 +1085,9 @@ fn grid_card(
             let state = state.clone();
             let item = item.clone();
             move |bounds, presentation, window, cx| {
-                state.read(cx).measure_raster(&item, bounds, presentation, window);
+                state
+                    .read(cx)
+                    .measure_raster(&item, bounds, presentation, window);
             }
         })
         .on_hover_fraction(move |fraction, _, cx| {

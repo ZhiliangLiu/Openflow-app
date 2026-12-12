@@ -36,8 +36,8 @@ use crate::design::media::frame::{MediaFit, MediaFrame, MediaItem, MediaSource};
 use crate::design::media::viewer::{ViewerOpenResult, ViewerOrigin, visible_origin};
 use crate::design::toast::Toast;
 use crate::design::{
-    AppMenu, AppMenuItem, EmptyState, EmptyStateVariant, FloatingToolbar, IconButton, RollingNumber,
-    StatusDot, StatusTone, Surface, SurfaceVariant, action_button, typography,
+    AppMenu, AppMenuItem, EmptyState, EmptyStateVariant, FloatingToolbar, IconButton,
+    RollingNumber, StatusDot, StatusTone, Surface, SurfaceVariant, action_button, typography,
 };
 use crate::state::{AppState, AppStateEvent, ErrorCenter};
 use crate::workspace::semantic_library::{SemanticLibraryDrag, is_image_path};
@@ -2136,7 +2136,9 @@ impl SemanticCanvasPanel {
             let panel = cx.weak_entity();
             let node = node.clone();
             let item_id = item.id().clone();
-            let focus = window.focused(cx).unwrap_or_else(|| self.focus_handle.clone());
+            let focus = window
+                .focused(cx)
+                .unwrap_or_else(|| self.focus_handle.clone());
             Some(
                 ViewerOrigin::new(item_id.clone(), bounds, focus)
                     .thumbnail(presentation)
@@ -2154,14 +2156,8 @@ impl SemanticCanvasPanel {
                     }),
             )
         });
-        let result = crate::home::asset_viewer::open_image_viewer(
-            handle,
-            vec![item],
-            0,
-            origin,
-            window,
-            cx,
-        );
+        let result =
+            crate::home::asset_viewer::open_image_viewer(handle, vec![item], 0, origin, window, cx);
         match result {
             ViewerOpenResult::Opened
             | ViewerOpenResult::Empty
@@ -3049,9 +3045,11 @@ impl SemanticCanvasPanel {
                                             Icon::new(concept(Concept::Focus)),
                                             t!("canvas.semantic.fit_view"),
                                         )
-                                        .on_click(move |_, window, _| {
-                                            fit.fit(None, 0.1, window);
-                                        }),
+                                        .on_click(
+                                            move |_, window, _| {
+                                                fit.fit(None, 0.1, window);
+                                            },
+                                        ),
                                     )
                                     .child(
                                         action_button("semantic-canvas-reset", true, cx)
@@ -3289,7 +3287,10 @@ fn semantic_thumbnail(
     cx: &App,
 ) -> AnyElement {
     let scale = window.scale_factor();
-    let presentation = cache.read(cx).best_contained(&item).map(ThumbnailPresentation::instant);
+    let presentation = cache
+        .read(cx)
+        .best_contained(&item)
+        .map(ThumbnailPresentation::instant);
     let frame = MediaFrame::new(item.id().clone(), item.source().clone())
         .asset_type(item.asset_type())
         .fit(MediaFit::Cover)
@@ -3388,28 +3389,30 @@ fn semantic_card_element(
     let color = theme.category(category);
     let title = card.title().clone();
     let address = card.address().map(str::to_owned);
-    let mut body = v_flex().gap(theme.style.space.control_gap).child(
-        h_flex()
-            .items_center()
-            .gap(theme.style.space.control_gap)
-            .child(
-                Icon::new(concept(card_concept(card)))
-                    .small()
-                    .text_color(color),
-            )
-            .child(
-                typography(
-                    div().truncate(),
-                    TypographyRole::Body,
-                    theme.style.default_size,
-                    cx,
+    let mut body = v_flex()
+        .gap(theme.style.space.control_gap)
+        .child(
+            h_flex()
+                .items_center()
+                .gap(theme.style.space.control_gap)
+                .child(
+                    Icon::new(concept(card_concept(card)))
+                        .small()
+                        .text_color(color),
                 )
-                .flex_1()
-                .min_w_0()
-                .child(title),
-            ),
-    )
-    .children(thumbnail);
+                .child(
+                    typography(
+                        div().truncate(),
+                        TypographyRole::Body,
+                        theme.style.default_size,
+                        cx,
+                    )
+                    .flex_1()
+                    .min_w_0()
+                    .child(title),
+                ),
+        )
+        .children(thumbnail);
     if let Some(address) = address {
         body = body.child(
             typography(

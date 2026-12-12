@@ -1518,7 +1518,9 @@ impl AssetLibraryView {
         let open_view = cx.weak_entity();
         let focus = self.detail_focus.clone();
         window.defer(cx, move |window, cx| {
-            if let Some(view) = open_view.upgrade() && view.read(cx).detail_open {
+            if let Some(view) = open_view.upgrade()
+                && view.read(cx).detail_open
+            {
                 focus.focus(window, cx);
             }
         });
@@ -1615,37 +1617,37 @@ impl AssetLibraryView {
             return;
         };
         self.focus_viewer_source(&id, window, cx);
-        let origin = items.get(index).filter(|_| from_collection).and_then(|item| {
-            let (bounds, presentation) = self.grid_state.read(cx).visible_raster(item)?;
-            let focus = window.focused(cx)?;
-            let grid = self.grid_state.downgrade();
-            let item = item.clone();
-            let restore_view = cx.weak_entity();
-            let restore_id = id.clone();
-            Some(
-                ViewerOrigin::new(id, bounds, focus)
-                    .thumbnail(presentation)
-                    .current_bounds(move |_, cx| {
-                        grid.upgrade()?.read(cx).visible_raster(&item).map(|(bounds, _)| bounds)
-                    })
-                    .on_restore_focus(move |window, cx| {
-                        if let Some(view) = restore_view.upgrade() {
-                            view.update(cx, |view, cx| {
-                                view.focus_viewer_source(&restore_id, window, cx);
-                            });
-                        }
-                    }),
-            )
-        });
+        let origin = items
+            .get(index)
+            .filter(|_| from_collection)
+            .and_then(|item| {
+                let (bounds, presentation) = self.grid_state.read(cx).visible_raster(item)?;
+                let focus = window.focused(cx)?;
+                let grid = self.grid_state.downgrade();
+                let item = item.clone();
+                let restore_view = cx.weak_entity();
+                let restore_id = id.clone();
+                Some(
+                    ViewerOrigin::new(id, bounds, focus)
+                        .thumbnail(presentation)
+                        .current_bounds(move |_, cx| {
+                            grid.upgrade()?
+                                .read(cx)
+                                .visible_raster(&item)
+                                .map(|(bounds, _)| bounds)
+                        })
+                        .on_restore_focus(move |window, cx| {
+                            if let Some(view) = restore_view.upgrade() {
+                                view.update(cx, |view, cx| {
+                                    view.focus_viewer_source(&restore_id, window, cx);
+                                });
+                            }
+                        }),
+                )
+            });
         let handle = self.app_state.read(cx).handle().clone();
-        let result = crate::home::asset_viewer::open_image_viewer(
-            handle,
-            items,
-            index,
-            origin,
-            window,
-            cx,
-        );
+        let result =
+            crate::home::asset_viewer::open_image_viewer(handle, items, index, origin, window, cx);
         match result {
             ViewerOpenResult::Opened => {
                 self.viewer_error = false;
@@ -3574,9 +3576,10 @@ impl AssetLibraryView {
                     }
                 })
             })
-            .when(self.detail_open || self.exiting_details.is_some(), |panel| {
-                panel.child(self.render_detail(window, cx))
-            })
+            .when(
+                self.detail_open || self.exiting_details.is_some(),
+                |panel| panel.child(self.render_detail(window, cx)),
+            )
     }
 
     fn render_detail(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {

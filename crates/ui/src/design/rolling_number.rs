@@ -194,11 +194,11 @@ impl RollingNumber {
         .when_some(self.color, |label, color| label.text_color(color))
         .when_some(self.reserve.clone(), |label, reserve| {
             label.child(
-                div()
-                    .flex()
-                    .h_0()
-                    .invisible()
-                    .children(reserve.chars().map(|value| div().child(SharedString::from(value)))),
+                div().flex().h_0().invisible().children(
+                    reserve
+                        .chars()
+                        .map(|value| div().child(SharedString::from(value))),
+                ),
             )
         })
         .child(

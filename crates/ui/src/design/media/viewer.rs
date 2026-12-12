@@ -1242,7 +1242,9 @@ impl MediaViewer {
                 .is_some_and(|presentation| presentation.image().is_some());
             (compare.is_none()
                 && has_source_image
-                && item.as_ref().is_some_and(|item| origin.item_id() == item.id())
+                && item
+                    .as_ref()
+                    .is_some_and(|item| origin.item_id() == item.id())
                 && visible_origin(origin.bounds, window.fully_visible_bounds()))
             .then_some(origin.bounds)
         });
@@ -1889,8 +1891,8 @@ impl MediaViewer {
         let scale = window.scale_factor();
         let native = item.and_then(|item| viewer_native(item, cached.as_ref(), scale));
         let current_rect = frame_bounds(native, layout.center, session.transform);
-        let origin_visible = resolved
-            .is_some_and(|bounds| visible_origin(bounds, window.fully_visible_bounds()));
+        let origin_visible =
+            resolved.is_some_and(|bounds| visible_origin(bounds, window.fully_visible_bounds()));
         let raster_intersects = current_rect.intersects(&Bounds::new(
             Point {
                 x: px(0.),

@@ -36,7 +36,9 @@ pub(crate) fn claim_right_details(
         window.window_handle().window_id(),
         (owner, Rc::new(dismiss_previous)),
     );
-    if let Some((previous_owner, dismiss)) = previous && previous_owner != owner {
+    if let Some((previous_owner, dismiss)) = previous
+        && previous_owner != owner
+    {
         dismiss(window, cx);
     }
 }
@@ -141,23 +143,18 @@ impl RenderOnce for OverlayPanel {
         let offset_id = ElementId::from((motion_id.clone(), "offset"));
         let mounted = window.use_keyed_state((motion_id, "mounted"), cx, |_, _| Cell::new(false));
         if !mounted.read(cx).replace(true) && present {
-            transition_asymmetric(opacity_id.clone(), false, MotionChannel::Opacity, window, cx);
+            transition_asymmetric(
+                opacity_id.clone(),
+                false,
+                MotionChannel::Opacity,
+                window,
+                cx,
+            );
             transition_asymmetric(offset_id.clone(), false, MotionChannel::Spatial, window, cx);
         }
-        let progress = transition_asymmetric(
-            opacity_id,
-            present,
-            MotionChannel::Opacity,
-            window,
-            cx,
-        );
-        let spatial = transition_asymmetric(
-            offset_id,
-            present,
-            MotionChannel::Spatial,
-            window,
-            cx,
-        );
+        let progress =
+            transition_asymmetric(opacity_id, present, MotionChannel::Opacity, window, cx);
+        let spatial = transition_asymmetric(offset_id, present, MotionChannel::Spatial, window, cx);
         if !present && progress <= 0. && spatial <= 0. {
             return div()
                 .id(id)
@@ -225,7 +222,9 @@ impl RenderOnce for OverlayPanel {
                 )
             })
             .children(self.children)
-            .when(!present, |panel| panel.child(div().absolute().inset_0().occlude()))
+            .when(!present, |panel| {
+                panel.child(div().absolute().inset_0().occlude())
+            })
             .when(present, |panel| {
                 panel.child(PanelDismissArea {
                     handler: click_dismiss,
