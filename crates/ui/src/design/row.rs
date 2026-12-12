@@ -166,6 +166,12 @@ pub(super) struct RowProfile {
     text_size: Size,
 }
 
+impl RowProfile {
+    pub(super) fn label_inset(&self) -> Pixels {
+        self.padding_x + self.icon_size + self.gap
+    }
+}
+
 pub(super) fn list_profile(theme: &AppTheme, size: Size) -> RowProfile {
     let metrics = theme.style.size_metrics(size);
     RowProfile {
@@ -314,6 +320,7 @@ fn render_row(row: Row, profile: RowProfile, window: &mut Window, cx: &mut App) 
     };
     let indent = (profile.icon_size + profile.gap) * row.depth.min(MAX_INDENT_DEPTH) as f32;
     let label = row.label.clone();
+    let label_id = ElementId::from((row.id.clone(), "label"));
 
     let mut element = div()
         .id(row.id.clone())
@@ -363,12 +370,17 @@ fn render_row(row: Row, profile: RowProfile, window: &mut Window, cx: &mut App) 
                 .overflow_hidden()
                 .gap(profile.gap)
                 .when_some(label.filter(|_| !row.label_hidden), |body, label| {
-                    let text = styled_text(div(), profile.typography, profile.text_size, cx)
-                        .when_some(
-                            profile.selected_weight.filter(|_| selected),
-                            |text, weight| text.font_weight(weight),
-                        )
-                        .child(label);
+                    let text = styled_text(
+                        div().id(label_id).test_support(),
+                        profile.typography,
+                        profile.text_size,
+                        cx,
+                    )
+                    .when_some(
+                        profile.selected_weight.filter(|_| selected),
+                        |text, weight| text.font_weight(weight),
+                    )
+                    .child(label);
                     body.child(text)
                 })
                 .children(row.children),
@@ -400,8 +412,10 @@ mod tests {
     extern crate gpui_kit as gpui;
 
     use super::Row;
+    use super::navigation_profile;
     use super::selected_foreground;
     use gpui_kit::component::Disableable as _;
+    use gpui_kit::component::Size;
     use gpui_kit::component::button::Button;
     use gpui_kit::component::v_flex;
     use gpui_kit::test::TestWindowExt as _;
@@ -459,6 +473,17 @@ mod tests {
             selected_foreground(&theme, false),
             theme.colors.text.primary,
             "unfocused regions keep the inactive selection readable"
+        );
+    }
+
+    #[test]
+    fn navigation_label_inset_matches_the_shared_icon_and_text_columns() {
+        let theme = theme();
+        let metrics = theme.style.size_metrics(Size::Medium);
+        let profile = navigation_profile(&theme, false, false);
+        assert_eq!(
+            profile.label_inset(),
+            metrics.button_padding_x + metrics.icon + metrics.gap
         );
     }
 

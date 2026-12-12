@@ -12,6 +12,7 @@ use gpui_kit::component::menu::DropdownMenu as _;
 use gpui_kit::component::select::{Select, SelectEvent, SelectItem, SelectState};
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{Disableable as _, Icon, IndexPath, Selectable as _, Sizable as _, Size};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, ClickEvent, Context, ElementId, Entity, FocusHandle,
     Focusable as _, IntoElement, ParentElement as _, Render, RenderImage, SharedString,
@@ -29,6 +30,7 @@ use super::icons::{Concept, concept};
 use super::media::cache::ThumbnailPresentation;
 use super::media::compare::{CompareMode, CompareState, CompareView};
 use super::media::frame::{MediaFit, MediaFrame, MediaItem, MediaSource, MediaState};
+use super::row::navigation_profile;
 use super::toast::{Toast, ToastLayer};
 use super::{
     ActionState, AppDialog, AppMenu, AppMenuItem, AppSidebar, AppSplit, ArtTone, BrandBackdrop,
@@ -142,6 +144,7 @@ pub enum StoryId {
     FilterAndSelection,
     Tabs,
     Menu,
+    Sidebar,
     RowAndListRow,
     SimpleTable,
     Disclosure,
@@ -363,6 +366,15 @@ pub const CATALOG: &[StoryEntry] = &[
         module_path: "design::menu::{AppMenu, AppMenuItem}",
         summary: "Menu builder for gpui-kit popup menus with icons, checks, submenus and danger items.",
         icon: Concept::More,
+    },
+    StoryEntry {
+        id: StoryId::Sidebar,
+        name: "AppSidebar & NavSection",
+        category: StoryCategory::Collections,
+        origin: ComponentOrigin::Hybrid,
+        module_path: "design::sidebar::{AppSidebar, NavSection, NavItem}",
+        summary: "Global navigation sidebar with an untitled selected group, a titled Recent group and an icon rail.",
+        icon: Concept::Sidebar,
     },
     StoryEntry {
         id: StoryId::RowAndListRow,
@@ -677,6 +689,8 @@ struct PlaygroundProps {
     surface_interactive: bool,
     feature_present: bool,
     feature_items: usize,
+    feature_fade: bool,
+    drop_zone_frameless: bool,
     split_vertical: bool,
     split_left: bool,
     split_right: bool,
@@ -695,6 +709,7 @@ struct PlaygroundProps {
     table_empty: bool,
     table_selected: usize,
     disclosure_expanded: bool,
+    sidebar_collapsed: bool,
     status_tone: StatusTone,
     status_variant: StatusBadgeVariant,
     status_saving: bool,
@@ -771,6 +786,8 @@ impl Default for PlaygroundProps {
             surface_interactive: false,
             feature_present: true,
             feature_items: 4,
+            feature_fade: false,
+            drop_zone_frameless: false,
             split_vertical: false,
             split_left: true,
             split_right: true,
@@ -789,6 +806,7 @@ impl Default for PlaygroundProps {
             table_empty: false,
             table_selected: 0,
             disclosure_expanded: true,
+            sidebar_collapsed: false,
             status_tone: StatusTone::Info,
             status_variant: StatusBadgeVariant::Dot,
             status_saving: false,
@@ -1868,6 +1886,12 @@ impl ComponentGalleryView {
                             .child(caption("The feature card spans two columns.", cx)),
                     );
                 }
+                let scroller = HorizontalScroller::new("demo-horizontal-scroller")
+                    .item_width(px(160.))
+                    .children(strip_cards)
+                    .when(p.feature_fade, |scroller| {
+                        scroller.fade_color(theme.home_background())
+                    });
                 v_flex()
                     .w_full()
                     .gap(theme.style.space.section_gap)
@@ -1877,9 +1901,14 @@ impl ComponentGalleryView {
                             .description("Arrow keys scroll when the strip is focused."),
                     )
                     .child(
-                        HorizontalScroller::new("demo-horizontal-scroller")
-                            .item_width(px(160.))
-                            .children(strip_cards),
+                        div()
+                            .w_full()
+                            .when(p.feature_fade, |panel| {
+                                panel
+                                    .bg(theme.home_background())
+                                    .p(theme.style.space.control_gap)
+                            })
+                            .child(scroller),
                     )
                     .into_any_element()
             }
@@ -2132,6 +2161,129 @@ impl ComponentGalleryView {
                             )
                             .build_in(menu, window, cx)
                     })
+                    .into_any_element()
+            }
+            StoryId::Sidebar => {
+                let collapsed = p.sidebar_collapsed;
+                let profile = navigation_profile(theme, collapsed, false);
+                let header = h_flex()
+                    .h(profile.height)
+                    .w_full()
+                    .items_center()
+                    .gap(theme.style.space.control_gap)
+                    .when(collapsed, |row| row.justify_center())
+                    .child(Icon::new(concept(Concept::Sidebar)).with_size(Size::Medium))
+                    .when(!collapsed, |row| {
+                        row.child(
+                            typography(
+                                div(),
+                                TypographyRole::Navigation,
+                                theme.style.default_size,
+                                cx,
+                            )
+                            .child("Openflow"),
+                        )
+                    });
+                let sidebar = AppSidebar::new("demo-sidebar")
+                    .collapsed(collapsed)
+                    .header(header)
+                    .section(
+                        NavSection::new("demo-sidebar-main")
+                            .item(
+                                NavItem::new("demo-sidebar-home", concept(Concept::Home), "Home")
+                                    .selected(true)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.props.last_event =
+                                            SharedString::from("sidebar = Home");
+                                        cx.notify();
+                                    })),
+                            )
+                            .item(
+                                NavItem::new(
+                                    "demo-sidebar-projects",
+                                    concept(Concept::Projects),
+                                    "Projects",
+                                )
+                                .count(3)
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.props.last_event =
+                                            SharedString::from("sidebar = Projects");
+                                        cx.notify();
+                                    },
+                                )),
+                            )
+                            .item(
+                                NavItem::new(
+                                    "demo-sidebar-assets",
+                                    concept(Concept::AssetLibrary),
+                                    "Assets",
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.props.last_event =
+                                            SharedString::from("sidebar = Assets");
+                                        cx.notify();
+                                    },
+                                )),
+                            )
+                            .item(
+                                NavItem::new(
+                                    "demo-sidebar-previz",
+                                    concept(Concept::Scene),
+                                    "Previz",
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.props.last_event =
+                                            SharedString::from("sidebar = Previz");
+                                        cx.notify();
+                                    },
+                                )),
+                            ),
+                    )
+                    .section(
+                        NavSection::new("demo-sidebar-recent")
+                            .title("Recent")
+                            .hide_when_collapsed(true)
+                            .item(
+                                NavItem::new(
+                                    "demo-sidebar-recent-night",
+                                    concept(Concept::Folder),
+                                    "Night Courier",
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.props.last_event =
+                                            SharedString::from("sidebar = Night Courier");
+                                        cx.notify();
+                                    },
+                                )),
+                            )
+                            .item(
+                                NavItem::new(
+                                    "demo-sidebar-recent-paper",
+                                    concept(Concept::Folder),
+                                    "Paper Lantern",
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.props.last_event =
+                                            SharedString::from("sidebar = Paper Lantern");
+                                        cx.notify();
+                                    },
+                                )),
+                            ),
+                    );
+                div()
+                    .h(px(360.))
+                    .w(if collapsed {
+                        theme.style.layout.rail_width
+                    } else {
+                        theme.style.layout.sidebar_width
+                    })
+                    .overflow_hidden()
+                    .child(sidebar)
                     .into_any_element()
             }
             StoryId::RowAndListRow => {
@@ -2411,6 +2563,14 @@ impl ComponentGalleryView {
                         .justify_center()
                         .child(caption("Drag files over this DropZone", cx)),
                 )
+                .when(p.drop_zone_frameless, |zone| {
+                    zone.frameless()
+                        .p(theme.style.space.panel_padding)
+                        .rounded(theme.style.radius.md)
+                        .bg(theme.colors.surface.panel)
+                        .border(theme.style.border.width)
+                        .border_color(theme.colors.border.strong)
+                })
                 .into_any_element(),
             StoryId::Toast => {
                 let tone = p.toast_tone;
@@ -3109,6 +3269,9 @@ impl ComponentGalleryView {
                             cx.notify();
                         })),
                 ),
+                self.bool_control_row("Home fade", "prop-feat-fade", p.feature_fade, cx, |p, v| {
+                    p.feature_fade = v;
+                }),
             ],
             StoryId::Split => vec![
                 self.bool_control_row(
@@ -3202,6 +3365,15 @@ impl ComponentGalleryView {
                     },
                 ),
             ],
+            StoryId::Sidebar => vec![self.bool_control_row(
+                "Collapsed",
+                "prop-sidebar-collapsed",
+                p.sidebar_collapsed,
+                cx,
+                |p, v| {
+                    p.sidebar_collapsed = v;
+                },
+            )],
             StoryId::RowAndListRow => vec![
                 self.size_control_row("prop-row-size", cx),
                 self.prop_row(
@@ -3477,6 +3649,15 @@ impl ComponentGalleryView {
                     .description("Configured to accept Image and Video files.")
                     .control(caption("AssetType::{Image, Video}", cx))
                     .into_any_element(),
+                self.bool_control_row(
+                    "Frameless",
+                    "prop-drop-frameless",
+                    p.drop_zone_frameless,
+                    cx,
+                    |p, v| {
+                        p.drop_zone_frameless = v;
+                    },
+                ),
             ],
             StoryId::Toast => vec![
                 self.prop_row(
@@ -4197,6 +4378,35 @@ mod tests {
                 window.draw(cx).clear(cx);
             });
         }
+
+        for collapsed in [true, false] {
+            window.update(|window, cx| {
+                gallery.update(cx, |this, cx| {
+                    this.select_story(super::StoryId::Sidebar, cx);
+                    this.props.sidebar_collapsed = collapsed;
+                    cx.notify();
+                });
+                window.draw(cx).clear(cx);
+            });
+        }
+
+        window.update(|window, cx| {
+            gallery.update(cx, |this, cx| {
+                this.select_story(super::StoryId::DropZone, cx);
+                this.props.drop_zone_frameless = true;
+                cx.notify();
+            });
+            window.draw(cx).clear(cx);
+        });
+
+        window.update(|window, cx| {
+            gallery.update(cx, |this, cx| {
+                this.select_story(super::StoryId::FeatureAndScroller, cx);
+                this.props.feature_fade = true;
+                cx.notify();
+            });
+            window.draw(cx).clear(cx);
+        });
     }
 
     #[gpui_kit::test]
