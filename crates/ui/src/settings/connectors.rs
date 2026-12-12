@@ -146,6 +146,11 @@ fn notify_on_select<T: Clone + PartialEq + 'static>(
     )
 }
 
+fn secret_value(input: &Entity<InputState>, cx: &App) -> Option<String> {
+    let value = input.read(cx).value().to_string();
+    (!value.is_empty()).then_some(value)
+}
+
 fn browser_dirty(saved_path: Option<&Path>, current_path: &str) -> bool {
     let saved_path = saved_path
         .map(|path| path.display().to_string())
@@ -173,11 +178,15 @@ struct SearchDirty<'a> {
 }
 
 fn search_dirty(draft: SearchDirty<'_>) -> bool {
+    let active_key = match draft.provider {
+        "deepseek" => draft.deepseek_key,
+        "tavily" => draft.tavily_key,
+        _ => "",
+    };
     draft.provider != draft.saved_provider
         || parsed_dirty(draft.max_results, draft.saved_max_results)
         || parsed_dirty(draft.timeout_ms, draft.saved_timeout_ms)
-        || !draft.deepseek_key.is_empty()
-        || !draft.tavily_key.is_empty()
+        || !active_key.is_empty()
 }
 
 fn fetch_dirty(
@@ -535,7 +544,7 @@ impl Render for AddConnectorDialog {
                             window,
                             cx,
                         )
-                        .h(px(76.0)),
+                        .h(px(88.0)),
                         cx,
                     ))
                     .child(
@@ -737,6 +746,11 @@ impl ConnectorsPage {
         selected_choice(self.fetch_network.read(cx), "direct".to_owned())
     }
 
+    fn clear_search_keys(&self, cx: &mut Context<Self>) {
+        set_input_text(&self.search_deepseek_key, String::new(), cx);
+        set_input_text(&self.search_tavily_key, String::new(), cx);
+    }
+
     fn choose_browser_path(&mut self, cx: &mut Context<Self>) {
         let handle = self.app_state.read(cx).handle().clone();
         cx.spawn(async move |this, cx| {
@@ -770,6 +784,10 @@ impl ConnectorsPage {
         };
         let revision = snapshot.revision().clone();
         let handle = self.app_state.read(cx).handle().clone();
+        let clears_search_keys = matches!(
+            &command,
+            app::ConnectorSettingsCommand::ReplaceWebSearch { .. }
+        );
         self.notice = None;
         cx.spawn(async move |this, cx| {
             let result = handle.apply_connector_command(revision, command).await;
@@ -782,6 +800,9 @@ impl ConnectorsPage {
                     match result {
                         Ok(snapshot) => {
                             page.snapshot = Some(snapshot);
+                            if clears_search_keys {
+                                page.clear_search_keys(cx);
+                            }
                             page.prune_test_generations();
                             page.notice = Some(t!("connectors.saved").into_owned());
                         }
@@ -1567,7 +1588,7 @@ impl Render for ConnectorsPage {
                                     .label(t!("doc.action.save"))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         let Ok(max_results) =
-                                            this.search_max.read(cx).value().parse::<u8>()
+                                            this.search_max.read(cx).value().trim().parse::<u8>()
                                         else {
                                             ErrorCenter::report(
                                                 "settings.connectors",
@@ -1576,8 +1597,12 @@ impl Render for ConnectorsPage {
                                             );
                                             return;
                                         };
-                                        let Ok(timeout_ms) =
-                                            this.search_timeout.read(cx).value().parse::<u64>()
+                                        let Ok(timeout_ms) = this
+                                            .search_timeout
+                                            .read(cx)
+                                            .value()
+                                            .trim()
+                                            .parse::<u64>()
                                         else {
                                             ErrorCenter::report(
                                                 "settings.connectors",
@@ -1586,19 +1611,24 @@ impl Render for ConnectorsPage {
                                             );
                                             return;
                                         };
-                                        let deepseek =
-                                            this.search_deepseek_key.read(cx).value().to_string();
-                                        let tavily =
-                                            this.search_tavily_key.read(cx).value().to_string();
+                                        let provider = this.selected_search_provider(cx);
+                                        let deepseek_api_key = if provider == "deepseek" {
+                                            secret_value(&this.search_deepseek_key, cx)
+                                        } else {
+                                            None
+                                        };
+                                        let tavily_api_key = if provider == "tavily" {
+                                            secret_value(&this.search_tavily_key, cx)
+                                        } else {
+                                            None
+                                        };
                                         this.apply(
                                             app::ConnectorSettingsCommand::ReplaceWebSearch {
-                                                provider: this.selected_search_provider(cx),
+                                                provider,
                                                 max_results,
                                                 timeout_ms,
-                                                deepseek_api_key: (!deepseek.is_empty())
-                                                    .then_some(deepseek),
-                                                tavily_api_key: (!tavily.is_empty())
-                                                    .then_some(tavily),
+                                                deepseek_api_key,
+                                                tavily_api_key,
                                             },
                                             cx,
                                         );
@@ -1684,8 +1714,12 @@ impl Render for ConnectorsPage {
                                     .outline()
                                     .label(t!("doc.action.save"))
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        let Ok(max_chars) =
-                                            this.fetch_chars.read(cx).value().parse::<usize>()
+                                        let Ok(max_chars) = this
+                                            .fetch_chars
+                                            .read(cx)
+                                            .value()
+                                            .trim()
+                                            .parse::<usize>()
                                         else {
                                             ErrorCenter::report(
                                                 "settings.connectors",
@@ -1694,8 +1728,12 @@ impl Render for ConnectorsPage {
                                             );
                                             return;
                                         };
-                                        let Ok(timeout_ms) =
-                                            this.fetch_timeout.read(cx).value().parse::<u64>()
+                                        let Ok(timeout_ms) = this
+                                            .fetch_timeout
+                                            .read(cx)
+                                            .value()
+                                            .trim()
+                                            .parse::<u64>()
                                         else {
                                             ErrorCenter::report(
                                                 "settings.connectors",
@@ -1833,8 +1871,26 @@ mod tests {
         deepseek_key: &'a str,
         tavily_key: &'a str,
     ) -> SearchDirty<'a> {
+        search_draft_for(
+            "duckduckgo",
+            provider,
+            max_results,
+            timeout_ms,
+            deepseek_key,
+            tavily_key,
+        )
+    }
+
+    fn search_draft_for<'a>(
+        saved_provider: &'a str,
+        provider: &'a str,
+        max_results: &'a str,
+        timeout_ms: &'a str,
+        deepseek_key: &'a str,
+        tavily_key: &'a str,
+    ) -> SearchDirty<'a> {
         SearchDirty {
-            saved_provider: "duckduckgo",
+            saved_provider,
             saved_max_results: 8,
             saved_timeout_ms: 30_000,
             provider,
@@ -1906,19 +1962,44 @@ mod tests {
             "",
             ""
         )));
-        assert!(search_dirty(search_draft(
+        assert!(!search_dirty(search_draft(
             "duckduckgo",
             "8",
             "30000",
-            "secret",
-            ""
+            "deepseek-secret",
+            "tavily-secret"
         )));
-        assert!(search_dirty(search_draft(
-            "duckduckgo",
+        assert!(!search_dirty(search_draft_for(
+            "deepseek",
+            "deepseek",
             "8",
             "30000",
             "",
-            "secret"
+            "tavily-secret"
+        )));
+        assert!(search_dirty(search_draft_for(
+            "deepseek",
+            "deepseek",
+            "8",
+            "30000",
+            "deepseek-secret",
+            ""
+        )));
+        assert!(!search_dirty(search_draft_for(
+            "tavily",
+            "tavily",
+            "8",
+            "30000",
+            "deepseek-secret",
+            ""
+        )));
+        assert!(search_dirty(search_draft_for(
+            "tavily",
+            "tavily",
+            "8",
+            "30000",
+            "",
+            "tavily-secret"
         )));
 
         assert!(!fetch_dirty(

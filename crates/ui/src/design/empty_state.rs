@@ -12,7 +12,7 @@ use theme::{AppTheme, Elevation, StyleTokens, TypographyRole};
 
 use super::drop_zone::DropZone;
 use super::generative_art::GenerativeArt;
-use super::typography;
+use super::{scaled, typography};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum EmptyStateVariant {
@@ -209,7 +209,7 @@ impl RenderOnce for EmptyState {
                     .flex_shrink_0()
                     .items_center()
                     .justify_center()
-                    .size(self.variant.icon_span(&theme.style))
+                    .size(scaled(self.variant.icon_span(&theme.style), cx))
                     .child(
                         self.icon
                             .with_size(metrics.icon)
