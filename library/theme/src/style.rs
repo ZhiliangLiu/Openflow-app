@@ -238,6 +238,10 @@ const PRECISION_LAYOUT: LayoutTokens = LayoutTokens {
     dialog_lg: px(560.),
     overlay_edge_margin: px(24.),
     canvas_edge_margin: px(12.),
+    editor_padding_y: px(40.),
+    inspector_padding: px(16.),
+    field_group_gap: px(20.),
+    popover_width: px(320.),
 };
 
 #[non_exhaustive]
@@ -344,6 +348,10 @@ pub struct LayoutTokens {
     pub dialog_lg: Pixels,
     pub overlay_edge_margin: Pixels,
     pub canvas_edge_margin: Pixels,
+    pub editor_padding_y: Pixels,
+    pub inspector_padding: Pixels,
+    pub field_group_gap: Pixels,
+    pub popover_width: Pixels,
 }
 
 impl Default for LayoutTokens {
@@ -742,6 +750,24 @@ mod tests {
                     "{size:?}",
                 );
             }
+        }
+    }
+
+    #[test]
+    fn document_and_inspector_layout_tokens_match_precision_for_both_styles() {
+        let expected = [px(40.), px(16.), px(20.), px(320.)];
+        for style in [StyleTheme::Precision, StyleTheme::Tactile] {
+            let layout = StyleTokens::for_style(style).layout;
+            assert_eq!(
+                [
+                    layout.editor_padding_y,
+                    layout.inspector_padding,
+                    layout.field_group_gap,
+                    layout.popover_width,
+                ],
+                expected,
+                "{style:?}"
+            );
         }
     }
 

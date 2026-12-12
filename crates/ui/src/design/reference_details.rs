@@ -17,7 +17,7 @@ use project_model::{
     SymbolId, Target, TargetAddress, complete, resolve, selector_text,
 };
 use rust_i18n::t;
-use theme::{AppTheme, TypographyRole};
+use theme::{AppTheme, FocusRingPlacement, TypographyRole};
 
 use super::icons::{Concept, concept};
 use super::mention_picker::{category_name, diagnostic_message, selector_label_text};
@@ -216,6 +216,26 @@ impl ReferenceEditCursor {
             ReferenceEditField::Variant => &mut self.variant,
             ReferenceEditField::Media => &mut self.media,
             ReferenceEditField::Selector => &mut self.selector,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct EditPillState {
+    committed: bool,
+    highlighted: bool,
+}
+
+impl EditPillState {
+    fn for_choice(
+        choice: &ReferenceEditChoice,
+        active: bool,
+        index: usize,
+        highlighted: usize,
+    ) -> Self {
+        Self {
+            committed: choice.selected(),
+            highlighted: active && index == highlighted,
         }
     }
 }
@@ -461,7 +481,8 @@ impl ReferenceDetailsPanel {
                     .iter()
                     .enumerate()
                     .map(|(index, choice)| {
-                        let mut button = action_button(
+                        let state = EditPillState::for_choice(choice, active, index, highlighted);
+                        let button = action_button(
                             ElementId::Name(
                                 format!("{id}-choice-{}-{}", field.slug(), choice.value()).into(),
                             ),
@@ -472,18 +493,31 @@ impl ReferenceDetailsPanel {
                         .outline()
                         .tab_stop(false)
                         .max_w(relative(1.))
-                        .selected(active && index == highlighted)
+                        .selected(state.committed)
                         .label(SharedString::from(choice.label().to_owned()))
-                        .accessibility_label(choice.accessibility_label());
-                        if choice.selected() {
-                            button = button.icon(Icon::new(concept(Concept::Copied)));
-                        }
-                        if let Some(handler) = on_edit.clone() {
-                            let choice = choice.clone();
-                            button = button.on_click(move |_, window, cx| {
-                                (handler.as_ref())(field, &choice, window, cx)
-                            });
-                        }
+                        .accessibility_label(choice.accessibility_label())
+                        .when(state.committed, |button| {
+                            button
+                                .icon(Icon::new(concept(Concept::Copied)))
+                                .bg(theme.colors.accent.subtle)
+                                .border_color(theme.colors.accent.default)
+                                .text_color(theme.colors.accent.text)
+                        })
+                        .when(state.highlighted, |button| {
+                            button.shadow(theme.focus_ring(
+                                FocusRingPlacement::Outset,
+                                theme.colors.surface.raised,
+                            ))
+                        });
+                        let button = match on_edit.clone() {
+                            Some(handler) => {
+                                let choice = choice.clone();
+                                button.on_click(move |_, window, cx| {
+                                    (handler.as_ref())(field, &choice, window, cx)
+                                })
+                            }
+                            None => button,
+                        };
                         button.into_any_element()
                     })
                     .collect::<Vec<_>>();
@@ -504,7 +538,7 @@ impl ReferenceDetailsPanel {
         }
         Some(
             v_flex()
-                .gap(theme.style.space.control_gap)
+                .gap(theme.style.space.section_gap)
                 .children(fields)
                 .child(
                     typography(div(), TypographyRole::Caption, theme.style.default_size, cx)
@@ -555,52 +589,102 @@ impl RenderOnce for ReferenceDetailsPanel {
         let editing = self.edit.as_ref().and_then(|(options, cursor)| {
             Self::edit_fields(&self.id, options, *cursor, self.on_edit.clone(), cx)
         });
+        let padding = theme.style.space.panel_padding;
+        let control_gap = theme.style.space.control_gap;
+        let field_group_gap = theme.style.layout.field_group_gap;
+        let divider = theme.style.border.divider_width;
+        let hairline = theme.border_hairline();
+        let panel_id = self.id.clone();
+        let section_id = {
+            let panel_id = panel_id.clone();
+            move |name: &str| ElementId::Name(format!("{panel_id}-{name}").into())
+        };
         Surface::new()
             .variant(SurfaceVariant::Floating)
-            .w(px(320.))
+            .padding(Pixels::ZERO)
+            .w(theme.style.layout.popover_width)
             .child(
                 v_flex()
-                    .id(self.id)
+                    .id(panel_id)
                     .test_support()
-                    .gap_2()
+                    .w_full()
                     .min_w_0()
-                    .p(theme.style.space.panel_padding)
                     .child(
-                        h_flex()
-                            .items_center()
-                            .gap_1()
-                            .child(
-                                typography(div(), TypographyRole::Caption, size, cx)
-                                    .text_color(muted)
-                                    .child(t!("doc.reference.details.title").into_owned()),
-                            )
-                            .children(category),
-                    )
-                    .child(
-                        typography(
-                            div().min_w_0().truncate(),
-                            TypographyRole::Control,
-                            size,
-                            cx,
-                        )
-                        .child(SharedString::from(self.content.name.clone())),
-                    )
-                    .child(
-                        typography(div().min_w_0(), TypographyRole::Metadata, size, cx)
-                            .text_color(muted)
-                            .child(SharedString::from(self.content.address.clone())),
-                    )
-                    .when_some(alert, |column, alert| column.child(alert))
-                    .when_some(editing, |column, editing| column.child(editing))
-                    .child(
-                        h_flex()
-                            .items_center()
-                            .justify_between()
-                            .gap_2()
+                        v_flex()
+                            .id(section_id("header"))
+                            .test_support()
+                            .min_w_0()
+                            .p(padding)
                             .child(
                                 h_flex()
+                                    .id(section_id("header-content"))
+                                    .test_support()
                                     .items_center()
-                                    .gap_1()
+                                    .gap(control_gap)
+                                    .child(
+                                        typography(div(), TypographyRole::Caption, size, cx)
+                                            .text_color(muted)
+                                            .child(
+                                                t!("doc.reference.details.title").into_owned(),
+                                            ),
+                                    )
+                                    .children(category),
+                            ),
+                    )
+                    .child(
+                        v_flex()
+                            .id(section_id("body"))
+                            .test_support()
+                            .min_w_0()
+                            .gap(field_group_gap)
+                            .p(padding)
+                            .border_t(divider)
+                            .border_color(hairline)
+                            .child(
+                                v_flex()
+                                    .id(section_id("body-identity"))
+                                    .test_support()
+                                    .min_w_0()
+                                    .gap(control_gap)
+                                    .child(
+                                        typography(
+                                            div().min_w_0().truncate(),
+                                            TypographyRole::Control,
+                                            size,
+                                            cx,
+                                        )
+                                        .child(SharedString::from(self.content.name.clone())),
+                                    )
+                                    .child(
+                                        typography(
+                                            div().min_w_0(),
+                                            TypographyRole::Metadata,
+                                            size,
+                                            cx,
+                                        )
+                                        .text_color(muted)
+                                        .child(SharedString::from(self.content.address.clone())),
+                                    ),
+                            )
+                            .when_some(alert, |body, alert| body.child(alert))
+                            .when_some(editing, |body, editing| body.child(editing)),
+                    )
+                    .child(
+                        h_flex()
+                            .id(section_id("footer"))
+                            .test_support()
+                            .items_center()
+                            .justify_between()
+                            .gap(control_gap)
+                            .p(padding)
+                            .border_t(divider)
+                            .border_color(hairline)
+                            .child(
+                                h_flex()
+                                    .id(section_id("footer-hint"))
+                                    .test_support()
+                                    .items_center()
+                                    .gap(control_gap)
                                     .child(Kbd::label("Esc"))
                                     .child(
                                         typography(div(), TypographyRole::Caption, size, cx)
@@ -1036,9 +1120,9 @@ impl Render for ReferenceDetails {
     }
 }
 
-type MissingAnchorHandler = dyn Fn(&mut App);
+pub type MissingAnchorHandler = dyn Fn(&mut App);
 
-struct AttachedOverlay {
+pub struct AttachedOverlay {
     anchor: ReferenceAnchor,
     on_missing: Option<Rc<MissingAnchorHandler>>,
     margin: Pixels,
@@ -1047,7 +1131,7 @@ struct AttachedOverlay {
 }
 
 impl AttachedOverlay {
-    fn new(
+    pub fn new(
         anchor: ReferenceAnchor,
         on_missing: Option<Rc<MissingAnchorHandler>>,
         margin: Pixels,
@@ -1476,11 +1560,17 @@ mod tests {
 
     use gpui_kit::base::test_support::texts;
     use gpui_kit::test::TestWindowExt as _;
-    use gpui_kit::{Context, IntoElement, Render, TestAppContext, Window};
+    use gpui_kit::{
+        AnyElement, Context, IntoElement, ParentElement as _, Render, TestAppContext, Window, div,
+        point, px,
+    };
 
-    use super::ReferenceDetailsContent;
-    use super::ReferenceDetailsPanel;
-    use theme::{ThemePreference, ThemeRegistry};
+    use super::{
+        AttachedOverlay, EditPillState, ReferenceAnchor, ReferenceDetailsContent,
+        ReferenceDetailsPanel, ReferenceEditChoice, ReferenceEditCursor, ReferenceEditField,
+        ReferenceEditOptions,
+    };
+    use theme::{AppTheme, ThemePreference, ThemeRegistry};
 
     struct PanelHost {
         content: ReferenceDetailsContent,
@@ -1492,6 +1582,19 @@ mod tests {
             let jumped = self.jumped.clone();
             ReferenceDetailsPanel::new("reference-details-test", &self.content)
                 .on_jump(move |_, _| jumped.set(jumped.get() + 1))
+        }
+    }
+
+    struct EditingPanelHost {
+        content: ReferenceDetailsContent,
+        options: ReferenceEditOptions,
+        cursor: ReferenceEditCursor,
+    }
+
+    impl Render for EditingPanelHost {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            ReferenceDetailsPanel::new("reference-details-test", &self.content)
+                .editing(self.options.clone(), self.cursor)
         }
     }
 
@@ -1536,5 +1639,159 @@ mod tests {
             window.click("reference-details-jump", cx);
         });
         assert_eq!(jumped.get(), 1);
+    }
+
+    #[test]
+    fn committed_and_keyboard_highlight_are_separate_pill_states() {
+        let committed = ReferenceEditChoice::new("Base", "base", "@{linxiao/elder}", true);
+        let pending = ReferenceEditChoice::new("Elder", "elder", "@{linxiao/elder/elder}", false);
+        assert_eq!(
+            EditPillState::for_choice(&committed, true, 0, 1),
+            EditPillState {
+                committed: true,
+                highlighted: false,
+            }
+        );
+        assert_eq!(
+            EditPillState::for_choice(&pending, true, 1, 1),
+            EditPillState {
+                committed: false,
+                highlighted: true,
+            }
+        );
+        assert_eq!(
+            EditPillState::for_choice(&committed, true, 0, 0),
+            EditPillState {
+                committed: true,
+                highlighted: true,
+            }
+        );
+        assert_eq!(
+            EditPillState::for_choice(&pending, false, 1, 1),
+            EditPillState {
+                committed: false,
+                highlighted: false,
+            }
+        );
+    }
+
+    #[gpui_kit::test]
+    fn the_panel_pads_each_section_once_at_the_full_panel_width(cx: &mut TestAppContext) {
+        install_theme(cx);
+        let theme = cx.update(|cx| cx.global::<AppTheme>().clone());
+        let padding = theme.style.space.panel_padding;
+        let (_host, window) = cx.add_window_view(|_, _| PanelHost {
+            content: ReferenceDetailsContent::new("linxiao/elder", "@{linxiao/elder}"),
+            jumped: Rc::new(Cell::new(0)),
+        });
+        window.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let panel = window.find("reference-details-test");
+            let header = window.find("reference-details-test-header");
+            let header_content = window.find("reference-details-test-header-content");
+            let body = window.find("reference-details-test-body");
+            let identity = window.find("reference-details-test-body-identity");
+            assert_eq!(header.bounds().origin.x, panel.bounds().origin.x);
+            assert_eq!(header.bounds().size.width, panel.bounds().size.width);
+            assert_eq!(body.bounds().origin.x, panel.bounds().origin.x);
+            assert_eq!(
+                header_content.bounds().origin.x - panel.bounds().origin.x,
+                padding
+            );
+            assert_eq!(
+                header_content.bounds().origin.y - header.bounds().origin.y,
+                padding
+            );
+            assert_eq!(
+                identity.bounds().origin.x - panel.bounds().origin.x,
+                padding
+            );
+        });
+    }
+
+    #[gpui_kit::test]
+    fn the_panel_uses_the_popover_width_token(cx: &mut TestAppContext) {
+        install_theme(cx);
+        let theme = cx.update(|cx| cx.global::<AppTheme>().clone());
+        let expected = theme.style.layout.popover_width - theme.style.border.width * 2.;
+        let (_host, window) = cx.add_window_view(|_, _| PanelHost {
+            content: ReferenceDetailsContent::new("linxiao/elder", "@{linxiao/elder}"),
+            jumped: Rc::new(Cell::new(0)),
+        });
+        window.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let panel = window.find("reference-details-test");
+            assert_eq!(panel.bounds().size.width, expected);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn section_dividers_offset_the_body_by_the_divider_token(cx: &mut TestAppContext) {
+        install_theme(cx);
+        let theme = cx.update(|cx| cx.global::<AppTheme>().clone());
+        let padding = theme.style.space.panel_padding;
+        let divider = theme.style.border.divider_width;
+        let (_host, window) = cx.add_window_view(|_, _| PanelHost {
+            content: ReferenceDetailsContent::new("linxiao/elder", "@{linxiao/elder}"),
+            jumped: Rc::new(Cell::new(0)),
+        });
+        window.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let header = window.find("reference-details-test-header");
+            let body = window.find("reference-details-test-body");
+            let identity = window.find("reference-details-test-body-identity");
+            let footer = window.find("reference-details-test-footer");
+            assert_eq!(header.bounds().bottom(), body.bounds().origin.y);
+            assert_eq!(body.bounds().bottom(), footer.bounds().origin.y);
+            assert_eq!(
+                identity.bounds().origin.y - body.bounds().origin.y,
+                padding + divider
+            );
+        });
+    }
+
+    #[gpui_kit::test]
+    fn the_edit_panel_renders_committed_and_highlighted_choices(cx: &mut TestAppContext) {
+        install_theme(cx);
+        let options = ReferenceEditOptions::default().with_choices(
+            ReferenceEditField::Variant,
+            vec![
+                ReferenceEditChoice::new("Base", "base", "@{linxiao/elder}", true),
+                ReferenceEditChoice::new("Elder", "elder", "@{linxiao/elder/elder}", false),
+            ],
+        );
+        let cursor = ReferenceEditCursor::new()
+            .with_active(Some(ReferenceEditField::Variant))
+            .with_highlighted(ReferenceEditField::Variant, 1);
+        let (_host, window) = cx.add_window_view(|_, _| EditingPanelHost {
+            content: ReferenceDetailsContent::new("linxiao/elder", "@{linxiao/elder}"),
+            options,
+            cursor,
+        });
+        window.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            assert!(
+                window
+                    .try_find("reference-details-test-choice-variant-base")
+                    .is_some()
+            );
+            assert!(
+                window
+                    .try_find("reference-details-test-choice-variant-elder")
+                    .is_some()
+            );
+        });
+    }
+
+    #[test]
+    fn attached_overlay_is_publicly_constructible() {
+        let overlay = AttachedOverlay::new(
+            ReferenceAnchor::at(point(px(12.), px(24.))),
+            None,
+            px(8.),
+            px(4.),
+        )
+        .child(div());
+        let _: AnyElement = overlay.into_any_element();
     }
 }

@@ -69,6 +69,10 @@ StyleTokens {
         dialog_lg: 560px,
         overlay_edge_margin: 24px,
         canvas_edge_margin: 12px,
+        editor_padding_y: 40px,
+        inspector_padding: 16px,
+        field_group_gap: 20px,
+        popover_width: 320px,
     },
     radius: RadiusTokens {
         xs: 2px,
@@ -197,6 +201,10 @@ StyleTokens {
         dialog_lg: 560px,
         overlay_edge_margin: 24px,
         canvas_edge_margin: 16px,
+        editor_padding_y: 40px,
+        inspector_padding: 16px,
+        field_group_gap: 20px,
+        popover_width: 320px,
     },
     radius: RadiusTokens {
         xs: 6px,
