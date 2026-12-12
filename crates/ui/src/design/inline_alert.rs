@@ -101,7 +101,7 @@ impl RenderOnce for InlineAlert {
         .p(Pixels::ZERO)
         .border(Pixels::ZERO)
         .rounded(Pixels::ZERO)
-        .bg(theme.colors.surface.panel)
+        .bg(theme.transparent())
         .text_color(theme.colors.text.primary);
         let close = self
             .dismissible
@@ -129,10 +129,20 @@ impl RenderOnce for InlineAlert {
             .gap(theme.style.space.control_gap)
             .px(theme.style.space.panel_padding)
             .py(theme.style.space.control_gap)
-            .bg(theme.colors.surface.panel)
+            .bg(theme.surface_tint(color))
             .rounded(theme.style.radius.md)
-            .border_l(px(3.))
-            .border_color(color)
+            .border_1()
+            .border_color(theme.colors.border.subtle)
+            .overflow_hidden()
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .left_0()
+                    .w(px(3.))
+                    .bg(color),
+            )
             .child(
                 v_flex()
                     .flex_1()
