@@ -195,17 +195,29 @@ fn plugin_card_configure_opens_the_plugin_settings_page(cx: &mut TestAppContext)
         }
     });
     pump(&runtime, window, 2);
-    window.update(|window, cx| {
-        window.render_frame(cx);
-        let configure = ElementId::NamedChild(
-            Arc::new(ElementId::NamedChild(
-                Arc::new(ElementId::Name("plugin-row".into())),
-                "example.preferences".into(),
-            )),
-            "configure".into(),
+    let configure = ElementId::NamedChild(
+        Arc::new(ElementId::NamedChild(
+            Arc::new(ElementId::Name("plugin-row".into())),
+            "example.preferences".into(),
+        )),
+        "configure".into(),
+    );
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let found = window.update(|window, cx| {
+            window.render_frame(cx);
+            window.try_find(configure.clone()).is_some()
+        });
+        if found {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "configure button never appeared"
         );
-        window.click(configure, cx);
-    });
+        pump(&runtime, window, 1);
+    }
+    window.update(|window, cx| window.click(configure, cx));
     assert_eq!(opened.get(), 1);
     runtime.block_on(harness.shutdown()).expect("test shutdown");
 }
