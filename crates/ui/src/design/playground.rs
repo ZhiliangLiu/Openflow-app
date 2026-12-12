@@ -13,11 +13,12 @@ use gpui_kit::component::select::{Select, SelectEvent, SelectItem, SelectState};
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{Disableable as _, Icon, IndexPath, Selectable as _, Sizable as _, Size};
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, ElementId, Entity, FocusHandle, Focusable as _,
-    IntoElement, ParentElement as _, Render, SharedString, Styled as _, Subscription, Window,
-    WindowAppearance, div, point, px, size,
+    AnyElement, App, AppContext as _, ClickEvent, Context, ElementId, Entity, FocusHandle,
+    Focusable as _, IntoElement, ParentElement as _, Render, RenderImage, SharedString,
+    Styled as _, Subscription, Window, WindowAppearance, div, point, px, size,
 };
 use project_model::{SemanticUpdate, SourceFile, parse_source, update_snapshot};
+use rust_i18n::t;
 use theme::{
     AppTheme, AppearanceMode, MediaBackdrop, ResolvedMode, StyleTheme, ThemePreference,
     ThemeRegistry, TypographyRole,
@@ -25,7 +26,9 @@ use theme::{
 
 use super::dialog::AppDialogWindowExt as _;
 use super::icons::{Concept, concept};
-use super::media::frame::{MediaFit, MediaFrame, MediaSource, MediaState};
+use super::media::cache::ThumbnailPresentation;
+use super::media::compare::{CompareMode, CompareState, CompareView};
+use super::media::frame::{MediaFit, MediaFrame, MediaItem, MediaSource, MediaState};
 use super::toast::{Toast, ToastLayer};
 use super::{
     ActionState, AppDialog, AppMenu, AppMenuItem, AppSidebar, AppSplit, ArtTone, BrandBackdrop,
@@ -36,12 +39,12 @@ use super::{
     IconButton, IconButtonVariant, InlineAlert, MentionCandidate, MentionPicker, MentionState,
     MultiStateButton, NavItem, NavSection, OverlayPanel, ReferenceDetailsContent,
     ReferenceDetailsPanel, ReferenceEditChoice, ReferenceEditCursor, ReferenceEditField,
-    ReferenceEditOptions, Row, ScrollRegion, SearchField, SectionHeader, SegmentedControl,
-    SegmentedItem, SelectionBar, SettingRow, SimpleTable, SplitPanel, StageProgress, StatusBadge,
-    StatusBadgeVariant, StatusDot, StatusTone, Surface, SurfaceVariant, TableColumn, TableRow,
-    TaskCenterButton, ThemePreview, ToolbarSeparator, action_button, button_state, category_name,
-    completion, diagnostic_message, input_style, list_row, select_style, selection_switch,
-    tab_style, textarea_style, typography,
+    ReferenceEditOptions, RollingMode, RollingNumber, Row, ScrollRegion, SearchField,
+    SectionHeader, SegmentedControl, SegmentedItem, SelectionBar, SettingRow, SimpleTable,
+    SplitPanel, StageProgress, StatusBadge, StatusBadgeVariant, StatusDot, StatusTone, Surface,
+    SurfaceVariant, TableColumn, TableRow, TaskCenterButton, TextStateSwap, ThemePreview,
+    ToolbarSeparator, action_button, button_state, category_name, completion, diagnostic_message,
+    input_style, list_row, select_style, selection_switch, tab_style, textarea_style, typography,
 };
 
 pub fn init(cx: &mut App) {
@@ -144,6 +147,7 @@ pub enum StoryId {
     Disclosure,
     Status,
     CountAndTaskButton,
+    RollingNumber,
     InlineAlert,
     EmptyState,
     StageProgress,
@@ -152,6 +156,7 @@ pub enum StoryId {
     Dialog,
     OverlayPanel,
     MediaFrame,
+    CompareView,
     HeroAndBrand,
     GenerativeAndCelebration,
     Icons,
@@ -185,7 +190,7 @@ pub const CATALOG: &[StoryEntry] = &[
         category: StoryCategory::Buttons,
         origin: ComponentOrigin::Custom,
         module_path: "design::icon_button::IconButton",
-        summary: "Accessible icon-only button for toolbars and compact row actions.",
+        summary: "Accessible icon-only button with optional in-place confirmation.",
         icon: Concept::Add,
     },
     StoryEntry {
@@ -388,10 +393,10 @@ pub const CATALOG: &[StoryEntry] = &[
     },
     StoryEntry {
         id: StoryId::Status,
-        name: "StatusBadge & StatusDot",
+        name: "StatusBadge, StatusDot & TextStateSwap",
         category: StoryCategory::Feedback,
         origin: ComponentOrigin::Custom,
-        module_path: "design::status::{StatusBadge, StatusDot}",
+        module_path: "design::status::{StatusBadge, StatusDot, TextStateSwap}",
         summary: "Semantic status pills and compact dots across all six StatusTone values.",
         icon: Concept::About,
     },
@@ -402,6 +407,15 @@ pub const CATALOG: &[StoryEntry] = &[
         origin: ComponentOrigin::Custom,
         module_path: "design::count_badge::CountBadge / design::task_center",
         summary: "Numeric counters with attention state and task center trigger button.",
+        icon: Concept::Model,
+    },
+    StoryEntry {
+        id: StoryId::RollingNumber,
+        name: "RollingNumber",
+        category: StoryCategory::Feedback,
+        origin: ComponentOrigin::Custom,
+        module_path: "design::rolling_number::RollingNumber",
+        summary: "design.playground.rolling.summary",
         icon: Concept::Model,
     },
     StoryEntry {
@@ -474,6 +488,15 @@ pub const CATALOG: &[StoryEntry] = &[
         origin: ComponentOrigin::Custom,
         module_path: "design::media::frame::MediaFrame",
         summary: "Media viewport for all placeholder states, fit modes, backdrops and filmstrip/viewer styles.",
+        icon: Concept::Image,
+    },
+    StoryEntry {
+        id: StoryId::CompareView,
+        name: "CompareView",
+        category: StoryCategory::MediaAndBrand,
+        origin: ComponentOrigin::Custom,
+        module_path: "design::media::compare::CompareView",
+        summary: "Drag the divider, double-click it to center it, or select a split point.",
         icon: Concept::Image,
     },
     StoryEntry {
@@ -632,6 +655,7 @@ struct PlaygroundProps {
     button_with_icon: bool,
     icon_variant: IconButtonVariant,
     icon_concept: Concept,
+    icon_confirming: bool,
     multi_state: MultiStateKind,
     multi_outline: bool,
     hold_with_icon: bool,
@@ -672,7 +696,9 @@ struct PlaygroundProps {
     disclosure_expanded: bool,
     status_tone: StatusTone,
     status_variant: StatusBadgeVariant,
+    status_saving: bool,
     badge_count: usize,
+    rolling_count: usize,
     badge_attention: bool,
     task_icon_only: bool,
     alert_title: bool,
@@ -722,6 +748,7 @@ impl Default for PlaygroundProps {
             button_with_icon: false,
             icon_variant: IconButtonVariant::Outline,
             icon_concept: Concept::Add,
+            icon_confirming: false,
             multi_state: MultiStateKind::Idle,
             multi_outline: true,
             hold_with_icon: true,
@@ -762,7 +789,9 @@ impl Default for PlaygroundProps {
             disclosure_expanded: true,
             status_tone: StatusTone::Info,
             status_variant: StatusBadgeVariant::Dot,
+            status_saving: false,
             badge_count: 9,
+            rolling_count: 9,
             badge_attention: false,
             task_icon_only: false,
             alert_title: true,
@@ -816,6 +845,8 @@ pub struct ComponentGalleryView {
     demo_select: Entity<SelectState<Vec<SelectDemoChoice>>>,
     split_state_h: Entity<ResizableState>,
     split_state_v: Entity<ResizableState>,
+    compare_state: Entity<CompareState>,
+    compare_images: Vec<(MediaItem, ThumbnailPresentation)>,
     overlay_focus: FocusHandle,
     mention_candidates: Vec<MentionCandidate>,
     mention_state: MentionState,
@@ -862,7 +893,24 @@ impl ComponentGalleryView {
                 cx,
             )
         });
+        let compare_state = cx.new(CompareState::new);
+        let compare_images = crate::bench_fixtures::snapshot_media_items(2)
+            .into_iter()
+            .filter_map(|item| {
+                let MediaSource::Encoded(bytes) = item.source() else {
+                    return None;
+                };
+                let image = image::load_from_memory(bytes)
+                    .inspect_err(|error| logging::warn!(reason = %error, "invalid compare fixture"))
+                    .ok()?
+                    .into_rgba8();
+                let (width, height) = image.dimensions();
+                let image = Arc::new(RenderImage::new(vec![image::Frame::new(image)]));
+                Some((item, ThumbnailPresentation::extracted(image, width, height)))
+            })
+            .collect();
         let subscriptions = vec![
+            cx.observe(&compare_state, |_, _, cx| cx.notify()),
             cx.observe_window_appearance(window, |this, window, cx| {
                 this.system = Some(system_mode(window.appearance()));
                 this.apply_theme(cx);
@@ -927,6 +975,8 @@ impl ComponentGalleryView {
             demo_select,
             split_state_h: cx.new(|_| ResizableState::default()),
             split_state_v: cx.new(|_| ResizableState::default()),
+            compare_state,
+            compare_images,
             overlay_focus: cx.focus_handle(),
             mention_candidates,
             mention_state,
@@ -953,6 +1003,9 @@ impl ComponentGalleryView {
 
     fn reset_props(&mut self, cx: &mut Context<Self>) {
         self.props = PlaygroundProps::default();
+        if self.active == StoryId::CompareView {
+            self.compare_state.update(cx, CompareState::reset);
+        }
         self.refresh_mentions(cx);
     }
 
@@ -1151,7 +1204,11 @@ impl ComponentGalleryView {
                     .child(
                         typography(div(), TypographyRole::Body, size, cx)
                             .text_color(theme.colors.text.secondary)
-                            .child(entry.summary),
+                            .child(if entry.id == StoryId::RollingNumber {
+                                t!(entry.summary).into_owned()
+                            } else {
+                                entry.summary.to_owned()
+                            }),
                     )
                     .child(
                         typography(div(), TypographyRole::Code, size, cx)
@@ -1253,21 +1310,34 @@ impl ComponentGalleryView {
                 };
                 btn.into_any_element()
             }
-            StoryId::IconButton => IconButton::new(
-                "demo-icon-button",
-                Icon::new(concept(p.icon_concept)),
-                SharedString::from(format!("{:?}", p.icon_concept)),
-            )
-            .variant(p.icon_variant)
-            .with_size(p.size)
-            .selected(p.selected)
-            .disabled(p.disabled)
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.props.click_count += 1;
-                this.props.last_event = SharedString::from("IconButton clicked");
-                cx.notify();
-            }))
-            .into_any_element(),
+            StoryId::IconButton => {
+                let record_click = cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.props.click_count += 1;
+                    this.props.last_event = SharedString::from("IconButton clicked");
+                    cx.notify();
+                });
+                let button = IconButton::new(
+                    "demo-icon-button",
+                    Icon::new(concept(p.icon_concept)),
+                    SharedString::from(format!("{:?}", p.icon_concept)),
+                )
+                .variant(p.icon_variant)
+                .with_size(p.size)
+                .selected(p.selected)
+                .disabled(p.disabled);
+                if p.icon_confirming {
+                    button.on_click_with_confirmation(
+                        concept(Concept::Copied),
+                        move |event, window, cx, confirmation| {
+                            record_click(event, window, cx);
+                            confirmation.confirm(window, cx);
+                        },
+                    )
+                } else {
+                    button.on_click(record_click)
+                }
+                .into_any_element()
+            }
             StoryId::MultiStateButton => {
                 let state = match p.multi_state {
                     MultiStateKind::Idle => ActionState::Idle,
@@ -2142,6 +2212,17 @@ impl ComponentGalleryView {
                         .child(StatusDot::new(p.status_tone))
                         .child(caption("StatusDot", cx)),
                 )
+                .child(
+                    TextStateSwap::new(
+                        "demo-text-state",
+                        if p.status_saving {
+                            t!("workspace.status.saving")
+                        } else {
+                            t!("workspace.status.saved")
+                        },
+                    )
+                    .reserve([t!("workspace.status.saving"), t!("workspace.status.saved")]),
+                )
                 .into_any_element(),
             StoryId::CountAndTaskButton => h_flex()
                 .items_center()
@@ -2161,6 +2242,39 @@ impl ComponentGalleryView {
                         })),
                 )
                 .into_any_element(),
+            StoryId::RollingNumber => {
+                let value = crate::format::integer(p.rolling_count as i64);
+                h_flex()
+                    .items_center()
+                    .flex_wrap()
+                    .gap(theme.style.space.section_gap)
+                    .children(
+                        [
+                            ("Odometer", RollingMode::Odometer),
+                            ("PopIn", RollingMode::PopIn),
+                        ]
+                        .map(|(name, mode)| {
+                            v_flex()
+                                .gap(theme.style.space.control_gap)
+                                .child(caption(name, cx))
+                                .child(
+                                    RollingNumber::new(name, value.clone())
+                                        .value(p.rolling_count as f64)
+                                        .reserve(crate::format::integer(9_999))
+                                        .mode(mode)
+                                        .size(p.size),
+                                )
+                        }),
+                    )
+                    .child(
+                        v_flex()
+                            .items_start()
+                            .gap(theme.style.space.control_gap)
+                            .child(caption("CountBadge", cx))
+                            .child(CountBadge::new(p.rolling_count).id("demo-rolling-badge")),
+                    )
+                    .into_any_element()
+            }
             StoryId::InlineAlert => {
                 if p.alert_dismissed {
                     return action_button("demo-inline-alert-reopen", true, cx)
@@ -2423,6 +2537,26 @@ impl ComponentGalleryView {
                     .paint_size(Some(tile_size))
                     .into_any_element()
             }
+            StoryId::CompareView => {
+                let [(before, before_image), (after, after_image)] = self.compare_images.as_slice()
+                else {
+                    return div().into_any_element();
+                };
+                div()
+                    .w_full()
+                    .h(theme.style.space.row_height * 8.)
+                    .child(
+                        CompareView::new(
+                            "demo-compare",
+                            before.clone(),
+                            after.clone(),
+                            self.compare_state.clone(),
+                        )
+                        .mode(CompareMode::Slider)
+                        .presentations(before_image.clone(), after_image.clone()),
+                    )
+                    .into_any_element()
+            }
             StoryId::HeroAndBrand => {
                 let mut hero = HeroHeader::new("demo-hero", "Welcome back to Openflow")
                     .variant(p.hero_variant)
@@ -2662,6 +2796,15 @@ impl ComponentGalleryView {
                         })),
                 ),
                 self.size_control_row("prop-ib-size", cx),
+                self.bool_control_row(
+                    "Confirm in place",
+                    "prop-ib-confirming",
+                    p.icon_confirming,
+                    cx,
+                    |p, v| {
+                        p.icon_confirming = v;
+                    },
+                ),
                 self.bool_control_row("Selected", "prop-ib-selected", p.selected, cx, |p, v| {
                     p.selected = v;
                 }),
@@ -3102,6 +3245,18 @@ impl ComponentGalleryView {
             ],
             StoryId::Status => vec![
                 self.status_tone_row("prop-st-tone", cx),
+                SettingRow::new("TextStateSwap")
+                    .control(
+                        SegmentedControl::new("prop-text-state", p.status_saving)
+                            .small()
+                            .item(SegmentedItem::text(true, t!("workspace.status.saving")))
+                            .item(SegmentedItem::text(false, t!("workspace.status.saved")))
+                            .on_change(cx.listener(|this, value: &bool, _, cx| {
+                                this.props.status_saving = *value;
+                                cx.notify();
+                            })),
+                    )
+                    .into_any_element(),
                 self.prop_row(
                     "StatusBadgeVariant",
                     SegmentedControl::new("prop-st-var", p.status_variant)
@@ -3150,6 +3305,51 @@ impl ComponentGalleryView {
                     p.selected = v;
                 }),
             ],
+            StoryId::RollingNumber => {
+                let actions = [
+                    (
+                        "prop-roll-up",
+                        t!("design.playground.rolling.increment"),
+                        (|count| count + 1) as fn(usize) -> usize,
+                    ),
+                    (
+                        "prop-roll-down",
+                        t!("design.playground.rolling.decrement"),
+                        |count| count.saturating_sub(1),
+                    ),
+                    (
+                        "prop-roll-grow",
+                        t!("design.playground.rolling.grow"),
+                        |count| count + count.div_ceil(4),
+                    ),
+                    (
+                        "prop-roll-reset",
+                        t!("design.playground.rolling.reset"),
+                        |_| 9,
+                    ),
+                ];
+                vec![
+                    SettingRow::new(t!("design.playground.rolling.value"))
+                        .control(
+                            h_flex()
+                                .flex_wrap()
+                                .gap(theme.style.space.control_gap)
+                                .children(actions.map(|(id, label, update)| {
+                                    action_button(id, true, cx)
+                                        .outline()
+                                        .small()
+                                        .label(label)
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.props.rolling_count =
+                                                update(this.props.rolling_count).min(9_999);
+                                            cx.notify();
+                                        }))
+                                })),
+                        )
+                        .into_any_element(),
+                    self.size_control_row("prop-roll-size", cx),
+                ]
+            }
             StoryId::InlineAlert => vec![
                 self.status_tone_row("prop-al-tone", cx),
                 self.bool_control_row("Title", "prop-al-title", p.alert_title, cx, |p, v| {
@@ -3409,6 +3609,21 @@ impl ComponentGalleryView {
                     p.media_viewer = v;
                 }),
             ],
+            StoryId::CompareView => vec![self.prop_row(
+                "Split point",
+                h_flex().gap(theme.style.space.control_gap).children(
+                    [(0, 0.), (50, 0.5), (100, 1.)].map(|(percent, ratio)| {
+                        action_button(("prop-compare-anchor", percent), true, cx)
+                            .small()
+                            .outline()
+                            .label(crate::format::percentage(percent))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.compare_state
+                                    .update(cx, |state, cx| state.snap_ratio(ratio, cx));
+                            }))
+                    }),
+                ),
+            )],
             StoryId::HeroAndBrand => vec![
                 self.prop_row(
                     "HeroHeaderVariant",

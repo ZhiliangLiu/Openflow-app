@@ -1,5 +1,6 @@
 extern crate gpui_kit as gpui;
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
@@ -15,11 +16,12 @@ use gpui::{
 };
 use theme::{AppTheme, FocusRingPlacement, TypographyRole};
 
-use super::cache::{DecodeTier, ThumbnailCache, ThumbnailRequest};
+use super::cache::{DecodeTier, ThumbnailCache, ThumbnailPresentation, ThumbnailRequest};
 use super::card::{Density, MediaCard};
 use super::extract::ExtractionService;
 use super::frame::{MediaFit, MediaItem, type_label};
 use super::playback::{PlaybackKind, PlaybackState};
+use super::viewer::visible_origin;
 use crate::design::icons::{Concept, concept};
 use crate::design::{EmptyState, typography};
 
@@ -211,6 +213,12 @@ pub(crate) fn arrow_target(
     Some(next)
 }
 
+struct GridRaster {
+    revision: u64,
+    bounds: Bounds<Pixels>,
+    presentation: ThumbnailPresentation,
+}
+
 pub struct MediaGridState {
     cache: gpui::Entity<ThumbnailCache>,
     extractor: gpui::Entity<ExtractionService>,
@@ -222,6 +230,8 @@ pub struct MediaGridState {
     rows_scroll: ListState,
     list_scroll: UniformListScrollHandle,
     visible: HashMap<ElementId, Bounds<Pixels>>,
+    measured_rasters: RefCell<HashMap<ElementId, GridRaster>>,
+    visible_rasters: RefCell<HashMap<ElementId, GridRaster>>,
     container_width: Pixels,
     root_focus: FocusHandle,
     _observations: Vec<gpui::Subscription>,
@@ -246,6 +256,8 @@ impl MediaGridState {
             rows_scroll: ListState::new(0, ListAlignment::Top, px(0.)),
             list_scroll: UniformListScrollHandle::new(),
             visible: HashMap::new(),
+            measured_rasters: RefCell::default(),
+            visible_rasters: RefCell::default(),
             container_width: px(0.),
             root_focus: cx.focus_handle(),
             _observations: observations,
@@ -297,6 +309,42 @@ impl MediaGridState {
         self.visible.get(id).copied()
     }
 
+    pub(crate) fn visible_raster(
+        &self,
+        item: &MediaItem,
+    ) -> Option<(Bounds<Pixels>, ThumbnailPresentation)> {
+        let rasters = self.visible_rasters.borrow();
+        let raster = rasters.get(item.id())?;
+        if raster.revision != item.revision_tag() {
+            return None;
+        }
+        Some((raster.bounds, raster.presentation.clone()))
+    }
+
+    fn measure_raster(
+        &self,
+        item: &MediaItem,
+        bounds: Bounds<Pixels>,
+        presentation: &ThumbnailPresentation,
+        window: &Window,
+    ) {
+        if presentation.image().is_some() && visible_origin(bounds, window.content_mask().bounds) {
+            self.measured_rasters.borrow_mut().insert(
+                item.id().clone(),
+                GridRaster {
+                    revision: item.revision_tag(),
+                    bounds,
+                    presentation: presentation.clone(),
+                },
+            );
+        }
+    }
+
+    fn publish_rasters(&self) {
+        self.visible_rasters
+            .replace(std::mem::take(&mut *self.measured_rasters.borrow_mut()));
+    }
+
     pub fn source_focus(&self, id: &ElementId) -> Option<FocusHandle> {
         self.focus_handles.get(id).cloned()
     }
@@ -328,6 +376,7 @@ impl MediaGridState {
 type OpenHandler = dyn Fn(&ElementId, &mut Window, &mut App);
 type ChangeHandler = dyn Fn(&Vec<ElementId>, &mut Window, &mut App);
 type SortHandler = dyn Fn(&MediaSortColumn, &mut Window, &mut App);
+type ItemMapper = dyn Fn(&ElementId, AnyElement, &Window, &App) -> AnyElement;
 
 #[derive(IntoElement)]
 pub struct MediaGrid {
@@ -344,6 +393,7 @@ pub struct MediaGrid {
     on_open: Option<Rc<OpenHandler>>,
     on_change: Option<Rc<ChangeHandler>>,
     on_sort: Option<Rc<SortHandler>>,
+    map_item: Option<Rc<ItemMapper>>,
 }
 
 impl MediaGrid {
@@ -362,6 +412,7 @@ impl MediaGrid {
             on_open: None,
             on_change: None,
             on_sort: None,
+            map_item: None,
         }
     }
 
@@ -387,6 +438,14 @@ impl MediaGrid {
 
     pub fn selection_mode(mut self, selection_mode: bool) -> Self {
         self.selection_mode = selection_mode;
+        self
+    }
+
+    pub(crate) fn map_item(
+        mut self,
+        mapper: impl Fn(&ElementId, AnyElement, &Window, &App) -> AnyElement + 'static,
+    ) -> Self {
+        self.map_item = Some(Rc::new(mapper));
         self
     }
 
@@ -440,7 +499,9 @@ impl RenderOnce for MediaGrid {
         let items = self.items.clone();
         let selected = self.selected_ids.clone();
         if items.is_empty() {
+            let state = self.state;
             return v_flex()
+                .on_children_prepainted(move |_, _, cx| state.read(cx).publish_rasters())
                 .id(self.id.clone())
                 .size_full()
                 .child(
@@ -482,6 +543,9 @@ impl RenderOnce for MediaGrid {
             let items = items.clone();
             let row_layout = rows.clone();
             move |bounds: Vec<Bounds<Pixels>>, window: &mut Window, cx: &mut App| {
+                if let Some(state) = state.upgrade() {
+                    state.read(cx).publish_rasters();
+                }
                 let Some(first) = bounds.first().copied() else {
                     return;
                 };
@@ -783,6 +847,13 @@ impl RenderOnce for MediaGrid {
                     }
                 }
             });
+        let map_item = move |id: &ElementId, item, window: &Window, cx: &App| {
+            if let Some(mapper) = &self.map_item {
+                mapper(id, item, window, cx)
+            } else {
+                item
+            }
+        };
         match view {
             MediaView::Grid => {
                 let rows_count = items.len().div_ceil(columns);
@@ -804,7 +875,7 @@ impl RenderOnce for MediaGrid {
                                 let end = ((row + 1) * columns).min(items_for_render.len());
                                 let row_element = h_flex().w_full().gap(gap).children(
                                     items_for_render[start..end].iter().map(|item| {
-                                        gpui::div().flex_1().min_w_0().child(grid_card(
+                                        let card = grid_card(
                                             item,
                                             &items_for_render,
                                             density,
@@ -816,6 +887,12 @@ impl RenderOnce for MediaGrid {
                                             &state_for_render,
                                             &open,
                                             &change,
+                                            window,
+                                            cx,
+                                        );
+                                        gpui::div().flex_1().min_w_0().child(map_item(
+                                            item.id(),
+                                            card,
                                             window,
                                             cx,
                                         ))
@@ -884,7 +961,7 @@ impl RenderOnce for MediaGrid {
                                 gpui::div()
                                     .w(px(*width))
                                     .h_full()
-                                    .child(card)
+                                    .child(map_item(item.id(), card, window, cx))
                                     .into_any_element()
                             })
                         }))
@@ -915,7 +992,7 @@ impl RenderOnce for MediaGrid {
                                     range
                                         .filter_map(|index| {
                                             items_for_render.get(index).map(|item| {
-                                                list_row(
+                                                let row = list_row(
                                                     item,
                                                     &items_for_render,
                                                     density,
@@ -928,7 +1005,8 @@ impl RenderOnce for MediaGrid {
                                                     &change,
                                                     window,
                                                     cx,
-                                                )
+                                                );
+                                                map_item(item.id(), row, window, cx)
                                             })
                                         })
                                         .collect()
@@ -1003,6 +1081,15 @@ fn grid_card(
         .duration(duration)
         .waveform(peaks, audio_progress)
         .hover_frames(frames, hover_fraction)
+        .on_raster_prepaint({
+            let state = state.clone();
+            let item = item.clone();
+            move |bounds, presentation, window, cx| {
+                state
+                    .read(cx)
+                    .measure_raster(&item, bounds, presentation, window);
+            }
+        })
         .on_hover_fraction(move |fraction, _, cx| {
             if fraction.is_some() {
                 hover_extractor.update(cx, |service, cx| {
@@ -1221,7 +1308,7 @@ fn list_row(
     .asset_type(item.asset_type())
     .fit(MediaFit::Cover)
     .aspect(Some(1.))
-    .presentation(presentation)
+    .presentation(presentation.clone())
     .paint_size(Some(gpui::Size {
         width: px(LIST_THUMBNAIL),
         height: px(LIST_THUMBNAIL),
@@ -1240,7 +1327,16 @@ fn list_row(
         theme.colors.surface.raised
     };
     let hover_color = theme.state_layer(theme.colors.surface.raised, theme::Interaction::Hover);
+    let raster_state = state.clone();
+    let raster_item = item.clone();
     h_flex()
+        .on_children_prepainted(move |bounds, window, cx| {
+            if let Some(bounds) = bounds.first() {
+                raster_state
+                    .read(cx)
+                    .measure_raster(&raster_item, *bounds, &presentation, window);
+            }
+        })
         .id(ElementId::NamedChild(
             Arc::new(item.id().clone()),
             "row".into(),

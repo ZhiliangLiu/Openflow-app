@@ -29,8 +29,8 @@ use crate::design::media::viewer::ViewerOpenResult;
 use crate::design::toast::Toast;
 use crate::design::{
     AppMenu, AppMenuItem, AppSplit, ArtTone, EmptyState, EmptyStateVariant, GenerativeArt,
-    OverlayPanel, SplitPanel, StatusDot, StatusTone, TaskCenterPopover, action_button, icon_button,
-    tab_style, typography,
+    OverlayPanel, SplitPanel, StatusDot, StatusTone, TaskCenterPopover, TextStateSwap,
+    action_button, icon_button, tab_style, typography,
 };
 use crate::document::panel::{DocumentDirtyChanged, DocumentPanel, DocumentReferenceJump};
 use crate::home::asset_viewer::open_image_viewer;
@@ -2115,13 +2115,13 @@ impl WorkspaceShell {
         let tone = save_status_tone(badge.state, badge.highlight);
         let dot_color = tone.color(theme);
         let dot = StatusDot::new(tone);
-        let label = typography(
-            Label::new(badge.label.clone()),
-            TypographyRole::Caption,
-            theme.style.default_size,
-            cx,
-        )
-        .text_color(dot_color);
+        let label = TextStateSwap::new("workspace-save-state", badge.label.clone())
+            .text_color(dot_color)
+            .reserve([
+                t!("workspace.status.saving"),
+                t!("workspace.status.saved"),
+                t!("workspace.status.unsaved"),
+            ]);
         Tag::new()
             .with_variant(TagVariant::Custom {
                 color: theme.colors.surface.panel,
@@ -2499,6 +2499,7 @@ impl WorkspaceShell {
                     .child(
                         v_flex()
                             .size_full()
+                            .overflow_hidden()
                             .track_focus(&self.left_focus)
                             .child(self.left.clone().cached(full_size())),
                     ),
@@ -2517,7 +2518,12 @@ impl WorkspaceShell {
                     .range(px(RIGHT_WIDTH_MIN)..px(RIGHT_WIDTH_MAX))
                     .collapsed(false)
                     .priority(right_priority)
-                    .child(self.right_panel(cx)),
+                    .child(
+                        v_flex()
+                            .size_full()
+                            .overflow_hidden()
+                            .child(self.right_panel(cx)),
+                    ),
             );
         }
         let split = split.on_persist(move |sizes, cx| {
@@ -3484,6 +3490,7 @@ impl WorkspaceShell {
         let workspace = cx.entity().downgrade();
         OverlayPanel::new(id, side)
             .width(px(width))
+            .overflow_hidden()
             .on_dismiss(move |_, cx| {
                 let Some(workspace) = workspace.upgrade() else {
                     return;

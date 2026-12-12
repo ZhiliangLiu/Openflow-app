@@ -638,6 +638,12 @@ fn reversed_transition_allowed(check: ReverseCheck) -> bool {
         && check.raster_intersects
 }
 
+pub(crate) fn visible_origin(bounds: Bounds<Pixels>, viewport: Bounds<Pixels>) -> bool {
+    bounds.size.width > px(0.)
+        && bounds.size.height > px(0.)
+        && viewport.intersect(&bounds) == bounds
+}
+
 fn chrome_should_hide(
     active: bool,
     open: bool,
@@ -1229,13 +1235,19 @@ impl MediaViewer {
                         .and_then(|presentation| presentation.image().cloned())
                 })
         });
-        let origin_rect = origin
-            .as_ref()
-            .filter(|origin| {
-                item.as_ref()
+        let origin_rect = origin.as_ref().and_then(|origin| {
+            let has_source_image = origin
+                .presentation
+                .as_ref()
+                .is_some_and(|presentation| presentation.image().is_some());
+            (compare.is_none()
+                && has_source_image
+                && item
+                    .as_ref()
                     .is_some_and(|item| origin.item_id() == item.id())
-            })
-            .map(|origin| origin.bounds);
+                && visible_origin(origin.bounds, window.fully_visible_bounds()))
+            .then_some(origin.bounds)
+        });
         if let Some(state) = self.compare_state.clone() {
             state.update(cx, |state, cx| state.reset(cx));
         }
@@ -1879,8 +1891,8 @@ impl MediaViewer {
         let scale = window.scale_factor();
         let native = item.and_then(|item| viewer_native(item, cached.as_ref(), scale));
         let current_rect = frame_bounds(native, layout.center, session.transform);
-        let origin_visible = resolved
-            .is_some_and(|bounds| bounds.size.width > px(0.) && bounds.size.height > px(0.));
+        let origin_visible =
+            resolved.is_some_and(|bounds| visible_origin(bounds, window.fully_visible_bounds()));
         let raster_intersects = current_rect.intersects(&Bounds::new(
             Point {
                 x: px(0.),
@@ -2920,6 +2932,19 @@ impl Render for MediaViewer {
             ViewerPhase::OpenPriming | ViewerPhase::Opening | ViewerPhase::Open => (0., 1.),
         };
         let reverse = session.reverse_close && !cx.reduce_motion();
+        let open_fade = motion::transition(
+            ElementId::NamedInteger("media-viewer-open-fade".into(), generation),
+            if phase == ViewerPhase::OpenPriming && session.origin_rect.is_none() {
+                0.
+            } else {
+                1.
+            },
+            close_fade_duration,
+            MotionEasing::Enter,
+            MotionChannel::Opacity,
+            window,
+            cx,
+        );
         let sprite_bounds = match phase {
             ViewerPhase::OpenPriming | ViewerPhase::Opening => session
                 .origin_rect
@@ -3597,7 +3622,7 @@ impl Render for MediaViewer {
         let root_opacity = if phase == ViewerPhase::Closing && !reverse {
             close_fade
         } else {
-            1.
+            open_fade
         };
         div()
             .size_full()
@@ -4018,6 +4043,18 @@ mod tests {
         assert_eq!(strip_range(&[56.; 12], 0., 0.), 0..0);
         assert_eq!(strip_range(&[], 200., 0.), 0..0);
         assert_eq!(strip_range(&[100.; 4], 100., 400.), 3..4);
+    }
+
+    #[test]
+    fn shared_origin_requires_a_nonempty_rectangle_inside_the_viewport() {
+        let viewport = Bounds::from_corners(Point::default(), point(px(300.), px(200.)));
+        let inside = Bounds::from_corners(point(px(200.), px(100.)), viewport.bottom_right());
+        let clipped = Bounds::from_corners(point(px(200.), px(100.)), point(px(301.), px(200.)));
+        let outside = Bounds::from_corners(point(px(-50.), px(20.)), point(px(-10.), px(80.)));
+        assert!(visible_origin(inside, viewport));
+        assert!(!visible_origin(clipped, viewport));
+        assert!(!visible_origin(outside, viewport));
+        assert!(!visible_origin(Bounds::default(), viewport));
     }
 
     #[test]

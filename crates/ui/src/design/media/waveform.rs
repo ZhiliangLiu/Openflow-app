@@ -12,6 +12,8 @@ use gpui::{
 };
 use theme::AppTheme;
 
+use crate::motion::{self, MotionChannel, MotionDuration, MotionEasing};
+
 const BAR_WIDTH: f32 = 2.;
 const BAR_GAP: f32 = 1.;
 const CARD_HEIGHT: f32 = 32.;
@@ -24,6 +26,7 @@ pub struct Waveform {
     id: ElementId,
     peaks: Arc<[f32]>,
     progress: f32,
+    playhead: Option<bool>,
     enabled: bool,
     height: Pixels,
     on_seek: Option<Rc<SeekHandler>>,
@@ -35,6 +38,7 @@ impl Waveform {
             id: id.into(),
             peaks,
             progress: 0.,
+            playhead: None,
             enabled: true,
             height: px(CARD_HEIGHT),
             on_seek: None,
@@ -48,6 +52,11 @@ impl Waveform {
 
     pub fn enabled(mut self, enabled: bool) -> Self {
         self.enabled = enabled;
+        self
+    }
+
+    pub(crate) fn playhead(mut self, interpolate: bool) -> Self {
+        self.playhead = Some(interpolate);
         self
     }
 
@@ -68,7 +77,7 @@ impl Waveform {
 }
 
 impl RenderOnce for Waveform {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.global::<AppTheme>();
         let colors = WaveformColors {
             accent: theme.colors.accent.default,
@@ -76,10 +85,27 @@ impl RenderOnce for Waveform {
             border: theme.colors.border.default,
         };
         let peaks = self.peaks;
-        let progress = clamp_progress(self.progress);
         let enabled = self.enabled;
+        let playhead = self.playhead.is_some() && enabled;
+        let progress = if playhead {
+            motion::transition(
+                (self.id.clone(), "playhead"),
+                self.progress,
+                if self.playhead == Some(true) && window.is_window_active() {
+                    MotionDuration::Fast
+                } else {
+                    MotionDuration::Instant
+                },
+                MotionEasing::Linear,
+                MotionChannel::Spatial,
+                window,
+                cx,
+            )
+        } else {
+            self.progress
+        };
         let measured: Rc<Cell<Bounds<Pixels>>> = Rc::new(Cell::new(Bounds::default()));
-        let interactive = enabled && !peaks.is_empty() && self.on_seek.is_some();
+        let interactive = enabled && (playhead || !peaks.is_empty()) && self.on_seek.is_some();
         let handler = self.on_seek;
         let seek_bounds = measured.clone();
         div()
@@ -108,6 +134,21 @@ impl RenderOnce for Waveform {
                     },
                     move |bounds, _, window, _cx| {
                         paint_waveform(&peaks, progress, enabled, bounds, colors, window);
+                        if playhead && bounds.size.width > px(0.) && bounds.size.height > px(0.) {
+                            let width = px(1.).min(bounds.size.width);
+                            let offset =
+                                (bounds.size.width * progress).min(bounds.size.width - width);
+                            window.paint_quad(fill(
+                                Bounds::new(
+                                    point(bounds.origin.x + offset, bounds.origin.y),
+                                    gpui::Size {
+                                        width,
+                                        height: bounds.size.height,
+                                    },
+                                ),
+                                colors.accent,
+                            ));
+                        }
                     },
                 )
                 .size_full(),

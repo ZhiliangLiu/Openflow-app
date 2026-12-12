@@ -174,6 +174,15 @@ Each component lists the tokens it reads, its states and motion, and the existin
 | Tokens | `Surface` Floating variant; `size_metrics(size).button_height`; `style.space.control_gap` |
 | Replaces | `canvas/panel.rs:829`, `:928`; `canvas/panel.rs:1695` `tool_button` changed to `IconButton`; `toolbar_button` in `home/asset_viewer.rs` |
 
+#### Canvas and NodeGraph
+
+| Item | Content |
+| --- | --- |
+| Controls | Fit frames the graph. 100% preserves the world point at the viewport center. The bottom-right MiniMap hides when all nodes fit and jumps on click. Drag and wheel input take effect immediately. |
+| Focus | Reference jumps and diagnostics select a node and center its bounds. The target receives one fading `accent_glow()` on arrival. |
+| Motion | Set `GraphConfig.viewport_duration` to `motion.normal` and `viewport_easing` to `easing_move`. The controller interpolates the world center and logarithmic zoom. Reduced motion, an inactive window or zero duration skips the animation. |
+| Persistence | Apply `ViewportPreview` to the displayed viewport only. Save `ViewportChanged` on arrival or at the current position when input interrupts the transition. |
+
 #### HeroHeader
 
 | Item | Content |
@@ -210,8 +219,9 @@ Each component lists the tokens it reads, its states and motion, and the existin
 | --- | --- |
 | Purpose | Side panels manually opened under Compact after being collapsed to yield, and the asset details column |
 | API | `OverlayPanel::new(id, side: Side).width(px).present(bool).on_dismiss(…).child(…)` |
-| Tokens | `surface.panel`, `Elevation::Popover`, `floating_shadow()`; enter/exit `motion.normal` with `distance_medium` displacement along the side |
-| Rules | Does not push the main area; Esc or clicking the main area dismisses; focus enters the panel and returns to the trigger after dismissal |
+| Tokens | `surface.panel`, `Elevation::Popover`, `floating_shadow()`; enter with `motion.normal` and `easing_enter`, exit with `motion.fast` and `easing_exit`; displacement uses `distance_medium` |
+| Behavior | Reversals continue from the sampled offset and opacity. Reduced motion applies the offset immediately and caps the fade at `motion.fast`. The caller keeps the departing content until the exit finishes. |
+| Rules | The panel overlays the main area. Esc, the close button, and outside clicks dismiss it and restore trigger focus. Asset detail overlays and anchored reference details share one active detail surface per window. Opening either dismisses the previous one without moving focus away from the new surface. The wide asset details split remains inline. |
 
 #### ScrollRegion
 
@@ -239,9 +249,9 @@ Buttons use Kit `Button` directly (`Button::new(id).primary()` / `.outline()` / 
 | Item | Content |
 | --- | --- |
 | Purpose | Icon-only buttons: toolbars, row-end actions, close |
-| API | `IconButton::new(id, icon: IconName, label: SharedString)`, `.variant(IconButtonVariant::{Ghost, Outline})`, `.selected()`, `.shortcut(&dyn Action)`, `.confirming(IconName)` (icon confirmation mode), `on_click` |
+| API | `IconButton::new(id, icon: IconName, label: SharedString)`, `.variant(IconButtonVariant::{Ghost, Outline})`, `.selected()`, `.shortcut(&dyn Action)`, `.confirming(icon).on_click(handler)`. For async actions, use `.on_click_with_confirmation(icon, handler)` and call `confirmation.confirm(window, cx)` on success. |
 | Tokens | `size_metrics(size).button_height` / `icon`; state overlays per the interaction guidelines |
-| Motion | Icon confirmation: `Icon::transform` scaling + opacity, `motion.fast`, reset after `motion.confirm_hold` |
+| Motion | The confirmation icon swaps with scale and opacity over `motion.fast`. Reduced Motion makes the swap immediate. Each confirmation restarts `motion.confirm_hold`. Unmounting the button cancels its timer. |
 | Replaces | `design.rs:59` `icon_button`, `design.rs:296` `clickable` (deleted; cursor becomes the default arrow), `canvas/panel.rs:1695` `tool_button` |
 
 #### MultiStateButton
@@ -334,6 +344,7 @@ Replaces: the text segmented control and accent color text buttons in `settings/
 | Purpose | Global sidebar, settings sidebar, workspace file panel top switch |
 | API | `AppSidebar::new(id).collapsed(bool).header(…).footer(…).section(NavSection)`; `NavItem::new(id, icon, label).count(usize).status(StatusTone).selected(bool).on_click(…)` |
 | Implementation | Based on Kit `Sidebar` (`collapsible`, `collapsed`, `gpui-component-0.12.0/src/sidebar/mod.rs:276,282`), width tokens `layout.sidebar_width` / `rail_width` |
+| Motion | The selected background slides vertically with `MotionSpring::Move` between equal-height rows of the same `NavSection`. Between sections each indicator fades at its own row position. The icon rail uses the same indicator. Reduced Motion snaps the position and caps fades at `motion.fast`. Document tabs switch instantly. |
 | Replaces | `shell/root.rs:1087` sidebar assembly, `settings/shell_and_general.rs:1770-1802` hand-written settings sidebar |
 
 #### SimpleTable
@@ -398,12 +409,26 @@ Keep the `Toast::{info, success, error}` API of `crates/ui/src/design/toast.rs` 
 | Tokens | Dot 6 px; `status.*`; the Soft variant background is the tone color at 12%; `Tag` role; Running is `accent.default` and pulses opacity with `motion.slow` × 4 cycles when `allows_ambient`, stopping when the window is idle |
 | Replaces | Status dots in `home/home.rs:1067`, `shell/root.rs:241`, `settings/connectors.rs:948`, `workspace/workspace.rs:806,1322`; `canvas/node_card.rs:470/479` `status_dot`/`status_dot_with`; `home/projects.rs:900` `subtle_tag`; `workspace/workspace.rs:633` save badge; `settings/logs.rs:439` `level_color` |
 
+#### TextStateSwap
+
+Use for short state labels such as the workspace save indicator and the RunBar phase. Call `TextStateSwap::new(id, label).reserve(labels)` with a stable ID and all localized states to reserve the width of the widest label. The outgoing label fades out while the incoming label fades in from half of `motion.distance_short` over `motion.fast`. Reduced motion keeps the fade in place.
+
+#### RollingNumber
+
+| Item | Content |
+| --- | --- |
+| Purpose | Canvas zoom, task and RunBar progress, and quoted costs or counts |
+| API | `RollingNumber::new(id, formatted_text).value(numeric_value).mode(RollingMode::{Odometer, PopIn}).size(size).text_color(color).reserve(widest_text)` |
+| Formatting | Pass formatted display text and the numeric value when available for direction. Each digit uses the JetBrains Mono Metadata role. Slots align from the right and non-digit characters appear directly. |
+| Motion | Odometer rolls changed digits in the direction of the change over `motion.normal` on `easing_move`. PopIn uses a short vertical fade over `motion.fast`. New targets start from the sampled visual state. Reduced motion keeps only a fade capped at `motion.fast`, and an unfocused window settles on the target without scheduling frames. |
+| Width | Reserve a representative maximum for bounded values such as a percentage. The visible number stays aligned to the right edge of the slot. |
+
 #### CountBadge
 
 | Item | Content |
 | --- | --- |
 | Purpose | Quantities needing attention: to review, failed, running task count |
-| API | `CountBadge::new(count: usize).attention(bool)` |
+| API | `CountBadge::new(count: usize).attention(bool)`; optional `.id(stable_id)` enables `RollingMode::PopIn` and reserves room for the capped label |
 | Tokens | Height 16, min width 16, horizontal padding 4; `Metadata` 10/14; neutral background `state.pressed`, `accent.default` background when `attention`; > 99 shows "99+" |
 | Rules | [Common Patterns · Badges](PATTERNS.md#badges-counts-and-status-dots); never appears on the same object as StatusDot |
 
@@ -477,8 +502,8 @@ All components live in **NEW** `crates/ui/src/design/media/`. Rules are in [Medi
 | Item | Content |
 | --- | --- |
 | Purpose | Full-screen media viewing and before/after comparison |
-| API | `MediaViewer::open(items: Vec<MediaItem>, index, origin: Option<Bounds<Pixels>>, window, cx)`; `CompareView::new(id, before, after).mode(CompareMode::{SideBySide, Slider})` |
-| Behavior | Open / close transitions are a moving image drawn by the viewer itself (`origin` → Contain target frame, `motion.slow`); zoom, pan, and keyboard in [Media Presentation · Preview and Viewer](MEDIA.md#preview-and-viewer) |
+| API | `MediaViewer::open(app, items: Vec<MediaItem>, index, origin: Option<ViewerOrigin>, window, cx)` and `CompareView::new(id, before, after).mode(CompareMode::{SideBySide, Slider})` |
+| Behavior | The viewer uses a measured thumbnail rectangle and its cached raster to animate into the Contain target frame with `motion.slow` and `easing_move`. Closing resolves the current source rectangle. A clipped, missing, or different source uses a `motion.fast` fade, as does reduced motion. Esc returns focus to the source or its collection. The compare slider follows the pointer directly; `CompareState::reset()`, double-clicking the divider, and `Home` / `Space` / `End` (0% / 50% / 100%) settle with `MotionSpring::Control`, and Reduced Motion places the divider immediately. Zoom, pan, and keyboard behavior are in [Media Presentation · Preview and Viewer](MEDIA.md#preview-and-viewer). |
 | Logic and tests | Unit-test the zoom and pan constraints, stopping at the ends, and the slider clip width as pure functions |
 | Replaces | `ImageViewer`, `open_image_viewer`, and `open_video_viewer` in `home/asset_viewer.rs` |
 
@@ -489,6 +514,7 @@ All components live in **NEW** `crates/ui/src/design/media/`. Rules are in [Medi
 | Purpose | Placeholder and seven states for AI generation results |
 | API | `GenerationFrame::new(id, aspect).status(GenerationStatus).elapsed(Duration).progress(Option<f32>).on_cancel(…).on_retry(…)`; `GenerationStatus` maps one-to-one to `crates/app/src/media_generation.rs:40-48` |
 | Tokens | Kit `Shimmer`; `accent_gradient()` progress fill; `status.danger_surface`; generation reveal and glow-tier celebration |
+| Behavior | A visible Running frame keeps a static copy of its loading layer while that layer fades out. The result fades in as its height clip opens downward, with one pulse of the accent border. A result displayed after mounting starts fully revealed. Reduced Motion uses a fast cross-fade with the clip open and the glow omitted. |
 
 #### VideoPlayer, Waveform, AudioPlayer, MiniPlayer
 
@@ -497,6 +523,7 @@ All components live in **NEW** `crates/ui/src/design/media/`. Rules are in [Medi
 | Purpose | Video and audio display, control, and cross-page playback ([Decided #13, #14, #19](DESIGN_LANGUAGE.md#decided)) |
 | API | `VideoPlayer::new(id, source).autoplay_muted(bool).loop_(bool)`; `Waveform::new(id, peaks: Arc<[f32]>).progress(f32).on_seek(…)`; `AudioPlayer::new(id, source)`; `MiniPlayer` (reads the global `PlaybackState`) |
 | Implementation | Depends only on the Openflow playback interface, never calling platform media APIs directly ([Media Presentation · Playback Backends](MEDIA.md#playback-backends)); macOS video frames use `surface()` (`gpui-pre-0.3.15/src/elements/surface.rs:36`), Linux and Windows use per-frame `RenderImage` and release old frames with `window.drop_image` (`window.rs:5697`); the waveform uses `canvas()` + `paint_quad` |
+| Motion | The mini player slides in with `motion.normal` and Enter easing and fades out with `motion.fast` and Exit easing. During exit, it retains the last track and time and disables its buttons. The waveform playhead interpolates forward playback reports with `motion.fast` and Linear easing. Pause and seek place it immediately. Reduced Motion keeps a fast mini-player fade and places the playhead immediately. |
 | Location | `crates/ui/src/design/media/{video,waveform,audio}.rs`; ownership of `PlaybackState` is decided by the playback interface design task |
 
 #### AttachmentChip and MediaInfo

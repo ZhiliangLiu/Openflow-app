@@ -7,7 +7,6 @@ use gpui_kit::base::text::{TextView as StreamingTextView, TextViewMotion};
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::menu::DropdownMenu;
 use gpui_kit::component::message_scroller::MessageScroller;
-use gpui_kit::component::text::TextView;
 use gpui_kit::component::{Icon, Sizable as _, Size};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -19,6 +18,7 @@ use crate::agent::composer::{Composer, ComposerEvent, ComposerModel, PendingMent
 use crate::agent::transcript::{TranscriptModel, TranscriptRow};
 use crate::assets::{EmptyArtScene, empty_art_path};
 use crate::design::brand::BrandBackdrop;
+use crate::design::icon_button::markdown_with_code_copy;
 use crate::design::icons::{Concept, concept, status};
 use crate::design::media::cache::{ThumbnailCache, ThumbnailRequest};
 use crate::design::{
@@ -1230,7 +1230,7 @@ fn render_thinking_card(
             })
             .summary(summary)
             .when_some(detail.cloned(), |disclosure, detail| {
-                disclosure.child(TextView::new(&detail))
+                disclosure.child(markdown_with_code_copy(&detail, cx))
             }),
         )
         .into_any_element()
@@ -1356,7 +1356,7 @@ fn render_row(row: &TranscriptRow, context: &RowRenderContext<'_>, cx: &App) -> 
             sealed,
         } => {
             let body = if *sealed {
-                TextView::new(text_view).into_any_element()
+                markdown_with_code_copy(text_view, cx).into_any_element()
             } else {
                 StreamingTextView::new(text_view)
                     .code_block_highlighter(|_| Vec::new())

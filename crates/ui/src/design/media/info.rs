@@ -3,7 +3,7 @@ extern crate gpui_kit as gpui;
 use std::rc::Rc;
 
 use gpui::component::description_list::{DescriptionItem, DescriptionList};
-use gpui::component::{Icon, Sizable, Size, v_flex};
+use gpui::component::{Sizable, Size, v_flex};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, ClickEvent, ElementId, InteractiveElement as _, IntoElement,
@@ -14,7 +14,7 @@ use theme::{AppTheme, TypographyRole};
 
 use super::frame::{MediaItem, MediaMetadata};
 use crate::design::icons::{Concept, concept};
-use crate::design::{action_button, icon_button, typography};
+use crate::design::{IconButton, action_button, typography};
 
 type ClickHandler = dyn Fn(&ClickEvent, &mut Window, &mut App);
 type ChangeHandler = dyn Fn(&bool, &mut Window, &mut App);
@@ -324,7 +324,7 @@ impl RenderOnce for MediaInfo {
                     .text_color(theme.colors.text.primary)
                     .child(SharedString::from(text))
                     .into_any_element();
-                let copy = icon_button::IconButton::new(
+                let copy = IconButton::new(
                     ElementId::NamedChild(
                         std::sync::Arc::new(self.entry.id().clone()),
                         "copy".into(),
@@ -333,7 +333,7 @@ impl RenderOnce for MediaInfo {
                     rust_i18n::t!("media.info.copy").into_owned(),
                 )
                 .with_size(Size::XSmall)
-                .confirming(Icon::new(concept(Concept::Copied)))
+                .confirming(concept(Concept::Copied))
                 .on_click({
                     let prompt = prompt.clone();
                     move |_, _, cx| {

@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
+use std::time::Instant;
 
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::button::ButtonVariants;
@@ -28,6 +29,7 @@ use crate::settings::{
     SettingsChoice, caption, choice_select, filter_chip, input_field, is_select_confirm,
     page_header, textarea_field,
 };
+use crate::shell::root::{RouteTransitionDirection, sample_content_transition};
 use crate::state::{AppState, ErrorCenter};
 
 const TEXT_PROVIDER_COLUMN: Pixels = px(160.);
@@ -187,15 +189,35 @@ fn body_text(value: impl Into<SharedString>, cx: &App) -> Div {
         .child(value)
 }
 
-fn content_swap(element: AnyElement, key: String, cx: &App) -> AnyElement {
-    let duration = cx.global::<AppTheme>().style.motion.normal;
+type DetailTransition = Option<(Instant, RouteTransitionDirection)>;
+
+fn detail_transition(show_detail: bool, cx: &App) -> DetailTransition {
+    let direction = if show_detail {
+        RouteTransitionDirection::Forward
+    } else {
+        RouteTransitionDirection::Backward
+    };
+    Some((cx.background_executor().now(), direction))
+}
+
+fn content_swap(
+    element: AnyElement,
+    transition: DetailTransition,
+    window: &Window,
+    cx: &App,
+) -> AnyElement {
+    let Some((started, direction)) = transition else {
+        return element;
+    };
     div()
-        .child(element)
-        .with_animation(
-            ElementId::Name(key.into()),
-            Animation::new(duration),
-            |element, progress| element.opacity(progress),
-        )
+        .overflow_hidden()
+        .child(sample_content_transition(
+            div().child(element),
+            direction,
+            started,
+            window,
+            cx,
+        ))
         .into_any_element()
 }
 
@@ -1063,6 +1085,7 @@ pub struct TextModelsPage {
     settings: Option<app::TextProviderSettings>,
     selected_provider: Option<String>,
     selected_model: Option<String>,
+    detail_transition: DetailTransition,
     notice: Option<String>,
     error: Option<app::AppError>,
     reload_generation: u64,
@@ -1076,6 +1099,7 @@ impl TextModelsPage {
             settings: None,
             selected_provider: None,
             selected_model: None,
+            detail_transition: None,
             notice: None,
             error: None,
             reload_generation: 0,
@@ -1103,7 +1127,11 @@ impl TextModelsPage {
                         }
                         Err(error) => page.error = Some(error),
                     }
+                    let had_detail = page.selected_model.is_some();
                     page.sync_selection();
+                    if had_detail && page.selected_model.is_none() {
+                        page.detail_transition = detail_transition(false, cx);
+                    }
                     cx.notify();
                 });
             }
@@ -1402,8 +1430,11 @@ impl TextModelsPage {
                 .cell(reasoning_summary(&model.reasoning_efforts))
                 .selected(selected)
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.selected_model = Some(id.clone());
-                    cx.notify();
+                    if this.selected_model.as_ref() != Some(&id) {
+                        this.selected_model = Some(id.clone());
+                        this.detail_transition = detail_transition(true, cx);
+                        cx.notify();
+                    }
                 }));
             table = table.row(row);
         }
@@ -1421,17 +1452,13 @@ impl TextModelsPage {
 
     fn render_detail(&self, cx: &mut Context<Self>) -> AnyElement {
         let Some((entry, model)) = self.selected_model_config() else {
-            return content_swap(
-                Surface::new()
-                    .child(SectionHeader::new(t!("models.text.detail")))
-                    .child(caption(t!("models.text.select_model"), cx))
-                    .into_any_element(),
-                "text-model-detail-empty".to_owned(),
-                cx,
-            );
+            return Surface::new()
+                .child(SectionHeader::new(t!("models.text.detail")))
+                .child(caption(t!("models.text.select_model"), cx))
+                .into_any_element();
         };
         let reasoning = reasoning_summary(&model.reasoning_efforts);
-        let detail = Surface::new()
+        Surface::new()
             .child(SectionHeader::new(model.label.clone()).description(t!("models.text.detail")))
             .child(
                 FieldRow::new()
@@ -1468,11 +1495,10 @@ impl TextModelsPage {
                         })),
                 ),
             )
-            .into_any_element();
-        content_swap(detail, format!("text-model-detail-{}", model.id), cx)
+            .into_any_element()
     }
 
-    fn render_page(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_page(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.global::<AppTheme>().clone();
         let model_count = self
             .settings
@@ -1499,9 +1525,13 @@ impl TextModelsPage {
                 let selected = selected_provider.as_deref() == Some(id.as_str());
                 filter_chip(format!("text-provider-{id}"), label, selected, cx).on_click(
                     cx.listener(move |this, _, _, cx| {
+                        let changed = this.selected_provider.as_ref() != Some(&id);
                         this.selected_provider = Some(id.clone());
                         this.selected_model = None;
                         this.sync_selection();
+                        if changed {
+                            this.detail_transition = detail_transition(false, cx);
+                        }
                         cx.notify();
                     }),
                 )
@@ -1543,7 +1573,9 @@ impl TextModelsPage {
         let table = self
             .selected_entry()
             .map(|entry| self.render_table(entry, cx));
-        let detail = table.as_ref().map(|_| self.render_detail(cx));
+        let detail = table
+            .as_ref()
+            .map(|_| content_swap(self.render_detail(cx), self.detail_transition, window, cx));
         let body = match table {
             Some(table) => table,
             None => div()
@@ -1621,8 +1653,8 @@ impl TextModelsPage {
 }
 
 impl Render for TextModelsPage {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.render_page(cx)
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.render_page(window, cx)
     }
 }
 
@@ -1632,6 +1664,7 @@ pub struct MediaModelsPage {
     selected_provider: Option<String>,
     media_type: Option<app::MediaType>,
     selected_model: Option<(String, String)>,
+    detail_transition: DetailTransition,
     balance: Option<(String, app::ProviderBalance)>,
     key: Entity<InputState>,
     provider_select: Entity<SelectState<Vec<SettingsChoice<Option<String>>>>>,
@@ -1821,6 +1854,7 @@ impl MediaModelsPage {
             selected_provider: None,
             media_type: None,
             selected_model: None,
+            detail_transition: None,
             balance: None,
             key,
             provider_select,
@@ -1851,7 +1885,11 @@ impl MediaModelsPage {
                     Ok(settings) => page.settings = Some(settings),
                     Err(error) => page.error = Some(error),
                 }
+                let had_detail = page.selected_model.is_some();
                 page.sync_selection();
+                if had_detail && page.selected_model.is_none() {
+                    page.detail_transition = detail_transition(false, cx);
+                }
                 cx.notify();
                 true
             });
@@ -2339,8 +2377,12 @@ impl MediaModelsPage {
                     let provider = provider.clone();
                     let model_id = model_id.clone();
                     move |this, _, _, cx| {
-                        this.selected_model = Some((provider.clone(), model_id.clone()));
-                        cx.notify();
+                        let selection = (provider.clone(), model_id.clone());
+                        if this.selected_model.as_ref() != Some(&selection) {
+                            this.selected_model = Some(selection);
+                            this.detail_transition = detail_transition(true, cx);
+                            cx.notify();
+                        }
                     }
                 }));
             table = table.row(row);
@@ -2481,7 +2523,7 @@ impl MediaModelsPage {
             .into_any_element()
     }
 
-    fn render_page(&mut self, _window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    fn render_page(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.global::<AppTheme>().clone();
         let models = self.filtered_models();
         let model_count = models.len();
@@ -2535,7 +2577,12 @@ impl MediaModelsPage {
                     .child(div().p(theme.style.space.panel_padding).child(toolbar))
                     .child(self.render_table(&models, cx)),
             )
-            .child(self.render_detail(cx));
+            .child(content_swap(
+                self.render_detail(cx),
+                self.detail_transition,
+                window,
+                cx,
+            ));
         if let Some(settings) = self
             .settings
             .as_ref()

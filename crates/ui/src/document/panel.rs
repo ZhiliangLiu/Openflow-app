@@ -8,7 +8,6 @@ use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::Sizable;
 use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::menu::DropdownMenu;
-use gpui_kit::component::text::TextView;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use rich_text::{CaretSource, EditorEvent, RichTextEditor};
@@ -16,6 +15,7 @@ use rust_i18n::t;
 use theme::{AppTheme, StyleTokens, TypographyRole};
 
 use crate::design::dialog::AppDialogWindowExt;
+use crate::design::icon_button::markdown_with_code_copy;
 use crate::design::icons::{Concept, concept};
 use crate::design::{
     AppDialog, DialogActions, DialogSize, DialogVariant, InlineAlert, MentionAcceptance,
@@ -1133,7 +1133,7 @@ impl Render for DocumentPanel {
                             None => div().into_any_element(),
                         }
                     }
-                    DocumentViewMode::Preview => TextView::new(&self.preview)
+                    DocumentViewMode::Preview => markdown_with_code_copy(&self.preview, cx)
                         .flex_1()
                         .min_h_0()
                         .image_source(markdown_image_source)

@@ -21,6 +21,7 @@ use theme::{AppTheme, TypographyRole};
 
 use super::icons::{Concept, concept};
 use super::mention_picker::{category_name, diagnostic_message, selector_label_text};
+use super::overlay_panel::claim_right_details;
 use super::{Field, InlineAlert, StatusTone, Surface, SurfaceVariant, action_button, typography};
 
 pub type ReferenceDismissHandler = dyn Fn(&mut Window, &mut App);
@@ -650,11 +651,23 @@ impl ReferenceDetails {
         cx: &mut Context<Self>,
     ) {
         let source = source.into();
+        let anchor = anchor.into();
         let cursor = self
             .options_for(&source, cx)
             .map(|options| initial_cursor(&options))
             .unwrap_or_default();
-        self.state = Some(ReferenceDetailsState::new(source, anchor.into()).with_cursor(cursor));
+        let details = cx.weak_entity();
+        claim_right_details(
+            cx.entity_id(),
+            move |_, cx| {
+                if let Some(details) = details.upgrade() {
+                    details.update(cx, |details, cx| details.dismiss(false, cx));
+                }
+            },
+            window,
+            cx,
+        );
+        self.state = Some(ReferenceDetailsState::new(source, anchor).with_cursor(cursor));
         self.focus_handle.focus(window, cx);
         self.watch_anchor(cx);
         cx.notify();

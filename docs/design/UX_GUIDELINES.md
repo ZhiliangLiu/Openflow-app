@@ -229,21 +229,39 @@ Focus rings are uniform: width `focus_ring_width()` 2 px, color `border.focus`; 
 
 ## Motion Placement
 
-Pattern parameters are in [Design Language · Motion Patterns](DESIGN_LANGUAGE.md#motion-patterns). Locations not listed here get no motion.
+Motion is limited to the placements below and the [expressiveness tier](DESIGN_LANGUAGE.md#expressiveness-tiers) of the region. Timing and easing follow the [Motion Patterns](DESIGN_LANGUAGE.md#motion-patterns). Start transitions on a state change, keep input available, and resume interrupted transitions from the current sample. Request animation frames only while active in a focused window.
 
-| Pattern | Where used |
-| --- | --- |
-| Overlay enter/exit | All Dialog / AlertDialog (FadeSlide); command palette and quick open (appear immediately, fade out); menus, Popover, Tooltip (immediate) |
-| Status color transition | Navigation and list selected backgrounds, switch tracks, primary buttons changing from disabled to enabled (such as AI send, new project "Create"), save status dot |
-| Sliding indicator | SegmentedControl (grid / list, all / needs attention, ratio, duration, language, Files / Outline / Assets / Skills); settings page Underline Tabs |
-| Content swap | Settings model page "list → detail"; provider configuration dialog "configuring → configured"; asset preview image ↔ video switching; workspace canvas ↔ document split switching |
-| Expand / collapse | Log row details; Agent tool call cards; form "Advanced" group; file tree folders (only the chevron rotates, children appear immediately) |
-| Shared element | Asset card thumbnail → asset preview; Agent tool call row → details. Project card → workspace cross-fades only |
-| Multi-state button | Canvas RunBar run (idle → running → awaiting review); AI Composer send (send → generating, stoppable); export diagnostics bundle; provider "fetch models" |
-| Segmented progress | Agent run stages (`StageCode`); export diagnostics bundle; fetch model list |
-| Hold to confirm | Delete multiple selected nodes, delete conversation, remove assets from the library (all with an undo Toast) |
-| Icon confirmation | Copy message, copy code block, copy path, export complete |
-| Input rejection | Add connector test connection failure; provider key validation failure |
-| First reveal | Home first-paint greeting, Composer, quick start, continue creating |
-| Loading and thinking | AI thinking, node estimating, model list fetching |
-| Active connection | Canvas connections during a run and connections to the selected node |
+| Pattern | Where used | Tier ceiling | Reduced Motion |
+| --- | --- | --- | --- |
+| Overlay enter/exit | Dialog and AlertDialog (FadeSlide) | E0 | Show and hide immediately |
+| Status color transition | Navigation and list selection, switch tracks, primary buttons becoming enabled, save status dot | E1 | Show the final color immediately |
+| Sliding indicator | SegmentedControl (grid / list, all / needs attention, ratio, duration, language, Files / Outline / Assets / Skills), Settings Underline Tabs, and the active row in an equal-height `AppSidebar` group | E0 | Position switches immediately |
+| Content swap | Provider configuration dialog changing from configuring to configured, and asset preview switching between image and video | E0 dialog, E2 preview | `motion.fast` cross-fade, height and position immediate |
+| Route Content Swap | Main content only for Home, Projects, Assets and Plugins, and for entering or leaving Workspace or Settings. Also applies to Settings model list ↔ detail and Workspace canvas ↔ document split. Sidebars and top bar stay fixed. | E0 Settings, E1 shell and split | Fade capped at `motion.fast`, no offset |
+| Expand / collapse | Log row details, Agent tool call cards and form Advanced group. In the file tree only the folder chevron rotates. Child rows are shown and hidden immediately. | E0 logs and forms, E1 tool calls and file tree | Rotation and height immediate. Any fade is capped at `motion.fast`. |
+| Shared element | Canvas node and asset card thumbnail ↔ MediaViewer, and Agent tool call row ↔ details | E2 MediaViewer, E1 tool calls | `motion.fast` cross-fade, bounds immediate |
+| Right-side Sheet | AI conversation history, plugin details and asset details | E1 | Show and hide immediately |
+| Rolling Number | Odometer for ZoomBar zoom, RunBar progress and estimated cost. PopIn for CountBadge on project and asset counts and the TaskCenter trigger in the status bar. | E0 controls and status bar, E1 browse counts | Show the final formatted number immediately |
+| Multi-state button | Canvas RunBar, AI Composer send, diagnostics bundle export and provider model fetch | E0 | Show the final width and state immediately |
+| Segmented progress | Agent run stages (`StageCode`), diagnostics bundle export and provider model fetch | E0 | Update to the reported progress immediately |
+| Hold to confirm | Delete multiple selected nodes, delete conversation and remove assets from the library, with an Undo Toast | E0 | Keep the hold duration and show progress as text |
+| Icon confirmation | `IconButton::confirming()` for copy message, Prompt, code or path, and successful export or relink | E0 | Swap icons immediately and retain the confirmation dwell |
+| Text State Swap | Workspace save badge and RunBar stage label | E0 | Replace the label immediately |
+| First reveal | Home greeting, Composer, Quick Start and Continue Creating on first paint. On Projects, Assets and Plugins, stagger only the first eight visible items on first load or top-level category changes. Live search results update immediately. | E3 Home, E1 browse | Show all content immediately |
+| Viewport Focus | Canvas Fit View, Reset 100%, minimap jump, reference-to-definition jump and diagnostic node location. Highlight the target node once after arrival. | E2 | Jump immediately and mark the target without a pulse |
+| Container height | AI Composer growing or shrinking as lines wrap, and the error row of an individual form field | E1 Composer, E0 form | Height immediate. Any error text fade is capped at `motion.fast`. |
+| Message entrance | Newly appended AI conversation messages. History loads, conversation switches and streamed updates to an existing message appear directly. | E1 | Show the message immediately |
+| Tactile icon press | Emphasized primary icon actions in Tactile style | E0 | Remove the control shadow immediately and keep the original icon size |
+| Input Rejection Shake | Rejected provider key validation, failed MCP connector test and rejected rename with invalid characters | E0 | Show the field error with no shake |
+| Loading and thinking | AI thinking, node estimating, model list fetching | E2 node, E1 AI, E0 model list | Static icon and text |
+| Active connection | Canvas connections during a run and connections to the selected node | E2 | Keep the static glow and omit the travelling dot |
+| Generation reveal (Clip Reveal) | A visible generated image or video becomes ready | E2 | `motion.fast` cross-fade with the final clip and no glow |
+| Compare slider reset | MediaViewer comparison reset and 0%, 50% and 100% split presets. Dragging follows the pointer immediately. | E2 | Set the split position immediately |
+| Mini Player Presence | Background audio mini player in the shell | E0 | Show and hide immediately |
+| Waveform playhead | Audio waveform during playback. Seeking updates the playhead immediately. | E2 | Show each reported or sought position immediately |
+
+Command palette, quick open, menus, Popover, @ Mention and keyboard navigation are outside the motion whitelist. Keep their input and selection feedback immediate.
+
+FR12 `TooltipGroup` and animated Toast stack gap closing depend on upstream `gpui-kit` support. Both are deferred until that support lands.
+
+Excluded patterns are fullscreen curtain or mosaic transitions (M05), scroll-driven parallax (M06), origin-aware Popover or dropdown transitions (M13), boundary damping and flick-to-dismiss (M25), blur-masked cross-fades (M28), 3D tilt, cursor spotlights, magnetic controls and pronounced bounce (M29), and interface sound effects, mobile gestures and fullscreen confetti (M30).

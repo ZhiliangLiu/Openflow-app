@@ -3,10 +3,12 @@ use std::collections::HashSet;
 use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 use std::time::Instant;
 
 use gpui_kit::Hsla;
 use theme::Category;
+use theme::CubicBezier;
 
 macro_rules! id_type {
     ($name:ident) => {
@@ -330,6 +332,8 @@ pub struct GraphConfig {
     pub grid: GridStyle,
     pub connection_radius: f32,
     pub tool: GraphTool,
+    pub viewport_duration: Duration,
+    pub viewport_easing: CubicBezier,
 }
 
 impl Default for GraphConfig {
@@ -341,6 +345,8 @@ impl Default for GraphConfig {
             grid: GridStyle::Dots,
             connection_radius: 20.0,
             tool: GraphTool::Select,
+            viewport_duration: Duration::ZERO,
+            viewport_easing: CubicBezier::default(),
         }
     }
 }
@@ -518,6 +524,7 @@ pub enum GraphEvent {
     },
     EdgeRemoveRequested(Vec<EdgeId>),
     SelectionChanged(Selection),
+    ViewportPreview(Viewport),
     ViewportChanged(Viewport),
     NodeActivated(NodeId),
     EdgeActivated(EdgeId),

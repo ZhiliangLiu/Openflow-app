@@ -41,7 +41,8 @@ use crate::design::media::frame::{
 };
 use crate::design::media::grid::{MediaGrid, MediaGridState, MediaSortColumn, MediaView};
 use crate::design::media::info::MediaInfo;
-use crate::design::media::viewer::{MediaViewer, ViewerOpenResult};
+use crate::design::media::viewer::{MediaViewer, ViewerOpenResult, ViewerOrigin};
+use crate::design::overlay_panel::claim_right_details;
 use crate::design::toast::Toast;
 use crate::design::{
     AppDialog, AppMenu, AppMenuItem, AppSplit, ArtTone, DialogActions, DialogSize, DialogVariant,
@@ -51,6 +52,7 @@ use crate::design::{
     action_button,
 };
 use crate::format;
+use crate::home::projects::RevealBatch;
 use crate::i18n::localize_error;
 use crate::layout::WindowClass;
 use crate::shell::root::Navigate;
@@ -883,6 +885,8 @@ pub struct AssetLibraryView {
     sidebar: bool,
     query: Entity<InputState>,
     _query_task: Option<Task<()>>,
+    reveal: RevealBatch,
+    reveal_on_load: bool,
     grid_cache: Entity<ThumbnailCache>,
     details_cache: Entity<ThumbnailCache>,
     grid_state: Entity<MediaGridState>,
@@ -923,6 +927,7 @@ pub struct AssetLibraryView {
     content_height: Pixels,
     split: bool,
     detail_open: bool,
+    exiting_details: Option<Vec<MediaEntry>>,
     detail_width: Pixels,
     detail_frame: Option<Size<Pixels>>,
     measured: Rc<RefCell<MeasuredGeometry>>,
@@ -990,6 +995,8 @@ impl AssetLibraryView {
             sidebar,
             query,
             _query_task: None,
+            reveal: RevealBatch::default(),
+            reveal_on_load: false,
             grid_cache,
             details_cache,
             grid_state,
@@ -1034,6 +1041,7 @@ impl AssetLibraryView {
             content_height: px(0.),
             split: false,
             detail_open: false,
+            exiting_details: None,
             detail_width,
             detail_frame: None,
             measured: Rc::new(RefCell::new(MeasuredGeometry::default())),
@@ -1076,6 +1084,19 @@ impl AssetLibraryView {
         }
     }
 
+    pub(crate) fn skip_reveal(&mut self, cx: &mut Context<Self>) {
+        self.reveal.cancel();
+        self.reveal_on_load = false;
+        cx.notify();
+    }
+
+    fn start_reveal(&mut self, cx: &App) {
+        if !self.sidebar && self.trimmed_query(cx).is_empty() {
+            self.reveal
+                .start(self.view_model.iter().map(|item| item.id().clone()), cx);
+        }
+    }
+
     fn sync_project(&mut self, cx: &App) {
         let directory = self
             .app_state
@@ -1095,6 +1116,7 @@ impl AssetLibraryView {
         self.selected.clear();
         self.selection_mode = false;
         self.detail_open = false;
+        self.exiting_details = None;
         self.viewer_error = false;
         self.viewer_reveal = None;
         self.import_error = None;
@@ -1106,6 +1128,7 @@ impl AssetLibraryView {
     }
 
     fn schedule_query(&mut self, _window: &Window, cx: &mut Context<Self>) {
+        self.skip_reveal(cx);
         let generation = self.page.begin();
         self._query_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(QUERY_DEBOUNCE).await;
@@ -1164,6 +1187,11 @@ impl AssetLibraryView {
                             view.child_entries = all.clone();
                             view.entries = all;
                             view.sort_and_refresh(cx);
+                            if std::mem::take(&mut view.reveal_on_load)
+                                || (view.reveal.is_initial() && !view.view_model.is_empty())
+                            {
+                                view.start_reveal(cx);
+                            }
                             view.load_metadata(cx);
                         }
                         Err(error) => {
@@ -1209,6 +1237,7 @@ impl AssetLibraryView {
             return;
         }
         self.visible_limit = self.visible_limit.saturating_add(PAGE_SIZE);
+        self.skip_reveal(cx);
         self.refresh_model(cx);
         self.load_metadata(cx);
         cx.notify();
@@ -1311,6 +1340,7 @@ impl AssetLibraryView {
             self.split = split;
             if split {
                 self.detail_open = false;
+                self.exiting_details = None;
             }
             changed = true;
         }
@@ -1400,6 +1430,11 @@ impl AssetLibraryView {
         self.filter = filter;
         self.visible_limit = PAGE_SIZE;
         self.refresh_model(cx);
+        if self.loading {
+            self.reveal_on_load = !self.sidebar && self.trimmed_query(cx).is_empty();
+        } else {
+            self.start_reveal(cx);
+        }
         self.load_metadata(cx);
         cx.notify();
     }
@@ -1441,12 +1476,15 @@ impl AssetLibraryView {
         if !directory.as_str().is_empty() && media_section(&directory).is_none() {
             return;
         }
+        let changes_section = media_section(&self.current) != media_section(&directory);
+        self.skip_reveal(cx);
+        self.reveal_on_load = !self.sidebar && changes_section && self.trimmed_query(cx).is_empty();
         self.current = directory;
+        self.dismiss_details(cx);
         self.selected.clear();
         self.selection_mode = false;
         self.entries.clear();
         self.child_entries.clear();
-        self.detail_open = false;
         self.viewer_error = false;
         self.reload(cx);
         cx.notify();
@@ -1472,19 +1510,43 @@ impl AssetLibraryView {
     }
 
     fn open_details(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let view = cx.weak_entity();
+        claim_right_details(
+            cx.entity_id(),
+            move |_, cx| {
+                if let Some(view) = view.upgrade() {
+                    view.update(cx, |view, cx| view.dismiss_details(cx));
+                }
+            },
+            window,
+            cx,
+        );
         self.detail_open = true;
+        self.exiting_details = None;
+        let open_view = cx.weak_entity();
         let focus = self.detail_focus.clone();
         window.defer(cx, move |window, cx| {
-            focus.focus(window, cx);
+            if let Some(view) = open_view.upgrade()
+                && view.read(cx).detail_open
+            {
+                focus.focus(window, cx);
+            }
         });
         cx.notify();
     }
 
+    fn dismiss_details(&mut self, cx: &mut Context<Self>) {
+        if self.detail_open {
+            self.exiting_details = Some(self.selected_entries().into_iter().cloned().collect());
+            self.detail_open = false;
+            cx.notify();
+        }
+    }
+
     fn close_detail_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.detail_open && !self.split {
-            self.detail_open = false;
+            self.dismiss_details(cx);
             self.collection_focus.focus(window, cx);
-            cx.notify();
         }
     }
 
@@ -1502,6 +1564,13 @@ impl AssetLibraryView {
             .collect()
     }
 
+    fn detail_entries(&self) -> Vec<&MediaEntry> {
+        match &self.exiting_details {
+            Some(entries) => entries.iter().collect(),
+            None => self.selected_entries(),
+        }
+    }
+
     fn open_by_id(&mut self, id: &ElementId, window: &mut Window, cx: &mut Context<Self>) {
         let Some(entry) = self.entry_by_id(id).cloned() else {
             return;
@@ -1515,13 +1584,19 @@ impl AssetLibraryView {
             self.enter_directory(entry.path().clone(), cx);
             return;
         }
-        self.preview(&entry, window, cx);
+        self.preview(&entry, true, window, cx);
     }
 
-    fn preview(&mut self, entry: &MediaEntry, window: &mut Window, cx: &mut Context<Self>) {
+    fn preview(
+        &mut self,
+        entry: &MediaEntry,
+        from_collection: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         match entry.asset_type() {
             AssetType::Image | AssetType::Video | AssetType::Audio => {
-                self.open_media(entry, window, cx)
+                self.open_media(entry, from_collection, window, cx)
             }
             AssetType::Directory => self.enter_directory(entry.path().clone(), cx),
             AssetType::Document | AssetType::Model3d | AssetType::Other | _ => {}
@@ -1538,31 +1613,49 @@ impl AssetLibraryView {
         }
     }
 
-    fn open_media(&mut self, entry: &MediaEntry, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_media(
+        &mut self,
+        entry: &MediaEntry,
+        from_collection: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let id = entry_id(entry.path());
         let Some((items, index)) = viewer_sequence(&self.view_model, &id) else {
             return;
         };
-        self.apply_viewer_result(items, index, entry.path().clone(), window, cx);
-    }
-
-    fn apply_viewer_result(
-        &mut self,
-        items: Vec<MediaItem>,
-        index: usize,
-        reveal: AssetPath,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(item) = items.get(index) {
-            let id = item.id().clone();
-            self.focus_viewer_source(&id, window, cx);
-        } else {
-            self.collection_focus.focus(window, cx);
-        }
+        self.focus_viewer_source(&id, window, cx);
+        let origin = items
+            .get(index)
+            .filter(|_| from_collection)
+            .and_then(|item| {
+                let (bounds, presentation) = self.grid_state.read(cx).visible_raster(item)?;
+                let focus = window.focused(cx)?;
+                let grid = self.grid_state.downgrade();
+                let item = item.clone();
+                let restore_view = cx.weak_entity();
+                let restore_id = id.clone();
+                Some(
+                    ViewerOrigin::new(id, bounds, focus)
+                        .thumbnail(presentation)
+                        .current_bounds(move |_, cx| {
+                            grid.upgrade()?
+                                .read(cx)
+                                .visible_raster(&item)
+                                .map(|(bounds, _)| bounds)
+                        })
+                        .on_restore_focus(move |window, cx| {
+                            if let Some(view) = restore_view.upgrade() {
+                                view.update(cx, |view, cx| {
+                                    view.focus_viewer_source(&restore_id, window, cx);
+                                });
+                            }
+                        }),
+                )
+            });
         let handle = self.app_state.read(cx).handle().clone();
         let result =
-            crate::home::asset_viewer::open_image_viewer(handle, items, index, None, window, cx);
+            crate::home::asset_viewer::open_image_viewer(handle, items, index, origin, window, cx);
         match result {
             ViewerOpenResult::Opened => {
                 self.viewer_error = false;
@@ -1572,7 +1665,7 @@ impl AssetLibraryView {
             ViewerOpenResult::Empty | ViewerOpenResult::OverlayActive => {}
             ViewerOpenResult::HostUnavailable => {
                 self.viewer_error = true;
-                self.viewer_reveal = Some(reveal);
+                self.viewer_reveal = Some(entry.path().clone());
                 cx.notify();
             }
         }
@@ -2186,7 +2279,7 @@ impl AssetLibraryView {
     }
 
     fn current_detail_request(&self, window: &Window) -> Option<ThumbnailRequest> {
-        let selected = self.selected_entries();
+        let selected = self.detail_entries();
         let entry = match selected.as_slice() {
             [entry] => *entry,
             _ => return None,
@@ -3120,6 +3213,7 @@ impl AssetLibraryView {
             return self.render_empty(cx);
         }
         let view = cx.weak_entity();
+        let reveal = self.reveal.clone();
         MediaGrid::new("assets-media-grid", self.grid_state.clone())
             .view(self.view)
             .density(self.density)
@@ -3127,6 +3221,9 @@ impl AssetLibraryView {
             .selected_ids(Arc::from(self.selected.clone()))
             .selection_mode(self.selection_mode)
             .sort(self.sort_column, self.sort_descending)
+            .when(!self.sidebar, |grid| {
+                grid.map_item(move |id, item, window, cx| reveal.item(id, item, window, cx))
+            })
             .on_open({
                 let view = view.clone();
                 move |id, window, cx| {
@@ -3339,25 +3436,7 @@ impl AssetLibraryView {
             .min_w_0()
             .min_h_0()
             .child(self.render_collection(cx))
-            .child(
-                OverlayPanel::new("assets-detail-overlay", Side::Right)
-                    .width(self.detail_width)
-                    .present(self.detail_open)
-                    .focus_handle(self.detail_focus.clone())
-                    .restore_focus(self.collection_focus.clone())
-                    .on_dismiss({
-                        let view = cx.weak_entity();
-                        move |_, cx| {
-                            if let Some(view) = view.upgrade() {
-                                apply_to_view(&view, cx, |view, cx| {
-                                    view.detail_open = false;
-                                    cx.notify();
-                                });
-                            }
-                        }
-                    })
-                    .child(self.render_detail(window, cx)),
-            )
+            .child(self.detail_overlay("assets-detail-overlay", window, cx))
             .into_any_element()
     }
 
@@ -3471,32 +3550,50 @@ impl AssetLibraryView {
                         |column| column.child(self.render_collection_footer(cx)),
                     ),
             )
-            .child(
-                OverlayPanel::new("assets-sidebar-detail", Side::Right)
-                    .width(self.detail_width)
-                    .present(self.detail_open)
-                    .focus_handle(self.detail_focus.clone())
-                    .restore_focus(self.collection_focus.clone())
-                    .on_dismiss({
-                        let view = cx.weak_entity();
-                        move |_, cx| {
-                            if let Some(view) = view.upgrade() {
-                                apply_to_view(&view, cx, |view, cx| {
-                                    view.detail_open = false;
-                                    cx.notify();
-                                });
-                            }
-                        }
-                    })
-                    .child(self.render_detail(window, cx)),
-            )
+            .child(self.detail_overlay("assets-sidebar-detail", window, cx))
             .into_any_element()
+    }
+
+    fn detail_overlay(
+        &self,
+        id: &'static str,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> OverlayPanel {
+        let dismiss = cx.weak_entity();
+        let exit = cx.weak_entity();
+        OverlayPanel::new(id, Side::Right)
+            .width(self.detail_width)
+            .present(self.detail_open)
+            .focus_handle(self.detail_focus.clone())
+            .restore_focus(self.collection_focus.clone())
+            .on_dismiss(move |_, cx| {
+                if let Some(view) = dismiss.upgrade() {
+                    view.update(cx, |view, cx| view.dismiss_details(cx));
+                }
+            })
+            .when(self.exiting_details.is_some(), |panel| {
+                panel.on_exited(move |window, cx| {
+                    if let Some(view) = exit.upgrade() {
+                        view.update(cx, |view, cx| {
+                            if !view.detail_open && view.exiting_details.take().is_some() {
+                                view.update_detail_interest(window, cx);
+                                cx.notify();
+                            }
+                        });
+                    }
+                })
+            })
+            .when(
+                self.detail_open || self.exiting_details.is_some(),
+                |panel| panel.child(self.render_detail(window, cx)),
+            )
     }
 
     fn render_detail(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.global::<AppTheme>().clone();
         let size = theme.style.default_size;
-        let selected = self.selected_entries();
+        let selected = self.detail_entries();
         let body: AnyElement = match selected.as_slice() {
             [] => crate::design::typography(div().min_w_0(), TypographyRole::Caption, size, cx)
                 .text_color(theme.colors.text.muted)
@@ -3698,12 +3795,12 @@ impl AssetLibraryView {
                     else {
                         return;
                     };
-                    view.preview(&entry, window, cx);
+                    view.preview(&entry, false, window, cx);
                 });
             });
             return;
         }
-        self.preview(&entry, window, cx);
+        self.preview(&entry, false, window, cx);
     }
 
     fn render_toolbar(&self, cx: &mut Context<Self>) -> AnyElement {

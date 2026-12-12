@@ -259,6 +259,13 @@ pub(crate) struct PortHit {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum MarqueeRule {
     Partial,
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "the containment rule is exercised by spatial tests and has no production mode yet"
+        )
+    )]
     Contain,
 }
 

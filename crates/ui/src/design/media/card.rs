@@ -10,9 +10,10 @@ use gpui::component::tooltip::Tooltip;
 use gpui::component::{Disableable, Icon, Selectable, Sizable, Size, v_flex};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    App, ClickEvent, ElementId, FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent,
-    MouseMoveEvent, ParentElement as _, Pixels, RenderImage, RenderOnce, SharedString,
-    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, div, px, relative,
+    App, Bounds, ClickEvent, ElementId, FocusHandle, InteractiveElement as _, IntoElement,
+    KeyDownEvent, MouseMoveEvent, ParentElement as _, Pixels, RenderImage, RenderOnce,
+    SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, div,
+    px, relative,
 };
 use theme::{AppTheme, Elevation, FocusRingPlacement, TypographyRole};
 
@@ -162,7 +163,10 @@ pub struct MediaCard {
     on_open: Option<Rc<OpenHandler>>,
     on_change: Option<Rc<ChangeHandler>>,
     on_hover_fraction: Option<Rc<HoverHandler>>,
+    on_raster_prepaint: Option<Rc<RasterPrepaintHandler>>,
 }
+
+type RasterPrepaintHandler = dyn Fn(Bounds<Pixels>, &ThumbnailPresentation, &Window, &App);
 
 impl MediaCard {
     pub fn new(id: impl Into<ElementId>, entry: MediaItem) -> Self {
@@ -186,6 +190,7 @@ impl MediaCard {
             on_open: None,
             on_change: None,
             on_hover_fraction: None,
+            on_raster_prepaint: None,
         }
     }
 
@@ -246,6 +251,14 @@ impl MediaCard {
 
     pub(crate) fn raster_aspect(mut self, aspect: f32) -> Self {
         self.raster_aspect = Some(aspect);
+        self
+    }
+
+    pub(crate) fn on_raster_prepaint(
+        mut self,
+        handler: impl Fn(Bounds<Pixels>, &ThumbnailPresentation, &Window, &App) + 'static,
+    ) -> Self {
+        self.on_raster_prepaint = Some(Rc::new(handler));
         self
     }
 
@@ -373,9 +386,11 @@ impl RenderOnce for MediaCard {
                 raster = raster.badge(super::frame::MediaBadge::Duration(duration));
             }
         }
-        if let Some(image) = active_image.as_ref() {
-            raster = raster.presentation(frame_presentation(image));
-        } else if let Some(presentation) = self.presentation.clone() {
+        let raster_presentation = active_image
+            .as_ref()
+            .map(frame_presentation)
+            .or(self.presentation);
+        if let Some(presentation) = raster_presentation.clone() {
             raster = raster.presentation(presentation);
         }
         let raster_bounds: Rc<Cell<Option<gpui::Bounds<Pixels>>>> = Rc::new(Cell::new(None));
@@ -461,8 +476,14 @@ impl RenderOnce for MediaCard {
         let bounds_for_move = raster_bounds;
         let move_handler = hover_handler.clone();
         raster_wrapper = raster_wrapper
-            .on_prepaint(move |bounds, _, _| {
+            .on_prepaint(move |bounds, window, cx| {
                 bounds_for_prepaint.set(Some(bounds));
+                if let Some(handler) = self.on_raster_prepaint.as_ref()
+                    && let Some(presentation) = raster_presentation.as_ref()
+                    && presentation.image().is_some()
+                {
+                    handler(bounds, presentation, window, cx);
+                }
             })
             .on_mouse_move(move |event: &MouseMoveEvent, window, cx| {
                 let Some(bounds) = bounds_for_move.get() else {

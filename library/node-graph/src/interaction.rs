@@ -35,6 +35,7 @@ use crate::contracts::Rect;
 use crate::contracts::Selection;
 use crate::contracts::Size;
 use crate::contracts::Viewport;
+use crate::controller::GraphController;
 use crate::data::GraphData;
 use crate::element::ConnectionValidator;
 use crate::element::EventHandler;
@@ -315,12 +316,20 @@ pub(crate) fn register_listeners(
     interaction: Rc<RefCell<Interaction>>,
     hitbox: Hitbox,
     inputs: Rc<FrameInputs>,
+    controller: Option<GraphController>,
     window: &mut Window,
 ) {
     let down_interaction = interaction.clone();
     let down_inputs = inputs.clone();
     let down_hitbox = hitbox.clone();
+    let down_controller = controller.clone();
     window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+        if phase.capture()
+            && down_hitbox.is_hovered(window)
+            && let Some(controller) = &down_controller
+        {
+            controller.cancel_viewport_transition(window, cx);
+        }
         if !phase.bubble() || !down_hitbox.is_hovered(window) || window.default_prevented() {
             return;
         }
@@ -330,7 +339,15 @@ pub(crate) fn register_listeners(
     let move_interaction = interaction.clone();
     let move_inputs = inputs.clone();
     let move_hitbox = hitbox.clone();
+    let move_controller = controller.clone();
     window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+        if phase.capture()
+            && event.pressed_button.is_some()
+            && move_hitbox.is_hovered(window)
+            && let Some(controller) = &move_controller
+        {
+            controller.cancel_viewport_transition(window, cx);
+        }
         if !phase.bubble() {
             return;
         }
@@ -371,7 +388,14 @@ pub(crate) fn register_listeners(
     let scroll_interaction = interaction.clone();
     let scroll_inputs = inputs.clone();
     let scroll_hitbox = hitbox.clone();
+    let scroll_controller = controller.clone();
     window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
+        if phase.capture()
+            && scroll_hitbox.is_hovered(window)
+            && let Some(controller) = &scroll_controller
+        {
+            controller.cancel_viewport_transition(window, cx);
+        }
         if !phase.bubble() || !scroll_hitbox.is_hovered(window) {
             return;
         }
@@ -381,7 +405,14 @@ pub(crate) fn register_listeners(
     let pinch_interaction = interaction;
     let pinch_inputs = inputs;
     let pinch_hitbox = hitbox;
+    let pinch_controller = controller;
     window.on_mouse_event(move |event: &PinchEvent, phase, window, cx| {
+        if phase.capture()
+            && pinch_hitbox.is_hovered(window)
+            && let Some(controller) = &pinch_controller
+        {
+            controller.cancel_viewport_transition(window, cx);
+        }
         if !phase.bubble() || !pinch_hitbox.is_hovered(window) {
             return;
         }
@@ -1439,6 +1470,7 @@ pub(crate) fn event_name(event: &GraphEvent) -> &'static str {
         GraphEvent::ConnectionDropped { .. } => "connection_dropped",
         GraphEvent::EdgeRemoveRequested(_) => "edge_remove_requested",
         GraphEvent::SelectionChanged(_) => "selection_changed",
+        GraphEvent::ViewportPreview(_) => "viewport_preview",
         GraphEvent::ViewportChanged(_) => "viewport_changed",
         GraphEvent::NodeActivated(_) => "node_activated",
         GraphEvent::EdgeActivated(_) => "edge_activated",
@@ -1463,7 +1495,7 @@ pub(crate) fn event_count(event: &GraphEvent) -> usize {
         GraphEvent::SelectionChanged(selection) => {
             selection.nodes().len() + selection.edges().len()
         }
-        GraphEvent::ViewportChanged(_) => 0,
+        GraphEvent::ViewportPreview(_) | GraphEvent::ViewportChanged(_) => 0,
         GraphEvent::NodeActivated(_) => 1,
         GraphEvent::EdgeActivated(_) => 1,
         GraphEvent::NodeHovered(node) => usize::from(node.is_some()),

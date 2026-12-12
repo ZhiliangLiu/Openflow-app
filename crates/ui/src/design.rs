@@ -24,6 +24,7 @@ pub mod overlay_panel;
 pub mod page;
 pub mod playground;
 pub mod reference_details;
+pub mod rolling_number;
 pub mod row;
 pub mod scroll_region;
 pub mod search_field;
@@ -71,6 +72,7 @@ pub use reference_details::{
     ReferenceDetailsPanel, ReferenceDetailsState, ReferenceEditChoice, ReferenceEditCursor,
     ReferenceEditField, ReferenceEditOptions,
 };
+pub use rolling_number::{RollingMode, RollingNumber};
 pub use row::Row;
 pub use scroll_region::ScrollRegion;
 pub use search_field::SearchField;
@@ -78,7 +80,7 @@ pub use segmented::{SegmentedControl, SegmentedItem};
 pub use sidebar::{AppSidebar, NavItem, NavSection};
 pub use split::{AppSplit, SplitPanel};
 pub use stage_progress::StageProgress;
-pub use status::{StatusBadge, StatusBadgeVariant, StatusDot, StatusTone};
+pub use status::{StatusBadge, StatusBadgeVariant, StatusDot, StatusTone, TextStateSwap};
 pub use surface::{InteractiveSurface, Surface, SurfaceVariant};
 pub use table::{ColumnAlign, ColumnWidth, SimpleTable, TableColumn, TableRow};
 pub use task_center::{TaskCenterButton, TaskCenterPopover};
