@@ -1,7 +1,7 @@
 use std::rc::Rc;
 
 use gpui_kit::base::h_flex;
-use gpui_kit::component::{Disableable, Icon, Selectable};
+use gpui_kit::component::{Disableable, Icon, Selectable, Sizable as _, Size};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, ClickEvent, Div, ElementId, FontWeight, Hsla, InteractiveElement as _,
@@ -157,7 +157,19 @@ impl RenderOnce for ChoiceCard {
                 )
                 .when(self.selected, |row| {
                     row.child(
-                        Icon::new(concept(Concept::Copied)).text_color(theme.colors.accent.text),
+                        div()
+                            .flex()
+                            .flex_shrink_0()
+                            .items_center()
+                            .justify_center()
+                            .size(theme.style.size_metrics(size).icon)
+                            .rounded_full()
+                            .bg(theme.colors.accent.default)
+                            .child(
+                                Icon::new(concept(Concept::Copied))
+                                    .with_size(Size::XSmall)
+                                    .text_color(theme.colors.text.on_accent),
+                            ),
                     )
                 }),
         )
