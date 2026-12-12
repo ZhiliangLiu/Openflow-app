@@ -8,7 +8,7 @@ use gpui::base::test_support::{snapshots, texts};
 use gpui::test::{TestInput, TestWindowExt as _};
 use gpui::{
     App, Bounds, Context, ElementInputHandler, Entity, InputHandler as _, IntoElement, Modifiers,
-    Pixels, Render, TestAppContext, VisualTestContext, Window, point, px,
+    Pixels, Render, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, Window, point, px,
 };
 use rich_text::{
     EditorCommand, EditorEvent, ReferenceCatalog, ReferenceCategory, ReferenceDisplay,
@@ -948,7 +948,7 @@ fn focusing_a_reference_keeps_the_selected_occurrence_when_the_source_repeats(
 }
 
 #[gpui_kit::test]
-fn the_reference_anchor_follows_the_clicked_occurrence(cx: &mut TestAppContext) {
+fn reference_bounds_follow_the_clicked_occurrence(cx: &mut TestAppContext) {
     let (host, test_cx) = mount(cx, "甲 @{linxiao} 乙 @{linxiao} 丙\n");
     set_references(test_cx, &host, catalog());
     draw(test_cx);
@@ -967,14 +967,18 @@ fn the_reference_anchor_follows_the_clicked_occurrence(cx: &mut TestAppContext) 
             .expect("second chip")
     });
     test_cx.simulate_click(bounds.center(), Modifiers::default());
-    let anchor = host
+    let reference_bounds = host
         .read_with(test_cx, |host, cx| {
-            host.editor.read(cx).reference_anchor_at_selection()
+            host.editor.read(cx).reference_bounds_at_selection()
         })
-        .expect("anchor at the clicked chip");
+        .expect("bounds at the clicked chip");
     assert!(
-        anchor.x >= bounds.left() && anchor.x <= bounds.right(),
-        "{anchor:?} outside {bounds:?}"
+        reference_bounds.left() >= bounds.left() && reference_bounds.right() <= bounds.right(),
+        "{reference_bounds:?} outside {bounds:?}"
+    );
+    assert!(
+        reference_bounds.top() >= bounds.top() && reference_bounds.bottom() <= bounds.bottom(),
+        "{reference_bounds:?} outside {bounds:?}"
     );
 }
 
@@ -1100,6 +1104,88 @@ fn replacing_the_caret_source_range_keeps_the_reference_whole(cx: &mut TestAppCo
         edited_source(test_cx, &host),
         Some("甲 @{linxiao}\n".to_string())
     );
+}
+
+#[gpui_kit::test]
+fn tracking_a_reference_follows_scrolling_and_stops_when_it_leaves_view(cx: &mut TestAppContext) {
+    let mut source = String::from("@{linxiao} 推开木门。\n\n");
+    for index in 0..80 {
+        source.push_str(&format!("第{index}段。\n\n"));
+    }
+    let (host, test_cx) = mount(cx, &source);
+    set_references(test_cx, &host, catalog());
+    draw(test_cx);
+    let bounds = chip_bounds(test_cx, "实体 林霄");
+    test_cx.simulate_click(bounds.center(), Modifiers::default());
+    let tracked = host
+        .update(test_cx, |host, cx| {
+            host.editor
+                .update(cx, |editor, _| editor.track_reference("@{linxiao}"))
+        })
+        .expect("reference tracked");
+    draw(test_cx);
+    let initial = tracked.get().expect("tracked bounds after layout");
+    test_cx.simulate_event(ScrollEvent {
+        position: point(px(400.), px(300.)),
+        delta: ScrollDelta::Pixels(point(px(0.), px(-12.))),
+        ..Default::default()
+    });
+    draw(test_cx);
+    let scrolled = tracked.get().expect("tracked bounds after scrolling");
+    assert!(
+        scrolled.top() < initial.top(),
+        "{scrolled:?} should sit above {initial:?}"
+    );
+    test_cx.simulate_event(ScrollEvent {
+        position: point(px(400.), px(300.)),
+        delta: ScrollDelta::Pixels(point(px(0.), px(-4000.))),
+        ..Default::default()
+    });
+    draw(test_cx);
+    assert!(
+        tracked.get().is_none(),
+        "a chip outside the viewport reports no bounds"
+    );
+    host.update(test_cx, |host, cx| {
+        host.editor
+            .update(cx, |editor, _| editor.clear_tracked_reference());
+    });
+    test_cx.simulate_event(ScrollEvent {
+        position: point(px(400.), px(300.)),
+        delta: ScrollDelta::Pixels(point(px(0.), px(4000.))),
+        ..Default::default()
+    });
+    draw(test_cx);
+    assert!(
+        tracked.get().is_none(),
+        "clearing the tracked reference stops reporting bounds"
+    );
+}
+
+#[gpui_kit::test]
+fn setting_the_source_text_stops_tracking_the_old_reference(cx: &mut TestAppContext) {
+    let (host, test_cx) = mount(cx, "甲 @{linxiao} 乙\n");
+    set_references(test_cx, &host, catalog());
+    draw(test_cx);
+    let bounds = chip_bounds(test_cx, "实体 林霄");
+    test_cx.simulate_click(bounds.center(), Modifiers::default());
+    let tracked = host
+        .update(test_cx, |host, cx| {
+            host.editor
+                .update(cx, |editor, _| editor.track_reference("@{linxiao}"))
+        })
+        .expect("reference tracked");
+    draw(test_cx);
+    assert!(tracked.get().is_some());
+    host.update_in(test_cx, |host, window, cx| {
+        host.editor.update(cx, |editor, cx| {
+            editor
+                .set_source_text("新内容\n", window, cx)
+                .expect("source replaced");
+        });
+    });
+    draw(test_cx);
+    assert!(tracked.get().is_none());
 }
 
 #[gpui_kit::test]

@@ -9,17 +9,17 @@ use gpui_kit::base::test_support::snapshots;
 use gpui_kit::base::v_flex;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
-    AppContext as _, Context, ElementInputHandler, Entity, Focusable as _, InputHandler as _,
-    IntoElement, Modifiers, ParentElement as _, Pixels, Render, Styled as _, Subscription,
-    TestAppContext, VisualTestContext, Window, point, px,
+    AppContext as _, Bounds, Context, ElementInputHandler, Entity, Focusable as _,
+    InputHandler as _, IntoElement, Modifiers, ParentElement as _, Pixels, Render, ScrollDelta,
+    Styled as _, Subscription, TestAppContext, VisualTestContext, Window, point, px, size,
 };
 use rich_text::{EditorEvent, RichTextEditor};
 use theme::{ThemePreference, ThemeRegistry};
 
 use ui::agent::composer::{Composer, ComposerEvent};
 use ui::design::{
-    ReferenceDetails, ReferenceDetailsEvent, ReferenceEditField, apply_reference_edit,
-    reference_addresses, reference_catalog_for,
+    ReferenceAnchor, ReferenceDetails, ReferenceDetailsEvent, ReferenceEditField,
+    apply_reference_edit, reference_addresses, reference_catalog_for,
 };
 use ui::state::AppState;
 
@@ -132,6 +132,26 @@ fn rightmost_chip_bounds(cx: &mut VisualTestContext, label: &str) -> gpui_kit::B
     })
 }
 
+fn details_bounds(cx: &mut VisualTestContext) -> Bounds<Pixels> {
+    cx.update(|window, _| window.find("reference-details-surface").bounds())
+}
+
+fn assert_overlay_sits_below_chip(
+    cx: &mut VisualTestContext,
+    chip: Bounds<Pixels>,
+) -> Bounds<Pixels> {
+    let overlay = details_bounds(cx);
+    assert!(
+        (overlay.left() - chip.left()).abs() <= px(1.),
+        "{overlay:?} should share the chip's left edge {chip:?}"
+    );
+    assert!(
+        overlay.top() >= chip.bottom() - px(1.),
+        "{overlay:?} should sit below the chip {chip:?}"
+    );
+    overlay
+}
+
 fn editor_source(cx: &mut VisualTestContext, editor: &Entity<RichTextEditor>) -> String {
     editor.read_with(cx, |editor, _| editor.source_text().to_owned())
 }
@@ -158,14 +178,15 @@ impl ReferenceEditorHost {
         if self.editor.read(cx).is_composing() {
             return;
         }
-        let anchor = self
+        let Some(anchor) = self
             .editor
-            .read(cx)
-            .reference_anchor_at_selection()
-            .or_else(|| self.editor.read(cx).reference_anchor(&source))
-            .unwrap_or_else(|| point(px(16.), px(16.)));
-        self.details
-            .update(cx, |details, cx| details.open(source, anchor, window, cx));
+            .update(cx, |editor, _| editor.track_reference(&source))
+        else {
+            return;
+        };
+        self.details.update(cx, |details, cx| {
+            details.open(source, ReferenceAnchor::tracking(anchor), window, cx);
+        });
     }
 
     fn edit_reference(
@@ -186,17 +207,33 @@ impl ReferenceEditorHost {
         self.refresh_catalog(cx);
         let anchor = self
             .editor
-            .read(cx)
-            .reference_anchor_at_selection()
-            .or_else(|| self.editor.read(cx).reference_anchor(&replacement));
+            .update(cx, |editor, _| editor.track_reference(&replacement));
         self.details.update(cx, |details, cx| {
-            details.retarget(replacement, anchor, cx);
+            details.retarget(replacement, anchor.map(ReferenceAnchor::tracking), cx);
         });
     }
 
     fn restore_focus(&mut self, source: String, window: &mut Window, cx: &mut Context<Self>) {
         self.editor.update(cx, |editor, cx| {
             editor.focus_reference(&source, window, cx);
+        });
+    }
+
+    fn clear_tracked_reference(&mut self, cx: &mut Context<Self>) {
+        self.editor
+            .update(cx, |editor, _| editor.clear_tracked_reference());
+    }
+
+    fn restore_focus_without_reveal(
+        &mut self,
+        source: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.editor.update(cx, |editor, cx| {
+            if !editor.focus_reference_without_reveal(&source, window, cx) {
+                editor.focus(window, cx);
+            }
         });
     }
 }
@@ -214,16 +251,16 @@ fn editor_host(
     state: Entity<AppState>,
     cx: &mut TestAppContext,
 ) -> (Entity<ReferenceEditorHost>, &mut VisualTestContext) {
-    editor_host_with_source(state, "甲 @{linxiao} 乙\n", cx)
+    editor_host_with_source(state, "甲 @{linxiao} 乙\n".to_string(), cx)
 }
 
-fn editor_host_with_source<'a>(
+fn editor_host_with_source(
     state: Entity<AppState>,
-    source: &'static str,
-    cx: &'a mut TestAppContext,
-) -> (Entity<ReferenceEditorHost>, &'a mut VisualTestContext) {
+    source: String,
+    cx: &mut TestAppContext,
+) -> (Entity<ReferenceEditorHost>, &mut VisualTestContext) {
     cx.add_window_view(move |window, cx| {
-        let editor = RichTextEditor::open(source, window, cx).expect("editor opens");
+        let editor = RichTextEditor::open(&source, window, cx).expect("editor opens");
         let details = cx.new(|cx| ReferenceDetails::new(state.clone(), cx));
         let editor_subscription = cx.subscribe_in(
             &editor,
@@ -256,12 +293,19 @@ fn editor_host_with_source<'a>(
                         source,
                         restore_focus: true,
                     } => {
+                        host.clear_tracked_reference(cx);
                         host.restore_focus(source.clone(), window, cx);
                     }
                     ReferenceDetailsEvent::Dismissed {
                         restore_focus: false,
                         ..
-                    } => {}
+                    } => {
+                        host.clear_tracked_reference(cx);
+                    }
+                    ReferenceDetailsEvent::AnchorLost { source } => {
+                        host.clear_tracked_reference(cx);
+                        host.restore_focus_without_reveal(source.clone(), window, cx);
+                    }
                     _ => {}
                 }
             },
@@ -424,21 +468,16 @@ fn editing_the_second_identical_reference_keeps_the_picker_and_edit_on_it(cx: &m
     let runtime = start_runtime();
     let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
     let (state, _directory) = prepare_project(cx, &runtime, &harness);
-    let (host, window) = editor_host_with_source(state, "甲 @{linxiao} 乙 @{linxiao} 丙\n", cx);
+    let (host, window) =
+        editor_host_with_source(state, "甲 @{linxiao} 乙 @{linxiao} 丙\n".to_string(), cx);
     let editor = host.read_with(window, |host, _| host.editor.clone());
     draw(window);
     let bounds = rightmost_chip_bounds(window, "Entity 林霄");
     window.simulate_click(bounds.center(), Modifiers::default());
     window.run_until_parked();
     draw(window);
-    let anchor = host.read_with(window, |host, cx| {
-        host.details.read(cx).state().map(|state| state.anchor())
-    });
-    let anchor = anchor.expect("picker open");
-    assert!(
-        anchor.x >= bounds.left() && anchor.x <= bounds.right(),
-        "{anchor:?} outside {bounds:?}"
-    );
+    assert!(host.read_with(window, |host, cx| host.details.read(cx).state().is_some()));
+    assert_overlay_sits_below_chip(window, bounds);
     window.update(|window, cx| {
         window.click("reference-details-panel-choice-variant-linxiao/elder", cx);
     });
@@ -447,6 +486,173 @@ fn editing_the_second_identical_reference_keeps_the_picker_and_edit_on_it(cx: &m
         editor_source(window, &editor),
         "甲 @{linxiao} 乙 @{linxiao/elder} 丙\n"
     );
+    runtime.block_on(harness.shutdown()).expect("test shutdown");
+}
+
+#[gpui_kit::test]
+fn scrolling_under_the_open_picker_keeps_it_on_the_chip_and_closes_when_it_leaves_view(
+    cx: &mut TestAppContext,
+) {
+    let runtime = start_runtime();
+    let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+    let (state, _directory) = prepare_project(cx, &runtime, &harness);
+    let mut source = String::new();
+    for index in 0..6 {
+        source.push_str(&format!("开头{index}。\n\n"));
+    }
+    source.push_str("甲 @{linxiao} 乙\n\n");
+    for index in 0..80 {
+        source.push_str(&format!("第{index}段。\n\n"));
+    }
+    let (host, window) = editor_host_with_source(state, source, cx);
+    draw(window);
+    let bounds = chip_bounds(window, "Entity 林霄");
+    window.simulate_click(bounds.center(), Modifiers::default());
+    window.run_until_parked();
+    draw(window);
+    let before = assert_overlay_sits_below_chip(window, bounds);
+    window.update(|window, cx| {
+        window.scroll(
+            "rich-text-editor",
+            ScrollDelta::Pixels(point(px(0.), px(-40.))),
+            cx,
+        );
+    });
+    window.run_until_parked();
+    let scrolled = chip_bounds(window, "Entity 林霄");
+    let after = details_bounds(window);
+    assert!(
+        after.top() < before.top(),
+        "{after:?} should follow the scrolled chip from {before:?}"
+    );
+    assert_overlay_sits_below_chip(window, scrolled);
+    window.update(|window, cx| {
+        window.scroll(
+            "rich-text-editor",
+            ScrollDelta::Pixels(point(px(0.), px(-4000.))),
+            cx,
+        );
+    });
+    window.run_until_parked();
+    draw(window);
+    window.update(|window, cx| {
+        assert!(host.read(cx).details.read(cx).state().is_none());
+        assert!(
+            host.read(cx)
+                .editor
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window)
+        );
+        assert_eq!(
+            host.read(cx).editor.read(cx).selected_source_text(),
+            "@{linxiao}"
+        );
+        assert!(
+            snapshots(window)
+                .into_iter()
+                .filter(|snapshot| snapshot.label() == Some("Entity 林霄"))
+                .all(|snapshot| !snapshot.visible()),
+            "closing the picker must not scroll the chip back into view"
+        );
+    });
+    runtime.block_on(harness.shutdown()).expect("test shutdown");
+}
+
+#[gpui_kit::test]
+fn resizing_under_the_open_picker_keeps_it_inside_the_window(cx: &mut TestAppContext) {
+    let runtime = start_runtime();
+    let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+    let (state, _directory) = prepare_project(cx, &runtime, &harness);
+    let (host, window) = editor_host(state, cx);
+    draw(window);
+    let bounds = chip_bounds(window, "Entity 林霄");
+    window.simulate_click(bounds.center(), Modifiers::default());
+    window.run_until_parked();
+    draw(window);
+    assert_overlay_sits_below_chip(window, bounds);
+    window.simulate_resize(size(px(360.), px(700.)));
+    window.update(|window, cx| window.render_frame(cx));
+    window.run_until_parked();
+    let chip = chip_bounds(window, "Entity 林霄");
+    let overlay = details_bounds(window);
+    assert!(host.read_with(window, |host, cx| host.details.read(cx).state().is_some()));
+    assert!(
+        overlay.left() >= px(8.) - px(0.5) && overlay.right() <= px(360.) - px(8.) + px(0.5),
+        "{overlay:?} should stay inside the resized window"
+    );
+    assert!(
+        overlay.top() >= chip.bottom() - px(1.),
+        "{overlay:?} should stay below the resized chip {chip:?}"
+    );
+    runtime.block_on(harness.shutdown()).expect("test shutdown");
+}
+
+#[gpui_kit::test]
+fn a_picker_without_room_below_flips_above_the_chip(cx: &mut TestAppContext) {
+    let runtime = start_runtime();
+    let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+    let (state, _directory) = prepare_project(cx, &runtime, &harness);
+    let mut source = String::new();
+    for index in 0..10 {
+        source.push_str(&format!("开头{index}。\n\n"));
+    }
+    source.push_str("甲 @{linxiao} 乙\n\n");
+    for index in 0..10 {
+        source.push_str(&format!("结尾{index}。\n\n"));
+    }
+    let (host, window) = editor_host_with_source(state, source, cx);
+    draw(window);
+    let bounds = chip_bounds(window, "Entity 林霄");
+    window.simulate_click(bounds.center(), Modifiers::default());
+    window.run_until_parked();
+    draw(window);
+    window.simulate_resize(size(px(800.), px(500.)));
+    window.update(|window, cx| window.render_frame(cx));
+    window.run_until_parked();
+    let overlay = details_bounds(window);
+    let chip = chip_bounds(window, "Entity 林霄");
+    assert!(host.read_with(window, |host, cx| host.details.read(cx).state().is_some()));
+    assert!(
+        overlay.bottom() <= chip.top() + px(1.),
+        "{overlay:?} should flip above the chip {chip:?}"
+    );
+    runtime.block_on(harness.shutdown()).expect("test shutdown");
+}
+
+#[gpui_kit::test]
+fn removing_the_reference_closes_the_picker_and_returns_focus(cx: &mut TestAppContext) {
+    let runtime = start_runtime();
+    let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+    let (state, _directory) = prepare_project(cx, &runtime, &harness);
+    let (host, window) = editor_host(state, cx);
+    draw(window);
+    let bounds = chip_bounds(window, "Entity 林霄");
+    window.simulate_click(bounds.center(), Modifiers::default());
+    window.run_until_parked();
+    draw(window);
+    assert!(host.read_with(window, |host, cx| host.details.read(cx).state().is_some()));
+    window.update(|window, cx| {
+        host.update(cx, |host, cx| {
+            host.editor.update(cx, |editor, cx| {
+                editor
+                    .set_source_text("没有引用了\n", window, cx)
+                    .expect("source replaced");
+            });
+        });
+    });
+    window.run_until_parked();
+    draw(window);
+    window.update(|window, cx| {
+        assert!(host.read(cx).details.read(cx).state().is_none());
+        assert!(
+            host.read(cx)
+                .editor
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window)
+        );
+    });
     runtime.block_on(harness.shutdown()).expect("test shutdown");
 }
 

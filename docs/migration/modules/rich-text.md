@@ -73,6 +73,18 @@ impl RichTextEditor {
     pub fn replace_current(&mut self, query: &str, replacement: &str, case_sensitive: bool, cx: &mut Context<Self>) -> Result<SearchSummary, EditError>;
     pub fn replace_all(&mut self, query: &str, replacement: &str, case_sensitive: bool, cx: &mut Context<Self>) -> Result<usize, EditError>;
     pub fn provide_image(&mut self, source: &str, image: std::sync::Arc<Image>, cx: &mut Context<Self>);
+    pub fn reference_bounds(&self, source: &str) -> Option<Bounds<Pixels>>;
+    pub fn reference_bounds_at_selection(&self) -> Option<Bounds<Pixels>>;
+    pub fn track_reference(&mut self, source: &str) -> Option<ReferenceBounds>;
+    pub fn clear_tracked_reference(&mut self);
+    pub fn focus_reference(&mut self, source: &str, window: &mut Window, cx: &mut Context<Self>) -> bool;
+    pub fn focus_reference_without_reveal(&mut self, source: &str, window: &mut Window, cx: &mut Context<Self>) -> bool;
+}
+
+#[non_exhaustive]
+pub struct ReferenceBounds { }
+impl ReferenceBounds {
+    pub fn get(&self) -> Option<Bounds<Pixels>>;
 }
 
 #[non_exhaustive]
@@ -126,6 +138,8 @@ pub struct SearchSummary { pub matches: usize, pub current: Option<usize> }
 `open` returns `UnsupportedStructure` when the editor encounters a structure it cannot edit faithfully, and the host then uses the source editor. `Changed` means an edit change has been committed; `edited_source` provides only the result of a successfully finished edit and is empty when the edit has been reverted to the original content. The read-only state preserves selection, browsing and copying.
 
 `has_opaque_blocks` is true when the document contains read-only verbatim blocks, and the host uses it to prompt that source can be switched to. `execute` is the command entry shared by the toolbar, menus and shortcuts; a `Table` command applies to the table at the cursor. Find and replace are driven by the host. The search covers displayed text by default and can be switched to source text. Replacement skips reference ranges and reports the number skipped; the remaining replacements enter the undo stack as a single edit command. `provide_image` returns an image authorized by the host to the control, and `source` matches the address carried by `ImageRequested`.
+
+`reference_bounds` and `reference_bounds_at_selection` report the on-screen rectangle of a decorated reference from the last prepaint, in window pixels. `track_reference` selects one occurrence as the live anchor for an open overlay and returns a `ReferenceBounds` handle; during every prepaint the editor writes the occurrence's current bounds into that handle, or `None` when the occurrence no longer exists or no part of it intersects the editor's visible area. The tracking lookup only runs while a handle is tracked, so a closed overlay costs nothing per frame. `clear_tracked_reference` stops the updates when the overlay closes. `focus_reference` restores the selection and scrolls it into view; `focus_reference_without_reveal` restores the selection and focus without moving the scroll position, for an overlay that closed because its chip left the viewport.
 
 ### Required ports
 

@@ -24,11 +24,11 @@ use crate::design::media::frame::{MediaFit, MediaFrame, MediaItem, MediaSource, 
 use crate::design::toast::Toast;
 use crate::design::{
     EmptyState, EmptyStateVariant, Field, HoldToConfirmButton, InlineAlert, MentionAcceptance,
-    MentionPicker, MentionState, ReferenceDetails, ReferenceDetailsEvent, ScrollRegion,
-    SearchField, StatusBadge, StatusTone, Surface, SurfaceVariant, action_button, apply_mention,
-    apply_reference_edit, check_menu_item, diagnostic_message, icon_button, input_style,
-    reference_addresses, reference_at_offset, reference_catalog_for, tab_style, textarea_style,
-    typography,
+    MentionPicker, MentionState, ReferenceAnchor, ReferenceDetails, ReferenceDetailsEvent,
+    ScrollRegion, SearchField, StatusBadge, StatusTone, Surface, SurfaceVariant, action_button,
+    apply_mention, apply_reference_edit, check_menu_item, diagnostic_message, icon_button,
+    input_style, reference_addresses, reference_at_offset, reference_catalog_for, tab_style,
+    textarea_style, typography,
 };
 use crate::state::{AppState, ErrorCenter};
 use crate::workspace::pose_studio::PoseStudioPanel;
@@ -202,12 +202,19 @@ impl SemanticInspector {
                     source,
                     restore_focus: true,
                 } => {
+                    inspector.clear_tracked_reference(cx);
                     inspector.restore_reference_focus(source.clone(), window, cx);
                 }
                 ReferenceDetailsEvent::Dismissed {
                     restore_focus: false,
                     ..
-                } => {}
+                } => {
+                    inspector.clear_tracked_reference(cx);
+                }
+                ReferenceDetailsEvent::AnchorLost { source } => {
+                    inspector.clear_tracked_reference(cx);
+                    inspector.restore_reference_focus_without_reveal(source.clone(), window, cx);
+                }
             },
         );
         let name_input = cx.new(|cx| {
@@ -3101,8 +3108,7 @@ impl SemanticInspector {
         let node_changed = self.generation_node.as_deref() != Some(address);
         if node_changed {
             self.prompt_mention.clear();
-            self.reference_details
-                .update(cx, |details, cx| details.close(cx));
+            self.close_reference_details(cx);
             self.generation_preview = None;
             self.incompatible_params.clear();
             self.generation_error = None;
@@ -3669,13 +3675,11 @@ impl SemanticInspector {
         if editor.read(cx).is_composing() {
             return;
         }
-        let anchor = editor
-            .read(cx)
-            .reference_anchor_at_selection()
-            .or_else(|| editor.read(cx).reference_anchor(&source))
-            .unwrap_or_else(|| point(px(16.), px(16.)));
+        let Some(anchor) = editor.update(cx, |editor, _| editor.track_reference(&source)) else {
+            return;
+        };
         self.reference_details.update(cx, |details, cx| {
-            details.open(source, anchor, window, cx);
+            details.open(source, ReferenceAnchor::tracking(anchor), window, cx);
         });
     }
 
@@ -3720,13 +3724,16 @@ impl SemanticInspector {
             }
         }
         self.refresh_generation_references(cx);
-        let anchor = editor
-            .read(cx)
-            .reference_anchor_at_selection()
-            .or_else(|| editor.read(cx).reference_anchor(&replacement));
-        self.reference_details.update(cx, |details, cx| {
-            details.retarget(replacement, anchor, cx);
-        });
+        let anchor = editor.update(cx, |editor, _| editor.track_reference(&replacement));
+        match anchor {
+            Some(anchor) => self.reference_details.update(cx, |details, cx| {
+                details.retarget(replacement, Some(ReferenceAnchor::tracking(anchor)), cx);
+            }),
+            None => {
+                self.close_reference_details(cx);
+                self.restore_reference_focus_without_reveal(replacement, window, cx);
+            }
+        }
     }
 
     fn jump_from_details(&mut self, source: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -3738,8 +3745,7 @@ impl SemanticInspector {
             return;
         }
         self.apply_generation_edits(window, cx);
-        self.reference_details
-            .update(cx, |details, cx| details.close(cx));
+        self.close_reference_details(cx);
         self.restore_reference_focus(source.clone(), window, cx);
         cx.emit(SemanticInspectorEvent::JumpToReference { source });
     }
@@ -3756,6 +3762,35 @@ impl SemanticInspector {
         editor.update(cx, |editor, cx| {
             editor.focus_reference(&source, window, cx);
         });
+    }
+
+    fn restore_reference_focus_without_reveal(
+        &mut self,
+        source: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(editor) = self.prompt_editor.clone() else {
+            return;
+        };
+        editor.update(cx, |editor, cx| {
+            if !editor.focus_reference_without_reveal(&source, window, cx) {
+                editor.focus(window, cx);
+            }
+        });
+    }
+
+    fn clear_tracked_reference(&mut self, cx: &mut Context<Self>) {
+        let Some(editor) = self.prompt_editor.clone() else {
+            return;
+        };
+        editor.update(cx, |editor, _| editor.clear_tracked_reference());
+    }
+
+    fn close_reference_details(&mut self, cx: &mut Context<Self>) {
+        self.clear_tracked_reference(cx);
+        self.reference_details
+            .update(cx, |details, cx| details.close(cx));
     }
 
     fn handle_prompt_key(

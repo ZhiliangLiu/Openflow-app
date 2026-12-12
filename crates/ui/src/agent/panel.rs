@@ -21,9 +21,9 @@ use crate::design::brand::BrandBackdrop;
 use crate::design::icons::{Concept, concept, status};
 use crate::design::media::cache::{ThumbnailCache, ThumbnailRequest};
 use crate::design::{
-    AppMenu, AppMenuItem, Disclosure, InlineAlert, ReferenceDetails, ReferenceDetailsEvent,
-    StageProgress, StatusTone, Surface, SurfaceVariant, action_button, apply_reference_edit,
-    diagnostic_message, icon_button, reference_chips, typography,
+    AppMenu, AppMenuItem, Disclosure, InlineAlert, ReferenceAnchor, ReferenceDetails,
+    ReferenceDetailsEvent, StageProgress, StatusTone, Surface, SurfaceVariant, action_button,
+    apply_reference_edit, diagnostic_message, icon_button, reference_chips, typography,
 };
 use crate::i18n::localize_error;
 use crate::perf::WorkloadCounters;
@@ -178,12 +178,19 @@ impl AgentPanel {
                     source,
                     restore_focus: true,
                 } => {
+                    panel.clear_tracked_reference(cx);
                     panel.restore_reference_focus(source.clone(), window, cx);
                 }
                 ReferenceDetailsEvent::Dismissed {
                     restore_focus: false,
                     ..
-                } => {}
+                } => {
+                    panel.clear_tracked_reference(cx);
+                }
+                ReferenceDetailsEvent::AnchorLost { source } => {
+                    panel.clear_tracked_reference(cx);
+                    panel.restore_reference_focus_without_reveal(source.clone(), window, cx);
+                }
             },
         );
         panel._subscriptions.push(details_subscription);
@@ -480,13 +487,11 @@ impl AgentPanel {
         if editor.read(cx).is_composing() {
             return;
         }
-        let anchor = editor
-            .read(cx)
-            .reference_anchor_at_selection()
-            .or_else(|| editor.read(cx).reference_anchor(&source))
-            .unwrap_or_else(|| point(px(16.), px(16.)));
+        let Some(anchor) = editor.update(cx, |editor, _| editor.track_reference(&source)) else {
+            return;
+        };
         self.reference_details.update(cx, |details, cx| {
-            details.open(source, anchor, window, cx);
+            details.open(source, ReferenceAnchor::tracking(anchor), window, cx);
         });
     }
 
@@ -529,18 +534,20 @@ impl AgentPanel {
         }
         self.composer
             .update(cx, |composer, cx| composer.refresh_references(cx));
-        let anchor = editor
-            .read(cx)
-            .reference_anchor_at_selection()
-            .or_else(|| editor.read(cx).reference_anchor(&replacement));
-        self.reference_details.update(cx, |details, cx| {
-            details.retarget(replacement, anchor, cx);
-        });
+        let anchor = editor.update(cx, |editor, _| editor.track_reference(&replacement));
+        match anchor {
+            Some(anchor) => self.reference_details.update(cx, |details, cx| {
+                details.retarget(replacement, Some(ReferenceAnchor::tracking(anchor)), cx);
+            }),
+            None => {
+                self.close_reference_details(cx);
+                self.restore_reference_focus_without_reveal(replacement, window, cx);
+            }
+        }
     }
 
     fn jump_from_details(&mut self, source: String, window: &mut Window, cx: &mut Context<Self>) {
-        self.reference_details
-            .update(cx, |details, cx| details.close(cx));
+        self.close_reference_details(cx);
         self.restore_reference_focus(source.clone(), window, cx);
         cx.emit(LocateReference(source));
     }
@@ -557,6 +564,35 @@ impl AgentPanel {
         editor.update(cx, |editor, cx| {
             editor.focus_reference(&source, window, cx);
         });
+    }
+
+    fn restore_reference_focus_without_reveal(
+        &mut self,
+        source: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(editor) = self.composer.read(cx).input().cloned() else {
+            return;
+        };
+        editor.update(cx, |editor, cx| {
+            if !editor.focus_reference_without_reveal(&source, window, cx) {
+                editor.focus(window, cx);
+            }
+        });
+    }
+
+    fn clear_tracked_reference(&mut self, cx: &mut Context<Self>) {
+        let Some(editor) = self.composer.read(cx).input().cloned() else {
+            return;
+        };
+        editor.update(cx, |editor, _| editor.clear_tracked_reference());
+    }
+
+    fn close_reference_details(&mut self, cx: &mut Context<Self>) {
+        self.clear_tracked_reference(cx);
+        self.reference_details
+            .update(cx, |details, cx| details.close(cx));
     }
 
     fn send(

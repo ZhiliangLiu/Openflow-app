@@ -6,10 +6,11 @@ use gpui_kit::component::tag::Tag;
 use gpui_kit::component::{Icon, Selectable as _, Sizable as _, Size};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    Anchor, App, Context, ElementId, EventEmitter, FocusHandle, InteractiveElement as _,
-    IntoElement, KeyDownEvent, ParentElement as _, Pixels, Point, Render, RenderOnce, Role,
-    SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
-    anchored, deferred, div, px, relative,
+    AnyElement, App, Bounds, Context, Display, Element, ElementId, EventEmitter, FocusHandle,
+    GlobalElementId, InspectorElementId, InteractiveElement as _, IntoElement, KeyDownEvent,
+    LayoutId, ParentElement, Pixels, Point, Position, Render, RenderOnce, Role, SharedString,
+    StatefulInteractiveElement as _, Style, Styled as _, TestSupportExt as _, Window, deferred,
+    div, point, px, relative, size,
 };
 use project_model::{
     CompletionQuery, Diagnostic, ResolvedTarget, SelectorValue, SemanticSnapshot, SymbolCategory,
@@ -220,14 +221,75 @@ impl ReferenceEditCursor {
 
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
+pub struct ReferenceAnchor {
+    placement: ReferenceAnchorPlacement,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum ReferenceAnchorPlacement {
+    Point(Point<Pixels>),
+    Tracked(rich_text::ReferenceBounds),
+}
+
+impl ReferenceAnchor {
+    pub fn at(point: Point<Pixels>) -> Self {
+        Self {
+            placement: ReferenceAnchorPlacement::Point(point),
+        }
+    }
+
+    pub fn tracking(bounds: rich_text::ReferenceBounds) -> Self {
+        Self {
+            placement: ReferenceAnchorPlacement::Tracked(bounds),
+        }
+    }
+
+    pub fn bounds(&self) -> Option<Bounds<Pixels>> {
+        match &self.placement {
+            ReferenceAnchorPlacement::Point(point) => {
+                Some(Bounds::new(*point, size(px(0.), px(0.))))
+            }
+            ReferenceAnchorPlacement::Tracked(bounds) => bounds.get(),
+        }
+    }
+
+    fn follows_painted_bounds(&self) -> bool {
+        match &self.placement {
+            ReferenceAnchorPlacement::Point(_) => false,
+            ReferenceAnchorPlacement::Tracked(_) => true,
+        }
+    }
+
+    fn tracked(&self) -> Option<&rich_text::ReferenceBounds> {
+        match &self.placement {
+            ReferenceAnchorPlacement::Point(_) => None,
+            ReferenceAnchorPlacement::Tracked(bounds) => Some(bounds),
+        }
+    }
+}
+
+impl From<Point<Pixels>> for ReferenceAnchor {
+    fn from(point: Point<Pixels>) -> Self {
+        Self::at(point)
+    }
+}
+
+impl From<rich_text::ReferenceBounds> for ReferenceAnchor {
+    fn from(bounds: rich_text::ReferenceBounds) -> Self {
+        Self::tracking(bounds)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct ReferenceDetailsState {
     source: String,
-    anchor: Point<Pixels>,
+    anchor: ReferenceAnchor,
     cursor: ReferenceEditCursor,
 }
 
 impl ReferenceDetailsState {
-    pub fn new(source: impl Into<String>, anchor: Point<Pixels>) -> Self {
+    pub fn new(source: impl Into<String>, anchor: ReferenceAnchor) -> Self {
         Self {
             source: source.into(),
             anchor,
@@ -239,8 +301,8 @@ impl ReferenceDetailsState {
         &self.source
     }
 
-    pub fn anchor(&self) -> Point<Pixels> {
-        self.anchor
+    pub fn anchor(&self) -> &ReferenceAnchor {
+        &self.anchor
     }
 
     pub fn active_field(&self) -> Option<ReferenceEditField> {
@@ -559,6 +621,7 @@ pub enum ReferenceDetailsEvent {
     Jump { source: String },
     Edit { source: String, replacement: String },
     Dismissed { source: String, restore_focus: bool },
+    AnchorLost { source: String },
 }
 
 pub struct ReferenceDetails {
@@ -582,7 +645,7 @@ impl ReferenceDetails {
     pub fn open(
         &mut self,
         source: impl Into<String>,
-        anchor: Point<Pixels>,
+        anchor: impl Into<ReferenceAnchor>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -591,7 +654,7 @@ impl ReferenceDetails {
             .options_for(&source, cx)
             .map(|options| initial_cursor(&options))
             .unwrap_or_default();
-        self.state = Some(ReferenceDetailsState::new(source, anchor).with_cursor(cursor));
+        self.state = Some(ReferenceDetailsState::new(source, anchor.into()).with_cursor(cursor));
         self.focus_handle.focus(window, cx);
         cx.notify();
     }
@@ -599,7 +662,7 @@ impl ReferenceDetails {
     pub fn retarget(
         &mut self,
         source: impl Into<String>,
-        anchor: Option<Point<Pixels>>,
+        anchor: Option<ReferenceAnchor>,
         cx: &mut Context<Self>,
     ) {
         let Some((source, cursor)) = self.state.as_mut().map(|state| {
@@ -660,6 +723,19 @@ impl ReferenceDetails {
             source: state.source,
             restore_focus,
         });
+        cx.notify();
+    }
+
+    fn anchor_lost(&mut self, expected: &rich_text::ReferenceBounds, cx: &mut Context<Self>) {
+        let Some(state) = self.state.as_ref() else {
+            return;
+        };
+        if state.anchor.tracked() != Some(expected) || expected.get().is_some() {
+            return;
+        }
+        let source = state.source.clone();
+        self.state = None;
+        cx.emit(ReferenceDetailsEvent::AnchorLost { source });
         cx.notify();
     }
 
@@ -825,16 +901,27 @@ impl EventEmitter<ReferenceDetailsEvent> for ReferenceDetails {}
 
 impl Render for ReferenceDetails {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let Some(state) = self.state.as_ref() else {
+        let Some((cursor, anchor)) = self
+            .state
+            .as_ref()
+            .map(|state| (state.cursor(), state.anchor().clone()))
+        else {
             return div().into_any_element();
         };
         let Some(content) = self.content(cx) else {
             return div().into_any_element();
         };
         let options = self.edit_options(cx);
-        let cursor = state.cursor();
-        let anchor = state.anchor();
         let focus_handle = self.focus_handle.clone();
+        let gap = cx.global::<AppTheme>().style.space.control_gap;
+        let on_missing = anchor.tracked().cloned().map(|tracked| {
+            let details = cx.entity().downgrade();
+            Rc::new(move |cx: &mut App| {
+                if let Some(details) = details.upgrade() {
+                    details.update(cx, |details, cx| details.anchor_lost(&tracked, cx));
+                }
+            }) as Rc<dyn Fn(&mut App)>
+        });
         let jump_button = content.is_jumpable().then(|| {
             let details = cx.entity().downgrade();
             Rc::new(move |_: &mut Window, cx: &mut App| {
@@ -892,11 +979,8 @@ impl Render for ReferenceDetails {
             None => panel,
         };
         deferred(
-            anchored()
-                .anchor(Anchor::TopLeft)
-                .position(anchor)
-                .snap_to_window_with_margin(px(8.))
-                .child(
+            AttachedOverlay::new(anchor, on_missing, px(8.), gap).child(
+                div().id("reference-details-surface").test_support().child(
                     div()
                         .id("reference-details")
                         .role(Role::Dialog)
@@ -912,8 +996,147 @@ impl Render for ReferenceDetails {
                         })
                         .child(panel),
                 ),
+            ),
         )
         .into_any_element()
+    }
+}
+
+type MissingAnchorHandler = dyn Fn(&mut App);
+
+struct AttachedOverlay {
+    anchor: ReferenceAnchor,
+    on_missing: Option<Rc<MissingAnchorHandler>>,
+    margin: Pixels,
+    gap: Pixels,
+    children: Vec<AnyElement>,
+}
+
+impl AttachedOverlay {
+    fn new(
+        anchor: ReferenceAnchor,
+        on_missing: Option<Rc<MissingAnchorHandler>>,
+        margin: Pixels,
+        gap: Pixels,
+    ) -> Self {
+        Self {
+            anchor,
+            on_missing,
+            margin,
+            gap,
+            children: Vec::new(),
+        }
+    }
+}
+
+impl ParentElement for AttachedOverlay {
+    fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
+        self.children.extend(elements);
+    }
+}
+
+impl Element for AttachedOverlay {
+    type RequestLayoutState = Vec<LayoutId>;
+    type PrepaintState = bool;
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        let child_layout_ids = self
+            .children
+            .iter_mut()
+            .map(|child| child.request_layout(window, cx))
+            .collect::<Vec<_>>();
+        let style = Style {
+            position: Position::Absolute,
+            display: Display::Flex,
+            ..Style::default()
+        };
+        let layout_id = window.request_layout(style, child_layout_ids.iter().copied(), cx);
+        (layout_id, child_layout_ids)
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        child_layout_ids: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        let Some(target) = self.anchor.bounds() else {
+            if let Some(on_missing) = self.on_missing.clone() {
+                window.defer(cx, move |_, cx| (on_missing)(cx));
+            }
+            return false;
+        };
+        let Some(children_bounds) = child_layout_ids
+            .iter()
+            .map(|layout_id| window.layout_bounds(*layout_id))
+            .reduce(|combined, bounds| combined.union(&bounds))
+        else {
+            return false;
+        };
+        let viewport = window.viewport_size();
+        let inset = window.client_inset().unwrap_or(px(0.));
+        let margin = self.margin + inset;
+        let size = children_bounds.size;
+        let follows_chip = self.anchor.follows_painted_bounds();
+        let mut origin = if follows_chip {
+            point(target.left(), target.bottom() + self.gap)
+        } else {
+            target.origin
+        };
+        if follows_chip {
+            let below_fits = origin.y + size.height <= viewport.height - margin;
+            let above = target.top() - self.gap - size.height;
+            if !below_fits && above >= margin {
+                origin.y = above;
+            }
+        }
+        let max_x = (viewport.width - margin - size.width).max(margin);
+        let max_y = (viewport.height - margin - size.height).max(margin);
+        origin.x = origin.x.clamp(margin, max_x);
+        origin.y = origin.y.clamp(margin, max_y);
+        let offset = origin - bounds.origin;
+        let offset = point(offset.x.round(), offset.y.round());
+        window.with_element_offset(offset, |window| {
+            for child in &mut self.children {
+                child.prepaint(window, cx);
+            }
+        });
+        true
+    }
+
+    fn paint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        _bounds: Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        painted: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if !*painted {
+            return;
+        }
+        for child in &mut self.children {
+            child.paint(window, cx);
+        }
     }
 }
 

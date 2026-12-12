@@ -67,9 +67,9 @@ pub use menu::{AppMenu, AppMenuItem};
 pub use overlay_panel::OverlayPanel;
 pub use page::{FloatingToolbar, PageScaffold, PageWidth, SectionHeader, ToolbarSeparator};
 pub use reference_details::{
-    ReferenceDetails, ReferenceDetailsContent, ReferenceDetailsEvent, ReferenceDetailsPanel,
-    ReferenceDetailsState, ReferenceEditChoice, ReferenceEditCursor, ReferenceEditField,
-    ReferenceEditOptions,
+    ReferenceAnchor, ReferenceDetails, ReferenceDetailsContent, ReferenceDetailsEvent,
+    ReferenceDetailsPanel, ReferenceDetailsState, ReferenceEditChoice, ReferenceEditCursor,
+    ReferenceEditField, ReferenceEditOptions,
 };
 pub use row::Row;
 pub use scroll_region::ScrollRegion;
