@@ -10,7 +10,10 @@ use app::{
 };
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AppContext as _, Entity, SharedString, TestAppContext, px, size};
-use project_model::{RecipeNodeTemplate, RecipeParamKind, RecipeParamSpec, SubgraphRecipe};
+use project_model::{
+    BudgetPolicy, MatrixAxis, MatrixShootSpec, ProjectBudgetLedger, RecipeNodeTemplate,
+    RecipeParamKind, RecipeParamSpec, SubgraphRecipe,
+};
 use theme::{ThemePreference, ThemeRegistry};
 
 use ui::canvas::nodes::semantic::SemanticCanvasActions;
@@ -268,8 +271,9 @@ fn creative_drawers_load_selected_node_candidates_and_script_context(cx: &mut Te
             shell.open_creative_drawer(CreativeStudioDrawer::RoughCutStrip, window, cx);
         });
         window.draw(cx).clear(cx);
+        window.draw(cx).clear(cx);
     });
-    window.update(|_, cx| {
+    window.update(|window, cx| {
         let state = shell.read(cx).creative_studio_state(cx);
         assert_eq!(state.active_drawer, CreativeStudioDrawer::RoughCutStrip);
         let rough_cut = state.rough_cut.as_ref().expect("rough cut");
@@ -277,6 +281,29 @@ fn creative_drawers_load_selected_node_candidates_and_script_context(cx: &mut Te
             rough_cut.shots.iter().any(|shot| shot.node_id == "poster"),
             "the selected node appears in the rough cut"
         );
+        assert!(window.try_find("studio-drawer-close").is_some());
+        assert!(window.try_find("creative-studio-overlay-close").is_none());
+        assert!(window.try_find("rough-cut-summary").is_some());
+        assert!(window.try_find("rough-cut-export-bar").is_some());
+        assert!(window.try_find("rough-cut-export-menu").is_some());
+        assert!(window.try_find("render-rough-cut-mp4").is_some());
+        assert!(window.try_find("export-otio").is_none());
+        assert!(window.try_find("export-fcpxml").is_none());
+        assert!(window.try_find("export-capcut").is_none());
+        assert_eq!(window.find("studio-nav-rough-cut").checked(), Some(true));
+        assert_eq!(window.find("studio-nav-matrix").checked(), Some(false));
+        for id in [
+            "studio-nav-rough-cut",
+            "studio-nav-lightbox",
+            "studio-nav-matrix",
+            "studio-nav-contact-sheet",
+            "studio-nav-audio-first",
+            "studio-nav-staleness",
+            "studio-nav-recipes",
+            "studio-nav-script-sync",
+        ] {
+            assert!(window.try_find(id).is_some(), "missing drawer nav {id}");
+        }
     });
 
     window.update(|window, cx| {
@@ -414,6 +441,16 @@ fn lightbox_waits_for_app_confirmation_before_marking_a_take_adopted(cx: &mut Te
                 })
         })
     });
+    window.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        assert!(window.try_find("lightbox-shortcuts").is_some());
+        assert!(
+            window
+                .try_find(SharedString::from(format!("lightbox-adopt-{take_id}")))
+                .is_none(),
+            "an adopted take does not offer another adoption"
+        );
+    });
     runtime.block_on(harness.shutdown()).expect("test shutdown");
 }
 
@@ -544,5 +581,92 @@ fn recipe_parameters_gate_instantiation_and_nodes_mount_at_draft_coordinates(
             .block_on(handle.read_project_file(&keyframe))
             .is_ok()
     );
+    runtime.block_on(harness.shutdown()).expect("test shutdown");
+}
+
+#[gpui_kit::test]
+fn creative_studio_matrix_footer_tracks_selection_and_budget_blocking(
+    cx: &mut TestAppContext,
+) {
+    let runtime = start_runtime();
+    let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+    let handle = harness.handle();
+    let directory = tempfile::tempdir().expect("project directory");
+    create_project(&handle, &runtime, directory.path());
+    install_test_theme(cx);
+    let canvas_path = WorkspacePath::parse("canvases/main.json").expect("canvas path");
+    let (shell, window) = open_shell(&handle, &runtime, cx, &canvas_path);
+    let spec = MatrixShootSpec {
+        target_node: "poster".into(),
+        base_prompt: "rainy doorway".into(),
+        default_cost_cents: 100,
+        axes: vec![MatrixAxis::Seed {
+            label: "Seeds".into(),
+            seeds: vec![1, 2],
+        }],
+    };
+    window.update(|window, cx| {
+        let panel = shell.read(cx).creative_studio_panel().clone();
+        panel.update(cx, |panel, cx| {
+            panel.state_mut().budget_ledger = ProjectBudgetLedger {
+                policy: BudgetPolicy {
+                    per_run_soft_cap_cents: Some(150),
+                    project_soft_cap_cents: None,
+                    warn_threshold_percent: 80,
+                },
+                ..ProjectBudgetLedger::default()
+            };
+            panel
+                .state_mut()
+                .prepare_matrix_shoot(&spec)
+                .expect("matrix plan");
+            panel.open_drawer(CreativeStudioDrawer::MatrixShoot, cx);
+        });
+        window.draw(cx).clear(cx);
+        window.draw(cx).clear(cx);
+    });
+    window.update(|window, cx| {
+        assert!(window.try_find("studio-drawer-close").is_some());
+        assert!(window.try_find("creative-studio-overlay-close").is_none());
+        assert!(window.try_find("matrix-header").is_some());
+        assert!(window.try_find("matrix-footer").is_some());
+        assert!(window.try_find("matrix-select-all").is_some());
+        assert!(window.try_find("matrix-cell-0").is_some());
+        assert!(window.try_find("matrix-cell-1").is_some());
+        assert!(window.try_find("studio-matrix-budget").is_some());
+        assert_eq!(window.find("matrix-dispatch-run").disabled(), Some(true));
+        assert_eq!(window.find("matrix-cell-0").selected(), Some(true));
+        assert_eq!(window.find("studio-nav-matrix").checked(), Some(true));
+        let state = shell.read(cx).creative_studio_state(cx);
+        assert_eq!(state.selected_matrix_indices(), vec![0, 1]);
+        assert_eq!(state.selected_matrix_total_cents(), 200);
+    });
+    window.update(|window, cx| {
+        let panel = shell.read(cx).creative_studio_panel().clone();
+        panel.update(cx, |panel, cx| {
+            panel.state_mut().set_all_matrix_cells(false);
+            cx.notify();
+        });
+        window.draw(cx).clear(cx);
+    });
+    window.update(|window, cx| {
+        assert_eq!(window.find("matrix-dispatch-run").disabled(), Some(true));
+        assert_eq!(window.find("matrix-cell-0").selected(), Some(false));
+        assert_eq!(window.find("matrix-select-all").checked(), Some(false));
+        assert!(shell.read(cx).creative_studio_state(cx).matrix_selection_is_empty());
+    });
+    window.update(|window, cx| {
+        let panel = shell.read(cx).creative_studio_panel().clone();
+        panel.update(cx, |panel, cx| {
+            panel.state_mut().budget_ledger.policy.per_run_soft_cap_cents = Some(10_000);
+            panel.state_mut().set_all_matrix_cells(true);
+            cx.notify();
+        });
+        window.draw(cx).clear(cx);
+    });
+    window.update(|window, _| {
+        assert_eq!(window.find("matrix-dispatch-run").disabled(), Some(false));
+        assert_eq!(window.find("matrix-select-all").checked(), Some(true));
+    });
     runtime.block_on(harness.shutdown()).expect("test shutdown");
 }

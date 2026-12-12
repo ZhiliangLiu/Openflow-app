@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use app::{
     AssetType, AudioFirstPlan, BudgetedMatrixPlan, CandidateTake, CandidateTakePreview,
@@ -100,6 +100,8 @@ pub struct CreativeStudioState {
     pub lightbox: Option<TakeLightboxSession>,
     pub lightbox_loading: bool,
     pub matrix_plan: Option<BudgetedMatrixPlan>,
+    pub matrix_selected_cells: BTreeSet<usize>,
+    pub pin_to_fix_category: Option<AnnotationCategory>,
     pub contact_sheet: Option<EntityContactSheet>,
     pub audio_first: Option<AudioFirstPlan>,
     pub script_canvas_index: ScriptCanvasLinkIndex,
@@ -298,12 +300,87 @@ impl CreativeStudioState {
     ) -> Result<&BudgetedMatrixPlan, String> {
         let planned = CreativeWorkflowService::plan_matrix_shoot(spec, &self.budget_ledger)
             .map_err(|diag| diag.code().as_str().to_string())?;
+        self.matrix_selected_cells = planned
+            .plan
+            .cells
+            .iter()
+            .map(|cell| cell.index)
+            .collect();
         self.active_matrix_spec = Some(spec.clone());
         self.matrix_plan = Some(planned);
         self.active_drawer = CreativeStudioDrawer::MatrixShoot;
         self.matrix_plan
             .as_ref()
             .ok_or_else(|| "project_model.matrix.plan_missing".to_string())
+    }
+
+    pub fn selected_matrix_indices(&self) -> Vec<usize> {
+        let Some(planned) = self.matrix_plan.as_ref() else {
+            return Vec::new();
+        };
+        planned
+            .plan
+            .cells
+            .iter()
+            .filter(|cell| self.matrix_selected_cells.contains(&cell.index))
+            .map(|cell| cell.index)
+            .collect()
+    }
+
+    pub fn selected_matrix_total_cents(&self) -> u64 {
+        let Some(planned) = self.matrix_plan.as_ref() else {
+            return 0;
+        };
+        planned
+            .plan
+            .cells
+            .iter()
+            .filter(|cell| self.matrix_selected_cells.contains(&cell.index))
+            .map(|cell| cell.estimated_cost_cents)
+            .fold(0u64, u64::saturating_add)
+    }
+
+    pub fn matrix_selection_is_empty(&self) -> bool {
+        self.selected_matrix_indices().is_empty()
+    }
+
+    pub fn set_matrix_cell_selected(&mut self, index: usize, selected: bool) {
+        if !self
+            .matrix_plan
+            .as_ref()
+            .is_some_and(|planned| planned.plan.cells.iter().any(|cell| cell.index == index))
+        {
+            return;
+        }
+        if selected {
+            self.matrix_selected_cells.insert(index);
+        } else {
+            self.matrix_selected_cells.remove(&index);
+        }
+    }
+
+    pub fn toggle_matrix_cell(&mut self, index: usize) {
+        let selected = self.matrix_selected_cells.contains(&index);
+        self.set_matrix_cell_selected(index, !selected);
+    }
+
+    pub fn set_all_matrix_cells(&mut self, selected: bool) {
+        self.matrix_selected_cells.clear();
+        if !selected {
+            return;
+        }
+        if let Some(planned) = self.matrix_plan.as_ref() {
+            self.matrix_selected_cells
+                .extend(planned.plan.cells.iter().map(|cell| cell.index));
+        }
+    }
+
+    pub fn effective_cut_index(&self) -> Option<usize> {
+        let timeline = self.rough_cut.as_ref()?;
+        let selected = self
+            .selected_cut_index
+            .filter(|index| timeline.cut_points.iter().any(|cut| cut.cut_index == *index));
+        selected.or_else(|| timeline.cut_points.first().map(|cut| cut.cut_index))
     }
 
     pub fn sync_from_script_cursor(&mut self, doc_path: &str, byte_offset: usize) {
@@ -564,6 +641,7 @@ pub fn default_matrix_spec(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use project_model::SymbolId;
 
     fn lightbox_takes() -> Vec<LightboxTake> {
         vec![
@@ -759,5 +837,94 @@ mod tests {
         assert_eq!(media_asset_type("audio/line.wav"), AssetType::Audio);
         assert_eq!(media_asset_type("notes/brief.md"), AssetType::Document);
         assert_eq!(media_asset_type("results/unknown"), AssetType::Other);
+    }
+
+    fn matrix_spec(cost_cents: u64, seeds: Vec<u64>) -> MatrixShootSpec {
+        MatrixShootSpec {
+            target_node: "shot_01".into(),
+            base_prompt: "rainy doorway".into(),
+            default_cost_cents: cost_cents,
+            axes: vec![MatrixAxis::Seed {
+                label: "Seeds".into(),
+                seeds,
+            }],
+        }
+    }
+
+    #[test]
+    fn preparing_a_matrix_plan_selects_every_cell_and_a_new_plan_resets_selection() {
+        let mut studio = CreativeStudioState::new();
+        studio
+            .prepare_matrix_shoot(&matrix_spec(100, vec![1, 2, 3]))
+            .expect("matrix plan");
+        assert_eq!(studio.selected_matrix_indices(), vec![0, 1, 2]);
+        assert_eq!(studio.selected_matrix_total_cents(), 300);
+        assert!(!studio.matrix_selection_is_empty());
+
+        studio.set_matrix_cell_selected(1, false);
+        assert_eq!(studio.selected_matrix_indices(), vec![0, 2]);
+        assert_eq!(studio.selected_matrix_total_cents(), 200);
+
+        studio
+            .prepare_matrix_shoot(&matrix_spec(200, vec![4, 5]))
+            .expect("replacement matrix plan");
+        assert_eq!(studio.selected_matrix_indices(), vec![0, 1]);
+        assert_eq!(studio.selected_matrix_total_cents(), 400);
+    }
+
+    #[test]
+    fn matrix_selection_ignores_indices_missing_from_the_current_plan() {
+        let mut studio = CreativeStudioState::new();
+        studio
+            .prepare_matrix_shoot(&matrix_spec(100, vec![1, 2]))
+            .expect("matrix plan");
+        studio.matrix_selected_cells.insert(99);
+        studio.set_matrix_cell_selected(98, true);
+
+        assert_eq!(studio.selected_matrix_indices(), vec![0, 1]);
+        assert_eq!(studio.selected_matrix_total_cents(), 200);
+    }
+
+    #[test]
+    fn setting_all_matrix_cells_clears_and_restores_the_selection() {
+        let mut studio = CreativeStudioState::new();
+        studio
+            .prepare_matrix_shoot(&matrix_spec(100, vec![1, 2]))
+            .expect("matrix plan");
+        studio.set_all_matrix_cells(false);
+        assert!(studio.matrix_selection_is_empty());
+        assert_eq!(studio.selected_matrix_total_cents(), 0);
+
+        studio.set_all_matrix_cells(true);
+        assert_eq!(studio.selected_matrix_indices(), vec![0, 1]);
+        assert_eq!(studio.selected_matrix_total_cents(), 200);
+    }
+
+    #[test]
+    fn selected_matrix_total_uses_saturating_sum() {
+        let mut studio = CreativeStudioState::new();
+        studio
+            .prepare_matrix_shoot(&matrix_spec(u64::MAX, vec![1, 2]))
+            .expect("matrix plan");
+        assert_eq!(studio.selected_matrix_total_cents(), u64::MAX);
+    }
+
+    #[test]
+    fn refresh_rough_cut_selects_the_first_cut() {
+        let snapshot = SemanticSnapshot::empty();
+        let ordered = vec![
+            SymbolId::parse("shot_a").expect("shot a"),
+            SymbolId::parse("shot_b").expect("shot b"),
+        ];
+        let mut studio = CreativeStudioState::new();
+        studio.refresh_rough_cut(
+            "cut",
+            &snapshot,
+            &ordered,
+            &BTreeMap::new(),
+            DEFAULT_SHOT_DURATION_MS,
+        );
+        assert_eq!(studio.selected_cut_index, Some(0));
+        assert_eq!(studio.effective_cut_index(), Some(0));
     }
 }

@@ -21,8 +21,32 @@ studio.lightbox.title:
   en: 'Synced Take Triage'
   zh-CN: '同步选片台'
 studio.lightbox.shortcuts:
-  en: '1-4 Focus · S Shortlist · X Reject · Enter Adopt · Space Sync Play · , / . Step Frame'
-  zh-CN: '1-4 切换 · S 候选 · X 淘汰 · Enter 采纳 · 空格 同步播放 · , / . 逐帧步进'
+  en: 'Keyboard shortcuts'
+  zh-CN: '键盘快捷键'
+studio.lightbox.shortcut.focus:
+  en: 'Focus take'
+  zh-CN: '切换候选'
+studio.lightbox.shortcut.shortlist:
+  en: 'Shortlist'
+  zh-CN: '候选'
+studio.lightbox.shortcut.reject:
+  en: 'Reject'
+  zh-CN: '淘汰'
+studio.lightbox.shortcut.adopt:
+  en: 'Adopt'
+  zh-CN: '采纳'
+studio.lightbox.shortcut.play:
+  en: 'Sync play'
+  zh-CN: '同步播放'
+studio.lightbox.shortcut.step:
+  en: 'Step frame'
+  zh-CN: '逐帧'
+studio.lightbox.current:
+  en: 'Current'
+  zh-CN: '当前'
+studio.lightbox.no_preview:
+  en: 'No preview'
+  zh-CN: '暂无预览'
 studio.lightbox.pin_to_fix:
   en: 'Pin to Fix'
   zh-CN: '画面批注返工'
@@ -30,11 +54,41 @@ studio.rough_cut.title:
   en: 'Rough-Cut & Animatic Strip'
   zh-CN: '动态分镜与粗剪条'
 studio.rough_cut.cut_inspector:
-  en: 'Cut-Point Inspector (#last vs #first)'
-  zh-CN: '切点衔接检视器（尾帧 vs 首帧）'
+  en: 'Cut-Point Inspector'
+  zh-CN: '切点衔接检视器'
 studio.rough_cut.cut:
   en: 'Cut %{index}'
   zh-CN: '切点 %{index}'
+studio.rough_cut.shot_number:
+  en: 'Shot %{index}'
+  zh-CN: '镜头 %{index}'
+studio.rough_cut.export.label:
+  en: 'Export'
+  zh-CN: '导出'
+studio.rough_cut.cut.tail:
+  en: 'Tail frame'
+  zh-CN: '尾帧'
+studio.rough_cut.cut.head:
+  en: 'Head frame'
+  zh-CN: '首帧'
+studio.rough_cut.cut.frame:
+  en: 'Frame %{index}'
+  zh-CN: '第 %{index} 帧'
+studio.rough_cut.cut.at:
+  en: 'Cut at %{time}'
+  zh-CN: '切点 %{time}'
+studio.rough_cut.unknown_side:
+  en: 'Unresolved shot'
+  zh-CN: '未解析镜头'
+studio.rough_cut.warning.placeholder:
+  en: 'One side of this cut has no media and shows a placeholder'
+  zh-CN: '此切点一侧缺少媒体，将以占位显示'
+studio.rough_cut.warning.mixed:
+  en: 'Video and animatic sources meet at this cut'
+  zh-CN: '视频与动态分镜在此切点衔接'
+studio.rough_cut.warning.other:
+  en: 'This cut needs review'
+  zh-CN: '此切点需要检查'
 studio.rough_cut.export.otio:
   en: 'Export OpenTimelineIO (.otio)'
   zh-CN: '导出 OpenTimelineIO (.otio)'
@@ -125,6 +179,54 @@ studio.matrix.projected:
 studio.matrix.total:
   en: '%{total} · %{cells} cells'
   zh-CN: '%{total} · %{cells} 个组合'
+studio.matrix.summary:
+  en: '%{cells} combinations · estimated %{amount}'
+  zh-CN: '%{cells} 个组合 · 预计 %{amount}'
+studio.matrix.target:
+  en: 'Target %{node}'
+  zh-CN: '目标 %{node}'
+studio.matrix.budget.approaching:
+  en: 'Estimated %{estimated} · cap %{cap}'
+  zh-CN: '预计 %{estimated} · 上限 %{cap}'
+studio.matrix.budget.exceeded_run:
+  en: 'Estimated %{estimated} exceeds the per-run cap of %{cap}'
+  zh-CN: '预计 %{estimated} 超出单次预算上限 %{cap}'
+studio.matrix.budget.exceeded_project:
+  en: 'Projected %{projected} exceeds the project cap of %{cap}'
+  zh-CN: '预计总花费 %{projected} 超出项目预算上限 %{cap}'
+studio.matrix.select_all:
+  en: 'Select all'
+  zh-CN: '全选'
+studio.matrix.select_none:
+  en: 'Clear selection'
+  zh-CN: '清除选择'
+studio.matrix.selection:
+  en: '%{selected} of %{total} selected'
+  zh-CN: '已选 %{selected} / %{total}'
+studio.matrix.selection_total:
+  en: 'Estimated %{amount}'
+  zh-CN: '预计 %{amount}'
+studio.matrix.select_one:
+  en: 'Select at least one combination'
+  zh-CN: '请至少选择一个组合'
+studio.matrix.badge.seed:
+  en: 'Seed %{seed}'
+  zh-CN: '种子 %{seed}'
+studio.matrix.badge.more:
+  en: '+%{count}'
+  zh-CN: '+%{count}'
+studio.matrix.default_model:
+  en: 'Default model'
+  zh-CN: '默认模型'
+studio.matrix.model_label:
+  en: '%{provider} · %{model}'
+  zh-CN: '%{provider} · %{model}'
+studio.matrix.column.model:
+  en: 'Model'
+  zh-CN: '模型'
+studio.matrix.column.cost:
+  en: 'Cost'
+  zh-CN: '费用'
 studio.contact_sheet.locked:
   en: 'Locked'
   zh-CN: '已锁定'
@@ -170,6 +272,39 @@ studio.lightbox.pin_to_fix.send_fix:
 studio.lightbox.pin_to_fix.zone:
   en: 'Grid Zone (%{col}, %{row})'
   zh-CN: '画面分区 (%{col}, %{row})'
+studio.lightbox.pin_to_fix.region:
+  en: 'Row %{row}, column %{col}'
+  zh-CN: '第 %{row} 行，第 %{col} 列'
+studio.lightbox.pin_to_fix.category:
+  en: 'Category'
+  zh-CN: '类别'
+studio.lightbox.pin_to_fix.note_required:
+  en: 'Describe the fix before adding an annotation'
+  zh-CN: '请先描述需要修复的问题'
+studio.lightbox.annotation.anatomy:
+  en: 'Anatomy'
+  zh-CN: '人体结构'
+studio.lightbox.annotation.wardrobe:
+  en: 'Wardrobe'
+  zh-CN: '服装造型'
+studio.lightbox.annotation.face_drift:
+  en: 'Face drift'
+  zh-CN: '面部漂移'
+studio.lightbox.annotation.lighting:
+  en: 'Lighting'
+  zh-CN: '光照'
+studio.lightbox.annotation.composition:
+  en: 'Composition'
+  zh-CN: '构图'
+studio.lightbox.annotation.motion:
+  en: 'Motion'
+  zh-CN: '运动'
+studio.lightbox.annotation.artifact:
+  en: 'Artifact'
+  zh-CN: '画面瑕疵'
+studio.lightbox.annotation.other:
+  en: 'Other'
+  zh-CN: '其他'
 studio.lightbox.continuity.run:
   en: 'Check Continuity'
   zh-CN: '运行连续性检查'
