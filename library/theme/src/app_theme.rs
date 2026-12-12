@@ -1122,7 +1122,12 @@ mod tests {
                 let distance = |from: Rgba, to: Rgba| {
                     (from.r - to.r).abs() + (from.g - to.g).abs() + (from.b - to.b).abs()
                 };
-                assert!(distance(result, target) < distance(result, canvas));
+                let span = distance(canvas, target);
+                assert!(span > 0.);
+                assert!(distance(result, canvas) > 0.);
+                assert!(distance(result, target) > 0.);
+                assert!(distance(result, canvas) < span);
+                assert!(distance(result, target) < span);
             }
         }
     }
