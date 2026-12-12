@@ -25,7 +25,7 @@ Sprint B 移除旧版 TS 供应商支持。删除 `crates/app/src/adapters/legac
 
 模板执行器的协议范围是固定操作和数据映射。模型列表、媒体类型、可用操作和 schema 一起验证，模板模型的 schema 修订沿用整份文档的摘要。预览、报价、语义生成、直接请求都走同一个显式 schema 查询与请求校验。内置和 Wasm 适配器也必须对每个可调用模型提供 schema。未知模型或缺失 schema 返回 `providers.schema_unavailable`。未知参数、角色以及违反边界的值在派发请求前拒绝。声明默认值须通过同一类型校验，模型类型、供应商元数据与输入内容均不得触发通用或推断的 schema。
 
-B 实施时须修订 [供应商模块的模板冻结契约](../../migration/modules/providers.md#declarative-media-templates) 和 [请求路径说明](../../migration/modules/providers.md#three-request-paths)。以本节的单一模板格式替换既有冻结格式，取消无 schema 模板和其直接调用兼容路径。去掉 `ProviderRegistry::model_schema` 的宽松回落，将它与 `semantic_model_schema` 收敛到同一严格实现，并对齐相应数据格式及验收条目。
+B 实施时须修订 [供应商模块的模板冻结契约](../../migration/modules/providers.md#declarative-media-templates) 和 [请求路径说明](../../migration/modules/providers.md#three-request-paths)。以本节的单一模板格式替换既有冻结格式，取消无 schema 模板和其直接调用兼容路径。`ProviderRegistry::model_schema` 已委托给 `semantic_model_schema`，B 同步移除 `TemplateAdapter::parameter_schema` 构造 `allow_unknown_parameters(true)` 宽松 schema 的回落路径，并对齐相应数据格式及验收条目。
 
 以下模板为一个接受文本提示和输出数量参数的图像模型。
 
@@ -76,7 +76,7 @@ B 实施时须修订 [供应商模块的模板冻结契约](../../migration/modu
 
 ## Wasm 适配器
 
-在 `app/src/adapters/media_provider_plugin.rs` 增加 `WasmMediaProvider`，以 `(provider_id, plugin_id, package_digest, connection_revision)` 为实例绑定。先从 `provider_settings.rs::hydrate_media_settings` 及凭证存储解析选定配置，剔除 `apiKey`、`apiKeyRef`、授权头、token 及其它敏感字段。每个配置实例创建独立 Store，在纯激活窗口调用 `bind`。参数只有 provider ID 和配置声明允许的非敏感字段。校验 catalog 后缓存为不可变 Rust 类型，始终以该缓存同步供给 trait 的 `descriptor`、`parameter_schema`、`adapter_identity` 和旧任务映射。Store 淘汰后可按同一绑定重建，重新比对 catalog 摘要。插件、配置或 key 变更建立新 snapshot 和新 Store，撤销旧凭证注入能力。任务只保存适配器身份及 `compute_connection_revision` 的宿主 HMAC（包含有效配置、认证用途和实际 secret，包摘要纳入 adapter identity）。
+在 `app/src/adapters/media_provider_plugin.rs` 增加 `WasmMediaProvider`，以 `(provider_id, plugin_id, package_digest, connection_revision)` 为实例绑定。先从 `provider_settings.rs::hydrate_media_settings` 及凭证存储解析选定配置，剔除 `apiKey`、`apiKeyRef`、授权头、token 及其它敏感字段。每个配置实例创建独立 Store，在纯激活窗口调用 `bind`。参数只有 provider ID 和配置声明允许的非敏感字段。校验 catalog 后缓存为不可变 Rust 类型，始终以该缓存同步供给 trait 的 `descriptor`、`parameter_schema`、`adapter_identity` 和旧任务映射。Store 淘汰后可按同一绑定重建，重新比对 catalog 摘要。插件、配置或 key 变更建立新 snapshot 和新 Store，撤销旧凭证注入能力。任务只保存适配器身份及 `adapters/media_provider_plugin.rs::compute_connection_revision` 的宿主 HMAC（包含有效配置、认证用途和实际 secret，包摘要纳入 adapter identity）。
 
 复用 `app::SystemCredentialStore` 与设置层现存的 `apiKeyRef`，读取旧明文仅供用户确认迁移与现有兼容路径。新配置只接受宿主控制的密钥编辑控件，通过可回滚的引用切换处理 settings CAS 与 OS 凭证写入，避免冲突覆盖正在用的密钥。`host-http.send(use-bound-auth=true)` 只能在当前 provider actor 正在处理 `generate/resume/cancel/price/balance` 且目标为用户批准的精确认证 origin 与路径作用域时使用，认证 scheme 或固定 header 由配置声明决定。宿主过滤 guest 的认证头和响应头，禁止将头转发到重定向或产物 CDN，guest 不接触凭证、存储引用或其它实例的信息。认证服务仍需可信，响应体可能回显上游已收到的数据。限制可读响应、拒绝已知凭证回显并按用户授权描述数据去向，认证和资源 egress 都依 A 的权限校验。支持需要原始密钥计算任意协议的插件属于独立凭证授权设计。
 
@@ -99,7 +99,7 @@ B 实施时须修订 [供应商模块的模板冻结契约](../../migration/modu
 
 保留 `MediaClient::generate/resume` 对提交与轮询的编排。在调用远端前 `TaskCheckpointSink` 先保存 Prepared。接受后立即保存 provider 证据，再轮询。下载前保存结果索引与可持久化位置。每次 guest 调用有独立截止（出队前起算，submit/poll/cancel 首发最多 30 s、price 8 s、balance 20 s），同时受外层任务剩余预算和共享取消约束。等待远端的整个任务由 `MediaClient` 驱动，多次轮询释放 actor，禁止 guest 在一个调用内长时间等待或自动重试提交。用宿主记录的认证与 HTTP 派发证据区分确定未发送和已进入不确定状态。提交路径发生 trap、超时、断连或无可验证回执时，凡可能已发送都返回 `ResultUnknown`。只有 `NotSubmitted` 可以安全重试。
 
-恢复先验已发布文件与 hash，再按 checkpoint 的任务/连接身份查可用适配器，并走 `resume` 查询而非 `generate`。身份不同默认仅使用原批准来源和可验证的已有产物。新适配器可以在明确的格式兼容与账户匹配证据下接手查询，并受新授权。缺失 `remote_id` 的历史记录仍可读。恢复 `media<sha>.bin` 沿用 `crates/app/src/adapters/media_checkpoint.rs::restore_legacy_blob`。老格式字段无法映射且没有可验证产物则保持结果未知。保持 `files`、未识别字段、下载过期换链次数和 `verified_indices` 去重规则。项目输出由 `app` 通过语义任务账本与发布事务处理，设置或账本中仅存允许的证据，不写 secret 和任意响应内容。
+恢复先验已发布文件与 hash，再按 checkpoint 的任务/连接身份查可用适配器，并走 `resume` 查询而非 `generate`。身份不同默认仅使用原批准来源和可验证的已有产物。新适配器可以在明确的格式兼容与账户匹配证据下接手查询，并受新授权。缺失 `remote_id` 的历史记录仍可读。恢复围绕 `crates/app/src/media_generation.rs` 中的原生语义任务检查点运行，仅在适配器通过 `MediaProviderPlugin::legacy_task_data` 显式映射已知旧 `providerData` 字段时参与接管；老格式字段无法映射且没有可验证产物则保持结果未知。保持 `files`、未识别字段、下载过期换链次数和 `verified_indices` 去重规则。项目输出由 `app` 通过语义任务账本与发布事务处理，设置或账本中仅存允许的证据，不写 secret 和任意响应内容。
 
 ## 界面与用户体验
 
@@ -207,7 +207,7 @@ B 实施时须修订 [供应商模块的模板冻结契约](../../migration/modu
 
 | 里程碑 | 文件与接线 | 验收 |
 | --- | --- | --- |
-| B1 · 模板与来源 | `crates/providers/src/{template,contracts}.rs` 解析内联 schema、校验连接字段和合并严格查询。 `crates/app/src/{provider_settings,adapters/media_provider_plugin}.rs` 接入来源快照、导入预检、单次试跑和导入确认 | `cargo test -p providers --test template_adapter --test semantic_requests`。覆盖同步和异步、价格与余额、缺失或非法 schema、未知模型和参数、URL 与认证字段冲突、仅改变 schema 时模板摘要变化。验证缺失 schema 不发请求，试跑取消或关闭后没有持久化模板和密钥。用受控响应验收 |
+| B1 · 模板与来源 | `crates/providers/src/{template,contracts}.rs` 解析内联 schema、校验连接字段并移除 `TemplateAdapter::parameter_schema` 的宽松回落。 `crates/app/src/{provider_settings,adapters/media_provider_plugin}.rs` 接入来源快照、导入预检、单次试跑和导入确认 | `cargo test -p providers --test template_adapter --test semantic_requests`。覆盖同步和异步、价格与余额、缺失或非法 schema、未知模型和参数、URL 与认证字段冲突、仅改变 schema 时模板摘要变化。验证缺失 schema 不发请求，试跑取消或关闭后没有持久化模板和密钥。用受控响应验收 |
 | B2 · Wasm 与实例绑定 | 复用 A WIT、`PluginHandle` 和 `HostServices`。 `crates/app/src/adapters/media_provider_plugin.rs` 转换 catalog 与请求并校验连接字段。 `credentials.rs`、`provider_settings.rs` 路由凭证与切换 | `cargo test -p providers --test plugin_port` 与 `cargo test -p app --test provider_settings`。离线组件夹具验证两个 provider ID 的配置、密钥隔离与来源切换失败的回退。仅使用可控 HTTP 响应 |
 | B3 · 语义生成与恢复 | `crates/app/src/{semantic_run,media_generation,platform_entry,contracts}.rs` 接共享快照、报价、取消、恢复和本地处置。 `crates/ui/src/workspace/semantic_inspector.rs`、`canvas/run_bar.rs`、`canvas/nodes/semantic.rs` 和 `canvas/candidate_strip.rs` 接配置来源及生成、恢复交互。保留 `AppPorts::with_semantic_media_provider` 注入用途 | `cargo test -p app --test semantic_generation_compile --test semantic_generation --test semantic_generation_ledger`、`cargo test -p providers --test media_recovery --test media_download`、`cargo test -p ui --test semantic_generation_ui`。验证空 remote ID、旧任务显式恢复映射、提交未获回执、切换后旧任务收尾、停用和卸载中断、采用已验证产物及结果未知时没有重复提交 |
 | B4 · 媒体设置与旧入口移除 | `crates/ui/src/settings/models.rs::MediaModelsPage` 增加添加、预览试跑、配置和切换流程。补齐 `crates/ui/locales/{settings_models,canvas_nodes,errors}.yml` 与现有快照入口。清理 `legacy_providers.rs`、`adapters.rs`、`provider_settings.rs`、`contracts.rs` 的对应端口并同步更新模块规范 | `cargo test -p app --test provider_settings` 与 `cargo test -p ui --test style_hygiene --test i18n`。在隔离目录使用无来源配置和保留的 TS 文件验证 UI 无旧入口、注册表不消费该配置、设置往返保留原字段。按 [界面验收](#本地化与界面验收) 抓取快照并确认取消、焦点与费用提示 |
