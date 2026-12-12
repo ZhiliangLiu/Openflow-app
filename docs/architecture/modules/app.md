@@ -84,15 +84,15 @@ ui ◀─AppEvent(event stream)──────── app ◀── task event
 | `ModelResolver`, `ModelStream` (`agent`) | Resolve the model selection and open a model stream | `ModelResolver` is shared by automation, teams and sub-agents and resolves the provider and model from validated settings; `ModelStream` sends requests with `providers::TextClient`. |
 | Remote team port (`agent`) | Delegate subtasks to an A2A remote team | After checking the team enabled state, connection identity and authorization, call `connectors::A2aClient`, and project the events as the sub-agent results of `agent`. |
 | `RunAdmission` (`agent`) | Register sub-agent and automation runs | Check the parent run and its authorization, or the persistent claim and project permission. Bind the run to the application task and register `RunCompletion` before confirming the binding. Clean up the temporary registration on failure. |
-| `MediaProviderPlugin`, `TaskCheckpointSink` (`providers`) | Plugin providers, task checkpoints | `plugins`'s provider world; the checkpoint of each `TaskId` is written atomically through `workspace`, failures are passed back to the provider, and observed remote IDs are kept in-process. |
+| `MediaProviderPlugin`, `TaskCheckpointSink` (`providers`) | Plugin providers, task checkpoints | `plugins`'s `media-provider-plugin` world through `ProviderHandle`; the checkpoint of each `TaskId` is written atomically through `workspace`, failures are passed back to the provider, and observed remote IDs are kept in-process. |
 | `FileCache` (`providers`) | File upload ID cache for text requests | Cache files live in the data directory and are read and written through `workspace`; the key includes the provider connection revision and stores no keys; expiry and invalidation retry rules are in [providers](providers.md) |
 | Temporary sessions (`agent`'s `create_temporary` etc.) | One-off conversations without project files, used by entry points such as AI staging | Create a private directory for each temporary session through `PrivateTemporaryRoot::create_directory` and clean it up at the end; `previz`'s `AssistantPort` calls it, and the owner ID is assigned by `app`. |
 | `ModelStore` (`local-models`) | Model file storage | Through the data directory of `workspace` |
-| `HostServices`, `PluginStorage` (`plugins`) | Plugin host capabilities and storage | Files and storage go through `workspace`; HTTP goes through `connectors::WebClient::request`, restricted to the hosts declared in the plugin manifest's `network` permission |
+| `HostServices`, `PluginStorage` (`plugins`) | Plugin host capabilities and storage | `AppPluginHost` and `DataPluginStorage` in `crates/app/src/adapters/plugin_host.rs`; configuration, node input and status, packages and the registry go through `workspace`; HTTP goes through `crates/app/src/adapters/plugin_http.rs`, where the host-constructed `PluginHttpCall` carries the call deadline, cancellation and effective grants and only granted HTTPS origins are reachable. Storage layout is in [plugins](plugins.md#data-format) |
 | Approvals (`app`'s own, not a port) | Confirmations for launching external programs, non-loopback plaintext HTTP, MCPB installation and removal, and so on | Register the [pending approval](#connector-grants-and-approvals) with its owning object, then notify `ui`. Only the currently valid request can be resolved. `connectors` defines no port and does not call back. |
 | `SceneStorage`, `AssistantPort`, `VideoExporter` (`previz`) | Scene persistence, AI staging, video export | Through `workspace`, save the scene and assets first, then update the canvas references. A failed save keeps the old references and originals. The assistant and export use `agent` and `media`. |
 | Scene preview (`scene`) | Preview rendering and compositing | `app` passes the size and camera input to `scene`'s offscreen renderer and hands the preview frames to `ui` for compositing. See [scene](scene.md) for details. |
-| Plugin interface (`plugins`) | Declarative description and interaction | `app` delivers the declarative interface tree and updates to `ui`, and forwards interface events to the plugin host. See [plugins](plugins.md) for details. |
+| Plugin interface (`plugins`) | Declarative description and interaction | `PluginCoordinator` in `crates/app/src/plugins_runtime.rs` holds installed generations. `AppHandle` exposes `plugin_inventory`, `inspect_plugin_package`, `confirm_plugin_install`, `set_plugin_enabled`, `revoke_plugin_grants`, `uninstall_plugin`, `plugin_deletion_target`, `delete_plugin_data`, `legacy_plugin_inventory`, `plugin_settings_view`, `plugin_settings_event`, `plugin_node_actions`, `plugin_node_statuses`, `invoke_plugin_node_action`, `cancel_plugin_node_action` and `cancel_plugin_node_status`. It publishes `AppEvent::PluginsChanged`, `PluginSettingsChanged` and `PluginNodeStatusChanged`. See [plugins](plugins.md) for details. |
 
 Adapters live in `crates/app/src/adapters/<port>.rs`, one file per port, declared by `adapters.rs`; they are the part of `app` most in need of integration tests. Shared files (`app.rs`, `contracts.rs`, `adapters.rs`) are edited only by the scaffolding task, and each port task modifies only its own adapter file.
 
@@ -360,7 +360,7 @@ Export is divided into saving to a user-chosen `SaveTarget` and explicitly expor
 
 ### Lifecycle
 
-The startup order is: resolve the startup record directory, open the installation directory, initialize process-level logging, resolve the lock directory, read global settings and restore the last active project, assemble plugins and business modules. Automation scheduling starts only in the instance that holds the data directory lease, and dispatch is allowed only after a persistent claim per the contract of [agent](agent.md); on restart, unfinished claims are re-checked and operations with unknown results are not re-executed.
+The startup order is: resolve the startup record directory, open the installation directory, initialize process-level logging, resolve the lock directory, open the plugin storage under the data directory, read global settings and restore the last active project, assemble business modules and start the plugin coordinator with its enabled generations. Automation scheduling starts only in the instance that holds the data directory lease, and dispatch is allowed only after a persistent claim per the contract of [agent](agent.md); on restart, unfinished claims are re-checked and operations with unknown results are not re-executed.
 
 On shutdown, first stop accepting new work, stop scheduling and cancel cancellable active tasks. Wait for terminal states and checkpoints with a time limit, and keep the checkpoint of paid results still awaiting confirmation. The next start rebuilds recoverable state, and a provider network recovery is initiated explicitly through `resume_generation`. When a save fails, return an error and keep the session so that the caller can dispose of it and retry. On shutdown, close connectors first: stop new dispatch and reclaim child processes within the deadline through `McpClient::close` and `BrowserClient::shutdown`. A project switch likewise calls `close_owner` on the browser owner of the old project scope and invalidates its browser view handles. After closing the business modules, `flush` the logs in the background within bounds, distinguish a complete write, degradation and timeout per the result of [logging](logging.md), and then release the log guard.
 
@@ -1396,6 +1396,17 @@ pub enum AppEvent {
     DocumentReloaded { previous: DocumentId, document: DocumentId },
     NodeRunChanged { canvas: CanvasId, node: NodeId, state: NodeRunState },
     PrevizStudioChanged { studio: PrevizStudioId, state: PrevizStudioState },
+    PluginsChanged { generation: PluginGeneration },
+    PluginSettingsChanged { plugin: plugins::PluginId, generation: PluginGeneration, revision: u64 },
+    PluginNodeStatusChanged {
+        project: ProjectEpoch,
+        canvas: WorkspacePath,
+        node: SymbolId,
+        plugin: plugins::PluginId,
+        generation: PluginGeneration,
+        lease: PluginNodeLease,
+        present: bool,
+    },
 }
 ```
 
@@ -1623,7 +1634,7 @@ After a successful open, register `Ready` first, then emit `PrevizStudioChanged`
 | `app.document_too_large` | The personalization document exceeds the 20 000 character limit |
 | `app.asset_move_into_self`, `app.asset_unsupported_type`, `app.node_type_unavailable` | An asset folder cannot be moved into its own subtree; the file type cannot be put onto a canvas; the canvas lacks the node type that carries the file |
 | `app.canvas_cycle`, `app.node_not_runnable`, `app.node_running`, `app.node_input_missing` | The connections in the run scope form a cycle; the node type is not runnable or lacks a prompt and model; the node is already running; an upstream or referenced node has no usable output |
-| `workspace.*`, `canvas.*`, `providers.*`, `agent.*` etc. | Module errors pass through their stable codes and cause chains |
+| `workspace.*`, `canvas.*`, `providers.*`, `agent.*`, `plugins.*` etc. | Module errors pass through their stable codes and cause chains |
 
 `TaskHandle` provides the task ID, cancellation and `result().await`. The caller can read the latest task state at any time through `AppHandle::task`. Cancelling an already finished known task is idempotent. Invalid replies to approvals and questions keep the request pending and return a typed error. Whether an approval timeout or a cancellation is retryable is decided by the corresponding operation.
 
