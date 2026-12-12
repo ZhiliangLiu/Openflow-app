@@ -342,7 +342,7 @@ fn welcome_hides_the_sidebar_without_overwriting_the_collapsed_preference(
     pump_until(&runtime, window, 200, |window| {
         window.update(|window, cx| {
             window.render_frame(cx);
-            window.try_find("home-sidebar").is_some()
+            window.try_find("sidebar-search").is_some()
         })
     });
     window.update(|_, cx| shell.update(cx, |shell, cx| shell.set_sidebar_collapsed(true, cx)));
@@ -356,7 +356,7 @@ fn welcome_hides_the_sidebar_without_overwriting_the_collapsed_preference(
         })
     });
     window.update(|window, cx| window.render_frame(cx));
-    assert!(window.update(|window, _| window.try_find("home-sidebar").is_none()));
+    assert!(window.update(|window, _| window.try_find("sidebar-toggle").is_none()));
     assert!(window.update(|window, _| window.try_find("sidebar-search").is_none()));
     assert!(window.update(|_, cx| shell.read(cx).sidebar_collapsed()));
     runtime.block_on(harness.shutdown()).expect("test shutdown");
