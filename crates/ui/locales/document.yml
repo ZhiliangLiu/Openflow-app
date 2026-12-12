@@ -206,6 +206,27 @@ doc.reference.details.unavailable:
 doc.reference.jump:
   en: 'Jump to definition'
   zh-CN: '跳转到定义'
+doc.reference.edit.variant:
+  en: 'Variant'
+  zh-CN: '变体'
+doc.reference.edit.media:
+  en: 'Media'
+  zh-CN: '媒体'
+doc.reference.edit.selector:
+  en: 'Selector'
+  zh-CN: '选择器'
+doc.reference.edit.no_media:
+  en: 'No media'
+  zh-CN: '无媒体'
+doc.reference.edit.no_selector:
+  en: 'No selector'
+  zh-CN: '无选择器'
+doc.reference.edit.option:
+  en: '%{field}: %{label}'
+  zh-CN: '%{field}：%{label}'
+doc.reference.edit.hint:
+  en: 'Tab switches fields · arrows choose · Enter applies'
+  zh-CN: 'Tab 切换字段 · 方向键选择 · Enter 应用'
 doc.reference.selector.name:
   en: 'Name'
   zh-CN: '名称'

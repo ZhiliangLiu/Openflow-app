@@ -368,7 +368,7 @@ impl Composer {
         self.refresh_mention(cx);
     }
 
-    fn refresh_references(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn refresh_references(&mut self, cx: &mut Context<Self>) {
         let Some(input) = self.input.clone() else {
             return;
         };

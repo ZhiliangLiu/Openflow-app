@@ -329,12 +329,26 @@ impl EditSession {
             .ok_or(EditError::InvalidEdit)?;
         let range = reference.source.clone();
         self.selection = Selection::caret(position);
-        self.edit(EditOperation::ReplaceRange {
+        let replacement_length = source.len();
+        let change = self.edit(EditOperation::ReplaceRange {
             block: position.block,
             leaf: position.leaf,
-            range,
+            range: range.clone(),
             text: source.to_string(),
-        })
+        })?;
+        if matches!(change, SessionChange::Content(_)) {
+            self.selection = Selection {
+                anchor: Position {
+                    offset: range.start,
+                    ..position
+                },
+                head: Position {
+                    offset: range.start + replacement_length,
+                    ..position
+                },
+            };
+        }
+        Ok(change)
     }
 
     pub(crate) fn toggle_reference_source(&mut self, position: Position) -> SessionChange {

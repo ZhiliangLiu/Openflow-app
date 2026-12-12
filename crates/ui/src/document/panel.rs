@@ -19,10 +19,10 @@ use crate::design::dialog::AppDialogWindowExt;
 use crate::design::icons::{Concept, concept};
 use crate::design::{
     AppDialog, DialogActions, DialogSize, DialogVariant, InlineAlert, MentionAcceptance,
-    MentionPicker, MentionState, ReferenceDetails, ReferenceDetailsEvent, SectionHeader,
-    SegmentedControl, SegmentedItem, StatusTone, ToolbarSeparator, action_button, check_menu_item,
-    completion, icon_button, insert_reference, reference_addresses, reference_catalog_for,
-    typography,
+    MentionPicker, MentionState, ReferenceAnchor, ReferenceDetails, ReferenceDetailsEvent,
+    SectionHeader, SegmentedControl, SegmentedItem, StatusTone, ToolbarSeparator, action_button,
+    apply_reference_edit, check_menu_item, completion, icon_button, insert_reference,
+    reference_addresses, reference_catalog_for, typography,
 };
 use crate::state::{AppState, AppStateEvent, ErrorCenter, UiPreferences};
 use crate::workspace::semantic_library::SemanticLibraryDrag;
@@ -183,16 +183,29 @@ impl DocumentPanel {
                 ReferenceDetailsEvent::Jump { source } => {
                     panel.jump_from_details(source.clone(), window, cx);
                 }
+                ReferenceDetailsEvent::Edit {
+                    source,
+                    replacement,
+                } => {
+                    panel.edit_reference(source.clone(), replacement.clone(), window, cx);
+                }
                 ReferenceDetailsEvent::Dismissed {
                     source,
                     restore_focus: true,
                 } => {
                     panel.restore_reference_focus(source.clone(), window, cx);
+                    panel.clear_tracked_reference(cx);
                 }
                 ReferenceDetailsEvent::Dismissed {
                     restore_focus: false,
                     ..
-                } => {}
+                } => {
+                    panel.clear_tracked_reference(cx);
+                }
+                ReferenceDetailsEvent::AnchorLost { source } => {
+                    panel.restore_reference_focus_without_reveal(source.clone(), window, cx);
+                    panel.clear_tracked_reference(cx);
+                }
             },
         );
         panel._subscriptions.push(details_subscription);
@@ -246,8 +259,7 @@ impl DocumentPanel {
         self.document = Some(document);
         self.conflict = false;
         self.mention.clear();
-        self.reference_details
-            .update(cx, |details, cx| details.close(cx));
+        self.close_reference_details(cx);
         self.apply_mode(window, cx);
         self.refresh_references(cx);
         self.refresh_dirty(cx);
@@ -270,6 +282,18 @@ impl DocumentPanel {
         }
     }
 
+    pub(crate) fn snapshot_open_reference_picker(
+        &mut self,
+        source: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(editor) = self.editor.clone() else {
+            return;
+        };
+        self.open_reference_details(&editor, source.to_owned(), window, cx);
+    }
+
     fn open_reference_details(
         &mut self,
         editor: &Entity<RichTextEditor>,
@@ -280,12 +304,12 @@ impl DocumentPanel {
         if editor.read(cx).is_composing() {
             return;
         }
-        let anchor = editor
-            .read(cx)
-            .reference_anchor(&source)
-            .unwrap_or_else(|| point(px(16.), px(16.)));
+        let Some(anchor) = editor.update(cx, |editor, cx| editor.track_reference(&source, cx))
+        else {
+            return;
+        };
         self.reference_details.update(cx, |details, cx| {
-            details.open(source, anchor, window, cx);
+            details.open(source, ReferenceAnchor::tracking(anchor), window, cx);
         });
     }
 
@@ -299,19 +323,18 @@ impl DocumentPanel {
         if editor.read(cx).is_composing() {
             return;
         }
-        let anchor = editor.read(cx).reference_anchor(&source);
-        self.request_reference_jump(source, anchor, window, cx);
+        self.request_reference_jump(source, window, cx);
     }
 
     fn jump_from_details(&mut self, source: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.clear_tracked_reference(cx);
         self.restore_reference_focus(source.clone(), window, cx);
-        self.request_reference_jump(source, None, window, cx);
+        self.request_reference_jump(source, window, cx);
     }
 
     fn request_reference_jump(
         &mut self,
         source: String,
-        anchor: Option<Point<Pixels>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -328,21 +351,45 @@ impl DocumentPanel {
             .semantic_snapshot()
             .map(|snapshot| snapshot.resolve_reference(&source));
         if resolution.as_ref().is_some_and(|result| result.is_ok()) {
-            self.reference_details
-                .update(cx, |details, cx| details.close(cx));
+            self.close_reference_details(cx);
             cx.emit(DocumentReferenceJump { source });
             return;
         }
-        let anchor = anchor
-            .or_else(|| {
-                self.editor
-                    .as_ref()
-                    .and_then(|editor| editor.read(cx).reference_anchor(&source))
-            })
-            .unwrap_or_else(|| point(px(16.), px(16.)));
-        self.reference_details.update(cx, |details, cx| {
-            details.open(source, anchor, window, cx);
-        });
+        let Some(editor) = self.editor.clone() else {
+            return;
+        };
+        self.open_reference_details(&editor, source, window, cx);
+    }
+
+    fn edit_reference(
+        &mut self,
+        source: String,
+        replacement: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(editor) = self.editor.clone() else {
+            return;
+        };
+        match apply_reference_edit(&editor, &source, &replacement, window, cx) {
+            Ok(true) => {}
+            Ok(false) => return,
+            Err(error) => {
+                logging::warn!(reason = ?error, "document reference edit refused");
+                return;
+            }
+        }
+        self.refresh_references(cx);
+        let anchor = editor.update(cx, |editor, cx| editor.track_reference(&replacement, cx));
+        match anchor {
+            Some(anchor) => self.reference_details.update(cx, |details, cx| {
+                details.retarget(replacement, Some(ReferenceAnchor::tracking(anchor)), cx);
+            }),
+            None => {
+                self.close_reference_details(cx);
+                self.restore_reference_focus_without_reveal(replacement, window, cx);
+            }
+        }
     }
 
     fn restore_reference_focus(
@@ -357,6 +404,35 @@ impl DocumentPanel {
         editor.update(cx, |editor, cx| {
             editor.focus_reference(&source, window, cx);
         });
+    }
+
+    fn restore_reference_focus_without_reveal(
+        &mut self,
+        source: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(editor) = self.editor.clone() else {
+            return;
+        };
+        editor.update(cx, |editor, cx| {
+            if !editor.focus_reference_without_reveal(&source, window, cx) {
+                editor.focus(window, cx);
+            }
+        });
+    }
+
+    fn clear_tracked_reference(&mut self, cx: &mut Context<Self>) {
+        let Some(editor) = self.editor.clone() else {
+            return;
+        };
+        editor.update(cx, |editor, cx| editor.clear_tracked_reference(cx));
+    }
+
+    fn close_reference_details(&mut self, cx: &mut Context<Self>) {
+        self.clear_tracked_reference(cx);
+        self.reference_details
+            .update(cx, |details, cx| details.close(cx));
     }
 
     fn refresh_references(&mut self, cx: &mut Context<Self>) {

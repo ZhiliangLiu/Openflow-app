@@ -17,7 +17,7 @@ cargo run -p ui --example ui_snapshot -- --out /path/to/snapshots
 ### Flags
 
 - `--out <dir>` (required): destination root directory for captured PNGs.
-- `--routes <list|all|none>` (optional): comma-separated route slugs to capture (for example `home,projects,workspace,settings-text-models`, or `settings` for all settings sections). Defaults to all routes: `welcome`, `home`, `projects`, `assets`, `plugins`, `previz`, `workspace`, every `settings-<section>` route, `settings-developer-unlocked`, `settings-logs-seeded`, `design-gallery`, `design-gallery-2`, `design-gallery-tactile` and `design-gallery-tactile-2`. The group slugs `design-gallery` and `design-gallery-tactile` expand to both pages of their style.
+- `--routes <list|all|none>` (optional): comma-separated route slugs to capture (for example `home,projects,workspace,settings-text-models`, or `settings` for all settings sections). Defaults to all routes: `welcome`, `home`, `projects`, `assets`, `plugins`, `previz`, `workspace`, `document`, `document-reference-picker`, every `settings-<section>` route, `settings-developer-unlocked`, `settings-logs-seeded`, `design-gallery`, `design-gallery-2`, `design-gallery-tactile` and `design-gallery-tactile-2`. The group slugs `design-gallery` and `design-gallery-tactile` expand to both pages of their style.
 - `--overlays <list|all|none>` (optional): comma-separated overlay slugs to capture (see [Overlays](#overlays)). Defaults to all overlays.
 - `--modes <list>` (optional): comma-separated appearance modes (`light`, `dark`). Defaults to `light,dark`.
 - `--locale <en|zh-CN>` (optional): interface locale. Defaults to `zh-CN`.

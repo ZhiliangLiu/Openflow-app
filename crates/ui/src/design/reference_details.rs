@@ -3,35 +3,297 @@ use std::rc::Rc;
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::tag::Tag;
-use gpui_kit::component::{Sizable as _, Size};
+use gpui_kit::component::{Icon, Selectable as _, Sizable as _, Size};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    Anchor, App, Context, ElementId, EventEmitter, FocusHandle, InteractiveElement as _,
-    IntoElement, KeyDownEvent, ParentElement as _, Pixels, Point, Render, RenderOnce, Role,
-    SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
-    anchored, deferred, div, px,
+    AnyElement, App, Bounds, Context, Display, Element, ElementId, EventEmitter, FocusHandle,
+    GlobalElementId, InspectorElementId, InteractiveElement as _, IntoElement, KeyDownEvent,
+    LayoutId, ParentElement, Pixels, Point, Position, Render, RenderOnce, Role, SharedString,
+    StatefulInteractiveElement as _, Style, Styled as _, TestSupportExt as _, Window, deferred,
+    div, point, px, relative, size,
 };
-use project_model::Diagnostic;
+use project_model::{
+    CompletionQuery, Diagnostic, ResolvedTarget, SelectorValue, SemanticSnapshot, SymbolCategory,
+    SymbolId, Target, TargetAddress, complete, resolve, selector_text,
+};
 use rust_i18n::t;
 use theme::{AppTheme, TypographyRole};
 
+use super::icons::{Concept, concept};
 use super::mention_picker::{category_name, diagnostic_message, selector_label_text};
-use super::{InlineAlert, StatusTone, Surface, SurfaceVariant, action_button, typography};
+use super::{Field, InlineAlert, StatusTone, Surface, SurfaceVariant, action_button, typography};
 
 pub type ReferenceDismissHandler = dyn Fn(&mut Window, &mut App);
+
+type ReferenceJumpAction = dyn Fn(&mut Window, &mut App);
+type ReferenceEditAction = dyn Fn(ReferenceEditField, &ReferenceEditChoice, &mut Window, &mut App);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum ReferenceEditField {
+    Variant,
+    Media,
+    Selector,
+}
+
+impl ReferenceEditField {
+    const ALL: [Self; 3] = [Self::Variant, Self::Media, Self::Selector];
+
+    pub fn label(self) -> String {
+        match self {
+            Self::Variant => t!("doc.reference.edit.variant").into_owned(),
+            Self::Media => t!("doc.reference.edit.media").into_owned(),
+            Self::Selector => t!("doc.reference.edit.selector").into_owned(),
+        }
+    }
+
+    fn slug(self) -> &'static str {
+        match self {
+            Self::Variant => "variant",
+            Self::Media => "media",
+            Self::Selector => "selector",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ReferenceEditChoice {
+    label: String,
+    value: String,
+    source: String,
+    selected: bool,
+    accessibility_label: String,
+}
+
+impl ReferenceEditChoice {
+    pub fn new(
+        label: impl Into<String>,
+        value: impl Into<String>,
+        source: impl Into<String>,
+        selected: bool,
+    ) -> Self {
+        let label = label.into();
+        Self {
+            accessibility_label: label.clone(),
+            label,
+            value: value.into(),
+            source: source.into(),
+            selected,
+        }
+    }
+
+    pub fn label(&self) -> &str {
+        &self.label
+    }
+
+    pub fn value(&self) -> &str {
+        &self.value
+    }
+
+    pub fn source(&self) -> &str {
+        &self.source
+    }
+
+    pub fn selected(&self) -> bool {
+        self.selected
+    }
+
+    pub fn accessibility_label(&self) -> &str {
+        &self.accessibility_label
+    }
+
+    pub fn with_accessibility_label(mut self, label: impl Into<String>) -> Self {
+        self.accessibility_label = label.into();
+        self
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ReferenceEditOptions {
+    variant: Vec<ReferenceEditChoice>,
+    media: Vec<ReferenceEditChoice>,
+    selector: Vec<ReferenceEditChoice>,
+}
+
+impl ReferenceEditOptions {
+    pub fn from_snapshot(snapshot: &SemanticSnapshot, source: &str) -> Self {
+        let Ok(target) = Target::parse(source) else {
+            return Self::default();
+        };
+        if resolve(snapshot, &target).is_err() {
+            return Self::default();
+        }
+        let entity = entity_draft(snapshot, &target);
+        let mut options = Self::default();
+        if let Some(draft) = entity.as_ref() {
+            options.variant = variant_choices(snapshot, draft);
+            options.media = media_choices(snapshot, draft);
+        }
+        options.selector = selector_choices(snapshot, &target, entity.as_ref());
+        options
+    }
+
+    pub fn choices(&self, field: ReferenceEditField) -> &[ReferenceEditChoice] {
+        match field {
+            ReferenceEditField::Variant => &self.variant,
+            ReferenceEditField::Media => &self.media,
+            ReferenceEditField::Selector => &self.selector,
+        }
+    }
+
+    pub fn with_choices(
+        mut self,
+        field: ReferenceEditField,
+        choices: Vec<ReferenceEditChoice>,
+    ) -> Self {
+        match field {
+            ReferenceEditField::Variant => self.variant = choices,
+            ReferenceEditField::Media => self.media = choices,
+            ReferenceEditField::Selector => self.selector = choices,
+        }
+        self
+    }
+
+    pub fn fields(&self) -> Vec<ReferenceEditField> {
+        ReferenceEditField::ALL
+            .into_iter()
+            .filter(|field| self.choices(*field).len() >= 2)
+            .collect()
+    }
+
+    pub fn has_fields(&self) -> bool {
+        !self.fields().is_empty()
+    }
+
+    pub fn selected_index(&self, field: ReferenceEditField) -> Option<usize> {
+        self.choices(field)
+            .iter()
+            .position(ReferenceEditChoice::selected)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ReferenceEditCursor {
+    active: Option<ReferenceEditField>,
+    variant: usize,
+    media: usize,
+    selector: usize,
+}
+
+impl ReferenceEditCursor {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn active(&self) -> Option<ReferenceEditField> {
+        self.active
+    }
+
+    pub fn with_active(mut self, active: Option<ReferenceEditField>) -> Self {
+        self.active = active;
+        self
+    }
+
+    pub fn highlighted(&self, field: ReferenceEditField) -> usize {
+        match field {
+            ReferenceEditField::Variant => self.variant,
+            ReferenceEditField::Media => self.media,
+            ReferenceEditField::Selector => self.selector,
+        }
+    }
+
+    pub fn with_highlighted(mut self, field: ReferenceEditField, index: usize) -> Self {
+        *self.highlight_mut(field) = index;
+        self
+    }
+
+    fn highlight_mut(&mut self, field: ReferenceEditField) -> &mut usize {
+        match field {
+            ReferenceEditField::Variant => &mut self.variant,
+            ReferenceEditField::Media => &mut self.media,
+            ReferenceEditField::Selector => &mut self.selector,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct ReferenceAnchor {
+    placement: ReferenceAnchorPlacement,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum ReferenceAnchorPlacement {
+    Point(Point<Pixels>),
+    Tracked(rich_text::ReferenceBounds),
+}
+
+impl ReferenceAnchor {
+    pub fn at(point: Point<Pixels>) -> Self {
+        Self {
+            placement: ReferenceAnchorPlacement::Point(point),
+        }
+    }
+
+    pub fn tracking(bounds: rich_text::ReferenceBounds) -> Self {
+        Self {
+            placement: ReferenceAnchorPlacement::Tracked(bounds),
+        }
+    }
+
+    pub fn bounds(&self) -> Option<Bounds<Pixels>> {
+        match &self.placement {
+            ReferenceAnchorPlacement::Point(point) => {
+                Some(Bounds::new(*point, size(px(0.), px(0.))))
+            }
+            ReferenceAnchorPlacement::Tracked(bounds) => bounds.get(),
+        }
+    }
+
+    fn follows_painted_bounds(&self) -> bool {
+        match &self.placement {
+            ReferenceAnchorPlacement::Point(_) => false,
+            ReferenceAnchorPlacement::Tracked(_) => true,
+        }
+    }
+
+    fn tracked(&self) -> Option<&rich_text::ReferenceBounds> {
+        match &self.placement {
+            ReferenceAnchorPlacement::Point(_) => None,
+            ReferenceAnchorPlacement::Tracked(bounds) => Some(bounds),
+        }
+    }
+}
+
+impl From<Point<Pixels>> for ReferenceAnchor {
+    fn from(point: Point<Pixels>) -> Self {
+        Self::at(point)
+    }
+}
+
+impl From<rich_text::ReferenceBounds> for ReferenceAnchor {
+    fn from(bounds: rich_text::ReferenceBounds) -> Self {
+        Self::tracking(bounds)
+    }
+}
 
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct ReferenceDetailsState {
     source: String,
-    anchor: Point<Pixels>,
+    anchor: ReferenceAnchor,
+    cursor: ReferenceEditCursor,
 }
 
 impl ReferenceDetailsState {
-    pub fn new(source: impl Into<String>, anchor: Point<Pixels>) -> Self {
+    pub fn new(source: impl Into<String>, anchor: ReferenceAnchor) -> Self {
         Self {
             source: source.into(),
             anchor,
+            cursor: ReferenceEditCursor::default(),
         }
     }
 
@@ -39,8 +301,21 @@ impl ReferenceDetailsState {
         &self.source
     }
 
-    pub fn anchor(&self) -> Point<Pixels> {
-        self.anchor
+    pub fn anchor(&self) -> &ReferenceAnchor {
+        &self.anchor
+    }
+
+    pub fn active_field(&self) -> Option<ReferenceEditField> {
+        self.cursor.active()
+    }
+
+    pub fn cursor(&self) -> ReferenceEditCursor {
+        self.cursor
+    }
+
+    fn with_cursor(mut self, cursor: ReferenceEditCursor) -> Self {
+        self.cursor = cursor;
+        self
     }
 }
 
@@ -67,7 +342,7 @@ impl ReferenceDetailsContent {
 
     pub fn from_resolution(
         source: &str,
-        resolution: Option<Result<&project_model::ResolvedTarget, &Diagnostic>>,
+        resolution: Option<Result<&ResolvedTarget, &Diagnostic>>,
     ) -> Self {
         match resolution {
             Some(Ok(resolved)) => {
@@ -126,13 +401,13 @@ impl ReferenceDetailsContent {
     }
 }
 
-type ReferenceJumpAction = dyn Fn(&mut Window, &mut App);
-
 #[derive(IntoElement)]
 pub struct ReferenceDetailsPanel {
     id: ElementId,
     content: ReferenceDetailsContent,
     on_jump: Option<Rc<ReferenceJumpAction>>,
+    edit: Option<(ReferenceEditOptions, ReferenceEditCursor)>,
+    on_edit: Option<Rc<ReferenceEditAction>>,
 }
 
 impl ReferenceDetailsPanel {
@@ -141,6 +416,8 @@ impl ReferenceDetailsPanel {
             id: id.into(),
             content: content.clone(),
             on_jump: None,
+            edit: None,
+            on_edit: None,
         }
     }
 
@@ -148,11 +425,99 @@ impl ReferenceDetailsPanel {
         self.on_jump = Some(Rc::new(handler));
         self
     }
+
+    pub fn editing(mut self, options: ReferenceEditOptions, cursor: ReferenceEditCursor) -> Self {
+        self.edit = Some((options, cursor));
+        self
+    }
+
+    pub fn on_edit(
+        mut self,
+        handler: impl Fn(ReferenceEditField, &ReferenceEditChoice, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_edit = Some(Rc::new(handler));
+        self
+    }
+
+    fn edit_fields(
+        id: &ElementId,
+        options: &ReferenceEditOptions,
+        cursor: ReferenceEditCursor,
+        on_edit: Option<Rc<ReferenceEditAction>>,
+        cx: &mut App,
+    ) -> Option<gpui_kit::AnyElement> {
+        let theme = cx.global::<AppTheme>().clone();
+        let fields = ReferenceEditField::ALL
+            .into_iter()
+            .filter_map(|field| {
+                let choices = options.choices(field);
+                if choices.len() < 2 {
+                    return None;
+                }
+                let active = cursor.active() == Some(field);
+                let highlighted = cursor.highlighted(field);
+                let buttons = choices
+                    .iter()
+                    .enumerate()
+                    .map(|(index, choice)| {
+                        let mut button = action_button(
+                            ElementId::Name(
+                                format!("{id}-choice-{}-{}", field.slug(), choice.value()).into(),
+                            ),
+                            true,
+                            cx,
+                        )
+                        .xsmall()
+                        .outline()
+                        .tab_stop(false)
+                        .max_w(relative(1.))
+                        .selected(active && index == highlighted)
+                        .label(SharedString::from(choice.label().to_owned()))
+                        .accessibility_label(choice.accessibility_label());
+                        if choice.selected() {
+                            button = button.icon(Icon::new(concept(Concept::Copied)));
+                        }
+                        if let Some(handler) = on_edit.clone() {
+                            let choice = choice.clone();
+                            button = button.on_click(move |_, window, cx| {
+                                (handler.as_ref())(field, &choice, window, cx)
+                            });
+                        }
+                        button.into_any_element()
+                    })
+                    .collect::<Vec<_>>();
+                Some(
+                    Field::new(field.label())
+                        .child(
+                            h_flex()
+                                .flex_wrap()
+                                .gap(theme.style.space.control_gap)
+                                .children(buttons),
+                        )
+                        .into_any_element(),
+                )
+            })
+            .collect::<Vec<_>>();
+        if fields.is_empty() {
+            return None;
+        }
+        Some(
+            v_flex()
+                .gap(theme.style.space.control_gap)
+                .children(fields)
+                .child(
+                    typography(div(), TypographyRole::Caption, theme.style.default_size, cx)
+                        .text_color(theme.colors.text.muted)
+                        .child(t!("doc.reference.edit.hint").into_owned()),
+                )
+                .into_any_element(),
+        )
+    }
 }
 
 impl RenderOnce for ReferenceDetailsPanel {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let theme = cx.global::<AppTheme>();
+        let theme = cx.global::<AppTheme>().clone();
         let size = theme.style.default_size;
         let muted = theme.colors.text.muted;
         let alert = self.content.diagnostic.as_ref().map(|message| {
@@ -175,7 +540,7 @@ impl RenderOnce for ReferenceDetailsPanel {
                 action_button("reference-details-jump", true, cx)
                     .outline()
                     .label(t!("doc.reference.jump"))
-                    .child(Kbd::label("↵"))
+                    .child(Kbd::label(jump_shortcut()))
                     .on_click(move |_, window, cx| (handler.as_ref())(window, cx))
                     .into_any_element()
             });
@@ -185,6 +550,9 @@ impl RenderOnce for ReferenceDetailsPanel {
                 .with_size(Size::Small)
                 .child(SharedString::from(category.clone()))
                 .into_any_element()
+        });
+        let editing = self.edit.as_ref().and_then(|(options, cursor)| {
+            Self::edit_fields(&self.id, options, *cursor, self.on_edit.clone(), cx)
         });
         Surface::new()
             .variant(SurfaceVariant::Floating)
@@ -222,6 +590,7 @@ impl RenderOnce for ReferenceDetailsPanel {
                             .child(SharedString::from(self.content.address.clone())),
                     )
                     .when_some(alert, |column, alert| column.child(alert))
+                    .when_some(editing, |column, editing| column.child(editing))
                     .child(
                         h_flex()
                             .items_center()
@@ -250,7 +619,9 @@ impl RenderOnce for ReferenceDetailsPanel {
 #[non_exhaustive]
 pub enum ReferenceDetailsEvent {
     Jump { source: String },
+    Edit { source: String, replacement: String },
     Dismissed { source: String, restore_focus: bool },
+    AnchorLost { source: String },
 }
 
 pub struct ReferenceDetails {
@@ -274,13 +645,60 @@ impl ReferenceDetails {
     pub fn open(
         &mut self,
         source: impl Into<String>,
-        anchor: Point<Pixels>,
+        anchor: impl Into<ReferenceAnchor>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.state = Some(ReferenceDetailsState::new(source, anchor));
+        let source = source.into();
+        let cursor = self
+            .options_for(&source, cx)
+            .map(|options| initial_cursor(&options))
+            .unwrap_or_default();
+        self.state = Some(ReferenceDetailsState::new(source, anchor.into()).with_cursor(cursor));
         self.focus_handle.focus(window, cx);
+        self.watch_anchor(cx);
         cx.notify();
+    }
+
+    pub fn retarget(
+        &mut self,
+        source: impl Into<String>,
+        anchor: Option<ReferenceAnchor>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((source, cursor)) = self.state.as_mut().map(|state| {
+            state.source = source.into();
+            if let Some(anchor) = anchor {
+                state.anchor = anchor;
+            }
+            (state.source.clone(), state.cursor)
+        }) else {
+            return;
+        };
+        if let Some(options) = self.options_for(&source, cx) {
+            let cursor = reconciled_cursor(cursor, &options);
+            if let Some(state) = self.state.as_mut() {
+                state.cursor = cursor;
+            }
+        }
+        self.watch_anchor(cx);
+        cx.notify();
+    }
+
+    fn watch_anchor(&self, cx: &mut Context<Self>) {
+        let Some(tracked) = self
+            .state
+            .as_ref()
+            .and_then(|state| state.anchor.tracked().cloned())
+        else {
+            return;
+        };
+        let details = cx.entity().downgrade();
+        tracked.on_change(move |cx| {
+            if let Some(details) = details.upgrade() {
+                cx.notify(details.entity_id());
+            }
+        });
     }
 
     pub fn close(&mut self, cx: &mut Context<Self>) {
@@ -305,6 +723,16 @@ impl ReferenceDetails {
         ))
     }
 
+    pub fn edit_options(&self, cx: &App) -> Option<ReferenceEditOptions> {
+        let state = self.state.as_ref()?;
+        self.options_for(&state.source, cx)
+    }
+
+    fn options_for(&self, source: &str, cx: &App) -> Option<ReferenceEditOptions> {
+        let snapshot = self.app_state.read(cx).semantic_snapshot().cloned()?;
+        Some(ReferenceEditOptions::from_snapshot(snapshot.core(), source))
+    }
+
     fn dismiss(&mut self, restore_focus: bool, cx: &mut Context<Self>) {
         let Some(state) = self.state.take() else {
             return;
@@ -313,6 +741,22 @@ impl ReferenceDetails {
             source: state.source,
             restore_focus,
         });
+        cx.notify();
+    }
+
+    fn anchor_lost(&mut self, expected: &rich_text::ReferenceBounds, cx: &mut Context<Self>) {
+        let Some(state) = self.state.as_ref() else {
+            return;
+        };
+        if state.anchor.tracked() != Some(expected)
+            || !expected.is_measured()
+            || expected.get().is_some()
+        {
+            return;
+        }
+        let source = state.source.clone();
+        self.state = None;
+        cx.emit(ReferenceDetailsEvent::AnchorLost { source });
         cx.notify();
     }
 
@@ -332,20 +776,173 @@ impl ReferenceDetails {
         }
         cx.notify();
     }
+
+    fn apply_choice(
+        &mut self,
+        field: ReferenceEditField,
+        choice: ReferenceEditChoice,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((source, replacement)) = self.state.as_ref().and_then(|state| {
+            (state.source != choice.source())
+                .then(|| (state.source.clone(), choice.source().to_owned()))
+        }) else {
+            return;
+        };
+        if let Some(state) = self.state.as_mut() {
+            state.cursor = state.cursor.with_active(Some(field));
+        }
+        cx.emit(ReferenceDetailsEvent::Edit {
+            source,
+            replacement,
+        });
+    }
+
+    fn activate_field(
+        &mut self,
+        options: &ReferenceEditOptions,
+        shift: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let fields = options.fields();
+        if fields.is_empty() {
+            return false;
+        }
+        let next = match self.state.as_ref().and_then(|state| state.active_field()) {
+            Some(active) => {
+                let index = fields
+                    .iter()
+                    .position(|field| *field == active)
+                    .unwrap_or(0);
+                let offset = if shift {
+                    (index + fields.len() - 1) % fields.len()
+                } else {
+                    (index + 1) % fields.len()
+                };
+                fields.get(offset).copied()
+            }
+            None if shift => fields.last().copied(),
+            None => fields.first().copied(),
+        };
+        if let (Some(state), Some(field)) = (self.state.as_mut(), next) {
+            state.cursor = state.cursor.with_active(Some(field));
+        }
+        cx.notify();
+        true
+    }
+
+    fn move_highlight(
+        &mut self,
+        options: &ReferenceEditOptions,
+        step: isize,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(field) = self.state.as_ref().and_then(|state| state.active_field()) else {
+            return self.activate_field(options, false, cx);
+        };
+        let choices = options.choices(field);
+        if choices.len() < 2 {
+            return false;
+        }
+        if let Some(state) = self.state.as_mut() {
+            let current = state.cursor.highlighted(field).min(choices.len() - 1);
+            let next = if step < 0 {
+                (current + choices.len() - 1) % choices.len()
+            } else {
+                (current + 1) % choices.len()
+            };
+            state.cursor = state.cursor.with_highlighted(field, next);
+        }
+        cx.notify();
+        true
+    }
+
+    fn apply_highlighted(&mut self, options: &ReferenceEditOptions, cx: &mut Context<Self>) {
+        let Some(state) = self.state.as_ref() else {
+            return;
+        };
+        let Some(field) = state.active_field() else {
+            return;
+        };
+        let choices = options.choices(field);
+        if choices.is_empty() {
+            return;
+        }
+        let index = state.cursor.highlighted(field).min(choices.len() - 1);
+        let Some(choice) = choices.get(index).cloned() else {
+            return;
+        };
+        self.apply_choice(field, choice, cx);
+    }
+
+    fn handle_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
+        let key = event.keystroke.key.as_str();
+        let shift = event.keystroke.modifiers.shift;
+        if key == "escape" {
+            self.dismiss(true, cx);
+            return true;
+        }
+        if key == "enter" && event.keystroke.modifiers.secondary(cx) {
+            self.jump(cx);
+            return true;
+        }
+        if key == "tab" {
+            return self
+                .edit_options(cx)
+                .is_some_and(|options| self.activate_field(&options, shift, cx));
+        }
+        let Some(options) = self.edit_options(cx) else {
+            if key == "enter" {
+                self.jump(cx);
+                return true;
+            }
+            return false;
+        };
+        let active = self.state.as_ref().and_then(|state| state.active_field());
+        match key {
+            "enter" => {
+                match active {
+                    Some(_) if options.has_fields() => self.apply_highlighted(&options, cx),
+                    Some(_) | None => self.jump(cx),
+                }
+                true
+            }
+            "space" if active.is_some() => {
+                self.apply_highlighted(&options, cx);
+                true
+            }
+            "left" | "up" => self.move_highlight(&options, -1, cx),
+            "right" | "down" => self.move_highlight(&options, 1, cx),
+            _ => false,
+        }
+    }
 }
 
 impl EventEmitter<ReferenceDetailsEvent> for ReferenceDetails {}
 
 impl Render for ReferenceDetails {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let Some(state) = self.state.as_ref() else {
+        let Some((cursor, anchor)) = self
+            .state
+            .as_ref()
+            .map(|state| (state.cursor(), state.anchor().clone()))
+        else {
             return div().into_any_element();
         };
         let Some(content) = self.content(cx) else {
             return div().into_any_element();
         };
-        let anchor = state.anchor();
+        let options = self.edit_options(cx);
         let focus_handle = self.focus_handle.clone();
+        let gap = cx.global::<AppTheme>().style.space.control_gap;
+        let on_missing = anchor.tracked().cloned().map(|tracked| {
+            let details = cx.entity().downgrade();
+            Rc::new(move |cx: &mut App| {
+                if let Some(details) = details.upgrade() {
+                    details.update(cx, |details, cx| details.anchor_lost(&tracked, cx));
+                }
+            }) as Rc<dyn Fn(&mut App)>
+        });
         let jump_button = content.is_jumpable().then(|| {
             let details = cx.entity().downgrade();
             Rc::new(move |_: &mut Window, cx: &mut App| {
@@ -354,7 +951,20 @@ impl Render for ReferenceDetails {
                 }
             }) as Rc<ReferenceJumpAction>
         });
-        let jump_key = jump_button.clone();
+        let edit_handler = {
+            let details = cx.entity().downgrade();
+            Rc::new(
+                move |field: ReferenceEditField,
+                      choice: &ReferenceEditChoice,
+                      _: &mut Window,
+                      cx: &mut App| {
+                    if let Some(details) = details.upgrade() {
+                        let choice = choice.clone();
+                        details.update(cx, |details, cx| details.apply_choice(field, choice, cx));
+                    }
+                },
+            ) as Rc<ReferenceEditAction>
+        };
         let dismiss_click = {
             let details = cx.entity().downgrade();
             Rc::new(move |_: &mut Window, cx: &mut App| {
@@ -363,25 +973,35 @@ impl Render for ReferenceDetails {
                 }
             }) as Rc<ReferenceDismissHandler>
         };
-        let dismiss_key = {
+        let key_handler = {
             let details = cx.entity().downgrade();
-            Rc::new(move |_: &mut Window, cx: &mut App| {
+            Rc::new(move |event: &KeyDownEvent, _: &mut Window, cx: &mut App| {
                 if let Some(details) = details.upgrade() {
-                    details.update(cx, |details, cx| details.dismiss(true, cx));
+                    let handled = details.update(cx, |details, cx| details.handle_key(event, cx));
+                    if handled {
+                        cx.stop_propagation();
+                    }
                 }
-            }) as Rc<ReferenceDismissHandler>
+            }) as Rc<dyn Fn(&KeyDownEvent, &mut Window, &mut App)>
         };
         let panel = match jump_button {
             Some(handler) => ReferenceDetailsPanel::new("reference-details-panel", &content)
                 .on_jump(move |window, cx| (handler.as_ref())(window, cx)),
             None => ReferenceDetailsPanel::new("reference-details-panel", &content),
         };
+        let panel = match options {
+            Some(options) => {
+                panel
+                    .editing(options, cursor)
+                    .on_edit(move |field, choice, window, cx| {
+                        (edit_handler.as_ref())(field, choice, window, cx)
+                    })
+            }
+            None => panel,
+        };
         deferred(
-            anchored()
-                .anchor(Anchor::TopLeft)
-                .position(anchor)
-                .snap_to_window_with_margin(px(8.))
-                .child(
+            AttachedOverlay::new(anchor, on_missing, px(8.), gap).child(
+                div().id("reference-details-surface").test_support().child(
                     div()
                         .id("reference-details")
                         .role(Role::Dialog)
@@ -393,21 +1013,447 @@ impl Render for ReferenceDetails {
                             (dismiss_click.as_ref())(window, cx)
                         })
                         .on_key_down(move |event: &KeyDownEvent, window, cx| {
-                            if event.keystroke.key == "escape" {
-                                (dismiss_key.as_ref())(window, cx);
-                                cx.stop_propagation();
-                            } else if event.keystroke.key == "enter"
-                                && let Some(handler) = jump_key.as_ref()
-                            {
-                                (handler.as_ref())(window, cx);
-                                cx.stop_propagation();
-                            }
+                            (key_handler.as_ref())(event, window, cx)
                         })
                         .child(panel),
                 ),
+            ),
         )
         .into_any_element()
     }
+}
+
+type MissingAnchorHandler = dyn Fn(&mut App);
+
+struct AttachedOverlay {
+    anchor: ReferenceAnchor,
+    on_missing: Option<Rc<MissingAnchorHandler>>,
+    margin: Pixels,
+    gap: Pixels,
+    children: Vec<AnyElement>,
+}
+
+impl AttachedOverlay {
+    fn new(
+        anchor: ReferenceAnchor,
+        on_missing: Option<Rc<MissingAnchorHandler>>,
+        margin: Pixels,
+        gap: Pixels,
+    ) -> Self {
+        Self {
+            anchor,
+            on_missing,
+            margin,
+            gap,
+            children: Vec::new(),
+        }
+    }
+}
+
+impl ParentElement for AttachedOverlay {
+    fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
+        self.children.extend(elements);
+    }
+}
+
+impl Element for AttachedOverlay {
+    type RequestLayoutState = Vec<LayoutId>;
+    type PrepaintState = bool;
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        let child_layout_ids = self
+            .children
+            .iter_mut()
+            .map(|child| child.request_layout(window, cx))
+            .collect::<Vec<_>>();
+        let style = Style {
+            position: Position::Absolute,
+            display: Display::Flex,
+            ..Style::default()
+        };
+        let layout_id = window.request_layout(style, child_layout_ids.iter().copied(), cx);
+        (layout_id, child_layout_ids)
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        child_layout_ids: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        let Some(target) = self.anchor.bounds() else {
+            if let Some(on_missing) = self.on_missing.clone() {
+                window.defer(cx, move |_, cx| (on_missing)(cx));
+            }
+            return false;
+        };
+        let Some(children_bounds) = child_layout_ids
+            .iter()
+            .map(|layout_id| window.layout_bounds(*layout_id))
+            .reduce(|combined, bounds| combined.union(&bounds))
+        else {
+            return false;
+        };
+        let viewport = window.viewport_size();
+        let inset = window.client_inset().unwrap_or(px(0.));
+        let margin = self.margin + inset;
+        let size = children_bounds.size;
+        let follows_chip = self.anchor.follows_painted_bounds();
+        let mut origin = if follows_chip {
+            point(target.left(), target.bottom() + self.gap)
+        } else {
+            target.origin
+        };
+        if follows_chip {
+            let below_fits = origin.y + size.height <= viewport.height - margin;
+            let above = target.top() - self.gap - size.height;
+            if !below_fits && above >= margin {
+                origin.y = above;
+            }
+        }
+        let max_x = (viewport.width - margin - size.width).max(margin);
+        let max_y = (viewport.height - margin - size.height).max(margin);
+        origin.x = origin.x.clamp(margin, max_x);
+        origin.y = origin.y.clamp(margin, max_y);
+        let offset = origin - bounds.origin;
+        let offset = point(offset.x.round(), offset.y.round());
+        window.with_element_offset(offset, |window| {
+            for child in &mut self.children {
+                child.prepaint(window, cx);
+            }
+        });
+        true
+    }
+
+    fn paint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        _bounds: Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        painted: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if !*painted {
+            return;
+        }
+        for child in &mut self.children {
+            child.paint(window, cx);
+        }
+    }
+}
+
+fn jump_shortcut() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "⌘↵"
+    } else {
+        "Ctrl+↵"
+    }
+}
+
+fn braced(value: &str) -> String {
+    format!("@{{{value}}}")
+}
+
+fn join_address(
+    root: &SymbolId,
+    variant: &SymbolId,
+    media: Option<&SymbolId>,
+    selector: Option<SelectorValue>,
+) -> String {
+    let mut value = root.as_str().to_owned();
+    if media.is_some() || selector.is_some() || !variant.is_base_variant() {
+        value.push('/');
+        value.push_str(variant.as_str());
+    }
+    if let Some(media) = media {
+        value.push('/');
+        value.push_str(media.as_str());
+    }
+    if let Some(selector) = selector {
+        value.push('#');
+        value.push_str(&selector_text(selector));
+    }
+    value
+}
+
+fn resolve_value(snapshot: &SemanticSnapshot, value: &str) -> Option<ResolvedTarget> {
+    let target = Target::parse(value).ok()?;
+    resolve(snapshot, &target).ok()
+}
+
+#[derive(Clone)]
+struct EntityDraft {
+    root: SymbolId,
+    variant: SymbolId,
+    media: Option<SymbolId>,
+    selector: Option<SelectorValue>,
+}
+
+fn entity_draft(snapshot: &SemanticSnapshot, target: &Target) -> Option<EntityDraft> {
+    let TargetAddress::Symbol { root, .. } = target.address() else {
+        return None;
+    };
+    let root_row = snapshot.row(root.as_str())?;
+    if root_row.category() != SymbolCategory::Entity {
+        return None;
+    }
+    let variant = match target.members().first() {
+        Some(variant) => variant.clone(),
+        None => SymbolId::parse(SymbolId::DEFAULT_VARIANT).ok()?,
+    };
+    Some(EntityDraft {
+        root: root.clone(),
+        variant,
+        media: target.members().get(1).cloned(),
+        selector: target.selector(),
+    })
+}
+
+fn resolved_entity(
+    snapshot: &SemanticSnapshot,
+    draft: &EntityDraft,
+) -> Option<(String, ResolvedTarget)> {
+    let value = join_address(
+        &draft.root,
+        &draft.variant,
+        draft.media.as_ref(),
+        draft.selector,
+    );
+    if let Some(resolved) = resolve_value(snapshot, &value) {
+        return Some((value, resolved));
+    }
+    let without_selector = join_address(&draft.root, &draft.variant, draft.media.as_ref(), None);
+    if let Some(resolved) = resolve_value(snapshot, &without_selector) {
+        return Some((without_selector, resolved));
+    }
+    let without_media = join_address(&draft.root, &draft.variant, None, None);
+    resolve_value(snapshot, &without_media).map(|resolved| (without_media, resolved))
+}
+
+fn variant_choices(snapshot: &SemanticSnapshot, draft: &EntityDraft) -> Vec<ReferenceEditChoice> {
+    let mut rows = snapshot
+        .symbols()
+        .filter(|row| {
+            row.category() == SymbolCategory::Variant
+                && row.root() == &draft.root
+                && row.members().len() == 1
+        })
+        .collect::<Vec<_>>();
+    rows.sort_by(|left, right| {
+        let left_base = left
+            .members()
+            .first()
+            .is_some_and(SymbolId::is_base_variant);
+        let right_base = right
+            .members()
+            .first()
+            .is_some_and(SymbolId::is_base_variant);
+        right_base
+            .cmp(&left_base)
+            .then_with(|| left.display_name().cmp(right.display_name()))
+    });
+    rows.into_iter()
+        .filter_map(|row| {
+            let variant = row.members().first()?.clone();
+            let mut candidate = draft.clone();
+            candidate.variant = variant.clone();
+            candidate.media = draft.media.clone().filter(|media| {
+                snapshot
+                    .row(&format!("{}/{}/{}", draft.root, variant, media))
+                    .is_some_and(|row| row.category() == SymbolCategory::Media)
+            });
+            let (value, _) = resolved_entity(snapshot, &candidate)?;
+            let selected = draft.variant == variant;
+            let label = row.display_name().to_owned();
+            Some(
+                ReferenceEditChoice::new(label.clone(), value.clone(), braced(&value), selected)
+                    .with_accessibility_label(option_label(ReferenceEditField::Variant, &label)),
+            )
+        })
+        .collect()
+}
+
+fn media_choices(snapshot: &SemanticSnapshot, draft: &EntityDraft) -> Vec<ReferenceEditChoice> {
+    let mut rows = snapshot
+        .symbols()
+        .filter(|row| {
+            row.category() == SymbolCategory::Media
+                && row.root() == &draft.root
+                && row.members().len() == 2
+                && row.members().first() == Some(&draft.variant)
+        })
+        .collect::<Vec<_>>();
+    if rows.is_empty() {
+        return Vec::new();
+    }
+    rows.sort_by(|left, right| left.display_name().cmp(right.display_name()));
+    let mut choices = Vec::with_capacity(rows.len() + 1);
+    let mut without_media = draft.clone();
+    without_media.media = None;
+    if let Some((value, _)) = resolved_entity(snapshot, &without_media) {
+        let label = t!("doc.reference.edit.no_media").into_owned();
+        choices.push(
+            ReferenceEditChoice::new(
+                label.clone(),
+                value.clone(),
+                braced(&value),
+                draft.media.is_none(),
+            )
+            .with_accessibility_label(option_label(ReferenceEditField::Media, &label)),
+        );
+    }
+    for row in rows {
+        let Some(media) = row.members().get(1) else {
+            continue;
+        };
+        let mut candidate = draft.clone();
+        candidate.media = Some(media.clone());
+        let Some((value, _)) = resolved_entity(snapshot, &candidate) else {
+            continue;
+        };
+        let selected = draft.media.as_ref() == Some(media);
+        let label = row.display_name().to_owned();
+        choices.push(
+            ReferenceEditChoice::new(label.clone(), value.clone(), braced(&value), selected)
+                .with_accessibility_label(option_label(ReferenceEditField::Media, &label)),
+        );
+    }
+    choices
+}
+
+fn selector_choices(
+    snapshot: &SemanticSnapshot,
+    target: &Target,
+    entity: Option<&EntityDraft>,
+) -> Vec<ReferenceEditChoice> {
+    let base_value = match entity {
+        Some(draft) => join_address(&draft.root, &draft.variant, draft.media.as_ref(), None),
+        None => target.address_text(),
+    };
+    if resolve_value(snapshot, &base_value).is_none() {
+        return Vec::new();
+    }
+    let mut choices = Vec::new();
+    let selected_selector = target.selector();
+    let none_label = t!("doc.reference.edit.no_selector").into_owned();
+    choices.push(
+        ReferenceEditChoice::new(
+            none_label.clone(),
+            base_value.clone(),
+            braced(&base_value),
+            selected_selector.is_none(),
+        )
+        .with_accessibility_label(option_label(ReferenceEditField::Selector, &none_label)),
+    );
+    let query = format!("@{{{base_value}#");
+    let completions = complete(snapshot, CompletionQuery::new(&query, query.len(), 64));
+    for completion in completions {
+        let Ok(candidate) = Target::parse(completion.canonical_address()) else {
+            continue;
+        };
+        let Some(selector) = candidate.selector() else {
+            continue;
+        };
+        if selector == SelectorValue::Unknown {
+            continue;
+        }
+        let value = format!("{base_value}#{}", selector_text(selector));
+        let Some(candidate_resolved) = resolve_value(snapshot, &value) else {
+            continue;
+        };
+        let Some(label) = candidate_resolved
+            .selector_label()
+            .map(selector_label_text)
+            .filter(|label| !label.is_empty() && label != &none_label)
+        else {
+            continue;
+        };
+        if choices.iter().any(|choice| choice.value() == value) {
+            continue;
+        }
+        let selected = selected_selector == Some(selector);
+        choices.push(
+            ReferenceEditChoice::new(label.clone(), value.clone(), braced(&value), selected)
+                .with_accessibility_label(option_label(ReferenceEditField::Selector, &label)),
+        );
+    }
+    if let Some(current) = selected_selector
+        && !choices.iter().any(ReferenceEditChoice::selected)
+    {
+        let value = format!("{base_value}#{}", selector_text(current));
+        if let Some(candidate_resolved) = resolve_value(snapshot, &value)
+            && let Some(label) = candidate_resolved
+                .selector_label()
+                .map(selector_label_text)
+                .filter(|label| !label.is_empty())
+        {
+            choices.push(
+                ReferenceEditChoice::new(label.clone(), value.clone(), braced(&value), true)
+                    .with_accessibility_label(option_label(ReferenceEditField::Selector, &label)),
+            );
+        }
+    }
+    choices
+}
+
+fn option_label(field: ReferenceEditField, label: &str) -> String {
+    t!(
+        "doc.reference.edit.option",
+        field = field.label(),
+        label = label
+    )
+    .into_owned()
+}
+
+fn initial_cursor(options: &ReferenceEditOptions) -> ReferenceEditCursor {
+    let mut cursor = ReferenceEditCursor::default();
+    for field in ReferenceEditField::ALL {
+        if let Some(index) = options.selected_index(field) {
+            cursor = cursor.with_highlighted(field, index);
+        }
+    }
+    cursor
+}
+
+fn reconciled_cursor(
+    cursor: ReferenceEditCursor,
+    options: &ReferenceEditOptions,
+) -> ReferenceEditCursor {
+    let fields = options.fields();
+    let active = cursor
+        .active()
+        .filter(|field| fields.contains(field))
+        .or_else(|| fields.first().copied());
+    let mut cursor = cursor.with_active(active);
+    for field in ReferenceEditField::ALL {
+        let choices = options.choices(field);
+        let index = options.selected_index(field).unwrap_or_else(|| {
+            cursor
+                .highlighted(field)
+                .min(choices.len().saturating_sub(1))
+        });
+        cursor = cursor.with_highlighted(field, index);
+    }
+    cursor
 }
 
 #[cfg(test)]
@@ -473,7 +1519,7 @@ mod tests {
         window.update(|window, cx| {
             window.draw(cx).clear(cx);
             assert!(window.try_find("reference-details-jump").is_some());
-            assert!(texts(window).iter().any(|text| text.text() == "↵"));
+            assert!(texts(window).iter().any(|text| text.text().contains('↵')));
             window.click("reference-details-jump", cx);
         });
         assert_eq!(jumped.get(), 1);

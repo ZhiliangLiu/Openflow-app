@@ -420,6 +420,27 @@ pub fn insert_reference(
     })
 }
 
+pub fn apply_reference_edit(
+    editor: &gpui_kit::Entity<rich_text::RichTextEditor>,
+    expected: &str,
+    replacement: &str,
+    window: &mut Window,
+    cx: &mut App,
+) -> Result<bool, rich_text::EditError> {
+    if editor.read(cx).is_composing() {
+        return Ok(false);
+    }
+    if editor.read(cx).reference_at_caret().as_deref() != Some(expected) {
+        return Ok(false);
+    }
+    if expected == replacement {
+        return Ok(false);
+    }
+    editor.update(cx, |editor, cx| {
+        editor.replace_reference_at_caret(replacement, window, cx)
+    })
+}
+
 pub fn reference_catalog(snapshot: &project_model::SemanticSnapshot) -> ReferenceCatalog {
     reference_catalog_for(snapshot, &[])
 }

@@ -392,6 +392,32 @@ fn enter_in_the_details_requests_the_jump_and_escape_restores_focus(cx: &mut Tes
     window.update(|window, cx| {
         window.draw(cx).clear(cx);
     });
+    window.simulate_keystrokes("tab");
+    window.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-enter"
+    } else {
+        "ctrl-enter"
+    });
+    window.run_until_parked();
+    window.update(|_, cx| {
+        assert!(details.read(cx).state().is_none());
+    });
+    assert!(
+        events
+            .borrow()
+            .iter()
+            .any(|event| matches!(event, ReferenceDetailsEvent::Jump { .. })),
+        "{:?}",
+        events.borrow()
+    );
+    window.update(|window, cx| {
+        details.update(cx, |details, cx| {
+            details.open("@{linxiao}", point(px(24.), px(24.)), window, cx);
+        });
+    });
+    window.update(|window, cx| {
+        window.draw(cx).clear(cx);
+    });
     window.simulate_keystrokes("escape");
     window.update(|_, cx| {
         assert!(details.read(cx).state().is_none());
