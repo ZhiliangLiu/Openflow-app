@@ -544,7 +544,9 @@ impl Tool for MemoryDeleteTool {
             }),
         )
         .with_prompt_snippet("删除过时或错误的记忆条目")
-        .with_guideline("删除前先读取条目；删除会弹出操作审批，只有用户确认且内容版本未变化时才真正移除。")
+        .with_guideline(
+            "删除前先读取条目；删除会弹出操作审批，只有用户确认且内容版本未变化时才真正移除。",
+        )
         .with_execution_mode(ExecutionMode::Sequential)
         .with_access(ToolAccess::Mutating)
     }
@@ -608,10 +610,16 @@ impl Tool for MemoryDeleteTool {
                 ))
                 .with_run_id(context.run_id.clone()),
             );
-            match context.questions.approve(request, context.cancel.clone()).await {
+            match context
+                .questions
+                .approve(request, context.cancel.clone())
+                .await
+            {
                 Ok(ApprovalDecision::Approved) => {}
                 Ok(ApprovalDecision::Denied) => {
-                    return Ok(ToolOutput::failure("用户未批准删除该记忆；没有新的用户指示时不要重试"));
+                    return Ok(ToolOutput::failure(
+                        "用户未批准删除该记忆；没有新的用户指示时不要重试",
+                    ));
                 }
                 Ok(ApprovalDecision::Abort) => return Err(ToolError::Cancelled),
                 Err(AgentError::Cancelled) => return Err(ToolError::Cancelled),
@@ -842,7 +850,10 @@ mod tests {
     }
 
     fn test_context(workspace: &WorkspaceId) -> ToolContext {
-        test_context_with(Arc::new(TestQuestions::new(ApprovalDecision::Denied)), workspace)
+        test_context_with(
+            Arc::new(TestQuestions::new(ApprovalDecision::Denied)),
+            workspace,
+        )
     }
 
     fn test_context_with(questions: Arc<TestQuestions>, workspace: &WorkspaceId) -> ToolContext {
@@ -1289,7 +1300,12 @@ mod tests {
             .expect("read");
         let version = serde_json::from_str::<serde_json::Value>(&read.text_content())
             .ok()
-            .and_then(|value| value.get("version").and_then(Value::as_str).map(str::to_owned))
+            .and_then(|value| {
+                value
+                    .get("version")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+            })
             .expect("version");
 
         let mut stale = arguments.clone();

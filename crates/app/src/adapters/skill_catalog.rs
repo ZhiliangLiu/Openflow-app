@@ -407,7 +407,10 @@ async fn read_first_text(
         let Ok(path) = WorkspacePath::parse(candidate) else {
             continue;
         };
-        match workspace.read_range(&path, 0..MAX_PROJECT_INSTRUCTIONS_BYTES, cancel).await {
+        match workspace
+            .read_range(&path, 0..MAX_PROJECT_INSTRUCTIONS_BYTES, cancel)
+            .await
+        {
             Ok(bytes) => {
                 return Ok(Some(String::from_utf8_lossy(&bytes).into_owned()));
             }
@@ -677,7 +680,10 @@ mod workspace_tests {
         let project_path = project_directory.path().join("project");
         std::fs::create_dir_all(&project_path).expect("project directory");
         handle
-            .create_semantic_project(NewSemanticProject::new(project_path.clone(), "Instructions"))
+            .create_semantic_project(NewSemanticProject::new(
+                project_path.clone(),
+                "Instructions",
+            ))
             .await
             .expect("create project");
         let project_id = handle
@@ -707,6 +713,11 @@ mod workspace_tests {
             resources.instructions.len(),
             MAX_PROJECT_INSTRUCTIONS_BYTES as usize
         );
-        assert!(resources.instructions.chars().all(|character| character == 'x'));
+        assert!(
+            resources
+                .instructions
+                .chars()
+                .all(|character| character == 'x')
+        );
     }
 }

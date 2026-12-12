@@ -208,11 +208,7 @@ async fn migrate_legacy_agents(
         return Ok(None);
     };
     match canonical
-        .write(
-            canonical_path,
-            legacy_text.as_bytes(),
-            WriteMode::CreateNew,
-        )
+        .write(canonical_path, legacy_text.as_bytes(), WriteMode::CreateNew)
         .await
     {
         Ok(revision) => {
@@ -231,7 +227,8 @@ async fn migrate_legacy_agents(
             }))
         }
         Err(WorkspaceError::AlreadyExists | WorkspaceError::Conflict) => {
-            let content = match read_limited_retrying_busy(canonical, canonical_path, cancel).await {
+            let content = match read_limited_retrying_busy(canonical, canonical_path, cancel).await
+            {
                 Ok(content) => content,
                 Err(WorkspaceError::NotFound) => return Ok(None),
                 Err(error) => return Err(error.into()),

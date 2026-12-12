@@ -212,7 +212,10 @@ impl MemoryStore for AppMemoryStore {
                 Err(WorkspaceError::NotFound) => return Ok(false),
                 Err(error) => return Err(map_workspace_error(error)),
             };
-            let digest = match target_workspace.digest_file_checked(&path, None, &cancel).await {
+            let digest = match target_workspace
+                .digest_file_checked(&path, None, &cancel)
+                .await
+            {
                 Ok(digest) => digest,
                 Err(WorkspaceError::NotFound) => return Ok(false),
                 Err(error) => return Err(map_workspace_error(error)),
