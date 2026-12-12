@@ -1692,7 +1692,11 @@ async fn purging_keeps_media_that_running_tasks_still_need() {
         .await
         .expect("write pending record");
     let page = trash_page(&handle).await;
-    assert!(page.entries().iter().any(|candidate| candidate.id() == &entry));
+    assert!(
+        page.entries()
+            .iter()
+            .any(|candidate| candidate.id() == &entry)
+    );
     let project = handle.project_epoch().expect("epoch").project().clone();
     let report = handle
         .purge_project_trash(app::TrashPurgeApproval::everything(project, &page))

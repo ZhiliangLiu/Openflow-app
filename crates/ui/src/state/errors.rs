@@ -100,7 +100,10 @@ const CLASSIFIED_CODES: &[(&str, ErrorClass)] = &[
     ("app.project_not_legacy", ErrorClass::Program),
     ("app.migration_incomplete", ErrorClass::Program),
     ("app.migration_adoption_invalid", ErrorClass::Program),
-    ("app.migration_target_changed", ErrorClass::ExternalModification),
+    (
+        "app.migration_target_changed",
+        ErrorClass::ExternalModification,
+    ),
     ("app.migration_omissions_unconfirmed", ErrorClass::Program),
     ("app.migration_run_incomplete", ErrorClass::Program),
     ("app.migration_report_missing", ErrorClass::Program),

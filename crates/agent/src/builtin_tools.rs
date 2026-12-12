@@ -1206,10 +1206,7 @@ impl crate::contracts::Tool for ReportTool {
             };
             let parent_handle = inner
                 .clone()
-                .open_session(
-                    workspace,
-                    SessionOpenRequest::Existing(parent_file.clone()),
-                )
+                .open_session(workspace, SessionOpenRequest::Existing(parent_file.clone()))
                 .await
                 .map_err(|error| ToolError::Failed(error.code().to_owned()))?;
             let Some(parent_state) = inner.session_state(&parent_handle) else {
