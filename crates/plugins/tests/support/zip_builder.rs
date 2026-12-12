@@ -311,8 +311,5 @@ fn deflate(data: &[u8]) -> Vec<u8> {
     if encoder.write_all(data).is_err() {
         return Vec::new();
     }
-    match encoder.finish() {
-        Ok(compressed) => compressed,
-        Err(_) => Vec::new(),
-    }
+    encoder.finish().unwrap_or_default()
 }
