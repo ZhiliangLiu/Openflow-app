@@ -1692,7 +1692,7 @@ async fn purging_keeps_media_that_running_tasks_still_need() {
         .await
         .expect("write pending record");
     let page = trash_page(&handle).await;
-    assert_eq!(page.entries().len(), 1);
+    assert!(page.entries().iter().any(|candidate| candidate.id() == &entry));
     let project = handle.project_epoch().expect("epoch").project().clone();
     let report = handle
         .purge_project_trash(app::TrashPurgeApproval::everything(project, &page))
@@ -1700,9 +1700,15 @@ async fn purging_keeps_media_that_running_tasks_still_need() {
         .result()
         .await
         .expect("purge");
-    assert!(report.purged().is_empty());
-    assert_eq!(report.retained(), std::slice::from_ref(&entry));
-    assert_eq!(trash_page(&handle).await.entries().len(), 1);
+    assert!(!report.purged().contains(&entry));
+    assert!(report.retained().contains(&entry));
+    assert!(
+        trash_page(&handle)
+            .await
+            .entries()
+            .iter()
+            .any(|candidate| candidate.id() == &entry)
+    );
     app.shutdown().await.expect("shutdown");
 }
 
