@@ -240,3 +240,12 @@ canvas.semantic.preview_unavailable:
 canvas.semantic.zoom:
   en: 'Canvas zoom: %{percent}'
   zh-CN: '画布缩放：%{percent}'
+canvas.semantic.zoom_in:
+  en: 'Zoom in'
+  zh-CN: '放大'
+canvas.semantic.zoom_out:
+  en: 'Zoom out'
+  zh-CN: '缩小'
+canvas.semantic.reset_zoom:
+  en: 'Reset zoom'
+  zh-CN: '重置缩放'
