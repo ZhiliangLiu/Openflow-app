@@ -238,6 +238,10 @@ impl RunBarRequote {
 
 type LocateHandler = Rc<dyn Fn(&app::SymbolId, &mut Window, &mut App)>;
 
+pub fn scheduled_for_run(layers: &[Vec<app::SymbolId>], node: &app::SymbolId) -> bool {
+    layers.iter().flatten().any(|scheduled| scheduled == node)
+}
+
 pub struct RunBar {
     app_state: Entity<AppState>,
     targets: Vec<app::SymbolId>,
@@ -304,6 +308,14 @@ impl RunBar {
 
     pub fn task_id(&self) -> Option<&app::TaskId> {
         self.task.as_ref()
+    }
+
+    pub fn node_is_generating(&self, node: &app::SymbolId) -> bool {
+        self.phase == RunBarPhase::Running
+            && self
+                .quote
+                .as_ref()
+                .is_some_and(|quote| scheduled_for_run(quote.layers(), node))
     }
 
     pub fn gate(&self) -> Option<&RunBarGate> {
@@ -1113,5 +1125,23 @@ fn disposition_tone(disposition: app::RunDisposition) -> StatusTone {
         app::RunDisposition::Failed => StatusTone::Danger,
         app::RunDisposition::Cancelled | app::RunDisposition::ResultUnknown => StatusTone::Warning,
         _ => StatusTone::Neutral,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::scheduled_for_run;
+    use app::SymbolId;
+
+    #[test]
+    fn scheduled_nodes_are_found_across_quote_layers() {
+        let first = SymbolId::parse("first").expect("first symbol");
+        let second = SymbolId::parse("second").expect("second symbol");
+        let unrelated = SymbolId::parse("unrelated").expect("unrelated symbol");
+        let layers = vec![vec![first.clone()], vec![second.clone()]];
+        assert!(scheduled_for_run(&layers, &first));
+        assert!(scheduled_for_run(&layers, &second));
+        assert!(!scheduled_for_run(&layers, &unrelated));
+        assert!(!scheduled_for_run(&[], &first));
     }
 }
