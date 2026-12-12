@@ -87,9 +87,14 @@ fn wait_for_entity_text(
     let path = WorkspacePath::parse("entities/linxiao.xml").expect("entity path");
     for _ in 0..100 {
         window.run_until_parked();
-        let bytes = runtime
-            .block_on(handle.read_project_file(&path))
-            .expect("entity read");
+        let bytes = match runtime.block_on(handle.read_project_file(&path)) {
+            Ok(bytes) => bytes,
+            Err(error) if error.code().as_str() == "workspace.not_found" => {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                continue;
+            }
+            Err(error) => panic!("entity read: {error:?}"),
+        };
         let text = String::from_utf8_lossy(&bytes).into_owned();
         if text.contains(expected) {
             return text;
