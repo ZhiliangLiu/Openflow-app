@@ -782,6 +782,7 @@ impl Render for WelcomeView {
 
 struct WelcomeArtCard {
     radius: Pixels,
+    border_width: Pixels,
     border_color: Hsla,
     clips_overflow: bool,
     image_fit: ObjectFit,
@@ -791,6 +792,7 @@ impl WelcomeArtCard {
     fn new(theme: &AppTheme) -> Self {
         Self {
             radius: theme.style.radius.card,
+            border_width: theme.style.border.width,
             border_color: theme.colors.border.subtle,
             clips_overflow: true,
             image_fit: ObjectFit::Cover,
@@ -807,7 +809,7 @@ fn welcome_art_slot(theme: &AppTheme, max_width: Pixels) -> impl IntoElement {
         .max_w(max_width)
         .aspect_ratio(WELCOME_ART_ASPECT)
         .rounded(card.radius)
-        .border_1()
+        .border(card.border_width)
         .border_color(card.border_color)
         .when(card.clips_overflow, |slot| slot.overflow_hidden())
         .child(welcome_photo(theme.mode, card.image_fit))
@@ -946,8 +948,8 @@ mod tests {
             let theme = resolved_theme(style);
             let card = WelcomeArtCard::new(&theme);
             assert_eq!(card.radius, theme.style.radius.card);
+            assert_eq!(card.border_width, theme.style.border.width);
             assert_eq!(card.border_color, theme.colors.border.subtle);
-            assert_eq!(theme.style.border.width, px(1.));
             assert!(card.clips_overflow);
             assert!(matches!(card.image_fit, ObjectFit::Cover));
         }
