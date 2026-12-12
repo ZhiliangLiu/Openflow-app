@@ -212,3 +212,7 @@ canvas.semantic.scene_unavailable:
 canvas.semantic.preview_unavailable:
   en: 'The preview cannot open here.'
   zh-CN: '此处无法打开预览。'
+
+canvas.semantic.zoom:
+  en: 'Canvas zoom: %{percent}'
+  zh-CN: '画布缩放：%{percent}'

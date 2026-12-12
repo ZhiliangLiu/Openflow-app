@@ -29,6 +29,7 @@ use crate::state::{AppState, AppStateEvent, ErrorCenter};
 
 use super::count_badge::CountBadge;
 use super::icons::{Concept, concept};
+use super::rolling_number::RollingNumber;
 use super::toast::Toast;
 use super::{action_button, typography};
 
@@ -181,7 +182,11 @@ impl RenderOnce for TaskCenterButton {
                 button.track_focus(focus)
             })
             .when(self.count > 0, |button| {
-                button.child(CountBadge::new(self.count).attention(self.attention))
+                button.child(
+                    CountBadge::new(self.count)
+                        .id("task-center-count")
+                        .attention(self.attention),
+                )
             });
         if let Some(handler) = self.on_click {
             button.on_click(move |event, window, cx| handler(event, window, cx))
@@ -732,9 +737,14 @@ fn render_row(
                                         ),
                                     )
                                     .child(
-                                        typography(div(), TypographyRole::Metadata, size, cx)
-                                            .text_color(colors.text.muted)
-                                            .child(format::percentage(percent.round() as u32)),
+                                        RollingNumber::new(
+                                            "task-center-percentage",
+                                            format::percentage(percent.round() as u32),
+                                        )
+                                        .value(f64::from(percent))
+                                        .reserve(format::percentage(100))
+                                        .size(size)
+                                        .text_color(colors.text.muted),
                                     ),
                             )
                         }),

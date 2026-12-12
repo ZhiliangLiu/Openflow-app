@@ -29,8 +29,8 @@ use crate::design::media::viewer::ViewerOpenResult;
 use crate::design::toast::Toast;
 use crate::design::{
     AppMenu, AppMenuItem, AppSplit, ArtTone, EmptyState, EmptyStateVariant, GenerativeArt,
-    OverlayPanel, SplitPanel, StatusDot, StatusTone, TaskCenterPopover, action_button, icon_button,
-    tab_style, typography,
+    OverlayPanel, SplitPanel, StatusDot, StatusTone, TaskCenterPopover, TextStateSwap,
+    action_button, icon_button, tab_style, typography,
 };
 use crate::document::panel::{DocumentDirtyChanged, DocumentPanel, DocumentReferenceJump};
 use crate::home::asset_viewer::open_image_viewer;
@@ -2101,13 +2101,13 @@ impl WorkspaceShell {
         let tone = save_status_tone(badge.state, badge.highlight);
         let dot_color = tone.color(theme);
         let dot = StatusDot::new(tone);
-        let label = typography(
-            Label::new(badge.label.clone()),
-            TypographyRole::Caption,
-            theme.style.default_size,
-            cx,
-        )
-        .text_color(dot_color);
+        let label = TextStateSwap::new("workspace-save-state", badge.label.clone())
+            .text_color(dot_color)
+            .reserve([
+                t!("workspace.status.saving"),
+                t!("workspace.status.saved"),
+                t!("workspace.status.unsaved"),
+            ]);
         Tag::new()
             .with_variant(TagVariant::Custom {
                 color: theme.colors.surface.panel,

@@ -1,14 +1,18 @@
 use gpui_kit::component::Size;
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    App, IntoElement, ParentElement as _, RenderOnce, SharedString, Styled, Window, div,
+    App, ElementId, IntoElement, ParentElement as _, RenderOnce, SharedString, Styled, Window, div,
 };
 use theme::{AppTheme, TypographyRole};
+
+use super::rolling_number::{RollingMode, RollingNumber};
 
 const COUNT_CAP: usize = 100;
 
 #[derive(IntoElement)]
 pub struct CountBadge {
     count: usize,
+    id: Option<ElementId>,
     attention: bool,
 }
 
@@ -16,8 +20,14 @@ impl CountBadge {
     pub fn new(count: usize) -> Self {
         Self {
             count,
+            id: None,
             attention: false,
         }
+    }
+
+    pub fn id(mut self, id: impl Into<ElementId>) -> Self {
+        self.id = Some(id.into());
+        self
     }
 
     pub fn attention(mut self, attention: bool) -> Self {
@@ -44,6 +54,7 @@ impl RenderOnce for CountBadge {
         } else {
             colors.text.secondary
         };
+        let label = SharedString::from(count_label(self.count));
         div()
             .flex()
             .flex_shrink_0()
@@ -59,7 +70,16 @@ impl RenderOnce for CountBadge {
             .text_size(text_metrics.size)
             .line_height(text_metrics.line_height)
             .font_weight(text_metrics.weight)
-            .child(SharedString::from(count_label(self.count)))
+            .when(self.id.is_none(), |badge| badge.child(label.clone()))
+            .when_some(self.id, |badge, id| {
+                badge.child(
+                    RollingNumber::new(id, label)
+                        .value(self.count as f64)
+                        .mode(RollingMode::PopIn)
+                        .size(Size::XSmall)
+                        .reserve("99+"),
+                )
+            })
     }
 }
 

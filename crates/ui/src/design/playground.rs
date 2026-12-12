@@ -18,6 +18,7 @@ use gpui_kit::{
     Styled as _, Subscription, Window, WindowAppearance, div, point, px, size,
 };
 use project_model::{SemanticUpdate, SourceFile, parse_source, update_snapshot};
+use rust_i18n::t;
 use theme::{
     AppTheme, AppearanceMode, MediaBackdrop, ResolvedMode, StyleTheme, ThemePreference,
     ThemeRegistry, TypographyRole,
@@ -37,12 +38,12 @@ use super::{
     GenerativeArt, HeroHeader, HeroHeaderVariant, HoldToConfirmButton, HorizontalScroller,
     IconButton, IconButtonVariant, InlineAlert, MentionCandidate, MentionPicker, MentionState,
     MultiStateButton, NavItem, NavSection, OverlayPanel, ReferenceDetailsContent,
-    ReferenceDetailsPanel, Row, ScrollRegion, SearchField, SectionHeader, SegmentedControl,
-    SegmentedItem, SelectionBar, SettingRow, SimpleTable, SplitPanel, StageProgress, StatusBadge,
-    StatusBadgeVariant, StatusDot, StatusTone, Surface, SurfaceVariant, TableColumn, TableRow,
-    TaskCenterButton, ThemePreview, ToolbarSeparator, action_button, button_state, category_name,
-    completion, diagnostic_message, input_style, list_row, select_style, selection_switch,
-    tab_style, textarea_style, typography,
+    ReferenceDetailsPanel, RollingMode, RollingNumber, Row, ScrollRegion, SearchField,
+    SectionHeader, SegmentedControl, SegmentedItem, SelectionBar, SettingRow, SimpleTable,
+    SplitPanel, StageProgress, StatusBadge, StatusBadgeVariant, StatusDot, StatusTone, Surface,
+    SurfaceVariant, TableColumn, TableRow, TaskCenterButton, TextStateSwap, ThemePreview,
+    ToolbarSeparator, action_button, button_state, category_name, completion, diagnostic_message,
+    input_style, list_row, select_style, selection_switch, tab_style, textarea_style, typography,
 };
 
 pub fn init(cx: &mut App) {
@@ -145,6 +146,7 @@ pub enum StoryId {
     Disclosure,
     Status,
     CountAndTaskButton,
+    RollingNumber,
     InlineAlert,
     EmptyState,
     StageProgress,
@@ -390,10 +392,10 @@ pub const CATALOG: &[StoryEntry] = &[
     },
     StoryEntry {
         id: StoryId::Status,
-        name: "StatusBadge & StatusDot",
+        name: "StatusBadge, StatusDot & TextStateSwap",
         category: StoryCategory::Feedback,
         origin: ComponentOrigin::Custom,
-        module_path: "design::status::{StatusBadge, StatusDot}",
+        module_path: "design::status::{StatusBadge, StatusDot, TextStateSwap}",
         summary: "Semantic status pills and compact dots across all six StatusTone values.",
         icon: Concept::About,
     },
@@ -404,6 +406,15 @@ pub const CATALOG: &[StoryEntry] = &[
         origin: ComponentOrigin::Custom,
         module_path: "design::count_badge::CountBadge / design::task_center",
         summary: "Numeric counters with attention state and task center trigger button.",
+        icon: Concept::Model,
+    },
+    StoryEntry {
+        id: StoryId::RollingNumber,
+        name: "RollingNumber",
+        category: StoryCategory::Feedback,
+        origin: ComponentOrigin::Custom,
+        module_path: "design::rolling_number::RollingNumber",
+        summary: "design.playground.rolling.summary",
         icon: Concept::Model,
     },
     StoryEntry {
@@ -683,7 +694,9 @@ struct PlaygroundProps {
     disclosure_expanded: bool,
     status_tone: StatusTone,
     status_variant: StatusBadgeVariant,
+    status_saving: bool,
     badge_count: usize,
+    rolling_count: usize,
     badge_attention: bool,
     task_icon_only: bool,
     alert_title: bool,
@@ -773,7 +786,9 @@ impl Default for PlaygroundProps {
             disclosure_expanded: true,
             status_tone: StatusTone::Info,
             status_variant: StatusBadgeVariant::Dot,
+            status_saving: false,
             badge_count: 9,
+            rolling_count: 9,
             badge_attention: false,
             task_icon_only: false,
             alert_title: true,
@@ -1186,7 +1201,11 @@ impl ComponentGalleryView {
                     .child(
                         typography(div(), TypographyRole::Body, size, cx)
                             .text_color(theme.colors.text.secondary)
-                            .child(entry.summary),
+                            .child(if entry.id == StoryId::RollingNumber {
+                                t!(entry.summary).into_owned()
+                            } else {
+                                entry.summary.to_owned()
+                            }),
                     )
                     .child(
                         typography(div(), TypographyRole::Code, size, cx)
@@ -2113,6 +2132,17 @@ impl ComponentGalleryView {
                         .child(StatusDot::new(p.status_tone))
                         .child(caption("StatusDot", cx)),
                 )
+                .child(
+                    TextStateSwap::new(
+                        "demo-text-state",
+                        if p.status_saving {
+                            t!("workspace.status.saving")
+                        } else {
+                            t!("workspace.status.saved")
+                        },
+                    )
+                    .reserve([t!("workspace.status.saving"), t!("workspace.status.saved")]),
+                )
                 .into_any_element(),
             StoryId::CountAndTaskButton => h_flex()
                 .items_center()
@@ -2132,6 +2162,39 @@ impl ComponentGalleryView {
                         })),
                 )
                 .into_any_element(),
+            StoryId::RollingNumber => {
+                let value = crate::format::integer(p.rolling_count as i64);
+                h_flex()
+                    .items_center()
+                    .flex_wrap()
+                    .gap(theme.style.space.section_gap)
+                    .children(
+                        [
+                            ("Odometer", RollingMode::Odometer),
+                            ("PopIn", RollingMode::PopIn),
+                        ]
+                        .map(|(name, mode)| {
+                            v_flex()
+                                .gap(theme.style.space.control_gap)
+                                .child(caption(name, cx))
+                                .child(
+                                    RollingNumber::new(name, value.clone())
+                                        .value(p.rolling_count as f64)
+                                        .reserve(crate::format::integer(9_999))
+                                        .mode(mode)
+                                        .size(p.size),
+                                )
+                        }),
+                    )
+                    .child(
+                        v_flex()
+                            .items_start()
+                            .gap(theme.style.space.control_gap)
+                            .child(caption("CountBadge", cx))
+                            .child(CountBadge::new(p.rolling_count).id("demo-rolling-badge")),
+                    )
+                    .into_any_element()
+            }
             StoryId::InlineAlert => {
                 if p.alert_dismissed {
                     return action_button("demo-inline-alert-reopen", true, cx)
@@ -3091,6 +3154,18 @@ impl ComponentGalleryView {
             ],
             StoryId::Status => vec![
                 self.status_tone_row("prop-st-tone", cx),
+                SettingRow::new("TextStateSwap")
+                    .control(
+                        SegmentedControl::new("prop-text-state", p.status_saving)
+                            .small()
+                            .item(SegmentedItem::text(true, t!("workspace.status.saving")))
+                            .item(SegmentedItem::text(false, t!("workspace.status.saved")))
+                            .on_change(cx.listener(|this, value: &bool, _, cx| {
+                                this.props.status_saving = *value;
+                                cx.notify();
+                            })),
+                    )
+                    .into_any_element(),
                 self.prop_row(
                     "StatusBadgeVariant",
                     SegmentedControl::new("prop-st-var", p.status_variant)
@@ -3139,6 +3214,51 @@ impl ComponentGalleryView {
                     p.selected = v;
                 }),
             ],
+            StoryId::RollingNumber => {
+                let actions = [
+                    (
+                        "prop-roll-up",
+                        t!("design.playground.rolling.increment"),
+                        (|count| count + 1) as fn(usize) -> usize,
+                    ),
+                    (
+                        "prop-roll-down",
+                        t!("design.playground.rolling.decrement"),
+                        |count| count.saturating_sub(1),
+                    ),
+                    (
+                        "prop-roll-grow",
+                        t!("design.playground.rolling.grow"),
+                        |count| count + count.div_ceil(4),
+                    ),
+                    (
+                        "prop-roll-reset",
+                        t!("design.playground.rolling.reset"),
+                        |_| 9,
+                    ),
+                ];
+                vec![
+                    SettingRow::new(t!("design.playground.rolling.value"))
+                        .control(
+                            h_flex()
+                                .flex_wrap()
+                                .gap(theme.style.space.control_gap)
+                                .children(actions.map(|(id, label, update)| {
+                                    action_button(id, true, cx)
+                                        .outline()
+                                        .small()
+                                        .label(label)
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.props.rolling_count =
+                                                update(this.props.rolling_count).min(9_999);
+                                            cx.notify();
+                                        }))
+                                })),
+                        )
+                        .into_any_element(),
+                    self.size_control_row("prop-roll-size", cx),
+                ]
+            }
             StoryId::InlineAlert => vec![
                 self.status_tone_row("prop-al-tone", cx),
                 self.bool_control_row("Title", "prop-al-title", p.alert_title, cx, |p, v| {

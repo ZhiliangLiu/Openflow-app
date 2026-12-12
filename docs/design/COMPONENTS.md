@@ -407,12 +407,26 @@ Keep the `Toast::{info, success, error}` API of `crates/ui/src/design/toast.rs` 
 | Tokens | Dot 6 px; `status.*`; the Soft variant background is the tone color at 12%; `Tag` role; Running is `accent.default` and pulses opacity with `motion.slow` × 4 cycles when `allows_ambient`, stopping when the window is idle |
 | Replaces | Status dots in `home/home.rs:1067`, `shell/root.rs:241`, `settings/connectors.rs:948`, `workspace/workspace.rs:806,1322`; `canvas/node_card.rs:470/479` `status_dot`/`status_dot_with`; `home/projects.rs:900` `subtle_tag`; `workspace/workspace.rs:633` save badge; `settings/logs.rs:439` `level_color` |
 
+#### TextStateSwap
+
+Use for short state labels such as the workspace save indicator and the RunBar phase. Call `TextStateSwap::new(id, label).reserve(labels)` with a stable ID and all localized states to reserve the width of the widest label. The outgoing label fades out while the incoming label fades in from half of `motion.distance_short` over `motion.fast`. Reduced motion keeps the fade in place.
+
+#### RollingNumber
+
+| Item | Content |
+| --- | --- |
+| Purpose | Canvas zoom, task and RunBar progress, and quoted costs or counts |
+| API | `RollingNumber::new(id, formatted_text).value(numeric_value).mode(RollingMode::{Odometer, PopIn}).size(size).text_color(color).reserve(widest_text)` |
+| Formatting | Pass formatted display text and the numeric value when available for direction. Each digit uses the JetBrains Mono Metadata role. Slots align from the right and non-digit characters appear directly. |
+| Motion | Odometer rolls changed digits in the direction of the change over `motion.normal` on `easing_move`. PopIn uses a short vertical fade over `motion.fast`. New targets start from the sampled visual state. Reduced motion keeps only a fade capped at `motion.fast`, and an unfocused window settles on the target without scheduling frames. |
+| Width | Reserve a representative maximum for bounded values such as a percentage. The visible number stays aligned to the right edge of the slot. |
+
 #### CountBadge
 
 | Item | Content |
 | --- | --- |
 | Purpose | Quantities needing attention: to review, failed, running task count |
-| API | `CountBadge::new(count: usize).attention(bool)` |
+| API | `CountBadge::new(count: usize).attention(bool)`; optional `.id(stable_id)` enables `RollingMode::PopIn` and reserves room for the capped label |
 | Tokens | Height 16, min width 16, horizontal padding 4; `Metadata` 10/14; neutral background `state.pressed`, `accent.default` background when `attention`; > 99 shows "99+" |
 | Rules | [Common Patterns · Badges](PATTERNS.md#badges-counts-and-status-dots); never appears on the same object as StatusDot |
 

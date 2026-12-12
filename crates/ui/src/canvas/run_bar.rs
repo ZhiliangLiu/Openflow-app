@@ -11,8 +11,8 @@ use theme::{AppTheme, TypographyRole};
 
 use crate::canvas::candidate_strip::CandidateStrip;
 use crate::design::{
-    InlineAlert, StatusBadge, StatusTone, Surface, SurfaceVariant, action_button,
-    diagnostic_message, typography,
+    InlineAlert, RollingNumber, StatusBadge, StatusDot, StatusTone, Surface, SurfaceVariant,
+    TextStateSwap, action_button, diagnostic_message, typography,
 };
 use crate::state::{AppState, AppStateEvent};
 
@@ -92,6 +92,7 @@ pub struct RunBarEntry {
     pub name: SharedString,
     pub reason: RunBarReason,
     pub price: Option<SharedString>,
+    price_amount: Option<f64>,
     pub waiting_for_upstream: bool,
     pub detail: Option<SharedString>,
     pub diagnostics: usize,
@@ -147,10 +148,9 @@ pub fn plan_view(quote: &app::RunQuote, app_state: &AppState) -> RunBarPlan {
     let mut plan = RunBarPlan::default();
     for entry in quote.entries() {
         let reason = reason_label(entry.reason());
-        let price = entry
-            .quote()
-            .price()
-            .map(|price| SharedString::from(price.price.clone()));
+        let provider_price = entry.quote().price();
+        let price = provider_price.map(|price| SharedString::from(price.price.clone()));
+        let price_amount = provider_price.and_then(|price| price.total_amount);
         let waiting_for_upstream = matches!(entry.quote(), app::RunQuoteState::PendingUpstream);
         let detail = entry
             .diagnostics()
@@ -161,6 +161,7 @@ pub fn plan_view(quote: &app::RunQuote, app_state: &AppState) -> RunBarPlan {
             name: name(entry.node()),
             reason,
             price,
+            price_amount,
             waiting_for_upstream,
             detail: detail.map(SharedString::from),
             diagnostics: entry.diagnostics().len(),
@@ -701,11 +702,13 @@ impl RunBar {
                     .items_center()
                     .gap(theme.style.space.control_gap)
                     .when_some(entry.price.clone(), |row, price| {
-                        row.child(
-                            typography(div(), TypographyRole::Caption, ComponentSize::Small, cx)
-                                .text_color(theme.colors.text.secondary)
-                                .child(price),
-                        )
+                        let number = RollingNumber::new("run-bar-entry-price", price)
+                            .size(ComponentSize::Small)
+                            .text_color(theme.colors.text.secondary);
+                        row.child(match entry.price_amount {
+                            Some(amount) => number.value(amount),
+                            None => number,
+                        })
                     })
                     .when(entry.waiting_for_upstream, |row| {
                         row.child(
@@ -872,10 +875,29 @@ impl Render for RunBar {
                         typography(div(), TypographyRole::SectionTitle, size, cx)
                             .child(t!("node.run_bar.title")),
                     )
-                    .child(StatusBadge::new(
-                        self.phase.tone(),
-                        t!(self.phase.label_key()),
-                    )),
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .gap(theme.style.space.control_gap)
+                            .child(StatusDot::new(self.phase.tone()))
+                            .child(
+                                TextStateSwap::new("run-bar-phase", t!(self.phase.label_key()))
+                                    .text_color(theme.colors.text.secondary)
+                                    .reserve(
+                                        [
+                                            RunBarPhase::Idle,
+                                            RunBarPhase::Planning,
+                                            RunBarPhase::Planned,
+                                            RunBarPhase::Running,
+                                            RunBarPhase::Gate,
+                                            RunBarPhase::Requote,
+                                            RunBarPhase::Finished,
+                                            RunBarPhase::Failed,
+                                        ]
+                                        .map(|phase| t!(phase.label_key()).into_owned()),
+                                    ),
+                            ),
+                    ),
             )
             .when(self.phase == RunBarPhase::Idle, |bar| {
                 bar.child(
@@ -945,20 +967,22 @@ impl Render for RunBar {
                                     .child(label),
                                 )
                                 .when_some(progress, |panel, progress| {
+                                    let percent = (progress * 100.0).round() as u32;
                                     panel.child(
-                                        typography(
-                                            div(),
-                                            TypographyRole::Caption,
-                                            ComponentSize::Small,
-                                            cx,
+                                        RollingNumber::new(
+                                            "run-bar-progress",
+                                            t!(
+                                                "node.run_bar.progress",
+                                                percent = crate::format::percentage(percent)
+                                            ),
                                         )
-                                        .text_color(theme.colors.text.muted)
-                                        .child(t!(
+                                        .value(f64::from(percent))
+                                        .reserve(t!(
                                             "node.run_bar.progress",
-                                            percent = crate::format::percentage(
-                                                (progress * 100.0).round() as u32
-                                            )
-                                        )),
+                                            percent = crate::format::percentage(100)
+                                        ))
+                                        .size(ComponentSize::Small)
+                                        .text_color(theme.colors.text.muted),
                                     )
                                 })
                         })

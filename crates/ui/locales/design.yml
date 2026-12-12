@@ -14,3 +14,22 @@ design.selection.deselect:
 design.overlay.close:
   en: 'Close panel'
   zh-CN: '关闭面板'
+
+design.playground.rolling.summary:
+  en: 'Compare digit-by-digit rolling and a short fade as counts change.'
+  zh-CN: '比较计数变化时的逐位滚动和轻微淡入。'
+design.playground.rolling.increment:
+  en: '+1'
+  zh-CN: '+1'
+design.playground.rolling.decrement:
+  en: '−1'
+  zh-CN: '−1'
+design.playground.rolling.grow:
+  en: '+25%'
+  zh-CN: '+25%'
+design.playground.rolling.reset:
+  en: 'Reset'
+  zh-CN: '重置'
+design.playground.rolling.value:
+  en: 'Value'
+  zh-CN: '数值'
