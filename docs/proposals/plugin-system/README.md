@@ -1,32 +1,32 @@
-# Openflow 插件系统实施总览
+# Openflow Plugin System Implementation Overview
 
-本目录定义 Rust + GPUI 桌面应用的插件内核、自定义媒体供应商和 Google Flow Bridge 的交付边界。目标是让第三方扩展在用户明确授权的能力内工作，同时保留项目和设置的原生保存链路。
+This directory defines the delivery boundaries for the plugin kernel, custom media providers, and Google Flow Bridge in the Rust + GPUI desktop application. The goal is to let third-party extensions operate strictly within user-granted capabilities while preserving native project and settings persistence paths.
 
-| Sprint | 交付 | 依赖与退出条件 |
+| Sprint | Deliverables | Dependencies and Exit Criteria |
 | --- | --- | --- |
-| A · 插件内核 | `crates/plugins` 的组件运行时、包与权限，`app` 的安装、生命周期和能力装配，`ui` 的声明式设置页、节点菜单和状态。同步冻结媒体供应商 WIT 与实例绑定契约。A5 交付自包含英文插件编写指南及三个可运行示例 | 以离线组件完成安装、启用、授权、交互、停用与故障回收。以离线供应商组件验证 ABI。首次接触项目的 LLM agent 仅凭指南从零构建插件，由实际宿主安装并运行 |
-| B · 自定义媒体供应商 | 声明式模板和 Wasm 适配器进入语义生成、报价和恢复链路。媒体模型页统一添加、试跑、配置与切换来源，并移除旧版 TS 供应商入口 | 依赖 A 的内核、WIT 和 HTTP 授权。沿用同一 WIT 主版本，验收试跑、同步结果与异步任务恢复 |
-| C · Google Flow Bridge | `connectors` 的通用受管有头浏览器、`app` 的受控桥接、单独仓库的 Flow 插件 | 排期在 B 之后。技术上复用 A 的插件与交互契约。只有 C 受真实站点与条款门禁约束 |
+| A · Plugin Kernel | Component runtime, packaging, and permissions in `crates/plugins`; installation, lifecycle, and capability assembly in `app`; declarative settings pages, node menus, and node status in `ui`. Freezes the media provider WIT and instance-binding contract in parallel. A5 delivers a self-contained English plugin authoring guide and three runnable examples | Complete install, enable, grant, interaction, disable, and fault recovery using offline components. Verify the ABI with an offline provider component. An LLM agent encountering the repository for the first time builds a plugin from scratch using only the guide, and the real host installs and runs it |
+| B · Custom Media Providers | Declarative templates and Wasm adapters wired into semantic generation, pricing, and recovery. Unified add, test-run, configure, and source-switching flow on the media models page, plus removal of legacy TS provider entry points | Depends on Sprint A's kernel, WIT, and HTTP grants. Uses the same WIT major version; accepts test runs, synchronous results, and asynchronous task recovery |
+| C · Google Flow Bridge | Generic managed headful browser in `connectors`, controlled bridge in `app`, and a standalone-repository Flow plugin | Scheduled after Sprint B. Technically reuses Sprint A's plugin and interaction contracts. Only Sprint C is gated by live-site and terms-of-service validation |
 
-- [架构审查](00-review.md) 给出按严重度排列的发现和代码依据。
-- [Sprint A 插件内核](01-plugin-kernel.md) 定义包、WIT、生命周期、宿主接口与 UI。
-- [Sprint B 自定义媒体供应商](02-custom-media-provider.md) 定义模板、Wasm 适配器与语义生成恢复。
-- [Sprint C Google Flow Bridge](03-google-flow-bridge.md) 定义验证门禁、受管浏览器与交付流程。
+- [Architecture Review](00-review.md) lists severity-ordered findings grounded in the codebase.
+- [Sprint A: Plugin Kernel](01-plugin-kernel.md) specifies packaging, WIT, lifecycle, host interfaces, and UI.
+- [Sprint B: Custom Media Providers](02-custom-media-provider.md) specifies templates, Wasm adapters, and semantic generation recovery.
+- [Sprint C: Google Flow Bridge](03-google-flow-bridge.md) specifies the validation gate, managed browser, and delivery flow.
 
-基础模块契约见 [插件](../../migration/modules/plugins.md)、[供应商](../../migration/modules/providers.md)、[连接器](../../migration/modules/connectors.md)、[应用](../../migration/modules/app.md)、[界面](../../migration/modules/ui.md) 和 [工作区](../../migration/modules/workspace.md)。[Google Flow 提案](../google-flow-bridge.md) 提供交互需求。下列决策约束各 Sprint 的实施。
+Core module contracts live in [plugins](../../migration/modules/plugins.md), [providers](../../migration/modules/providers.md), [connectors](../../migration/modules/connectors.md), [app](../../migration/modules/app.md), [ui](../../migration/modules/ui.md), and [workspace](../../migration/modules/workspace.md). Interaction requirements are in the [Google Flow proposal](../google-flow-bridge.md). The decisions below govern execution across all sprints.
 
-## 仓库负责人决策
+## Repository Owner Decisions
 
-### 已决定
+### Decided
 
-1. **包信任。** 由用户手动选择本地 `.ofplugin`。授权绑定包字节的 SHA-256。同一 ID 的包摘要发生任何变化，都必须重新确认。包签名在引入远程分发后再设计。 [Sprint A · 包、权限与存储](01-plugin-kernel.md#包权限与存储)
-2. **首发范围。** 交付设置页、节点动作和节点状态，冻结媒体供应商 ABI。后续以新 world 开放 Agent 工具、自定义节点类型、文档扩展和后台服务。 [Sprint A · WIT](01-plugin-kernel.md#wit-100)
-3. **供应商模板。** 采用单一声明式格式。每个模型必须内联声明参数 schema，并由整个模板的 SHA-256 一并覆盖。预览、报价与生成统一使用显式 schema。 [Sprint B · 声明式模板格式](02-custom-media-provider.md#声明式模板格式)
+1. **Package trust.** Users manually select a local `.ofplugin` archive. Grants bind to the SHA-256 digest of the package bytes. Any digest change for the same plugin ID requires re-confirmation. Package signing is deferred until remote distribution is introduced. [Sprint A · Package, Permissions, and Storage](01-plugin-kernel.md#package-permissions-and-storage)
+2. **Initial scope.** Ship settings pages, node actions, and node status, and freeze the media provider ABI. Agent tools, custom node types, document extensions, and background services follow later under new WIT worlds. [Sprint A · WIT](01-plugin-kernel.md#wit-100)
+3. **Provider templates.** Use a single declarative format. Every model must declare its parameter schema inline, covered by the full-template SHA-256 digest. Preview, pricing, and generation all use the explicit schema. [Sprint B · Declarative Template Format](02-custom-media-provider.md#declarative-template-format)
 
-### 开放问题
+### Open Questions
 
-| 编号 | 决策及最迟时点 | 选项 | 推荐 |
+| # | Decision and Latest Point | Options | Recommendation |
 | --- | --- | --- | --- |
-| 4 | C 访问真实站点前 | A. 仅验证并交付普通浏览器手动工作流。B. 在适用条款和发布方确认允许后，评估独立维护、手动安装的受管桥接。C. 取消桥接 | B，以明确适用范围和具备可接受的账号风险为前提。前提欠缺时选 A。真实站点拒绝访问时停止受管流程 |
-| 5 | C 冻结外部素材归属前 | A. 将捕获结果作为语义节点外部采用的输出，保留明确来源，参与预览和后续引用。B. 仅导入项目素材，由用户另行绑定 | A。作品归属明确，支持下游引用。沿用语义事务与冲突检查，提交失败可由用户重新选择暂存素材 |
-| 6 | C 冻结浏览器控制面前 | A. 限定为宿主的定位、填充和文件挂载原语，复杂页面手动处理。B. 开放带独立授权的站点脚本，增加进程和网络隔离及发布来源要求 | A。脚本执行会扩大已登录会话的数据面与站点副作用。定位器可随插件独立维护 |
+| 4 | Before Sprint C accesses live sites | A. Validate and deliver only the standard-browser manual workflow. B. After confirming applicable terms and publisher permission, evaluate an independently maintained, manually installed managed bridge. C. Cancel the bridge | B, provided scope and account-risk boundaries are explicit and acceptable; fall back to A otherwise. Stop the managed flow immediately if the live site rejects access |
+| 5 | Before Sprint C freezes external asset ownership | A. Adopt captured results as externally adopted semantic node outputs with explicit provenance, participating in preview and downstream references. B. Import only as project assets and require the user to bind them manually | A. Ownership is explicit and downstream references work. Reuse semantic transactions and conflict checks; on commit failure, let the user re-select the staged asset |
+| 6 | Before Sprint C freezes the browser control surface | A. Restrict to host locator, text-fill, and file-attachment primitives; handle complex pages manually. B. Expose separately granted site scripts with added process/network isolation and publisher-origin requirements | A. Arbitrary script execution widens the data surface and site side effects inside signed-in sessions. Locators can be maintained independently in the plugin |
