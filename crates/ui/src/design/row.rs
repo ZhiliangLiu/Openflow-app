@@ -30,6 +30,7 @@ pub struct Row {
     on_click: Option<Rc<RowClick>>,
     selected: bool,
     disabled: bool,
+    multiline: bool,
     size: Option<Size>,
 }
 
@@ -49,6 +50,7 @@ impl Row {
             on_click: None,
             selected: false,
             disabled: false,
+            multiline: false,
             size: None,
         }
     }
@@ -70,6 +72,11 @@ impl Row {
 
     pub fn depth(mut self, depth: usize) -> Self {
         self.depth = depth;
+        self
+    }
+
+    pub fn multiline(mut self) -> Self {
+        self.multiline = true;
         self
     }
 
@@ -159,6 +166,7 @@ pub(super) struct RowProfile {
     typography: TypographyRole,
     text_color: Hsla,
     selected_weight: Option<FontWeight>,
+    selected_indicator: bool,
     animate_selection: bool,
     section_indicator: bool,
     role: Role,
@@ -181,7 +189,8 @@ pub(super) fn list_profile(theme: &AppTheme, size: Size) -> RowProfile {
         radius: theme.style.radius.sm,
         typography: TypographyRole::Control,
         text_color: theme.colors.text.primary,
-        selected_weight: None,
+        selected_weight: Some(FontWeight::MEDIUM),
+        selected_indicator: true,
         animate_selection: true,
         section_indicator: false,
         role: Role::Button,
@@ -200,6 +209,7 @@ pub(super) fn table_profile(theme: &AppTheme, size: Size) -> RowProfile {
         typography: TypographyRole::Body,
         text_color: theme.colors.text.primary,
         selected_weight: None,
+        selected_indicator: false,
         animate_selection: false,
         section_indicator: false,
         role: Role::Row,
@@ -232,6 +242,7 @@ pub(super) fn navigation_profile(
         typography: TypographyRole::Navigation,
         text_color: theme.colors.text.secondary,
         selected_weight: Some(FontWeight::MEDIUM),
+        selected_indicator: false,
         animate_selection: false,
         section_indicator,
         role: Role::Button,
@@ -321,19 +332,26 @@ fn render_row(row: Row, profile: RowProfile, window: &mut Window, cx: &mut App) 
     let indent = (profile.icon_size + profile.gap) * row.depth.min(MAX_INDENT_DEPTH) as f32;
     let label = row.label.clone();
     let label_id = ElementId::from((row.id.clone(), "label"));
+    let multiline = row.multiline;
+    let row_height = profile.height;
+    let radius = profile.radius;
 
     let mut element = div()
         .id(row.id.clone())
+        .relative()
         .test_support()
         .group(group.clone())
         .flex()
         .flex_row()
         .items_center()
-        .h(profile.height)
         .gap(profile.gap)
         .pl(profile.padding_x + indent)
         .pr(profile.padding_x)
-        .rounded(profile.radius)
+        .when(multiline, |this| {
+            this.min_h(row_height).py(theme.style.space.control_gap)
+        })
+        .when(!multiline, |this| this.h(row_height))
+        .rounded(radius)
         .when(!profile.section_indicator, |element| element.bg(background))
         .text_color(text_color)
         .aria_selected(selected)
@@ -357,6 +375,18 @@ fn render_row(row: Row, profile: RowProfile, window: &mut Window, cx: &mut App) 
     }
 
     element = element
+        .when(selected && profile.selected_indicator, |this| {
+            this.child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .top_0()
+                    .bottom_0()
+                    .w(theme.style.focus_ring_width())
+                    .rounded_l(radius)
+                    .bg(theme.colors.accent.default),
+            )
+        })
         .when_some(row.leading, |this, leading| {
             this.child(div().flex_shrink_0().child(leading))
         })
@@ -392,8 +422,9 @@ fn render_row(row: Row, profile: RowProfile, window: &mut Window, cx: &mut App) 
             this.child(
                 div()
                     .id(ElementId::Name(format!("{}-actions", row.id).into()))
+                    .test_support()
                     .flex_shrink_0()
-                    .opacity(0.)
+                    .opacity(if selected { 1. } else { 0. })
                     .group_hover(group, |style| style.opacity(1.))
                     .when_some(actions_handle, |this, handle| {
                         this.track_focus(&handle)
@@ -412,19 +443,23 @@ mod tests {
     extern crate gpui_kit as gpui;
 
     use super::Row;
+    use super::list_profile;
     use super::navigation_profile;
     use super::selected_foreground;
+    use super::table_profile;
     use gpui_kit::component::Disableable as _;
+    use gpui_kit::component::Selectable as _;
     use gpui_kit::component::Size;
     use gpui_kit::component::button::Button;
     use gpui_kit::component::v_flex;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
-        App, Context, IntoElement, ParentElement as _, Render, Styled as _, TestAppContext, Window,
+        App, Context, FontWeight, IntoElement, ParentElement as _, Pixels, Render, Styled as _,
+        TestAppContext, Window,
     };
     use std::cell::Cell;
     use std::rc::Rc;
-    use theme::{AppTheme, StyleTheme, ThemePreference, ThemeRegistry};
+    use theme::{AppTheme, StyleTheme, ThemePreference, ThemeRegistry, TypographyRole};
 
     fn theme() -> AppTheme {
         ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None)
@@ -439,6 +474,7 @@ mod tests {
         row_clicks: Rc<Cell<usize>>,
         action_clicks: Rc<Cell<usize>>,
         with_action: bool,
+        selected: bool,
     }
 
     impl Render for RowHost {
@@ -446,6 +482,7 @@ mod tests {
             let row_clicks = self.row_clicks.clone();
             let row = Row::new("row")
                 .label("Row")
+                .selected(self.selected)
                 .on_click(move |_, _, _| row_clicks.set(row_clicks.get() + 1));
             let row = if self.with_action {
                 let action_clicks = self.action_clicks.clone();
@@ -458,6 +495,43 @@ mod tests {
                 row
             };
             v_flex().size_full().child(row)
+        }
+    }
+
+    fn two_line_content(line_height: Pixels) -> impl IntoElement {
+        v_flex()
+            .child(div().h(line_height).child("first line"))
+            .child(div().h(line_height).child("second line"))
+    }
+
+    struct RowMetricsHost;
+
+    impl Render for RowMetricsHost {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let theme = cx.global::<AppTheme>().clone();
+            let size = theme.style.default_size;
+            let line_height = theme
+                .style
+                .typography(TypographyRole::Control, size)
+                .line_height;
+            v_flex()
+                .size_full()
+                .child(Row::new("row-list-fixed").child(two_line_content(line_height)))
+                .child(
+                    Row::new("row-list-multiline")
+                        .multiline()
+                        .child(two_line_content(line_height)),
+                )
+                .child(
+                    Row::new("row-table")
+                        .child(two_line_content(line_height))
+                        .render_profile(table_profile(&theme, size), window, cx),
+                )
+                .child(
+                    Row::new("row-navigation")
+                        .child(two_line_content(line_height))
+                        .render_profile(navigation_profile(&theme, false, false), window, cx),
+                )
         }
     }
 
@@ -504,6 +578,7 @@ mod tests {
             row_clicks: clicks.clone(),
             action_clicks: Rc::new(Cell::new(0)),
             with_action: false,
+            selected: false,
         });
         window.update(|window, cx| {
             window.render_frame(cx);
@@ -525,6 +600,7 @@ mod tests {
             row_clicks: row_clicks.clone(),
             action_clicks: action_clicks.clone(),
             with_action: true,
+            selected: false,
         });
         window.update(|window, cx| {
             window.render_frame(cx);
@@ -534,5 +610,78 @@ mod tests {
         });
         assert_eq!(action_clicks.get(), 1);
         assert_eq!(row_clicks.get(), 0);
+    }
+
+    #[gpui_kit::test]
+    fn selected_row_keeps_its_trailing_action_reachable(cx: &mut TestAppContext) {
+        cx.update(install_theme);
+        let row_clicks = Rc::new(Cell::new(0));
+        let action_clicks = Rc::new(Cell::new(0));
+        let (_, window) = cx.add_window_view(|_, _| RowHost {
+            row_clicks: row_clicks.clone(),
+            action_clicks: action_clicks.clone(),
+            with_action: true,
+            selected: true,
+        });
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(window.find("row-actions").visible());
+            window.click("row-action", cx);
+        });
+        assert_eq!(action_clicks.get(), 1);
+        assert_eq!(row_clicks.get(), 0);
+    }
+
+    #[test]
+    fn selected_indicator_belongs_to_list_rows_only() {
+        let theme = theme();
+        let size = theme.style.default_size;
+        let list = list_profile(&theme, size);
+        assert!(list.selected_indicator);
+        assert_eq!(list.selected_weight, Some(FontWeight::MEDIUM));
+        let table = table_profile(&theme, size);
+        assert!(!table.selected_indicator);
+        assert_eq!(table.selected_weight, None);
+        let navigation = navigation_profile(&theme, false, false);
+        assert!(!navigation.selected_indicator);
+        assert_eq!(navigation.selected_weight, Some(FontWeight::MEDIUM));
+    }
+
+    #[gpui_kit::test]
+    fn multiline_list_row_grows_for_two_line_content(cx: &mut TestAppContext) {
+        cx.update(install_theme);
+        let (_, window) = cx.add_window_view(|_, _| RowMetricsHost);
+        window.update(|window, cx| window.render_frame(cx));
+        let theme = theme();
+        let size = theme.style.default_size;
+        let line_height = theme
+            .style
+            .typography(TypographyRole::Control, size)
+            .line_height;
+        let padding = theme.style.space.control_gap;
+        window.update(|window, _| {
+            let height = window.find("row-list-multiline").bounds().size.height;
+            assert_eq!(height, line_height * 2. + padding * 2.);
+            assert!(height > list_profile(&theme, size).height);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn table_and_navigation_rows_keep_their_fixed_metric_height(cx: &mut TestAppContext) {
+        cx.update(install_theme);
+        let (_, window) = cx.add_window_view(|_, _| RowMetricsHost);
+        window.update(|window, cx| window.render_frame(cx));
+        let theme = theme();
+        let size = theme.style.default_size;
+        window.update(|window, _| {
+            assert_eq!(
+                window.find("row-table").bounds().size.height,
+                table_profile(&theme, size).height
+            );
+            assert_eq!(
+                window.find("row-navigation").bounds().size.height,
+                navigation_profile(&theme, false, false).height
+            );
+        });
     }
 }
