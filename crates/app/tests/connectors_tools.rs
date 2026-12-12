@@ -14,6 +14,10 @@ use connectors::BrowserSessionId;
 #[cfg(unix)]
 use connectors::McpServerId;
 use logging::LogConfig;
+use plugins::{
+    CallContext, CallPurpose, PackageDigest, PermissionGrants, PermissionSet, PluginGeneration,
+    PluginHttpMethod, PluginHttpRequest, PluginId,
+};
 #[cfg(unix)]
 use serde_json::Value;
 use serde_json::json;
@@ -622,36 +626,237 @@ async fn keeps_web_fetch_when_search_credentials_are_missing() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn plugin_http_restricted_to_manifest_hosts() {
+async fn plugin_http_restricted_to_granted_https_origins() {
     let root = tempfile::tempdir().expect("root");
     let (mut app, handle, _data) = start(root.path()).await;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let (allowed, declared) = plugin_http_permissions(&["https://allowed.example"]);
 
-    let disallowed = handle
-        .plugin_http_request(
-            vec!["allowed.example".to_owned()],
-            connectors::HttpRequest::new(Default::default(), "https://disallowed.example/resource"),
+    let error = plugin_http_send(
+        &handle,
+        allowed.clone(),
+        declared.clone(),
+        PluginHttpRequest::new(PluginHttpMethod::Get, "https://disallowed.example/resource"),
+        deadline,
+        CancellationToken::new(),
+    )
+    .await
+    .expect_err("ungranted origin rejected");
+    assert_eq!(error_code(&error), "plugins.permission_denied");
+
+    let (empty, empty_declared) = plugin_http_permissions(&[]);
+    let error = plugin_http_send(
+        &handle,
+        empty,
+        empty_declared,
+        PluginHttpRequest::new(PluginHttpMethod::Get, "https://allowed.example/resource"),
+        deadline,
+        CancellationToken::new(),
+    )
+    .await
+    .expect_err("empty grants rejected");
+    assert_eq!(error_code(&error), "plugins.permission_denied");
+
+    let (_, declared_without_origin) = plugin_http_permissions(&["https://other.example"]);
+    let error = plugin_http_send(
+        &handle,
+        allowed.clone(),
+        declared_without_origin,
+        PluginHttpRequest::new(PluginHttpMethod::Get, "https://allowed.example/resource"),
+        deadline,
+        CancellationToken::new(),
+    )
+    .await
+    .expect_err("origin outside manifest permissions rejected");
+    assert_eq!(error_code(&error), "plugins.permission_denied");
+
+    let error = plugin_http_send(
+        &handle,
+        allowed.clone(),
+        declared.clone(),
+        PluginHttpRequest::new(PluginHttpMethod::Get, "http://allowed.example/resource"),
+        deadline,
+        CancellationToken::new(),
+    )
+    .await
+    .expect_err("http scheme rejected");
+    assert_eq!(error_code(&error), "plugins.permission_denied");
+
+    let error = plugin_http_send(
+        &handle,
+        allowed.clone(),
+        declared.clone(),
+        PluginHttpRequest::new(
+            PluginHttpMethod::Get,
+            "https://user:secret@allowed.example/resource",
+        ),
+        deadline,
+        CancellationToken::new(),
+    )
+    .await
+    .expect_err("userinfo rejected");
+    assert_eq!(error_code(&error), "plugins.permission_denied");
+
+    let (literal_live, literal_declared) = plugin_http_permissions(&[
+        "https://127.0.0.1",
+        "https://[::1]",
+        "https://[::ffff:7f00:1]",
+    ]);
+    for literal in [
+        "https://127.0.0.1/resource",
+        "https://2130706433/resource",
+        "https://0x7f.0.0.1/resource",
+        "https://0177.0.0.1/resource",
+        "https://[::1]/resource",
+        "https://[::ffff:127.0.0.1]/resource",
+    ] {
+        let error = plugin_http_send(
+            &handle,
+            literal_live.clone(),
+            literal_declared.clone(),
+            PluginHttpRequest::new(PluginHttpMethod::Get, literal),
+            deadline,
+            CancellationToken::new(),
         )
         .await
-        .expect_err("disallowed host rejected");
-    assert_eq!(error_code(&disallowed), "connectors.permission_denied");
-
-    let empty_hosts = handle
-        .plugin_http_request(
-            Vec::new(),
-            connectors::HttpRequest::new(Default::default(), "https://allowed.example/resource"),
-        )
-        .await
-        .expect_err("empty manifest hosts rejected");
-    assert_eq!(error_code(&empty_hosts), "connectors.permission_denied");
-
-    let loopback = handle
-        .plugin_http_request(
-            vec!["127.0.0.1".to_owned()],
-            connectors::HttpRequest::new(Default::default(), "http://127.0.0.1:1/local"),
-        )
-        .await
-        .expect_err("loopback rejected");
-    assert_ne!(error_code(&loopback), "app.worker_failed");
+        .expect_err("ip literal rejected");
+        assert_eq!(
+            error_code(&error),
+            "plugins.permission_denied",
+            "literal {literal}"
+        );
+    }
 
     app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn plugin_http_rejects_loopback_resolved_address() {
+    let root = tempfile::tempdir().expect("root");
+    let (mut app, handle, _data) = start(root.path()).await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("loopback listener");
+    let port = listener.local_addr().expect("loopback address").port();
+    let origin = format!("https://localhost:{port}");
+    let (live, declared) = plugin_http_permissions(&[origin.as_str()]);
+    let error = plugin_http_send(
+        &handle,
+        live,
+        declared,
+        PluginHttpRequest::new(PluginHttpMethod::Get, format!("{origin}/resource")),
+        Instant::now() + Duration::from_secs(5),
+        CancellationToken::new(),
+    )
+    .await
+    .expect_err("loopback resolved address rejected");
+    assert_eq!(error_code(&error), "plugins.permission_denied");
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), listener.accept())
+            .await
+            .is_err(),
+        "plugin http must not connect to the loopback listener"
+    );
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn plugin_http_deadline_and_cancellation_come_from_call_context() {
+    let root = tempfile::tempdir().expect("root");
+    let (mut app, handle, _data) = start(root.path()).await;
+    let (live, declared) = plugin_http_permissions(&["https://localhost"]);
+
+    let expired = Instant::now()
+        .checked_sub(Duration::from_secs(1))
+        .expect("expired deadline");
+    let error = plugin_http_send(
+        &handle,
+        live.clone(),
+        declared.clone(),
+        PluginHttpRequest::new(PluginHttpMethod::Get, "https://localhost/resource"),
+        expired,
+        CancellationToken::new(),
+    )
+    .await
+    .expect_err("expired deadline rejected");
+    assert_eq!(error_code(&error), "plugins.timeout");
+
+    let cancellation = CancellationToken::new();
+    cancellation.cancel();
+    let error = plugin_http_send(
+        &handle,
+        live,
+        declared,
+        PluginHttpRequest::new(PluginHttpMethod::Get, "https://localhost/resource"),
+        Instant::now() + Duration::from_secs(5),
+        cancellation,
+    )
+    .await
+    .expect_err("cancelled call rejected");
+    assert_eq!(error_code(&error), "plugins.cancelled");
+
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn plugin_http_caps_request_body_and_bound_auth() {
+    let root = tempfile::tempdir().expect("root");
+    let (mut app, handle, _data) = start(root.path()).await;
+    let (live, declared) = plugin_http_permissions(&["https://allowed.example"]);
+
+    let oversized = plugin_http_send(
+        &handle,
+        live.clone(),
+        declared.clone(),
+        PluginHttpRequest::new(PluginHttpMethod::Post, "https://allowed.example/upload")
+            .with_body(vec![0_u8; 2 * 1024 * 1024 + 1]),
+        Instant::now() + Duration::from_secs(5),
+        CancellationToken::new(),
+    )
+    .await
+    .expect_err("oversized request body rejected");
+    assert_eq!(error_code(&oversized), "plugins.resource_limit");
+
+    let bound = plugin_http_send(
+        &handle,
+        live,
+        declared,
+        PluginHttpRequest::new(PluginHttpMethod::Get, "https://allowed.example/resource")
+            .with_bound_auth(true),
+        Instant::now() + Duration::from_secs(5),
+        CancellationToken::new(),
+    )
+    .await
+    .expect_err("bound auth unavailable");
+    assert_eq!(error_code(&bound), "plugins.capability_unavailable");
+
+    app.shutdown().await.expect("shutdown");
+}
+
+fn plugin_http_permissions(origins: &[&str]) -> (PermissionGrants, PermissionSet) {
+    let origins: Vec<String> = origins.iter().map(|origin| (*origin).to_owned()).collect();
+    (
+        PermissionGrants::default().with_network_origins(origins.clone()),
+        PermissionSet::default().with_network_origins(origins),
+    )
+}
+
+async fn plugin_http_send(
+    handle: &AppHandle,
+    live_grants: PermissionGrants,
+    declared_permissions: PermissionSet,
+    request: PluginHttpRequest,
+    deadline: Instant,
+    cancellation: CancellationToken,
+) -> Result<connectors::HttpResponse, app::AppError> {
+    let context = CallContext::new(
+        PluginId::parse("example.test").expect("plugin id"),
+        PackageDigest::from_bytes(b"plugin-package"),
+        PluginGeneration::new(1),
+        CallPurpose::NodeAction,
+        deadline,
+        cancellation,
+    );
+    let call = AppHandle::plugin_http_call(&context, &live_grants, &declared_permissions, request);
+    handle.plugin_http_request(call).await
 }
