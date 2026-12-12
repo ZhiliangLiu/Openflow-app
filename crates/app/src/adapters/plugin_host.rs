@@ -148,7 +148,7 @@ impl plugins::PluginStorage for DataPluginStorage {
     ) -> plugins::PluginFuture<'a, String> {
         Box::pin(async move {
             let path = parse_path("plugins/registry.json")?;
-            self.ensure_directory(&parse_path("plugins")?)?;
+            self.ensure_directory(&parse_path("plugins")?).await?;
             self.write_conditional(
                 &path,
                 bytes,
@@ -183,9 +183,11 @@ impl plugins::PluginStorage for DataPluginStorage {
         cancel: &'a CancellationToken,
     ) -> plugins::PluginFuture<'a, ()> {
         Box::pin(async move {
-            self.ensure_directory(&parse_path("plugins")?)?;
-            self.ensure_directory(&parse_path("plugins/packages")?)?;
-            self.ensure_directory(&Self::package_directory(plugin)?)?;
+            self.ensure_directory(&parse_path("plugins")?).await?;
+            self.ensure_directory(&parse_path("plugins/packages")?)
+                .await?;
+            self.ensure_directory(&Self::package_directory(plugin)?)
+                .await?;
             let path = Self::package_path(plugin, digest)?;
             let mode = WriteMode::CreateNew;
             let options = WriteOptions::default()
@@ -260,7 +262,7 @@ impl plugins::PluginStorage for DataPluginStorage {
                 Err(WorkspaceError::NotFound) => {}
                 Err(error) => return Err(storage_error(error)),
             }
-            packages.sort();
+            packages.sort_by(|left, right| left.as_bytes().cmp(right.as_bytes()));
             packages.dedup();
             let mut config = None;
             let config_directory = Self::config_directory(plugin)?;
@@ -319,9 +321,11 @@ impl plugins::PluginStorage for DataPluginStorage {
         cancel: &'a CancellationToken,
     ) -> plugins::PluginFuture<'a, plugins::ConfigDocument> {
         Box::pin(async move {
-            self.ensure_directory(&parse_path("plugins")?)?;
-            self.ensure_directory(&parse_path("plugins/config")?)?;
-            self.ensure_directory(&Self::config_directory(plugin)?)?;
+            self.ensure_directory(&parse_path("plugins")?).await?;
+            self.ensure_directory(&parse_path("plugins/config")?)
+                .await?;
+            self.ensure_directory(&Self::config_directory(plugin)?)
+                .await?;
             let path = Self::config_path(plugin, digest)?;
             let revision = self
                 .write_conditional(

@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::Read as _;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
@@ -11,6 +11,8 @@ use tokio::sync::Mutex as AsyncMutex;
 use uuid::Uuid;
 
 use plugins::PluginStorage as _;
+
+use project_model::{GenerationKind, MediaType as SemanticMediaType};
 
 use crate::adapters::plugin_host::{
     AppPluginHost, DataPluginStorage, stale_error, unavailable_error,
@@ -577,7 +579,7 @@ impl PluginCoordinator {
         if row.category() != SymbolCategory::GenerationNode {
             return Ok(Vec::new());
         }
-        let Some(media) = row.media_type().and_then(plugin_media_type) else {
+        let Some(media) = row_media_type(row).and_then(plugin_media_type) else {
             return Ok(Vec::new());
         };
         let mut actions = Vec::new();
@@ -966,7 +968,7 @@ impl PluginCoordinator {
             .await
             .map_err(AppError::from)?;
         let mut document = read.document;
-        let mut records = BTreeMap::new();
+        let mut records: BTreeMap<plugins::PluginId, InstalledRecord> = BTreeMap::new();
         let mut published = false;
         for entry in document.plugins.clone() {
             let plugin = plugins::PluginId::parse(&entry.id).map_err(AppError::from)?;
@@ -1074,9 +1076,7 @@ impl PluginCoordinator {
                         published = true;
                     }
                     Err(error) => {
-                        record.status = PluginRuntimeStatus::Faulted {
-                            error: error.into(),
-                        };
+                        record.status = PluginRuntimeStatus::Faulted { error };
                     }
                 }
             }
@@ -1136,6 +1136,10 @@ impl PluginCoordinator {
         })
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "activation threads registry data through one call"
+    )]
     async fn activate(
         &self,
         manifest: &Arc<plugins::PluginManifest>,
@@ -1554,6 +1558,10 @@ impl PluginCoordinator {
         Ok(summary)
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "persistence mirrors the registry write inputs"
+    )]
     async fn persist_install(
         &self,
         storage: &Arc<DataPluginStorage>,
@@ -1591,7 +1599,7 @@ impl PluginCoordinator {
             .state()
             .plugins
             .get(plugin)
-            .and_then(|record| record.binding.as_ref().map(|binding| Arc::clone(binding)));
+            .and_then(|record| record.binding.as_ref().map(Arc::clone));
         if let Some(binding) = active {
             let config = binding.config.lock().await;
             if config.bound {
@@ -1740,6 +1748,10 @@ impl PluginCoordinator {
         Ok(summary)
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "persistence mirrors the registry write inputs"
+    )]
     async fn persist_enabled(
         &self,
         storage: &Arc<DataPluginStorage>,
@@ -1862,10 +1874,9 @@ impl PluginCoordinator {
             return Err(plugins::PluginError::new(plugins::PluginErrorCode::StaleHandle).into());
         }
         let retained = storage.retained_data(&approval.plugin, &cancel).await?;
-        let packages: BTreeSet<plugins::PackageDigest> =
+        let packages: HashSet<plugins::PackageDigest> =
             retained.packages().iter().cloned().collect();
-        let expected: BTreeSet<plugins::PackageDigest> =
-            approval.packages.iter().cloned().collect();
+        let expected: HashSet<plugins::PackageDigest> = approval.packages.iter().cloned().collect();
         let config_revision = retained
             .config()
             .map(|document| document.revision().to_owned());
@@ -2215,8 +2226,7 @@ impl PluginCoordinator {
         if row.category() != SymbolCategory::GenerationNode {
             return Err(plugins::PluginError::new(plugins::PluginErrorCode::StaleHandle).into());
         }
-        let media = row
-            .media_type()
+        let media = row_media_type(row)
             .and_then(plugin_media_type)
             .ok_or_else(stale_error)?;
         let node_revision = row.revision().to_owned();
@@ -2253,10 +2263,11 @@ impl PluginCoordinator {
             }
             let plugin_handle = record.handle.clone().ok_or_else(stale_error)?;
             let binding = record.binding.clone().ok_or_else(stale_error)?;
+            let runtime_generation = plugin_handle.generation();
             (
                 plugin_handle,
                 record.generation,
-                plugin_handle.generation(),
+                runtime_generation,
                 binding,
             )
         };
@@ -2659,8 +2670,7 @@ fn validate_node_binding(
     if row.category() != SymbolCategory::GenerationNode || row.revision() != node.node_revision() {
         return Err(stale_error());
     }
-    let media = row
-        .media_type()
+    let media = row_media_type(row)
         .and_then(plugin_media_type)
         .ok_or_else(stale_error)?;
     if media != node.media_type() {
@@ -2798,11 +2808,20 @@ fn purge_expired_installs(state: &mut PluginState, now: Instant) {
         .retain(|_, pending| now < pending.expires_at);
 }
 
-fn plugin_media_type(media: MediaType) -> Option<plugins::PluginMediaType> {
+fn row_media_type(row: &SymbolRow) -> Option<SemanticMediaType> {
+    row.media_type().or_else(|| match row.generation_kind() {
+        Some(GenerationKind::Image) => Some(SemanticMediaType::Image),
+        Some(GenerationKind::Video) => Some(SemanticMediaType::Video),
+        Some(GenerationKind::Audio) => Some(SemanticMediaType::Audio),
+        Some(GenerationKind::Text) | Some(_) | None => None,
+    })
+}
+
+fn plugin_media_type(media: SemanticMediaType) -> Option<plugins::PluginMediaType> {
     match media {
-        MediaType::Image => Some(plugins::PluginMediaType::Image),
-        MediaType::Video => Some(plugins::PluginMediaType::Video),
-        MediaType::Audio => Some(plugins::PluginMediaType::Audio),
+        SemanticMediaType::Image => Some(plugins::PluginMediaType::Image),
+        SemanticMediaType::Video => Some(plugins::PluginMediaType::Video),
+        SemanticMediaType::Audio => Some(plugins::PluginMediaType::Audio),
         _ => None,
     }
 }
@@ -2988,19 +3007,20 @@ async fn collect_legacy(
             },
             Err(_) => true,
         };
-        let installed_at_ms = installed
+        let installed_at_ms = match installed
             .and_then(|values| values.get(&format!("{prefix}:{name}")))
             .and_then(Value::as_u64)
-            .or_else(|| {
-                let modified = match workspace.stat(entry.path()) {
-                    Ok(Some(info)) => Some(info.modified()),
-                    Ok(None) | Err(_) => None,
-                }?;
-                modified
+        {
+            Some(value) => Some(value),
+            None => match workspace.stat(entry.path()).await {
+                Ok(Some(info)) => info
+                    .modified()
                     .duration_since(UNIX_EPOCH)
                     .ok()
-                    .map(|duration| u64::try_from(duration.as_millis()).unwrap_or(u64::MAX))
-            });
+                    .map(|duration| u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)),
+                Ok(None) | Err(_) => None,
+            },
+        };
         entries.push(LegacyPluginEntry::new(
             name.to_owned(),
             plugin_type,
@@ -3203,13 +3223,12 @@ impl AppHandle {
                     .lock()
                     .unwrap_or_else(|error| error.into_inner())
                     .clone()
+                    && let Err(error) = cancel_handle.cancel_plugin_node_action(&lease)
                 {
-                    if let Err(error) = cancel_handle.cancel_plugin_node_action(&lease) {
-                        logging::warn!(
-                            error = %error.code(),
-                            "plugin node action cancel failed"
-                        );
-                    }
+                    logging::warn!(
+                        error = %error.code(),
+                        "plugin node action cancel failed"
+                    );
                 }
                 cancel_token.cancel();
             })),

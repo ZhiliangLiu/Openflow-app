@@ -419,6 +419,7 @@ dependencies = [
  "logging",
  "media",
  "minisign",
+ "plugins",
  "project-model",
  "providers",
  "scene",
