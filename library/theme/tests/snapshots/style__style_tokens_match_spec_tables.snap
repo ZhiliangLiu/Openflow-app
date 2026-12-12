@@ -73,6 +73,8 @@ StyleTokens {
         inspector_padding: 16px,
         field_group_gap: 20px,
         popover_width: 320px,
+        creative_studio_width: 460px,
+        template_preview_width: 380px,
     },
     radius: RadiusTokens {
         xs: 2px,
@@ -205,6 +207,8 @@ StyleTokens {
         inspector_padding: 16px,
         field_group_gap: 20px,
         popover_width: 320px,
+        creative_studio_width: 460px,
+        template_preview_width: 380px,
     },
     radius: RadiusTokens {
         xs: 6px,

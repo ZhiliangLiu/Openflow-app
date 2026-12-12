@@ -245,8 +245,8 @@ fn creative_drawers_load_selected_node_candidates_and_script_context(cx: &mut Te
         window.draw(cx).clear(cx);
         window.draw(cx).clear(cx);
         assert!(
-            window.try_find("workspace-creative-studio").is_some(),
-            "the title bar exposes a creative studio entry"
+            window.try_find("workspace-more").is_some(),
+            "the title bar exposes the overflow menu that contains creative studio"
         );
     });
     wait_until(&runtime, window, "workspace canvas", |window| {
