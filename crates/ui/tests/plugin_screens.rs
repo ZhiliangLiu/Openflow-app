@@ -15,10 +15,11 @@ use gpui_kit::{
 };
 use theme::{ThemePreference, ThemeRegistry};
 use ui::home::plugins::{OpenPluginSettings, PluginsView};
+use ui::i18n::{LocalePreference, scope_locale};
 use ui::plugin_ui::permission_element_id;
 use ui::settings::shell_and_general::SettingsShell;
 use ui::shell::root::{Navigate, Route, SettingsSection};
-use ui::state::app_state::PluginAvailability;
+use ui::state::app_state::{AppStateEvent, PluginAvailability};
 use ui::state::{AppState, UiPreferences};
 
 fn install_theme(cx: &mut TestAppContext) {
@@ -67,22 +68,37 @@ fn pump(runtime: &tokio::runtime::Runtime, window: &mut VisualTestContext, round
     }
 }
 
-fn open_settings(
+fn open_settings_with_state(
     cx: &mut TestAppContext,
     handle: AppHandle,
     settings: Settings,
-) -> (Entity<SettingsShell>, VisualTestContext) {
+) -> (Entity<SettingsShell>, Entity<AppState>, VisualTestContext) {
     let mut shell_slot = None;
+    let mut state_slot = None;
     let (_, window) = cx.add_window_view(|window, cx| {
         window.resize(size(px(1280.), px(1600.)));
         let app_state = cx.new(|cx| AppState::new(handle.clone(), cx));
+        state_slot = Some(app_state.clone());
         let prefs = cx.new(|cx| UiPreferences::new(handle.clone(), Some(settings.clone()), cx));
         let shell =
             cx.new(|cx| SettingsShell::new(SettingsSection::Plugins, app_state, prefs, window, cx));
         shell_slot = Some(shell.clone());
         Root::new(shell, window, cx)
     });
-    (shell_slot.expect("settings shell"), window)
+    (
+        shell_slot.expect("settings shell"),
+        state_slot.expect("app state"),
+        window,
+    )
+}
+
+fn open_settings(
+    cx: &mut TestAppContext,
+    handle: AppHandle,
+    settings: Settings,
+) -> (Entity<SettingsShell>, VisualTestContext) {
+    let (shell, _, window) = open_settings_with_state(cx, handle, settings);
+    (shell, window)
 }
 
 #[gpui_kit::test]
@@ -539,5 +555,29 @@ fn cancelling_the_delete_data_dialog_keeps_the_local_data(cx: &mut TestAppContex
             .len(),
         1
     );
+    runtime.block_on(harness.shutdown()).expect("test shutdown");
+}
+
+#[gpui_kit::test]
+fn locale_change_reloads_resolved_plugin_labels(cx: &mut TestAppContext) {
+    install_theme(cx);
+    let _locale = scope_locale(LocalePreference::En, None);
+    let (runtime, harness) = start_app();
+    install_fixture(&runtime, &harness, "example.preferences");
+    let handle = harness.handle();
+    let settings = runtime.block_on(handle.settings()).expect("settings");
+    let (shell, state, mut window) = open_settings_with_state(cx, handle, settings);
+    window.update(|window, cx| {
+        shell
+            .update(cx, |shell, cx| {
+                shell.snapshot_open_plugin_settings("example.preferences", window, cx)
+            })
+            .expect("open plugin settings");
+    });
+    assert!(settings_ready(&runtime, &mut window, &shell));
+    rust_i18n::set_locale("zh-CN");
+    state.update(cx, |_, cx| cx.emit(AppStateEvent::SettingsChanged));
+    assert!(settings_ready(&runtime, &mut window, &shell));
+    window.update(|window, cx| window.render_frame(cx));
     runtime.block_on(harness.shutdown()).expect("test shutdown");
 }
