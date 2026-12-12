@@ -11,7 +11,7 @@ use crate::contracts::{
     AutomationRunStatus, AutomationSource, InternalRun, ModelResolveRequest, ModelSelection,
     RunOptions, RunOutcome, RunSource, SessionFile, UserMessage, WorkspaceId,
 };
-use crate::runtime::{RunKind, RuntimeInner, SessionKey};
+use crate::runtime::{RunKind, RuntimeInner, SessionKey, SessionOpenRequest};
 use crate::schedule::{AutomationDocument, StoredAutomation, next_schedule_at, validate_input};
 use crate::session::SessionDocument;
 
@@ -859,7 +859,13 @@ async fn start_claimed(
     } = claimed;
     let handle = match inner
         .clone()
-        .open_session(workspace.clone(), task.input.session_file.clone())
+        .open_session(
+            workspace.clone(),
+            match task.input.session_file.clone() {
+                Some(file) => SessionOpenRequest::Existing(file),
+                None => SessionOpenRequest::Current,
+            },
+        )
         .await
     {
         Ok(handle) => handle,
