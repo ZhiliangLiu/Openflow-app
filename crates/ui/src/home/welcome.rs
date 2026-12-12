@@ -8,7 +8,7 @@ use gpui_kit::component::menu::{DropdownMenu, PopupMenu};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use rust_i18n::t;
-use theme::{AppTheme, ResolvedMode, TypographyRole};
+use theme::{AppTheme, LayoutTokens, ResolvedMode, StyleTokens, TypographyRole};
 
 use crate::assets::{EmptyArtScene, empty_art_path, logo_mark, welcome_art_path};
 use crate::design::generative_art::art_fallback;
@@ -35,6 +35,9 @@ const LOCALES: [LocalePreference; 3] = [
 
 const STEP_COUNT: usize = 3;
 const WELCOME_BANNER_ASPECT: f32 = 16.0 / 9.0;
+const WELCOME_ART_ASPECT: f32 = 4.0 / 3.0;
+const WELCOME_ART_WIDTH_FRACTION: f32 = 0.5;
+const WELCOME_FEATHER_FRACTION: f32 = 0.12;
 const WELCOME_ART_SEED: u64 = 0x0f10_2026;
 const AGENT_BANNER_ART_SEED: u64 = 0x0f10_2027;
 const PROJECT_BANNER_ART_SEED: u64 = 0x0f10_2028;
@@ -73,6 +76,43 @@ fn advances_to_project(query: &ModelQuery) -> bool {
     matches!(query, ModelQuery::Available(true))
 }
 
+fn page_inset(window_class: WindowClass, layout: LayoutTokens) -> Pixels {
+    match window_class {
+        WindowClass::Compact => layout.page_padding_x_compact,
+        WindowClass::Regular | WindowClass::Wide | WindowClass::Ultra => layout.page_padding_x,
+    }
+}
+
+fn page_padding_top(height_class: HeightClass, layout: LayoutTokens) -> Pixels {
+    match height_class {
+        HeightClass::Short => layout.page_padding_top_compact,
+        HeightClass::Regular => layout.page_padding_top,
+    }
+}
+
+fn welcome_toolbar_height(style: &StyleTokens) -> Pixels {
+    style.size_metrics(style.default_size).button_height + style.space.panel_padding * 2.
+}
+
+fn welcome_footer_height(style: &StyleTokens) -> Pixels {
+    style.size_metrics(style.default_size).button_height + style.layout.page_padding_bottom
+}
+
+fn welcome_body_min_height(
+    viewport_height: Pixels,
+    toolbar_height: Pixels,
+    footer_height: Pixels,
+) -> Pixels {
+    (viewport_height - toolbar_height - footer_height).max(px(0.))
+}
+
+fn art_visible(window_class: WindowClass) -> bool {
+    match window_class {
+        WindowClass::Compact => false,
+        WindowClass::Regular | WindowClass::Wide | WindowClass::Ultra => true,
+    }
+}
+
 fn locale_label(locale: LocalePreference) -> SharedString {
     match locale {
         LocalePreference::System => t!("projects.language.system").into(),
@@ -86,6 +126,8 @@ pub struct WelcomeView {
     prefs: Entity<UiPreferences>,
     step: WelcomeStep,
     focus: FocusHandle,
+    language_focus: FocusHandle,
+    language_menu_open: bool,
     model_query: ModelQuery,
     model_generation: u64,
     returning_from_settings: bool,
@@ -128,6 +170,8 @@ impl WelcomeView {
             prefs,
             step: WelcomeStep::Welcome,
             focus: cx.focus_handle(),
+            language_focus: cx.focus_handle(),
+            language_menu_open: false,
             model_query: ModelQuery::Pending,
             model_generation: 0,
             returning_from_settings: false,
@@ -229,18 +273,27 @@ impl WelcomeView {
 
     fn language_menu(&self, cx: &Context<Self>) -> impl IntoElement {
         let current = self.prefs.read(cx).locale();
+        let current_label = locale_label(current);
         let prefs = self.prefs.clone();
         let view = cx.weak_entity();
-        let label = t!("projects.welcome.language");
+        let open_view = view.clone();
+        let language_focus = self.language_focus.clone();
         let size = cx.global::<AppTheme>().style.default_size;
+        let accessible: SharedString = t!(
+            "projects.welcome.language_accessible",
+            language = current_label.clone()
+        )
+        .into_owned()
+        .into();
         action_button("welcome-language", true, cx)
-            .ghost()
+            .outline()
+            .dropdown_caret(true)
             .icon(Icon::new(IconName::Languages))
-            .child(
-                typography(div(), TypographyRole::Control, size, cx).child(locale_label(current)),
-            )
-            .accessibility_label(label.clone())
-            .tooltip(label)
+            .track_focus(&self.language_focus)
+            .aria_expanded(self.language_menu_open)
+            .child(typography(div(), TypographyRole::Control, size, cx).child(current_label))
+            .accessibility_label(accessible)
+            .tooltip(t!("projects.welcome.language"))
             .dropdown_menu(move |menu: PopupMenu, _, _| {
                 LOCALES
                     .into_iter()
@@ -259,6 +312,17 @@ impl WelcomeView {
                         )
                     })
                     .build(menu)
+            })
+            .on_open_change(move |open, window, cx| {
+                if let Some(view) = open_view.upgrade() {
+                    view.update(cx, |view, cx| {
+                        view.language_menu_open = *open;
+                        cx.notify();
+                    });
+                }
+                if !*open {
+                    language_focus.focus(window, cx);
+                }
             })
     }
 
@@ -280,21 +344,20 @@ impl WelcomeView {
         .into()
     }
 
-    fn welcome_step(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn welcome_step(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        body_min_height: Pixels,
+    ) -> AnyElement {
         let theme = cx.global::<AppTheme>().clone();
         let layout = theme.style.layout;
-        let viewport = window.viewport_size();
-        let compact = WindowClass::from_width(viewport.width) == WindowClass::Compact;
-        let short = HeightClass::from_height(viewport.height) == HeightClass::Short;
-        let padding_top = if short {
-            layout.page_padding_top
-        } else {
-            viewport.height * 0.2
-        };
+        let window_class = WindowClass::from_width(window.viewport_size().width);
         let last_project = self.app_state.read(cx).projects().first().cloned();
         let mut actions = h_flex()
             .flex_wrap()
             .items_center()
+            .min_w_0()
             .gap(theme.style.space.control_gap)
             .child(
                 action_button("welcome-new", true, cx)
@@ -329,7 +392,6 @@ impl WelcomeView {
             .min_w_0()
             .max_w(layout.dialog_lg)
             .gap(theme.style.space.control_gap)
-            .pt(padding_top)
             .child(logo_mark(48.0, window, cx))
             .child(
                 HeroHeader::new("welcome-hero", t!("projects.welcome.title"))
@@ -337,35 +399,28 @@ impl WelcomeView {
                     .subtitle(t!("projects.welcome.body"))
                     .child(actions),
             );
-        if compact {
-            div().w_full().min_h_0().child(content).into_any_element()
-        } else {
-            h_flex()
-                .w_full()
-                .min_w_0()
-                .items_start()
-                .gap(layout.section_gap)
-                .px(match WindowClass::from_width(viewport.width) {
-                    WindowClass::Compact => layout.page_padding_x_compact,
-                    WindowClass::Regular | WindowClass::Wide | WindowClass::Ultra => {
-                        layout.page_padding_x
-                    }
-                })
-                .child(content)
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .w(relative(0.5))
-                        .h(viewport.height * 0.6)
-                        .overflow_hidden()
-                        .rounded(theme.style.radius.card)
-                        .child(welcome_art(theme.mode)),
-                )
-                .into_any_element()
-        }
+        h_flex()
+            .w_full()
+            .min_w_0()
+            .items_center()
+            .justify_center()
+            .gap(layout.section_gap)
+            .child(content)
+            .when(art_visible(window_class), |row| {
+                row.child(welcome_art_slot(
+                    &theme,
+                    body_min_height * WELCOME_ART_ASPECT,
+                ))
+            })
+            .into_any_element()
     }
 
-    fn model_step(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    fn model_step(
+        &mut self,
+        window: &Window,
+        cx: &mut Context<Self>,
+        padding_top: Pixels,
+    ) -> AnyElement {
         let theme = cx.global::<AppTheme>().clone();
         let layout = theme.style.layout;
         let size = theme.style.default_size;
@@ -392,7 +447,7 @@ impl WelcomeView {
         let mut body = v_flex()
             .w_full()
             .max_w(layout.reading_width)
-            .pt(layout.page_padding_top)
+            .pt(padding_top)
             .gap(layout.section_gap)
             .child(banner)
             .child(
@@ -448,7 +503,12 @@ impl WelcomeView {
         body.into_any_element()
     }
 
-    fn project_step(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    fn project_step(
+        &mut self,
+        window: &Window,
+        cx: &mut Context<Self>,
+        padding_top: Pixels,
+    ) -> AnyElement {
         let theme = cx.global::<AppTheme>().clone();
         let layout = theme.style.layout;
         let size = theme.style.default_size;
@@ -475,7 +535,7 @@ impl WelcomeView {
         v_flex()
             .w_full()
             .max_w(layout.reading_width)
-            .pt(layout.page_padding_top)
+            .pt(padding_top)
             .gap(layout.section_gap)
             .child(banner)
             .child(
@@ -521,12 +581,20 @@ impl Render for WelcomeView {
         let layout = theme.style.layout;
         let size = theme.style.default_size;
         let viewport = window.viewport_size();
-        let padding_x = match WindowClass::from_width(viewport.width) {
-            WindowClass::Compact => layout.page_padding_x_compact,
-            WindowClass::Regular | WindowClass::Wide | WindowClass::Ultra => layout.page_padding_x,
+        let window_class = WindowClass::from_width(viewport.width);
+        let height_class = HeightClass::from_height(viewport.height);
+        let compact = window_class == WindowClass::Compact;
+        let padding_x = page_inset(window_class, layout);
+        let padding_top = page_padding_top(height_class, layout);
+        let toolbar_height = welcome_toolbar_height(&theme.style);
+        let footer_height = if self.step == WelcomeStep::Welcome {
+            px(0.)
+        } else {
+            welcome_footer_height(&theme.style)
         };
+        let body_min_height =
+            welcome_body_min_height(viewport.height, toolbar_height, footer_height);
         let skip_label: SharedString = t!("projects.welcome.skip").into_owned().into();
-        let compact = WindowClass::from_width(viewport.width) == WindowClass::Compact;
         let step_index = self.step_index();
         let step_fraction = step_index as f32 / STEP_COUNT as f32;
         let step_progress = if cx.reduce_motion() || !window.is_window_active() {
@@ -541,87 +609,95 @@ impl Render for WelcomeView {
             )
             .clamp(0.0, 1.0)
         };
-        let top = h_flex()
+        let toolbar = h_flex()
             .w_full()
-            .items_center()
-            .justify_between()
-            .gap(layout.section_gap)
+            .flex_shrink_0()
+            .justify_center()
             .px(padding_x)
             .pt(theme.style.space.panel_padding)
+            .pb(theme.style.space.panel_padding)
             .child(
                 h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .max_w(layout.browse_max_width)
                     .items_center()
-                    .gap(theme.style.space.control_gap)
+                    .justify_between()
+                    .gap(layout.section_gap)
                     .child(
-                        typography(div(), TypographyRole::Caption, size, cx)
-                            .text_color(theme.colors.text.muted)
-                            .child(self.step_label()),
-                    )
-                    .child(
-                        div()
-                            .w(px(72.))
-                            .h(px(3.))
-                            .rounded(theme.style.radius.full)
-                            .bg(theme.colors.surface.sunken)
-                            .overflow_hidden()
+                        h_flex()
+                            .flex_shrink_0()
+                            .items_center()
+                            .gap(theme.style.space.control_gap)
+                            .child(
+                                typography(div(), TypographyRole::Caption, size, cx)
+                                    .text_color(theme.colors.text.muted)
+                                    .child(self.step_label()),
+                            )
                             .child(
                                 div()
-                                    .h_full()
-                                    .w(relative(step_progress))
+                                    .w(px(72.))
+                                    .h(px(3.))
                                     .rounded(theme.style.radius.full)
-                                    .bg(theme.colors.accent.default),
+                                    .bg(theme.colors.surface.sunken)
+                                    .overflow_hidden()
+                                    .child(
+                                        div()
+                                            .h_full()
+                                            .w(relative(step_progress))
+                                            .rounded(theme.style.radius.full)
+                                            .bg(theme.colors.accent.default),
+                                    ),
                             ),
-                    ),
-            )
-            .child(
-                h_flex()
-                    .items_center()
-                    .gap(theme.style.space.control_gap)
-                    .child(self.language_menu(cx))
+                    )
                     .child(
-                        action_button("welcome-skip", true, cx)
-                            .ghost()
-                            .label(skip_label)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.next_step(window, cx);
-                            })),
+                        h_flex()
+                            .flex_shrink_0()
+                            .items_center()
+                            .gap(theme.style.space.control_gap)
+                            .child(self.language_menu(cx))
+                            .child(
+                                action_button("welcome-skip", true, cx)
+                                    .outline()
+                                    .tooltip(skip_label.clone())
+                                    .label(skip_label)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.next_step(window, cx);
+                                    })),
+                            ),
                     ),
             );
         let body: AnyElement = match self.step {
-            WelcomeStep::Welcome => self.welcome_step(window, cx),
-            WelcomeStep::Model => self.model_step(window, cx),
-            WelcomeStep::Project => self.project_step(window, cx),
+            WelcomeStep::Welcome => self.welcome_step(window, cx, body_min_height),
+            WelcomeStep::Model => self.model_step(window, cx, padding_top),
+            WelcomeStep::Project => self.project_step(window, cx, padding_top),
         };
         let footer = (self.step != WelcomeStep::Welcome).then(|| {
             h_flex()
                 .w_full()
-                .max_w(layout.browse_max_width)
-                .mx_auto()
+                .flex_shrink_0()
+                .justify_center()
                 .px(padding_x)
                 .pb(layout.page_padding_bottom)
                 .child(
-                    action_button("welcome-back", true, cx)
-                        .ghost()
-                        .icon(Icon::new(IconName::ChevronLeft))
-                        .label(t!("projects.welcome.back"))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.previous_step(window, cx);
-                        })),
+                    h_flex().w_full().max_w(layout.browse_max_width).child(
+                        action_button("welcome-back", true, cx)
+                            .ghost()
+                            .icon(Icon::new(IconName::ChevronLeft))
+                            .label(t!("projects.welcome.back"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.previous_step(window, cx);
+                            })),
+                    ),
                 )
         });
-        let background = (compact && self.step == WelcomeStep::Welcome).then(|| {
-            div()
-                .absolute()
-                .inset_0()
-                .opacity(theme.style.disabled_opacity())
-                .child(welcome_photo(theme.mode))
-                .into_any_element()
-        });
+        let background = (compact && self.step == WelcomeStep::Welcome)
+            .then(|| compact_welcome_background(&theme).into_any_element());
         v_flex()
             .id("welcome-page")
             .size_full()
             .min_h_0()
-            .child(top)
+            .child(toolbar)
             .child(
                 div()
                     .relative()
@@ -633,14 +709,24 @@ impl Render for WelcomeView {
                         ScrollRegion::new("welcome-body")
                             .restore_key("welcome-body")
                             .child(
-                                div()
+                                v_flex()
                                     .id("welcome-step")
                                     .track_focus(&self.focus)
                                     .w_full()
-                                    .min_h_0()
+                                    .min_h(body_min_height)
                                     .px(padding_x)
                                     .pb(layout.page_padding_bottom)
-                                    .child(body),
+                                    .when(self.step == WelcomeStep::Welcome, |column| {
+                                        column.justify_center()
+                                    })
+                                    .child(
+                                        div()
+                                            .w_full()
+                                            .flex_shrink_0()
+                                            .max_w(layout.browse_max_width)
+                                            .mx_auto()
+                                            .child(body),
+                                    ),
                             ),
                     ),
             )
@@ -648,13 +734,77 @@ impl Render for WelcomeView {
     }
 }
 
-fn welcome_art(mode: ResolvedMode) -> impl IntoElement {
-    div().relative().size_full().child(welcome_photo(mode))
+fn welcome_art_slot(theme: &AppTheme, max_width: Pixels) -> impl IntoElement {
+    let feather = relative(WELCOME_FEATHER_FRACTION);
+    div()
+        .relative()
+        .flex_shrink_0()
+        .w(relative(WELCOME_ART_WIDTH_FRACTION))
+        .max_w(max_width)
+        .aspect_ratio(WELCOME_ART_ASPECT)
+        .child(welcome_photo(theme.mode, ObjectFit::Contain))
+        .child(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .right_0()
+                .h(feather)
+                .bg(theme.canvas_fade(180.)),
+        )
+        .child(
+            div()
+                .absolute()
+                .bottom_0()
+                .left_0()
+                .right_0()
+                .h(feather)
+                .bg(theme.canvas_fade(0.)),
+        )
+        .child(
+            div()
+                .absolute()
+                .left_0()
+                .top(feather)
+                .bottom(feather)
+                .w(feather)
+                .bg(theme.canvas_fade(90.)),
+        )
+        .child(
+            div()
+                .absolute()
+                .right_0()
+                .top(feather)
+                .bottom(feather)
+                .w(feather)
+                .bg(theme.canvas_fade(270.)),
+        )
 }
 
-fn welcome_photo(mode: ResolvedMode) -> impl IntoElement {
+fn compact_welcome_background(theme: &AppTheme) -> impl IntoElement {
+    div()
+        .absolute()
+        .inset_0()
+        .child(
+            div()
+                .size_full()
+                .opacity(theme.style.disabled_opacity())
+                .child(welcome_photo(theme.mode, ObjectFit::Cover)),
+        )
+        .child(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .right_0()
+                .h(relative(WELCOME_FEATHER_FRACTION))
+                .bg(theme.canvas_fade(180.)),
+        )
+}
+
+fn welcome_photo(mode: ResolvedMode, fit: ObjectFit) -> impl IntoElement {
     img(welcome_art_path(mode))
-        .object_fit(ObjectFit::Cover)
+        .object_fit(fit)
         .size_full()
         .with_loading(move || art_fallback(WELCOME_ART_SEED, ArtTone::Vivid))
         .with_fallback(move || art_fallback(WELCOME_ART_SEED, ArtTone::Vivid))
@@ -663,7 +813,15 @@ fn welcome_photo(mode: ResolvedMode) -> impl IntoElement {
 
 #[cfg(test)]
 mod tests {
-    use super::{ModelQuery, WelcomeStep, advances_to_project, back_target, skip_target};
+    use super::{
+        LOCALES, ModelQuery, WELCOME_ART_ASPECT, WELCOME_FEATHER_FRACTION, WelcomeStep,
+        advances_to_project, art_visible, back_target, page_inset, page_padding_top, skip_target,
+        welcome_body_min_height, welcome_footer_height, welcome_toolbar_height,
+    };
+    use crate::i18n::LocalePreference;
+    use crate::layout::{HeightClass, WindowClass};
+    use gpui_kit::px;
+    use theme::StyleTokens;
 
     #[test]
     fn wizard_skip_and_back_follow_step_order() {
@@ -677,5 +835,67 @@ mod tests {
         assert!(!advances_to_project(&ModelQuery::Failed));
         assert!(!advances_to_project(&ModelQuery::Available(false)));
         assert!(advances_to_project(&ModelQuery::Available(true)));
+    }
+
+    #[test]
+    fn language_menu_offers_every_preference_once() {
+        assert_eq!(
+            LOCALES,
+            [
+                LocalePreference::System,
+                LocalePreference::En,
+                LocalePreference::ZhCn
+            ]
+        );
+    }
+
+    #[test]
+    fn welcome_layout_reserves_the_real_toolbar_and_footer() {
+        let style = StyleTokens::default();
+        let toolbar = welcome_toolbar_height(&style);
+        assert_eq!(
+            toolbar,
+            style.size_metrics(style.default_size).button_height + style.space.panel_padding * 2.
+        );
+        assert_eq!(
+            welcome_body_min_height(px(824.), toolbar, px(0.)),
+            px(824.) - toolbar
+        );
+        let footer = welcome_footer_height(&style);
+        assert_eq!(
+            welcome_body_min_height(px(700.), toolbar, footer),
+            px(700.) - toolbar - footer
+        );
+        assert_eq!(welcome_body_min_height(px(40.), toolbar, footer), px(0.));
+    }
+
+    #[test]
+    fn welcome_page_uses_one_inset_and_height_class_padding() {
+        let layout = StyleTokens::default().layout;
+        assert_eq!(
+            page_inset(WindowClass::Compact, layout),
+            layout.page_padding_x_compact
+        );
+        for class in [WindowClass::Regular, WindowClass::Wide, WindowClass::Ultra] {
+            assert_eq!(page_inset(class, layout), layout.page_padding_x);
+        }
+        assert_eq!(
+            page_padding_top(HeightClass::Short, layout),
+            layout.page_padding_top_compact
+        );
+        assert_eq!(
+            page_padding_top(HeightClass::Regular, layout),
+            layout.page_padding_top
+        );
+    }
+
+    #[test]
+    fn welcome_art_is_hidden_only_under_compact_width() {
+        assert!(!art_visible(WindowClass::Compact));
+        for class in [WindowClass::Regular, WindowClass::Wide, WindowClass::Ultra] {
+            assert!(art_visible(class));
+        }
+        assert!((WELCOME_ART_ASPECT - 4. / 3.).abs() < f32::EPSILON);
+        assert!((0.12..=0.16).contains(&WELCOME_FEATHER_FRACTION));
     }
 }

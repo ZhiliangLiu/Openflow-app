@@ -402,6 +402,23 @@ impl AppTheme {
         gradient(135., from, to)
     }
 
+    pub fn home_background(&self) -> Hsla {
+        match self.mode {
+            ResolvedMode::Light => mix_srgb(
+                self.colors.surface.panel.into(),
+                self.colors.surface.canvas.into(),
+                0.65,
+            )
+            .into(),
+            ResolvedMode::Dark => mix_srgb(
+                self.colors.surface.raised.into(),
+                self.colors.surface.canvas.into(),
+                0.20,
+            )
+            .into(),
+        }
+    }
+
     pub fn hero_wash(&self) -> [Background; 2] {
         let accent = self.colors.accent.default;
         let language = self.category(Category::Language);
@@ -472,6 +489,11 @@ impl AppTheme {
             ResolvedMode::Dark => 0.72,
         };
         gradient(180., base.alpha(0.), base.alpha(bottom_alpha))
+    }
+
+    pub fn canvas_fade(&self, angle: f32) -> Background {
+        let base = self.colors.surface.canvas;
+        gradient(angle, base, base.alpha(0.))
     }
 
     pub fn cover_top_scrim(&self) -> Background {
@@ -606,6 +628,7 @@ mod tests {
     use super::StyleTheme;
     use super::StyleTokens;
     use super::gradient;
+    use super::mix_srgb;
     use crate::color::composite_over;
     use crate::color::contrast_ratio;
     use crate::color::hex_string;
@@ -614,6 +637,7 @@ mod tests {
     use crate::palette::ColorPalette;
     use crate::palette::builtin_palettes;
     use gpui_kit::BoxShadow;
+    use gpui_kit::Hsla;
     use gpui_kit::Rgba;
     use gpui_kit::checkerboard;
     use gpui_kit::hsla;
@@ -1049,6 +1073,48 @@ mod tests {
             dark.composer_focus_shadow(dark.colors.surface.panel).len(),
             2
         );
+    }
+
+    #[test]
+    fn canvas_fade_starts_at_the_canvas_surface_and_follows_the_angle() {
+        for palette in builtin_palettes() {
+            for mode in [ResolvedMode::Light, ResolvedMode::Dark] {
+                let theme = AppTheme::resolve(StyleTheme::Precision, &palette, mode, None);
+                let base = theme.colors.surface.canvas;
+                assert_eq!(
+                    theme.canvas_fade(180.),
+                    gradient(180., base, base.alpha(0.))
+                );
+                assert_ne!(theme.canvas_fade(0.), theme.canvas_fade(180.));
+                assert_ne!(theme.canvas_fade(90.), theme.canvas_fade(270.));
+            }
+        }
+    }
+
+    #[test]
+    fn home_background_mixes_the_palette_surfaces_in_both_modes() {
+        for palette in builtin_palettes() {
+            for mode in [ResolvedMode::Light, ResolvedMode::Dark] {
+                let theme = AppTheme::resolve(StyleTheme::Precision, &palette, mode, None);
+                assert_ne!(theme.colors.surface.canvas, theme.colors.surface.panel);
+                let expected: Hsla = match mode {
+                    ResolvedMode::Light => mix_srgb(
+                        theme.colors.surface.panel.into(),
+                        theme.colors.surface.canvas.into(),
+                        0.65,
+                    )
+                    .into(),
+                    ResolvedMode::Dark => mix_srgb(
+                        theme.colors.surface.raised.into(),
+                        theme.colors.surface.canvas.into(),
+                        0.20,
+                    )
+                    .into(),
+                };
+                assert_eq!(theme.home_background(), expected);
+                assert_ne!(theme.home_background(), theme.colors.surface.canvas);
+            }
+        }
     }
 
     #[test]
