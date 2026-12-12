@@ -400,7 +400,6 @@ fn clamp_index(index: usize, len: usize) -> Option<usize> {
     Some(index.min(len - 1))
 }
 
-#[derive(Default)]
 struct RasterFade {
     session_generation: u64,
     item: Option<ElementId>,
@@ -408,9 +407,37 @@ struct RasterFade {
     previous: Option<Arc<RenderImage>>,
     fade_generation: u64,
     primed: bool,
+    _release: Subscription,
+}
+
+impl RasterFade {
+    fn new(cx: &mut Context<Self>) -> Self {
+        let release = cx.on_release(|fade, cx| fade.clear(cx));
+        Self {
+            session_generation: 0,
+            item: None,
+            last: None,
+            previous: None,
+            fade_generation: 0,
+            primed: false,
+            _release: release,
+        }
+    }
+
+    fn clear(&mut self, cx: &mut App) {
+        self.item = None;
+        self.primed = false;
+        if let Some(image) = self.last.take() {
+            cx.drop_image(image, None);
+        }
+        if let Some(image) = self.previous.take() {
+            cx.drop_image(image, None);
+        }
+    }
 }
 
 fn raster_fade(
+    fade: &Entity<RasterFade>,
     session_generation: u64,
     item: &MediaItem,
     image: Option<&Arc<RenderImage>>,
@@ -424,11 +451,6 @@ fn raster_fade(
     let Some(image) = image else {
         return (None, 1.);
     };
-    let fade = window.use_keyed_state(
-        ElementId::Name("media-viewer-raster-fade".into()),
-        cx,
-        |_, _| RasterFade::default(),
-    );
     let (reset, unchanged, generation) = {
         let state = fade.read(cx);
         (
@@ -442,18 +464,26 @@ fn raster_fade(
         )
     };
     if reset {
-        fade.update(cx, |state, _| {
+        fade.update(cx, |state, cx| {
+            if let Some(image) = state.last.take() {
+                cx.drop_image(image, None);
+            }
+            if let Some(image) = state.previous.take() {
+                cx.drop_image(image, None);
+            }
             state.session_generation = session_generation;
             state.item = Some(item.id().clone());
             state.last = Some(image.clone());
-            state.previous = None;
             state.fade_generation = generation.wrapping_add(1);
             state.primed = false;
         });
         return (None, 1.);
     }
     if !unchanged {
-        fade.update(cx, |state, _| {
+        fade.update(cx, |state, cx| {
+            if let Some(image) = state.previous.take() {
+                cx.drop_image(image, None);
+            }
             state.previous = state.last.take();
             state.last = Some(image.clone());
             state.fade_generation = state.fade_generation.wrapping_add(1);
@@ -981,6 +1011,7 @@ pub struct MediaViewer {
     cache: Option<Entity<ThumbnailCache>>,
     _cache_observation: Option<Subscription>,
     _activation: Option<Subscription>,
+    raster_fade: Entity<RasterFade>,
     compare_state: Option<Entity<CompareState>>,
     session: Option<ViewerSession>,
     player: Option<ViewerPlayer>,
@@ -1014,12 +1045,14 @@ impl MediaViewer {
                 this.cancel_chrome_timer();
             }
         });
+        let raster_fade = cx.new(RasterFade::new);
         Self {
             app: None,
             focus: cx.focus_handle(),
             cache: None,
             _cache_observation: None,
             _activation: Some(activation),
+            raster_fade,
             compare_state: None,
             session: None,
             player: None,
@@ -1881,6 +1914,7 @@ impl MediaViewer {
         };
         self.cancel_chrome_timer();
         self.clear_interest(window, cx);
+        self.raster_fade.update(cx, |fade, cx| fade.clear(cx));
         self.chrome_hovered = false;
         self.nav_hovered = false;
         if let Some(origin) = session.origin {
@@ -2586,12 +2620,11 @@ impl MediaViewer {
         let Some(app) = self.app.clone() else {
             return;
         };
-        let Some(target) = self
-            .session
-            .as_ref()
-            .and_then(|session| session.items.get(session.index))
-            .and_then(|item| item.reveal().cloned())
-        else {
+        let Some((generation, item_id, target)) = self.session.as_ref().and_then(|session| {
+            let item = session.items.get(session.index)?;
+            let target = item.reveal().cloned()?;
+            Some((session.generation, item.id().clone(), target))
+        }) else {
             return;
         };
         cx.spawn(async move |this, cx| {
@@ -2609,9 +2642,18 @@ impl MediaViewer {
                 .err()
                 .map(|error| SharedString::from(error.code().as_str().to_owned()));
             if let Err(error) = this.update(cx, |viewer, cx| {
-                if let Some(session) = viewer.session.as_mut() {
-                    session.reveal_error = code;
+                let Some(session) = viewer.session.as_mut() else {
+                    return;
+                };
+                if session.generation != generation
+                    || session
+                        .items
+                        .get(session.index)
+                        .is_none_or(|item| item.id() != &item_id)
+                {
+                    return;
                 }
+                session.reveal_error = code;
                 cx.notify();
             }) {
                 logging::debug!(reason = %error, "media viewer reveal result dropped");
@@ -2944,6 +2986,7 @@ impl Render for MediaViewer {
         .into();
         let can_compare = self.pair_indices().is_some();
         let (fade_previous, fade_progress) = raster_fade(
+            &self.raster_fade,
             session.generation,
             &item,
             presentation

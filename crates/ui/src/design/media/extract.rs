@@ -105,7 +105,9 @@ pub struct ExtractionService {
     bytes: usize,
     touched: u64,
     writes: u64,
+    generation: u64,
     _observe: Subscription,
+    _release: Subscription,
 }
 
 impl ExtractionService {
@@ -135,6 +137,7 @@ impl ExtractionService {
         cx: &mut Context<Self>,
     ) -> Self {
         let observe = cx.observe(&runtime, |this, runtime, cx| this.drain(&runtime, cx));
+        let release = cx.on_release(|service, cx| service.release(cx));
         Self {
             app,
             runtime,
@@ -146,7 +149,9 @@ impl ExtractionService {
             bytes: 0,
             touched: 0,
             writes: 0,
+            generation: 0,
             _observe: observe,
+            _release: release,
         }
     }
 
@@ -219,10 +224,21 @@ impl ExtractionService {
     }
 
     pub fn clear(&mut self, cx: &mut Context<Self>) {
+        self.release(cx);
+        cx.notify();
+    }
+
+    fn release(&mut self, cx: &mut App) {
+        self.generation = self.generation.wrapping_add(1);
         let stale: Vec<ExtractionId> = self.pending.keys().copied().collect();
-        for id in stale {
-            self.runtime
-                .update(cx, |runtime, _| runtime.cancel_extraction(id));
+        if !stale.is_empty()
+            && let Err(error) = self.runtime.downgrade().update(cx, |runtime, _| {
+                for id in stale {
+                    runtime.cancel_extraction(id);
+                }
+            })
+        {
+            logging::debug!(reason = %error, "media extraction service released after runtime");
         }
         self.pending.clear();
         self.requested.clear();
@@ -234,7 +250,12 @@ impl ExtractionService {
         }
         self.entries.clear();
         self.bytes = 0;
-        cx.notify();
+    }
+
+    fn is_request_current(&self, generation: u64, key: &ItemKey, kind: ExtractionKind) -> bool {
+        self.generation == generation
+            && self.requested.contains(&(key.clone(), kind))
+            && (self.active.is_empty() || self.active.contains(&key.id))
     }
 
     fn request(&mut self, item: MediaItem, kind: ExtractionKind, cx: &mut Context<Self>) {
@@ -246,10 +267,18 @@ impl ExtractionService {
             return;
         }
         self.requested.insert((key.clone(), kind));
+        let generation = self.generation;
         let app = self.app.clone();
         cx.spawn(async move |this, cx| {
             let Some(stamp) = resolve_stamp(app.as_ref(), &item).await else {
                 let result = this.update(cx, |service, _| {
+                    if service.generation != generation {
+                        return;
+                    }
+                    if !service.is_request_current(generation, &key, kind) {
+                        service.requested.remove(&(key, kind));
+                        return;
+                    }
                     service.requested.remove(&(key.clone(), kind));
                     service.failed.insert((key, kind));
                 });
@@ -258,6 +287,25 @@ impl ExtractionService {
                 }
                 return;
             };
+            let still_current = match this.update(cx, |service, _| {
+                if service.generation != generation {
+                    return false;
+                }
+                if !service.is_request_current(generation, &key, kind) {
+                    service.requested.remove(&(key.clone(), kind));
+                    return false;
+                }
+                true
+            }) {
+                Ok(current) => current,
+                Err(error) => {
+                    logging::debug!(reason = %error, "media extraction request dropped");
+                    return;
+                }
+            };
+            if !still_current {
+                return;
+            }
             let disk_key = disk_key(&stamp, kind);
             let cached = match (app.as_ref(), disk_key.as_ref()) {
                 (Some(app), Some(disk_key)) => app
@@ -269,6 +317,13 @@ impl ExtractionService {
                 (Some(_), None) | (None, _) => None,
             };
             let result = this.update(cx, |service, cx| {
+                if service.generation != generation {
+                    return;
+                }
+                if !service.is_request_current(generation, &key, kind) {
+                    service.requested.remove(&(key, kind));
+                    return;
+                }
                 if let Some(result) = cached {
                     service.requested.remove(&(key.clone(), kind));
                     service.apply(key, result, cx);
@@ -602,7 +657,7 @@ fn encode_result(result: &ExtractionResult) -> Option<Vec<u8>> {
 
 fn encode_frame(frame: &app::playback::BgraFrame, bytes: &mut Vec<u8>) -> Option<()> {
     let PixelSize(width, height) = frame.size();
-    if width == 0 || height > MAX_FRAME_EDGE || width > MAX_FRAME_EDGE {
+    if width == 0 || height == 0 || height > MAX_FRAME_EDGE || width > MAX_FRAME_EDGE {
         return None;
     }
     bytes.extend_from_slice(&width.to_le_bytes());

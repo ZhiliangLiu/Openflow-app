@@ -208,7 +208,9 @@ impl OrbitCamera {
     }
 
     pub fn with_target(mut self, target: Vec3) -> Self {
-        self.target = target;
+        if target.x.is_finite() && target.y.is_finite() && target.z.is_finite() {
+            self.target = target;
+        }
         self
     }
 
@@ -260,8 +262,9 @@ impl OrbitCamera {
     }
 
     pub fn zoom_by(self, delta_distance: f32) -> Self {
-        let distance = if delta_distance.is_finite() {
-            (self.distance + delta_distance).clamp(0.8, 16.0)
+        let distance_sum = self.distance + delta_distance;
+        let distance = if distance_sum.is_finite() {
+            distance_sum.clamp(0.8, 16.0)
         } else {
             self.distance
         };
@@ -401,5 +404,47 @@ impl Drop for ReadbackLease {
     fn drop(&mut self) {
         self.staging_bytes.fetch_sub(self.bytes, Ordering::AcqRel);
         self.in_flight.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn orbit_camera_with_target_ignores_non_finite_coordinates() {
+        let base = OrbitCamera::default();
+        let unchanged_nan = base.with_target(Vec3::new(f32::NAN, 1.0, 0.0));
+        assert_eq!(unchanged_nan.target(), base.target());
+        let unchanged_inf = base.with_target(Vec3::new(0.0, f32::INFINITY, 0.0));
+        assert_eq!(unchanged_inf.target(), base.target());
+        let updated = base.with_target(Vec3::new(1.0, 1.5, -0.5));
+        assert_eq!(updated.target(), Vec3::new(1.0, 1.5, -0.5));
+    }
+
+    #[test]
+    fn orbit_camera_validate_rejects_non_finite_fields() {
+        let invalid_fov = OrbitCamera {
+            fov_degrees: f32::NAN,
+            ..OrbitCamera::default()
+        };
+        assert_eq!(
+            invalid_fov
+                .validate()
+                .expect_err("expected validation error")
+                .code(),
+            SceneErrorCode::InvalidPose
+        );
+        let invalid_target = OrbitCamera {
+            target: Vec3::new(0.0, 0.0, f32::NEG_INFINITY),
+            ..OrbitCamera::default()
+        };
+        assert_eq!(
+            invalid_target
+                .validate()
+                .expect_err("expected validation error")
+                .code(),
+            SceneErrorCode::InvalidPose
+        );
     }
 }

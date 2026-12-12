@@ -153,13 +153,22 @@ impl Patch {
                     let snapshot = take_snapshot(&mut snapshots, from)?;
                     let text = decoded(snapshot.bytes())?;
                     let updated = apply_hunks_preserving(&text, hunks)?;
-                    edits.push(WorkspaceFileEdit::Move {
-                        from: from.display().to_string(),
-                        to: to.display().to_string(),
-                        base: snapshot.bytes().to_vec(),
-                        observed_revision: snapshot.revision().to_owned(),
-                        bytes: updated.into_bytes(),
-                    });
+                    if same_patch_path(from, to) {
+                        edits.push(WorkspaceFileEdit::Replace {
+                            path: from.display().to_string(),
+                            base: snapshot.bytes().to_vec(),
+                            observed_revision: snapshot.revision().to_owned(),
+                            bytes: updated.into_bytes(),
+                        });
+                    } else {
+                        edits.push(WorkspaceFileEdit::Move {
+                            from: from.display().to_string(),
+                            to: to.display().to_string(),
+                            base: snapshot.bytes().to_vec(),
+                            observed_revision: snapshot.revision().to_owned(),
+                            bytes: updated.into_bytes(),
+                        });
+                    }
                 }
             }
         }
@@ -205,11 +214,23 @@ impl Patch {
                         files.create_directory(parent.to_path_buf()).await?;
                     }
                     files.write(to.clone(), updated.into_bytes()).await?;
-                    files.remove_file(from.clone()).await?;
+                    if !same_patch_path(from, to) {
+                        files.remove_file(from.clone()).await?;
+                    }
                 }
             }
         }
         Ok(())
+    }
+}
+
+fn same_patch_path(left: &Path, right: &Path) -> bool {
+    match (
+        crate::execution::normalize(left),
+        crate::execution::normalize(right),
+    ) {
+        (Ok(left), Ok(right)) => left == right,
+        _ => false,
     }
 }
 
@@ -1160,5 +1181,16 @@ mod tests {
                 .is_err()
         );
         assert!(parse("*** Begin Patch\n*** End of File\n*** End Patch").is_err());
+    }
+
+    #[test]
+    fn same_patch_path_detects_in_place_move() {
+        assert!(same_patch_path(Path::new("a.txt"), Path::new("a.txt")));
+        assert!(same_patch_path(Path::new("./a.txt"), Path::new("a.txt")));
+        assert!(same_patch_path(
+            Path::new("sub/../a.txt"),
+            Path::new("a.txt")
+        ));
+        assert!(!same_patch_path(Path::new("a.txt"), Path::new("b.txt")));
     }
 }

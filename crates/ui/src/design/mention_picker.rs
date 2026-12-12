@@ -715,7 +715,7 @@ impl RenderOnce for MentionPicker {
             let on_pick = self.on_pick.clone();
             let badge = candidate_badge(candidate.kind());
             let row = Row::new(ElementId::Name(
-                format!("{}-{}", self.id, candidate.address()).into(),
+                format!("{}-{index}-{}", self.id, candidate.address()).into(),
             ))
             .leading(
                 Icon::new(concept(candidate_concept(candidate.kind())))

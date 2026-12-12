@@ -42,6 +42,13 @@ struct LastMessage {
     selection: Option<app::ModelSelection>,
 }
 
+#[derive(Clone)]
+struct PendingPrompt {
+    text: String,
+    mentions: Vec<PendingMention>,
+    selection: Option<app::ModelSelection>,
+}
+
 #[derive(Clone, Debug)]
 pub struct LocateMention(app::AgentMention);
 
@@ -71,9 +78,11 @@ pub struct AgentPanel {
     error: Option<ChatError>,
     retry_task: Option<Task<()>>,
     mention_query_task: Option<Task<()>>,
+    templates_generation: u64,
+    templates_task: Option<Task<()>>,
     templates: Vec<app::TemplateEntry>,
     last_message: Option<LastMessage>,
-    pending_prompt: Option<String>,
+    pending_prompt: Option<PendingPrompt>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -103,6 +112,8 @@ impl AgentPanel {
             error: None,
             retry_task: None,
             mention_query_task: None,
+            templates_generation: 0,
+            templates_task: None,
             templates: Vec::new(),
             last_message: None,
             pending_prompt: None,
@@ -114,7 +125,11 @@ impl AgentPanel {
                 |this, _, event: &AppStateEvent, cx| match event {
                     AppStateEvent::ProjectChanged => {
                         this.pending_prompt = None;
+                        this.templates.clear();
+                        this.composer
+                            .update(cx, |composer, cx| composer.set_templates(Vec::new(), cx));
                         this.open_session(cx);
+                        this.load_templates(cx);
                     }
                     AppStateEvent::SnapshotReplaced => {
                         this.open_session(cx);
@@ -284,7 +299,7 @@ impl AgentPanel {
                         if panel.generation == generation
                             && let Some(prompt) = panel.pending_prompt.take()
                         {
-                            panel.send(prompt, Vec::new(), None, cx);
+                            panel.send(prompt.text, prompt.mentions, prompt.selection, cx);
                         }
                     }) {
                         logging::warn!(
@@ -456,12 +471,17 @@ impl AgentPanel {
     }
 
     fn load_templates(&mut self, cx: &mut Context<Self>) {
+        self.templates_generation = self.templates_generation.wrapping_add(1);
+        let generation = self.templates_generation;
         let handle = self.app_state.read(cx).handle().clone();
-        cx.spawn(async move |this, cx| {
+        self.templates_task = Some(cx.spawn(async move |this, cx| {
             let Ok(templates) = handle.list_templates().await else {
                 return;
             };
             if let Err(error) = this.update(cx, |panel, cx| {
+                if panel.templates_generation != generation {
+                    return;
+                }
                 panel.templates = templates.clone();
                 panel
                     .composer
@@ -469,8 +489,7 @@ impl AgentPanel {
             }) {
                 logging::warn!(reason = ?error, "agent panel released before templates loaded");
             }
-        })
-        .detach();
+        }));
     }
 
     fn query_mentions(
@@ -486,10 +505,16 @@ impl AgentPanel {
             if !text.trim().is_empty() {
                 query = query.with_text(text);
             }
-            let Ok(page) = handle.mention_candidates(query).await else {
-                return;
+            let items = match handle.mention_candidates(query).await {
+                Ok(page) => page.items().to_vec(),
+                Err(error) => {
+                    logging::warn!(
+                        code = error.code().as_str(),
+                        "mention candidates query failed"
+                    );
+                    Vec::new()
+                }
             };
-            let items = page.items().to_vec();
             if let Err(error) = this.update(cx, |panel, cx| {
                 panel.composer.update(cx, |composer, cx| {
                     composer.apply_remote_mentions(request_id, items, cx);
@@ -558,7 +583,11 @@ impl AgentPanel {
             return;
         }
         let Some(session) = self.session.clone() else {
-            self.pending_prompt = Some(text);
+            self.pending_prompt = Some(PendingPrompt {
+                text,
+                mentions,
+                selection,
+            });
             self.open_session(cx);
             return;
         };

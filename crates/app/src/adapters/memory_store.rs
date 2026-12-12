@@ -5,7 +5,9 @@ use agent::{
 };
 use chrono::Utc;
 use types::CancellationToken;
-use workspace::{EntryType, Workspace, WorkspaceError, WorkspacePath, WorkspaceRoot, WriteMode};
+use workspace::{
+    EntryType, Workspace, WorkspaceError, WorkspacePath, WorkspaceRoot, WriteMode, WriteOptions,
+};
 
 use crate::{AppHandle, PortFuture, Shared};
 
@@ -13,6 +15,7 @@ const GLOBAL_MEMORY_DIR: &str = "memories/entries";
 const PROJECT_MEMORY_DIR: &str = ".openflow/memories";
 const FRONTMATTER_DELIMITER: &str = "---";
 const MAX_MEMORY_ID_LENGTH: usize = 96;
+const MAX_MEMORY_ENTRY_BYTES: u64 = 256 * 1024;
 
 pub(crate) struct AppMemoryStore {
     handle: Weak<Shared>,
@@ -146,10 +149,11 @@ impl MemoryStore for AppMemoryStore {
             let encoded = encode_markdown(&entry)?;
             let path = entry_path(directory, &entry.id)?;
             target_workspace
-                .write(
+                .write_with_options(
                     &path,
                     encoded.as_bytes(),
                     WriteMode::Overwrite { expected: None },
+                    WriteOptions::default().with_cancel(cancel.clone()),
                 )
                 .await
                 .map_err(map_workspace_error)?;
@@ -179,11 +183,11 @@ impl MemoryStore for AppMemoryStore {
                 Err(WorkspaceError::NotFound) => return Ok(false),
                 Err(error) => return Err(map_workspace_error(error)),
             };
-            target_workspace
-                .remove(target.confirmed_by_user())
-                .await
-                .map_err(map_workspace_error)?;
-            Ok(true)
+            match target_workspace.remove(target.confirmed_by_user()).await {
+                Ok(()) => Ok(true),
+                Err(WorkspaceError::NotFound) => Ok(false),
+                Err(error) => Err(map_workspace_error(error)),
+            }
         })
     }
 
@@ -296,8 +300,17 @@ async fn list_entries(
         if entry_path(directory, id).is_err() {
             continue;
         }
-        if let Some(entry) = read_entry(target_workspace, item.path(), scope, id, cancel).await? {
-            entries.push(entry);
+        match read_entry(target_workspace, item.path(), scope, id, cancel).await {
+            Ok(Some(entry)) => entries.push(entry),
+            Ok(None) => {}
+            Err(AgentError::Cancelled) => return Err(AgentError::Cancelled),
+            Err(error) => {
+                logging::warn!(
+                    error.code = error.code(),
+                    memory_id = id,
+                    "skipping unreadable memory entry"
+                );
+            }
         }
     }
     Ok(entries)
@@ -310,7 +323,10 @@ async fn read_entry(
     id: &str,
     cancel: &CancellationToken,
 ) -> Result<Option<MemoryEntry>, AgentError> {
-    let content = match target_workspace.read(path, cancel).await {
+    let content = match target_workspace
+        .read_limited(path, MAX_MEMORY_ENTRY_BYTES, cancel)
+        .await
+    {
         Ok(content) => content,
         Err(WorkspaceError::NotFound) => return Ok(None),
         Err(error) => return Err(map_workspace_error(error)),

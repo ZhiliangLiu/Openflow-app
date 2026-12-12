@@ -37,6 +37,9 @@ pub struct TemplatePreviewPanel {
     loading: bool,
     opening_editor: bool,
     error: Option<app::AppError>,
+    fetch_generation: u64,
+    editor_generation: u64,
+    reveal_generation: u64,
 }
 
 impl TemplatePreviewPanel {
@@ -49,6 +52,9 @@ impl TemplatePreviewPanel {
             loading: false,
             opening_editor: false,
             error: None,
+            fetch_generation: 0,
+            editor_generation: 0,
+            reveal_generation: 0,
         }
     }
 
@@ -56,11 +62,26 @@ impl TemplatePreviewPanel {
         self.focus_handle.clone()
     }
 
+    pub fn clear(&mut self, cx: &mut Context<Self>) {
+        self.template_id = None;
+        self.document = None;
+        self.loading = false;
+        self.opening_editor = false;
+        self.error = None;
+        self.fetch_generation = self.fetch_generation.wrapping_add(1);
+        self.editor_generation = self.editor_generation.wrapping_add(1);
+        self.reveal_generation = self.reveal_generation.wrapping_add(1);
+        cx.notify();
+    }
+
     pub fn open(&mut self, id: String, cx: &mut Context<Self>) {
         self.template_id = Some(id.clone());
         self.document = None;
         self.loading = true;
+        self.opening_editor = false;
         self.error = None;
+        self.editor_generation = self.editor_generation.wrapping_add(1);
+        self.reveal_generation = self.reveal_generation.wrapping_add(1);
         cx.notify();
         self.fetch(id, cx);
     }
@@ -76,11 +97,15 @@ impl TemplatePreviewPanel {
     }
 
     fn fetch(&mut self, id: String, cx: &mut Context<Self>) {
+        self.fetch_generation = self.fetch_generation.wrapping_add(1);
+        let generation = self.fetch_generation;
         let handle = self.app_state.read(cx).handle().clone();
         cx.spawn(async move |this, cx| {
             let result = handle.read_template(&id).await;
             if let Err(error) = this.update(cx, |panel, cx| {
-                if panel.template_id.as_deref() != Some(id.as_str()) {
+                if panel.fetch_generation != generation
+                    || panel.template_id.as_deref() != Some(id.as_str())
+                {
                     return;
                 }
                 panel.loading = false;
@@ -110,6 +135,8 @@ impl TemplatePreviewPanel {
             return;
         }
         self.opening_editor = true;
+        self.editor_generation = self.editor_generation.wrapping_add(1);
+        let generation = self.editor_generation;
         cx.notify();
         let handle = self.app_state.read(cx).handle().clone();
         cx.spawn_in(window, async move |this, cx| {
@@ -117,6 +144,11 @@ impl TemplatePreviewPanel {
             if let Err(error) = cx.update(|window, cx| {
                 if let Some(panel) = this.upgrade() {
                     panel.update(cx, |panel, cx| {
+                        if panel.editor_generation != generation
+                            || panel.template_id.as_deref() != Some(id.as_str())
+                        {
+                            return;
+                        }
                         panel.opening_editor = false;
                         match result {
                             Ok(entry) => {
@@ -149,10 +181,17 @@ impl TemplatePreviewPanel {
         let Some(id) = self.template_id.clone() else {
             return;
         };
+        self.reveal_generation = self.reveal_generation.wrapping_add(1);
+        let generation = self.reveal_generation;
         let handle = self.app_state.read(cx).handle().clone();
         cx.spawn(async move |this, cx| {
             if let Err(error) = handle.reveal_template(&id).await
                 && let Err(update_error) = this.update(cx, |panel, cx| {
+                    if panel.reveal_generation != generation
+                        || panel.template_id.as_deref() != Some(id.as_str())
+                    {
+                        return;
+                    }
                     panel.error = Some(error);
                     cx.notify();
                 })

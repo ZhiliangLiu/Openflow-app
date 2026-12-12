@@ -1,3 +1,4 @@
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -394,8 +395,8 @@ pub fn build_rough_cut_ffmpeg_args(
     height: u32,
     fps: u32,
     output_path: &Path,
-) -> Vec<String> {
-    let mut args = vec!["-y".to_string()];
+) -> Vec<OsString> {
+    let mut args: Vec<OsString> = vec![OsString::from("-y")];
     let safe_w = (width.max(2).saturating_add(1)) & !1;
     let safe_h = (height.max(2).saturating_add(1)) & !1;
     let safe_fps = fps.max(1);
@@ -409,29 +410,29 @@ pub fn build_rough_cut_ffmpeg_args(
         let dur_s = ((seg.duration_ms.max(100)) as f64) / 1000.0;
         if seg.is_still_image {
             args.extend([
-                "-loop".into(),
-                "1".into(),
-                "-t".into(),
-                format!("{dur_s:.3}"),
-                "-i".into(),
-                seg.visual_path.display().to_string(),
+                OsString::from("-loop"),
+                OsString::from("1"),
+                OsString::from("-t"),
+                OsString::from(format!("{dur_s:.3}")),
+                OsString::from("-i"),
+                seg.visual_path.as_os_str().to_os_string(),
             ]);
         } else {
             args.extend([
-                "-t".into(),
-                format!("{dur_s:.3}"),
-                "-i".into(),
-                seg.visual_path.display().to_string(),
+                OsString::from("-t"),
+                OsString::from(format!("{dur_s:.3}")),
+                OsString::from("-i"),
+                seg.visual_path.as_os_str().to_os_string(),
             ]);
         }
         if let Some(audio_path) = &seg.audio_path {
             audio_inputs.push(Some(next_input));
             next_input += 1;
             args.extend([
-                "-t".into(),
-                format!("{dur_s:.3}"),
-                "-i".into(),
-                audio_path.display().to_string(),
+                OsString::from("-t"),
+                OsString::from(format!("{dur_s:.3}")),
+                OsString::from("-i"),
+                audio_path.as_os_str().to_os_string(),
             ]);
         } else {
             audio_inputs.push(None);
@@ -480,21 +481,29 @@ pub fn build_rough_cut_ffmpeg_args(
             ));
         }
 
-        args.extend(["-filter_complex".into(), filter_parts.join(";")]);
-        args.extend(["-map".into(), "[vout]".into()]);
+        args.extend([
+            OsString::from("-filter_complex"),
+            OsString::from(filter_parts.join(";")),
+        ]);
+        args.extend([OsString::from("-map"), OsString::from("[vout]")]);
         if has_audio {
-            args.extend(["-map".into(), "[aout]".into()]);
+            args.extend([OsString::from("-map"), OsString::from("[aout]")]);
         }
         args.extend([
-            "-c:v".into(),
-            "libx264".into(),
-            "-pix_fmt".into(),
-            "yuv420p".into(),
+            OsString::from("-c:v"),
+            OsString::from("libx264"),
+            OsString::from("-pix_fmt"),
+            OsString::from("yuv420p"),
         ]);
         if has_audio {
-            args.extend(["-c:a".into(), "aac".into(), "-b:a".into(), "192k".into()]);
+            args.extend([
+                OsString::from("-c:a"),
+                OsString::from("aac"),
+                OsString::from("-b:a"),
+                OsString::from("192k"),
+            ]);
         }
-        args.push(output_path.display().to_string());
+        args.push(output_path.as_os_str().to_os_string());
     }
 
     args
@@ -605,18 +614,30 @@ format_duration=\"4.500000\"
             Path::new("rough_cut.mp4"),
         );
         assert!(args.iter().any(|a| a == "-loop"));
-        assert!(args.iter().any(|a| a.contains("concat=n=2:v=1:a=0[vout]")));
-        assert!(args.iter().any(|a| a.contains("[1:a]atrim=duration=3.000")));
-        assert!(
-            args.iter()
-                .any(|a| a.contains("aformat=sample_rates=48000:channel_layouts=stereo"))
-        );
-        assert!(args.iter().any(|a| a.contains("apad=whole_dur=3.000")));
-        assert!(
-            args.iter()
-                .any(|a| a.contains("aevalsrc=0|0:d=2.000:s=48000:c=stereo[a1]"))
-        );
-        assert!(args.iter().any(|a| a.contains("concat=n=2:v=0:a=1[aout]")));
+        assert!(args.iter().any(|a| {
+            a.to_str()
+                .is_some_and(|s| s.contains("concat=n=2:v=1:a=0[vout]"))
+        }));
+        assert!(args.iter().any(|a| {
+            a.to_str()
+                .is_some_and(|s| s.contains("[1:a]atrim=duration=3.000"))
+        }));
+        assert!(args.iter().any(|a| {
+            a.to_str()
+                .is_some_and(|s| s.contains("aformat=sample_rates=48000:channel_layouts=stereo"))
+        }));
+        assert!(args.iter().any(|a| {
+            a.to_str()
+                .is_some_and(|s| s.contains("apad=whole_dur=3.000"))
+        }));
+        assert!(args.iter().any(|a| {
+            a.to_str()
+                .is_some_and(|s| s.contains("aevalsrc=0|0:d=2.000:s=48000:c=stereo[a1]"))
+        }));
+        assert!(args.iter().any(|a| {
+            a.to_str()
+                .is_some_and(|s| s.contains("concat=n=2:v=0:a=1[aout]"))
+        }));
         assert!(args.iter().any(|a| a == "[aout]"));
         assert!(args.iter().any(|a| a == "aac"));
     }
@@ -635,8 +656,40 @@ format_duration=\"4.500000\"
             24,
             Path::new("out.mp4"),
         );
-        assert!(args.iter().any(|a| a.contains("scale=1082:722")));
-        assert!(args.iter().any(|a| a.contains("tpad=stop_mode=clone")));
+        assert!(
+            args.iter()
+                .any(|a| a.to_str().is_some_and(|s| s.contains("scale=1082:722")))
+        );
+        assert!(args.iter().any(|a| {
+            a.to_str()
+                .is_some_and(|s| s.contains("tpad=stop_mode=clone"))
+        }));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn preserves_non_utf8_paths_in_ffmpeg_args() {
+        use std::os::unix::ffi::OsStringExt;
+
+        let raw_visual = PathBuf::from(OsString::from_vec(b"shot_\xff.mp4".to_vec()));
+        let raw_output = PathBuf::from(OsString::from_vec(b"out_\xfe.mp4".to_vec()));
+        let args = build_rough_cut_ffmpeg_args(
+            &[ConcatSegment {
+                visual_path: raw_visual.clone(),
+                is_still_image: false,
+                duration_ms: 1000,
+                audio_path: None,
+            }],
+            1280,
+            720,
+            24,
+            &raw_output,
+        );
+        assert!(args.iter().any(|a| a == raw_visual.as_os_str()));
+        assert_eq!(
+            args.last().map(OsString::as_os_str),
+            Some(raw_output.as_os_str())
+        );
     }
 
     #[test]

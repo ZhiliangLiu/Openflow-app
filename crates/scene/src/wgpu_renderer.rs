@@ -198,6 +198,7 @@ impl WgpuPoseBackend {
                 "wgpu pose render cancelled",
             ));
         }
+        let camera = camera.validate()?;
         let width = size.width();
         let height = size.height();
         let (vertices, indices) = build_scene_mesh(scene, channel);
@@ -743,7 +744,12 @@ fn build_camera_uniform(
 ) -> [u8; UNIFORM_BYTES] {
     let eye = camera.position();
     let (right, up, forward) = camera.basis();
-    let fov_radians = camera.fov_degrees().to_radians().clamp(0.1, PI - 0.1);
+    let raw_fov = camera.fov_degrees();
+    let fov_radians = if raw_fov.is_finite() {
+        raw_fov.to_radians().clamp(0.1, PI - 0.1)
+    } else {
+        42.0_f32.to_radians()
+    };
     let aspect = (width as f32) / (height.max(1) as f32);
     let f = 1.0 / (fov_radians * 0.5).tan();
     let near = 0.08f32;

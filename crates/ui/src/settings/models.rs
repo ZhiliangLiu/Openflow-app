@@ -1065,6 +1065,7 @@ pub struct TextModelsPage {
     selected_model: Option<String>,
     notice: Option<String>,
     error: Option<app::AppError>,
+    reload_generation: u64,
     _editor_subscription: Option<Subscription>,
 }
 
@@ -1077,6 +1078,7 @@ impl TextModelsPage {
             selected_model: None,
             notice: None,
             error: None,
+            reload_generation: 0,
             _editor_subscription: None,
         };
         page.reload(cx);
@@ -1084,11 +1086,16 @@ impl TextModelsPage {
     }
 
     fn reload(&mut self, cx: &mut Context<Self>) {
+        self.reload_generation = self.reload_generation.wrapping_add(1);
+        let generation = self.reload_generation;
         let handle = self.app_state.read(cx).handle().clone();
         cx.spawn(async move |this, cx| {
             let result = handle.text_provider_settings().await;
             if let Some(this) = this.upgrade() {
                 this.update(cx, |page, cx| {
+                    if page.reload_generation != generation {
+                        return;
+                    }
                     match result {
                         Ok(settings) => {
                             page.settings = Some(settings);
@@ -1630,6 +1637,7 @@ pub struct MediaModelsPage {
     provider_select: Entity<SelectState<Vec<SettingsChoice<Option<String>>>>>,
     notice: Option<String>,
     error: Option<app::AppError>,
+    reload_generation: u64,
     _provider_subscription: Subscription,
 }
 
@@ -1818,6 +1826,7 @@ impl MediaModelsPage {
             provider_select,
             notice: None,
             error: None,
+            reload_generation: 0,
             _provider_subscription: provider_subscription,
         };
         page.reload(cx);
@@ -1825,6 +1834,8 @@ impl MediaModelsPage {
     }
 
     fn reload(&mut self, cx: &mut Context<Self>) {
+        self.reload_generation = self.reload_generation.wrapping_add(1);
+        let generation = self.reload_generation;
         let handle = self.app_state.read(cx).handle().clone();
         let provider_select = self.provider_select.clone();
         cx.spawn(async move |this, cx| {
@@ -1832,14 +1843,21 @@ impl MediaModelsPage {
             let Some(this) = this.upgrade() else {
                 return;
             };
-            this.update(cx, |page, cx| {
+            let current = this.update(cx, |page, cx| {
+                if page.reload_generation != generation {
+                    return false;
+                }
                 match result {
                     Ok(settings) => page.settings = Some(settings),
                     Err(error) => page.error = Some(error),
                 }
                 page.sync_selection();
                 cx.notify();
+                true
             });
+            if !current {
+                return;
+            }
             let choices = this.read_with(cx, |page, _| page.provider_choices());
             let index = this.read_with(cx, |page, _| page.provider_index());
             let outcome = cx.update(|cx| {

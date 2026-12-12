@@ -961,6 +961,7 @@ impl ActiveSession {
         self.pending = None;
         self.queued = None;
         self.eos = false;
+        self.rate_pending = false;
         {
             let mut inner = lock(&self.shared.inner);
             inner.status = PlaybackStatus::Error;
@@ -1347,6 +1348,21 @@ impl ActiveSession {
     fn handle_eos(&mut self, control: &Control) {
         if let Some(pending) = self.pending.take() {
             let position = self.duration.unwrap_or(pending.target);
+            if let Some(request) = self.queued.take() {
+                lock(&self.shared.inner).position = position;
+                control.emit(PlaybackEvent::Seeked {
+                    session: self.session,
+                    revision: pending.revision,
+                    position,
+                });
+                if self.rate_pending {
+                    self.rate_pending = false;
+                    self.apply_rate(control);
+                }
+                self.eos = false;
+                self.issue(control, request);
+                return;
+            }
             self.eos = true;
             self.transport = Transport::Paused;
             {
@@ -1359,13 +1375,11 @@ impl ActiveSession {
                 revision: pending.revision,
                 position,
             });
-            control.emit(PlaybackEvent::State(self.session, self.shared.snapshot()));
-            if let Some(request) = self.queued.take() {
-                self.eos = false;
-                lock(&self.shared.inner).status = PlaybackStatus::Paused;
-                control.emit(PlaybackEvent::State(self.session, self.shared.snapshot()));
-                self.issue(control, request);
+            if self.rate_pending {
+                self.rate_pending = false;
+                self.apply_rate(control);
             }
+            control.emit(PlaybackEvent::State(self.session, self.shared.snapshot()));
             return;
         }
         let looping = lock(&self.shared.inner).looping;
@@ -3846,6 +3860,91 @@ mod tests {
         assert_eq!(
             fitted_size(PixelSize(100, 200), PixelSize(50, 50)),
             PixelSize(25, 50)
+        );
+    }
+
+    #[test]
+    fn handle_eos_flushes_pending_rate_and_avoids_transient_ended_for_queued_seek() {
+        if gst::init().is_err() {
+            panic!("gstreamer unavailable");
+        }
+        let (recorder, sink) = Recorder::new();
+        let control = Control::new(sink);
+        let shared = Arc::new(Session::new(&OpenRequest::default()));
+        lock(&shared.inner).status = PlaybackStatus::Playing;
+        let session = SessionId(7);
+        let mut active = ActiveSession {
+            session,
+            path: PathBuf::new(),
+            shared: shared.clone(),
+            pipeline: None,
+            bus: None,
+            capsfilter: None,
+            audio_sink: None,
+            appsink: None,
+            metadata: PlaybackMetadata::default(),
+            source_size: None,
+            duration: Some(Duration::from_secs(10)),
+            frame_period: DEFAULT_FRAME_PERIOD,
+            rate: rate_value(PlaybackRate::Double),
+            rate_setting: PlaybackRate::Double,
+            applied_rate: PlaybackRate::Normal,
+            transport: Transport::Playing,
+            pending: Some(PendingSeek {
+                revision: 1,
+                target: Duration::from_secs(10),
+                mode: SeekMode::Accurate,
+                step: false,
+                seqnum: gst::Seqnum::next(),
+                started: Instant::now(),
+            }),
+            queued: Some(SeekRequest {
+                revision: 2,
+                target: Duration::from_secs(3),
+                mode: SeekMode::Accurate,
+                step: false,
+            }),
+            eos: false,
+            rate_pending: true,
+            last_tick: Instant::now(),
+            stamp: None,
+            last_stamp_check: Instant::now(),
+        };
+
+        active.handle_eos(&control);
+        assert!(!active.rate_pending);
+        assert!(!active.eos);
+        assert!(active.transport == Transport::Playing);
+        assert!(active.queued.is_none());
+        let observed = observe(recorder.drain());
+        assert_eq!(observed.seeked, vec![(1, Duration::from_secs(10))]);
+        assert!(
+            observed
+                .states
+                .iter()
+                .all(|snapshot| snapshot.status != PlaybackStatus::Ended)
+        );
+
+        active.pending = Some(PendingSeek {
+            revision: 3,
+            target: Duration::from_secs(10),
+            mode: SeekMode::Accurate,
+            step: false,
+            seqnum: gst::Seqnum::next(),
+            started: Instant::now(),
+        });
+        active.rate_pending = true;
+        active.handle_eos(&control);
+        assert!(!active.rate_pending);
+        assert!(active.eos);
+        assert!(active.transport == Transport::Paused);
+        let observed = observe(recorder.drain());
+        assert_eq!(observed.seeked, vec![(3, Duration::from_secs(10))]);
+        assert!(
+            observed
+                .states
+                .iter()
+                .any(|snapshot| snapshot.status == PlaybackStatus::Ended)
         );
     }
 }

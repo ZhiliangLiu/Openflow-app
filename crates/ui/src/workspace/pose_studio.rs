@@ -1065,7 +1065,9 @@ impl PoseStudioPanel {
             return Ok(existing.clone());
         }
         let pose_id_text = format!("{}_pose", self.target_node.as_str());
-        SymbolId::parse(&pose_id_text).map_err(|error| error.code().as_str().into())
+        SymbolId::parse(&pose_id_text).map_err(|error| {
+            crate::i18n::localize_code(error.code().as_str(), &serde_json::Map::new()).into()
+        })
     }
 
     fn adopt(&mut self, window: &mut Window, cx: &mut Context<Self>) {

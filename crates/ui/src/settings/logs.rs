@@ -149,6 +149,7 @@ struct LogsDelegate {
     expanded: Option<i64>,
     next_cursor: Option<i64>,
     loading_more: bool,
+    query_generation: u64,
     handle: Option<logging::LogHandle>,
     query: Option<logging::LogQuery>,
 }
@@ -161,9 +162,15 @@ impl LogsDelegate {
             expanded: None,
             next_cursor: None,
             loading_more: false,
+            query_generation: 0,
             handle,
             query: None,
         }
+    }
+
+    fn invalidate_query(&mut self) {
+        self.query_generation = self.query_generation.saturating_add(1);
+        self.loading_more = false;
     }
 
     fn set_page(
@@ -172,6 +179,7 @@ impl LogsDelegate {
         next_cursor: Option<i64>,
         query: logging::LogQuery,
     ) {
+        self.query_generation = self.query_generation.saturating_add(1);
         self.records = records;
         self.next_cursor = next_cursor;
         self.expanded = None;
@@ -378,12 +386,16 @@ impl TableDelegate for LogsDelegate {
             return;
         };
         self.loading_more = true;
+        let generation = self.query_generation;
         let query = query.with_cursor(cursor);
         cx.spawn(async move |table, cx| {
             let result = cx
                 .background_spawn(async move { handle.query(query) })
                 .await;
             let outcome = table.update(cx, |state, cx| {
+                if state.delegate_mut().query_generation != generation {
+                    return;
+                }
                 match result {
                     Ok(page) => state.delegate_mut().append_page(page),
                     Err(_) => {
@@ -691,6 +703,8 @@ impl LogsDiagnosticsPage {
         if !text.is_empty() {
             query = query.with_text(text);
         }
+        self.table
+            .update(cx, |state, _| state.delegate_mut().invalidate_query());
         let generation = self.query_generation;
         let table = self.table.clone();
         let template = query.clone();

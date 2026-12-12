@@ -11,6 +11,8 @@ use crate::physics::{
     CapsuleSegment, PoseScene, PoseSubject, SkeletonJoint, build_subject_capsules,
 };
 
+const MAX_REFERENCE_SHEET_PIXELS: usize = 8_294_400;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum PoseRenderBackend {
@@ -218,6 +220,7 @@ impl PoseRenderer {
         size: PreviewSize,
     ) -> Result<PoseInteractionProjection, SceneError> {
         scene.validate()?;
+        let camera = camera.validate()?;
         let camera_view = CameraProjection::new(camera, size.width(), size.height());
         let mut joints = Vec::with_capacity(scene.subjects.len() * SkeletonJoint::ALL.len());
         for (subject_index, subject) in scene.subjects.iter().enumerate() {
@@ -248,6 +251,7 @@ impl PoseRenderer {
         size: PreviewSize,
         axis_length: f32,
     ) -> Option<ProjectedGizmoAxes> {
+        let camera = camera.validate().ok()?;
         let camera_view = CameraProjection::new(camera, size.width(), size.height());
         let (origin, _, visible) = camera_view.project_point(origin_world);
         if !visible {
@@ -277,6 +281,7 @@ impl PoseRenderer {
         cancel: CancellationToken,
     ) -> Result<(PreviewFrame, PoseInteractionProjection), SceneError> {
         scene.validate()?;
+        let camera = camera.validate()?;
         if cancel.is_cancelled() {
             return Err(SceneError::new(
                 SceneErrorCode::Cancelled,
@@ -463,6 +468,7 @@ pub fn build_pose_prompt_with_slots(
     include_depth_map: bool,
 ) -> Result<CompiledPosePrompt, SceneError> {
     scene.validate()?;
+    let camera = camera.validate()?;
     let projection = CameraProjection::new(camera, 1000, 1000);
     let mut entries = Vec::with_capacity(scene.subjects.len());
     for (index, subject) in scene.subjects.iter().enumerate() {
@@ -684,6 +690,20 @@ pub fn compose_color_coded_reference_sheet(
     let total_height = panel_height
         .checked_add(border * 2)
         .ok_or_else(|| SceneError::new(SceneErrorCode::InvalidSize, "sheet height overflow"))?;
+    let total_pixels = (total_width as usize)
+        .checked_mul(total_height as usize)
+        .ok_or_else(|| {
+            SceneError::new(
+                SceneErrorCode::InvalidSize,
+                "reference sheet pixel count overflow",
+            )
+        })?;
+    if total_pixels > MAX_REFERENCE_SHEET_PIXELS {
+        return Err(SceneError::new(
+            SceneErrorCode::InvalidSize,
+            "reference sheet pixel count exceeds maximum allowed size",
+        ));
+    }
     let mut canvas =
         RgbaImage::from_pixel(total_width, total_height, image::Rgba([24, 26, 32, 255]));
 
@@ -1571,5 +1591,17 @@ fn digit_bitmap(number: usize) -> [u8; 5] {
         3 => [0b111, 0b001, 0b111, 0b001, 0b111],
         4 => [0b101, 0b101, 0b111, 0b001, 0b001],
         _ => [0b111, 0b101, 0b101, 0b101, 0b111],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compose_reference_sheet_rejects_excessive_pixel_count() {
+        let error = compose_color_coded_reference_sheet(&[(&[], [74, 144, 217], 1)], 4096, 4096)
+            .expect_err("expected validation error");
+        assert_eq!(error.code(), SceneErrorCode::InvalidSize);
     }
 }

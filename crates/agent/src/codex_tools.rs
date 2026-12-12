@@ -1167,10 +1167,13 @@ fn safe_git_diff_args(args: &[String]) -> bool {
             | "--dst-prefix"
             | "--inter-hunk-context"
             | "--function-context"
-            | "-W" => {
+            | "-W"
+            | "-U"
+            | "-M"
+            | "-C" => {
                 index += 1;
             }
-            "-U" | "-S" | "-G" | "-M" | "-C" => {
+            "-S" | "-G" => {
                 index += if has_value { 1 } else { 2 };
             }
             _ if arg.starts_with("-U")
@@ -1218,17 +1221,22 @@ fn git_flag_takes_value(arg: &str) -> bool {
         return !arg.contains('=')
             && matches!(
                 flag,
-                "--unified"
+                "--anchored"
+                    | "--decorate-refs"
+                    | "--decorate-refs-exclude"
                     | "--diff-filter"
-                    | "--find-renames"
-                    | "--find-copies"
-                    | "--abbrev"
                     | "--src-prefix"
                     | "--dst-prefix"
+                    | "--encoding"
+                    | "--exclude"
+                    | "--ignore-matching-lines"
                     | "--inter-hunk-context"
-                    | "--function-context"
+                    | "--line-prefix"
+                    | "--date"
                     | "--max-count"
+                    | "--rotate-to"
                     | "--skip"
+                    | "--skip-to"
                     | "--since"
                     | "--after"
                     | "--until"
@@ -1236,21 +1244,11 @@ fn git_flag_takes_value(arg: &str) -> bool {
                     | "--author"
                     | "--committer"
                     | "--grep"
-                    | "--format"
-                    | "--pretty"
-                    | "--date"
-                    | "--color"
-                    | "--word-diff"
                     | "--glob"
+                    | "--word-diff-regex"
             );
     }
-    let Some(short) = arg.strip_prefix('-') else {
-        return false;
-    };
-    short
-        .chars()
-        .last()
-        .is_some_and(|flag| matches!(flag, 'n' | 'S' | 'G' | 'U' | 'M' | 'C' | 'L'))
+    matches!(arg, "-n" | "-S" | "-G" | "-I" | "-L")
 }
 
 fn capture<T: std::io::Read + Send + 'static>(
@@ -1518,6 +1516,86 @@ mod tests {
             "/bin/sh".to_owned(),
             "-c".to_owned(),
             "rg {--pre=sh,needle}".to_owned()
+        ]));
+        assert!(!known_safe(&[
+            "git".to_owned(),
+            "log".to_owned(),
+            "--color".to_owned(),
+            "-p".to_owned()
+        ]));
+        assert!(!known_safe(&[
+            "git".to_owned(),
+            "log".to_owned(),
+            "--function-context".to_owned(),
+            "-p".to_owned()
+        ]));
+        assert!(!known_safe(&[
+            "git".to_owned(),
+            "log".to_owned(),
+            "-M".to_owned(),
+            "-p".to_owned()
+        ]));
+        assert!(!known_safe(&[
+            "git".to_owned(),
+            "log".to_owned(),
+            "-SfooM".to_owned(),
+            "-p".to_owned()
+        ]));
+        assert!(!known_safe(&[
+            "git".to_owned(),
+            "log".to_owned(),
+            "--diff-filter".to_owned(),
+            "--no-textconv".to_owned(),
+            "-p".to_owned(),
+            "--no-ext-diff".to_owned()
+        ]));
+        assert!(!known_safe(&[
+            "git".to_owned(),
+            "log".to_owned(),
+            "--date".to_owned(),
+            "--no-textconv".to_owned(),
+            "-p".to_owned(),
+            "--no-ext-diff".to_owned()
+        ]));
+        for flag in [
+            "--anchored",
+            "--decorate-refs",
+            "--decorate-refs-exclude",
+            "--encoding",
+            "--exclude",
+            "--ignore-matching-lines",
+            "--line-prefix",
+            "--rotate-to",
+            "--skip-to",
+            "--word-diff-regex",
+        ] {
+            assert!(
+                !known_safe(&[
+                    "git".to_owned(),
+                    "log".to_owned(),
+                    flag.to_owned(),
+                    "--no-textconv".to_owned(),
+                    "-p".to_owned(),
+                    "--no-ext-diff".to_owned()
+                ]),
+                "{flag}"
+            );
+        }
+        assert!(!known_safe(&[
+            "git".to_owned(),
+            "log".to_owned(),
+            "-I".to_owned(),
+            "--no-textconv".to_owned(),
+            "-p".to_owned(),
+            "--no-ext-diff".to_owned()
+        ]));
+        assert!(!known_safe(&[
+            "git".to_owned(),
+            "diff".to_owned(),
+            "--no-ext-diff".to_owned(),
+            "--no-textconv".to_owned(),
+            "-W".to_owned(),
+            "--output=/tmp/x".to_owned()
         ]));
     }
 

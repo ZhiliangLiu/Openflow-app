@@ -389,38 +389,32 @@ impl RenderOnce for MultiStateButton {
                 if !new_phase {
                     return;
                 }
-                let start = cx.background_executor().now();
-                let started = state.update(cx, |state, _| {
-                    state._task = None;
-                    state.completion.observe(phase, start, hold)
-                });
-                if !started {
-                    return;
-                }
-                let generation = state.read(cx).completion.generation;
                 let deferred = state.clone();
                 window.defer(cx, move |window, cx| {
-                    let spawned = deferred.update(cx, |state, cx| {
-                        if state.completion.generation != generation
-                            || state.completion.last_phase != Some(ActionPhase::Done)
-                        {
-                            return None;
+                    let start = cx.background_executor().now();
+                    deferred.update(cx, |state, cx| {
+                        state._task = None;
+                        if !state.completion.observe(phase, start, hold) {
+                            return;
                         }
-                        let deadline = state.completion.deadline?;
+                        if state.completion.last_phase != Some(ActionPhase::Done) {
+                            return;
+                        }
+                        let Some(deadline) = state.completion.deadline else {
+                            return;
+                        };
+                        let generation = state.completion.generation;
                         let delay =
                             deadline.saturating_duration_since(cx.background_executor().now());
-                        Some(cx.spawn_in(window, async move |weak, cx| {
+                        state._task = Some(cx.spawn_in(window, async move |weak, cx| {
                             cx.background_executor().timer(delay).await;
                             ignore_dropped(weak.update_in(cx, |state, _window, cx| {
                                 if state.completion.generation == generation {
                                     cx.notify();
                                 }
                             }));
-                        }))
+                        }));
                     });
-                    if let Some(task) = spawned {
-                        deferred.update(cx, |state, _| state._task = Some(task));
-                    }
                 });
             })
             .child(button)

@@ -139,6 +139,15 @@ impl CreativeStudioPanel {
         self.focus_handle.focus(window, cx);
     }
 
+    pub fn reset_project_state(&mut self, cx: &mut Context<Self>) {
+        self.state.last_preview_path = None;
+        self.state.scratch_audio_tracks.clear();
+        self.state.status_message = None;
+        self.state.active_matrix_spec = None;
+        self.state.continuity_by_take.clear();
+        cx.notify();
+    }
+
     pub fn set_project_studio_state(
         &mut self,
         ledger: ProjectBudgetLedger,
@@ -1640,9 +1649,23 @@ impl Render for CreativeStudioPanel {
             .border_color(colors.border.subtle)
             .child(self.render_drawer_header(title, cx))
             .child(self.render_drawer_nav(cx))
-            .when_some(self.state.status_message.clone(), |el, message| {
-                el.child(InlineAlert::new("studio-status-banner", message).tone(StatusTone::Info))
-            })
+            .when_some(
+                self.state
+                    .status_message
+                    .clone()
+                    .filter(|message| !message.trim().is_empty()),
+                |el, message| {
+                    el.child(
+                        InlineAlert::new("studio-status-banner", message)
+                            .tone(StatusTone::Info)
+                            .dismissible(true)
+                            .on_close(cx.listener(|this, _, _, cx| {
+                                this.state.status_message = None;
+                                cx.notify();
+                            })),
+                    )
+                },
+            )
             .child(ScrollRegion::new("creative-studio-scroll").child(body))
             .into_any_element()
     }

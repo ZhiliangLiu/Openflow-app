@@ -198,12 +198,35 @@ impl Default for BodyProportions {
     }
 }
 
+fn sanitize_clamped(value: f32, default: f32, min: f32, max: f32) -> f32 {
+    if value.is_finite() {
+        value.clamp(min, max)
+    } else {
+        default
+    }
+}
+
+fn vec3_is_finite(value: Vec3) -> bool {
+    value.x.is_finite() && value.y.is_finite() && value.z.is_finite()
+}
+
 impl BodyProportions {
     pub fn clamped(self) -> Self {
+        let defaults = Self::default();
         Self {
-            height_scale: self.height_scale.clamp(0.65, 1.35),
-            shoulder_width_scale: self.shoulder_width_scale.clamp(0.75, 1.35),
-            limb_thickness_scale: self.limb_thickness_scale.clamp(0.70, 1.45),
+            height_scale: sanitize_clamped(self.height_scale, defaults.height_scale, 0.65, 1.35),
+            shoulder_width_scale: sanitize_clamped(
+                self.shoulder_width_scale,
+                defaults.shoulder_width_scale,
+                0.75,
+                1.35,
+            ),
+            limb_thickness_scale: sanitize_clamped(
+                self.limb_thickness_scale,
+                defaults.limb_thickness_scale,
+                0.70,
+                1.45,
+            ),
         }
     }
 }
@@ -284,7 +307,7 @@ impl ContactPin {
         Self {
             joint,
             target,
-            stiffness: stiffness.clamp(0.05, 1.0),
+            stiffness: sanitize_clamped(stiffness, Self::default().stiffness, 0.05, 1.0),
         }
     }
 
@@ -470,6 +493,61 @@ impl PoseScene {
                 return Err(SceneError::new(
                     SceneErrorCode::InvalidPose,
                     "pose scene cannot contain duplicate subject ids",
+                ));
+            }
+            if !vec3_is_finite(subject.root_position) || !subject.root_yaw_degrees.is_finite() {
+                return Err(SceneError::new(
+                    SceneErrorCode::InvalidPose,
+                    "pose subject transform must be finite",
+                ));
+            }
+            if !subject.proportions.height_scale.is_finite()
+                || !subject.proportions.shoulder_width_scale.is_finite()
+                || !subject.proportions.limb_thickness_scale.is_finite()
+            {
+                return Err(SceneError::new(
+                    SceneErrorCode::InvalidPose,
+                    "pose subject proportions must be finite",
+                ));
+            }
+            if subject
+                .joint_positions
+                .iter()
+                .any(|position| !vec3_is_finite(*position))
+            {
+                return Err(SceneError::new(
+                    SceneErrorCode::InvalidPose,
+                    "pose subject joint positions must be finite",
+                ));
+            }
+            for pin in &subject.pins {
+                if !pin.stiffness.is_finite() {
+                    return Err(SceneError::new(
+                        SceneErrorCode::InvalidPose,
+                        "contact pin stiffness must be finite",
+                    ));
+                }
+                let target_finite = match &pin.target {
+                    ContactPinTarget::WorldPoint { position } => vec3_is_finite(*position),
+                    ContactPinTarget::GroundPlane => true,
+                    ContactPinTarget::SubjectJoint { offset, .. } => vec3_is_finite(*offset),
+                    ContactPinTarget::PropSurface { local_offset, .. } => {
+                        vec3_is_finite(*local_offset)
+                    }
+                };
+                if !target_finite {
+                    return Err(SceneError::new(
+                        SceneErrorCode::InvalidPose,
+                        "contact pin target coordinates must be finite",
+                    ));
+                }
+            }
+        }
+        for prop in &self.props {
+            if !vec3_is_finite(prop.center) || !vec3_is_finite(prop.half_extents) {
+                return Err(SceneError::new(
+                    SceneErrorCode::InvalidPose,
+                    "scene prop dimensions and position must be finite",
                 ));
             }
         }
@@ -751,7 +829,7 @@ impl JointDragTarget {
             subject_id: subject_id.into(),
             joint,
             world_target,
-            stiffness: stiffness.clamp(0.05, 1.0),
+            stiffness: sanitize_clamped(stiffness, Self::default().stiffness, 0.05, 1.0),
         }
     }
 }
@@ -903,6 +981,14 @@ pub fn solve_pose_scene(
     drag_target: Option<&JointDragTarget>,
 ) -> Result<PhysicsSolveReport, SceneError> {
     scene.validate()?;
+    if let Some(drag) = drag_target
+        && (!vec3_is_finite(drag.world_target) || !drag.stiffness.is_finite())
+    {
+        return Err(SceneError::new(
+            SceneErrorCode::InvalidPose,
+            "joint drag target must be finite",
+        ));
+    }
     Ok(solve_pose_scene_unchecked(scene, drag_target))
 }
 
@@ -945,7 +1031,10 @@ fn solve_pose_scene_unchecked(
                 .find(|candidate| candidate.subject_id == drag.subject_id)
         {
             let current = subject.joint_position(drag.joint);
-            let blended = current.lerp(drag.world_target, drag.stiffness.clamp(0.1, 1.0));
+            let blended = current.lerp(
+                drag.world_target,
+                sanitize_clamped(drag.stiffness, 0.5, 0.1, 1.0),
+            );
             subject.set_joint_position(drag.joint, blended);
         }
 
@@ -994,7 +1083,7 @@ fn apply_contact_pins(scene: &mut PoseScene) {
     for subject_index in 0..subject_count {
         let pins = scene.subjects[subject_index].pins.clone();
         for pin in pins {
-            let stiffness = pin.stiffness.clamp(0.05, 1.0);
+            let stiffness = sanitize_clamped(pin.stiffness, 0.9, 0.05, 1.0);
             match pin.target {
                 ContactPinTarget::WorldPoint { position } => {
                     let current = scene.subjects[subject_index].joint_position(pin.joint);
@@ -1357,4 +1446,142 @@ fn measure_max_penetration(scene: &PoseScene, capsules: &[CapsuleSegment]) -> f3
         }
     }
     max_penetration
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clamped_and_constructors_sanitize_non_finite_values() {
+        let proportions = BodyProportions {
+            height_scale: f32::NAN,
+            shoulder_width_scale: f32::INFINITY,
+            limb_thickness_scale: f32::NEG_INFINITY,
+        }
+        .clamped();
+        assert_eq!(proportions, BodyProportions::default());
+
+        let pin_nan = ContactPin::new(
+            SkeletonJoint::FootLeft,
+            ContactPinTarget::GroundPlane,
+            f32::NAN,
+        );
+        assert_eq!(pin_nan.stiffness, ContactPin::default().stiffness);
+        let pin_inf = ContactPin::new(
+            SkeletonJoint::FootRight,
+            ContactPinTarget::GroundPlane,
+            f32::INFINITY,
+        );
+        assert_eq!(pin_inf.stiffness, ContactPin::default().stiffness);
+
+        let drag_nan =
+            JointDragTarget::new("subject_1", SkeletonJoint::HandRight, Vec3::ZERO, f32::NAN);
+        assert_eq!(drag_nan.stiffness, JointDragTarget::default().stiffness);
+        let drag_inf = JointDragTarget::new(
+            "subject_1",
+            SkeletonJoint::HandRight,
+            Vec3::ZERO,
+            f32::NEG_INFINITY,
+        );
+        assert_eq!(drag_inf.stiffness, JointDragTarget::default().stiffness);
+    }
+
+    #[test]
+    fn pose_scene_validate_rejects_non_finite_fields() {
+        let mut bad_root = PoseScene::default();
+        bad_root.subjects[0].root_position.x = f32::NAN;
+        assert_eq!(
+            bad_root
+                .validate()
+                .expect_err("expected validation error")
+                .code(),
+            SceneErrorCode::InvalidPose
+        );
+
+        let mut bad_yaw = PoseScene::default();
+        bad_yaw.subjects[0].root_yaw_degrees = f32::INFINITY;
+        assert_eq!(
+            bad_yaw
+                .validate()
+                .expect_err("expected validation error")
+                .code(),
+            SceneErrorCode::InvalidPose
+        );
+
+        let mut bad_proportions = PoseScene::default();
+        bad_proportions.subjects[0].proportions.height_scale = f32::NAN;
+        assert_eq!(
+            bad_proportions
+                .validate()
+                .expect_err("expected validation error")
+                .code(),
+            SceneErrorCode::InvalidPose
+        );
+
+        let mut bad_joint = PoseScene::default();
+        bad_joint.subjects[0].joint_positions[0].y = f32::NEG_INFINITY;
+        assert_eq!(
+            bad_joint
+                .validate()
+                .expect_err("expected validation error")
+                .code(),
+            SceneErrorCode::InvalidPose
+        );
+
+        let mut bad_pin_stiffness = PoseScene::default();
+        bad_pin_stiffness.subjects[0].pins.push(ContactPin {
+            joint: SkeletonJoint::FootLeft,
+            target: ContactPinTarget::GroundPlane,
+            stiffness: f32::NAN,
+        });
+        assert_eq!(
+            bad_pin_stiffness
+                .validate()
+                .expect_err("expected validation error")
+                .code(),
+            SceneErrorCode::InvalidPose
+        );
+
+        let mut bad_pin_target = PoseScene::default();
+        bad_pin_target.subjects[0].pins.push(ContactPin {
+            joint: SkeletonJoint::HandLeft,
+            target: ContactPinTarget::WorldPoint {
+                position: Vec3::new(0.0, f32::INFINITY, 0.0),
+            },
+            stiffness: 0.9,
+        });
+        assert_eq!(
+            bad_pin_target
+                .validate()
+                .expect_err("expected validation error")
+                .code(),
+            SceneErrorCode::InvalidPose
+        );
+
+        let mut bad_prop = PoseScene::default();
+        bad_prop.props.push(SceneProp {
+            center: Vec3::new(f32::NAN, 0.25, 0.0),
+            ..SceneProp::default()
+        });
+        assert_eq!(
+            bad_prop
+                .validate()
+                .expect_err("expected validation error")
+                .code(),
+            SceneErrorCode::InvalidPose
+        );
+
+        let mut valid_scene = PoseScene::default();
+        let bad_drag = JointDragTarget {
+            world_target: Vec3::new(0.0, f32::NAN, 0.0),
+            ..JointDragTarget::default()
+        };
+        assert_eq!(
+            solve_pose_scene(&mut valid_scene, Some(&bad_drag))
+                .expect_err("expected validation error")
+                .code(),
+            SceneErrorCode::InvalidPose
+        );
+    }
 }

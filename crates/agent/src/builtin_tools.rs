@@ -1,5 +1,5 @@
-use std::collections::HashSet;
-use std::sync::{Arc, Mutex, MutexGuard, Weak};
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 use futures::future::{Either, join_all, select};
@@ -1288,10 +1288,7 @@ impl crate::contracts::Tool for ListAgentsTool {
                 .members
                 .iter()
                 .map(|member| {
-                    let key = SessionKey::from_parts(&workspace, &member.file);
-                    let running = lock(&inner.sessions)
-                        .get(&key)
-                        .is_some_and(|state| state.is_running());
+                    let running = peer_running(&inner, &workspace, &member.file);
                     let status = if running {
                         "running"
                     } else if member.status == "running" {
@@ -1736,10 +1733,8 @@ impl crate::contracts::Tool for InterruptAgentTool {
             }
             let status = if stopped.is_some() {
                 "cancelled".to_owned()
-            } else if state.as_ref().is_some_and(|state| state.is_running()) {
-                "running".to_owned()
             } else {
-                member_status(&member)
+                peer_status(&inner, &workspace, &member)
             };
             if let Some(run_id) = &stopped
                 && self.stop
@@ -1811,6 +1806,11 @@ fn peer_state(
     lock(&inner.sessions).get(&key).cloned()
 }
 
+fn finalizing_subagent_counts() -> &'static Mutex<HashMap<(usize, SessionKey), usize>> {
+    static COUNTS: OnceLock<Mutex<HashMap<(usize, SessionKey), usize>>> = OnceLock::new();
+    COUNTS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
 struct FinalizingSubagentGuard {
     inner: Arc<RuntimeInner>,
     key: SessionKey,
@@ -1818,14 +1818,35 @@ struct FinalizingSubagentGuard {
 
 impl FinalizingSubagentGuard {
     fn register(inner: Arc<RuntimeInner>, key: SessionKey) -> Self {
-        lock(&inner.finalizing_subagents).insert(key.clone());
+        let mut finalizing = lock(&inner.finalizing_subagents);
+        let mut counts = lock(finalizing_subagent_counts());
+        let map_key = (Arc::as_ptr(&inner) as usize, key.clone());
+        let count = counts.entry(map_key).or_insert(0);
+        *count = count.saturating_add(1);
+        finalizing.insert(key.clone());
+        drop(counts);
+        drop(finalizing);
         Self { inner, key }
     }
 }
 
 impl Drop for FinalizingSubagentGuard {
     fn drop(&mut self) {
-        lock(&self.inner.finalizing_subagents).remove(&self.key);
+        let mut finalizing = lock(&self.inner.finalizing_subagents);
+        let mut counts = lock(finalizing_subagent_counts());
+        let map_key = (Arc::as_ptr(&self.inner) as usize, self.key.clone());
+        match counts.get_mut(&map_key) {
+            Some(count) if *count > 1 => {
+                *count -= 1;
+            }
+            Some(_) => {
+                counts.remove(&map_key);
+                finalizing.remove(&self.key);
+            }
+            None => {
+                finalizing.remove(&self.key);
+            }
+        }
     }
 }
 

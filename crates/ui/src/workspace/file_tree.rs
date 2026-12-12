@@ -138,6 +138,8 @@ pub struct LeftSidebarPanel {
     templates: Vec<app::TemplateEntry>,
     templates_loading: bool,
     templates_error: Option<app::AppError>,
+    templates_generation: u64,
+    templates_task: Option<Task<()>>,
     template_filter: Entity<InputState>,
     template_query: String,
     template_kind: Option<app::TemplateKind>,
@@ -200,6 +202,8 @@ impl LeftSidebarPanel {
             templates: Vec::new(),
             templates_loading: false,
             templates_error: None,
+            templates_generation: 0,
+            templates_task: None,
             template_filter,
             template_query: String::new(),
             template_kind: None,
@@ -416,14 +420,19 @@ impl LeftSidebarPanel {
     }
 
     pub fn load_templates(&mut self, cx: &mut Context<Self>) {
+        self.templates_generation = self.templates_generation.wrapping_add(1);
+        let generation = self.templates_generation;
         self.templates_loading = true;
         self.templates_error = None;
         cx.notify();
         let handle = self.app_state.read(cx).handle().clone();
-        cx.spawn(async move |this, cx| {
+        self.templates_task = Some(cx.spawn(async move |this, cx| {
             let result = handle.list_templates().await;
             if let Some(this) = this.upgrade() {
                 this.update(cx, |panel, cx| {
+                    if panel.templates_generation != generation {
+                        return;
+                    }
                     panel.templates_loading = false;
                     match result {
                         Ok(templates) => {
@@ -437,8 +446,7 @@ impl LeftSidebarPanel {
                     cx.notify();
                 });
             }
-        })
-        .detach();
+        }));
     }
 
     fn templates_tab(&self, cx: &mut Context<Self>) -> AnyElement {

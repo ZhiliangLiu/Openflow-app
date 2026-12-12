@@ -439,6 +439,7 @@ pub struct ConnectorsPage {
     fetch_network: Entity<SelectState<Vec<SettingsChoice<String>>>>,
     notice: Option<String>,
     test_error: Option<(String, SharedString)>,
+    reload_generation: u64,
 }
 
 impl ConnectorsPage {
@@ -485,18 +486,24 @@ impl ConnectorsPage {
             fetch_network,
             notice: None,
             test_error: None,
+            reload_generation: 0,
         };
         page.reload(cx);
         page
     }
 
     fn reload(&mut self, cx: &mut Context<Self>) {
+        self.reload_generation = self.reload_generation.wrapping_add(1);
+        let generation = self.reload_generation;
         let handle = self.app_state.read(cx).handle().clone();
         cx.spawn(async move |this, cx| {
             let result = handle.connector_settings().await;
             let grants = handle.connector_grants();
             if let Some(this) = this.upgrade() {
                 this.update(cx, |page, cx| {
+                    if page.reload_generation != generation {
+                        return;
+                    }
                     match result {
                         Ok(snapshot) => {
                             let selected_valid = page.selected.as_deref().is_some_and(|selected| {

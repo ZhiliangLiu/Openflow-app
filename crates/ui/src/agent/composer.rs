@@ -345,6 +345,7 @@ impl Composer {
     }
 
     fn dismiss_mention(&mut self) {
+        self.mention_request_id = self.mention_request_id.wrapping_add(1);
         self.mention.clear();
         self.active_scope = None;
     }
@@ -399,26 +400,24 @@ impl Composer {
 
     fn refresh_mention(&mut self, cx: &mut Context<Self>) {
         let Some(input) = self.input.clone() else {
-            self.mention.clear();
-            self.active_scope = None;
+            self.dismiss_mention();
             cx.notify();
             return;
         };
         let Some(caret) = input.read(cx).caret_source() else {
-            self.mention.clear();
-            self.active_scope = None;
+            self.dismiss_mention();
             cx.notify();
             return;
         };
         if caret.in_code() {
-            self.mention.clear();
-            self.active_scope = None;
+            self.dismiss_mention();
             cx.notify();
             return;
         }
         if let Some(trigger) = parse_at_trigger(caret.text(), caret.offset()) {
             match trigger.kind {
                 AtTriggerKind::Templates => {
+                    self.mention_request_id = self.mention_request_id.wrapping_add(1);
                     self.active_scope = Some(app::MentionScope::Templates);
                     let candidates: Vec<MentionCandidate> = self
                         .templates
@@ -465,6 +464,7 @@ impl Composer {
                     return;
                 }
                 AtTriggerKind::Unified => {
+                    self.mention_request_id = self.mention_request_id.wrapping_add(1);
                     self.active_scope = None;
                     let mut candidates = Vec::new();
                     if let Some(snapshot) = self.snapshot.as_ref() {
@@ -509,6 +509,7 @@ impl Composer {
                 }
             }
         }
+        self.mention_request_id = self.mention_request_id.wrapping_add(1);
         self.active_scope = None;
         let Some(snapshot) = self.snapshot.clone() else {
             self.mention.clear();
@@ -608,8 +609,7 @@ impl Composer {
                         template_kind: Some(kind),
                     },
                 );
-                self.mention.clear();
-                self.active_scope = None;
+                self.dismiss_mention();
                 cx.notify();
             }
             MentionCandidateKind::CanvasOutput { reference }
@@ -628,8 +628,7 @@ impl Composer {
                         template_kind: None,
                     },
                 );
-                self.mention.clear();
-                self.active_scope = None;
+                self.dismiss_mention();
                 cx.notify();
             }
         }
@@ -806,8 +805,7 @@ impl Composer {
         }
         let mentions = std::mem::take(&mut self.pending_mentions);
         let selection = self.selection();
-        self.mention.clear();
-        self.active_scope = None;
+        self.dismiss_mention();
         self.set_value("", window, cx);
         cx.emit(ComposerEvent::Send {
             text,

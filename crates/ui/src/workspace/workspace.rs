@@ -261,6 +261,14 @@ pub struct WorkspaceShell {
     save_badge_settle: Option<Task<()>>,
     local_state_saving: bool,
     pending_local_state: Option<app::ProjectLocalState>,
+    creative_studio_generation: u64,
+    rough_cut_preview_in_flight: bool,
+    matrix_shoot_in_flight: bool,
+    rerun_stale_in_flight: bool,
+    scratch_audio_in_flight: bool,
+    continuity_checks_in_flight: BTreeSet<String>,
+    recipe_instantiate_in_flight: bool,
+    recipe_instance_counter: u64,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -344,6 +352,14 @@ impl WorkspaceShell {
             save_badge_settle: None,
             local_state_saving: false,
             pending_local_state: None,
+            creative_studio_generation: 0,
+            rough_cut_preview_in_flight: false,
+            matrix_shoot_in_flight: false,
+            rerun_stale_in_flight: false,
+            scratch_audio_in_flight: false,
+            continuity_checks_in_flight: BTreeSet::new(),
+            recipe_instantiate_in_flight: false,
+            recipe_instance_counter: 0,
             _subscriptions: Vec::new(),
         };
         let state_subscription = cx.subscribe(&app_state, |this, _, event: &AppStateEvent, cx| {
@@ -536,8 +552,21 @@ impl WorkspaceShell {
             self.mode = CenterMode::Canvas;
             self.library_overlay = false;
             self.left_auto_collapsed = false;
+            self.template_preview_open = false;
+            self.template_preview
+                .update(cx, |panel, cx| panel.clear(cx));
+            self.creative_studio
+                .update(cx, |panel, cx| panel.reset_project_state(cx));
             self.local_state = None;
             self.pending_local_state = None;
+            self.creative_studio_generation = self.creative_studio_generation.wrapping_add(1);
+            self.rough_cut_preview_in_flight = false;
+            self.matrix_shoot_in_flight = false;
+            self.rerun_stale_in_flight = false;
+            self.scratch_audio_in_flight = false;
+            self.continuity_checks_in_flight.clear();
+            self.recipe_instantiate_in_flight = false;
+            self.recipe_instance_counter = 0;
             self.app_state
                 .update(cx, |state, _| state.set_active_canvas(None));
         }
@@ -599,6 +628,9 @@ impl WorkspaceShell {
             self.document = None;
             self.document_subscription = None;
             self.tabs = TabStripModel::new();
+            self.template_preview_open = false;
+            self.template_preview
+                .update(cx, |panel, cx| panel.clear(cx));
             self.pending_local_state = None;
             self.app_state
                 .update(cx, |state, _| state.set_active_canvas(None));
@@ -2587,6 +2619,9 @@ impl WorkspaceShell {
                 .detach();
             }
             CreativeStudioEvent::RenderRoughCutPreview => {
+                if self.rough_cut_preview_in_flight {
+                    return;
+                }
                 let Some(timeline) = self
                     .creative_studio
                     .read(cx)
@@ -2597,22 +2632,39 @@ impl WorkspaceShell {
                 else {
                     return;
                 };
+                self.rough_cut_preview_in_flight = true;
+                let generation = self.creative_studio_generation;
+                let expected_project = self.active_project_key.clone();
                 let handle = self.app_state.read(cx).handle().clone();
                 cx.spawn_in(window, async move |this, cx| {
                     match handle.render_rough_cut_preview(&timeline).await {
                         Ok(output_path) => {
                             let display_path = output_path.display().to_string();
-                            if let Err(error) = this.update(cx, |workspace, cx| {
+                            let accepted = match this.update(cx, |workspace, cx| {
+                                if workspace.creative_studio_generation != generation
+                                    || workspace.active_project_key != expected_project
+                                {
+                                    return false;
+                                }
+                                workspace.rough_cut_preview_in_flight = false;
                                 workspace.creative_studio.update(cx, |panel, cx| {
                                     panel.state_mut().last_preview_path =
                                         Some(display_path.clone());
                                     cx.notify();
                                 });
+                                true
                             }) {
-                                logging::warn!(
-                                    reason = ?error,
-                                    "workspace released before preview update"
-                                );
+                                Ok(accepted) => accepted,
+                                Err(error) => {
+                                    logging::warn!(
+                                        reason = ?error,
+                                        "workspace released before preview update"
+                                    );
+                                    false
+                                }
+                            };
+                            if !accepted {
+                                return;
                             }
                             let item = MediaItem::new(
                                 ElementId::Name("creative-studio-rough-cut-preview".into()),
@@ -2620,17 +2672,34 @@ impl WorkspaceShell {
                                 app::AssetType::Video,
                                 MediaSource::LocalFile(output_path),
                             );
-                            if let Err(error) = cx.update(|window, cx| {
+                            match cx.update(|window, cx| {
                                 open_image_viewer(handle.clone(), vec![item], 0, None, window, cx)
                             }) {
-                                logging::warn!(
-                                    reason = ?error,
-                                    "rough cut preview viewer update failed"
-                                );
+                                Ok(ViewerOpenResult::Opened) => {}
+                                Ok(ViewerOpenResult::Empty | ViewerOpenResult::OverlayActive) => {
+                                    logging::warn!(
+                                        "rough cut preview viewer not opened because viewer is empty or busy"
+                                    );
+                                }
+                                Ok(ViewerOpenResult::HostUnavailable) => {
+                                    logging::warn!("rough cut preview viewer host unavailable");
+                                }
+                                Err(error) => {
+                                    logging::warn!(
+                                        reason = ?error,
+                                        "rough cut preview viewer update failed"
+                                    );
+                                }
                             }
                         }
                         Err(error) => {
-                            if let Err(update_err) = this.update(cx, |_this, cx| {
+                            if let Err(update_err) = this.update(cx, |workspace, cx| {
+                                if workspace.creative_studio_generation != generation
+                                    || workspace.active_project_key != expected_project
+                                {
+                                    return;
+                                }
+                                workspace.rough_cut_preview_in_flight = false;
                                 ErrorCenter::report("creative_studio.render_preview", error, cx);
                             }) {
                                 logging::warn!(
@@ -2644,6 +2713,9 @@ impl WorkspaceShell {
                 .detach();
             }
             CreativeStudioEvent::DispatchMatrixShoot => {
+                if self.matrix_shoot_in_flight {
+                    return;
+                }
                 let Some(spec) = self
                     .creative_studio
                     .read(cx)
@@ -2653,18 +2725,31 @@ impl WorkspaceShell {
                 else {
                     return;
                 };
+                self.matrix_shoot_in_flight = true;
+                let generation = self.creative_studio_generation;
+                let expected_project = self.active_project_key.clone();
                 let handle = self.app_state.read(cx).handle().clone();
                 cx.spawn(async move |this, cx| {
                     match handle.dispatch_matrix_shoot(&spec, true).await {
                         Ok(result) => {
                             let ledger = handle.load_budget_ledger().ok();
                             if let Err(error) = this.update(cx, |workspace, cx| {
+                                if workspace.creative_studio_generation != generation
+                                    || workspace.active_project_key != expected_project
+                                {
+                                    return;
+                                }
+                                workspace.matrix_shoot_in_flight = false;
                                 workspace.creative_studio.update(cx, |panel, cx| {
                                     if let Some(ledger) = ledger {
                                         panel.state_mut().budget_ledger = ledger;
                                     }
                                     panel.state_mut().status_message =
-                                        Some(result.created_nodes.join(", "));
+                                        if result.created_nodes.is_empty() {
+                                            None
+                                        } else {
+                                            Some(result.created_nodes.join(", "))
+                                        };
                                     cx.notify();
                                 });
                             }) {
@@ -2675,7 +2760,13 @@ impl WorkspaceShell {
                             }
                         }
                         Err(error) => {
-                            if let Err(update_err) = this.update(cx, |_this, cx| {
+                            if let Err(update_err) = this.update(cx, |workspace, cx| {
+                                if workspace.creative_studio_generation != generation
+                                    || workspace.active_project_key != expected_project
+                                {
+                                    return;
+                                }
+                                workspace.matrix_shoot_in_flight = false;
                                 ErrorCenter::report("creative_studio.matrix_dispatch", error, cx);
                             }) {
                                 logging::warn!(
@@ -2689,6 +2780,9 @@ impl WorkspaceShell {
                 .detach();
             }
             CreativeStudioEvent::RerunStaleUnlockedNodes => {
+                if self.rerun_stale_in_flight {
+                    return;
+                }
                 let stale_ids = self.creative_studio.read(cx).state().stale_node_ids();
                 let targets: Vec<project_model::SymbolId> = stale_ids
                     .iter()
@@ -2697,18 +2791,31 @@ impl WorkspaceShell {
                 if targets.is_empty() {
                     return;
                 }
+                self.rerun_stale_in_flight = true;
+                let generation = self.creative_studio_generation;
+                let expected_project = self.active_project_key.clone();
                 let handle = self.app_state.read(cx).handle().clone();
                 cx.spawn(async move |this, cx| {
                     match handle.rerun_stale_unlocked_nodes(targets, 100, true).await {
                         Ok(dispatch) => {
                             let ledger = handle.load_budget_ledger().ok();
                             if let Err(error) = this.update(cx, |workspace, cx| {
+                                if workspace.creative_studio_generation != generation
+                                    || workspace.active_project_key != expected_project
+                                {
+                                    return;
+                                }
+                                workspace.rerun_stale_in_flight = false;
                                 workspace.creative_studio.update(cx, |panel, cx| {
                                     if let Some(ledger) = ledger {
                                         panel.state_mut().budget_ledger = ledger;
                                     }
                                     panel.state_mut().status_message =
-                                        Some(dispatch.launched_nodes.join(", "));
+                                        if dispatch.launched_nodes.is_empty() {
+                                            None
+                                        } else {
+                                            Some(dispatch.launched_nodes.join(", "))
+                                        };
                                     cx.notify();
                                 });
                             }) {
@@ -2719,7 +2826,13 @@ impl WorkspaceShell {
                             }
                         }
                         Err(error) => {
-                            if let Err(update_err) = this.update(cx, |_this, cx| {
+                            if let Err(update_err) = this.update(cx, |workspace, cx| {
+                                if workspace.creative_studio_generation != generation
+                                    || workspace.active_project_key != expected_project
+                                {
+                                    return;
+                                }
+                                workspace.rerun_stale_in_flight = false;
                                 ErrorCenter::report("creative_studio.rerun_stale", error, cx);
                             }) {
                                 logging::warn!(
@@ -2733,6 +2846,9 @@ impl WorkspaceShell {
                 .detach();
             }
             CreativeStudioEvent::InstantiateRecipe { recipe_id } => {
+                if self.recipe_instantiate_in_flight {
+                    return;
+                }
                 let Some(recipe) = self
                     .creative_studio
                     .read(cx)
@@ -2744,23 +2860,80 @@ impl WorkspaceShell {
                 else {
                     return;
                 };
-                let prefix = format!("r_{}", recipe.id);
-                let Ok(instantiated) = app::CreativeWorkflowService::instantiate_recipe(
+                let existing_nodes: BTreeSet<String> = self
+                    .app_state
+                    .read(cx)
+                    .semantic_snapshot()
+                    .map(|snapshot| {
+                        snapshot
+                            .core()
+                            .symbols()
+                            .map(|row| row.root().as_str().to_owned())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let mut candidate_index = self.recipe_instance_counter.saturating_add(1);
+                let prefix = loop {
+                    let candidate = format!("r_{}_{}", recipe.id, candidate_index);
+                    let collides = existing_nodes.contains(&candidate)
+                        || recipe.nodes.iter().any(|node| {
+                            existing_nodes.contains(&format!("{candidate}_{}", node.slot_id))
+                        });
+                    if !collides {
+                        self.recipe_instance_counter = candidate_index;
+                        break candidate;
+                    }
+                    candidate_index = candidate_index.saturating_add(1);
+                };
+                let instantiated = match app::CreativeWorkflowService::instantiate_recipe(
                     &recipe,
                     &prefix,
                     &std::collections::BTreeMap::new(),
                     0.0,
                     0.0,
-                ) else {
-                    return;
+                ) {
+                    Ok(instantiated) => instantiated,
+                    Err(diagnostics) => {
+                        let message = diagnostics
+                            .iter()
+                            .map(|diagnostic| {
+                                let base = crate::i18n::localize_code(
+                                    diagnostic.code().as_str(),
+                                    &serde_json::Map::new(),
+                                );
+                                match diagnostic.field() {
+                                    Some(field) if !field.is_empty() => format!("{base} ({field})"),
+                                    _ => base,
+                                }
+                            })
+                            .collect::<Vec<_>>()
+                            .join("; ");
+                        if !message.is_empty() {
+                            self.creative_studio.update(cx, |panel, cx| {
+                                panel.state_mut().status_message = Some(message);
+                                cx.notify();
+                            });
+                        }
+                        return;
+                    }
                 };
+                self.recipe_instantiate_in_flight = true;
+                let generation = self.creative_studio_generation;
+                let expected_project = self.active_project_key.clone();
                 let handle = self.app_state.read(cx).handle().clone();
                 cx.spawn(async move |this, cx| {
-                    if let Err(error) = handle.commit_instantiated_recipe(&instantiated).await
-                        && let Err(update_err) = this.update(cx, |_this, cx| {
+                    let result = handle.commit_instantiated_recipe(&instantiated).await;
+                    if let Err(update_err) = this.update(cx, |workspace, cx| {
+                        if workspace.creative_studio_generation != generation
+                            || workspace.active_project_key != expected_project
+                        {
+                            return;
+                        }
+                        workspace.recipe_instantiate_in_flight = false;
+                        if let Err(error) = result {
                             ErrorCenter::report("creative_studio.instantiate_recipe", error, cx);
-                        })
-                    {
+                        }
+                    }) {
                         logging::warn!(
                             reason = ?update_err,
                             "workspace released before recipe error report"
@@ -2775,6 +2948,11 @@ impl WorkspaceShell {
                 media_path,
                 reference_entity,
             } => {
+                if !self.continuity_checks_in_flight.insert(take_id.clone()) {
+                    return;
+                }
+                let generation = self.creative_studio_generation;
+                let expected_project = self.active_project_key.clone();
                 let handle = self.app_state.read(cx).handle().clone();
                 let node_id = node_id.clone();
                 let take_id = take_id.clone();
@@ -2795,6 +2973,12 @@ impl WorkspaceShell {
                     {
                         Ok(report) => {
                             if let Err(error) = this.update(cx, |workspace, cx| {
+                                if workspace.creative_studio_generation != generation
+                                    || workspace.active_project_key != expected_project
+                                {
+                                    return;
+                                }
+                                workspace.continuity_checks_in_flight.remove(&take_id);
                                 workspace.creative_studio.update(cx, |panel, cx| {
                                     panel.state_mut().continuity_by_take.insert(take_id, report);
                                     cx.notify();
@@ -2807,7 +2991,13 @@ impl WorkspaceShell {
                             }
                         }
                         Err(error) => {
-                            if let Err(update_err) = this.update(cx, |_this, cx| {
+                            if let Err(update_err) = this.update(cx, |workspace, cx| {
+                                if workspace.creative_studio_generation != generation
+                                    || workspace.active_project_key != expected_project
+                                {
+                                    return;
+                                }
+                                workspace.continuity_checks_in_flight.remove(&take_id);
                                 ErrorCenter::report("creative_studio.continuity", error, cx);
                             }) {
                                 logging::warn!(
@@ -2821,6 +3011,9 @@ impl WorkspaceShell {
                 .detach();
             }
             CreativeStudioEvent::SynthesizeScratchAudio => {
+                if self.scratch_audio_in_flight {
+                    return;
+                }
                 let Some(lines) = self
                     .creative_studio
                     .read(cx)
@@ -2831,6 +3024,9 @@ impl WorkspaceShell {
                 else {
                     return;
                 };
+                self.scratch_audio_in_flight = true;
+                let generation = self.creative_studio_generation;
+                let expected_project = self.active_project_key.clone();
                 let handle = self.app_state.read(cx).handle().clone();
                 cx.spawn(async move |this, cx| {
                     match handle
@@ -2839,6 +3035,12 @@ impl WorkspaceShell {
                     {
                         Ok(tracks) => {
                             if let Err(error) = this.update(cx, |workspace, cx| {
+                                if workspace.creative_studio_generation != generation
+                                    || workspace.active_project_key != expected_project
+                                {
+                                    return;
+                                }
+                                workspace.scratch_audio_in_flight = false;
                                 workspace.creative_studio.update(cx, |panel, cx| {
                                     panel.state_mut().scratch_audio_tracks = tracks;
                                     cx.notify();
@@ -2851,7 +3053,13 @@ impl WorkspaceShell {
                             }
                         }
                         Err(error) => {
-                            if let Err(update_err) = this.update(cx, |_this, cx| {
+                            if let Err(update_err) = this.update(cx, |workspace, cx| {
+                                if workspace.creative_studio_generation != generation
+                                    || workspace.active_project_key != expected_project
+                                {
+                                    return;
+                                }
+                                workspace.scratch_audio_in_flight = false;
                                 ErrorCenter::report("creative_studio.scratch_audio", error, cx);
                             }) {
                                 logging::warn!(
@@ -2875,13 +3083,20 @@ impl WorkspaceShell {
                 else {
                     return;
                 };
+                let generation = self.creative_studio_generation;
+                let expected_project = self.active_project_key.clone();
                 let handle = self.app_state.read(cx).handle().clone();
                 cx.spawn(async move |this, cx| {
                     let target = match handle.select_save_file("dialogue.srt".to_owned()).await {
                         Ok(Some(target)) => target,
                         Ok(None) => return,
                         Err(error) => {
-                            if let Err(update_err) = this.update(cx, |_this, cx| {
+                            if let Err(update_err) = this.update(cx, |workspace, cx| {
+                                if workspace.creative_studio_generation != generation
+                                    || workspace.active_project_key != expected_project
+                                {
+                                    return;
+                                }
                                 ErrorCenter::report("creative_studio.export_srt", error, cx);
                             }) {
                                 logging::warn!(
@@ -2895,7 +3110,12 @@ impl WorkspaceShell {
                     if let Err(error) = handle
                         .export_dialogue_srt_to_path(&lines, target.path())
                         .await
-                        && let Err(update_err) = this.update(cx, |_this, cx| {
+                        && let Err(update_err) = this.update(cx, |workspace, cx| {
+                            if workspace.creative_studio_generation != generation
+                                || workspace.active_project_key != expected_project
+                            {
+                                return;
+                            }
                             ErrorCenter::report("creative_studio.export_srt", error, cx);
                         })
                     {
@@ -2919,10 +3139,17 @@ impl WorkspaceShell {
                     pitch_semitones: 0.0,
                     emotion_default: None,
                 };
+                let generation = self.creative_studio_generation;
+                let expected_project = self.active_project_key.clone();
                 let handle = self.app_state.read(cx).handle().clone();
                 cx.spawn(async move |this, cx| {
                     if let Err(error) = handle.bind_entity_voice(&symbol, voice).await
-                        && let Err(update_err) = this.update(cx, |_this, cx| {
+                        && let Err(update_err) = this.update(cx, |workspace, cx| {
+                            if workspace.creative_studio_generation != generation
+                                || workspace.active_project_key != expected_project
+                            {
+                                return;
+                            }
                             ErrorCenter::report("creative_studio.bind_voice", error, cx);
                         })
                     {

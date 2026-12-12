@@ -922,7 +922,7 @@ fn decode_reader<R: BufRead + Seek>(
     limits.max_image_height = Some(u32::MAX);
     limits.max_alloc = Some(MAX_ALLOC);
     let mut reader = reader;
-    reader.limits(limits);
+    reader.limits(limits.clone());
     let reader = reader
         .with_guessed_format()
         .map_err(|error| map_io_error(&error))?;
@@ -931,13 +931,18 @@ fn decode_reader<R: BufRead + Seek>(
         .ok_or_else(|| MediaState::Unsupported("".into()))?;
     let mut decoded = match format {
         ImageFormat::Gif => {
-            let decoder = image::codecs::gif::GifDecoder::new(reader.into_inner())
+            let mut decoder = image::codecs::gif::GifDecoder::new(reader.into_inner())
                 .map_err(map_image_error)?;
+            decoder.set_limits(limits).map_err(map_image_error)?;
+            let (width, height) = decoder.dimensions();
+            check_dimensions(width, height)?;
             animated_frame(decoder)?
         }
         ImageFormat::Png => {
-            let decoder = image::codecs::png::PngDecoder::new(reader.into_inner())
+            let decoder = image::codecs::png::PngDecoder::with_limits(reader.into_inner(), limits)
                 .map_err(map_image_error)?;
+            let (width, height) = decoder.dimensions();
+            check_dimensions(width, height)?;
             if decoder.is_apng().map_err(map_image_error)? {
                 animated_frame(decoder.apng().map_err(map_image_error)?)?
             } else {
@@ -945,8 +950,9 @@ fn decode_reader<R: BufRead + Seek>(
             }
         }
         ImageFormat::WebP => {
-            let decoder = image::codecs::webp::WebPDecoder::new(reader.into_inner())
+            let mut decoder = image::codecs::webp::WebPDecoder::new(reader.into_inner())
                 .map_err(map_image_error)?;
+            decoder.set_limits(limits).map_err(map_image_error)?;
             let (width, height) = decoder.dimensions();
             check_dimensions(width, height)?;
             if decoder.has_animation() {

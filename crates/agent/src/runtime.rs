@@ -2175,13 +2175,50 @@ impl RuntimeInner {
                         continue;
                     }
                     providers::FinishReason::Length => {
+                        for call in &turn.calls {
+                            let output =
+                                ToolOutput::failure("模型输出因长度限制被截断，工具调用未执行。");
+                            if let Err(error) = self
+                                .persist_tool_result(state, call, &output, true, true, cancel)
+                                .await
+                            {
+                                return match error {
+                                    AgentError::Cancelled => RunOutcome::Cancelled,
+                                    error => RunOutcome::Failed(error),
+                                };
+                            }
+                        }
                         if !length_compacted {
                             match self.compact_run(state, selection, None, cancel).await {
                                 Ok(true) => {
+                                    let continuation_timestamp =
+                                        now_iso(self.dependencies.clock.as_ref());
+                                    if let Err(error) = self
+                                        .commit(state, |document| {
+                                            document.append_custom_message(
+                                                "openflowLengthContinuation",
+                                                "上一次回复因长度限制被截断，上下文已压缩，请继续完成未完成的任务。"
+                                                    .to_owned(),
+                                                false,
+                                                None,
+                                                &continuation_timestamp,
+                                            )?;
+                                            Ok(())
+                                        })
+                                        .await
+                                    {
+                                        return match error {
+                                            AgentError::Cancelled => RunOutcome::Cancelled,
+                                            error => RunOutcome::Failed(error),
+                                        };
+                                    }
                                     length_compacted = true;
                                     continue;
                                 }
                                 Ok(false) => {}
+                                Err(AgentError::Cancelled) => {
+                                    return RunOutcome::Cancelled;
+                                }
                                 Err(error) => return RunOutcome::Failed(error),
                             }
                         }

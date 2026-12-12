@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use media::probe::{ConcatSegment, FfmpegQualityProber, encode_silence_wav};
 use project_model::{
@@ -20,7 +20,9 @@ use types::CancellationToken;
 use workspace::{WorkspacePath, WriteMode, WriteOptions};
 
 use crate::project_transaction::{ProjectPatch, ProjectTransaction, TransactionReceipt};
-use crate::{AdoptSemanticTake, AppError, AppHandle, CascadeMode, SaveTarget, app_error};
+use crate::{
+    AdoptSemanticTake, AppError, AppHandle, CascadeMode, RunDisposition, SaveTarget, app_error,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
@@ -409,20 +411,20 @@ impl AppHandle {
         let node_id = node_id.into();
         let take_id = take_id.into();
         let (_, root) = self.current_project()?;
-        let media_path = if media_path.is_absolute() {
-            media_path.to_path_buf()
-        } else {
-            root.path().join(media_path)
-        };
-        let reference_media_path = reference_media_path.map(|path| {
-            if path.is_absolute() {
-                path.to_path_buf()
-            } else {
-                root.path().join(path)
-            }
-        });
+        let root_path = root.path().to_path_buf();
+        let media_path = media_path.to_path_buf();
+        let reference_media_path = reference_media_path.map(Path::to_path_buf);
         self.on_runtime(async move {
             let (probe, visual) = tokio::task::spawn_blocking(move || {
+                let media_path = resolve_project_media_path(&root_path, &media_path)
+                    .map_err(|_| app_error("media.probe_failed"))?;
+                let reference_media_path = match reference_media_path.as_deref() {
+                    Some(reference) => Some(
+                        resolve_project_media_path(&root_path, reference)
+                            .map_err(|_| app_error("media.probe_failed"))?,
+                    ),
+                    None => None,
+                };
                 let prober = FfmpegQualityProber::from_system_path()
                     .map_err(|_| app_error("media.capability_unavailable"))?;
                 let probe = prober
@@ -484,15 +486,15 @@ impl AppHandle {
             let Some(visual_raw) = shot.visual_path.as_deref() else {
                 continue;
             };
-            let visual_path = resolve_project_media_path(&root_path, visual_raw);
-            if !visual_path.is_file() {
+            let Some(visual_path) =
+                resolve_optional_project_media_path(&root_path, Path::new(visual_raw))?
+            else {
                 continue;
-            }
-            let audio_path = shot
-                .scratch_audio_path
-                .as_deref()
-                .map(|raw| resolve_project_media_path(&root_path, raw))
-                .filter(|path| path.is_file());
+            };
+            let audio_path = match shot.scratch_audio_path.as_deref() {
+                Some(raw) => resolve_optional_project_media_path(&root_path, Path::new(raw))?,
+                None => None,
+            };
             segments.push(ConcatSegment {
                 visual_path,
                 is_still_image: shot.source_kind == ShotSourceKind::AnimaticKeyframe,
@@ -517,12 +519,15 @@ impl AppHandle {
             )
             .await?;
 
-        let output_path = root_path.join(".openflow/previews/rough-cut-preview.mp4");
         let width = timeline.width;
         let height = timeline.height;
         let fps = timeline.fps;
         self.on_runtime(async move {
             tokio::task::spawn_blocking(move || {
+                let output_path = validate_project_output_path(
+                    &root_path,
+                    Path::new(".openflow/previews/rough-cut-preview.mp4"),
+                )?;
                 let prober = FfmpegQualityProber::from_system_path()
                     .map_err(|_| app_error("media.capability_unavailable"))?;
                 prober
@@ -563,6 +568,8 @@ impl AppHandle {
             return Err(app_error("creative.budget_exceeded"));
         }
 
+        let mut launched_nodes = Vec::new();
+        let mut actual_cost_cents = 0u64;
         if !summary.will_run.is_empty() {
             let mut run_ids = Vec::with_capacity(summary.will_run.len());
             for id in &summary.will_run {
@@ -571,32 +578,47 @@ impl AppHandle {
                 );
             }
             let quote = self.plan_semantic_run(run_ids)?.result().await?;
-            let _summary = self
+            let run_summary = self
                 .run_semantic_plan(quote, CascadeMode::Automatic)?
                 .result()
                 .await?;
-            for node_id in &summary.will_run {
-                let category = SymbolId::parse(node_id)
-                    .ok()
-                    .and_then(|symbol| snapshot.core().row(symbol.as_str()))
+            for outcome in run_summary.outcomes() {
+                let disposition = outcome.disposition();
+                if matches!(
+                    disposition,
+                    RunDisposition::Reused | RunDisposition::Locked | RunDisposition::Blocked
+                ) {
+                    continue;
+                }
+                let node_id = outcome.node().as_str().to_owned();
+                let category = snapshot
+                    .core()
+                    .row(&node_id)
                     .and_then(|row| row.generation_kind())
                     .map(spend_category)
                     .unwrap_or(SpendCategory::Image);
+                let take_id = outcome
+                    .adopted()
+                    .or_else(|| outcome.candidates().first())
+                    .map(ToString::to_string)
+                    .unwrap_or_else(|| "cascade-rerun".into());
                 self.record_budget_spend(SpendEntry {
                     node_id: node_id.clone(),
-                    take_id: "cascade-rerun".into(),
+                    take_id,
                     category,
                     cost_cents: default_cost_cents,
-                    adopted: false,
+                    adopted: disposition == RunDisposition::Adopted,
                 })
                 .await?;
+                launched_nodes.push(node_id);
+                actual_cost_cents = actual_cost_cents.saturating_add(default_cost_cents);
             }
         }
 
         Ok(CascadeRerunDispatch {
-            launched_nodes: summary.will_run,
+            launched_nodes,
             skipped_locked_nodes: summary.protected_locked,
-            estimated_cost_cents: summary.estimated_run_cost_cents,
+            estimated_cost_cents: actual_cost_cents,
             budget_status,
         })
     }
@@ -823,12 +845,158 @@ fn spend_category(kind: GenerationKind) -> SpendCategory {
     }
 }
 
-fn resolve_project_media_path(root: &Path, raw: &str) -> PathBuf {
-    let candidate = PathBuf::from(raw);
+fn resolve_project_media_path(root: &Path, candidate: &Path) -> Result<PathBuf, AppError> {
+    let canonical_root =
+        std::fs::canonicalize(root).map_err(|_| app_error("media.render_failed"))?;
+    let relative = project_relative_path(root, &canonical_root, candidate)?;
+    let mut current = canonical_root.clone();
+    let mut has_segment = false;
+    for component in relative.components() {
+        match component {
+            Component::Normal(segment) => {
+                has_segment = true;
+                current.push(segment);
+                let metadata = std::fs::symlink_metadata(&current)
+                    .map_err(|_| app_error("media.render_failed"))?;
+                if metadata.file_type().is_symlink() {
+                    return Err(app_error("media.render_failed"));
+                }
+            }
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                return Err(app_error("media.render_failed"));
+            }
+        }
+    }
+    if !has_segment {
+        return Err(app_error("media.render_failed"));
+    }
+    let canonical_target =
+        std::fs::canonicalize(&current).map_err(|_| app_error("media.render_failed"))?;
+    if !canonical_target.starts_with(&canonical_root) || canonical_target == canonical_root {
+        return Err(app_error("media.render_failed"));
+    }
+    let metadata = std::fs::symlink_metadata(&canonical_target)
+        .map_err(|_| app_error("media.render_failed"))?;
+    if metadata.file_type().is_symlink() || !metadata.file_type().is_file() {
+        return Err(app_error("media.render_failed"));
+    }
+    Ok(canonical_target)
+}
+
+fn resolve_optional_project_media_path(
+    root: &Path,
+    candidate: &Path,
+) -> Result<Option<PathBuf>, AppError> {
+    let canonical_root =
+        std::fs::canonicalize(root).map_err(|_| app_error("media.render_failed"))?;
+    let relative = project_relative_path(root, &canonical_root, candidate)?;
+    let mut current = canonical_root.clone();
+    let mut has_segment = false;
+    for component in relative.components() {
+        match component {
+            Component::Normal(segment) => {
+                has_segment = true;
+                current.push(segment);
+                match std::fs::symlink_metadata(&current) {
+                    Ok(metadata) if metadata.file_type().is_symlink() => {
+                        return Err(app_error("media.render_failed"));
+                    }
+                    Ok(_) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                        return Ok(None);
+                    }
+                    Err(_) => return Err(app_error("media.render_failed")),
+                }
+            }
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                return Err(app_error("media.render_failed"));
+            }
+        }
+    }
+    if !has_segment {
+        return Err(app_error("media.render_failed"));
+    }
+    let canonical_target =
+        std::fs::canonicalize(&current).map_err(|_| app_error("media.render_failed"))?;
+    if !canonical_target.starts_with(&canonical_root) || canonical_target == canonical_root {
+        return Err(app_error("media.render_failed"));
+    }
+    let metadata = std::fs::symlink_metadata(&canonical_target)
+        .map_err(|_| app_error("media.render_failed"))?;
+    if metadata.file_type().is_symlink() {
+        return Err(app_error("media.render_failed"));
+    }
+    if !metadata.file_type().is_file() {
+        return Ok(None);
+    }
+    Ok(Some(canonical_target))
+}
+
+fn validate_project_output_path(root: &Path, relative: &Path) -> Result<PathBuf, AppError> {
+    if relative.is_absolute() {
+        return Err(app_error("media.render_failed"));
+    }
+    let canonical_root =
+        std::fs::canonicalize(root).map_err(|_| app_error("media.render_failed"))?;
+    let Some(file_name) = relative.file_name() else {
+        return Err(app_error("media.render_failed"));
+    };
+    let parent = relative.parent().unwrap_or_else(|| Path::new(""));
+    let mut current = canonical_root.clone();
+    for component in parent.components() {
+        match component {
+            Component::Normal(segment) => {
+                current.push(segment);
+                let metadata = std::fs::symlink_metadata(&current)
+                    .map_err(|_| app_error("media.render_failed"))?;
+                if metadata.file_type().is_symlink() || !metadata.file_type().is_dir() {
+                    return Err(app_error("media.render_failed"));
+                }
+            }
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                return Err(app_error("media.render_failed"));
+            }
+        }
+    }
+    let canonical_parent =
+        std::fs::canonicalize(&current).map_err(|_| app_error("media.render_failed"))?;
+    if !canonical_parent.starts_with(&canonical_root) {
+        return Err(app_error("media.render_failed"));
+    }
+    let target = canonical_parent.join(file_name);
+    match std::fs::symlink_metadata(&target) {
+        Ok(metadata) => {
+            if metadata.file_type().is_symlink() || !metadata.file_type().is_file() {
+                return Err(app_error("media.render_failed"));
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return Err(app_error("media.render_failed")),
+    }
+    Ok(target)
+}
+
+fn project_relative_path<'a>(
+    root: &Path,
+    canonical_root: &Path,
+    candidate: &'a Path,
+) -> Result<&'a Path, AppError> {
+    if candidate
+        .components()
+        .any(|component| matches!(component, Component::ParentDir))
+    {
+        return Err(app_error("media.render_failed"));
+    }
     if candidate.is_absolute() {
         candidate
+            .strip_prefix(canonical_root)
+            .or_else(|_| candidate.strip_prefix(root))
+            .map_err(|_| app_error("media.render_failed"))
     } else {
-        root.join(candidate)
+        Ok(candidate)
     }
 }
 
@@ -898,5 +1066,46 @@ mod tests {
                 cap_cents: 500
             }
         ));
+    }
+
+    #[test]
+    fn project_media_and_output_paths_reject_traversal_and_symlinks() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().join("project");
+        let outside = dir.path().join("outside.mp4");
+        std::fs::create_dir_all(root.join(".openflow/previews")).expect("previews");
+        std::fs::write(&outside, b"outside").expect("write outside");
+        let inside = root.join("shot.mp4");
+        std::fs::write(&inside, b"inside").expect("write inside");
+
+        assert!(resolve_project_media_path(&root, Path::new("shot.mp4")).is_ok());
+        assert!(resolve_project_media_path(&root, Path::new("../outside.mp4")).is_err());
+        assert!(resolve_project_media_path(&root, &outside).is_err());
+        assert!(
+            validate_project_output_path(
+                &root,
+                Path::new(".openflow/previews/rough-cut-preview.mp4")
+            )
+            .is_ok()
+        );
+        assert!(validate_project_output_path(&root, Path::new("../outside.mp4")).is_err());
+
+        #[cfg(unix)]
+        {
+            let link_in = root.join("link.mp4");
+            std::os::unix::fs::symlink(&outside, &link_in).expect("symlink in");
+            assert!(resolve_project_media_path(&root, Path::new("link.mp4")).is_err());
+            assert!(resolve_optional_project_media_path(&root, Path::new("link.mp4")).is_err());
+
+            let link_out = root.join(".openflow/previews/rough-cut-preview.mp4");
+            std::os::unix::fs::symlink(&outside, &link_out).expect("symlink out");
+            assert!(
+                validate_project_output_path(
+                    &root,
+                    Path::new(".openflow/previews/rough-cut-preview.mp4")
+                )
+                .is_err()
+            );
+        }
     }
 }
