@@ -14,8 +14,8 @@ use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{Disableable as _, Icon, IndexPath, Selectable as _, Sizable as _, Size};
 use gpui_kit::{
     AnyElement, App, AppContext as _, ClickEvent, Context, ElementId, Entity, FocusHandle,
-    Focusable as _, IntoElement, ParentElement as _, Render, RenderImage, SharedString, Styled as _,
-    Subscription, Window, WindowAppearance, div, point, px, size,
+    Focusable as _, IntoElement, ParentElement as _, Render, RenderImage, SharedString,
+    Styled as _, Subscription, Window, WindowAppearance, div, point, px, size,
 };
 use project_model::{SemanticUpdate, SourceFile, parse_source, update_snapshot};
 use theme::{
