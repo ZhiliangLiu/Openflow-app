@@ -383,7 +383,9 @@ fn escape_markdown(text: &str) -> String {
                 | '.'
                 | '!'
                 | '|'
+                | '<'
                 | '>'
+                | '&'
                 | '~'
         ) {
             escaped.push('\\');
@@ -1218,8 +1220,8 @@ mod tests {
 
     use super::{
         FlushGate, PreparedContent, PreparedRow, TextStream, TranscriptModel, TranscriptRow,
-        build_prepared_row, markdown_seal_offset, prepare_rows, readable_references_markdown,
-        readable_references_text, split_markdown_chunks,
+        build_prepared_row, escape_markdown, markdown_seal_offset, prepare_rows,
+        readable_references_markdown, readable_references_text, split_markdown_chunks,
     };
     use crate::perf::WorkloadCounters;
 
@@ -1299,6 +1301,11 @@ mod tests {
             readable_references_text("plain @{linxiao}", None),
             "plain @{linxiao}"
         );
+    }
+
+    #[test]
+    fn markdown_reference_names_escape_html_and_entities() {
+        assert_eq!(escape_markdown("A<主角> & B"), "A\\<主角\\> \\& B");
     }
 
     #[gpui_kit::test]
