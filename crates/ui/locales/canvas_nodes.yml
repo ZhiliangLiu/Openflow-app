@@ -224,12 +224,15 @@ workspace.inspector.generation.model:
 workspace.inspector.generation.model_hint:
   en: 'Changing the model rechecks parameters and marks the ones the new model no longer accepts.'
   zh-CN: '更换模型后会重新校验参数，并标出新模型不再接受的参数。'
+workspace.inspector.id_details:
+  en: 'ID details'
+  zh-CN: 'ID 详情'
 workspace.inspector.generation.params:
   en: 'Parameters'
   zh-CN: '参数'
-workspace.inspector.generation.params_hint:
-  en: 'Fields come from the selected model schema; provider and model are set above.'
-  zh-CN: '参数由所选模型的参数结构生成；供应商与模型在上方设置。'
+workspace.inspector.generation.fixed_value:
+  en: 'Fixed value %{value}'
+  zh-CN: '固定值 %{value}'
 workspace.inspector.generation.schema_loading:
   en: 'Loading the model schema…'
   zh-CN: '正在读取模型参数结构…'
