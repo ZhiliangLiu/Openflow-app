@@ -339,6 +339,7 @@ async fn epoch_deadline_returns_timeout() -> Result<(), Box<dyn Error>> {
         PluginErrorCode::Timeout
     );
     assert!(started.elapsed() < Duration::from_secs(2));
+    wait_for_state(&handle, PluginState::Faulted).await;
     assert_eq!(handle.state(), PluginState::Faulted);
     Ok(())
 }
@@ -502,10 +503,8 @@ async fn node_status_requires_active_action_and_permitted_label() -> Result<(), 
             CancellationToken::new(),
         )
         .await?;
-    let statuses = lock(&fake.statuses);
-    assert_eq!(statuses.len(), 1);
-    assert_eq!(statuses[0].1, "example.running");
-    drop(statuses);
+    assert_eq!(lock(&fake.statuses).len(), 1);
+    assert_eq!(lock(&fake.statuses)[0].1, "example.running");
 
     let inactive_lease = handle
         .scope()

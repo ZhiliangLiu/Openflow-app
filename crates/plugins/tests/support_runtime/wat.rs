@@ -43,7 +43,11 @@ pub fn missing_exports() -> Result<Vec<u8>, Box<dyn Error>> {
 pub fn mistyped_exports() -> Result<Vec<u8>, Box<dyn Error>> {
     Ok(wat::parse_str(
         r#"(component
-  (func (export "activate") (param "unexpected" u32)))"#,
+  (core module $m
+    (func (export "activate") (param i32)))
+  (core instance $i (instantiate $m))
+  (func (export "activate") (param "unexpected" u32)
+    (canon lift (core func $i "activate"))))"#,
     )?)
 }
 
