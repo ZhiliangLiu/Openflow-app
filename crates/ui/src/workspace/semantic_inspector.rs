@@ -171,6 +171,7 @@ pub struct SemanticInspector {
     pending_selection: Option<String>,
     snapshot_version: Option<u64>,
     description_timer: Option<Task<()>>,
+    description_source: Option<String>,
     updating_inputs: bool,
     renaming: bool,
     rename_error: Option<SharedString>,
@@ -399,6 +400,7 @@ impl SemanticInspector {
             pending_selection: None,
             snapshot_version: None,
             description_timer: None,
+            description_source: None,
             updating_inputs: false,
             renaming: false,
             rename_error: None,
@@ -496,6 +498,7 @@ impl SemanticInspector {
         self.last_saved_name.clear();
         self.last_saved_aliases.clear();
         self.last_saved_description.clear();
+        self.description_source = None;
         self.last_saved_variant_name.clear();
         self.reset_generation_form();
         self.pose_studio = None;
@@ -1237,6 +1240,10 @@ impl SemanticInspector {
         let description = variant
             .and_then(|variant| variant_description(snapshot, address, variant))
             .unwrap_or_default();
+        let source_text = snapshot
+            .row(address)
+            .and_then(|row| snapshot.text(row.file()))
+            .map(str::to_owned);
         let variant_focused = self
             .variant_name_input
             .read(cx)
@@ -1252,11 +1259,20 @@ impl SemanticInspector {
             .read(cx)
             .focus_handle(cx)
             .is_focused(window);
-        if !description_focused && self.description_input.read(cx).value().as_ref() != description {
-            self.set_description(&description, window, cx);
+        if !description_focused {
+            if self.description_input.read(cx).value().as_ref() != description {
+                self.set_description(&description, window, cx);
+            }
+            self.last_saved_description = description;
+            if let Some(source) = source_text.as_ref() {
+                self.description_source = Some(source.clone());
+            }
+        } else if description == self.last_saved_description
+            && let Some(source) = source_text.as_ref()
+        {
+            self.description_source = Some(source.clone());
         }
         self.last_saved_variant_name = variant_name;
-        self.last_saved_description = description;
     }
 
     fn set_description(&mut self, value: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -1507,7 +1523,7 @@ impl SemanticInspector {
         let Some(row) = self.selected_row(cx) else {
             return;
         };
-        let Some(snapshot) = self.app_state.read(cx).semantic_snapshot().cloned() else {
+        let Some(snapshot) = self.app_state.read(cx).handle().semantic_snapshot().ok() else {
             return;
         };
         let Some(source) = snapshot.text(row.file()).map(str::to_owned) else {
@@ -1529,7 +1545,11 @@ impl SemanticInspector {
         let Some(expected) = source.get(range.clone()).map(str::to_owned) else {
             return;
         };
-        self.commit_patch(
+        let revision = self
+            .description_source
+            .as_ref()
+            .map(|source| app::FileRevision::from_bytes(source.as_bytes()));
+        self.commit_patch_at(
             row.file(),
             range,
             expected,
@@ -1538,6 +1558,7 @@ impl SemanticInspector {
                 variant,
                 description,
             },
+            revision,
             window,
             cx,
         );
@@ -1557,16 +1578,43 @@ impl SemanticInspector {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.commit_patch_at(
+            file,
+            range,
+            expected,
+            replacement,
+            pending,
+            None,
+            window,
+            cx,
+        );
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "The inspector commits one text patch with the state it updates."
+    )]
+    fn commit_patch_at(
+        &mut self,
+        file: &str,
+        range: Range<usize>,
+        expected: String,
+        replacement: String,
+        pending: PendingEdit,
+        revision: Option<app::FileRevision>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.conflict.is_some() {
             return;
         }
-        let Some(snapshot) = self.app_state.read(cx).semantic_snapshot().cloned() else {
+        let Some(snapshot) = self.app_state.read(cx).handle().semantic_snapshot().ok() else {
             return;
         };
         let Some(source) = snapshot.text(file).map(str::to_owned) else {
             return;
         };
-        let revision = app::FileRevision::from_bytes(source.as_bytes());
+        let revision = revision.unwrap_or_else(|| app::FileRevision::from_bytes(source.as_bytes()));
         self.commit_text_patch(
             file.to_owned(),
             revision,
@@ -1640,7 +1688,7 @@ impl SemanticInspector {
                     Ok(_) => {
                         inspector.conflict = None;
                         inspector.conflict_compare = false;
-                        inspector.apply_pending(pending);
+                        inspector.apply_pending(pending, &mine);
                         inspector.finish_pending_selection(window, cx);
                     }
                     Err(error) => match latest {
@@ -1663,7 +1711,7 @@ impl SemanticInspector {
         .detach();
     }
 
-    fn apply_pending(&mut self, pending: PendingEdit) {
+    fn apply_pending(&mut self, pending: PendingEdit, source: &str) {
         match pending {
             PendingEdit::Name { name } => {
                 self.last_saved_name = name;
@@ -1676,6 +1724,7 @@ impl SemanticInspector {
             }
             PendingEdit::Description { description, .. } => {
                 self.last_saved_description = description;
+                self.description_source = Some(source.to_owned());
             }
             PendingEdit::Category { .. }
             | PendingEdit::DeleteVariant { .. }
@@ -1684,6 +1733,17 @@ impl SemanticInspector {
     }
 
     fn finish_pending_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.saving {
+            return;
+        }
+        if self.description_dirty(cx) {
+            if self.pending_selection.is_some() {
+                self.commit_description(window, cx);
+            } else {
+                self.schedule_description_commit(window, cx);
+            }
+            return;
+        }
         if let Some(address) = self.pending_selection.take() {
             self.select_now(address, window, cx);
         }
@@ -5379,10 +5439,11 @@ impl GenerationPreview {
 #[cfg(test)]
 mod tests {
     use super::{
-        DiffLine, PendingEdit, alias_replacement, description_replacement, entity_name_value_range,
-        line_diff, media_reorder_replacement, parse_parameter_lines, pending_replacement,
-        variant_element_range, variant_name_attribute,
+        AppState, DiffLine, PendingEdit, SemanticInspector, alias_replacement,
+        description_replacement, entity_name_value_range, line_diff, media_reorder_replacement,
+        parse_parameter_lines, pending_replacement, variant_element_range, variant_name_attribute,
     };
+    use gpui_kit::AppContext as _;
 
     #[test]
     fn name_attribute_range_targets_the_value_only() {
@@ -5515,5 +5576,207 @@ mod tests {
         let range = variant_element_range(source, "alt").expect("variant range");
         assert!(!source[range.clone()].contains("id=\"default\""));
         assert!(source[range].contains("id=\"alt\""));
+    }
+
+    const HERO_ENTITY: &str = r#"<entity id="hero" kind="character" name="Hero">
+  <variant id="default" name="Young">
+    <desc>Old</desc>
+  </variant>
+</entity>
+"#;
+
+    const HERO_ENTITY_EXTERNAL: &str = r#"<entity id="hero" kind="character" name="Hero">
+  <variant id="default" name="Young">
+    <desc>External</desc>
+  </variant>
+</entity>
+"#;
+
+    struct InspectorProject {
+        runtime: tokio::runtime::Runtime,
+        harness: app::test_support::TestAppHarness,
+        path: app::WorkspacePath,
+        state: gpui_kit::Entity<AppState>,
+        _directory: tempfile::TempDir,
+    }
+
+    fn start_inspector_project(cx: &mut gpui_kit::TestAppContext) -> InspectorProject {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        let harness = runtime
+            .block_on(app::test_support::TestAppHarness::start())
+            .expect("test app");
+        let handle = harness.handle();
+        let directory = tempfile::tempdir().expect("project directory");
+        runtime
+            .block_on(
+                handle.create_semantic_project(
+                    app::NewSemanticProject::new(directory.path().to_path_buf(), "Inspector")
+                        .with_creative_defaults(app::CreativeDefaults::default()),
+                ),
+            )
+            .expect("project created");
+        let path = app::WorkspacePath::parse("entities/hero.xml").expect("entity path");
+        runtime
+            .block_on(handle.write_project_file(&path, HERO_ENTITY, None))
+            .expect("entity written");
+        runtime
+            .block_on(handle.refresh_semantic_snapshot())
+            .expect("snapshot refreshed");
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::install(
+                theme::ThemeRegistry::with_builtins()
+                    .resolve(&theme::ThemePreference::default(), None),
+                cx,
+            );
+        });
+        let state = cx.update(|cx| cx.new(|cx| AppState::new(handle.clone(), cx)));
+        InspectorProject {
+            runtime,
+            harness,
+            path,
+            state,
+            _directory: directory,
+        }
+    }
+
+    fn type_description(
+        window: &mut gpui_kit::VisualTestContext,
+        inspector: &gpui_kit::Entity<SemanticInspector>,
+        text: &str,
+    ) {
+        window.update(|window, cx| {
+            inspector.update(cx, |inspector, cx| {
+                inspector.description_input.update(cx, |input, cx| {
+                    input.set_value(text.to_owned(), window, cx);
+                    input.focus_handle(cx).focus(window, cx);
+                });
+            });
+        });
+    }
+
+    fn wait_for_inspector(
+        window: &mut gpui_kit::VisualTestContext,
+        runtime: &tokio::runtime::Runtime,
+        inspector: &gpui_kit::Entity<SemanticInspector>,
+        predicate: impl Fn(&SemanticInspector) -> bool,
+    ) {
+        for _ in 0..600 {
+            window.run_until_parked();
+            if window.update(|_, cx| predicate(inspector.read(cx))) {
+                return;
+            }
+            runtime.block_on(async {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            });
+        }
+        panic!("condition not reached");
+    }
+
+    #[gpui_kit::test]
+    fn a_focused_description_keeps_its_baseline_and_conflicts_with_an_external_edit(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let project = start_inspector_project(cx);
+        let (inspector, window) = cx.add_window_view(|window, cx| {
+            SemanticInspector::new(project.state.clone(), window, cx)
+        });
+        window.update(|window, cx| {
+            inspector.update(cx, |inspector, cx| inspector.select("hero", window, cx));
+        });
+        type_description(window, &inspector, "Mine");
+        let handle = project.harness.handle();
+        let revision = handle
+            .semantic_source_revision(&project.path)
+            .expect("revision")
+            .expect("source revision");
+        project
+            .runtime
+            .block_on(handle.write_project_file(
+                &project.path,
+                HERO_ENTITY_EXTERNAL,
+                Some(revision),
+            ))
+            .expect("external write");
+        project
+            .runtime
+            .block_on(handle.refresh_semantic_snapshot())
+            .expect("snapshot refreshed");
+        window.update(|_, cx| {
+            project.state.update(cx, |state, cx| state.resync(cx));
+        });
+        window.run_until_parked();
+        window.update(|_, cx| {
+            let inspector = inspector.read(cx);
+            assert_eq!(
+                inspector
+                    .description_input
+                    .read(cx)
+                    .value()
+                    .to_string()
+                    .trim(),
+                "Mine"
+            );
+            assert_eq!(inspector.last_saved_description, "Old");
+        });
+        window.update(|window, cx| {
+            inspector.update(cx, |inspector, cx| inspector.commit_description(window, cx));
+        });
+        wait_for_inspector(window, &project.runtime, &inspector, |inspector| {
+            inspector.conflict.is_some()
+        });
+        let bytes = project
+            .runtime
+            .block_on(handle.read_project_file(&project.path))
+            .expect("entity read");
+        let text = String::from_utf8(bytes).expect("utf8");
+        assert!(text.contains("External"));
+        assert!(!text.contains("Mine"));
+        project
+            .runtime
+            .block_on(project.harness.shutdown())
+            .expect("test shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn a_pending_selection_saves_the_next_description_edit_before_switching(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let project = start_inspector_project(cx);
+        let (inspector, window) = cx.add_window_view(|window, cx| {
+            SemanticInspector::new(project.state.clone(), window, cx)
+        });
+        window.update(|window, cx| {
+            inspector.update(cx, |inspector, cx| inspector.select("hero", window, cx));
+        });
+        type_description(window, &inspector, "Mine");
+        window.update(|window, cx| {
+            inspector.update(cx, |inspector, cx| {
+                inspector.pending_selection = Some("other".to_owned());
+                inspector.finish_pending_selection(window, cx);
+            });
+        });
+        window.update(|_, cx| {
+            let inspector = inspector.read(cx);
+            assert_eq!(inspector.selected_address(), Some("hero"));
+            assert!(inspector.is_saving());
+        });
+        wait_for_inspector(window, &project.runtime, &inspector, |inspector| {
+            !inspector.is_saving() && inspector.selected_address() == Some("other")
+        });
+        let handle = project.harness.handle();
+        let bytes = project
+            .runtime
+            .block_on(handle.read_project_file(&project.path))
+            .expect("entity read");
+        let text = String::from_utf8(bytes).expect("utf8");
+        assert!(text.contains("<desc>Mine</desc>"));
+        project
+            .runtime
+            .block_on(project.harness.shutdown())
+            .expect("test shutdown");
     }
 }

@@ -880,6 +880,47 @@ pub fn parse_generation_node(source: &str, revision: &str) -> Parsed<GenerationN
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct GenerationInputsSlot {
+    range: Range<usize>,
+    present: bool,
+}
+
+impl GenerationInputsSlot {
+    pub fn range(&self) -> Range<usize> {
+        self.range.clone()
+    }
+
+    pub fn present(&self) -> bool {
+        self.present
+    }
+}
+
+pub fn generation_inputs_slot(source: &str, revision: &str) -> Option<GenerationInputsSlot> {
+    let (document, context) = parse_document(source, revision).ok()?;
+    let root = document.root_element();
+    if let Some(inputs) = root
+        .children()
+        .find(|child| child.is_element() && child.tag_name().name() == "inputs")
+    {
+        return Some(GenerationInputsSlot {
+            range: context.full_range(inputs.range()),
+            present: true,
+        });
+    }
+    let prompt = root
+        .children()
+        .find(|child| child.is_element() && child.tag_name().name() == "prompt")?;
+    let start = context
+        .full_range(start_tag_range(context.text, prompt))
+        .start;
+    Some(GenerationInputsSlot {
+        range: start..start,
+        present: false,
+    })
+}
+
 pub fn parse_generation_recipe_source(
     path: &str,
     source: &str,

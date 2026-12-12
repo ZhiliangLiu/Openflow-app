@@ -353,6 +353,142 @@ async fn removing_a_projection_line_deletes_the_matching_input() {
 }
 
 #[tokio::test]
+async fn binding_a_role_replaces_a_self_closing_inputs_element() {
+    let temp = tempfile::tempdir().expect("temp");
+    let (_app, handle) = common::start_app(&temp).await;
+    create_project(&handle, &temp).await;
+    write(&handle, "entities/linxiao.xml", ENTITY_XML).await;
+    write_bytes(
+        &handle,
+        "media/imports/portrait.png",
+        vec![0x89, b'P', b'N', b'G'],
+    )
+    .await;
+    write(
+        &handle,
+        "nodes/poster.xml",
+        r#"<image-gen id="poster" name="海报">
+  <params model="image-preview" provider="studio" />
+  <inputs />
+  <prompt>@{linxiao} 站在门口。</prompt>
+</image-gen>
+"#,
+    )
+    .await;
+    refresh(&handle).await;
+    let poster = SymbolId::parse("poster").expect("node id");
+
+    handle
+        .bind_semantic_generation_input(
+            SemanticInputBindingRequest::new(poster, "reference-image", "linxiao"),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("input bound");
+
+    let text = read(&handle, "nodes/poster.xml").await;
+    assert!(!text.contains("<inputs />"));
+    assert!(text.contains("<ref role=\"reference-image\" target=\"linxiao\" />"));
+    assert_eq!(text.matches("<ref ").count(), 1);
+}
+
+#[tokio::test]
+async fn binding_a_role_ignores_commented_out_inputs() {
+    let temp = tempfile::tempdir().expect("temp");
+    let (_app, handle) = common::start_app(&temp).await;
+    create_project(&handle, &temp).await;
+    write(&handle, "entities/linxiao.xml", ENTITY_XML).await;
+    write_bytes(
+        &handle,
+        "media/imports/portrait.png",
+        vec![0x89, b'P', b'N', b'G'],
+    )
+    .await;
+    let comment =
+        "<!-- example: <inputs><ref role=\"reference-image\" target=\"inn\" /></inputs> -->";
+    write(
+        &handle,
+        "nodes/poster.xml",
+        &format!(
+            r#"<image-gen id="poster" name="海报">
+  <params model="image-preview" provider="studio" />
+  {comment}
+  <prompt>@{{linxiao}} 站在门口。</prompt>
+</image-gen>
+"#
+        ),
+    )
+    .await;
+    refresh(&handle).await;
+    let poster = SymbolId::parse("poster").expect("node id");
+
+    handle
+        .bind_semantic_generation_input(
+            SemanticInputBindingRequest::new(poster, "reference-image", "linxiao"),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("input bound");
+
+    let text = read(&handle, "nodes/poster.xml").await;
+    assert!(text.contains(comment), "the comment must stay untouched");
+    assert_eq!(text.matches("<ref ").count(), 2);
+}
+
+#[tokio::test]
+async fn removing_one_selector_keeps_the_other_binding() {
+    let temp = tempfile::tempdir().expect("temp");
+    let (_app, handle) = common::start_app(&temp).await;
+    create_project(&handle, &temp).await;
+    write(
+        &handle,
+        "entities/hero.xml",
+        r#"<entity id="hero" kind="character" name="Hero">
+  <variant id="default" name="Young">
+    <desc>Black hair.</desc>
+  </variant>
+  <variant id="armor" name="Armored">
+    <desc>Steel plate.</desc>
+  </variant>
+</entity>
+"#,
+    )
+    .await;
+    write(
+        &handle,
+        "nodes/poster.xml",
+        r#"<image-gen id="poster" name="Poster">
+  <params model="image-preview" provider="studio" />
+  <inputs>
+    <ref role="reference-image" target="hero/default" />
+    <ref role="reference-image" target="hero/armor" />
+  </inputs>
+  <prompt>poster</prompt>
+</image-gen>
+"#,
+    )
+    .await;
+    refresh(&handle).await;
+    let poster = SymbolId::parse("poster").expect("node id");
+
+    handle
+        .remove_semantic_generation_inputs(
+            vec![SemanticInputRemoval::new(
+                poster,
+                vec!["reference-image".to_owned()],
+                "hero/armor",
+            )],
+            CancellationToken::new(),
+        )
+        .await
+        .expect("input removed");
+
+    let text = read(&handle, "nodes/poster.xml").await;
+    assert!(!text.contains("target=\"hero/armor\""));
+    assert!(text.contains("target=\"hero/default\""));
+}
+
+#[tokio::test]
 async fn viewport_updates_do_not_enter_undo() {
     let temp = tempfile::tempdir().expect("temp");
     let (_app, handle) = common::start_app(&temp).await;

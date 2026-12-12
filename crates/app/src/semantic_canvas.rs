@@ -914,7 +914,8 @@ impl AppHandle {
             }
             let mut patches = Vec::with_capacity(pending.len());
             for (path, file) in pending {
-                let (range, replacement) = inputs_replacement(&file.source, &file.inputs)?;
+                let (range, replacement) =
+                    inputs_replacement(&file.source, file.revision.as_str(), &file.inputs)?;
                 let expected_text = file
                     .source
                     .get(range.clone())
@@ -1021,25 +1022,12 @@ impl AppHandle {
             }
             inputs = updated_inputs(&inputs, role, &request.target);
         }
-        let patch = if inputs.is_empty() {
-            match inputs_range(&source)? {
-                Some(range) => {
-                    let expected_text = source
-                        .get(range.clone())
-                        .ok_or_else(|| app_error("project_model.invalid_schema"))?
-                        .to_owned();
-                    Some(ProjectPatch::text(
-                        path,
-                        revision,
-                        range,
-                        expected_text,
-                        String::new(),
-                    ))
-                }
-                None => None,
-            }
+        let slot = project_model::generation_inputs_slot(&source, revision.as_str())
+            .ok_or_else(|| app_error("project_model.invalid_schema"))?;
+        let patch = if inputs.is_empty() && !slot.present() {
+            None
         } else {
-            let (range, replacement) = inputs_replacement(&source, &inputs)?;
+            let (range, replacement) = inputs_slot_replacement(&slot, &inputs);
             let expected_text = source
                 .get(range.clone())
                 .ok_or_else(|| app_error("project_model.invalid_schema"))?
@@ -1107,9 +1095,14 @@ impl AppHandle {
                 if inputs.len() == generation.inputs().len() {
                     continue;
                 }
-                let Some(range) = inputs_range(source)? else {
+                let Some(slot) = project_model::generation_inputs_slot(source, revision.as_str())
+                else {
                     continue;
                 };
+                if !slot.present() {
+                    continue;
+                }
+                let range = slot.range();
                 let expected_text = source
                     .get(range.clone())
                     .ok_or_else(|| app_error("project_model.invalid_schema"))?
@@ -1687,27 +1680,33 @@ fn inputs_xml(inputs: &[project_model::InputBinding]) -> String {
 
 fn inputs_replacement(
     source: &str,
+    revision: &str,
     inputs: &[project_model::InputBinding],
 ) -> Result<(std::ops::Range<usize>, String), AppError> {
-    if let Some(range) = inputs_range(source)? {
-        return Ok((range, inputs_xml(inputs)));
-    }
-    let prompt = source
-        .find("<prompt")
+    let slot = project_model::generation_inputs_slot(source, revision)
         .ok_or_else(|| app_error("project_model.invalid_schema"))?;
-    Ok((prompt..prompt, format!("{}\n  ", inputs_xml(inputs))))
+    Ok(inputs_slot_replacement(&slot, inputs))
 }
 
-fn inputs_range(source: &str) -> Result<Option<std::ops::Range<usize>>, AppError> {
-    let Some(start) = source.find("<inputs") else {
-        return Ok(None);
+fn inputs_slot_replacement(
+    slot: &project_model::GenerationInputsSlot,
+    inputs: &[project_model::InputBinding],
+) -> (std::ops::Range<usize>, String) {
+    if slot.present() {
+        let replacement = if inputs.is_empty() {
+            String::new()
+        } else {
+            inputs_xml(inputs)
+        };
+        return (slot.range(), replacement);
+    }
+    let at = slot.range().start;
+    let insertion = if inputs.is_empty() {
+        String::new()
+    } else {
+        format!("{}\n  ", inputs_xml(inputs))
     };
-    let end = source
-        .get(start..)
-        .and_then(|rest| rest.find("</inputs>"))
-        .map(|offset| start + offset + "</inputs>".len())
-        .ok_or_else(|| app_error("project_model.invalid_schema"))?;
-    Ok(Some(start..end))
+    (at..at, insertion)
 }
 
 fn input_matches(binding: &project_model::InputBinding, removal: &SemanticInputRemoval) -> bool {
@@ -1716,14 +1715,5 @@ fn input_matches(binding: &project_model::InputBinding, removal: &SemanticInputR
 }
 
 fn input_key(target: &str) -> Option<String> {
-    let target = Target::parse(target).ok()?;
-    match target.root() {
-        Some(root) => Some(root.as_str().to_owned()),
-        None => Some(
-            target
-                .media_path()
-                .map(|path| path.strip_prefix("media/").unwrap_or(path).to_owned())
-                .unwrap_or_else(|| target.as_str().to_owned()),
-        ),
-    }
+    Some(Target::parse(target).ok()?.as_str().to_owned())
 }

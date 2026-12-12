@@ -2,6 +2,12 @@ _version: 2
 canvas.empty.no_canvas:
   en: 'Open or create a canvas to start creating.'
   zh-CN: '从左侧打开或新建画布开始创作。'
+canvas.action.create:
+  en: 'New canvas'
+  zh-CN: '新建画布'
+canvas.default_name:
+  en: 'Untitled canvas'
+  zh-CN: '未命名画布'
 canvas.semantic.title:
   en: 'Canvas'
   zh-CN: '画布'
@@ -209,6 +215,15 @@ canvas.semantic.node_menu.copy_address:
 canvas.semantic.copied:
   en: 'Copied %{count} references'
   zh-CN: '已复制 %{count} 个引用'
+canvas.semantic.pasted:
+  en: 'Pasted %{count} nodes'
+  zh-CN: '已粘贴 %{count} 个节点'
+canvas.semantic.paste.truncated:
+  en: 'Pasted the first %{limit} references only.'
+  zh-CN: '仅粘贴了前 %{limit} 个引用。'
+canvas.semantic.paste.unavailable:
+  en: 'The canvas is still loading. Paste again once it is ready.'
+  zh-CN: '画布仍在加载中，请稍后再粘贴。'
 canvas.semantic.node_menu.arrange:
   en: 'Arrange on canvas'
   zh-CN: '在画布上排列'
