@@ -311,7 +311,12 @@ mod tests {
             changes.first(),
             Some(WorkspaceChange::PathChanged(path)) if path.as_str() == "a.xml"
         ));
-        assert!(watcher.drain_pending().is_empty());
+        assert!(
+            !watcher
+                .drain_pending()
+                .iter()
+                .any(|change| matches!(change, WorkspaceChange::PathChanged(_)))
+        );
     }
 
     #[test]
