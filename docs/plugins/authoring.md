@@ -365,7 +365,7 @@ Exports of one plugin run one at a time on the same store. State kept in a `stat
 
 `render-settings` and `on-settings-event` are only called when `contributions.settings_page = true`. Calling them on a plugin without that contribution returns `plugins.capability_unavailable`.
 
-The event JSON has the form `{"revision":1,"id":"settings.save","kind":"click","value":null}`. `kind` is `click` for buttons and `commit` for switches and text inputs. `value` is `null` for a click, a boolean for a switch commit, and a string of at most 4096 Unicode characters for a text input commit. The schema counts characters, but the settings renderer caps `textInput.value` at 4096 UTF-8 bytes, so guard with `value.len() > 4096` before storing or echoing a commit. Events whose revision does not match the latest accepted tree, whose node does not accept that event kind, or whose value has the wrong type are rejected before the guest is called, with `plugins.stale_handle` or `plugins.invalid_ui`.
+The event JSON has the form `{"revision":1,"id":"settings.save","kind":"click","value":null}`. `kind` is `click` for buttons and `commit` for switches and text inputs. `value` is `null` for a click, a boolean for a switch commit, and a string of at most 4096 Unicode characters for a text input commit. Events whose revision does not match the latest accepted tree, whose node does not accept that event kind, or whose value has the wrong type are rejected before the guest is called, with `plugins.stale_handle` or `plugins.invalid_ui`.
 
 ### Node Actions
 
@@ -530,10 +530,10 @@ Field names are camelCase. A field that is not listed for a component in this ta
 | `variant` | `primary`, `secondary`, `danger` | `secondary` |
 | `disabled` | boolean | `false` |
 | `switch.value` | boolean | `false` |
-| `textInput.value` | string, at most 4096 UTF-8 bytes (the schema accepts up to 4096 characters; the renderer enforces the byte cap) | empty string |
+| `textInput.value` | string, at most 4096 characters | empty string |
 | `progress.value` | `null` or a finite number in `0.0..=1.0` | `null` |
 
-`labelKey`, `a11yKey`, and `placeholderKey` are non-empty strings of at most 4096 characters in the schema. `labelKey` and `a11yKey` must also stay within 4096 UTF-8 bytes because the renderer enforces that cap; `placeholderKey` is accepted but not displayed. The host resolves each key against the package localization for the interface locale, then the base language, then `en`. An unresolved key is displayed as literal text only when it contains a space or starts with an uppercase letter; any other unresolved `labelKey` or `a11yKey` prevents the settings page from displaying, and the host accepts `placeholderKey` but does not display a placeholder in this release. A literal fallback is not localized, as described in [Localization](#localization). Add every label and accessibility key to `i18n/en.json`. All text-bearing components (`heading`, `text`, `badge`, `callout`, `button`, `switch`, `textInput`) require `labelKey`. All interactive components (`button`, `switch`, `textInput`) require `a11yKey`. `column`, `row`, `divider`, and `progress` do not require either key.
+`labelKey`, `a11yKey`, and `placeholderKey` are non-empty strings of at most 4096 characters. `placeholderKey` is accepted but not displayed. The host resolves each key against the package localization for the interface locale, then the base language, then `en`. An unresolved key is displayed as literal text only when it contains a space or starts with an uppercase letter; any other unresolved `labelKey` or `a11yKey` prevents the settings page from displaying, and the host accepts `placeholderKey` but does not display a placeholder in this release. A literal fallback is not localized, as described in [Localization](#localization). Add every label and accessibility key to `i18n/en.json`. All text-bearing components (`heading`, `text`, `badge`, `callout`, `button`, `switch`, `textInput`) require `labelKey`. All interactive components (`button`, `switch`, `textInput`) require `a11yKey`. `column`, `row`, `divider`, and `progress` do not require either key.
 
 ### Tree Limits
 
@@ -543,14 +543,12 @@ Field names are camelCase. A field that is not listed for a component in this ta
 | Nodes per tree | 512 |
 | Depth | 16, with the root at depth 1 |
 | Node ids | 1–64 characters, unique within the tree |
-| Any label, accessibility, placeholder, or text-input value | 4096 characters in the schema |
-| `labelKey`, `a11yKey`, and `textInput.value` | 4096 UTF-8 bytes in the renderer |
+| Any label, accessibility, placeholder, or text-input value | 4096 characters |
 | Primary buttons | At most one per tree |
 
 An empty container is valid. A tree may use any node as its root; a root `column` is the usual choice.
 
-The UI schema counts characters: `labelKey`, `a11yKey`, `placeholderKey`, and `textInput.value` may be up to 4096 Unicode characters. The settings renderer then measures `labelKey`, `a11yKey`, and `textInput.value` in UTF-8 bytes and rejects values longer than 4096 bytes, so multi-byte text reaches the renderer's limit before 4096 characters. Keep every label and text value within 4096 bytes; `placeholderKey` is not rendered in this release.
-
+The UI schema counts `labelKey`, `a11yKey`, `placeholderKey`, and `textInput.value` in Unicode characters, with a limit of 4096 characters. `placeholderKey` is not rendered in this release.
 ### Events and Revisions
 
 The host owns revisions. The first accepted tree has revision 1 and every accepted `on-settings-event` response increments it by one. The guest receives the revision of the tree the event belongs to; it never chooses a revision and never needs to store one for validation, because the host drops events for older trees before calling the guest.
