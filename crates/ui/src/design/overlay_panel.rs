@@ -65,6 +65,7 @@ pub struct OverlayPanel {
     header_meta: Option<SharedString>,
     header_trailing: Option<AnyElement>,
     elevated: bool,
+    padded: bool,
     style: StyleRefinement,
     children: Vec<AnyElement>,
 }
@@ -84,6 +85,7 @@ impl OverlayPanel {
             header_meta: None,
             header_trailing: None,
             elevated: false,
+            padded: true,
             style: StyleRefinement::default(),
             children: Vec::new(),
         }
@@ -116,6 +118,11 @@ impl OverlayPanel {
 
     pub fn elevated(mut self, elevated: bool) -> Self {
         self.elevated = elevated;
+        self
+    }
+
+    pub fn padded(mut self, padded: bool) -> Self {
+        self.padded = padded;
         self
     }
 
@@ -181,6 +188,7 @@ impl RenderOnce for OverlayPanel {
             header_meta,
             header_trailing,
             elevated,
+            padded,
             style,
             children,
         } = self;
@@ -325,8 +333,7 @@ impl RenderOnce for OverlayPanel {
             .w_full()
             .flex_1()
             .min_h_0()
-            .p(panel_padding)
-            .gap(section_gap)
+            .when(padded, |body| body.p(panel_padding).gap(section_gap))
             .children(children);
         let mut panel = v_flex()
             .id(id.clone())
@@ -464,6 +471,7 @@ mod tests {
 
     use gpui_kit::base::Side;
     use gpui_kit::component::Root;
+    use gpui_kit::prelude::FluentBuilder as _;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
         AppContext as _, Context, FocusHandle, InteractiveElement as _, IntoElement,
@@ -474,11 +482,18 @@ mod tests {
 
     use super::{OverlayHeader, OverlayPanel, claim_right_details};
 
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum BodyPadding {
+        Default,
+        Off,
+    }
+
     struct Harness {
         trigger: FocusHandle,
         panel: FocusHandle,
         dismissed: Rc<Cell<usize>>,
         header: OverlayHeader,
+        body_padding: BodyPadding,
     }
 
     impl Render for Harness {
@@ -498,6 +513,7 @@ mod tests {
                     OverlayPanel::new("details", Side::Right)
                         .width(px(300.))
                         .header(self.header.clone())
+                        .when(self.body_padding == BodyPadding::Off, |panel| panel.padded(false))
                         .header_meta("Overlay meta")
                         .header_trailing(
                             div()
@@ -515,6 +531,13 @@ mod tests {
                                 .test_support()
                                 .w_full()
                                 .h(px(20.)),
+                        )
+                        .child(
+                            div()
+                                .id("overlay-body-child-2")
+                                .test_support()
+                                .w_full()
+                                .h(px(24.)),
                         )
                         .child(
                             crate::design::action_button("panel-action", true, cx)
@@ -552,6 +575,19 @@ mod tests {
         FocusHandle,
         FocusHandle,
     ) {
+        open_panel_with_padding(cx, header, BodyPadding::Default)
+    }
+
+    fn open_panel_with_padding(
+        cx: &mut TestAppContext,
+        header: OverlayHeader,
+        body_padding: BodyPadding,
+    ) -> (
+        &mut VisualTestContext,
+        Rc<Cell<usize>>,
+        FocusHandle,
+        FocusHandle,
+    ) {
         cx.update(install_theme);
         cx.update(|cx| cx.set_reduce_motion(true));
         let dismissed = Rc::new(Cell::new(0));
@@ -567,6 +603,7 @@ mod tests {
                     panel,
                     dismissed,
                     header,
+                    body_padding,
                 });
                 Root::new(view, window, cx)
             }
@@ -670,12 +707,30 @@ mod tests {
             window.render_frame(cx);
             let panel = window.find("details").bounds();
             let child = window.find("overlay-body-child").bounds();
+            let second = window.find("overlay-body-child-2").bounds();
             let theme = cx.global::<AppTheme>();
             let padding = theme.style.space.panel_padding;
             let border = theme.style.border.width;
             assert_eq!(child.left() - panel.left(), padding + border);
             assert_eq!(panel.right() - child.right(), padding);
             assert_eq!(child.top() - panel.top(), padding);
+            assert_eq!(second.top() - child.bottom(), theme.style.space.section_gap);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn unpadded_overlay_panel_body_leaves_padding_and_gap_to_the_child(cx: &mut TestAppContext) {
+        let (window, _, _, _) = open_panel_with_padding(cx, OverlayHeader::None, BodyPadding::Off);
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            let panel = window.find("details").bounds();
+            let child = window.find("overlay-body-child").bounds();
+            let second = window.find("overlay-body-child-2").bounds();
+            let border = cx.global::<AppTheme>().style.border.width;
+            assert_eq!(child.left() - panel.left(), border);
+            assert_eq!(panel.right() - child.right(), px(0.));
+            assert_eq!(child.top() - panel.top(), px(0.));
+            assert_eq!(second.top() - child.bottom(), px(0.));
         });
     }
 
