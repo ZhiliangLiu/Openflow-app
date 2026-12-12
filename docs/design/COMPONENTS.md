@@ -210,8 +210,9 @@ Each component lists the tokens it reads, its states and motion, and the existin
 | --- | --- |
 | Purpose | Side panels manually opened under Compact after being collapsed to yield, and the asset details column |
 | API | `OverlayPanel::new(id, side: Side).width(px).present(bool).on_dismiss(…).child(…)` |
-| Tokens | `surface.panel`, `Elevation::Popover`, `floating_shadow()`; enter/exit `motion.normal` with `distance_medium` displacement along the side |
-| Rules | Does not push the main area; Esc or clicking the main area dismisses; focus enters the panel and returns to the trigger after dismissal |
+| Tokens | `surface.panel`, `Elevation::Popover`, `floating_shadow()`; enter with `motion.normal` and `easing_enter`, exit with `motion.fast` and `easing_exit`; displacement uses `distance_medium` |
+| Behavior | Reversals continue from the sampled offset and opacity. Reduced motion applies the offset immediately and caps the fade at `motion.fast`. The caller keeps the departing content until the exit finishes. |
+| Rules | The panel overlays the main area. Esc, the close button, and outside clicks dismiss it and restore trigger focus. Asset detail overlays and anchored reference details share one active detail surface per window. Opening either dismisses the previous one without moving focus away from the new surface. The wide asset details split remains inline. |
 
 #### ScrollRegion
 
@@ -477,8 +478,8 @@ All components live in **NEW** `crates/ui/src/design/media/`. Rules are in [Medi
 | Item | Content |
 | --- | --- |
 | Purpose | Full-screen media viewing and before/after comparison |
-| API | `MediaViewer::open(items: Vec<MediaItem>, index, origin: Option<Bounds<Pixels>>, window, cx)`; `CompareView::new(id, before, after).mode(CompareMode::{SideBySide, Slider})` |
-| Behavior | Open / close transitions are a moving image drawn by the viewer itself (`origin` → Contain target frame, `motion.slow`); zoom, pan, and keyboard in [Media Presentation · Preview and Viewer](MEDIA.md#preview-and-viewer) |
+| API | `MediaViewer::open(app, items: Vec<MediaItem>, index, origin: Option<ViewerOrigin>, window, cx)` and `CompareView::new(id, before, after).mode(CompareMode::{SideBySide, Slider})` |
+| Behavior | The viewer uses a measured thumbnail rectangle and its cached raster to animate into the Contain target frame with `motion.slow` and `easing_move`. Closing resolves the current source rectangle. A clipped, missing, or different source uses a `motion.fast` fade, as does reduced motion. Esc returns focus to the source or its collection. Zoom, pan, and keyboard behavior are in [Media Presentation · Preview and Viewer](MEDIA.md#preview-and-viewer). |
 | Logic and tests | Unit-test the zoom and pan constraints, stopping at the ends, and the slider clip width as pure functions |
 | Replaces | `ImageViewer`, `open_image_viewer`, and `open_video_viewer` in `home/asset_viewer.rs` |
 

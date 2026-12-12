@@ -128,6 +128,34 @@ where
     gpui_kit::base::motion::transition(id, target, policy, window, cx)
 }
 
+pub fn transition_asymmetric(
+    id: impl Into<TransitionId>,
+    present: bool,
+    channel: MotionChannel,
+    window: &mut Window,
+    cx: &mut App,
+) -> f32 {
+    let (duration, easing) = if present {
+        (MotionDuration::Normal, MotionEasing::Enter)
+    } else {
+        (MotionDuration::Fast, MotionEasing::Exit)
+    };
+    let duration = if window.is_window_active() {
+        duration
+    } else {
+        MotionDuration::Instant
+    };
+    transition(
+        id,
+        if present { 1. } else { 0. },
+        duration,
+        easing,
+        channel,
+        window,
+        cx,
+    )
+}
+
 pub fn spring(
     id: impl Into<TransitionId>,
     target: f32,
@@ -193,21 +221,99 @@ fn stagger_delay_for(index: usize, motion: &MotionTokens) -> Duration {
 
 #[cfg(test)]
 mod tests {
+    extern crate gpui_kit as gpui;
+
+    use std::cell::Cell;
+    use std::rc::Rc;
+    use std::time::Duration;
+
+    use gpui_kit::base::motion::ReducedMotion;
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{
+        Context, IntoElement, Render, Rgba, TestAppContext, VisualTestContext, Window, div,
+    };
+    use theme::MotionTokens;
+    use theme::StyleTheme;
+    use theme::StyleTokens;
+    use theme::ThemePreference;
+    use theme::ThemeRegistry;
+
     use super::MotionChannel;
     use super::MotionDuration;
     use super::MotionEasing;
     use super::MotionSpring;
     use super::mix;
     use super::stagger_delay_for;
+    use super::transition_asymmetric;
     use super::transition_duration;
-    use gpui_kit::Rgba;
-    use gpui_kit::base::motion::ReducedMotion;
-    use std::time::Duration;
-    use theme::MotionTokens;
-    use theme::StyleTheme;
-    use theme::StyleTokens;
-    use theme::ThemePreference;
-    use theme::ThemeRegistry;
+
+    struct AsymmetricView {
+        target: Rc<Cell<bool>>,
+        sample: Rc<Cell<f32>>,
+    }
+
+    impl Render for AsymmetricView {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            self.sample.set(transition_asymmetric(
+                "asymmetric-test",
+                self.target.get(),
+                MotionChannel::Opacity,
+                window,
+                cx,
+            ));
+            div()
+        }
+    }
+
+    #[gpui_kit::test]
+    fn asymmetric_transition_samples_its_previous_curve_on_reversal(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::install(
+                ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None),
+                cx,
+            );
+            cx.set_reduce_motion(false);
+        });
+        let target = Rc::new(Cell::new(false));
+        let sample = Rc::new(Cell::new(0.));
+        let (_, window) = cx.add_window_view({
+            let target = target.clone();
+            let sample = sample.clone();
+            move |_, _| AsymmetricView { target, sample }
+        });
+        window.update(|window, cx| {
+            window.activate_window();
+            window.render_frame(cx);
+        });
+        let render = |window: &mut VisualTestContext, present| {
+            target.set(present);
+            window.update(|window, cx| {
+                window.activate_window();
+                window.refresh();
+                window.render_frame(cx);
+            });
+            sample.get()
+        };
+        let motion = MotionTokens::default();
+        assert_eq!(render(window, true), 0.);
+        window.background_executor.advance_clock(motion.normal / 2);
+        let opening = render(window, true);
+        assert!((opening - MotionEasing::Enter.easing(&motion).sample(0.5)).abs() < 1e-5);
+        assert_eq!(render(window, false), opening);
+        window.background_executor.advance_clock(motion.fast / 4);
+        let closing = render(window, false);
+        assert!(closing > 0. && closing < opening);
+        assert_eq!(render(window, true), closing);
+        window.background_executor.advance_clock(motion.normal);
+        assert!((render(window, true) - 1.).abs() < 1e-5);
+        assert!((render(window, false) - 1.).abs() < 1e-5);
+        window.background_executor.advance_clock(motion.fast / 2);
+        let exiting = 1. - MotionEasing::Exit.easing(&motion).sample(0.5);
+        assert!((render(window, false) - exiting).abs() < 1e-5);
+        window.background_executor.advance_clock(motion.fast / 2);
+        assert!(render(window, false).abs() < 1e-5);
+    }
 
     #[test]
     fn opacity_transition_under_reduced_motion_is_capped_at_fast() {

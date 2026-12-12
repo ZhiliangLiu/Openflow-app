@@ -16,6 +16,7 @@ use rust_i18n::t;
 use theme::{AppTheme, TypographyRole};
 
 use super::mention_picker::{category_name, diagnostic_message, selector_label_text};
+use super::overlay_panel::claim_right_details;
 use super::{InlineAlert, StatusTone, Surface, SurfaceVariant, action_button, typography};
 
 pub type ReferenceDismissHandler = dyn Fn(&mut Window, &mut App);
@@ -278,6 +279,17 @@ impl ReferenceDetails {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let details = cx.weak_entity();
+        claim_right_details(
+            cx.entity_id(),
+            move |_, cx| {
+                if let Some(details) = details.upgrade() {
+                    details.update(cx, |details, cx| details.dismiss(false, cx));
+                }
+            },
+            window,
+            cx,
+        );
         self.state = Some(ReferenceDetailsState::new(source, anchor));
         self.focus_handle.focus(window, cx);
         cx.notify();
