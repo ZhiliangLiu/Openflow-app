@@ -138,6 +138,7 @@ A screen has only one solid primary button: when several cards on a settings pag
 ### Global Sidebar
 
 - Structure: brand row (Logo + name + collapse button) → search entry (opens the command palette) → main navigation → `最近打开` (Recently opened) group → bottom workspace row. Settings pages use the **same** sidebar component, with main navigation replaced by settings sections and a "返回" (Back) row at the top.
+- Group captions and spacing: group titles use muted `Caption` text aligned with the row labels through the shared `RowProfile::label_inset` (`padding_x + icon_size + gap`), never with the row icon edge. A titled group that follows another visible group gets `space.section_gap` above its caption; the first group, untitled groups and the icon rail add no extra gap, and no divider is drawn. The caption stays `space.control_gap` above its rows, outside the selection indicator, and uses the Caption line height rather than a full navigation row so the group header stays compact.
 - Nav item NavItem: height 30 (Precision) / 34 (Tactile), icon 16 + text `Navigation` 13/18, left/right padding 10, radius `radius.md`. Selected: `state.selected` background + `accent.text` text and icon + weight 500; hover `state.hover`; keyboard focus a 2 px inset focus ring (the sidebar clips outer rings).
 - Nav items and "Recently opened" items share the same left edge: icon column 16 wide, status dot centered within the icon column.
 - Counts (project count) use `Metadata`, right-aligned.
@@ -167,10 +168,11 @@ The workspace left file panel and the AI sidebar follow the same collapse rules:
 | --- | --- | --- |
 | List | Single main attribute, scannable items (file tree, search results, recent projects, menus) | Row height from the `list_row_height` Size row; interactive rows at least 22; stable left icon column and right trailing action column |
 | Table | Comparing multiple attributes (models, logs, MCP servers) | Row height from `table_row_height`; fixed header, `surface.sunken`, `Caption` `text.secondary`; numbers, times, and IDs use `Metadata`; the status column uses StatusBadge; empty values `—`; first column weight 500 |
-| Card grid | Visual objects (projects, assets, quick start) | Minimum card width 240 (projects) / assets by density 120 / 180 / 260 ([Media Presentation · Views and Density](MEDIA.md#views-and-density)), columns = floor((available width + gap) / (minimum width + gap)), column widths equal; when there are fewer projects than columns keep the column width without stretching; gap 16 |
+| Card grid | Visual objects (projects, assets) | Minimum card width 240 (projects) / assets by density 120 / 180 / 260 ([Media Presentation · Views and Density](MEDIA.md#views-and-density)), columns = floor((available width + gap) / (minimum width + gap)), column widths equal; when there are fewer projects than columns keep the column width without stretching; gap 16 |
 
 Rules:
 
+- Home Quick start is not a card grid: it uses four equal columns when the measured main area is at least `layout.reading_width`, otherwise two, and always two under Compact; the cards keep equal height.
 - Row separators inside a surface use `border.hairline`, with no outer frame added; tables inside cards do not get a bordered container.
 - When a table row is expandable: chevron at the row start, the expanded area indented to the second column's start, background `surface.sunken`, with a 2 px `border.default` vertical line on the left.
 - Collections over 200 rows use a virtual list (`uniform_list` or Kit `DataTable`), with selection kept by domain ID, not index.

@@ -114,6 +114,7 @@ impl NavSection {
         id: impl Into<ElementId>,
         collapsed: bool,
         region_focused: bool,
+        top_gap: Pixels,
         window: &mut Window,
         cx: &mut App,
     ) -> AnyElement {
@@ -199,18 +200,25 @@ impl NavSection {
             rows.push(item.render_nav(handle, collapsed, region_focused, true, window, cx));
         }
         let title = self.title;
+        let title_id = ElementId::from((id.clone(), "title"));
         v_flex()
             .id(id)
             .role(Role::Group)
             .gap(theme.style.space.control_gap)
+            .pt(top_gap)
             .when_some(title.clone(), |section, title| section.aria_label(title))
             .when(!collapsed, |section| {
                 section.when_some(title, |section, title| {
                     section.child(
-                        styled_text(div(), TypographyRole::Caption, theme.style.default_size, cx)
-                            .text_color(theme.colors.text.muted)
-                            .px(theme.style.size_metrics(Size::Medium).button_padding_x)
-                            .child(title),
+                        styled_text(
+                            div().id(title_id).test_support(),
+                            TypographyRole::Caption,
+                            theme.style.default_size,
+                            cx,
+                        )
+                        .text_color(theme.colors.text.muted)
+                        .ml(profile.label_inset())
+                        .child(title),
                     )
                 })
             })
@@ -269,7 +277,7 @@ impl SidebarItem for NavSection {
     ) -> impl IntoElement {
         let collapsed = self.collapsed;
         let id = self.id.clone();
-        self.render_with(id, collapsed, false, window, cx)
+        self.render_with(id, collapsed, false, Pixels::ZERO, window, cx)
     }
 }
 
@@ -278,6 +286,7 @@ struct SidebarEntry {
     section: NavSection,
     collapsed: bool,
     region_focused: bool,
+    top_gap: Pixels,
 }
 
 impl Collapsible for SidebarEntry {
@@ -301,7 +310,7 @@ impl SidebarItem for SidebarEntry {
         let region_focused = self.region_focused;
         let id = self.section.id.clone();
         self.section
-            .render_with(id, collapsed, region_focused, window, cx)
+            .render_with(id, collapsed, region_focused, self.top_gap, window, cx)
     }
 }
 
@@ -468,13 +477,28 @@ impl RenderOnce for AppSidebar {
         );
         let collapsed = self.collapsed;
         let region_focused = self.region_focused;
+        let section_gap = theme.style.space.section_gap;
+        let mut has_visible_section = false;
         let entries = self
             .sections
             .into_iter()
-            .map(|section| SidebarEntry {
-                section,
-                collapsed,
-                region_focused,
+            .map(|section| {
+                let visible = section.is_visible(collapsed);
+                let top_gap =
+                    if visible && has_visible_section && !collapsed && section.title.is_some() {
+                        section_gap
+                    } else {
+                        Pixels::ZERO
+                    };
+                if visible {
+                    has_visible_section = true;
+                }
+                SidebarEntry {
+                    section,
+                    collapsed,
+                    region_focused,
+                    top_gap,
+                }
             })
             .collect::<Vec<_>>();
         let sidebar = Sidebar::new(self.id.clone())
@@ -498,10 +522,13 @@ mod tests {
     extern crate gpui_kit as gpui;
 
     use gpui_kit::assets::IconName;
-    use gpui_kit::base::{ReduceMotionPreference, set_reduce_motion_preference};
+    use gpui_kit::base::{ReduceMotionPreference, h_flex, set_reduce_motion_preference};
     use gpui_kit::component::Selectable as _;
     use gpui_kit::test::TestWindowExt as _;
-    use gpui_kit::{App, Context, ElementId, IntoElement, Render, Role, TestAppContext, Window};
+    use gpui_kit::{
+        App, Context, ElementId, IntoElement, ParentElement as _, Pixels, Render, Role,
+        Styled as _, TestAppContext, Window,
+    };
     use theme::{AppTheme, ThemePreference, ThemeRegistry};
 
     use super::{AppSidebar, NavItem, NavSection, sidebar_width};
@@ -510,14 +537,23 @@ mod tests {
         ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None)
     }
 
+    fn caption_id(section: &'static str) -> ElementId {
+        ElementId::from((ElementId::from(section), "title"))
+    }
+
+    fn label_id(item: &'static str) -> ElementId {
+        ElementId::from((ElementId::from(item), "label"))
+    }
+
     struct SidebarHost {
         selected: &'static str,
+        collapsed: bool,
     }
 
     impl Render for SidebarHost {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             AppSidebar::new("sidebar")
-                .collapsed(true)
+                .collapsed(self.collapsed)
                 .region_focused(false)
                 .section(
                     NavSection::new("main")
@@ -532,12 +568,50 @@ mod tests {
                         ),
                 )
                 .section(
+                    NavSection::new("recent")
+                        .title("Recent")
+                        .item(NavItem::new("recent-a", IconName::Folder, "Night Courier"))
+                        .item(NavItem::new("recent-b", IconName::Folder, "Paper Lantern"))
+                        .hide_when_collapsed(true),
+                )
+                .section(
                     NavSection::new("other")
                         .item(NavItem::new("about", IconName::Settings, "About"))
                         .item(
                             NavItem::new("settings", IconName::Settings, "Settings")
                                 .selected(self.selected == "settings"),
                         ),
+                )
+        }
+    }
+
+    struct FirstSectionHost;
+
+    impl Render for FirstSectionHost {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            h_flex()
+                .size_full()
+                .items_start()
+                .child(
+                    AppSidebar::new("untitled-sidebar")
+                        .collapsed(false)
+                        .section(NavSection::new("untitled-section").item(NavItem::new(
+                            "untitled-home",
+                            IconName::House,
+                            "Home",
+                        ))),
+                )
+                .child(
+                    AppSidebar::new("titled-sidebar").collapsed(false).section(
+                        NavSection::new("titled-section")
+                            .title("Main")
+                            .item(NavItem::new("titled-home", IconName::House, "Home")),
+                    ),
+                )
+                .child(
+                    AppSidebar::new("title-only-sidebar")
+                        .collapsed(false)
+                        .section(NavSection::new("title-only-section").title("Sections")),
                 )
         }
     }
@@ -576,12 +650,119 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn titled_groups_use_section_gap_while_untitled_groups_stay_tight(cx: &mut TestAppContext) {
+        let app_theme = theme();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::install(app_theme.clone(), cx);
+        });
+        let (_, window) = cx.add_window_view(|_, _| SidebarHost {
+            selected: "home",
+            collapsed: false,
+        });
+        window.update(|window, cx| {
+            window.render_frame(cx);
+        });
+        let projects = window.update(|window, _| window.find("projects").bounds());
+        let caption = window.update(|window, _| window.find(caption_id("recent")).bounds());
+        let first_recent = window.update(|window, _| window.find("recent-a").bounds());
+        let last_recent = window.update(|window, _| window.find("recent-b").bounds());
+        let about = window.update(|window, _| window.find("about").bounds());
+        assert_eq!(
+            caption.origin.y - projects.bottom(),
+            app_theme.style.space.section_gap
+        );
+        assert_eq!(
+            first_recent.origin.y - caption.bottom(),
+            app_theme.style.space.control_gap
+        );
+        assert_eq!(about.origin.y - last_recent.bottom(), Pixels::ZERO);
+    }
+
+    #[gpui_kit::test]
+    fn group_caption_shares_the_row_label_column(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::install(theme(), cx);
+        });
+        let (_, window) = cx.add_window_view(|_, _| SidebarHost {
+            selected: "home",
+            collapsed: false,
+        });
+        window.update(|window, cx| {
+            window.render_frame(cx);
+        });
+        let caption = window.update(|window, _| window.find(caption_id("recent")).bounds());
+        let home_label = window.update(|window, _| window.find(label_id("home")).bounds());
+        let recent_label = window.update(|window, _| window.find(label_id("recent-a")).bounds());
+        assert_eq!(caption.origin.x, home_label.origin.x);
+        assert_eq!(caption.origin.x, recent_label.origin.x);
+    }
+
+    #[gpui_kit::test]
+    fn first_titled_section_adds_no_gap_before_its_caption(cx: &mut TestAppContext) {
+        let app_theme = theme();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::install(app_theme.clone(), cx);
+        });
+        let (_, window) = cx.add_window_view(|_, _| FirstSectionHost);
+        window.update(|window, cx| {
+            window.render_frame(cx);
+        });
+        let untitled_row = window.update(|window, _| window.find("untitled-home").bounds());
+        let caption = window.update(|window, _| window.find(caption_id("titled-section")).bounds());
+        let titled_row = window.update(|window, _| window.find("titled-home").bounds());
+        let title_only =
+            window.update(|window, _| window.find(caption_id("title-only-section")).bounds());
+        assert_eq!(caption.origin.y, untitled_row.origin.y);
+        assert_eq!(
+            titled_row.origin.y - caption.bottom(),
+            app_theme.style.space.control_gap
+        );
+        assert!(title_only.size.height > Pixels::ZERO);
+    }
+
+    #[gpui_kit::test]
+    fn collapsed_rail_hides_group_captions_without_phantom_gaps(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::install(theme(), cx);
+        });
+        let (_, window) = cx.add_window_view(|_, _| SidebarHost {
+            selected: "home",
+            collapsed: true,
+        });
+        window.update(|window, cx| {
+            window.render_frame(cx);
+        });
+        assert!(
+            window
+                .update(|window, _| window.try_find(caption_id("recent")))
+                .is_none()
+        );
+        assert!(
+            window
+                .update(|window, _| window.try_find("recent-a"))
+                .is_none()
+        );
+        let projects = window.update(|window, _| window.find("projects").bounds());
+        let about = window.update(|window, _| window.find("about").bounds());
+        assert_eq!(about.origin.y, projects.bottom());
+        let row = window.update(|window, _| window.find("home"));
+        assert_eq!(row.selected(), Some(true));
+    }
+
+    #[gpui_kit::test]
     fn rail_rows_keep_their_accessible_label(cx: &mut TestAppContext) {
         cx.update(|cx: &mut App| {
             gpui_kit::init(cx);
             theme::install(theme(), cx);
         });
-        let (_, window) = cx.add_window_view(|_, _| SidebarHost { selected: "home" });
+        let (_, window) = cx.add_window_view(|_, _| SidebarHost {
+            selected: "home",
+            collapsed: true,
+        });
         window.update(|window, cx| {
             window.render_frame(cx);
         });
@@ -601,7 +782,10 @@ mod tests {
             theme::install(theme, cx);
             set_reduce_motion_preference(ReduceMotionPreference::Allow, cx);
         });
-        let (sidebar, window) = cx.add_window_view(|_, _| SidebarHost { selected: "home" });
+        let (sidebar, window) = cx.add_window_view(|_, _| SidebarHost {
+            selected: "home",
+            collapsed: true,
+        });
         let main_indicator = ElementId::from((ElementId::from("main"), "nav-indicator"));
         let other_indicator = ElementId::from((ElementId::from("other"), "nav-indicator"));
         window.update(|window, _| window.activate_window());
@@ -644,7 +828,10 @@ mod tests {
             theme::install(theme, cx);
             set_reduce_motion_preference(ReduceMotionPreference::Allow, cx);
         });
-        let (sidebar, window) = cx.add_window_view(|_, _| SidebarHost { selected: "home" });
+        let (sidebar, window) = cx.add_window_view(|_, _| SidebarHost {
+            selected: "home",
+            collapsed: true,
+        });
         let main_indicator = ElementId::from((ElementId::from("main"), "nav-indicator"));
         window.update(|window, _| window.activate_window());
         window.run_until_parked();
