@@ -1261,7 +1261,9 @@ impl SemanticCanvasActions {
         &self,
         nodes: &[NodeId],
     ) -> Result<app::SemanticCanvasCopyReceipt, AppError> {
-        self.handle.copy_semantic_canvas_nodes(&self.path, nodes).await
+        self.handle
+            .copy_semantic_canvas_nodes(&self.path, nodes)
+            .await
     }
 
     pub async fn paste_nodes(
@@ -2473,14 +2475,21 @@ impl SemanticCanvasPanel {
             .filter(|address| !address.is_empty())
             .map(str::to_owned)
             .collect::<Vec<_>>();
-        if addresses.len() > PASTE_ADDRESS_LIMIT {
+        let truncated = addresses.len() > PASTE_ADDRESS_LIMIT;
+        if truncated {
             addresses.truncate(PASTE_ADDRESS_LIMIT);
+        }
+        self.mount_at(addresses, None, cx);
+        if truncated {
             self.notice = Some(
-                t!("canvas.semantic.paste.truncated", limit = PASTE_ADDRESS_LIMIT).into(),
+                t!(
+                    "canvas.semantic.paste.truncated",
+                    limit = PASTE_ADDRESS_LIMIT
+                )
+                .into(),
             );
             cx.notify();
         }
-        self.mount_at(addresses, None, cx);
     }
 
     fn paste_structured(&mut self, token: String, cx: &mut Context<Self>) {
@@ -2780,12 +2789,18 @@ impl SemanticCanvasPanel {
             return;
         }
         let actions = self.actions(cx);
+        let project = self.project_identity(cx);
         cx.spawn(async move |this, cx| {
             let result = actions.remove_inputs(removals).await;
             if let Some(this) = this.upgrade() {
-                this.update(cx, |panel, cx| match result {
-                    Ok(()) => panel.reload(cx),
-                    Err(error) => ErrorCenter::report("canvas.semantic.unbind", error, cx),
+                this.update(cx, |panel, cx| {
+                    if panel.project_identity(cx) != project {
+                        return;
+                    }
+                    match result {
+                        Ok(()) => panel.reload(cx),
+                        Err(error) => ErrorCenter::report("canvas.semantic.unbind", error, cx),
+                    }
                 });
             }
         })
@@ -3098,7 +3113,10 @@ impl SemanticCanvasPanel {
             .test_support()
             .key_context("SemanticCanvas")
             .track_focus(&self.focus_handle)
-            .on_mouse_down(MouseButton::Left, cx.listener(SemanticCanvasPanel::remember_edit_base))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(SemanticCanvasPanel::remember_edit_base),
+            )
             .on_action(cx.listener(|this, _: &SemanticCanvasAddNode, window, cx| {
                 this.open_add_menu(None, window, cx);
             }))
@@ -3888,8 +3906,8 @@ mod tests {
                 ),
             ])
             .expect("nodes");
-        let text = String::from_utf8(document.to_bytes().expect("canvas bytes"))
-            .expect("canvas text");
+        let text =
+            String::from_utf8(document.to_bytes().expect("canvas bytes")).expect("canvas text");
         let revision = handle
             .semantic_source_revision(&path)
             .expect("revision")
@@ -3940,7 +3958,10 @@ mod tests {
                 tokio::time::sleep(std::time::Duration::from_millis(5)).await;
             });
         }
-        assert!(token.is_some(), "the structured clipboard token was not written");
+        assert!(
+            token.is_some(),
+            "the structured clipboard token was not written"
+        );
         window.update(|_, cx| {
             panel.update(cx, |panel, cx| panel.paste(cx));
         });

@@ -1569,7 +1569,16 @@ impl SemanticInspector {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.commit_patch_at(file, range, expected, replacement, pending, None, window, cx);
+        self.commit_patch_at(
+            file,
+            range,
+            expected,
+            replacement,
+            pending,
+            None,
+            window,
+            cx,
+        );
     }
 
     #[expect(
@@ -1596,8 +1605,7 @@ impl SemanticInspector {
         let Some(source) = snapshot.text(file).map(str::to_owned) else {
             return;
         };
-        let revision =
-            revision.unwrap_or_else(|| app::FileRevision::from_bytes(source.as_bytes()));
+        let revision = revision.unwrap_or_else(|| app::FileRevision::from_bytes(source.as_bytes()));
         self.commit_text_patch(
             file.to_owned(),
             revision,
@@ -5595,10 +5603,12 @@ mod tests {
         let handle = harness.handle();
         let directory = tempfile::tempdir().expect("project directory");
         runtime
-            .block_on(handle.create_semantic_project(
-                app::NewSemanticProject::new(directory.path().to_path_buf(), "Inspector")
-                    .with_creative_defaults(app::CreativeDefaults::default()),
-            ))
+            .block_on(
+                handle.create_semantic_project(
+                    app::NewSemanticProject::new(directory.path().to_path_buf(), "Inspector")
+                        .with_creative_defaults(app::CreativeDefaults::default()),
+                ),
+            )
             .expect("project created");
         let path = app::WorkspacePath::parse("entities/hero.xml").expect("entity path");
         runtime

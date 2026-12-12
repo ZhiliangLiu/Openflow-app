@@ -679,13 +679,15 @@ fn canvas_actions_mount_and_unmount_through_the_project_transaction() {
     )));
 
     runtime
-        .block_on(actions.unmount(
-            &nodes[..1],
-            handle
-                .semantic_source_revision(&path)
-                .expect("revision")
-                .expect("source revision"),
-        ))
+        .block_on(
+            actions.unmount(
+                &nodes[..1],
+                handle
+                    .semantic_source_revision(&path)
+                    .expect("revision")
+                    .expect("source revision"),
+            ),
+        )
         .expect("unmounted");
     let bytes = runtime
         .block_on(handle.read_project_file(&path))
@@ -1167,13 +1169,15 @@ fn moving_nodes_commits_one_undo_step() {
         },
     ];
     runtime
-        .block_on(actions.move_nodes(
-            patches,
-            handle
-                .semantic_source_revision(&path)
-                .expect("revision")
-                .expect("source revision"),
-        ))
+        .block_on(
+            actions.move_nodes(
+                patches,
+                handle
+                    .semantic_source_revision(&path)
+                    .expect("revision")
+                    .expect("source revision"),
+            ),
+        )
         .expect("nodes moved");
 
     let bytes = runtime
@@ -1241,8 +1245,7 @@ fn moving_nodes_with_a_stale_revision_reports_a_conflict_instead_of_overwriting(
             CanvasNode::new(
                 node.id().clone(),
                 node.data().clone(),
-                Point::new(node.position().x() + 40.0, node.position().y() + 40.0)
-                    .expect("point"),
+                Point::new(node.position().x() + 40.0, node.position().y() + 40.0).expect("point"),
             )
         })
         .collect();

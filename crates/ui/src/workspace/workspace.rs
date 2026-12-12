@@ -4110,11 +4110,9 @@ mod tests {
         let (path, id) = super::canvas_creation_target(&[]).expect("first canvas");
         assert_eq!(path.as_str(), "canvases/canvas.json");
         assert_eq!(id, "canvas");
-        let (path, id) = super::canvas_creation_target(&[
-            "canvas.json".to_owned(),
-            "canvas-2.json".to_owned(),
-        ])
-        .expect("next canvas");
+        let (path, id) =
+            super::canvas_creation_target(&["canvas.json".to_owned(), "canvas-2.json".to_owned()])
+                .expect("next canvas");
         assert_eq!(path.as_str(), "canvases/canvas-3.json");
         assert_eq!(id, "canvas-3");
     }

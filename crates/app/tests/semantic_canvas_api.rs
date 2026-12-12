@@ -404,7 +404,8 @@ async fn binding_a_role_ignores_commented_out_inputs() {
         vec![0x89, b'P', b'N', b'G'],
     )
     .await;
-    let comment = "<!-- example: <inputs><ref role=\"reference-image\" target=\"inn\" /></inputs> -->";
+    let comment =
+        "<!-- example: <inputs><ref role=\"reference-image\" target=\"inn\" /></inputs> -->";
     write(
         &handle,
         "nodes/poster.xml",

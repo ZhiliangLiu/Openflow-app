@@ -912,7 +912,9 @@ pub fn generation_inputs_slot(source: &str, revision: &str) -> Option<Generation
     let prompt = root
         .children()
         .find(|child| child.is_element() && child.tag_name().name() == "prompt")?;
-    let start = context.full_range(start_tag_range(context.text, prompt)).start;
+    let start = context
+        .full_range(start_tag_range(context.text, prompt))
+        .start;
     Some(GenerationInputsSlot {
         range: start..start,
         present: false,

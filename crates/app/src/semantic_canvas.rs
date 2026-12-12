@@ -1617,7 +1617,12 @@ fn inputs_slot_replacement(
         return (slot.range(), replacement);
     }
     let at = slot.range().start;
-    (at..at, format!("{}\n  ", inputs_xml(inputs)))
+    let insertion = if inputs.is_empty() {
+        String::new()
+    } else {
+        format!("{}\n  ", inputs_xml(inputs))
+    };
+    (at..at, insertion)
 }
 
 fn input_matches(binding: &project_model::InputBinding, removal: &SemanticInputRemoval) -> bool {
