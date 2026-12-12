@@ -580,10 +580,15 @@ impl PluginHost {
                     .map_err(|_| incompatible_version())?;
                 let pre = interactive_abi::InteractivePluginPre::new(pre)
                     .map_err(|_| incompatible_version())?;
-                let bindings = pre
-                    .instantiate_async(&mut store)
-                    .await
-                    .map_err(|error| classify_call_error(&error, &call, false))?;
+                let instantiated = pre.instantiate_async(&mut store).await;
+                let bindings = match instantiated {
+                    Ok(bindings) => bindings,
+                    Err(error) => {
+                        let exceeded = store.data().limits.exceeded();
+                        return Err(classify_call_error(&error, &call, exceeded));
+                    }
+                };
+                reset_fuel(&mut store, self.config.max_call_fuel);
                 let activated = tokio::time::timeout(
                     self.config.activation_timeout,
                     bindings
@@ -612,10 +617,15 @@ impl PluginHost {
                     .map_err(|_| incompatible_version())?;
                 let pre = media_abi::MediaProviderPluginPre::new(pre)
                     .map_err(|_| incompatible_version())?;
-                let bindings = pre
-                    .instantiate_async(&mut store)
-                    .await
-                    .map_err(|error| classify_call_error(&error, &call, false))?;
+                let instantiated = pre.instantiate_async(&mut store).await;
+                let bindings = match instantiated {
+                    Ok(bindings) => bindings,
+                    Err(error) => {
+                        let exceeded = store.data().limits.exceeded();
+                        return Err(classify_call_error(&error, &call, exceeded));
+                    }
+                };
+                reset_fuel(&mut store, self.config.max_call_fuel);
                 let activated = tokio::time::timeout(
                     self.config.activation_timeout,
                     bindings
@@ -2035,9 +2045,7 @@ async fn shutdown_actor(
         CancellationToken::new(),
     );
     store.data_mut().begin_call(call.clone());
-    if let Err(error) = store.set_fuel(shared.max_call_fuel) {
-        logging::warn!(error = %error, "failed to reset plugin fuel");
-    }
+    reset_fuel(store, shared.max_call_fuel);
     store.set_epoch_deadline(1);
     let result = match world {
         WorldInstance::Interactive(bindings) => {
@@ -2084,11 +2092,15 @@ where
 }
 
 fn start_call(store: &mut Store<StoreData>, shared: &HandleShared, context: CallContext) {
-    if let Err(error) = store.set_fuel(shared.max_call_fuel) {
-        logging::warn!(error = %error, "failed to reset plugin fuel");
-    }
+    reset_fuel(store, shared.max_call_fuel);
     store.data_mut().begin_call(context);
     store.set_epoch_deadline(1);
+}
+
+fn reset_fuel(store: &mut Store<StoreData>, fuel: u64) {
+    if let Err(error) = store.set_fuel(fuel) {
+        logging::warn!(error = %error, "failed to reset plugin fuel");
+    }
 }
 
 fn drain_queue(receiver: &mut mpsc::Receiver<Command>) {

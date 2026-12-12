@@ -239,6 +239,10 @@ async fn unload_rejects_later_calls_with_stale_handle() -> Result<(), Box<dyn Er
         .await?;
     assert_eq!(actions.state(), PluginState::Disabled);
     assert_eq!(
+        error_code(actions.scope().resolve_node(&lease)),
+        PluginErrorCode::StaleHandle
+    );
+    assert_eq!(
         error_code(
             actions
                 .invoke_node_action(
@@ -356,28 +360,35 @@ async fn memory_growth_hits_resource_limiter_and_returns_resource_limit()
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn queued_calls_cancel_before_entering_store() -> Result<(), Box<dyn Error>> {
     let config = HostConfig::new(tokio::runtime::Handle::current())
-        .with_general_timeout(Duration::from_millis(300));
+        .with_general_timeout(Duration::from_secs(5));
     let host = PluginHost::new(config)?;
     let fake = Arc::new(FakeHost::new());
     fake.set_mode("hang");
-    fake.push_http(HttpOutcome::Pending);
+    fake.push_http(HttpOutcome::Slow(Duration::from_millis(500)));
     let handle = load_package(&host, limits_package(), fake.clone()).await?;
     let first = tokio::spawn({
         let handle = handle.clone();
         async move { handle.render_settings(CancellationToken::new()).await }
     });
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    let deadline = Instant::now() + Duration::from_secs(1);
+    while fake.call_count(CallPurpose::RenderSettings) < 2 && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
     let cancel = CancellationToken::new();
     let second = tokio::spawn({
         let handle = handle.clone();
         let cancel = cancel.clone();
         async move { handle.render_settings(cancel).await }
     });
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    let recorded = fake.call_count(CallPurpose::RenderSettings);
     cancel.cancel();
     assert_eq!(error_code(second.await?), PluginErrorCode::Cancelled);
-    assert_eq!(error_code(first.await?), PluginErrorCode::Timeout);
-    assert_eq!(fake.call_count(CallPurpose::RenderSettings), 2);
+    let snapshot = first.await??;
+    assert_eq!(snapshot.revision(), 1);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(fake.call_count(CallPurpose::RenderSettings), recorded);
+    assert_eq!(handle.state(), PluginState::Active);
     Ok(())
 }
 
@@ -545,21 +556,39 @@ async fn node_status_requires_active_action_and_permitted_label() -> Result<(), 
 async fn deactivate_runs_under_separate_budget_and_fault_drops_store() -> Result<(), Box<dyn Error>>
 {
     let config = HostConfig::new(tokio::runtime::Handle::current())
+        .with_max_live_stores(1)
+        .with_max_call_fuel(u64::MAX)
         .with_general_timeout(Duration::from_secs(5))
         .with_deactivation_timeout(Duration::from_millis(100));
     let host = PluginHost::new(config)?;
     let fake = Arc::new(FakeHost::new());
     fake.set_config_json("{\"deactivateTrap\":true}");
-    let handle = load_package(&host, limits_package(), fake).await?;
+    let handle = load_package(&host, limits_package(), fake.clone()).await?;
     let started = Instant::now();
     host.unload(handle.id()).await?;
     assert!(started.elapsed() < Duration::from_secs(1));
     assert_eq!(handle.state(), PluginState::Disabled);
+    assert_eq!(fake.call_count(CallPurpose::Deactivate), 1);
     assert!(host.active(handle.id()).is_none());
+    assert!(host.list().is_empty());
     assert_eq!(
         error_code(handle.render_settings(CancellationToken::new()).await),
         PluginErrorCode::StaleHandle
     );
+
+    let hanging = package(
+        SETTINGS_MANIFEST,
+        &wat::interactive_deactivate_hang()?,
+        &[("en", SETTINGS_LOCALE_EN)],
+    );
+    let hanging = load_package(&host, hanging, Arc::new(FakeHost::new())).await?;
+    let started = Instant::now();
+    host.unload(hanging.id()).await?;
+    assert!(started.elapsed() < Duration::from_secs(1));
+    assert_eq!(hanging.state(), PluginState::Disabled);
+
+    let healthy = load_package(&host, settings_package(), Arc::new(FakeHost::new())).await?;
+    assert_eq!(healthy.state(), PluginState::Active);
     Ok(())
 }
 
@@ -631,8 +660,15 @@ async fn provider_bind_generate_resume_cancel_price_balance_round_trip()
             CancellationToken::new(),
         )
         .await?;
-    assert!(catalog.descriptor_json().contains("example"));
-    assert!(!catalog.model_schemas_json().is_empty());
+    assert_eq!(
+        catalog.descriptor_json(),
+        r#"{"provider":"example","models":[{"id":"example-image","mediaType":"image"},{"id":"example-video","mediaType":"video"}]}"#
+    );
+    assert_eq!(
+        catalog.model_schemas_json(),
+        r#"{"example-image":{"prompt":{"type":"string"}},"example-video":{"prompt":{"type":"string"}}}"#
+    );
+    assert!(catalog.legacy_mappings().is_empty());
     let submission = provider
         .generate(
             ProviderGenerateRequest::new(
@@ -651,18 +687,23 @@ async fn provider_bind_generate_resume_cancel_price_balance_round_trip()
             return Err(std::io::Error::other("expected a pending submission").into());
         }
     };
-    assert_eq!(task.remote_id(), Some("remote-123"));
+    assert_eq!(task.remote_id(), Some("task-1"));
+    assert_eq!(task.extra_json(), "{}");
     let waiting = provider
         .resume(task.clone(), CancellationToken::new())
         .await?;
-    assert!(matches!(waiting, ProviderPoll::Waiting(_)));
+    assert_eq!(waiting, ProviderPoll::Waiting(None));
     let completed = provider
         .resume(task.clone(), CancellationToken::new())
         .await?;
     match completed {
         ProviderPoll::Completed(artifacts) => {
+            let expected = ProviderArtifact::Inline {
+                media_type: PluginMediaType::Image,
+                bytes: b"fixture-bytes".to_vec(),
+            };
             assert_eq!(artifacts.len(), 1);
-            assert!(matches!(artifacts[0], ProviderArtifact::Inline { .. }));
+            assert_eq!(artifacts.first(), Some(&expected));
         }
         other => {
             return Err(
@@ -678,9 +719,15 @@ async fn provider_bind_generate_resume_cancel_price_balance_round_trip()
             CancellationToken::new(),
         )
         .await?;
-    assert!(price.is_some());
+    assert_eq!(
+        price.as_deref(),
+        Some(r#"{"amount":"1.00","currency":"USD"}"#)
+    );
     let balance = provider.balance(CancellationToken::new()).await?;
-    assert!(balance.is_some());
+    assert_eq!(
+        balance.as_deref(),
+        Some(r#"{"amount":"10.00","currency":"USD"}"#)
+    );
     Ok(())
 }
 

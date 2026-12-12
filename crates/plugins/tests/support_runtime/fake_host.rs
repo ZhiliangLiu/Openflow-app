@@ -1,5 +1,6 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Mutex, MutexGuard};
+use std::time::Duration;
 
 use plugins::{
     CallContext, CallPurpose, ConfigSnapshot, HostFuture, HostServices, NodeBinding, NodeInput,
@@ -17,6 +18,7 @@ pub struct FakeHost {
 #[allow(dead_code)]
 pub enum HttpOutcome {
     Response(PluginHttpResponse),
+    Slow(Duration),
     Pending,
     Fail(PluginError),
 }
@@ -116,6 +118,23 @@ impl HostServices for FakeHost {
         let outcome = lock(&self.http).pop_front();
         match outcome {
             Some(HttpOutcome::Response(response)) => Box::pin(async move { Ok(response) }),
+            Some(HttpOutcome::Slow(delay)) => {
+                let cancel = call.cancellation().clone();
+                let deadline = call.deadline();
+                Box::pin(async move {
+                    tokio::select! {
+                        () = cancel.cancelled() => {
+                            Err(PluginError::new(PluginErrorCode::Cancelled))
+                        }
+                        () = tokio::time::sleep_until(deadline.into()) => {
+                            Err(PluginError::new(PluginErrorCode::Timeout))
+                        }
+                        () = tokio::time::sleep(delay) => {
+                            Ok(PluginHttpResponse::new(200, Vec::new(), Vec::new()))
+                        }
+                    }
+                })
+            }
             Some(HttpOutcome::Fail(error)) => Box::pin(async move { Err(error) }),
             Some(HttpOutcome::Pending) | None => {
                 let cancel = call.cancellation().clone();

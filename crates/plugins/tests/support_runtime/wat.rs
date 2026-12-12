@@ -63,6 +63,10 @@ pub fn interactive_invalid_settings() -> Result<Vec<u8>, Box<dyn Error>> {
     interactive_component(OK_RESULT, "", INVALID_RENDER, "", OK_RESULT)
 }
 
+pub fn interactive_deactivate_hang() -> Result<Vec<u8>, Box<dyn Error>> {
+    interactive_component(OK_RESULT, "(loop (br 0))", INVALID_RENDER, "", OK_RESULT)
+}
+
 pub fn interactive_bad_status_label() -> Result<Vec<u8>, Box<dyn Error>> {
     interactive_component(
         OK_RESULT,
