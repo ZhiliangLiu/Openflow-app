@@ -413,11 +413,15 @@ pub(crate) fn show_legacy_migration_dialog(
 ) {
     let handle = app_state.read(cx).handle().clone();
     let source = inspection.directory().to_path_buf();
-    let body = t!(
-        "projects.legacy.body",
-        canvases = inspection.canvas_count().to_string()
-    )
-    .into_owned();
+    let body = if inspection.scan_incomplete() {
+        t!("projects.legacy.body_incomplete").into_owned()
+    } else {
+        t!(
+            "projects.legacy.body",
+            canvases = inspection.canvas_count().to_string()
+        )
+        .into_owned()
+    };
     window.open_app_dialog(cx, move |_, _cx| {
         let app_state = app_state.clone();
         let handle = handle.clone();
@@ -506,24 +510,36 @@ pub(crate) fn show_legacy_migration_result_dialog(
     let handle = app_state.read(cx).handle().clone();
     let validation = outcome.validation();
     let clean = validation.is_clean();
-    let body = if clean {
-        t!("projects.legacy.result_clean").into_owned()
-    } else {
+    let has_omissions = validation.has_omissions();
+    let diagnostics = validation.diagnostics().to_vec();
+    let unresolved_media = validation.unresolved_media().to_vec();
+    let omissions = validation.omissions().to_vec();
+    let body = if !clean {
         t!(
             "projects.legacy.result_incomplete",
-            diagnostics = validation.diagnostics().len().to_string(),
-            media = validation.unresolved_media().len().to_string()
+            diagnostics = diagnostics.len().to_string(),
+            media = unresolved_media.len().to_string()
         )
         .into_owned()
+    } else if has_omissions {
+        t!(
+            "projects.legacy.result_omissions",
+            omissions = omissions.len().to_string()
+        )
+        .into_owned()
+    } else {
+        t!("projects.legacy.result_clean").into_owned()
     };
     let adoptions = outcome.adoptions().to_vec();
     let report = outcome.report().map(report_excerpt).unwrap_or_default();
+    let finish_outcome = outcome.clone();
+    let confirm_omissions = has_omissions;
     let caption_size = cx.global::<AppTheme>().style.default_size;
     window.open_app_dialog(cx, move |_, cx| {
         let handle = handle.clone();
         let report = report.clone();
         let adoptions = adoptions.clone();
-        let finish_adoptions = adoptions.clone();
+        let finish_outcome = finish_outcome.clone();
         AppDialog::new("project-legacy-migration-result")
             .variant(DialogVariant::Confirm)
             .size(DialogSize::Medium)
@@ -536,6 +552,77 @@ pub(crate) fn show_legacy_migration_result_dialog(
                     caption_size,
                     cx,
                 ))
+            }))
+            .child(v_flex().gap_1().when(!diagnostics.is_empty(), |section| {
+                section
+                    .child(typography(
+                        Label::new(t!("projects.legacy.issues_title").into_owned())
+                            .id("migration-issues-title"),
+                        TypographyRole::Caption,
+                        caption_size,
+                        cx,
+                    ))
+                    .children(diagnostics.iter().map(|diagnostic| {
+                        typography(
+                            Label::new(migration_issue_line(diagnostic)).id(SharedString::from(
+                                format!(
+                                    "migration-issue-{}-{}",
+                                    diagnostic.path(),
+                                    diagnostic.code()
+                                ),
+                            )),
+                            TypographyRole::Caption,
+                            caption_size,
+                            cx,
+                        )
+                    }))
+            }))
+            .child(
+                v_flex()
+                    .gap_1()
+                    .when(!unresolved_media.is_empty(), |section| {
+                        section
+                            .child(typography(
+                                Label::new(t!("projects.legacy.media_title").into_owned())
+                                    .id("migration-media-title"),
+                                TypographyRole::Caption,
+                                caption_size,
+                                cx,
+                            ))
+                            .children(unresolved_media.iter().map(|media| {
+                                typography(
+                                    Label::new(media.clone())
+                                        .id(SharedString::from(format!("migration-media-{media}"))),
+                                    TypographyRole::Caption,
+                                    caption_size,
+                                    cx,
+                                )
+                            }))
+                    }),
+            )
+            .child(v_flex().gap_1().when(has_omissions, |section| {
+                section
+                    .child(typography(
+                        Label::new(t!("projects.legacy.omissions_title").into_owned())
+                            .id("migration-omissions-title"),
+                        TypographyRole::Caption,
+                        caption_size,
+                        cx,
+                    ))
+                    .children(omissions.iter().map(|omission| {
+                        typography(
+                            Label::new(migration_issue_line(omission)).id(SharedString::from(
+                                format!(
+                                    "migration-omission-{}-{}",
+                                    omission.path(),
+                                    omission.code()
+                                ),
+                            )),
+                            TypographyRole::Caption,
+                            caption_size,
+                            cx,
+                        )
+                    }))
             }))
             .child(v_flex().gap_1().when(!adoptions.is_empty(), |section| {
                 section
@@ -569,15 +656,22 @@ pub(crate) fn show_legacy_migration_result_dialog(
             .actions(
                 DialogActions::new()
                     .cancel(t!("projects.legacy.keep_editing"))
-                    .primary(t!("projects.legacy.finish"))
+                    .primary(if has_omissions && clean {
+                        t!("projects.legacy.finish_with_issues")
+                    } else {
+                        t!("projects.legacy.finish")
+                    })
                     .primary_disabled(!clean),
             )
             .on_confirm(move |_, window, cx| {
                 window.close_dialog(cx);
                 let handle = handle.clone();
-                let adoptions = finish_adoptions.clone();
+                let outcome = finish_outcome.clone();
                 let task = cx.spawn(async move |cx| {
-                    if let Err(error) = handle.complete_legacy_migration(adoptions).await {
+                    if let Err(error) = handle
+                        .complete_legacy_migration(&outcome, confirm_omissions)
+                        .await
+                    {
                         cx.update(|cx| ErrorCenter::report("projects.migration", error, cx));
                     }
                 });
@@ -585,6 +679,15 @@ pub(crate) fn show_legacy_migration_result_dialog(
                 false
             })
     });
+}
+
+fn migration_issue_line(diagnostic: &app::LegacyMigrationDiagnostic) -> SharedString {
+    let message = crate::i18n::localize_code(diagnostic.code(), &serde_json::Map::new());
+    if diagnostic.path().is_empty() {
+        message.into()
+    } else {
+        format!("{}: {}", diagnostic.path(), message).into()
+    }
 }
 
 fn report_excerpt(report: &str) -> String {

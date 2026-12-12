@@ -433,7 +433,7 @@ async fn migration_replays_reads_imports_writes_and_checkpoints_without_touching
             }),
         ),
         sse_text_response(
-            "Migrated 1 canvas, 1 entity, 2 generation nodes, 1 doc and 2 media files. The edge from text-node to image-node had no recoverable data meaning and is reported for the user.\n\n```json\n{\"adoptedOutputs\":[{\"node\":\"rainy-night-inn\",\"source\":\"media/imports/adopted.png\",\"kind\":\"media\"},{\"node\":\"scene-01\",\"source\":\"media/imports/opening.md\",\"kind\":\"text\"}]}\n```\n",
+            "Migrated 1 canvas from `legacy/Canvas.json`, 1 entity, 2 generation nodes, 1 doc and 2 media files. The edge from text-node to image-node had no recoverable data meaning and is reported for the user.\n\n```json\n{\"adoptedOutputs\":[{\"node\":\"rainy-night-inn\",\"source\":\"media/imports/adopted.png\",\"kind\":\"media\"},{\"node\":\"scene-01\",\"source\":\"media/imports/opening.md\",\"kind\":\"text\"}]}\n```\n",
         ),
     ]);
     let (_app, handle) = common::start_app(&temp).await;
@@ -545,7 +545,7 @@ async fn migration_replays_reads_imports_writes_and_checkpoints_without_touching
     );
 
     let commit = handle
-        .complete_legacy_migration(outcome.adoptions().to_vec())
+        .complete_legacy_migration(&outcome, false)
         .await
         .expect("complete migration");
     assert!(commit.is_some(), "a manual migration checkpoint is created");
@@ -759,4 +759,160 @@ async fn strict_open_refuses_legacy_markers_without_writing() {
         .await
         .expect("valid canvas still opens");
     app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn migration_requires_a_text_model_before_creating_the_target() {
+    let temp = TempDir::new().expect("temp");
+    let source = temp.path().join("legacy-project");
+    let target = temp.path().join("migrated-project");
+    copy_directory(&fixture_root(), &source);
+    std::fs::create_dir_all(&target).expect("target directory");
+    let (_app, handle) = common::start_app(&temp).await;
+    match handle.start_legacy_migration(&source, &target).await {
+        Ok(_) => panic!("a migration without a configured model must be rejected"),
+        Err(error) => assert_eq!(error.code().as_str(), "app.model_unavailable"),
+    }
+    assert_eq!(
+        std::fs::read_dir(&target)
+            .expect("target directory")
+            .count(),
+        0,
+        "the target project must not be created before a model is available"
+    );
+    assert!(
+        handle.subscribe().0.project().is_none(),
+        "no project may be created or switched to"
+    );
+}
+
+#[tokio::test]
+async fn migration_report_without_canvas_paths_requires_explicit_confirmation() {
+    let temp = TempDir::new().expect("temp");
+    let source = temp.path().join("legacy-project");
+    let target = temp.path().join("migrated-project");
+    copy_directory(&fixture_root(), &source);
+    std::fs::create_dir_all(&target).expect("target directory");
+    let server = FakeProviderServer::start(vec![sse_text_response(
+        "The migration stopped without a usable report.\n\n```json\n{\"adoptedOutputs\":[{\"node\":\"scene-01\"\n```\n",
+    )]);
+    let (_app, handle) = common::start_app(&temp).await;
+    configure_provider(&handle, &server.base_url).await;
+    let migration = handle
+        .start_legacy_migration(&source, &target)
+        .await
+        .expect("start migration");
+    let (_project, _session, task) = migration.into_parts();
+    let outcome = tokio::time::timeout(std::time::Duration::from_secs(30), task.result())
+        .await
+        .expect("migration outcome timeout")
+        .expect("migration outcome");
+    assert_eq!(outcome.run(), &RunOutcome::Completed);
+    let validation = outcome.validation();
+    assert!(
+        validation.is_clean(),
+        "no blocking diagnostics are expected: {:?}",
+        validation.diagnostics()
+    );
+    assert!(
+        validation
+            .omissions()
+            .iter()
+            .any(|omission| omission.code() == "app.migration_report_invalid"),
+        "a malformed adoption block must be reported"
+    );
+    assert!(
+        validation
+            .omissions()
+            .iter()
+            .any(|omission| omission.code() == "app.migration_no_output"),
+        "a turn that writes no project files must be reported"
+    );
+    assert!(
+        validation.omissions().iter().any(|omission| omission.code()
+            == "app.migration_canvas_unreported"
+            && omission.path() == "Canvas.json"),
+        "an unreported legacy canvas must be listed"
+    );
+    match handle.complete_legacy_migration(&outcome, false).await {
+        Ok(_) => panic!("omissions must not be confirmed implicitly"),
+        Err(error) => assert_eq!(error.code().as_str(), "app.migration_omissions_unconfirmed"),
+    }
+    handle
+        .complete_legacy_migration(&outcome, true)
+        .await
+        .expect("explicit confirmation completes the migration");
+}
+
+#[tokio::test]
+async fn migration_completion_rejects_a_different_active_project() {
+    let temp = TempDir::new().expect("temp");
+    let source = temp.path().join("legacy-project");
+    let target = temp.path().join("migrated-project");
+    copy_directory(&fixture_root(), &source);
+    std::fs::create_dir_all(&target).expect("target directory");
+    let server = FakeProviderServer::start(vec![sse_text_response(
+        "Migrated 1 canvas from `legacy/Canvas.json`.",
+    )]);
+    let (_app, handle) = common::start_app(&temp).await;
+    configure_provider(&handle, &server.base_url).await;
+    let migration = handle
+        .start_legacy_migration(&source, &target)
+        .await
+        .expect("start migration");
+    let (_project, _session, task) = migration.into_parts();
+    let outcome = tokio::time::timeout(std::time::Duration::from_secs(30), task.result())
+        .await
+        .expect("migration outcome timeout")
+        .expect("migration outcome");
+    common::create_semantic_project(&handle, &temp, "other-project").await;
+    match handle.complete_legacy_migration(&outcome, true).await {
+        Ok(_) => panic!("the migration must not complete in another project"),
+        Err(error) => assert_eq!(error.code().as_str(), "app.migration_target_changed"),
+    }
+}
+
+#[tokio::test]
+async fn legacy_migration_validation_surfaces_unparseable_canvas_sources() {
+    let temp = TempDir::new().expect("temp");
+    let (_app, handle) = common::start_app(&temp).await;
+    let (_project, directory) = common::create_semantic_project(&handle, &temp, "project").await;
+    std::fs::write(directory.join("canvases/main.json"), b"not json").expect("invalid canvas");
+    let validation = handle
+        .legacy_migration_validation(&[])
+        .await
+        .expect("migration validation");
+    assert!(
+        validation
+            .diagnostics()
+            .iter()
+            .any(
+                |diagnostic| diagnostic.code() == "app.migration_source_invalid"
+                    && diagnostic.path() == "canvases/main.json"
+            ),
+        "an unreadable canvas source must not be skipped silently: {:?}",
+        validation.diagnostics()
+    );
+}
+
+#[tokio::test]
+async fn legacy_canvas_after_long_nodes_is_offered_for_migration() {
+    let temp = TempDir::new().expect("temp");
+    let source = temp.path().join("legacy-long");
+    std::fs::create_dir_all(source.join("canvases")).expect("canvases");
+    let padding = "x".repeat(5000);
+    let canvas = format!(r#"{{"nodes":[{{"id":"n1","data":"{padding}"}}],"openflowCanvas":true}}"#);
+    std::fs::write(source.join("canvases/old.json"), canvas).expect("canvas");
+    let (_app, handle) = common::start_app(&temp).await;
+    let error = handle
+        .open_project(ProjectLocation::new(source.clone()))
+        .await
+        .expect_err("a legacy canvas with a late marker is refused");
+    assert_eq!(error.code().as_str(), "project_model.legacy_project");
+    let inspection = handle
+        .inspect_legacy_project(&source)
+        .await
+        .expect("inspect legacy")
+        .expect("a migration is offered");
+    assert_eq!(inspection.canvas_count(), 1);
 }
