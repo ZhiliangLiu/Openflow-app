@@ -765,9 +765,7 @@ fn validate_model_bindings(
         return Ok(());
     };
     let descriptor = provider.descriptor();
-    if descriptor.id != provider_id
-        || !descriptor.models.iter().any(|entry| entry.id == model)
-    {
+    if descriptor.id != provider_id || !descriptor.models.iter().any(|entry| entry.id == model) {
         return Err(app_error("project_model.model_unavailable"));
     }
     let Some(schema) = provider.parameter_schema(&model) else {

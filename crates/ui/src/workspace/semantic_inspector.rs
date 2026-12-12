@@ -1132,7 +1132,10 @@ impl SemanticInspector {
     fn toggle_pose_studio(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         if self.pose_studio_open {
             if let Some(panel) = self.pose_studio.clone() {
-                panel.update(cx, |panel, cx| panel.shutdown(cx));
+                panel.update(cx, |panel, cx| {
+                    panel.shutdown(cx);
+                    cx.notify();
+                });
             }
             self.pose_studio_open = false;
             cx.notify();
@@ -1155,11 +1158,7 @@ impl SemanticInspector {
             self.pose_studio = Some(panel);
             self.pose_studio_target = Some(address);
         } else if let Some(panel) = self.pose_studio.clone() {
-            panel.update(cx, |panel, cx| {
-                if panel.state.latest_render().is_none() {
-                    panel.request_preview(app::PreviewQuality::Final, cx);
-                }
-            });
+            panel.update(cx, |panel, cx| panel.resume_preview(cx));
         }
         self.pose_studio_open = true;
         cx.notify();

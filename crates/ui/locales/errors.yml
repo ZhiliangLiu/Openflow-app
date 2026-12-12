@@ -320,3 +320,6 @@ error.app.migration_incomplete:
 error.app.migration_adoption_invalid:
   en: 'An adopted output does not map to an existing generation node or imported file.'
   zh-CN: '一个采纳的输出没有对应到现有的生成节点或已导入的文件。'
+error.scene.invalid_image:
+  en: 'The pose image could not be prepared.'
+  zh-CN: '无法准备姿态图片。'

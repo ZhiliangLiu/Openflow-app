@@ -630,6 +630,13 @@ impl PoseStudioPanel {
         }
     }
 
+    pub fn resume_preview(&mut self, cx: &mut Context<Self>) {
+        if self.state.latest_render().is_none() {
+            self.request_preview(PreviewQuality::Final, cx);
+        }
+        cx.notify();
+    }
+
     pub fn target_node(&self) -> &SymbolId {
         &self.target_node
     }
@@ -822,7 +829,7 @@ impl PoseStudioPanel {
         }
     }
 
-    pub(crate) fn request_preview(&mut self, quality: PreviewQuality, cx: &mut Context<Self>) {
+    fn request_preview(&mut self, quality: PreviewQuality, cx: &mut Context<Self>) {
         if self.preview_in_flight {
             self.queued_preview = Some(match (self.queued_preview, quality) {
                 (Some(PreviewQuality::Final), _) | (_, PreviewQuality::Final) => {

@@ -8,9 +8,7 @@ use app::{
     ProjectTransaction, SemanticInputBindingRequest, SymbolId, WorkspacePath,
 };
 #[cfg(feature = "test-support")]
-use app::{
-    PlatformPorts, PoseExportGate, ProjectLocation, test_support::ScriptedMediaProvider,
-};
+use app::{PlatformPorts, PoseExportGate, ProjectLocation, test_support::ScriptedMediaProvider};
 #[cfg(feature = "test-support")]
 use providers::{
     InputRoleSpec, MediaType, ModelParameterSchema, ProviderDescriptor, ProviderModel,
@@ -732,7 +730,7 @@ async fn pose_adoption_undoes_assets_and_binding_in_one_step() {
     let node_xml = String::from_utf8(read_bytes(&handle, &path("nodes/shot.xml")).await)
         .expect("node xml text");
     assert!(!node_xml.contains("control-pose"));
-    assert!(node_xml.contains("paint a doorway"));
+    assert!(node_xml.contains("stand in a corridor"));
 
     app.shutdown().await.expect("shutdown");
 }
