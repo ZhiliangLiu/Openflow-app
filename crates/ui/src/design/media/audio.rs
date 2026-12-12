@@ -21,12 +21,12 @@ use super::playback::{
     PlaybackAlert, PlaybackAlertTone, PlaybackKind, PlaybackRecovery, PlaybackRuntime,
     PlaybackSource, PlaybackState, rate_label, rate_step, seek_target,
 };
+use super::video::{TRANSPORT_CONTROL_SIZE, transport_timecode};
 use super::waveform::Waveform;
 use crate::design::icons::{Concept, concept};
 use crate::design::{
     FloatingToolbar, InlineAlert, StatusTone, action_button, icon_button, typography,
 };
-use crate::format;
 use crate::motion::{MotionChannel, MotionDuration, MotionEasing, transition_policy};
 
 type Handler = dyn Fn(&mut Window, &mut App);
@@ -451,15 +451,7 @@ impl AudioPlayer {
         let size = theme.style.default_size;
         let playing = self.snapshot.status == PlaybackStatus::Playing;
         let position = self.snapshot.position;
-        let time: SharedString = match self.duration() {
-            Some(duration) => format!(
-                "{} / {}",
-                format::media_duration(position),
-                format::media_duration(duration)
-            )
-            .into(),
-            None => format::media_duration(position).into(),
-        };
+        let time = transport_timecode(position, self.duration());
         let play_label: SharedString = if playing {
             t!("media.player.pause").into_owned().into()
         } else {
@@ -476,9 +468,12 @@ impl AudioPlayer {
             true,
             cx,
         )
+        .with_size(TRANSPORT_CONTROL_SIZE)
+        .flex_shrink_0()
         .on_click(cx.listener(|this, _, _, cx| this.toggle_play(cx)));
         let time_label = typography(div(), TypographyRole::Metadata, size, cx)
             .text_color(theme.colors.text.secondary)
+            .whitespace_nowrap()
             .flex_shrink_0()
             .child(time);
         let looping = self.snapshot.looping;
@@ -489,6 +484,8 @@ impl AudioPlayer {
             true,
             cx,
         )
+        .with_size(TRANSPORT_CONTROL_SIZE)
+        .flex_shrink_0()
         .text_color(if looping {
             theme.colors.accent.default
         } else {
@@ -512,22 +509,44 @@ impl AudioPlayer {
             true,
             cx,
         )
+        .with_size(TRANSPORT_CONTROL_SIZE)
+        .flex_shrink_0()
         .on_click(cx.listener(|this, _, _, cx| this.toggle_mute(cx)));
         let rate_text: SharedString =
             t!("media.player.rate", rate = rate_label(self.snapshot.rate))
                 .into_owned()
                 .into();
         let rate_button = action_button(child_id(&self.id, "rate"), true, cx)
+            .with_size(TRANSPORT_CONTROL_SIZE)
+            .flex_shrink_0()
             .ghost()
             .label(rate_text)
             .tooltip(t!("media.player.speed").into_owned())
             .on_click(cx.listener(|this, _, _, cx| this.cycle_rate(cx)));
-        FloatingToolbar::new(child_id(&self.id, "toolbar"))
+        let leading = div()
+            .flex()
+            .items_center()
+            .flex_shrink_0()
+            .gap(theme.style.space.control_gap)
             .child(play)
-            .child(time_label)
+            .child(time_label);
+        let trailing = div()
+            .flex()
+            .items_center()
+            .flex_shrink_0()
+            .gap(theme.style.space.control_gap)
             .child(loop_button)
             .child(mute_button)
-            .child(rate_button)
+            .child(rate_button);
+        FloatingToolbar::new(child_id(&self.id, "toolbar"))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(theme.style.space.section_gap)
+                    .child(leading)
+                    .child(trailing),
+            )
             .into_any_element()
     }
 }
@@ -788,15 +807,7 @@ impl Render for MiniPlayer {
         } else {
             theme.style.motion.distance_medium * (1. - progress)
         };
-        let time: SharedString = match duration {
-            Some(duration) => format!(
-                "{} / {}",
-                format::media_duration(position),
-                format::media_duration(duration)
-            )
-            .into(),
-            None => format::media_duration(position).into(),
-        };
+        let time = transport_timecode(position, duration);
         let play_label: SharedString = if playing {
             t!("media.player.pause").into_owned().into()
         } else {

@@ -34,11 +34,40 @@ use crate::format;
 use crate::motion::{self, MotionChannel, MotionDuration, MotionEasing};
 
 const CONTROLS_INSET: f32 = 16.;
-const TIMELINE_WIDTH: f32 = 180.;
+pub(crate) const TRANSPORT_CONTROL_SIZE: ControlSize = ControlSize::Small;
+pub(crate) const TIMELINE_THUMB_RADIUS: f32 = 8.;
+const TIMELINE_TRACK_WIDTH: f32 = 180.;
+const TIMELINE_WIDTH: f32 = TIMELINE_TRACK_WIDTH + TIMELINE_THUMB_RADIUS * 2.;
 const ALERT_WIDTH: f32 = 420.;
 const PLACEHOLDER_ICON: f32 = 32.;
 
 type Handler = dyn Fn(&mut Window, &mut App);
+
+fn timeline_thumb_span(track_width: f32, fraction: f32) -> (f32, f32) {
+    if !track_width.is_finite() || track_width <= 0. {
+        return (0., 0.);
+    }
+    let radius = TIMELINE_THUMB_RADIUS.min(track_width / 2.);
+    let fraction = if fraction.is_finite() {
+        fraction.clamp(0., 1.)
+    } else {
+        0.
+    };
+    let center = radius + fraction * (track_width - radius * 2.);
+    (center - radius, center + radius)
+}
+
+pub(crate) fn transport_timecode(position: Duration, duration: Option<Duration>) -> SharedString {
+    match duration {
+        Some(duration) => format!(
+            "{} / {}",
+            format::media_duration(position),
+            format::media_duration(duration)
+        )
+        .into(),
+        None => format::media_duration(position).into(),
+    }
+}
 
 struct Scrub {
     restore: PlaybackSnapshot,
@@ -990,15 +1019,7 @@ impl VideoPlayer {
             .as_ref()
             .map(|scrub| scrub.target)
             .unwrap_or(self.snapshot.position);
-        let time: SharedString = match duration {
-            Some(duration) => format!(
-                "{} / {}",
-                format::media_duration(position),
-                format::media_duration(duration)
-            )
-            .into(),
-            None => format::media_duration(position).into(),
-        };
+        let time = transport_timecode(position, duration);
         let play_id = child_id(&self.id, "play");
         let loop_id = child_id(&self.id, "loop");
         let mute_id = child_id(&self.id, "mute");
@@ -1020,12 +1041,19 @@ impl VideoPlayer {
             true,
             cx,
         )
+        .with_size(TRANSPORT_CONTROL_SIZE)
+        .flex_shrink_0()
         .on_click(cx.listener(|this, _, _, cx| this.toggle_play(cx)));
         let timeline_label: SharedString = t!("media.player.timeline").into_owned().into();
         let slider = Slider::new(&self.slider)
             .accessibility_label(timeline_label)
-            .w(px(TIMELINE_WIDTH))
+            .w(px(TIMELINE_TRACK_WIDTH))
             .flex_shrink_0();
+        let track = div()
+            .flex_shrink_0()
+            .w(px(TIMELINE_WIDTH))
+            .px(px(TIMELINE_THUMB_RADIUS))
+            .child(slider);
         let looping = self.snapshot.looping;
         let loop_button = icon_button(
             loop_id,
@@ -1034,6 +1062,8 @@ impl VideoPlayer {
             true,
             cx,
         )
+        .with_size(TRANSPORT_CONTROL_SIZE)
+        .flex_shrink_0()
         .text_color(if looping {
             theme.colors.accent.default
         } else {
@@ -1057,27 +1087,50 @@ impl VideoPlayer {
             true,
             cx,
         )
+        .with_size(TRANSPORT_CONTROL_SIZE)
+        .flex_shrink_0()
         .on_click(cx.listener(|this, _, _, cx| this.toggle_mute(cx)));
         let rate_text: SharedString =
             t!("media.player.rate", rate = rate_label(self.snapshot.rate))
                 .into_owned()
                 .into();
         let rate_button = action_button(rate_id, true, cx)
+            .with_size(TRANSPORT_CONTROL_SIZE)
+            .flex_shrink_0()
             .ghost()
             .label(rate_text)
             .tooltip(t!("media.player.speed").into_owned())
             .on_click(cx.listener(|this, _, _, cx| this.cycle_rate(cx)));
         let time_label = typography(div(), TypographyRole::Metadata, size, cx)
             .text_color(theme.colors.text.secondary)
+            .whitespace_nowrap()
             .flex_shrink_0()
             .child(time);
-        FloatingToolbar::new(bar_id)
+        let leading = div()
+            .flex()
+            .items_center()
+            .flex_shrink_0()
+            .gap(theme.style.space.control_gap)
             .child(play)
-            .child(time_label)
-            .child(slider)
+            .child(time_label);
+        let trailing = div()
+            .flex()
+            .items_center()
+            .flex_shrink_0()
+            .gap(theme.style.space.control_gap)
             .child(loop_button)
             .child(mute_button)
-            .child(rate_button)
+            .child(rate_button);
+        FloatingToolbar::new(bar_id)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(theme.style.space.section_gap)
+                    .child(leading)
+                    .child(track)
+                    .child(trailing),
+            )
             .into_any_element()
     }
 }
@@ -1705,5 +1758,40 @@ mod tests {
             player.update(cx, |player, cx| player.retry(window, cx));
         });
         assert!(retried.get());
+    }
+
+    #[test]
+    fn timeline_thumb_stays_inside_its_reserved_padding() {
+        let width = TIMELINE_TRACK_WIDTH;
+        let (start, end) = timeline_thumb_span(width, 0.);
+        assert!((start - 0.).abs() < 1e-4);
+        assert!((end - TIMELINE_THUMB_RADIUS * 2.).abs() < 1e-4);
+        let (start, end) = timeline_thumb_span(width, 1.);
+        assert!((start - (width - TIMELINE_THUMB_RADIUS * 2.)).abs() < 1e-4);
+        assert!((end - width).abs() < 1e-4);
+        for fraction in [0., 0.25, 0.5, 0.75, 1.] {
+            let (start, end) = timeline_thumb_span(width, fraction);
+            assert!(start >= 0.);
+            assert!(end <= width);
+        }
+        assert_eq!(timeline_thumb_span(f32::NAN, 0.5), (0., 0.));
+        assert_eq!(timeline_thumb_span(0., 0.5), (0., 0.));
+        assert_eq!(timeline_thumb_span(10., 0.5), (0., 10.));
+    }
+
+    #[test]
+    fn timecode_pairs_position_and_duration_without_wrapping() {
+        let position = Duration::new(3, 0);
+        let duration = Duration::new(10, 0);
+        let time = transport_timecode(position, Some(duration));
+        let (left, right) = time
+            .split_once(" / ")
+            .unwrap_or_else(|| (time.as_ref(), ""));
+        assert_eq!(left, format::media_duration(position));
+        assert_eq!(right, format::media_duration(duration));
+        assert_eq!(
+            transport_timecode(position, None).to_string(),
+            format::media_duration(position)
+        );
     }
 }

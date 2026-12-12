@@ -4,13 +4,13 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::base::motion::{Spring, spring};
-use gpui::component::{h_flex, v_flex};
+use gpui::component::{Size as ControlSize, h_flex, v_flex};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, Bounds, Context, ElementId, FocusHandle, InteractiveElement as _, IntoElement,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Point,
     RenderOnce, Role, ScrollEvent, SharedString, Size, StatefulInteractiveElement as _,
-    Styled as _, Window, div, px,
+    Styled as _, Window, div, px, relative,
 };
 use rust_i18n::t;
 use theme::{AppTheme, Elevation, FocusRingPlacement, TypographyRole};
@@ -19,10 +19,16 @@ use super::cache::{ImageMetadata, ThumbnailPresentation};
 use super::frame::{MediaFit, MediaFrame, MediaItem};
 use crate::design::{InlineAlert, StatusTone, typography};
 use crate::format;
-use crate::motion::{self, MotionSpring};
+use crate::motion::{self, MotionChannel, MotionDuration, MotionEasing, MotionSpring};
 
 const DIVIDER_WIDTH: f32 = 2.;
+const DIVIDER_OUTLINE_WIDTH: f32 = 6.;
 const HANDLE_SIZE: f32 = 24.;
+const HANDLE_HIT_SIZE: f32 = 48.;
+const HANDLE_GROWTH: f32 = 6.;
+const BADGE_FADE_RATIO: f32 = 0.18;
+const BADGE_MAX_FRACTION: f32 = 0.4;
+const BADGE_GAP_FRACTION: f32 = 0.06;
 const RATIO_STEP: f32 = 0.05;
 const MIN_MANUAL_ZOOM: f32 = 0.25;
 const MAX_MANUAL_ZOOM: f32 = 8.;
@@ -68,6 +74,7 @@ pub struct CompareState {
     multiplier: f32,
     offset: Point<f32>,
     dragging: bool,
+    hovered: bool,
     before_viewport: Option<Bounds<Pixels>>,
     after_viewport: Option<Bounds<Pixels>>,
 }
@@ -81,6 +88,7 @@ impl CompareState {
             multiplier: 1.,
             offset: Point::default(),
             dragging: false,
+            hovered: false,
             before_viewport: None,
             after_viewport: None,
         }
@@ -129,6 +137,14 @@ impl CompareState {
 
     pub(crate) fn is_dragging(&self) -> bool {
         self.dragging
+    }
+
+    fn set_hovered(&mut self, hovered: bool, cx: &mut Context<Self>) {
+        if self.hovered == hovered {
+            return;
+        }
+        self.hovered = hovered;
+        cx.notify();
     }
 
     pub fn reset(&mut self, cx: &mut Context<Self>) {
@@ -423,6 +439,31 @@ fn ratio_from_pointer(x: f32, origin_x: f32, width: f32) -> Option<f32> {
     Some(clamped_ratio((x - origin_x) / width))
 }
 
+fn badge_visibility(ratio: f32, before: bool) -> f32 {
+    let ratio = clamped_ratio(ratio);
+    let visibility = if before { ratio } else { 1. - ratio };
+    (visibility / BADGE_FADE_RATIO).clamp(0., 1.)
+}
+
+fn badge_max_fraction(ratio: f32, before: bool) -> f32 {
+    let ratio = clamped_ratio(ratio);
+    let visibility = if before { ratio } else { 1. - ratio };
+    (visibility - BADGE_GAP_FRACTION).clamp(0., BADGE_MAX_FRACTION)
+}
+
+fn badge_left(viewport: Size<f32>, plane: PlaneRect, gap: f32) -> f32 {
+    (plane.origin.x + gap).clamp(gap, (viewport.width - gap).max(gap))
+}
+
+fn badge_right(viewport: Size<f32>, plane: PlaneRect, gap: f32) -> f32 {
+    (viewport.width - plane.origin.x - plane.size.width + gap)
+        .clamp(gap, (viewport.width - gap).max(gap))
+}
+
+fn badge_top(viewport: Size<f32>, plane: PlaneRect, gap: f32) -> f32 {
+    (plane.origin.y + gap).clamp(gap, (viewport.height - gap).max(gap))
+}
+
 fn native_extent(
     item: &MediaItem,
     presentation: Option<&ThumbnailPresentation>,
@@ -496,18 +537,86 @@ fn plane_element(
         .into_any_element()
 }
 
-fn caption(label: SharedString, theme: &AppTheme, cx: &App) -> AnyElement {
-    typography(div(), TypographyRole::Caption, theme.style.default_size, cx)
-        .text_color(theme.colors.text.secondary)
-        .child(label)
+fn badge(
+    id: ElementId,
+    role_key: &'static str,
+    item: &MediaItem,
+    theme: &AppTheme,
+    cx: &App,
+) -> AnyElement {
+    let label: SharedString = t!(
+        "media.viewer.compare_badge",
+        role = t!(role_key),
+        name = item.label()
+    )
+    .into_owned()
+    .into();
+    div()
+        .id(id)
+        .min_w_0()
+        .max_w_full()
+        .flex()
+        .items_center()
+        .px(theme.style.space.control_padding_x)
+        .py(theme.style.space.control_gap)
+        .rounded(theme.style.radius.full)
+        .bg(theme.colors.surface.raised)
+        .border(theme.style.border.width)
+        .border_color(theme.colors.border.default)
+        .shadow(theme.shadow(Elevation::Control))
+        .child(
+            typography(
+                div().min_w_0().truncate(),
+                TypographyRole::Caption,
+                theme.style.default_size,
+                cx,
+            )
+            .text_color(theme.colors.text.primary)
+            .child(label),
+        )
         .into_any_element()
+}
+
+fn badge_layer(
+    id: ElementId,
+    viewport: Bounds<Pixels>,
+    plane: PlaneRect,
+    before: bool,
+    max_fraction: f32,
+    opacity: f32,
+    item: &MediaItem,
+    role_key: &'static str,
+    theme: &AppTheme,
+    cx: &App,
+) -> AnyElement {
+    let viewport_size = Size {
+        width: viewport.size.width.as_f32(),
+        height: viewport.size.height.as_f32(),
+    };
+    let gap = theme.style.space.control_gap.as_f32();
+    let top = badge_top(viewport_size, plane, gap);
+    let layer = div()
+        .absolute()
+        .top(px(top))
+        .max_w(relative(max_fraction))
+        .opacity(opacity)
+        .child(badge(id, role_key, item, theme, cx));
+    if before {
+        layer
+            .left(px(badge_left(viewport_size, plane, gap)))
+            .into_any_element()
+    } else {
+        layer
+            .right(px(badge_right(viewport_size, plane, gap)))
+            .into_any_element()
+    }
 }
 
 struct SidePane<'a> {
     id: ElementId,
     item: &'a MediaItem,
     presentation: Option<&'a ThumbnailPresentation>,
-    caption_key: &'static str,
+    badge_key: &'static str,
     viewport: Option<Bounds<Pixels>>,
     native: Size<f32>,
     before: bool,
@@ -573,12 +682,10 @@ impl RenderOnce for CompareView {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.global::<AppTheme>().clone();
         let scale = window.scale_factor();
-        let snapshot = self.state.read(cx).snapshot();
-        let size = theme.style.default_size;
-        let caption_height = theme
-            .style
-            .typography(TypographyRole::Caption, size)
-            .line_height;
+        let (snapshot, hovered, dragging) = {
+            let state = self.state.read(cx);
+            (state.snapshot(), state.hovered, state.dragging)
+        };
         let gap = theme.style.space.control_gap;
         let before_native = native_extent(&self.before, self.before_presentation.as_ref(), scale);
         let after_native = native_extent(&self.after, self.after_presentation.as_ref(), scale);
@@ -597,30 +704,11 @@ impl RenderOnce for CompareView {
                     .size_full()
                     .gap(gap)
                     .on_children_prepainted(move |bounds, window, cx| {
-                        let (Some(left), Some(right)) = (bounds.first(), bounds.get(1)) else {
+                        let (Some(before), Some(after)) = (bounds.first(), bounds.get(1)) else {
                             return;
                         };
-                        let caption_extent = caption_height + gap;
-                        let before = Bounds::new(
-                            Point {
-                                x: left.origin.x,
-                                y: left.origin.y + caption_extent,
-                            },
-                            Size {
-                                width: left.size.width,
-                                height: (left.size.height - caption_extent).max(px(0.)),
-                            },
-                        );
-                        let after = Bounds::new(
-                            Point {
-                                x: right.origin.x,
-                                y: right.origin.y + caption_extent,
-                            },
-                            Size {
-                                width: right.size.width,
-                                height: (right.size.height - caption_extent).max(px(0.)),
-                            },
-                        );
+                        let before = *before;
+                        let after = *after;
                         let observe = observe.clone();
                         window.defer(cx, move |_, cx| {
                             observe.update(cx, |state, cx| {
@@ -633,7 +721,7 @@ impl RenderOnce for CompareView {
                             id: pane_id(&self.id, "before"),
                             item: &self.before,
                             presentation: self.before_presentation.as_ref(),
-                            caption_key: "media.viewer.original",
+                            badge_key: "media.viewer.original",
                             viewport: snapshot.before_viewport,
                             native: before_native,
                             before: true,
@@ -648,7 +736,7 @@ impl RenderOnce for CompareView {
                             id: pane_id(&self.id, "after"),
                             item: &self.after,
                             presentation: self.after_presentation.as_ref(),
-                            caption_key: "media.viewer.result",
+                            badge_key: "media.viewer.result",
                             viewport: snapshot.after_viewport,
                             native: after_native,
                             before: false,
@@ -680,12 +768,37 @@ impl RenderOnce for CompareView {
                     )
                 };
                 let clip = clip_width(viewport_width, displayed_ratio);
-                let center = handle_center(clip, viewport_width, HANDLE_SIZE / 2.);
+                let center = handle_center(clip, viewport_width, HANDLE_HIT_SIZE / 2.);
                 let focus = self.state.read(cx).focus_handle();
                 let percent =
                     format::percentage((snapshot.ratio * 100.).round().clamp(0., 100.) as u32);
                 let handle_theme = theme.clone();
-                let active_theme = theme.clone();
+                let handle_growth = motion::transition(
+                    (self.id.clone(), "handle-growth"),
+                    if dragging {
+                        1.5
+                    } else if hovered {
+                        1.
+                    } else {
+                        0.
+                    },
+                    if window.is_window_active() && !cx.reduce_motion() {
+                        MotionDuration::Fast
+                    } else {
+                        MotionDuration::Instant
+                    },
+                    MotionEasing::Move,
+                    MotionChannel::Spatial,
+                    window,
+                    cx,
+                );
+                let handle_size = HANDLE_SIZE + HANDLE_GROWTH * handle_growth;
+                let handle_color = if dragging {
+                    theme.accent_pressed()
+                } else {
+                    theme.colors.accent.default
+                };
+                let hover_state = state.clone();
                 let drag_start = state.clone();
                 let drag_move = state.clone();
                 let drag_up = state.clone();
@@ -699,8 +812,8 @@ impl RenderOnce for CompareView {
                     .absolute()
                     .top_0()
                     .bottom_0()
-                    .left(px(center - HANDLE_SIZE / 2.))
-                    .w(px(HANDLE_SIZE))
+                    .left(px(center - HANDLE_HIT_SIZE / 2.))
+                    .w(px(HANDLE_HIT_SIZE))
                     .flex()
                     .items_center()
                     .justify_center()
@@ -718,6 +831,9 @@ impl RenderOnce for CompareView {
                             FocusRingPlacement::Outset,
                             handle_theme.colors.surface.raised,
                         ))
+                    })
+                    .on_hover(move |hovered, _, cx| {
+                        hover_state.update(cx, |state, cx| state.set_hovered(*hovered, cx));
                     })
                     .on_mouse_down(
                         MouseButton::Left,
@@ -769,13 +885,32 @@ impl RenderOnce for CompareView {
                     .child(
                         div()
                             .id(pane_id(&self.id, "handle"))
-                            .size(px(HANDLE_SIZE))
+                            .w(px(handle_size))
+                            .h(px(handle_size))
                             .rounded(theme.style.radius.full)
-                            .bg(theme.colors.surface.raised)
-                            .border(theme.style.border.width)
-                            .border_color(theme.colors.border.default)
-                            .shadow(theme.shadow(Elevation::Control))
-                            .active(move |style| style.bg(active_theme.colors.state.pressed)),
+                            .p(px(theme.style.border.width))
+                            .bg(theme.colors.surface.scrim.alpha(0.7))
+                            .shadow(theme.floating_shadow(Elevation::Popover))
+                            .child(
+                                div()
+                                    .size_full()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded(theme.style.radius.full)
+                                    .bg(handle_color)
+                                    .child(
+                                        typography(
+                                            div(),
+                                            TypographyRole::Metadata,
+                                            ControlSize::XSmall,
+                                            cx,
+                                        )
+                                        .text_color(theme.colors.text.on_accent)
+                                        .whitespace_nowrap()
+                                        .child(SharedString::from("‹ ›")),
+                                    ),
+                            ),
                     );
                 let before_plane = plane_element(
                     pane_id(&self.id, "slider-before"),
@@ -786,6 +921,80 @@ impl RenderOnce for CompareView {
                     scale,
                 );
                 let inner_width = viewport_width;
+                let badge_duration = if window.is_window_active() && !cx.reduce_motion() {
+                    MotionDuration::Fast
+                } else {
+                    MotionDuration::Instant
+                };
+                let badge_overlay = viewport.and_then(|viewport| {
+                    if !ready {
+                        return None;
+                    }
+                    let viewport_size = Size {
+                        width: viewport.size.width.as_f32(),
+                        height: viewport.size.height.as_f32(),
+                    };
+                    let before_rect = plane_rect(
+                        before_native,
+                        viewport_size,
+                        snapshot.multiplier,
+                        snapshot.offset,
+                    )?;
+                    let after_rect = plane_rect(
+                        after_native,
+                        viewport_size,
+                        snapshot.multiplier,
+                        snapshot.offset,
+                    )?;
+                    let before_opacity = motion::transition(
+                        (self.id.clone(), "before-badge"),
+                        badge_visibility(displayed_ratio, true),
+                        badge_duration,
+                        MotionEasing::Exit,
+                        MotionChannel::Opacity,
+                        window,
+                        cx,
+                    );
+                    let after_opacity = motion::transition(
+                        (self.id.clone(), "after-badge"),
+                        badge_visibility(displayed_ratio, false),
+                        badge_duration,
+                        MotionEasing::Exit,
+                        MotionChannel::Opacity,
+                        window,
+                        cx,
+                    );
+                    Some(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .child(badge_layer(
+                                pane_id(&self.id, "before-badge"),
+                                viewport,
+                                before_rect,
+                                true,
+                                badge_max_fraction(displayed_ratio, true),
+                                before_opacity,
+                                &self.before,
+                                "media.viewer.original",
+                                &theme,
+                                cx,
+                            ))
+                            .child(badge_layer(
+                                pane_id(&self.id, "after-badge"),
+                                viewport,
+                                after_rect,
+                                false,
+                                badge_max_fraction(displayed_ratio, false),
+                                after_opacity,
+                                &self.after,
+                                "media.viewer.result",
+                                &theme,
+                                cx,
+                            ))
+                            .into_any_element(),
+                    )
+                });
                 let viewport_element = div()
                     .relative()
                     .flex_1()
@@ -835,6 +1044,16 @@ impl RenderOnce for CompareView {
                                     .child(before_plane),
                             ),
                     )
+                    .children(badge_overlay)
+                    .child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .bottom_0()
+                            .left(px((clip - DIVIDER_OUTLINE_WIDTH / 2.).max(0.)))
+                            .w(px(DIVIDER_OUTLINE_WIDTH))
+                            .bg(theme.colors.surface.scrim.alpha(0.35)),
+                    )
                     .child(
                         div()
                             .absolute()
@@ -846,23 +1065,28 @@ impl RenderOnce for CompareView {
                             .border(theme.style.border.width)
                             .border_color(theme.border_hairline()),
                     )
+                    .when(!ready, |element| {
+                        element.child(
+                            div()
+                                .absolute()
+                                .top(theme.style.space.panel_padding)
+                                .left_0()
+                                .right_0()
+                                .flex()
+                                .justify_center()
+                                .px(theme.style.space.panel_padding)
+                                .child(
+                                    InlineAlert::new(
+                                        pane_id(&self.id, "waiting"),
+                                        t!("media.viewer.waiting_for_images").into_owned(),
+                                    )
+                                    .tone(StatusTone::Info),
+                                ),
+                        )
+                    })
                     .child(handle);
-                let captions = h_flex()
-                    .h(caption_height)
-                    .justify_between()
-                    .child(caption(
-                        t!("media.viewer.original").into_owned().into(),
-                        &theme,
-                        cx,
-                    ))
-                    .child(caption(
-                        t!("media.viewer.result").into_owned().into(),
-                        &theme,
-                        cx,
-                    ));
                 v_flex()
                     .size_full()
-                    .gap(gap)
                     .on_children_prepainted(move |bounds, window, cx| {
                         let Some(viewport) = bounds.last().copied() else {
                             return;
@@ -873,16 +1097,6 @@ impl RenderOnce for CompareView {
                                 state.observe_viewports(Some(viewport), Some(viewport), cx)
                             });
                         });
-                    })
-                    .child(captions)
-                    .when(!ready, |column| {
-                        column.child(
-                            InlineAlert::new(
-                                pane_id(&self.id, "waiting"),
-                                t!("media.viewer.waiting_for_images").into_owned(),
-                            )
-                            .tone(StatusTone::Info),
-                        )
                     })
                     .child(viewport_element)
                     .into_any_element()
@@ -898,10 +1112,6 @@ fn side_column(
     cx: &mut App,
 ) -> AnyElement {
     let theme = cx.global::<AppTheme>().clone();
-    let caption_height = theme
-        .style
-        .typography(TypographyRole::Caption, theme.style.default_size)
-        .line_height;
     let before = pane.before;
     let native = pane.native;
     let drag = Rc::new(Cell::new(None::<Point<Pixels>>));
@@ -916,6 +1126,34 @@ fn side_column(
     let up_out_state = state.clone();
     let up_out_drag = drag.clone();
     let viewport = pane.viewport;
+    let badge_overlay = viewport
+        .filter(|_| {
+            pane.presentation
+                .is_some_and(|presentation| presentation.image().is_some())
+        })
+        .and_then(|viewport| {
+            let viewport_size = Size {
+                width: viewport.size.width.as_f32(),
+                height: viewport.size.height.as_f32(),
+            };
+            let rect = plane_rect(native, viewport_size, snapshot.multiplier, snapshot.offset)?;
+            let gap = theme.style.space.control_gap.as_f32();
+            Some(
+                div()
+                    .absolute()
+                    .left(px(badge_left(viewport_size, rect, gap)))
+                    .top(px(badge_top(viewport_size, rect, gap)))
+                    .max_w(relative(BADGE_MAX_FRACTION))
+                    .child(badge(
+                        pane_id(&pane.id, "badge"),
+                        pane.badge_key,
+                        pane.item,
+                        &theme,
+                        cx,
+                    ))
+                    .into_any_element(),
+            )
+        });
     let viewport_element = div()
         .id(pane.id.clone())
         .relative()
@@ -1040,17 +1278,12 @@ fn side_column(
             viewport,
             snapshot,
             pane.scale,
-        ));
+        ))
+        .when_some(badge_overlay, |element, badge| element.child(badge));
     v_flex()
         .flex_1()
         .min_w_0()
         .h_full()
-        .gap(theme.style.space.control_gap)
-        .child(div().h(caption_height).child(caption(
-            t!(pane.caption_key).into_owned().into(),
-            &theme,
-            cx,
-        )))
         .child(viewport_element)
         .into_any_element()
 }
@@ -1237,6 +1470,39 @@ mod tests {
         assert_eq!(handle_center(800., 800., 12.), 788.);
         assert_eq!(handle_center(400., 800., 12.), 400.);
         assert_eq!(handle_center(400., 0., 12.), 0.);
+    }
+
+    #[test]
+    fn compare_badges_fade_as_the_handle_approaches() {
+        assert_eq!(badge_visibility(0.5, true), 1.);
+        assert_eq!(badge_visibility(0.5, false), 1.);
+        assert_eq!(badge_visibility(0., true), 0.);
+        assert_eq!(badge_visibility(1., false), 0.);
+        assert_eq!(badge_visibility(f32::NAN, true), 0.);
+        let approaching = badge_visibility(0.09, true);
+        assert!(approaching > 0. && approaching < 1.);
+        assert_eq!(badge_max_fraction(0.5, true), BADGE_MAX_FRACTION);
+        assert!(badge_max_fraction(0.2, true) < BADGE_MAX_FRACTION);
+        assert_eq!(badge_max_fraction(0., true), 0.);
+    }
+
+    #[test]
+    fn badge_anchors_stay_inside_the_visible_plane() {
+        let viewport = extent(800., 600.);
+        let plane = PlaneRect {
+            origin: position(100., 50.),
+            size: extent(400., 300.),
+        };
+        assert_eq!(badge_left(viewport, plane, 8.), 108.);
+        assert_eq!(badge_top(viewport, plane, 8.), 58.);
+        assert_eq!(badge_right(viewport, plane, 8.), 308.);
+        let zoomed = PlaneRect {
+            origin: position(-200., -100.),
+            size: extent(1200., 900.),
+        };
+        assert_eq!(badge_left(viewport, zoomed, 8.), 8.);
+        assert_eq!(badge_top(viewport, zoomed, 8.), 8.);
+        assert_eq!(badge_right(viewport, zoomed, 8.), 8.);
     }
 
     #[test]

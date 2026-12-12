@@ -2,6 +2,7 @@ extern crate gpui_kit as gpui;
 
 use std::rc::Rc;
 
+use app::AssetType;
 use gpui::component::description_list::{DescriptionItem, DescriptionList};
 use gpui::component::{Sizable, Size, v_flex};
 use gpui::prelude::FluentBuilder as _;
@@ -12,7 +13,7 @@ use gpui::{
 };
 use theme::{AppTheme, TypographyRole};
 
-use super::frame::{MediaItem, MediaMetadata};
+use super::frame::{MediaItem, MediaMetadata, MediaSource};
 use crate::design::icons::{Concept, concept};
 use crate::design::{IconButton, action_button, typography};
 
@@ -20,6 +21,12 @@ type ClickHandler = dyn Fn(&ClickEvent, &mut Window, &mut App);
 type ChangeHandler = dyn Fn(&bool, &mut Window, &mut App);
 
 const PROMPT_LINES: usize = 4;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct InfoRow {
+    label: &'static str,
+    value: String,
+}
 
 #[derive(Clone, Debug, Default)]
 pub struct Provenance {
@@ -73,165 +80,191 @@ pub(crate) fn clip_lines(text: &str, limit: usize) -> (String, bool) {
 }
 
 fn label(text: impl AsRef<str>, size: Size, cx: &App) -> AnyElement {
+    let theme = cx.global::<AppTheme>();
+    let line_height = theme
+        .style
+        .typography(TypographyRole::Metadata, size)
+        .line_height;
     typography(div(), TypographyRole::Caption, size, cx)
-        .text_color(cx.global::<AppTheme>().colors.text.secondary)
+        .line_height(line_height)
+        .text_color(theme.colors.text.secondary)
         .child(SharedString::from(text.as_ref()))
         .into_any_element()
 }
 
 fn value(text: impl AsRef<str>, size: Size, cx: &App) -> AnyElement {
-    typography(div().min_w_0(), TypographyRole::Body, size, cx)
-        .text_color(cx.global::<AppTheme>().colors.text.primary)
-        .child(SharedString::from(text.as_ref()))
-        .into_any_element()
+    typography(
+        div().min_w_0().truncate(),
+        TypographyRole::Metadata,
+        size,
+        cx,
+    )
+    .text_color(cx.global::<AppTheme>().colors.text.primary)
+    .child(SharedString::from(text.as_ref()))
+    .into_any_element()
 }
 
-fn metadata_value(text: String, size: Size, cx: &App) -> AnyElement {
-    typography(div(), TypographyRole::Metadata, size, cx)
-        .text_color(cx.global::<AppTheme>().colors.text.primary)
-        .child(SharedString::from(text))
-        .into_any_element()
+fn push_row(rows: &mut Vec<InfoRow>, label: &'static str, value: Option<String>) {
+    if let Some(value) = value.filter(|text| !text.trim().is_empty()) {
+        rows.push(InfoRow { label, value });
+    }
 }
 
-fn image_rows(metadata: &MediaMetadata, size: Size, cx: &App) -> Vec<DescriptionItem> {
-    let mut rows = Vec::new();
+fn image_rows(metadata: &MediaMetadata, rows: &mut Vec<InfoRow>) {
     let dimensions = metadata
         .dimensions
         .or_else(|| metadata.image.as_ref().map(|image| image.dimensions()));
     if let Some((width, height)) = dimensions {
-        rows.push(
-            DescriptionItem::new(label(rust_i18n::t!("media.info.dimensions"), size, cx)).value(
-                metadata_value(crate::format::dimensions(width, height), size, cx),
-            ),
+        push_row(
+            rows,
+            "media.info.dimensions",
+            Some(crate::format::dimensions(width, height)),
         );
     }
-    if let Some(format) = metadata.format.clone() {
-        rows.push(
-            DescriptionItem::new(label(rust_i18n::t!("media.info.format"), size, cx))
-                .value(value(format, size, cx)),
-        );
-    }
+    push_row(
+        rows,
+        "media.info.format",
+        metadata.format.clone().map(|format| format.to_string()),
+    );
     if let Some(bytes) = metadata.bytes {
-        rows.push(
-            DescriptionItem::new(label(rust_i18n::t!("media.grid.size"), size, cx))
-                .value(metadata_value(crate::format::size(bytes), size, cx)),
-        );
+        push_row(rows, "media.grid.size", Some(crate::format::size(bytes)));
     }
     if let Some(image) = metadata.image.as_ref() {
-        let color: SharedString = if image.has_icc_profile() {
-            rust_i18n::t!("media.info.profile").into_owned().into()
+        let color = if image.has_icc_profile() {
+            rust_i18n::t!("media.info.profile").into_owned()
         } else if image.has_alpha() {
             let srgb = rust_i18n::t!("media.info.srgb");
-            rust_i18n::t!("media.info.alpha", color = srgb)
-                .into_owned()
-                .into()
+            rust_i18n::t!("media.info.alpha", color = srgb).into_owned()
         } else {
-            rust_i18n::t!("media.info.srgb").into_owned().into()
+            rust_i18n::t!("media.info.srgb").into_owned()
         };
-        rows.push(
-            DescriptionItem::new(label(rust_i18n::t!("media.info.color"), size, cx))
-                .value(value(color, size, cx)),
+        push_row(rows, "media.info.color", Some(color));
+    }
+    if let Some(modified) = metadata.modified_ms {
+        push_row(
+            rows,
+            "media.grid.modified",
+            crate::format::exact_timestamp(modified),
         );
     }
-    if let Some(modified) = metadata.modified_ms
-        && let Some(text) = crate::format::exact_timestamp(modified)
-    {
-        rows.push(
-            DescriptionItem::new(label(rust_i18n::t!("media.grid.modified"), size, cx))
-                .value(metadata_value(text, size, cx)),
-        );
-    }
-    rows
 }
 
-fn video_rows(metadata: &MediaMetadata, size: Size, cx: &App) -> Vec<DescriptionItem> {
-    let mut rows = Vec::new();
+fn video_rows(metadata: &MediaMetadata, rows: &mut Vec<InfoRow>) {
     if let Some(duration) = metadata.duration {
-        rows.push(
-            DescriptionItem::new(label(rust_i18n::t!("media.info.duration"), size, cx)).value(
-                metadata_value(crate::format::media_duration(duration), size, cx),
-            ),
+        push_row(
+            rows,
+            "media.info.duration",
+            Some(crate::format::media_duration(duration)),
         );
     }
     if let Some((width, height)) = metadata.dimensions {
-        rows.push(
-            DescriptionItem::new(label(rust_i18n::t!("media.info.dimensions"), size, cx)).value(
-                metadata_value(crate::format::dimensions(width, height), size, cx),
-            ),
+        push_row(
+            rows,
+            "media.info.dimensions",
+            Some(crate::format::dimensions(width, height)),
         );
     }
     if let Some(rate) = metadata.frame_rate {
-        rows.push(
-            DescriptionItem::new(label(rust_i18n::t!("media.info.frame_rate"), size, cx))
-                .value(metadata_value(crate::format::frame_rate(rate), size, cx)),
+        push_row(
+            rows,
+            "media.info.frame_rate",
+            Some(crate::format::frame_rate(rate)),
         );
     }
-    if let Some(codec) = metadata.codec.clone() {
-        rows.push(
-            DescriptionItem::new(label(rust_i18n::t!("media.info.codec"), size, cx))
-                .value(value(codec, size, cx)),
-        );
-    }
+    push_row(
+        rows,
+        "media.info.codec",
+        metadata.codec.clone().map(|codec| codec.to_string()),
+    );
+    push_row(
+        rows,
+        "media.info.format",
+        metadata.format.clone().map(|format| format.to_string()),
+    );
     if let Some(bytes) = metadata.bytes {
-        rows.push(
-            DescriptionItem::new(label(rust_i18n::t!("media.grid.size"), size, cx))
-                .value(metadata_value(crate::format::size(bytes), size, cx)),
+        push_row(rows, "media.grid.size", Some(crate::format::size(bytes)));
+    }
+    if let Some(modified) = metadata.modified_ms {
+        push_row(
+            rows,
+            "media.grid.modified",
+            crate::format::exact_timestamp(modified),
         );
     }
-    if let Some(modified) = metadata.modified_ms
-        && let Some(text) = crate::format::exact_timestamp(modified)
-    {
-        rows.push(
-            DescriptionItem::new(label(rust_i18n::t!("media.grid.modified"), size, cx))
-                .value(metadata_value(text, size, cx)),
-        );
-    }
-    rows
 }
 
-fn audio_rows(metadata: &MediaMetadata, size: Size, cx: &App) -> Vec<DescriptionItem> {
-    let mut rows = Vec::new();
+fn audio_rows(metadata: &MediaMetadata, rows: &mut Vec<InfoRow>) {
     if let Some(duration) = metadata.duration {
-        rows.push(
-            DescriptionItem::new(label(rust_i18n::t!("media.info.duration"), size, cx)).value(
-                metadata_value(crate::format::media_duration(duration), size, cx),
-            ),
+        push_row(
+            rows,
+            "media.info.duration",
+            Some(crate::format::media_duration(duration)),
         );
     }
     if let Some(hertz) = metadata.sample_rate {
-        rows.push(
-            DescriptionItem::new(label(rust_i18n::t!("media.info.sample_rate"), size, cx))
-                .value(metadata_value(crate::format::sample_rate(hertz), size, cx)),
+        push_row(
+            rows,
+            "media.info.sample_rate",
+            Some(crate::format::sample_rate(hertz)),
         );
     }
     if let Some(channels) = metadata.channels {
-        rows.push(
-            DescriptionItem::new(label(rust_i18n::t!("media.info.channels"), size, cx)).value(
-                metadata_value(crate::format::integer(channels.into()), size, cx),
-            ),
+        push_row(
+            rows,
+            "media.info.channels",
+            Some(crate::format::integer(channels.into())),
         );
     }
-    if let Some(format) = metadata.format.clone() {
-        rows.push(
-            DescriptionItem::new(label(rust_i18n::t!("media.info.format"), size, cx))
-                .value(value(format, size, cx)),
-        );
-    }
+    push_row(
+        rows,
+        "media.info.format",
+        metadata.format.clone().map(|format| format.to_string()),
+    );
     if let Some(bytes) = metadata.bytes {
-        rows.push(
-            DescriptionItem::new(label(rust_i18n::t!("media.grid.size"), size, cx))
-                .value(metadata_value(crate::format::size(bytes), size, cx)),
+        push_row(rows, "media.grid.size", Some(crate::format::size(bytes)));
+    }
+    if let Some(modified) = metadata.modified_ms {
+        push_row(
+            rows,
+            "media.grid.modified",
+            crate::format::exact_timestamp(modified),
         );
     }
-    if let Some(modified) = metadata.modified_ms
-        && let Some(text) = crate::format::exact_timestamp(modified)
-    {
-        rows.push(
-            DescriptionItem::new(label(rust_i18n::t!("media.grid.modified"), size, cx))
-                .value(metadata_value(text, size, cx)),
-        );
+}
+
+fn source_path(source: &MediaSource) -> Option<String> {
+    match source {
+        MediaSource::Asset(path) => Some(if path.as_str().is_empty() {
+            "media".to_owned()
+        } else {
+            format!("media/{}", path.as_str())
+        }),
+        MediaSource::ProjectFile(path) => Some(path.as_str().to_owned()),
+        MediaSource::LocalFile(path) => Some(path.to_string_lossy().into_owned()),
+        MediaSource::Encoded(_) => None,
+        MediaSource::Placeholder(_) => None,
     }
+}
+
+fn info_rows(item: &MediaItem) -> Vec<InfoRow> {
+    let metadata = item.metadata_ref();
+    let mut rows = vec![InfoRow {
+        label: "media.info.filename",
+        value: item.label().to_string(),
+    }];
+    match item.asset_type() {
+        AssetType::Image => image_rows(metadata, &mut rows),
+        AssetType::Video => video_rows(metadata, &mut rows),
+        AssetType::Audio => audio_rows(metadata, &mut rows),
+        _ => {}
+    }
+    push_row(&mut rows, "media.info.path", source_path(item.source()));
     rows
+}
+
+fn row_element(row: InfoRow, size: Size, cx: &App) -> DescriptionItem {
+    DescriptionItem::new(label(rust_i18n::t!(row.label), size, cx))
+        .value(value(row.value, size, cx))
 }
 
 #[derive(IntoElement)]
@@ -298,12 +331,10 @@ impl RenderOnce for MediaInfo {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.global::<AppTheme>().clone();
         let size = self.size.unwrap_or(theme.style.default_size);
-        let mut rows = match self.entry.asset_type() {
-            app::AssetType::Image => image_rows(self.entry.metadata_ref(), size, cx),
-            app::AssetType::Video => video_rows(self.entry.metadata_ref(), size, cx),
-            app::AssetType::Audio => audio_rows(self.entry.metadata_ref(), size, cx),
-            _ => image_rows(self.entry.metadata_ref(), size, cx),
-        };
+        let mut rows: Vec<DescriptionItem> = info_rows(&self.entry)
+            .into_iter()
+            .map(|row| row_element(row, size, cx))
+            .collect();
         if let Some(provenance) = self.provenance.clone() {
             if let Some(model) = provenance.model.clone() {
                 rows.push(
@@ -390,11 +421,7 @@ impl RenderOnce for MediaInfo {
             if let Some(time) = provenance.generated_ms {
                 rows.push(
                     DescriptionItem::new(label(rust_i18n::t!("media.info.generated"), size, cx))
-                        .value(metadata_value(
-                            crate::format::date_time(time, self.now_ms),
-                            size,
-                            cx,
-                        )),
+                        .value(value(crate::format::date_time(time, self.now_ms), size, cx)),
                 );
             }
             if let Some(source) = provenance.source_node.clone() {
@@ -428,18 +455,51 @@ impl RenderOnce for MediaInfo {
                 );
             }
         }
-        DescriptionList::horizontal()
-            .columns(1)
-            .bordered(false)
-            .label_width(px(88.))
-            .with_size(size)
-            .children(rows)
+        v_flex()
+            .w_full()
+            .min_w_0()
+            .gap(theme.style.space.panel_padding)
+            .child(
+                v_flex()
+                    .w_full()
+                    .gap(theme.style.space.control_gap)
+                    .child(
+                        typography(div(), TypographyRole::PanelTitle, size, cx)
+                            .text_color(theme.colors.text.primary)
+                            .child(rust_i18n::t!("media.info.title").into_owned()),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .h(theme.style.border.width)
+                            .bg(theme.colors.border.subtle),
+                    ),
+            )
+            .child(
+                DescriptionList::horizontal()
+                    .columns(1)
+                    .bordered(false)
+                    .label_width(px(88.))
+                    .with_size(size)
+                    .children(rows),
+            )
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
+    use super::super::frame::MediaState;
     use super::*;
+
+    fn item(asset_type: AssetType, source: MediaSource) -> MediaItem {
+        MediaItem::new("info-item", "frame-01.png", asset_type, source)
+    }
+
+    fn labels(rows: &[InfoRow]) -> Vec<&'static str> {
+        rows.iter().map(|row| row.label).collect()
+    }
 
     #[test]
     fn clip_lines_keeps_four_measured_lines_and_reports_more() {
@@ -450,5 +510,80 @@ mod tests {
         let (short, clipped) = clip_lines("one\ntwo", PROMPT_LINES);
         assert_eq!(short, "one\ntwo");
         assert!(!clipped);
+    }
+
+    #[test]
+    fn missing_metadata_hides_rows_and_keeps_the_filename() {
+        let entry = item(
+            AssetType::Image,
+            MediaSource::Placeholder(MediaState::Loading),
+        );
+        let rows = info_rows(&entry);
+        assert_eq!(labels(&rows), vec!["media.info.filename"]);
+        assert_eq!(rows[0].value, "frame-01.png");
+    }
+
+    #[test]
+    fn video_rows_include_available_metadata_and_local_path() {
+        let entry = item(
+            AssetType::Video,
+            MediaSource::LocalFile(PathBuf::from("/media/frame-01.mp4")),
+        )
+        .metadata(
+            MediaMetadata::default()
+                .duration(std::time::Duration::new(12, 0))
+                .dimensions(1920, 1080)
+                .frame_rate(24.)
+                .codec("h264")
+                .format("mp4")
+                .bytes(2048),
+        );
+        let rows = info_rows(&entry);
+        let labels = labels(&rows);
+        for expected in [
+            "media.info.filename",
+            "media.info.duration",
+            "media.info.dimensions",
+            "media.info.frame_rate",
+            "media.info.codec",
+            "media.info.format",
+            "media.grid.size",
+            "media.info.path",
+        ] {
+            assert!(labels.contains(&expected), "missing {expected}");
+        }
+        assert!(!labels.contains(&"media.info.sample_rate"));
+        let codec = rows
+            .iter()
+            .find(|row| row.label == "media.info.codec")
+            .map(|row| row.value.as_str());
+        assert_eq!(codec, Some("h264"));
+        let path = rows
+            .iter()
+            .find(|row| row.label == "media.info.path")
+            .map(|row| row.value.as_str());
+        assert_eq!(path, Some("/media/frame-01.mp4"));
+    }
+
+    #[test]
+    fn source_paths_cover_asset_project_and_local_sources() {
+        let asset = app::AssetPath::parse("imports/frame.png").ok();
+        assert_eq!(
+            asset.map(|path| source_path(&MediaSource::Asset(path))),
+            Some(Some("media/imports/frame.png".to_owned()))
+        );
+        let project = app::WorkspacePath::parse("project/frame.png").ok();
+        assert_eq!(
+            project.map(|path| source_path(&MediaSource::ProjectFile(path))),
+            Some(Some("project/frame.png".to_owned()))
+        );
+        assert_eq!(
+            source_path(&MediaSource::LocalFile(PathBuf::from("/tmp/frame.png"))),
+            Some("/tmp/frame.png".to_owned())
+        );
+        assert_eq!(
+            source_path(&MediaSource::Placeholder(MediaState::Loading)),
+            None
+        );
     }
 }
