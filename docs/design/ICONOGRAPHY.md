@@ -213,7 +213,7 @@ Openflow's illustrations combine **generated graphics** (`GenerativeArt`, drawn 
 
 | Scenario | Tone | Size | Example |
 | --- | --- | --- | --- |
-| Welcome page, first step of first run | Vivid | Right half of the screen or full-page background | `welcome` |
+| Welcome page, first step of first run | Curated studio art over Vivid fallback | Uncropped `4:3` beside the left-aligned content; behind the content under Compact | `welcome` |
 | Empty project canvas | Vivid | 240 × 180 | Empty canvas after creating a project |
 | Page-level empty state (E1 and above) | Curated studio art over Soft fallback | 240 × 180 (`4:3` frame) | Empty asset library, empty project list, empty canvas |
 | Project cover | Curated studio art over Soft fallback | 4:3 card cover | Project card CoverArt |
@@ -235,7 +235,7 @@ At most one illustration per screen; illustrations count toward the expressive e
 | Do | Don't |
 | --- | --- |
 | Empty asset library: Soft generated graphic + "把图片、视频、音频拖到这里" (Drag images, videos, and audio here) + "导入…" (Import…) | Putting an illustration in an empty "Connectors" settings list (E0, use a 32 icon) |
-| Welcome page: Vivid generated graphic filling the right half, Hero title and one primary button on the left | The AI assistant empty state showing both BrandBackdrop and a generated graphic |
+| Welcome page: uncropped 4:3 studio arch beside the Hero title and primary action | The AI assistant empty state showing both BrandBackdrop and a generated graphic |
 | Project without a cover: CoverArt generated graphic + first character of the project name | Adding an illustration to a failure Toast |
 | Project cannot open: Muted generated graphic + cause + "重新定位…" (Relocate…) | Using mascots or character illustrations to express emotion |
 | The same project's generated graphic is identical everywhere (card, Continue creating, recent opened) (same seed) | Queue placeholders in the asset grid being more vivid than the real images next to them |

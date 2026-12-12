@@ -12,7 +12,7 @@ The class is determined by the window content area width (`window.viewport_size(
 
 | Class | Window width | Global sidebar | Page left/right padding | Workspace side panels | Home activity column |
 | --- | --- | --- | --- | --- | --- |
-| Compact | < 1100 | Collapses to a 52 icon rail by default; when expanded it overlays the content | **NEW** `layout.page_padding_x_compact` 32 | Both side panels are not shown at once: opening one collapses the other | Moves below the main column as a horizontal block |
+| Compact | < 1100 | Collapses to a 52 icon rail by default; when expanded it overlays the content | **NEW** `layout.page_padding_x_compact` 32 | Both side panels are not shown at once: opening one collapses the other | Moves below the main column as a full-width block |
 | Regular | 1100–1599 | Expanded 232 | `layout.page_padding_x` 48 | Can show both | Right side 300 |
 | Wide | 1600–2399 | Expanded 232 | 48 | Can show both, default width | Right side 300 |
 | Ultra | ≥ 2400 | Expanded 232 | 48, content column centered | Can show both, default width | Right side 300, centered together with the main column |
@@ -84,24 +84,26 @@ Each route belongs to one archetype. The archetype decides composition, width, a
 | E Editor | Workspace document area | Body text | E1 |
 | F Canvas | Workspace canvas area, Previz | Artwork | E2 |
 | G Full-screen media viewer | Asset preview, generation result viewing | Media | E2 |
-| H Wizard / onboarding | `welcome`, new project, first run | Current step | E3 first step, E0 subsequent steps |
+| H Wizard / onboarding | `welcome`, new project, first run | Current step | E3 first step; E0 form content on later steps |
 
 ### A Home
 
 ```
 │ page_padding_top_hero 56                                                                          │
 │ ┌ main column ≤ 1080 ─────────────────────────────────────┐ gap 32 ┌ activity column 300 ────┐    │
-│ │ Greeting area (Display, hero_wash)                      │        │ Recent activity         │    │
-│ │ Composer input (≥ 120 high)                             │        │ Running tasks           │    │
-│ │ Quick start: first card spans 2 cols + 3 small cards    │        │                         │    │
-│ │ Continue creating: recent project large cover + 3       │        │                         │    │
-│ │ small cards                                             │        │                         │    │
+│ │ Greeting area (Display)                                 │        │ Get started checklist    │    │
+│ │ Composer input (≥ 120 high)                             │        │ Task queue               │    │
+│ │ Quick start: 4 equal cards (2 when narrow)              │        │ Assistant activity panel │    │
+│ │ Continue creating: recent project large cover + 3       │        │                          │    │
+│ │ small cards                                             │        │                          │    │
 │ └─────────────────────────────────────────────────────────┘        └─────────────────────────┘    │
 ```
 
 - Section spacing `layout.section_gap` 28; 16 between the greeting area and the input.
-- Quick start and Continue creating each occupy one row and use different compositions: Quick start is a row of icon cards, Continue creating is a cover-led row ([Preventing Sameness](DESIGN_LANGUAGE.md#preventing-sameness) rule 3).
-- Compact: the activity column moves after the main column, and Quick start becomes 2 columns.
+- A populated Home paints its page with `AppTheme::home_background()`; the shell and the workspace canvas keep their surfaces. The greeting does not use `hero_wash()`; the command palette button sits in the greeting row, centered on the title line.
+- Quick start uses four equal icon cards when the measured main column width is at least `layout.reading_width`, otherwise two equal columns; under Compact it always uses two. No card spans two columns.
+- Continue creating sits below Quick start in the main column and uses a different composition: a cover-led feature row ([Preventing Sameness](DESIGN_LANGUAGE.md#preventing-sameness) rule 3).
+- Assistant activity is one bordered, padded panel that hugs its content, like the checklist. Under Compact the activity column moves after the main column, and Continue creating becomes a horizontal scroller whose fade color is `home_background()`.
 
 ### B Browse
 
@@ -172,18 +174,18 @@ Each route belongs to one archetype. The archetype decides composition, width, a
 ### H Wizard and Onboarding
 
 ```
-│                     [step indicator 1 — 2 — 3]                      Skip →             │
+│  [step indicator 1 — 2 — 3]                     [Language ▾] [Skip]                    │
 │             ┌ content column 560 ───────────────────────────────────┐                  │
 │             │  Title (Hero on the first step, then PageTitle)       │                  │
 │             │  Description                                          │                  │
 │             │  This step's content                                  │                  │
 │             └───────────────────────────────────────────────────────┘                  │
-│ Footer (fixed): [Back]                                          [Next / Finish]        │
+│ Footer (fixed): [Back]                                                                 │
 ```
 
-- Content column `layout.dialog_lg` 560, horizontally centered; vertically it starts at 20% of viewport height, or 32 under Short.
-- The first step may use generated art as its background (E3); subsequent steps are E0.
-- Each step has exactly one primary action; "Skip" is a text link at the top right. Step count ≤ 4.
+- Content column is capped at `layout.dialog_lg` 560 on the first step and `layout.reading_width` 720 on later steps. The first step centers the content column and artwork as a group; later steps are left-aligned at the page inset. The first step centers vertically in the body; later steps start at `page_padding_top` (24 under Short). The step toolbar pads its top and bottom by `space.panel_padding`.
+- The first step uses the page canvas directly, with no `Surface` frame: a left-aligned content column beside an uncropped curated `4:3` studio arch that blends into the page canvas at its edges; under Compact the art recedes behind the content (E3). Later steps keep E0 form content below a fixed 16:9 banner.
+- Each step has exactly one primary action inside the content; `Back` sits in the fixed footer, `Skip` is an Outline button at the top right, and the Welcome step's language dropdown is an Outline control showing the current language. Step count ≤ 4.
 - When the new project is presented as a Dialog `dialog_md`, it also follows "one primary action per step".
 
 ## Content Width and Grid
@@ -198,14 +200,14 @@ Each route belongs to one archetype. The archetype decides composition, width, a
 | **NEW** `layout.grid_gutter` | 24 (Compact 16) | Gutter of the 12-column grid |
 
 - The 12-column grid is used only for page-level asymmetric composition: detail page 8 + 4, home feature area 7 + 5, generation result 8 + 4. Implemented with `grid_cols(12)` and `col_span` (`gpui-pre-0.3.15/src/styled.rs:752`, `:836`).
-- Card grids do not follow the 12 columns; they fill automatically by minimum card width: columns = floor((available width + gap) / (minimum card width + gap)), column widths equal, and when there are fewer projects than columns keep the column width without stretching. Minimum card widths: projects 240, plugins 280, quick start 200, assets by density ([Media Presentation · Views and Density](MEDIA.md#views-and-density)).
+- Card grids do not follow the 12 columns; they fill automatically by minimum card width: columns = floor((available width + gap) / (minimum card width + gap)), column widths equal, and when there are fewer projects than columns keep the column width without stretching. Minimum card widths: projects 240, plugins 280, assets by density ([Media Presentation · Views and Density](MEDIA.md#views-and-density)). Quick start uses the explicit four/two equal grid in [A Home](#a-home), not the auto-fill rule.
 - Text line width does not exceed 720; at any class, body text does not get longer as the window widens.
 
 ## Region Spacing
 
 | Region | Horizontal padding | Vertical padding | Item gap |
 | --- | --- | --- | --- |
-| Global / settings sidebar | outer 8, nav item inner 10 | top 12, bottom 12 | item 2, group 16 |
+| Global / settings sidebar | outer 8, nav item inner 10 | top 12, bottom 12 | item 2; later titled group `space.section_gap` 12 / 16 |
 | Page | `page_padding_x` 48 (Compact 32) | top 48 (home 56; Short 24 / 32), bottom 40 | block 28 |
 | Header interior | — | title and description 6; description and filter bar 20; filter bar and content 16 | header buttons 8 |
 | Workspace top bar | 14 | height 44 | 12 |
@@ -287,9 +289,9 @@ Browse pages, home, and generation results may break the regular grid, and only 
 | Composition | When | Rule |
 | --- | --- | --- |
 | Feature row | Projects page first screen, assets page "Recent generations" | One large card spanning 2 columns and 2 rows + 2 × 2 small cards on the right; the large card uses a large cover and the project name in `SectionTitle` |
-| Cross-column card | Quick start first card, recommended templates | `col_span(2)`; at most one per row |
+| Cross-column card | Recommended templates | `col_span(2)`; at most one per row |
 | Asymmetric split | Home main column + activity column, detail page 8 + 4, generation result 8 + 4 (large image + variant column) | Primary/secondary ratio is fixed; never 6 + 6 |
-| Horizontally scrolling row | Home "Continue creating" under Compact, template collections | Row height fixed, left and right fade masks hint that it scrolls; keyboard ←/→ moves within the row |
+| Horizontally scrolling row | Home "Continue creating" under Compact, template collections | Row height fixed, left and right fade masks hint that it scrolls; the mask color is set with `HorizontalScroller::fade_color(Hsla)` and matches the containing surface, such as `home_background()`; keyboard ←/→ moves within the row |
 
 A page breaks the grid at most once (expressive element budget per screen in [Design Language · Expressiveness Tiers](DESIGN_LANGUAGE.md#expressiveness-tiers)).
 
