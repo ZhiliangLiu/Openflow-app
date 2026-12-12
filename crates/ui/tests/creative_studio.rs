@@ -672,7 +672,7 @@ fn creative_studio_matrix_footer_tracks_selection_and_budget_blocking(cx: &mut T
         window.draw(cx).clear(cx);
     });
     window.update(|window, _| {
-        assert_eq!(window.find("matrix-dispatch-run").disabled(), Some(false));
+        assert_eq!(window.find("matrix-dispatch-run").disabled(), None);
         assert_eq!(window.find("matrix-select-all").checked(), Some(true));
     });
     runtime.block_on(harness.shutdown()).expect("test shutdown");

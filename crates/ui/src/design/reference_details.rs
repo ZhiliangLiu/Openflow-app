@@ -551,7 +551,7 @@ impl ReferenceDetailsPanel {
 }
 
 impl RenderOnce for ReferenceDetailsPanel {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.global::<AppTheme>().clone();
         let size = theme.style.default_size;
         let muted = theme.colors.text.muted;
@@ -609,6 +609,8 @@ impl RenderOnce for ReferenceDetailsPanel {
                     .test_support()
                     .w_full()
                     .min_w_0()
+                    .max_h(window.viewport_size().height * 0.7)
+                    .overflow_y_scroll()
                     .child(
                         v_flex()
                             .id(section_id("header"))

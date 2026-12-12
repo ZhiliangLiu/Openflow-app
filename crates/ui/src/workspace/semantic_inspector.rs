@@ -741,7 +741,7 @@ impl SemanticInspector {
         };
         self.apply_generation_edits(window, cx);
         cx.emit(SemanticInspectorEvent::JumpToReference {
-            source: format!("@{address}"),
+            source: format!("@{{{address}}}"),
         });
     }
 

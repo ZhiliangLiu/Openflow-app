@@ -1421,6 +1421,7 @@ impl Render for Composer {
                 composer.child(
                     div()
                         .id("agent-composer-placeholder")
+                        .test_support()
                         .absolute()
                         .top(theme.style.space.control_padding_x)
                         .left(theme.style.space.control_padding_x)

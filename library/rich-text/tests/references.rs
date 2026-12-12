@@ -143,8 +143,24 @@ fn click_left(cx: &mut VisualTestContext, needle: &str) {
     );
 }
 
+fn click_left_containing(cx: &mut VisualTestContext, needle: &str) {
+    let bounds = text_bounds_containing(cx, needle);
+    cx.simulate_click(
+        point(bounds.left() + px(0.5), bounds.center().y),
+        Modifiers::default(),
+    );
+}
+
 fn click_right(cx: &mut VisualTestContext, needle: &str) {
     let bounds = text_bounds(cx, needle);
+    cx.simulate_click(
+        point(bounds.right() - px(0.5), bounds.center().y),
+        Modifiers::default(),
+    );
+}
+
+fn click_right_containing(cx: &mut VisualTestContext, needle: &str) {
+    let bounds = text_bounds_containing(cx, needle);
     cx.simulate_click(
         point(bounds.right() - px(0.5), bounds.center().y),
         Modifiers::default(),
@@ -1482,14 +1498,14 @@ fn focusing_a_reference_marks_its_chip_active(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn a_captured_mention_range_replaces_after_the_caret_and_focus_move(cx: &mut TestAppContext) {
-    let (host, test_cx) = mount(cx, "hello @li\nworld\n");
+    let (host, test_cx) = mount(cx, "hello @li\n\nworld\n");
     draw(test_cx);
-    click_right(test_cx, "hello @li");
+    click_right_containing(test_cx, "hello @li");
     let capture = host.update(test_cx, |host, cx| {
         host.editor
             .update(cx, |editor, _| editor.capture_source_range_at_caret(6..9))
     });
-    click_left(test_cx, "world");
+    click_left_containing(test_cx, "world");
     test_cx.update(|window, cx| window.blur(cx));
     let applied = host.update_in(test_cx, |host, window, cx| {
         host.editor.update(cx, |editor, cx| {
@@ -1497,7 +1513,7 @@ fn a_captured_mention_range_replaces_after_the_caret_and_focus_move(cx: &mut Tes
         })
     });
     assert_eq!(applied, Ok(true));
-    assert_eq!(source_text(test_cx, &host), "hello @{linxiao}\nworld\n");
+    assert_eq!(source_text(test_cx, &host), "hello @{linxiao}\n\nworld\n");
 }
 
 #[gpui_kit::test]

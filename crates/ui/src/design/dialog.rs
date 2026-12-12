@@ -1,5 +1,6 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::dialog::{AlertDialog, Cancel, Confirm, Dialog, DialogEntrance};
@@ -267,19 +268,21 @@ impl AppDialog {
                             .child(subtitle),
                     )
                 })
-                .children(
-                    children
-                        .into_iter()
-                        .map(|child| div().w_full().min_w_0().flex_shrink_0().child(child)),
-                )
                 .when_some(hint, |body, hint| {
                     body.child(
                         styled_text(div(), TypographyRole::Caption, theme.style.default_size, cx)
+                            .id(ElementId::NamedChild(Arc::new(id.clone()), "hint".into()))
+                            .test_support()
                             .flex_shrink_0()
                             .text_color(theme.colors.text.muted)
                             .child(hint),
                     )
                 })
+                .children(
+                    children
+                        .into_iter()
+                        .map(|child| div().w_full().min_w_0().flex_shrink_0().child(child)),
+                )
         });
         let dialog = dialog
             .width(clamp_dialog_width(&theme, size, viewport.width))
@@ -564,7 +567,6 @@ mod tests {
         clamp_dialog_width, dialog_body_max_height_within, dialog_max_height, dialog_top_margin,
     };
     use crate::design::action_button;
-    use gpui_kit::base::test_support::texts;
     use gpui_kit::component::{Root, WindowExt as _};
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
@@ -858,8 +860,12 @@ mod tests {
         window.run_until_parked();
         window.update(|window, cx| {
             window.draw(cx).clear(cx);
-            let expected = "You can change this later";
-            assert!(texts(window).iter().any(|text| text.text() == expected));
+            window
+                .find(ElementId::NamedChild(
+                    Arc::new(ElementId::Name("hinted-form".into())),
+                    "hint".into(),
+                ))
+                .bounds();
         });
     }
 

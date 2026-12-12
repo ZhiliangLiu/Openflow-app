@@ -414,9 +414,9 @@ fn compare_navigate_target(len: usize, index: usize, delta: isize) -> Option<usi
     let last = len - 2;
     let base = index.min(last);
     if delta < 0 {
-        (base > 0).then_some(base - 1)
+        (base > 0).then(|| base - 1)
     } else {
-        (base < last).then_some(base + 1)
+        (base < last).then(|| base + 1)
     }
 }
 
