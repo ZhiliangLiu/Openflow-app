@@ -6,12 +6,7 @@ This chapter explains how to organize and filter project media in the **Asset li
 
 Open **Assets** from the main sidebar to browse, search, import, and manage media belonging to the active project. Because assets belong to a project, open or create a project from **Home** before browsing.
 
-> **[Screenshot Placeholder: `assets-library`]**
->
-> - **Target path:** `docs/user-guide/assets/screenshots/en/assets-library.png`
-> - **Capture method:** `ui_snapshot --routes assets`
-> - **What to show:** The Asset library view showing the left sidebar (All media, Imports, Outputs, Folders), search bar, media type filter pills, sort and view controls (Grid/Rows/List and Density), thumbnail grid, and the right-hand asset detail pane.
-> - **Replace this block with:** `![Asset library view with sidebar, filters, and media grid](../assets/screenshots/en/assets-library.png)`
+![Asset library view with sidebar, filters, and media grid](../assets/screenshots/en/assets-library.png)
 
 ### Sidebar Sections
 
@@ -49,12 +44,7 @@ Use the toolbar across the top of the library to narrow and arrange large asset 
 
 Double-click any asset thumbnail or click **Preview…** to open the full-window **Media viewer**. The viewer displays an item counter (`{index} / {total}`), a bottom filmstrip for rapid browsing, zoom/pan controls, backdrop switching, and a collapsible **File info** inspector.
 
-> **[Screenshot Placeholder: `media-viewer`]**
->
-> - **Target path:** `docs/user-guide/assets/screenshots/en/media-viewer.png`
-> - **Capture method:** `ui_snapshot --overlays media-viewer`
-> - **What to show:** The Media viewer overlay displaying an image with the top toolbar (counter, backdrop switcher, Compare images, File info, Show in file manager, Close viewer), bottom filmstrip, and the File info metadata drawer open on the right.
-> - **Replace this block with:** `![Media viewer overlay with filmstrip and File info panel](../assets/screenshots/en/media-viewer.png)`
+![Media viewer overlay with filmstrip and File info panel](../assets/screenshots/en/media-viewer.png)
 
 ### Viewer Keyboard Controls
 
@@ -93,12 +83,7 @@ Press `I` or click **File info** to inspect technical and provenance metadata fo
 
 **Compare images** lets you inspect two images—such as an original reference and a generated take, or two competing renders—with synchronized zoom and pan.
 
-> **[Screenshot Placeholder: `media-viewer-compare`]**
->
-> - **Target path:** `docs/user-guide/assets/screenshots/en/media-viewer-compare.png`
-> - **Capture method:** `ui_snapshot --overlays media-viewer-compare`
-> - **What to show:** Media viewer in Compare images mode showing two images labeled Original and Result with the Slider wipe divider active, alongside the Side by side / Slider mode switcher and Exit comparison button.
-> - **Replace this block with:** `![Media viewer Compare mode with Slider wipe divider](../assets/screenshots/en/media-viewer-compare.png)`
+![Media viewer Compare mode with Slider wipe divider](../assets/screenshots/en/media-viewer-compare.png)
 
 ### Comparison Modes
 

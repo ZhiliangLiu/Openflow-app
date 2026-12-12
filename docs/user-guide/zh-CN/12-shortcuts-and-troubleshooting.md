@@ -123,12 +123,7 @@
 
 `命令面板`是覆盖全应用的键盘指令中枢，搜索结果按`最近使用`、`项目`、`当前项目文件`、`画布节点`、`素材`、`技能`与`命令`自动分组（结果超过 100 项时仅展示前 100 个匹配，提示继续输入以缩小范围）。使用 `↑` / `↓` 选择、`Enter` 打开、`Esc` 关闭。
 
-> **[截图占位符：`command-palette`]**
->
-> - **目标路径：** `docs/user-guide/assets/screenshots/zh-CN/command-palette.png`
-> - **获取方式：** `ui_snapshot --overlays command-palette`
-> - **画面内容：** 展示`命令面板`搜索框（占位提示`搜索项目和命令。输入 > 只搜命令…`）、分组匹配列表与底部快捷键提示（`↑↓ 选择 · ↵ 打开 · Esc 关闭`）
-> - **补图后替换本块为：** `![命令面板全局检索界面](../assets/screenshots/zh-CN/command-palette.png)`
+![命令面板全局检索界面](../assets/screenshots/zh-CN/command-palette.png)
 
 输入以下前缀可瞬间切换检索范围：
 
@@ -143,12 +138,7 @@
 
 按 `Cmd/Ctrl+P` 打开`快速打开`浮层，专注于按路径和文件名快速定位当前项目内的文档、画布、剧本与素材文件，适合在大型多章节项目中脱离鼠标高速切换。尚未打开项目时，浮层会提示`打开项目后即可搜索文件`。
 
-> **[截图占位符：`quick-open`]**
->
-> - **目标路径：** `docs/user-guide/assets/screenshots/zh-CN/quick-open.png`
-> - **获取方式：** `ui_snapshot --overlays quick-open`
-> - **画面内容：** 展示`快速打开`浮层输入框与当前项目文件匹配列表
-> - **补图后替换本块为：** `![快速打开项目文件浮层](../assets/screenshots/zh-CN/quick-open.png)`
+![快速打开项目文件浮层](../assets/screenshots/zh-CN/quick-open.png)
 
 ---
 

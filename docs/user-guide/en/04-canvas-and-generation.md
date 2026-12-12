@@ -6,12 +6,7 @@ The Openflow Canvas is an infinite, pure-view visual workspace stored in `canvas
 
 Because `canvases/*.json` stores only visual layout, card placement, notes, groups, and viewport state, removing a card from the canvas (`Remove from canvas` or `Delete`/`Backspace`) only unmounts it from that canvas view—the underlying entity (`entities/*.xml`), generation node (`nodes/*.xml`), or document (`docs/*.md`) remains intact on disk.
 
-> **[Screenshot Placeholder: `semantic-canvas`]**
->
-> - **Target path:** `docs/user-guide/assets/screenshots/en/semantic-canvas.png`
-> - **Capture method:** `cargo run -p ui --example ui_snapshot -- --routes semantic-canvas --locale en --modes light --size 1280x800`
-> - **What to show:** The Semantic Canvas in light mode at 1280×800 showing mounted entity reference cards, generation nodes with freshness badges, projected Input and Prompt edges, and the bottom canvas controls and Run Bar.
-> - **Replace this block with:** `![Openflow Semantic Canvas](../assets/screenshots/en/semantic-canvas.png)`
+![Openflow Semantic Canvas](../assets/screenshots/en/semantic-canvas.png)
 
 ### Navigation Controls
 
@@ -29,12 +24,7 @@ Because `canvases/*.json` stores only visual layout, card placement, notes, grou
 
 Press `Tab` or click `Add node` to open the node creation menu, or drag any entity, document, or node from the `Library` tab onto the canvas.
 
-> **[Screenshot Placeholder: `canvas-add-node-menu`]**
->
-> - **Target path:** `docs/user-guide/assets/screenshots/en/canvas-add-node-menu.png`
-> - **Capture method:** `cargo run -p ui --example ui_snapshot -- --overlays canvas-add-node-menu --locale en --modes light --size 1280x800`
-> - **What to show:** The Canvas Add node menu open on the canvas displaying options for entities, Reference/Media/Note/Group/Previz cards, and Text, Image, Video, and Audio generation nodes.
-> - **Replace this block with:** `![Canvas Add Node Menu](../assets/screenshots/en/canvas-add-node-menu.png)`
+![Canvas Add Node Menu](../assets/screenshots/en/canvas-add-node-menu.png)
 
 | Card / Node Type | Description |
 | :--- | :--- |
@@ -88,12 +78,7 @@ Selecting a generation node opens the **Generation recipe** editor in the right-
 
 The **Generation run** bar coordinates planning, pricing, execution, and take selection across single nodes or entire upstream/downstream DAGs.
 
-> **[Screenshot Placeholder: `semantic-generation`]**
->
-> - **Target path:** `docs/user-guide/assets/screenshots/en/semantic-generation.png`
-> - **Capture method:** `cargo run -p ui --example ui_snapshot -- --routes semantic-generation --locale en --modes light --size 1280x800`
-> - **What to show:** A generation node selected on the semantic canvas with the Generation recipe editor open in the Inspector, the Generation run bar showing planned layers and Automatic cascade / Step with gate buttons, and Candidate takes strip visible.
-> - **Replace this block with:** `![Generation Recipe, Run Bar, and Candidate Takes](../assets/screenshots/en/semantic-generation.png)`
+![Generation Recipe, Run Bar, and Candidate Takes](../assets/screenshots/en/semantic-generation.png)
 
 ### Planning and Execution Modes
 
@@ -137,12 +122,7 @@ Right-click any canvas card or multi-selection to open the canvas context menu:
 - `Group`: Wraps the selection in a `Group` frame.
 - `Remove from canvas`: Unmounts the selected card(s) from the current canvas view.
 
-> **[Screenshot Placeholder: `canvas-context-menu`]**
->
-> - **Target path:** `docs/user-guide/assets/screenshots/en/canvas-context-menu.png`
-> - **Capture method:** `cargo run -p ui --example ui_snapshot -- --overlays canvas-context-menu --locale en --modes light --size 1280x800`
-> - **What to show:** The right-click context menu open over a selected canvas card showing Copy address, Arrange on canvas, Group, and Remove from canvas actions.
-> - **Replace this block with:** `![Canvas Context Menu](../assets/screenshots/en/canvas-context-menu.png)`
+![Canvas Context Menu](../assets/screenshots/en/canvas-context-menu.png)
 
 ### Clipboard and Undo/Redo
 

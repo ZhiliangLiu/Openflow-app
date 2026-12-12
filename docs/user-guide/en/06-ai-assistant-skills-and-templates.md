@@ -6,12 +6,7 @@ Openflow integrates a project-aware **AI assistant** directly into the Workspace
 
 Open the `Assistant` tab in the Workspace right panel (`Cmd/Ctrl+J` toggles the panel). On an empty session, starter suggestions help you begin immediately (`Write the opening shot for the current scene`, `Break this scene into a shot list`, `Check the story for plot holes`).
 
-> **[Screenshot Placeholder: `assistant-panel`]**
->
-> - **Target path:** `docs/user-guide/assets/screenshots/en/assistant-panel.png`
-> - **Capture method:** Live app capture (1280×800 light mode, Workspace right panel focused on the Assistant tab showing an active conversation, `@` mention chip in the composer, model/reasoning selector, and Plan/Send controls)
-> - **What to show:** The Workspace right panel Assistant tab with a live conversation turn, an inline `@` mention chip in the composer, model and reasoning level selector, and header controls (New chat, Branch conversation, Compact context, Conversation history, Automations).
-> - **Replace this block with:** `![AI Assistant Panel with @ Mention Chip and Composer](../assets/screenshots/en/assistant-panel.png)`
+![AI Assistant Panel with @ Mention Chip and Composer](../assets/screenshots/en/assistant-panel.png)
 
 ### Model and Reasoning Level Selector
 
@@ -99,12 +94,7 @@ Openflow also supports **Protocol skills**—standardized skill packages stored 
 
 Open the `Templates` tab in the Workspace left panel to browse reusable writing and prompt templates, filtered by kind (`All`, `Drafting`, `Fragment`) and search text (`Filter templates`).
 
-> **[Screenshot Placeholder: `templates-tab-preview`]**
->
-> - **Target path:** `docs/user-guide/assets/screenshots/en/templates-tab-preview.png`
-> - **Capture method:** Live app capture (1280×800 light mode, Workspace left panel focused on the Templates tab with a template selected and `TemplatePreviewPanel` open showing Attach to chat, Copy & edit locally, and template body)
-> - **What to show:** The Workspace left panel Templates tab showing the Filter templates bar, All / Drafting / Fragment filter pills, Drafting templates and Fragment templates groups with scope badges, and the TemplatePreviewPanel open beside it.
-> - **Replace this block with:** `![Templates Tab and Template Preview Panel](../assets/screenshots/en/templates-tab-preview.png)`
+![Templates Tab and Template Preview Panel](../assets/screenshots/en/templates-tab-preview.png)
 
 ### Template Kinds and Scopes
 
@@ -154,12 +144,7 @@ Relevant memory summaries are indexed automatically into new Assistant sessions 
 
 Click `Tasks` in the bottom status bar to open the **Background tasks** center (`TaskCenter`).
 
-> **[Screenshot Placeholder: `task-center`]**
->
-> - **Target path:** `docs/user-guide/assets/screenshots/en/task-center.png`
-> - **Capture method:** `cargo run -p ui --example ui_snapshot -- --overlays task-center --locale en --modes light --size 1280x800`
-> - **What to show:** The Background tasks overlay showing active, queued, completed, and review-needed jobs (Image generation, Video generation, Canvas run, Assistant run) with progress states and Resume / Retry / Open result actions.
-> - **Replace this block with:** `![Background Tasks Center](../assets/screenshots/en/task-center.png)`
+![Background Tasks Center](../assets/screenshots/en/task-center.png)
 
 `Background tasks` tracks every asynchronous job across Openflow: `Image generation`, `Video generation`, `Audio generation`, `Canvas run`, `Assistant run`, `Asset import`, `Project export`, `Project clone`, `Project search`, `Project replace`, `Price estimate`, `Provider setup`, and `App update`.
 

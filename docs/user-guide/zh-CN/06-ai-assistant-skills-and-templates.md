@@ -8,12 +8,7 @@ Openflow 内置的`助手`不是孤立的聊天窗口，而是能直接读写项
 
 顶部工具栏提供会话管理入口：`新对话`、`分支当前会话`、`压缩上下文`、`历史对话`、`自动化`以及`节点工具控制…`。
 
-> **[截图占位符：`assistant-panel`]**
->
-> - **目标路径：** `docs/user-guide/assets/screenshots/zh-CN/assistant-panel.png`
-> - **获取方式：** 实机截图：工作区右侧「助手」面板，展示 `@` 引用芯片与输入框
-> - **画面内容：** 工作区右侧「助手」面板，包含顶部会话操作栏、对话消息与工具调用折叠块、输入框中已附加的 `@` 引用芯片、模型与推理深度选择器以及发送/计划模式控件
-> - **补图后替换本块为：** `![工作区右侧 AI 助手面板](../assets/screenshots/zh-CN/assistant-panel.png)`
+![工作区右侧 AI 助手面板](../assets/screenshots/zh-CN/assistant-panel.png)
 
 ### 模型与思考深度选择器
 
@@ -125,12 +120,7 @@ Openflow 同时内置 6 个底层协议技能，确保 AI 助手在读写项目�
 
 工作区左侧面板的`模板`标签页帮助你快速起草结构化设定与复用经过验证的画面/布光预设。
 
-> **[截图占位符：`templates-tab-preview`]**
->
-> - **目标路径：** `docs/user-guide/assets/screenshots/zh-CN/templates-tab-preview.png`
-> - **获取方式：** 实机截图：工作区左侧「模板」标签页及展开的模板预览面板
-> - **画面内容：** 工作区左侧「模板」标签页，展示筛选输入框、全部/起草/片段分类标签、按分组列出的内置模板，以及右侧展开的模板预览面板与「引用到对话」「复制并在本地编辑器中编辑」等操作按钮
-> - **补图后替换本块为：** `![模板标签页与预览面板](../assets/screenshots/zh-CN/templates-tab-preview.png)`
+![模板标签页与预览面板](../assets/screenshots/zh-CN/templates-tab-preview.png)
 
 ### 模板类型与作用域
 
@@ -192,12 +182,7 @@ Openflow 同时内置 6 个底层协议技能，确保 AI 助手在读写项目�
 
 点击全局侧边栏或工作区底部的`后台任务`（`任务`）入口，可集中管理所有耗时任务，涵盖图片生成、视频生成、音频生成、画布运行、AI 助手运行、素材导入、项目导出/克隆、全文搜索替换、价格预估与应用更新。
 
-> **[截图占位符：`task-center`]**
->
-> - **目标路径：** `docs/user-guide/assets/screenshots/zh-CN/task-center.png`
-> - **获取方式：** `ui_snapshot --overlays task-center --locale zh-CN --modes light --size 1280x800`
-> - **画面内容：** 后台任务中心浮层，展示排队中、运行中、已完成、结果待核对等不同状态的任务列表，以及重试、继续核对、取消和打开结果按钮
-> - **补图后替换本块为：** `![后台任务中心](../assets/screenshots/zh-CN/task-center.png)`
+![后台任务中心](../assets/screenshots/zh-CN/task-center.png)
 
 每条任务会清晰显示来源（如「画布节点」「素材库」）与实时状态（`排队中 · 第 N 位`、`运行中`、`已完成`、`失败`、`已取消`、`已中断`、`结果待核对`）：
 

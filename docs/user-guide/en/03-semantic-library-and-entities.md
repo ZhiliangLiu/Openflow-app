@@ -6,12 +6,7 @@ Openflow keeps characters, locations, props, visual styles, and voices consisten
 
 Open the `Library` tab in the Workspace left panel (or run `Open library` from the Command Palette) to browse every semantic object in the current project.
 
-> **[Screenshot Placeholder: `semantic-library`]**
->
-> - **Target path:** `docs/user-guide/assets/screenshots/en/semantic-library.png`
-> - **Capture method:** `cargo run -p ui --example ui_snapshot -- --routes semantic-library --locale en --modes light --size 1280x800`
-> - **What to show:** The Workspace with the left panel focused on the Library tab showing the Search by name or alias box, category filter pills (All, Characters, Locations, Props, Styles, Voices, Other entities, Nodes, Docs), New entity and Import image actions, and entity cards with thumbnails and IDs.
-> - **Replace this block with:** `![Semantic Library Tab](../assets/screenshots/en/semantic-library.png)`
+![Semantic Library Tab](../assets/screenshots/en/semantic-library.png)
 
 ### Entity Kinds and Indexed Objects
 
@@ -41,12 +36,7 @@ Type in `Search by name or alias` to match against display names, entity IDs, al
 
 Select any entity in `Library` or on a canvas to open it in the right-panel `Inspector` (or run `Open inspector` from the Command Palette).
 
-> **[Screenshot Placeholder: `semantic-inspector`]**
->
-> - **Target path:** `docs/user-guide/assets/screenshots/en/semantic-inspector.png`
-> - **Capture method:** `cargo run -p ui --example ui_snapshot -- --routes semantic-inspector --locale en --modes light --size 1280x800`
-> - **What to show:** The Workspace right panel Inspector tab displaying an entity's Name, ID with Change ID action, Category selector, Aliases chips, Variant tabs (base variant and secondary variant), Description editor, ordered Media list with Primary badge, and Reference count.
-> - **Replace this block with:** `![Semantic Entity Inspector](../assets/screenshots/en/semantic-inspector.png)`
+![Semantic Entity Inspector](../assets/screenshots/en/semantic-inspector.png)
 
 ### Aliases
 

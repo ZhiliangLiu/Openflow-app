@@ -37,12 +37,7 @@ When one or more unlocked nodes are selected on the canvas, press `Cmd+K` (macOS
 
 The **Rough-Cut & Animatic Strip** drawer projects your ordered shot nodes onto a sequential timeline so you can verify pacing, cut transitions, and video coverage before exporting to an external editor.
 
-> **[Screenshot Placeholder: `creative-studio-rough-cut`]**
->
-> - **Target path:** `docs/user-guide/assets/screenshots/en/creative-studio-rough-cut.png`
-> - **Capture method:** `Live app capture`
-> - **What to show:** Creative Studio docked at the bottom of a project workspace with the Rough-Cut & Animatic Strip drawer open, displaying a sequence of Video, Animatic, and Placeholder clips, the Cut-Point Inspector (#last vs #first) panel, summary metrics (shot count, total duration, video coverage), and the MP4 preview and NLE export buttons.
-> - **Replace this block with:** `![Rough-Cut and Animatic Strip drawer in Creative Studio](../assets/screenshots/en/creative-studio-rough-cut.png)`
+![Rough-Cut and Animatic Strip drawer in Creative Studio](../assets/screenshots/en/creative-studio-rough-cut.png)
 
 ### Timeline Clip Projection
 
@@ -82,12 +77,7 @@ Export the timeline structure directly from the drawer toolbar into any of three
 
 The **Synced Take Triage** drawer opens a multi-take lightbox for comparing up to four generated takes of a node at once, triaging them with single-key shortcuts, annotating regional issues, and running visual continuity checks.
 
-> **[Screenshot Placeholder: `creative-studio-lightbox`]**
->
-> - **Target path:** `docs/user-guide/assets/screenshots/en/creative-studio-lightbox.png`
-> - **Capture method:** `Live app capture`
-> - **What to show:** Synced Take Triage lightbox drawer displaying multiple candidate takes with Adopted, Shortlisted, Rejected, and Pending status badges, the Pin-to-Fix Regional Markup controls with a selected grid zone, the Check Continuity button and result indicator, and the keyboard shortcut footer bar.
-> - **Replace this block with:** `![Synced Take Triage lightbox and Pin-to-Fix controls](../assets/screenshots/en/creative-studio-lightbox.png)`
+![Synced Take Triage lightbox and Pin-to-Fix controls](../assets/screenshots/en/creative-studio-lightbox.png)
 
 ### Take Statuses and Keyboard Triage
 
@@ -132,12 +122,7 @@ Click **Check Continuity** inside the triage drawer to run the **Visual Continui
 
 The **Matrix Shoot** drawer runs systematic parameter sweeps across a grid of up to **24 cells** so you can compare models, prompt variations, seeds, and parameters in parallel while staying inside your budget.
 
-> **[Screenshot Placeholder: `creative-studio-matrix-shoot`]**
->
-> - **Target path:** `docs/user-guide/assets/screenshots/en/creative-studio-matrix-shoot.png`
-> - **Capture method:** `Live app capture`
-> - **What to show:** Matrix Shoot drawer showing configured sweep axes, the resulting grid of cells, Estimated total and Projected spend against the budget cap, Budget Guardrails warning banner, and the Dispatch Matrix Shoot button.
-> - **Replace this block with:** `![Matrix Shoot parameter grid and budget guardrails](../assets/screenshots/en/creative-studio-matrix-shoot.png)`
+![Matrix Shoot parameter grid and budget guardrails](../assets/screenshots/en/creative-studio-matrix-shoot.png)
 
 ### Configuring Sweep Axes
 
@@ -176,12 +161,7 @@ The **Entity Visual Bible** drawer aggregates every entity and variant defined i
 
 The **Audio-First Timing & SRT** drawer drives shot durations from spoken dialogue instead of guessing clip lengths before generating video.
 
-> **[Screenshot Placeholder: `creative-studio-audio-first`]**
->
-> - **Target path:** `docs/user-guide/assets/screenshots/en/creative-studio-audio-first.png`
-> - **Capture method:** `Live app capture`
-> - **What to show:** Audio-First Timing & SRT drawer showing extracted dialogue lines grouped by shot with Measured vs Estimated duration badges, Entity Voice Binding assignments, Generate Scratch WAVs and Export SRT action buttons, and the SRT Preview panel.
-> - **Replace this block with:** `![Audio-First Timing and SRT drawer in Creative Studio](../assets/screenshots/en/creative-studio-audio-first.png)`
+![Audio-First Timing and SRT drawer in Creative Studio](../assets/screenshots/en/creative-studio-audio-first.png)
 
 ### Workflow
 

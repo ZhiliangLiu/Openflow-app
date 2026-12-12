@@ -12,12 +12,7 @@ Open any Markdown file from the `Files` or `Library` tab to edit it in `Document
 | `Source` | Raw Markdown and YAML front matter view for direct syntax editing. If a file contains structures unsupported by the rich-text editor, Openflow displays `Rich text editing is unavailable for this document; use the source view.`. |
 | `Preview` | Clean read-only rendered view of the document with resolved media previews. |
 
-> **[Screenshot Placeholder: `document-editor`]**
->
-> - **Target path:** `docs/user-guide/assets/screenshots/en/document-editor.png`
-> - **Capture method:** `cargo run -p ui --example ui_snapshot -- --routes document --locale en --modes light --size 1280x800`
-> - **What to show:** The Document Editor in Rich text mode at 1280×800 showing the Rich text / Source / Preview switcher, Save and Insert asset actions, formatted screenplay headings, inline semantic reference pills, a storyboard table, and the Outline tab in the left panel.
-> - **Replace this block with:** `![Openflow Document Editor](../assets/screenshots/en/document-editor.png)`
+![Openflow Document Editor](../assets/screenshots/en/document-editor.png)
 
 ## Document Kinds and YAML Front Matter
 
@@ -53,12 +48,7 @@ The `Rich text` editor supports full structured writing with native CJK IME comp
 
 Type `@` anywhere in a document to open the **Insert reference** picker.
 
-> **[Screenshot Placeholder: `document-reference-picker`]**
->
-> - **Target path:** `docs/user-guide/assets/screenshots/en/document-reference-picker.png`
-> - **Capture method:** `cargo run -p ui --example ui_snapshot -- --routes document-reference-picker --locale en --modes light --size 1280x800`
-> - **What to show:** The Document Editor with the @ Insert reference popup open, showing categorized project references (Entity, Variant, Document, Section, Generation, Media, Selector), preview pane, and keyboard hint bar.
-> - **Replace this block with:** `![Document @ Reference Picker](../assets/screenshots/en/document-reference-picker.png)`
+![Document @ Reference Picker](../assets/screenshots/en/document-reference-picker.png)
 
 ### Picker Navigation
 

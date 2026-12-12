@@ -6,12 +6,7 @@ Openflow 通过「语义资产库」解决长篇创作中最常见的一致性�
 
 点击工作区左侧面板的`库`（或通过命令面板执行**打开库**），即可浏览当前项目内的全部语义对象，包括所有实体、生成节点与文档。
 
-> **[截图占位符：`semantic-library`]**
->
-> - **目标路径：** `docs/user-guide/assets/screenshots/zh-CN/semantic-library.png`
-> - **获取方式：** `ui_snapshot --routes semantic-library --locale zh-CN --modes light --size 1280x800`
-> - **画面内容：** 工作区左侧「库」标签页，展示顶部搜索框、分类筛选标签（全部、人物、地点、道具、风格、声音、其他实体、节点、文档）、新建实体与导入图片按钮，以及带缩略图的实体卡片列表
-> - **补图后替换本块为：** `![语义资产库面板](../assets/screenshots/zh-CN/semantic-library.png)`
+![语义资产库面板](../assets/screenshots/zh-CN/semantic-library.png)
 
 ### 6 类实体
 
@@ -56,12 +51,7 @@ Openflow 通过「语义资产库」解决长篇创作中最常见的一致性�
 
 在`库`、文件树或画布中选中任意对象后，右侧`检查器`面板（可通过命令面板执行**打开检查器**）会展示该对象的完整属性。
 
-> **[截图占位符：`semantic-inspector`]**
->
-> - **目标路径：** `docs/user-guide/assets/screenshots/zh-CN/semantic-inspector.png`
-> - **获取方式：** `ui_snapshot --routes semantic-inspector --locale zh-CN --modes light --size 1280x800`
-> - **画面内容：** 工作区右侧「检查器」面板，展示选中实体的名称、类别、ID 与「改 ID」按钮、别名标签列表、变体描述、主图与媒体操作区、引用计数及「发送到助手」按钮
-> - **补图后替换本块为：** `![语义检查器面板](../assets/screenshots/zh-CN/semantic-inspector.png)`
+![语义检查器面板](../assets/screenshots/zh-CN/semantic-inspector.png)
 
 ### 跨文件原子重命名（改 ID）
 

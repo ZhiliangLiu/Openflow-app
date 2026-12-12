@@ -10,12 +10,7 @@ Openflow 的`画布`是可视化编排镜头、组织资产参考与驱动多模
 - 你可以把同一个角色实体或分镜文档同时挂载到多张不同的画布上（例如「角色定妆画布」和「第一集分镜画布」）；从画布上执行**从画布移除**只会删掉视图卡片，底层的 `entities/`、`nodes/`、`docs/` 文件依然安全保留。
 - 视口位置与缩放比例保存在应用本地状态中，切换设备或提交 Git 时不会产生无意义的视图坐标冲突。
 
-> **[截图占位符：`semantic-canvas`]**
->
-> - **目标路径：** `docs/user-guide/assets/screenshots/zh-CN/semantic-canvas.png`
-> - **获取方式：** `ui_snapshot --routes semantic-canvas --locale zh-CN --modes light --size 1280x800`
-> - **画面内容：** 简体中文画布主视图，展示多个已挂载的引用节点、图像/视频生成节点、自动投影的输入与提示词连线、节点状态徽标、画布工具栏与右下角小地图
-> - **补图后替换本块为：** `![语义画布主视图](../assets/screenshots/zh-CN/semantic-canvas.png)`
+![语义画布主视图](../assets/screenshots/zh-CN/semantic-canvas.png)
 
 ## 视口操作与自动排版
 
@@ -39,12 +34,7 @@ Openflow 的`画布`是可视化编排镜头、组织资产参考与驱动多模
 
 点击画布工具栏的**添加节点**（或在空白处右键）打开添加节点菜单，也可以直接从左侧`库`或`素材`拖入，或者从系统文件管理器将图片直接拖到画布上（拖入图片时会弹出「图片拖放操作」菜单，供你选择创建为`媒体节点`或`从图像新建实体`）。
 
-> **[截图占位符：`canvas-add-node-menu`]**
->
-> - **目标路径：** `docs/user-guide/assets/screenshots/zh-CN/canvas-add-node-menu.png`
-> - **获取方式：** `ui_snapshot --overlays canvas-add-node-menu --locale zh-CN --modes light --size 1280x800`
-> - **画面内容：** 画布「添加节点」浮层菜单，列出引用、媒体、便签、分组、白模预演以及文本生成、图像生成、视频生成、音频生成等节点类型入口
-> - **补图后替换本块为：** `![画布添加节点菜单](../assets/screenshots/zh-CN/canvas-add-node-menu.png)`
+![画布添加节点菜单](../assets/screenshots/zh-CN/canvas-add-node-menu.png)
 
 画布包含 5 类视图/资产节点与 4 类多模态生成节点：
 
@@ -99,12 +89,7 @@ Openflow 的`画布`是可视化编排镜头、组织资产参考与驱动多模
 
 在画布上选中任意生成节点，右侧`检查器`即切换为「生成配方」编辑器，集中管理该节点的全部生成参数与提示词。
 
-> **[截图占位符：`semantic-generation`]**
->
-> - **目标路径：** `docs/user-guide/assets/screenshots/zh-CN/semantic-generation.png`
-> - **获取方式：** `ui_snapshot --routes semantic-generation --locale zh-CN --modes light --size 1280x800`
-> - **画面内容：** 选中生成节点时的工作区界面，右侧检查器展示生成配方编辑器（供应商、模型、参数校验、提示词输入框、预览编译结果与应用配方），画布上显示运行栏与候选结果条
-> - **补图后替换本块为：** `![生成配方与运行视图](../assets/screenshots/zh-CN/semantic-generation.png)`
+![生成配方与运行视图](../assets/screenshots/zh-CN/semantic-generation.png)
 
 ### 配方编辑流程
 
@@ -161,12 +146,7 @@ Openflow 的`画布`是可视化编排镜头、组织资产参考与驱动多模
 
 在画布节点或空白处点击右键可打开上下文菜单，快速执行高频操作：
 
-> **[截图占位符：`canvas-context-menu`]**
->
-> - **目标路径：** `docs/user-guide/assets/screenshots/zh-CN/canvas-context-menu.png`
-> - **获取方式：** `ui_snapshot --overlays canvas-context-menu --locale zh-CN --modes light --size 1280x800`
-> - **画面内容：** 画布节点右键上下文菜单，展示复制地址、在画布上排列、组合、从画布移除等常用动作项
-> - **补图后替换本块为：** `![画布右键菜单](../assets/screenshots/zh-CN/canvas-context-menu.png)`
+![画布右键菜单](../assets/screenshots/zh-CN/canvas-context-menu.png)
 
 ### 剪贴板复制与粘贴
 

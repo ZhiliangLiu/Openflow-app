@@ -23,12 +23,7 @@ Openflow 的全部应用级偏好、主题视觉、AI 助手长期指令、日�
 
 `通用`分区负责管理日常工作流中最常调整的基础偏好。
 
-> **[截图占位符：`settings-general`]**
->
-> - **目标路径：** `docs/user-guide/assets/screenshots/zh-CN/settings-general.png`
-> - **获取方式：** `ui_snapshot --routes settings-general`
-> - **画面内容：** 展示`设置` → `通用`页面，包含`语言`、`外观模式`快捷项、`AI 助手通知`、`素材库文件夹默认展开`、`连线动画`、`节点连线高亮颜色`、`画布快捷键`与`节点菜单管理`
-> - **补图后替换本块为：** `![设置中的通用偏好页面](../assets/screenshots/zh-CN/settings-general.png)`
+![设置中的通用偏好页面](../assets/screenshots/zh-CN/settings-general.png)
 
 - **`语言`**：在`跟随系统`、`简体中文`与`English`之间切换。数据格式（日期、时间、数量与文件大小）会随所选界面语言统一调整。
 - **`AI 助手通知`**：开启后，当 AI 助手完成耗时任务或需要人工审批时，系统会发送桌面通知。
@@ -49,12 +44,7 @@ Openflow 的全部应用级偏好、主题视觉、AI 助手长期指令、日�
 
 `外观`分区提供完整的界面视觉定制，并配备**`实时预览`**卡片与一键**`恢复默认`**按钮，让你在调整时即时看到按钮、输入框与画布元素的效果变化。
 
-> **[截图占位符：`settings-appearance`]**
->
-> - **目标路径：** `docs/user-guide/assets/screenshots/zh-CN/settings-appearance.png`
-> - **获取方式：** `ui_snapshot --routes settings-appearance-full`
-> - **画面内容：** 展示`设置` → `外观`完整页面，包含`视觉风格`、`配色`、`外观模式`、`强调色`色板与自定义色值、`界面缩放`、`减弱动态效果`、`启动动画`以及`实时预览`区
-> - **补图后替换本块为：** `![设置中的外观与主题定制页面](../assets/screenshots/zh-CN/settings-appearance.png)`
+![设置中的外观与主题定制页面](../assets/screenshots/zh-CN/settings-appearance.png)
 
 ### 主题配置
 
@@ -77,12 +67,7 @@ Openflow 的全部应用级偏好、主题视觉、AI 助手长期指令、日�
 
 `个性化`分区用于设定 AI 助手在所有项目和对话中都要遵守的长期规则与偏好。
 
-> **[截图占位符：`settings-personalization`]**
->
-> - **目标路径：** `docs/user-guide/assets/screenshots/zh-CN/settings-personalization.png`
-> - **获取方式：** `ui_snapshot --routes settings-personalization`
-> - **画面内容：** 展示`设置` → `个性化`页面，包含`Openflow 说明`（`AGENTS.md`）编辑器与字数统计、`本地记忆`开关、记忆编辑区与底部`危险区`
-> - **补图后替换本块为：** `![设置中的个性化与本地记忆页面](../assets/screenshots/zh-CN/settings-personalization.png)`
+![设置中的个性化与本地记忆页面](../assets/screenshots/zh-CN/settings-personalization.png)
 
 ### Openflow 说明（`AGENTS.md`）
 
@@ -120,12 +105,7 @@ Openflow 的全部应用级偏好、主题视觉、AI 助手长期指令、日�
 
 当遇到供应商报错、媒体解码异常或连接器握手失败时，`日志与诊断`提供站内排查与一键打包上报能力。
 
-> **[截图占位符：`settings-logs`]**
->
-> - **目标路径：** `docs/user-guide/assets/screenshots/zh-CN/settings-logs.png`
-> - **获取方式：** `ui_snapshot --routes settings-logs-seeded`
-> - **画面内容：** 展示`设置` → `日志与诊断`页面，包含时间范围下拉框、日志级别筛选、`搜索日志`框、`导出诊断包…`按钮以及按`时间` / `级别` / `来源` / `事件`分列的日志表格
-> - **补图后替换本块为：** `![设置中的日志与诊断页面](../assets/screenshots/zh-CN/settings-logs.png)`
+![设置中的日志与诊断页面](../assets/screenshots/zh-CN/settings-logs.png)
 
 ### 日志查询与过滤
 
@@ -148,12 +128,7 @@ Openflow 的全部应用级偏好、主题视觉、AI 助手长期指令、日�
 
 `关于`分区汇总应用元信息、开源许可、本地存储位置与版本更新入口。
 
-> **[截图占位符：`settings-about`]**
->
-> - **目标路径：** `docs/user-guide/assets/screenshots/zh-CN/settings-about.png`
-> - **获取方式：** `ui_snapshot --routes settings-about`
-> - **画面内容：** 展示`设置` → `关于`页面，包含桌面端版本号、`Apache-2.0 许可证`、`GitHub 仓库`链接、`数据目录`路径与打开按钮以及`应用更新`区域
-> - **补图后替换本块为：** `![设置中的关于与自动更新页面](../assets/screenshots/zh-CN/settings-about.png)`
+![设置中的关于与自动更新页面](../assets/screenshots/zh-CN/settings-about.png)
 
 - **应用信息**：显示当前`桌面端`版本号、`Apache-2.0 许可证`与`GitHub 仓库`快捷链接。
 - **`数据目录`**：显示 Openflow 本地配置、日志与缓存所在的磁盘路径，并提供`在访达中显示`（macOS）/ `在文件资源管理器中显示`（Windows）/ `在文件管理器中显示`（Linux）按钮一键打开。

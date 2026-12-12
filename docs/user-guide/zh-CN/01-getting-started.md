@@ -29,12 +29,7 @@ Openflow 原生支持三大桌面操作系统：
 
 首次启动 Openflow（且尚未配置模型或尚未打开过项目）时，应用会进入三步引导向导，帮助你快速完成基础准备。每一步顶部都会显示当前进度（如「第 1 步，共 3 步」），你也可以随时点击**跳过**或**返回**调整步骤。
 
-> **[截图占位符：`welcome-wizard`]**
->
-> - **目标路径：** `docs/user-guide/assets/screenshots/zh-CN/welcome-wizard.png`
-> - **获取方式：** `ui_snapshot --routes welcome --locale zh-CN --modes light --size 1280x800`
-> - **画面内容：** 首次运行引导向导（浅色模式，1280×800），展示欢迎标题、语言选择器、连接文本模型入口或创建首个项目步骤
-> - **补图后替换本块为：** `![Openflow 首次运行引导向导](../assets/screenshots/zh-CN/welcome-wizard.png)`
+![Openflow 首次运行引导向导](../assets/screenshots/zh-CN/welcome-wizard.png)
 
 ### 第 1 步：选择界面语言
 
@@ -86,12 +81,7 @@ AI 助手、首页提示词启动与文本生成节点都需要至少一个已�
 
 `首页`是每天开始创作的起点。页面顶部根据当前时段显示问候语（早上好 / 下午好 / 晚上好）与引导语「今天要做点什么？」，下方集成了创作输入框、快速开始卡片、项目恢复与实时看板。
 
-> **[截图占位符：`home-overview`]**
->
-> - **目标路径：** `docs/user-guide/assets/screenshots/zh-CN/home-overview.png`
-> - **获取方式：** `ui_snapshot --routes home --locale zh-CN --modes light --size 1280x800`
-> - **画面内容：** 简体中文浅色模式下的 Openflow 首页全貌（1280×800），包含全局侧边栏、顶部问候与创作输入框、快速开始 4 张卡片、继续创作列表、开始使用清单、任务队列与 AI 助手动态
-> - **补图后替换本块为：** `![Openflow 首页总览](../assets/screenshots/zh-CN/home-overview.png)`
+![Openflow 首页总览](../assets/screenshots/zh-CN/home-overview.png)
 
 ### 1. 顶部创作输入框
 

@@ -26,12 +26,7 @@ When you launch Openflow for the first time (before a project has been opened), 
 2. **Connect a text model**: Click `Connect a text model…` to configure an AI provider so the Assistant can help write scripts, break down storyboards, and edit nodes. You can click `Skip` to configure models later, or `Continue` once the status shows `A text model is connected.`.
 3. **Start your first project**: Choose `New project…` to create a fresh project folder, `Open folder…` to open an existing Openflow project directory, or `Continue last project` if a previous project is already registered.
 
-> **[Screenshot Placeholder: `welcome-wizard`]**
->
-> - **Target path:** `docs/user-guide/assets/screenshots/en/welcome-wizard.png`
-> - **Capture method:** `cargo run -p ui --example ui_snapshot -- --routes welcome --locale en --modes light --size 1280x800`
-> - **What to show:** The First-Run Welcome Wizard in light mode at 1280×800 showing the Welcome to Openflow heading, language selector, text model setup prompt, and project creation/open actions.
-> - **Replace this block with:** `![Openflow First-Run Welcome Wizard](../assets/screenshots/en/welcome-wizard.png)`
+![Openflow First-Run Welcome Wizard](../assets/screenshots/en/welcome-wizard.png)
 
 ## Navigating the Global Sidebar
 
@@ -55,12 +50,7 @@ Use `F6` and `Shift+F6` to cycle keyboard focus forward and backward across majo
 
 The `Home` screen greets you by time of day (`Good morning`, `Good afternoon`, or `Good evening`) and puts every common starting point in one place.
 
-> **[Screenshot Placeholder: `home-overview`]**
->
-> - **Target path:** `docs/user-guide/assets/screenshots/en/home-overview.png`
-> - **Capture method:** `cargo run -p ui --example ui_snapshot -- --routes home --locale en --modes light --size 1280x800`
-> - **What to show:** The Home screen in light mode at 1280×800 displaying the Global Sidebar, central prompt composer with project and text model selectors, four Quick start cards, Continue creating strip, Get started checklist, Task queue, and Assistant activity feed.
-> - **Replace this block with:** `![Openflow Home Screen Overview](../assets/screenshots/en/home-overview.png)`
+![Openflow Home Screen Overview](../assets/screenshots/en/home-overview.png)
 
 ### Prompt Composer
 

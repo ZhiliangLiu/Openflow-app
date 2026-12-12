@@ -14,12 +14,7 @@ Openflow 的`文档`编辑器专为剧本、分镜表、世界观设定与制作
 
 > **说明：** 如果某个外部 Markdown 文件包含当前富文本引擎尚不支持的特殊语法结构，编辑器会提示「此文档暂不支持富文本编辑，请使用原文视图。」，此时可以继续在`原文`模式下完整编辑并保存。
 
-> **[截图占位符：`document-editor`]**
->
-> - **目标路径：** `docs/user-guide/assets/screenshots/zh-CN/document-editor.png`
-> - **获取方式：** `ui_snapshot --routes document --locale zh-CN --modes light --size 1280x800`
-> - **画面内容：** 简体中文文档编辑器界面，展示顶部「富文本 / 原文 / 预览」切换、保存与插入素材按钮、左侧大纲面板，以及正文中包含标题、剧本对白、分镜表格和彩色语义引用胶囊的富文本视图
-> - **补图后替换本块为：** `![文档编辑器主视图](../assets/screenshots/zh-CN/document-editor.png)`
+![文档编辑器主视图](../assets/screenshots/zh-CN/document-editor.png)
 
 ## 4 种文档类型与 YAML Front Matter
 
@@ -70,12 +65,7 @@ summary: 林晓在雨夜抵达荒郊客栈，与掌柜初次交锋。
 
 在`富文本`或`原文`模式下输入 `@`，光标处会立即弹出「插入引用」选择器。
 
-> **[截图占位符：`document-reference-picker`]**
->
-> - **目标路径：** `docs/user-guide/assets/screenshots/zh-CN/document-reference-picker.png`
-> - **获取方式：** `ui_snapshot --routes document-reference-picker --locale zh-CN --modes light --size 1280x800`
-> - **画面内容：** 文档编辑器中触发的「插入引用」浮层菜单，展示按实体/变体/文档/章节/生成节点/媒体分类的候选项、右侧预览区及底部键盘提示（↑↓ 预览 · / 成员 · # 选择器 · Enter 插入 · Esc 关闭）
-> - **补图后替换本块为：** `![文档内 @ 引用选择器](../assets/screenshots/zh-CN/document-reference-picker.png)`
+![文档内 @ 引用选择器](../assets/screenshots/zh-CN/document-reference-picker.png)
 
 ### 键盘操作流程
 

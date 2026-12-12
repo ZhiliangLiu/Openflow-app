@@ -6,12 +6,7 @@ Openflow 将语言推理、图像/视频/音频生成与外部工具生态拆分
 
 `文字模型`用于配置驱动 AI 助手、剧本拆解、语义补全与画布内联指令的语言模型供应商。
 
-> **[截图占位符：`settings-text-models`]**
->
-> - **目标路径：** `docs/user-guide/assets/screenshots/zh-CN/settings-text-models.png`
-> - **获取方式：** `ui_snapshot --routes settings-text-models`
-> - **画面内容：** 展示`设置` → `文字模型`页面，包含左侧供应商列表、模型表格（`模型`、`供应商`、`上下文`、`最大输出`、`推理`）以及右侧`模型详情`面板
-> - **补图后替换本块为：** `![设置中的文字模型管理页面](../assets/screenshots/zh-CN/settings-text-models.png)`
+![设置中的文字模型管理页面](../assets/screenshots/zh-CN/settings-text-models.png)
 
 ### 添加与编辑供应商
 
@@ -40,12 +35,7 @@ Openflow 将语言推理、图像/视频/音频生成与外部工具生态拆分
 
 `媒体模型`集中管理图像、视频与音频生成供应商，支持按供应商和媒体类型（`全部`、`图像`、`视频`、`音频`）筛选，并在右侧`模型详情`中查看`状态`（`可用` / `待配置`）、`媒体类型`与`支持的输入`。
 
-> **[截图占位符：`settings-media-models`]**
->
-> - **目标路径：** `docs/user-guide/assets/screenshots/zh-CN/settings-media-models.png`
-> - **获取方式：** `ui_snapshot --routes settings-media-models`
-> - **画面内容：** 展示`设置` → `媒体模型`页面，包含供应商筛选、余额与`费用提醒…`入口、内置媒体模型列表与右侧`模型详情`
-> - **补图后替换本块为：** `![设置中的媒体模型管理页面](../assets/screenshots/zh-CN/settings-media-models.png)`
+![设置中的媒体模型管理页面](../assets/screenshots/zh-CN/settings-media-models.png)
 
 ### 内置供应商与声明式 HTTP 模板供应商
 
@@ -68,12 +58,7 @@ Openflow 将语言推理、图像/视频/音频生成与外部工具生态拆分
 
 `连接器`让 AI 助手能够安全调用外部工具、远端多智能体团队、浏览器自动化及联网搜索能力。修改连接器配置后，会在下一轮 AI 助手对话中生效。
 
-> **[截图占位符：`settings-connectors`]**
->
-> - **目标路径：** `docs/user-guide/assets/screenshots/zh-CN/settings-connectors.png`
-> - **获取方式：** `ui_snapshot --routes settings-connectors`
-> - **画面内容：** 展示`设置` → `连接器`页面，包含`MCP 服务器`列表、授权状态与启用开关、`A2A 团队`、`浏览器`、`网页搜索`与`网页抓取`配置区
-> - **补图后替换本块为：** `![设置中的连接器管理页面](../assets/screenshots/zh-CN/settings-connectors.png)`
+![设置中的连接器管理页面](../assets/screenshots/zh-CN/settings-connectors.png)
 
 ### 出站 MCP 服务器
 
@@ -85,12 +70,7 @@ Openflow 支持通过 Model Context Protocol（MCP）接入本地进程或远端
 2. **导入 JSON**：点击`导入 JSON`打开`导入 MCP JSON`弹窗，可直接粘贴标准 MCP 服务器配置 JSON 批量导入。
 3. **测试连接与状态监控**：点击`测试连接`验证端点连通性与工具列表；列表中实时显示每个连接器的启停状态（`已启用`、`运行中`、`已停止`）。
 
-> **[截图占位符：`settings-add-connector`]**
->
-> - **目标路径：** `docs/user-guide/assets/screenshots/zh-CN/settings-add-connector.png`
-> - **获取方式：** `ui_snapshot --overlays settings-add-connector`
-> - **画面内容：** 展示`添加连接器`弹窗，包含`名称`、`传输方式`（`stdio` / `Streamable HTTP`）、启动命令/服务 URL 与环境变量/请求头输入框
-> - **补图后替换本块为：** `![添加 MCP 连接器对话框](../assets/screenshots/zh-CN/settings-add-connector.png)`
+![添加 MCP 连接器对话框](../assets/screenshots/zh-CN/settings-add-connector.png)
 
 ### SHA-256 审批固定与 `.mcpb` 扩展包
 
@@ -124,12 +104,7 @@ Openflow 支持通过 Model Context Protocol（MCP）接入本地进程或远端
 
 在应用侧边栏或`设置` → `插件`中可以查看插件页面。
 
-> **[截图占位符：`plugins-view`]**
->
-> - **目标路径：** `docs/user-guide/assets/screenshots/zh-CN/plugins-view.png`
-> - **获取方式：** `ui_snapshot --routes plugins`
-> - **画面内容：** 展示`插件`页面当前不可用状态提示（`此版本不支持插件管理。你可以在连接器中接入外部服务。`）与`打开连接器`引导按钮
-> - **补图后替换本块为：** `![插件页面当前状态与连接器引导](../assets/screenshots/zh-CN/plugins-view.png)`
+![插件页面当前状态与连接器引导](../assets/screenshots/zh-CN/plugins-view.png)
 
 当前版本**暂不支持插件管理**，页面会明确提示`此版本不支持插件管理。你可以在连接器中接入外部服务。`，并提供`打开连接器`按钮直接跳转到`连接器`分区。需要扩展外部工具能力时，请使用出站 MCP 服务器或 `.mcpb` 包。
 

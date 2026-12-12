@@ -10,12 +10,7 @@ Open **Settings** with `Cmd+,` (macOS) or `Ctrl+,` (Windows/Linux), or select **
 
 Open **Settings > Text models** to manage the language model providers that power the AI assistant, text generation nodes, and script/canvas workflows.
 
-> **[Screenshot Placeholder: `settings-text-models`]**
->
-> - **Target path:** `docs/user-guide/assets/screenshots/en/settings-text-models.png`
-> - **Capture method:** `ui_snapshot --routes settings-text-models`
-> - **What to show:** Settings > Text models showing the Providers list, Add provider button, model table (Model, Provider, Context, Max output, Reasoning columns), and the Model details panel.
-> - **Replace this block with:** `![Text models settings page showing providers and model table](../assets/screenshots/en/settings-text-models.png)`
+![Text models settings page showing providers and model table](../assets/screenshots/en/settings-text-models.png)
 
 ### Adding a Text Model Provider
 
@@ -54,12 +49,7 @@ Openflow never writes API keys in plain text to project files or logs. Provider 
 
 Open **Settings > Media models** to configure image, video, and audio generation providers, monitor balances, and set spending reminders.
 
-> **[Screenshot Placeholder: `settings-media-models`]**
->
-> - **Target path:** `docs/user-guide/assets/screenshots/en/settings-media-models.png`
-> - **Capture method:** `ui_snapshot --routes settings-media-models`
-> - **What to show:** Settings > Media models showing the provider and media type filters (All, Image, Video, Audio), built-in Volcengine models (Seedream 5.5, Seedance 2.5), Ready / Setup needed status badges, Balance and Cost reminder controls, and Model details pane.
-> - **Replace this block with:** `![Media models settings page showing Volcengine and template providers](../assets/screenshots/en/settings-media-models.png)`
+![Media models settings page showing Volcengine and template providers](../assets/screenshots/en/settings-media-models.png)
 
 ### Built-In and Template HTTP Providers
 
@@ -82,23 +72,13 @@ If your data directory contains **Legacy .ts providers** from earlier builds, Op
 
 Open **Settings > Connectors** to grant the AI assistant access to external MCP tools, remote A2A teams, browser automation, web search, and web fetching. Changes to connector configurations take effect on the next Assistant turn (`Takes effect on the next Assistant turn.`).
 
-> **[Screenshot Placeholder: `settings-connectors`]**
->
-> - **Target path:** `docs/user-guide/assets/screenshots/en/settings-connectors.png`
-> - **Capture method:** `ui_snapshot --routes settings-connectors`
-> - **What to show:** Settings > Connectors showing the MCP servers list with Enabled/Running/Stopped status and authorization state, A2A teams section, Browser executable path configuration, Web search provider settings, and Web fetch network controls.
-> - **Replace this block with:** `![Connectors settings page showing MCP, A2A, Browser, and Web tools](../assets/screenshots/en/settings-connectors.png)`
+![Connectors settings page showing MCP, A2A, Browser, and Web tools](../assets/screenshots/en/settings-connectors.png)
 
 ### Outbound MCP Servers
 
 Model Context Protocol (**MCP**) servers expose external tools and data sources to the AI assistant.
 
-> **[Screenshot Placeholder: `settings-add-connector`]**
->
-> - **Target path:** `docs/user-guide/assets/screenshots/en/settings-add-connector.png`
-> - **Capture method:** `ui_snapshot --overlays settings-add-connector`
-> - **What to show:** The Add connector dialog showing Name, Transport selector (stdio vs Streamable HTTP), Launch command / Service URL fields, Arguments, Environment variables / Request headers, and Import JSON action.
-> - **Replace this block with:** `![Add connector modal for configuring an MCP server](../assets/screenshots/en/settings-add-connector.png)`
+![Add connector modal for configuring an MCP server](../assets/screenshots/en/settings-add-connector.png)
 
 1. Click **Add connector…** to open the **Add connector** dialog, or click **Import JSON** (**Import MCP JSON**) to import an existing MCP server JSON block.
 2. Enter a **Name** (up to 100 characters) and choose a **Transport**:
@@ -142,12 +122,7 @@ Under **Browser**, click **Choose…** to select the **Executable path** of a Ch
 
 Both the **Plugins** sidebar route and **Settings > Plugins** currently display an unavailability notice (`This build doesn’t support plugin management. Use Connectors to connect external services.`) with an **Open Connectors** button. The Wasmtime plugin host is in progress; use **Connectors** (MCP servers, `.mcpb` bundles, and A2A teams) to integrate external tools today.
 
-> **[Screenshot Placeholder: `plugins-view`]**
->
-> - **Target path:** `docs/user-guide/assets/screenshots/en/plugins-view.png`
-> - **Capture method:** `ui_snapshot --routes plugins`
-> - **What to show:** The Plugins sidebar route displaying the unavailable notice redirecting users to Connectors via the Open Connectors button.
-> - **Replace this block with:** `![Plugins page displaying the unavailable notice and Open Connectors action](../assets/screenshots/en/plugins-view.png)`
+![Plugins page displaying the unavailable notice and Open Connectors action](../assets/screenshots/en/plugins-view.png)
 
 ### Local Models
 

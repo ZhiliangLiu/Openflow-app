@@ -25,12 +25,7 @@ Open **Settings** at any time by pressing `Cmd+,` (macOS) or `Ctrl+,` (Windows/L
 
 **Settings > General** controls core workspace and application preferences.
 
-> **[Screenshot Placeholder: `settings-general`]**
->
-> - **Target path:** `docs/user-guide/assets/screenshots/en/settings-general.png`
-> - **Capture method:** `ui_snapshot --routes settings-general`
-> - **What to show:** Settings > General displaying Preferences (Language, Appearance mode, Assistant notifications, Expand asset folders, Connection animation, Connection highlight) and canvas/handler controls (Canvas shortcuts, Node menu, Default handlers).
-> - **Replace this block with:** `![General settings page in Openflow](../assets/screenshots/en/settings-general.png)`
+![General settings page in Openflow](../assets/screenshots/en/settings-general.png)
 
 | Setting | Description |
 | --- | --- |
@@ -56,12 +51,7 @@ Open **Settings** at any time by pressing `Cmd+,` (macOS) or `Ctrl+,` (Windows/L
 
 **Settings > Appearance** gives you fine-grained control over visual density, surface styling, color palettes, accent hues, and motion, with a built-in **Live preview** card that updates immediately.
 
-> **[Screenshot Placeholder: `settings-appearance`]**
->
-> - **Target path:** `docs/user-guide/assets/screenshots/en/settings-appearance.png`
-> - **Capture method:** `ui_snapshot --routes settings-appearance-full`
-> - **What to show:** Settings > Appearance showing the Theme section (Style, Palette, Appearance mode, Accent color swatches and custom hex input), Display and motion section (Interface scale slider 85–125%, Reduce motion, Startup animation), Live preview panel, and Reset to default button.
-> - **Replace this block with:** `![Appearance settings page with theme, palette, accent, and scale controls](../assets/screenshots/en/settings-appearance.png)`
+![Appearance settings page with theme, palette, accent, and scale controls](../assets/screenshots/en/settings-appearance.png)
 
 ### Theme
 
@@ -97,12 +87,7 @@ Open **Settings** at any time by pressing `Cmd+,` (macOS) or `Ctrl+,` (Windows/L
 
 **Settings > Personalization** lets you shape how the AI assistant behaves across every project and chat session. Both editors support up to **20,000 characters** (`{count} / {max}`) and indicate when you have **Unsaved changes**.
 
-> **[Screenshot Placeholder: `settings-personalization`]**
->
-> - **Target path:** `docs/user-guide/assets/screenshots/en/settings-personalization.png`
-> - **Capture method:** `ui_snapshot --routes settings-personalization`
-> - **What to show:** Settings > Personalization showing the Openflow instructions (AGENTS.md) editor with character counter, Local memory toggle and Edit memory editor, Save memory button, and Danger zone with Delete local memory action.
-> - **Replace this block with:** `![Personalization settings page with Openflow instructions and Local memory](../assets/screenshots/en/settings-personalization.png)`
+![Personalization settings page with Openflow instructions and Local memory](../assets/screenshots/en/settings-personalization.png)
 
 ### Openflow Instructions (`AGENTS.md`)
 
@@ -144,12 +129,7 @@ Once unlocked, you can customize the **Assistant system prompt** (leave empty or
 
 **Settings > Logs & diagnostics** provides a live, searchable view of structured application logs and a one-click diagnostics bundler for bug reports and troubleshooting.
 
-> **[Screenshot Placeholder: `settings-logs`]**
->
-> - **Target path:** `docs/user-guide/assets/screenshots/en/settings-logs.png`
-> - **Capture method:** `ui_snapshot --routes settings-logs-seeded`
-> - **What to show:** Settings > Logs & diagnostics showing the Time range dropdown, Level filter, Search logs input, Export diagnostics button, and the log table with Time, Level, Source, and Event columns.
-> - **Replace this block with:** `![Logs and diagnostics settings page with filters and export action](../assets/screenshots/en/settings-logs.png)`
+![Logs and diagnostics settings page with filters and export action](../assets/screenshots/en/settings-logs.png)
 
 ### Filtering and Searching Logs
 
@@ -172,12 +152,7 @@ All exported diagnostics bundles pass through **automatic secret redaction**, st
 
 **Settings > About** displays build metadata, local storage paths, and update controls.
 
-> **[Screenshot Placeholder: `settings-about`]**
->
-> - **Target path:** `docs/user-guide/assets/screenshots/en/settings-about.png`
-> - **Capture method:** `ui_snapshot --routes settings-about`
-> - **What to show:** Settings > About showing App information (Openflow Desktop, Version, Apache-2.0 License, GitHub repository link, Data directory with Show in Finder button) and the App updates section with Check for updates button.
-> - **Replace this block with:** `![About settings page with version, data directory, and auto-updates](../assets/screenshots/en/settings-about.png)`
+![About settings page with version, data directory, and auto-updates](../assets/screenshots/en/settings-about.png)
 
 - **App information**: Shows the **Desktop** version (`Version {version}`), **Apache-2.0 License**, and a link to the **GitHub repository**.
 - **Data directory**: Click **Show in Finder** (macOS), **Show in File Explorer** (Windows), or **Show in file manager** (Linux) to open Openflow's local application data folder.

@@ -35,12 +35,7 @@
 
 点击时间轴中的任意片段，再点击`定位`，画布会直接聚焦到对应的分镜节点。
 
-> **[截图占位符：`creative-studio-rough-cut`]**
->
-> - **目标路径：** `docs/user-guide/assets/screenshots/zh-CN/creative-studio-rough-cut.png`
-> - **获取方式：** 实机截图（在包含多镜头视频与关键帧的项目中按 `Cmd/Ctrl+Shift+S` 打开创作工作室，切换到`动态分镜与粗剪条`并选中一个切点）
-> - **画面内容：** 展示`动态分镜与粗剪条`时间轴、镜头来源标签（视频 / 动态分镜 / 占位）、`切点衔接检视器（尾帧 vs 首帧）`以及渲染 MP4 预览与 NLE 导出按钮
-> - **补图后替换本块为：** `![动态分镜与粗剪条与切点衔接检视器](../assets/screenshots/zh-CN/creative-studio-rough-cut.png)`
+![动态分镜与粗剪条与切点衔接检视器](../assets/screenshots/zh-CN/creative-studio-rough-cut.png)
 
 ### 切点衔接检视器（尾帧 vs 首帧）
 
@@ -64,12 +59,7 @@
 
 当单个分镜节点产出多版图像或视频候选（Takes）时，`同步选片台`提供面向导演审片的多版本同步对比、键盘分拣与局部返工闭环。
 
-> **[截图占位符：`creative-studio-lightbox`]**
->
-> - **目标路径：** `docs/user-guide/assets/screenshots/zh-CN/creative-studio-lightbox.png`
-> - **获取方式：** 实机截图（选中包含多版候选结果的镜头节点，打开创作工作室并切换到`同步选片台`，展开画面批注面板）
-> - **画面内容：** 展示多版候选结果并排预览、状态徽章（`已采纳` / `候选` / `已淘汰` / `待定`）、快捷键提示条与`Pin-to-Fix 区域标注修复`面板
-> - **补图后替换本块为：** `![同步选片台与 Pin-to-Fix 区域标注修复](../assets/screenshots/zh-CN/creative-studio-lightbox.png)`
+![同步选片台与 Pin-to-Fix 区域标注修复](../assets/screenshots/zh-CN/creative-studio-lightbox.png)
 
 ### 键盘高速分拣与同步播放
 
@@ -113,12 +103,7 @@
 
 `矩阵试拍`用于在同一镜头上做系统化对照实验（A/B/N 测试），一次性探索不同模型、风格后缀、随机种子或采样参数的组合效果。
 
-> **[截图占位符：`creative-studio-matrix-shoot`]**
->
-> - **目标路径：** `docs/user-guide/assets/screenshots/zh-CN/creative-studio-matrix-shoot.png`
-> - **获取方式：** 实机截图（在创作工作室切换到`矩阵试拍`，配置至少两个对照维度并展示费用预估与算力预算护栏）
-> - **画面内容：** 展示`矩阵试拍`的维度配置（模型 / 提示词后缀 / 随机种子 / 参数）、展开后的组合网格、`预估总费用`与`算力预算护栏`状态以及`派发矩阵拍摄`按钮
-> - **补图后替换本块为：** `![矩阵试拍与算力预算护栏](../assets/screenshots/zh-CN/creative-studio-matrix-shoot.png)`
+![矩阵试拍与算力预算护栏](../assets/screenshots/zh-CN/creative-studio-matrix-shoot.png)
 
 ### 四个对照维度与 24 格上限
 
@@ -157,12 +142,7 @@
 
 先定台词与节奏，再生成画面，可以大幅减少视频生成后的对口型与时长返工。`音画先行配音与定长`围绕这一工作流设计。
 
-> **[截图占位符：`creative-studio-audio-first`]**
->
-> - **目标路径：** `docs/user-guide/assets/screenshots/zh-CN/creative-studio-audio-first.png`
-> - **获取方式：** 实机截图（在包含剧本台词的项目中打开创作工作室并切换到`音画先行配音与定长`，展开角色声线绑定与 SRT 预览）
-> - **画面内容：** 展示提取出的分镜台词列表、角色声线绑定、实测音频 / 语速估算目标时长、`生成占位音轨`、`导出 SRT 字幕`以及`SRT 预览`面板
-> - **补图后替换本块为：** `![音画先行配音与定长抽屉](../assets/screenshots/zh-CN/creative-studio-audio-first.png)`
+![音画先行配音与定长抽屉](../assets/screenshots/zh-CN/creative-studio-audio-first.png)
 
 ### 工作流程
 

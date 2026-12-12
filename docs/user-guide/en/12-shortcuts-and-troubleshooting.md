@@ -129,12 +129,7 @@ Canvas shortcuts can also be customized in **Settings > General > Canvas shortcu
 
 Press `Cmd+K` (macOS) or `Ctrl+K` (Windows/Linux) to open the **Command Palette** (`Search projects and commands. Type > for commands only…`). Navigate results with `↑` / `↓`, press `Enter` (`↵`) to run or open the highlighted item, and press `Esc` to close.
 
-> **[Screenshot Placeholder: `command-palette`]**
->
-> - **Target path:** `docs/user-guide/assets/screenshots/en/command-palette.png`
-> - **Capture method:** `ui_snapshot --overlays command-palette`
-> - **What to show:** The Command Palette overlay displaying the search input with placeholder text, grouped results (Recent, Projects, Files, Canvas nodes, Assets, Skills, Commands) with keyboard shortcut badges, and the bottom navigation hints (`↑↓ Select · ↵ Open · Esc Close`).
-> - **Replace this block with:** `![Command Palette overlay with grouped actions and shortcut badges](../assets/screenshots/en/command-palette.png)`
+![Command Palette overlay with grouped actions and shortcut badges](../assets/screenshots/en/command-palette.png)
 
 Type a prefix character at the start of the query to filter by scope:
 
@@ -151,12 +146,7 @@ Commands that require an active project (such as **Search project files**, openi
 
 Press `Cmd+P` (macOS) or `Ctrl+P` (Windows/Linux) to launch the palette pre-scoped to **Files** (`@` mode) so you can jump directly to any canvas, script, or asset file in the current project.
 
-> **[Screenshot Placeholder: `quick-open`]**
->
-> - **Target path:** `docs/user-guide/assets/screenshots/en/quick-open.png`
-> - **Capture method:** `ui_snapshot --overlays quick-open`
-> - **What to show:** The Quick Open overlay pre-filtered to project files (`@` mode) listing canvases, markdown scripts, and assets inside the active project.
-> - **Replace this block with:** `![Quick Open file picker overlay in Openflow](../assets/screenshots/en/quick-open.png)`
+![Quick Open file picker overlay in Openflow](../assets/screenshots/en/quick-open.png)
 
 ---
 

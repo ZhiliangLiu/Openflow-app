@@ -6,12 +6,7 @@
 
 点击全局侧边栏的`项目`进入项目目录页，这里汇总了本机所有已登记的 Openflow 项目。
 
-> **[截图占位符：`projects-directory`]**
->
-> - **目标路径：** `docs/user-guide/assets/screenshots/zh-CN/projects-directory.png`
-> - **获取方式：** `ui_snapshot --routes projects --locale zh-CN --modes light --size 1280x800`
-> - **画面内容：** 简体中文项目目录页，展示顶部搜索框、筛选与排序控件、网格/列表视图切换、新建项目与打开项目按钮，以及多张项目卡片
-> - **补图后替换本块为：** `![项目目录页](../assets/screenshots/zh-CN/projects-directory.png)`
+![项目目录页](../assets/screenshots/zh-CN/projects-directory.png)
 
 ### 搜索、筛选、排序与视图切换
 
@@ -24,12 +19,7 @@
 
 点击**新建项目…**（或按 `Cmd/Ctrl + N`）打开新建项目对话框：
 
-> **[截图占位符：`new-project-dialog`]**
->
-> - **目标路径：** `docs/user-guide/assets/screenshots/zh-CN/new-project-dialog.png`
-> - **获取方式：** `ui_snapshot --overlays new-project --locale zh-CN --modes light --size 1280x800`
-> - **画面内容：** 新建项目对话框，展示项目名称、描述、项目文件夹选择、创作默认值（画幅、分辨率、帧率、内容语言）、默认模型与可选初始指令输入区
-> - **补图后替换本块为：** `![新建项目对话框](../assets/screenshots/zh-CN/new-project-dialog.png)`
+![新建项目对话框](../assets/screenshots/zh-CN/new-project-dialog.png)
 
 1. **项目名称与描述**：填写必填的「项目名称」与可选的「描述」。
 2. **项目文件夹**：点击**选择文件夹…**指定一个可写入的本地目录。如果所选目录已有内容且你填写了初始指令，系统会提示「此文件夹已有内容。移除初始指令后可按已有项目打开。」，点击**移除指令并打开**即可按现有项目载入。
@@ -83,12 +73,7 @@ my-project/
 
 当你打开一个使用旧版格式（V1）的项目文件夹时，Openflow 不会原地改写或破坏原始文件，而是弹出「旧版项目」迁移对话框。
 
-> **[截图占位符：`legacy-migration-dialog`]**
->
-> - **目标路径：** `docs/user-guide/assets/screenshots/zh-CN/legacy-migration-dialog.png`
-> - **获取方式：** `ui_snapshot --overlays legacy-migration --locale zh-CN --modes light --size 1280x800`
-> - **画面内容：** 旧版项目迁移对话框，说明检测到的旧版画布数量、原文件夹只读保护，以及「用 AI 迁移」主操作按钮
-> - **补图后替换本块为：** `![旧版项目迁移对话框](../assets/screenshots/zh-CN/legacy-migration-dialog.png)`
+![旧版项目迁移对话框](../assets/screenshots/zh-CN/legacy-migration-dialog.png)
 
 迁移流程完全受控且可随时核查：
 
@@ -103,12 +88,7 @@ my-project/
 
 打开任意项目后即进入`工作区`。整个界面采用经典的三栏创作布局，兼顾高密度信息与沉浸式画布操作。
 
-> **[截图占位符：`workspace-overview`]**
->
-> - **目标路径：** `docs/user-guide/assets/screenshots/zh-CN/workspace-overview.png`
-> - **获取方式：** `ui_snapshot --routes workspace --locale zh-CN --modes light --size 1280x800`
-> - **画面内容：** 简体中文浅色模式下的工作区全貌，展示标题栏、标签页栏、画布/文档/分栏模式切换、左侧 6 标签页面板、中央画布/编辑区、右侧助手/检查器面板与底部状态栏
-> - **补图后替换本块为：** `![工作区界面布局](../assets/screenshots/zh-CN/workspace-overview.png)`
+![工作区界面布局](../assets/screenshots/zh-CN/workspace-overview.png)
 
 ### 1. 顶部标题栏
 
@@ -169,12 +149,7 @@ Openflow 内置基于本地 Git 的`版本历史`管理，让你在大幅改动�
 
 按 `Cmd/Ctrl + Shift + H` 或点击工作区标题栏的**历史**按钮即可打开`版本历史`面板。
 
-> **[截图占位符：`workspace-version-history`]**
->
-> - **目标路径：** `docs/user-guide/assets/screenshots/zh-CN/workspace-version-history.png`
-> - **获取方式：** `ui_snapshot --overlays workspace-version-history --locale zh-CN --modes light --size 1280x800`
-> - **画面内容：** 版本历史面板，左侧展示检查点时间线（含当前 HEAD 标记、手动检查点与折叠的自动检查点），右侧展示更改预览摘要与恢复整个项目/单文件恢复按钮
-> - **补图后替换本块为：** `![版本历史面板](../assets/screenshots/zh-CN/workspace-version-history.png)`
+![版本历史面板](../assets/screenshots/zh-CN/workspace-version-history.png)
 
 ### 手动检查点与自动检查点
 
@@ -201,12 +176,7 @@ Openflow 内置基于本地 Git 的`版本历史`管理，让你在大幅改动�
 
 按 `Cmd/Ctrl + Shift + R` 或从工作区底部入口打开`回收站`面板。
 
-> **[截图占位符：`workspace-trash`]**
->
-> - **目标路径：** `docs/user-guide/assets/screenshots/zh-CN/workspace-trash.png`
-> - **获取方式：** `ui_snapshot --overlays workspace-trash --locale zh-CN --modes light --size 1280x800`
-> - **画面内容：** 项目回收站面板，展示顶部总项数与占用空间汇总、逐条媒体记录（含移入原因、文件大小、剩余保留天数与恢复按钮）以及「立即清空」按钮
-> - **补图后替换本块为：** `![项目回收站面板](../assets/screenshots/zh-CN/workspace-trash.png)`
+![项目回收站面板](../assets/screenshots/zh-CN/workspace-trash.png)
 
 ### 回收站保护机制与操作
 

@@ -6,12 +6,7 @@ Openflow 内置统一的`素材库`、`媒体查看器`、图像对比模式以�
 
 素材属于具体项目。你可以在应用左侧主导航栏点击`素材库`进入全局素材视图（查看当前活跃项目的素材），也可以在项目工作区内直接浏览项目素材。如果尚未打开项目，页面会提示`打开项目后浏览素材`。
 
-> **[截图占位符：`assets-library`]**
->
-> - **目标路径：** `docs/user-guide/assets/screenshots/zh-CN/assets-library.png`
-> - **获取方式：** `ui_snapshot --routes assets`
-> - **画面内容：** 展示`素材库`左侧分区栏（`全部素材` / `导入` / `输出` / `文件夹`）、顶部搜索与筛选栏、视图与密度切换控件以及多类型素材卡片网格
-> - **补图后替换本块为：** `![Openflow 素材库主界面](../assets/screenshots/zh-CN/assets-library.png)`
+![Openflow 素材库主界面](../assets/screenshots/zh-CN/assets-library.png)
 
 ### 侧边栏分区与文件夹
 
@@ -53,12 +48,7 @@ Openflow 内置统一的`素材库`、`媒体查看器`、图像对比模式以�
 
 双击素材库中的任意媒体、在画布节点上点击预览，或从生成结果点击`打开结果`，都会全屏叠加打开`媒体查看器`。
 
-> **[截图占位符：`media-viewer`]**
->
-> - **目标路径：** `docs/user-guide/assets/screenshots/zh-CN/media-viewer.png`
-> - **获取方式：** `ui_snapshot --overlays media-viewer`
-> - **画面内容：** 展示`媒体查看器`主视口、顶部计数与工具栏（对比、背景切换、文件信息、在文件管理器中显示、关闭）、底部胶片缩略图条以及右侧展开的`文件信息`面板
-> - **补图后替换本块为：** `![媒体查看器与文件信息面板](../assets/screenshots/zh-CN/media-viewer.png)`
+![媒体查看器与文件信息面板](../assets/screenshots/zh-CN/media-viewer.png)
 
 ### 浏览、缩放与背景切换
 
@@ -85,12 +75,7 @@ Openflow 内置统一的`素材库`、`媒体查看器`、图像对比模式以�
 
 当需要对比原图与精修结果、或比较同一镜头的两个生成版本时，可以在素材库中多选两张图像点击`对比图像`，或在`媒体查看器`中按 `C` 进入对比模式。系统需要至少两张图像才能开启对比。
 
-> **[截图占位符：`media-viewer-compare`]**
->
-> - **目标路径：** `docs/user-guide/assets/screenshots/zh-CN/media-viewer-compare.png`
-> - **获取方式：** `ui_snapshot --overlays media-viewer-compare`
-> - **画面内容：** 展示`媒体查看器`的图像对比界面，包含`原图`与`结果`标签、可拖动的`对比分隔线`以及`并排` / `滑动对比`模式切换按钮
-> - **补图后替换本块为：** `![媒体查看器并排与滑块对比模式](../assets/screenshots/zh-CN/media-viewer-compare.png)`
+![媒体查看器并排与滑块对比模式](../assets/screenshots/zh-CN/media-viewer-compare.png)
 
 对比视图支持两种切换模式：
 

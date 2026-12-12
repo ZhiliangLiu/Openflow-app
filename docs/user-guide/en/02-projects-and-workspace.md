@@ -6,12 +6,7 @@ This chapter covers managing projects in the `Projects` directory, the V2 projec
 
 Open `Projects` from the Global Sidebar to manage every local project registered in Openflow.
 
-> **[Screenshot Placeholder: `projects-directory`]**
->
-> - **Target path:** `docs/user-guide/assets/screenshots/en/projects-directory.png`
-> - **Capture method:** `cargo run -p ui --example ui_snapshot -- --routes projects --locale en --modes light --size 1280x800`
-> - **What to show:** The Projects directory screen in light mode at 1280×800 showing the search bar, All / Current project filter, Last opened / Name sort controls, Grid/List view toggle, and project cards with canvas counts and More actions menus.
-> - **Replace this block with:** `![Openflow Projects Directory](../assets/screenshots/en/projects-directory.png)`
+![Openflow Projects Directory](../assets/screenshots/en/projects-directory.png)
 
 ### Searching, Filtering, Sorting, and Views
 
@@ -52,12 +47,7 @@ Click `New project…` (`Cmd/Ctrl+N`) to configure:
   - `Content language`: BCP 47 language tag (for example, `en` or `zh-CN`) used for names and prompts.
 - **Default models (optional)**: Optional provider and model pairs for `text`, `image`, `video`, and `audio` tasks.
 
-> **[Screenshot Placeholder: `new-project-dialog`]**
->
-> - **Target path:** `docs/user-guide/assets/screenshots/en/new-project-dialog.png`
-> - **Capture method:** `cargo run -p ui --example ui_snapshot -- --overlays new-project --locale en --modes light --size 1280x800`
-> - **What to show:** The New project modal dialog displaying Project name, Description, Choose folder picker, Creative defaults (Aspect ratio, Resolution, Frame rate, Content language), and Default models fields.
-> - **Replace this block with:** `![New Project Dialog](../assets/screenshots/en/new-project-dialog.png)`
+![New Project Dialog](../assets/screenshots/en/new-project-dialog.png)
 
 ## V2 Project Folder Anatomy
 
@@ -81,12 +71,7 @@ Because every semantic object lives in plain text files and `canvases/*.json` st
 
 When you open a folder created with the legacy V1 format, Openflow detects it and displays the **Legacy project** dialog instead of modifying it in place.
 
-> **[Screenshot Placeholder: `legacy-migration-dialog`]**
->
-> - **Target path:** `docs/user-guide/assets/screenshots/en/legacy-migration-dialog.png`
-> - **Capture method:** `cargo run -p ui --example ui_snapshot -- --overlays legacy-migration --locale en --modes light --size 1280x800`
-> - **What to show:** The Legacy project migration dialog explaining the legacy canvas count, read-only preservation of the source folder, and the Migrate with AI button.
-> - **Replace this block with:** `![Legacy Project Migration Dialog](../assets/screenshots/en/legacy-migration-dialog.png)`
+![Legacy Project Migration Dialog](../assets/screenshots/en/legacy-migration-dialog.png)
 
 The supervised migration workflow keeps your original project untouched:
 
@@ -101,12 +86,7 @@ The supervised migration workflow keeps your original project untouched:
 
 Opening a project loads the **Workspace**, organized into five coordinated regions:
 
-> **[Screenshot Placeholder: `workspace-overview`]**
->
-> - **Target path:** `docs/user-guide/assets/screenshots/en/workspace-overview.png`
-> - **Capture method:** `cargo run -p ui --example ui_snapshot -- --routes workspace --locale en --modes light --size 1280x800`
-> - **What to show:** The main Workspace view in light mode at 1280×800 showing the Titlebar (History, Share, Run, Canvas/Document/Split mode switcher), Tab bar, Left Panel tabs, central Canvas/Document area, Right Panel (Inspector / Assistant), and Status bar.
-> - **Replace this block with:** `![Openflow Workspace Overview](../assets/screenshots/en/workspace-overview.png)`
+![Openflow Workspace Overview](../assets/screenshots/en/workspace-overview.png)
 
 ### Titlebar and Center Modes
 
@@ -161,12 +141,7 @@ Openflow maintains unified Undo (`Cmd/Ctrl+Z`) and Redo (`Cmd/Ctrl+Shift+Z`, or 
 
 Every V2 project uses local Git checkpoints so you can safely experiment, compare changes, and roll back at any time. Open the `Version history` drawer from the titlebar `History` button or by pressing `Cmd/Ctrl+Shift+H`.
 
-> **[Screenshot Placeholder: `workspace-version-history`]**
->
-> - **Target path:** `docs/user-guide/assets/screenshots/en/workspace-version-history.png`
-> - **Capture method:** `cargo run -p ui --example ui_snapshot -- --overlays workspace-version-history --locale en --modes light --size 1280x800`
-> - **What to show:** The Version history drawer open on the right side of the Workspace showing the manual Checkpoint title input, Create checkpoint button, list of manual and automatic checkpoints with HEAD badge, and Preview changes diff pane with Restore project and per-file Restore actions.
-> - **Replace this block with:** `![Workspace Version History Drawer](../assets/screenshots/en/workspace-version-history.png)`
+![Workspace Version History Drawer](../assets/screenshots/en/workspace-version-history.png)
 
 ### Manual and Automatic Checkpoints
 
@@ -194,12 +169,7 @@ You can restore at two granularities:
 
 Replaced, superseded, or removed media files are not deleted immediately—Openflow moves them to `Trash` for **7 days** so you can recover earlier takes or reference images. Open the `Trash` drawer with `Cmd/Ctrl+Shift+R`.
 
-> **[Screenshot Placeholder: `workspace-trash`]**
->
-> - **Target path:** `docs/user-guide/assets/screenshots/en/workspace-trash.png`
-> - **Capture method:** `cargo run -p ui --example ui_snapshot -- --overlays workspace-trash --locale en --modes light --size 1280x800`
-> - **What to show:** The Trash drawer showing item count and total size summary, trashed media rows with reason badges, file sizes, days remaining, Restore buttons, and the Empty trash action.
-> - **Replace this block with:** `![Workspace Trash Drawer](../assets/screenshots/en/workspace-trash.png)`
+![Workspace Trash Drawer](../assets/screenshots/en/workspace-trash.png)
 
 Each trashed item displays its reason (`Replaced`, `Variant removed`, `Source deleted`, `Superseded result`, `Candidate not adopted`, or `Moved to trash`), file size, and remaining retention (`N days left`, `Less than a day left`, or `Expired`).
 

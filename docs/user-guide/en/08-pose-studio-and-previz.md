@@ -6,12 +6,7 @@ This chapter covers staging multi-character poses with the embedded **3D Pose St
 
 **3D Pose Studio** is embedded directly inside the Inspector for image generation nodes (`Arrange up to four physics mannequins, bind characters, and adopt the pose controls to this image node.`). It lets you block character staging in 3D space with real-time physics and collision resolution, then adopt rendered control maps and a compiled spatial prompt directly onto the node.
 
-> **[Screenshot Placeholder: `pose-studio-inspector`]**
->
-> - **Target path:** `docs/user-guide/assets/screenshots/en/pose-studio-inspector.png`
-> - **Capture method:** `Live app capture`
-> - **What to show:** An image generation node selected on the canvas with the Inspector open and 3D Pose Studio expanded, displaying color-coded physics mannequins with identity badges, Pose Preset selector, channel switcher (Mannequin, Depth, OpenPose), Character-to-Mannequin Mapping list, XPBD solver summary, and the Adopt to Image Node button.
-> - **Replace this block with:** `![3D Pose Studio embedded in the node Inspector](../assets/screenshots/en/pose-studio-inspector.png)`
+![3D Pose Studio embedded in the node Inspector](../assets/screenshots/en/pose-studio-inspector.png)
 
 ### Opening and Managing Mannequins
 
@@ -101,12 +96,7 @@ When the staging and camera angle are ready:
 
 The **Previz** entry in the main application sidebar opens the standalone scene previsualization screen.
 
-> **[Screenshot Placeholder: `previz-view`]**
->
-> - **Target path:** `docs/user-guide/assets/screenshots/en/previz-view.png`
-> - **Capture method:** `ui_snapshot --routes previz --locale en --modes light --size 1280x800`
-> - **What to show:** The Previz sidebar route showing the empty preview canvas (`No preview yet`), the Aspect ratio segmented control, Duration selector, Scene description text field, and the disabled Generate button with its unavailability notice.
-> - **Replace this block with:** `![Previz sidebar view in Openflow](../assets/screenshots/en/previz-view.png)`
+![Previz sidebar view in Openflow](../assets/screenshots/en/previz-view.png)
 
 ### Current Status
 
