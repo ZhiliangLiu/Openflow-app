@@ -908,13 +908,11 @@ impl CreativeStudioPanel {
                             menu = menu.item(
                                 menu_item(t!(label).to_string(), true, cx).on_click(
                                     move |_, _, cx| {
-                                        if let Some(panel) = panel.upgrade()
-                                            && let Err(error) = panel.update(cx, |_, cx| {
-                                                cx.emit(CreativeStudioEvent::ExportRoughCut(
-                                                    export_format,
-                                                ));
-                                            })
-                                        {
+                                        if let Err(error) = panel.update(cx, |_, cx| {
+                                            cx.emit(CreativeStudioEvent::ExportRoughCut(
+                                                export_format,
+                                            ));
+                                        }) {
                                             logging::warn!(
                                                 %error,
                                                 "creative studio export action is unavailable"
@@ -1328,13 +1326,12 @@ impl CreativeStudioPanel {
                                                     cx,
                                                 )
                                                 .on_click(move |_, _, cx| {
-                                                    if let Some(panel) = panel.upgrade()
-                                                        && let Err(error) =
-                                                            panel.update(cx, |this, cx| {
-                                                                this.state.pin_to_fix_category =
-                                                                    Some(category);
-                                                                cx.notify();
-                                                            })
+                                                    if let Err(error) =
+                                                        panel.update(cx, |this, cx| {
+                                                            this.state.pin_to_fix_category =
+                                                                Some(category);
+                                                            cx.notify();
+                                                        })
                                                     {
                                                         logging::warn!(
                                                             %error,
