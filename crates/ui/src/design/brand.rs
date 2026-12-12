@@ -2,7 +2,7 @@ extern crate gpui_kit as gpui;
 use gpui_kit::component::Size;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    AnyElement, App, Bounds, ElementId, ImageSource, InteractiveElement as _, IntoElement,
+    AnyElement, App, Bounds, ElementId, Hsla, ImageSource, InteractiveElement as _, IntoElement,
     ObjectFit, ParentElement, Path, PathBuilder, Pixels, RenderOnce, SharedString, Styled as _,
     StyledImage as _, Window, canvas, div, img, point, px, relative,
 };
@@ -12,7 +12,7 @@ use crate::assets::cover_art_path;
 use crate::design::status::StatusBadge;
 use crate::design::typography;
 
-use super::generative_art::{ArtTone, art_fallback};
+use super::generative_art::{ArtTone, GenerativeArt};
 
 const FNV_OFFSET_BASIS: u64 = 14_695_981_039_346_656_037;
 const FNV_PRIME: u64 = 1_099_511_628_211;
@@ -35,6 +35,46 @@ const COVER_FALLBACK_SEEDS: [u64; 4] = [19, 32, 5, 9];
 
 fn cover_fallback_seed(seed: u64) -> u64 {
     COVER_FALLBACK_SEEDS[(seed % 4) as usize]
+}
+
+fn card_cover_radius(theme: &AppTheme) -> Pixels {
+    (theme.style.radius.card - theme.style.border.width).max(px(0.))
+}
+
+fn cover_art_fallback(seed: u64, radius: Pixels, base: Hsla) -> AnyElement {
+    div()
+        .relative()
+        .size_full()
+        .rounded_tl(radius)
+        .rounded_tr(radius)
+        .bg(base)
+        .child(
+            div()
+                .absolute()
+                .top(radius)
+                .left(radius)
+                .right(radius)
+                .bottom_0()
+                .child(GenerativeArt::new(seed).tone(ArtTone::Soft).size_full()),
+        )
+        .into_any_element()
+}
+
+fn cover_image(
+    source: impl Into<ImageSource>,
+    id: ElementId,
+    fallback_seed: u64,
+    radius: Pixels,
+    base: Hsla,
+) -> impl IntoElement {
+    img(source)
+        .object_fit(ObjectFit::Cover)
+        .size_full()
+        .rounded_tl(radius)
+        .rounded_tr(radius)
+        .with_loading(move || cover_art_fallback(fallback_seed, radius, base))
+        .with_fallback(move || cover_art_fallback(fallback_seed, radius, base))
+        .id(id)
 }
 
 #[derive(IntoElement)]
@@ -68,15 +108,16 @@ impl CoverArt {
 
 impl RenderOnce for CoverArt {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let (radius, gap, text_primary, mode, scrim, top_scrim) = {
+        let (radius, gap, text_primary, mode, scrim, top_scrim, fallback_base) = {
             let theme = cx.global::<AppTheme>();
             (
-                theme.style.radius.card,
+                card_cover_radius(theme),
                 theme.style.size_metrics(Size::Medium).gap,
                 theme.colors.text.primary,
                 theme.mode,
                 theme.cover_scrim(),
                 theme.cover_top_scrim(),
+                theme.colors.surface.sunken,
             )
         };
         let has_image = self.image.is_some();
@@ -106,25 +147,23 @@ impl RenderOnce for CoverArt {
             })
             .when(!has_image, |cover| {
                 let fallback_seed = cover_fallback_seed(seed);
-                cover.child(
-                    img(curated_cover)
-                        .object_fit(ObjectFit::Cover)
-                        .size_full()
-                        .with_loading(move || art_fallback(fallback_seed, ArtTone::Soft))
-                        .with_fallback(move || art_fallback(fallback_seed, ArtTone::Soft))
-                        .id(cover_image_id.clone()),
-                )
+                cover.child(cover_image(
+                    curated_cover,
+                    cover_image_id.clone(),
+                    fallback_seed,
+                    radius,
+                    fallback_base,
+                ))
             })
             .when_some(image, |cover, image| {
                 let fallback_seed = cover_fallback_seed(seed);
-                cover.child(
-                    img(image)
-                        .object_fit(ObjectFit::Cover)
-                        .size_full()
-                        .with_loading(move || art_fallback(fallback_seed, ArtTone::Soft))
-                        .with_fallback(move || art_fallback(fallback_seed, ArtTone::Soft))
-                        .id(cover_image_id),
-                )
+                cover.child(cover_image(
+                    image,
+                    cover_image_id,
+                    fallback_seed,
+                    radius,
+                    fallback_base,
+                ))
             })
             .when(monogram.is_some(), |cover| {
                 cover.child(
@@ -155,6 +194,8 @@ impl RenderOnce for CoverArt {
                             .left_0()
                             .w_full()
                             .h(relative(TOP_SCRIM_HEIGHT_FRACTION))
+                            .rounded_tl(radius)
+                            .rounded_tr(radius)
                             .bg(top_scrim),
                     )
                     .child(div().absolute().top(gap).right(gap).child(status))
@@ -339,11 +380,94 @@ fn watermark_paths(bounds: Bounds<Pixels>, mode: ResolvedMode) -> WatermarkPaths
 #[cfg(test)]
 mod tests {
     use super::{
-        Bounds, cover_fallback_seed, cover_seed, point, px, watermark_opacity, watermark_paths,
+        Bounds, CoverArt, SharedString, StatusBadge, cover_fallback_seed, cover_seed, point, px,
+        watermark_opacity, watermark_paths,
+    };
+    use crate::design::status::StatusTone;
+    use gpui::test::TestWindowExt as _;
+    use gpui::{
+        App, Background, Context, ImageCacheError, ImageSource, IntoElement, Render,
+        TestAppContext, Window, div,
     };
     use gpui_kit::Size as Dimensions;
     use std::collections::HashSet;
-    use theme::ResolvedMode;
+    use std::sync::Arc;
+    use theme::{AppTheme, PaletteId, ResolvedMode, StyleTheme, ThemeRegistry};
+
+    fn resolve_theme(style: StyleTheme) -> AppTheme {
+        let registry = ThemeRegistry::with_builtins();
+        let palette = registry
+            .palette(&PaletteId::default())
+            .expect("default palette");
+        AppTheme::resolve(style, palette, ResolvedMode::Light, None)
+    }
+
+    struct CoverHost;
+
+    impl Render for CoverHost {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().w(px(240.)).child(
+                CoverArt::new("cover-regression", SharedString::from("Night Courier"))
+                    .image(Some(ImageSource::Custom(Arc::new(
+                        |_: &mut Window, _: &mut App| {
+                            Some(Err(ImageCacheError::Asset("cover-regression".into())))
+                        },
+                    ))))
+                    .status(Some(StatusBadge::new(StatusTone::Info, "Current"))),
+            )
+        }
+    }
+
+    #[gpui_kit::test]
+    fn cover_art_rounds_fallback_and_status_scrim_to_the_card_inner_radius(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(gpui::init);
+        for style in [StyleTheme::Precision, StyleTheme::Tactile] {
+            let theme = cx.update(|cx| {
+                let theme = resolve_theme(style);
+                theme::install(theme.clone(), cx);
+                theme
+            });
+            let (_, window) = cx.add_window_view(|_, _| CoverHost);
+            window.update(|window, cx| {
+                window.activate_window();
+                window.render_frame(cx);
+            });
+            window.run_until_parked();
+            window.update(|window, cx| window.render_frame(cx));
+
+            let scale = window.update(|window, _| window.scale_factor());
+            let quads = window.update(|window, _| window.painted_quads());
+            let radius = (theme.style.radius.card - theme.style.border.width)
+                .max(px(0.))
+                .scale(scale);
+            let square = px(0.).scale(scale);
+            let base: Background = theme.colors.surface.sunken.into();
+            let fallback = quads.iter().find(|quad| {
+                quad.background == base
+                    && quad.corner_radii.top_left == radius
+                    && quad.corner_radii.top_right == radius
+                    && quad.corner_radii.bottom_left == square
+                    && quad.corner_radii.bottom_right == square
+            });
+            assert!(
+                fallback.is_some(),
+                "{style:?}: the loading and error fallback keeps the cover corner radius"
+            );
+            let scrim = quads.iter().find(|quad| {
+                quad.background == theme.cover_top_scrim()
+                    && quad.corner_radii.top_left == radius
+                    && quad.corner_radii.top_right == radius
+                    && quad.corner_radii.bottom_left == square
+                    && quad.corner_radii.bottom_right == square
+            });
+            assert!(
+                scrim.is_some(),
+                "{style:?}: the status scrim keeps the cover corner radius"
+            );
+        }
+    }
 
     #[test]
     fn cover_fallback_seed_matches_curated_cover_slots() {
