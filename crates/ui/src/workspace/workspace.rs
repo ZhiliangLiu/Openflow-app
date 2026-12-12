@@ -4412,6 +4412,7 @@ impl WorkspaceShell {
         let focus = self.template_preview.read(cx).focus_handle();
         OverlayPanel::new("template-preview-overlay", Side::Left)
             .header(OverlayHeader::Title(title.into()))
+            .elevated(true)
             .width(width)
             .focus_handle(focus)
             .restore_focus(self.main_focus.clone())
