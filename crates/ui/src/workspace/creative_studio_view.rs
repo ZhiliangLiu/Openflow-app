@@ -140,11 +140,8 @@ impl CreativeStudioPanel {
     }
 
     pub fn reset_project_state(&mut self, cx: &mut Context<Self>) {
-        self.state.last_preview_path = None;
-        self.state.scratch_audio_tracks.clear();
-        self.state.status_message = None;
-        self.state.active_matrix_spec = None;
-        self.state.continuity_by_take.clear();
+        self.state = CreativeStudioState::new();
+        self.inline_prompt_snapshot = None;
         cx.notify();
     }
 

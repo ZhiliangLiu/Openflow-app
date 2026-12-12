@@ -1039,7 +1039,11 @@ fn classify_record(raw: &Map<String, Value>) -> &'static str {
     if let Some(custom_type) = raw.get("customType").and_then(Value::as_str) {
         return if matches!(
             custom_type,
-            "agentMessage" | "subAgentReport" | "openflowGoalRound" | "openflowPeerMessage"
+            "agentMessage"
+                | "subAgentReport"
+                | "openflowGoalRound"
+                | "openflowPeerMessage"
+                | "openflowLengthContinuation"
         ) {
             "custom_message"
         } else {
@@ -1996,5 +2000,28 @@ mod tests {
             Some(AgentError::SessionInvalid)
         );
         assert!(SessionDocument::parse_confirmed_prefix(pi).readonly());
+    }
+
+    #[test]
+    fn length_continuation_custom_message_classifies_and_round_trips() {
+        let mut document = document();
+        document
+            .append_custom_message(
+                "openflowLengthContinuation",
+                "continue task".to_owned(),
+                false,
+                None,
+                TS1,
+            )
+            .unwrap();
+        let entries = document.branch();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].entry_type, "custom_message");
+        assert_eq!(entries[0].text_content(), "continue task");
+        let reopened = SessionDocument::parse(&document.encode().unwrap()).unwrap();
+        let reopened_entries = reopened.branch();
+        assert_eq!(reopened_entries.len(), 1);
+        assert_eq!(reopened_entries[0].entry_type, "custom_message");
+        assert_eq!(reopened_entries[0].text_content(), "continue task");
     }
 }

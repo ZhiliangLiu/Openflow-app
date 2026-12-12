@@ -346,12 +346,8 @@ impl RuntimeInner {
                 continue;
             }
             if entry.entry_type == "custom_message" {
-                let content = entry.text_content();
-                if !content.trim().is_empty() {
-                    messages.push(providers::Message::new(
-                        providers::MessageRole::User,
-                        vec![providers::MessageBlock::text(content)],
-                    ));
+                if let Some(message) = custom_message_to_user_message(entry) {
+                    messages.push(message);
                 }
                 continue;
             }
@@ -1031,6 +1027,20 @@ fn local_date(now_ms: i64, time_zone: &str) -> String {
     }
 }
 
+fn custom_message_to_user_message(entry: &SessionEntry) -> Option<providers::Message> {
+    if entry.entry_type != "custom_message" {
+        return None;
+    }
+    let content = entry.text_content();
+    if content.trim().is_empty() {
+        return None;
+    }
+    Some(providers::Message::new(
+        providers::MessageRole::User,
+        vec![providers::MessageBlock::text(content)],
+    ))
+}
+
 fn apply_condition(mut text: String, key: &str, enabled: bool) -> String {
     let open = format!("{{{{#{key}}}}}");
     let close = format!("{{{{/{key}}}}}");
@@ -1240,6 +1250,33 @@ mod tests {
         assert_eq!(
             text,
             "<template id=\"a&quot;b&amp;&lt;c&gt;\" kind=\"draft&quot;ing\">\n# Heading\n</template>"
+        );
+    }
+
+    #[test]
+    fn length_continuation_entry_emits_user_message_for_context() {
+        let mut document = SessionDocument::new(
+            "session-len".to_owned(),
+            "2026-01-01T00:00:00.000Z".to_owned(),
+            "workspace".to_owned(),
+        );
+        document
+            .append_custom_message(
+                "openflowLengthContinuation",
+                "continue writing".to_owned(),
+                false,
+                None,
+                "2026-01-01T00:00:01.000Z",
+            )
+            .expect("continuation");
+        let parsed = SessionDocument::parse(&document.encode().expect("encode")).expect("parse");
+        let entry = parsed.branch().into_iter().next().expect("entry");
+        assert_eq!(entry.entry_type, "custom_message");
+        let message = super::custom_message_to_user_message(entry).expect("user message");
+        assert_eq!(message.role, providers::MessageRole::User);
+        assert_eq!(
+            message.blocks,
+            vec![providers::MessageBlock::text("continue writing")]
         );
     }
 }

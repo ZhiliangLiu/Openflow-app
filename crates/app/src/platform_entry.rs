@@ -306,11 +306,19 @@ impl AppHandle {
                 },
                 None => WriteMode::CreateNew,
             };
+            let written_len = text.len() as u64;
             let revision = workspace.write(&path, text.as_bytes(), mode).await?;
-            if let Ok(semantic) = handle.semantic_project()
-                && let Ok(Some(info)) = workspace.stat(&path).await
-            {
-                semantic.remember_file_revision(&path, &info, revision.clone());
+            if let Ok(semantic) = handle.semantic_project() {
+                match workspace.stat(&path).await {
+                    Ok(Some(info))
+                        if info.entry_type() == EntryType::File && info.size() == written_len =>
+                    {
+                        semantic.remember_file_revision(&path, &info, revision.clone());
+                    }
+                    Ok(Some(_)) | Ok(None) | Err(_) => {
+                        semantic.forget_file_revision(&path);
+                    }
+                }
             }
             Ok(revision)
         })

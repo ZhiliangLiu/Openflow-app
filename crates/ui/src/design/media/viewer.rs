@@ -400,6 +400,12 @@ fn clamp_index(index: usize, len: usize) -> Option<usize> {
     Some(index.min(len - 1))
 }
 
+fn drop_if_unique(image: Arc<RenderImage>, window: Option<&mut Window>, cx: &mut App) {
+    if Arc::strong_count(&image) == 1 {
+        cx.drop_image(image, window);
+    }
+}
+
 struct RasterFade {
     session_generation: u64,
     item: Option<ElementId>,
@@ -412,7 +418,7 @@ struct RasterFade {
 
 impl RasterFade {
     fn new(cx: &mut Context<Self>) -> Self {
-        let release = cx.on_release(|fade, cx| fade.clear(cx));
+        let release = cx.on_release(|fade, cx| fade.clear(None, cx));
         Self {
             session_generation: 0,
             item: None,
@@ -424,14 +430,14 @@ impl RasterFade {
         }
     }
 
-    fn clear(&mut self, cx: &mut App) {
+    fn clear(&mut self, mut window: Option<&mut Window>, cx: &mut App) {
         self.item = None;
         self.primed = false;
         if let Some(image) = self.last.take() {
-            cx.drop_image(image, None);
+            drop_if_unique(image, window.as_deref_mut(), cx);
         }
         if let Some(image) = self.previous.take() {
-            cx.drop_image(image, None);
+            drop_if_unique(image, window, cx);
         }
     }
 }
@@ -466,10 +472,10 @@ fn raster_fade(
     if reset {
         fade.update(cx, |state, cx| {
             if let Some(image) = state.last.take() {
-                cx.drop_image(image, None);
+                drop_if_unique(image, Some(&mut *window), cx);
             }
             if let Some(image) = state.previous.take() {
-                cx.drop_image(image, None);
+                drop_if_unique(image, Some(&mut *window), cx);
             }
             state.session_generation = session_generation;
             state.item = Some(item.id().clone());
@@ -482,7 +488,7 @@ fn raster_fade(
     if !unchanged {
         fade.update(cx, |state, cx| {
             if let Some(image) = state.previous.take() {
-                cx.drop_image(image, None);
+                drop_if_unique(image, Some(&mut *window), cx);
             }
             state.previous = state.last.take();
             state.last = Some(image.clone());
@@ -1914,7 +1920,8 @@ impl MediaViewer {
         };
         self.cancel_chrome_timer();
         self.clear_interest(window, cx);
-        self.raster_fade.update(cx, |fade, cx| fade.clear(cx));
+        self.raster_fade
+            .update(cx, |fade, cx| fade.clear(Some(&mut *window), cx));
         self.chrome_hovered = false;
         self.nav_hovered = false;
         if let Some(origin) = session.origin {

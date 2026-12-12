@@ -132,10 +132,6 @@ impl MemoryStore for AppMemoryStore {
             };
             let directory_path =
                 WorkspacePath::parse(directory).map_err(|_| AgentError::SessionStoreIo)?;
-            target_workspace
-                .create_directory(&directory_path)
-                .await
-                .map_err(map_workspace_error)?;
             let updated_at = Utc::now().to_rfc3339();
             let mut entry = MemoryEntry::new(
                 write.scope,
@@ -147,7 +143,14 @@ impl MemoryStore for AppMemoryStore {
             entry.tags = write.tags;
             entry.updated_at = updated_at;
             let encoded = encode_markdown(&entry)?;
+            if encoded.len() as u64 > MAX_MEMORY_ENTRY_BYTES {
+                return Err(AgentError::InvalidCommand("memory_size".to_owned()));
+            }
             let path = entry_path(directory, &entry.id)?;
+            target_workspace
+                .create_directory(&directory_path)
+                .await
+                .map_err(map_workspace_error)?;
             target_workspace
                 .write_with_options(
                     &path,
@@ -595,5 +598,39 @@ mod workspace_tests {
             .await
             .expect("list memories");
         assert!(listed.iter().any(|summary| summary.id == "hero"));
+    }
+
+    #[tokio::test]
+    async fn save_rejects_entries_exceeding_max_memory_entry_bytes() {
+        let harness = TestAppHarness::start().await.expect("harness");
+        let handle = harness.handle();
+        let store = AppMemoryStore::new(Arc::downgrade(&handle.0));
+        let cancel = CancellationToken::new();
+        let global_workspace = WorkspaceId::new();
+        let oversized = "x".repeat(MAX_MEMORY_ENTRY_BYTES as usize + 1);
+
+        let result = store
+            .save(
+                global_workspace,
+                MemoryWrite::new(
+                    MemoryScope::Global,
+                    "oversized",
+                    "Too Big",
+                    "Exceeds limit",
+                    oversized,
+                ),
+                cancel,
+            )
+            .await;
+        assert_eq!(
+            result.err(),
+            Some(AgentError::InvalidCommand("memory_size".to_owned()))
+        );
+        assert!(
+            !harness
+                .data_directory()
+                .join("memories/entries/oversized.md")
+                .exists()
+        );
     }
 }

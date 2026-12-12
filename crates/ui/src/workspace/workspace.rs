@@ -2554,6 +2554,8 @@ impl WorkspaceShell {
                     return;
                 };
                 let format = *format;
+                let generation = self.creative_studio_generation;
+                let expected_project = self.active_project_key.clone();
                 let handle = self.app_state.read(cx).handle().clone();
                 let file_name = format!("rough-cut.{}", format.file_extension());
                 cx.spawn(async move |this, cx| {
@@ -2562,19 +2564,45 @@ impl WorkspaceShell {
                         Ok(None) => return,
                         Err(error) => {
                             if let Some(this) = this.upgrade() {
-                                this.update(cx, |_this, cx| {
+                                this.update(cx, |workspace, cx| {
+                                    if workspace.creative_studio_generation != generation
+                                        || workspace.active_project_key != expected_project
+                                    {
+                                        return;
+                                    }
                                     ErrorCenter::report("creative_studio.export", error, cx);
                                 });
                             }
                             return;
                         }
                     };
+                    let still_current = match this.update(cx, |workspace, _| {
+                        workspace.creative_studio_generation == generation
+                            && workspace.active_project_key == expected_project
+                    }) {
+                        Ok(still_current) => still_current,
+                        Err(error) => {
+                            logging::warn!(
+                                reason = ?error,
+                                "workspace released before rough cut export"
+                            );
+                            false
+                        }
+                    };
+                    if !still_current {
+                        return;
+                    }
                     if let Err(error) = handle
                         .export_rough_cut_to_path(&timeline, format, target.path())
                         .await
                         && let Some(this) = this.upgrade()
                     {
-                        this.update(cx, |_this, cx| {
+                        this.update(cx, |workspace, cx| {
+                            if workspace.creative_studio_generation != generation
+                                || workspace.active_project_key != expected_project
+                            {
+                                return;
+                            }
                             ErrorCenter::report("creative_studio.export", error, cx);
                         });
                     }
@@ -2604,6 +2632,8 @@ impl WorkspaceShell {
                 cx.notify();
             }
             CreativeStudioEvent::AdoptTake { node_id, take_id } => {
+                let generation = self.creative_studio_generation;
+                let expected_project = self.active_project_key.clone();
                 let handle = self.app_state.read(cx).handle().clone();
                 let node_id = node_id.clone();
                 let take_id = take_id.clone();
@@ -2611,7 +2641,12 @@ impl WorkspaceShell {
                     if let Err(error) = handle.adopt_semantic_take_by_id(&node_id, &take_id).await
                         && let Some(this) = this.upgrade()
                     {
-                        this.update(cx, |_this, cx| {
+                        this.update(cx, |workspace, cx| {
+                            if workspace.creative_studio_generation != generation
+                                || workspace.active_project_key != expected_project
+                            {
+                                return;
+                            }
                             ErrorCenter::report("creative_studio.adopt", error, cx);
                         });
                     }

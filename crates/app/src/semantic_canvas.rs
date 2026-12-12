@@ -637,17 +637,11 @@ impl AppHandle {
             handle.state().available()?;
             let mut prepared = Vec::with_capacity(sources.len());
             for source in sources {
-                crate::semantic::entity_image_extension(&source)?;
-                let bytes = tokio::fs::read(&source).await.map_err(|error| {
-                    AppError::builder(types::ErrorCode::from_static(
-                        "agent.attachment_read_failed",
-                    ))
-                    .source(error)
-                    .build()
-                })?;
-                if bytes.is_empty() || bytes.len() > crate::semantic::ENTITY_IMAGE_BYTE_LIMIT {
-                    return Err(app_error("agent.attachment_invalid"));
+                if cancel.is_cancelled() {
+                    return Err(app_error("app.cancelled"));
                 }
+                crate::semantic::entity_image_extension(&source)?;
+                let bytes = crate::semantic::read_entity_image_bytes(&source, &cancel).await?;
                 prepared.push((source, bytes));
             }
             let epoch = handle.project_epoch()?;

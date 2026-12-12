@@ -718,6 +718,7 @@ struct Mutation {
     change: MutationChange,
 }
 
+#[derive(Debug)]
 enum ApplyFailure {
     Conflict(AgentEditConflict),
     Error(AppError),
@@ -753,7 +754,15 @@ impl WorkingSet {
         }
     }
 
-    async fn load(&mut self, path: &WorkspacePath) -> Result<(), ApplyFailure> {
+    fn is_path_staged(&self, path: &WorkspacePath) -> bool {
+        self.files.contains_key(path.as_str())
+            || self
+                .movements
+                .iter()
+                .any(|movement| &movement.from == path || &movement.to == path)
+    }
+
+    async fn load_from_workspace(&mut self, path: &WorkspacePath) -> Result<(), ApplyFailure> {
         if self.files.contains_key(path.as_str()) {
             return Ok(());
         }
@@ -780,6 +789,33 @@ impl WorkingSet {
         };
         self.files.insert(path.as_str().to_owned(), file);
         Ok(())
+    }
+
+    async fn materialize_movement_for(&mut self, path: &WorkspacePath) -> Result<(), ApplyFailure> {
+        let Some(index) = self
+            .movements
+            .iter()
+            .position(|movement| &movement.from == path || &movement.to == path)
+        else {
+            return Ok(());
+        };
+        let movement = self.movements.remove(index);
+        self.load_from_workspace(&movement.from).await?;
+        self.load_from_workspace(&movement.to).await?;
+        self.require_revision(&movement.from, &movement.expected)?;
+        self.require_absent(&movement.to)?;
+        let bytes = match &self.file(&movement.from)?.current {
+            Some(bytes) => Arc::clone(bytes),
+            None => return Err(self.conflict(&movement.from)),
+        };
+        self.file_mut(&movement.from)?.current = None;
+        self.file_mut(&movement.to)?.current = Some(bytes);
+        Ok(())
+    }
+
+    async fn load(&mut self, path: &WorkspacePath) -> Result<(), ApplyFailure> {
+        self.materialize_movement_for(path).await?;
+        self.load_from_workspace(path).await
     }
 
     fn file(&self, path: &WorkspacePath) -> Result<&WorkingFile, ApplyFailure> {
@@ -1021,7 +1057,11 @@ impl WorkingSet {
                 Ok(())
             }
             ProjectPatch::MoveFile { from, to, expected } => {
-                if !is_semantic_source_path(from) && !is_semantic_source_path(to) {
+                if !is_semantic_source_path(from)
+                    && !is_semantic_source_path(to)
+                    && !self.is_path_staged(from)
+                    && !self.is_path_staged(to)
+                {
                     match self.workspace.stat(from).await? {
                         Some(info) if info.entry_type() == EntryType::File => {}
                         Some(_) | None => return Err(self.conflict(from)),
@@ -2673,10 +2713,12 @@ impl AppHandle {
             if file.path.as_str().starts_with(".openflow/") {
                 continue;
             }
+            let expected_size = file.after.as_ref().map(|bytes| bytes.len() as u64);
             match &file.after_revision {
                 Some(revision) => match workspace.stat(&file.path).await {
                     Ok(Some(info)) => {
-                        if info.entry_type() == EntryType::File {
+                        let size_matches = expected_size.is_none_or(|size| info.size() == size);
+                        if info.entry_type() == EntryType::File && size_matches {
                             semantic.remember_file_revision(&file.path, &info, revision.clone());
                         } else {
                             semantic.forget_file_revision(&file.path);
@@ -3093,5 +3135,113 @@ mod tests {
         stack.append_agent_step(&turn, vec![file(5)]);
         let step = stack.peek_undo().expect("step");
         assert_eq!(step.segments.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn working_set_materializes_queued_non_semantic_move_on_follow_up_patches() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir_all(directory.path().join("media")).expect("media dir");
+        let root = workspace::WorkspaceRoot::open(directory.path())
+            .await
+            .expect("open root");
+        let workspace = Workspace::new(root);
+        let cancel = CancellationToken::new();
+        let path_a = WorkspacePath::parse("media/a.bin").expect("path a");
+        let path_b = WorkspacePath::parse("media/b.bin").expect("path b");
+        let path_c = WorkspacePath::parse("media/c.bin").expect("path c");
+        let rev_a = workspace
+            .write(&path_a, b"payload-a", workspace::WriteMode::CreateNew)
+            .await
+            .expect("write a");
+
+        let mut chained = WorkingSet::new(workspace.clone());
+        chained
+            .apply(
+                &ProjectPatch::MoveFile {
+                    from: path_a.clone(),
+                    to: path_b.clone(),
+                    expected: rev_a.clone(),
+                },
+                &cancel,
+            )
+            .await
+            .expect("first move");
+        assert_eq!(chained.movements.len(), 1);
+        chained
+            .apply(
+                &ProjectPatch::MoveFile {
+                    from: path_b.clone(),
+                    to: path_c.clone(),
+                    expected: rev_a.clone(),
+                },
+                &cancel,
+            )
+            .await
+            .expect("second move");
+        assert!(chained.movements.is_empty());
+        let mutations = chained.mutations();
+        assert_eq!(mutations.len(), 1);
+        assert_eq!(mutations[0].path, path_c);
+        assert!(matches!(
+            &mutations[0].change,
+            MutationChange::Move { from } if from == &path_a
+        ));
+
+        let mut rewrite_vacated = WorkingSet::new(workspace.clone());
+        rewrite_vacated
+            .apply(
+                &ProjectPatch::MoveFile {
+                    from: path_a.clone(),
+                    to: path_b.clone(),
+                    expected: rev_a.clone(),
+                },
+                &cancel,
+            )
+            .await
+            .expect("move a to b");
+        rewrite_vacated
+            .apply(
+                &ProjectPatch::Write {
+                    path: path_a.clone(),
+                    bytes: Arc::from(b"replacement".as_slice()),
+                    expected: None,
+                },
+                &cancel,
+            )
+            .await
+            .expect("write vacated a");
+        assert!(rewrite_vacated.movements.is_empty());
+        let mutations = rewrite_vacated.mutations();
+        assert_eq!(mutations.len(), 2);
+        assert!(mutations.iter().any(|m| m.path == path_a));
+        assert!(mutations.iter().any(|m| m.path == path_b));
+
+        let mut write_then_move = WorkingSet::new(workspace);
+        write_then_move
+            .apply(
+                &ProjectPatch::Write {
+                    path: path_a.clone(),
+                    bytes: Arc::from(b"updated-a".as_slice()),
+                    expected: Some(rev_a),
+                },
+                &cancel,
+            )
+            .await
+            .expect("write a");
+        let updated_rev = FileRevision::from_bytes(b"updated-a");
+        write_then_move
+            .apply(
+                &ProjectPatch::MoveFile {
+                    from: path_a.clone(),
+                    to: path_b.clone(),
+                    expected: updated_rev,
+                },
+                &cancel,
+            )
+            .await
+            .expect("move updated a");
+        assert!(write_then_move.movements.is_empty());
+        let mutations = write_then_move.mutations();
+        assert_eq!(mutations.len(), 2);
     }
 }

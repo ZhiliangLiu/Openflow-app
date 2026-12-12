@@ -393,6 +393,9 @@ impl RenderOnce for MultiStateButton {
                 window.defer(cx, move |window, cx| {
                     let start = cx.background_executor().now();
                     deferred.update(cx, |state, cx| {
+                        if state.completion.last_phase == Some(phase) {
+                            return;
+                        }
                         state._task = None;
                         if !state.completion.observe(phase, start, hold) {
                             return;

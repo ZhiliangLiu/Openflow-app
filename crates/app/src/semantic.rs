@@ -1738,6 +1738,9 @@ impl AppHandle {
             }
             let mut prepared = Vec::with_capacity(requests.len());
             for request in requests {
+                if cancel.is_cancelled() {
+                    return Err(app_error("app.cancelled"));
+                }
                 let name = request.name.trim().to_owned();
                 if name.is_empty() || name.chars().any(char::is_control) {
                     return Err(app_error("project_model.invalid_schema"));
@@ -1748,16 +1751,7 @@ impl AppHandle {
                 let image = match request.image.as_ref() {
                     Some(path) => {
                         let extension = entity_image_extension(path)?;
-                        let bytes = tokio::fs::read(path).await.map_err(|error| {
-                            AppError::builder(ErrorCode::from_static(
-                                "agent.attachment_read_failed",
-                            ))
-                            .source(error)
-                            .build()
-                        })?;
-                        if bytes.is_empty() || bytes.len() > ENTITY_IMAGE_BYTE_LIMIT {
-                            return Err(app_error("agent.attachment_invalid"));
-                        }
+                        let bytes = read_entity_image_bytes(path, &cancel).await?;
                         Some((extension, bytes))
                     }
                     None => None,
@@ -2516,9 +2510,8 @@ impl AppHandle {
                         semantic.forget_file_revisions_below(path);
                     }
                     Ok(Some(info)) => semantic.forget_stale_file_revision(path, Some(&info)),
-                    Ok(None) => semantic.forget_stale_file_revision(path, None),
-                    Err(WorkspaceError::NotFound) => {
-                        semantic.forget_stale_file_revision(path, None);
+                    Ok(None) | Err(WorkspaceError::NotFound) => {
+                        semantic.forget_file_revisions_below(path);
                     }
                     Err(error) => return Err(error.into()),
                 }
@@ -3383,6 +3376,65 @@ fn escape_xml_attribute(value: &str) -> String {
         .replace('<', "&lt;")
         .replace('>', "&gt;")
         .replace('"', "&quot;")
+}
+
+pub(crate) async fn read_entity_image_bytes(
+    source: &Path,
+    cancel: &CancellationToken,
+) -> Result<Vec<u8>, AppError> {
+    if cancel.is_cancelled() {
+        return Err(app_error("app.cancelled"));
+    }
+    let metadata = tokio::fs::metadata(source).await.map_err(|error| {
+        AppError::builder(ErrorCode::from_static("agent.attachment_read_failed"))
+            .source(error)
+            .build()
+    })?;
+    if !metadata.is_file() || metadata.len() == 0 || metadata.len() > ENTITY_IMAGE_BYTE_LIMIT as u64
+    {
+        return Err(app_error("agent.attachment_invalid"));
+    }
+    if cancel.is_cancelled() {
+        return Err(app_error("app.cancelled"));
+    }
+    let path = source.to_path_buf();
+    let read_cancel = cancel.clone();
+    tokio::task::spawn_blocking(move || -> Result<Vec<u8>, AppError> {
+        use std::io::Read as _;
+        if read_cancel.is_cancelled() {
+            return Err(app_error("app.cancelled"));
+        }
+        let file = std::fs::File::open(&path).map_err(|error| {
+            AppError::builder(ErrorCode::from_static("agent.attachment_read_failed"))
+                .source(error)
+                .build()
+        })?;
+        let file_meta = file.metadata().map_err(|error| {
+            AppError::builder(ErrorCode::from_static("agent.attachment_read_failed"))
+                .source(error)
+                .build()
+        })?;
+        if !file_meta.is_file()
+            || file_meta.len() == 0
+            || file_meta.len() > ENTITY_IMAGE_BYTE_LIMIT as u64
+        {
+            return Err(app_error("agent.attachment_invalid"));
+        }
+        let mut bytes = Vec::with_capacity(file_meta.len() as usize);
+        file.take(ENTITY_IMAGE_BYTE_LIMIT as u64 + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|error| {
+                AppError::builder(ErrorCode::from_static("agent.attachment_read_failed"))
+                    .source(error)
+                    .build()
+            })?;
+        if bytes.is_empty() || bytes.len() > ENTITY_IMAGE_BYTE_LIMIT {
+            return Err(app_error("agent.attachment_invalid"));
+        }
+        Ok(bytes)
+    })
+    .await
+    .map_err(|_| app_error("agent.attachment_read_failed"))?
 }
 
 pub(crate) fn entity_image_extension(path: &Path) -> Result<String, AppError> {

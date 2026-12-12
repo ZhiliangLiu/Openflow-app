@@ -1634,6 +1634,7 @@ impl SemanticCanvasPanel {
         self.menu = None;
         self.pending_prompt = None;
         self.pending_role = None;
+        self.pending_image = None;
         self.sync_generation_targets(cx);
         cx.notify();
     }
@@ -1891,6 +1892,7 @@ impl SemanticCanvasPanel {
             return;
         };
         self.add_at = Some(at);
+        self.pending_image = None;
         let position = self.screen_position(at);
         let panel = cx.weak_entity();
         let menu_entity = PopupMenu::build(window, cx, move |menu, window, cx| {
@@ -1942,6 +1944,7 @@ impl SemanticCanvasPanel {
             cx.notify();
         });
         menu_entity.read(cx).focus_handle(cx).focus(window, cx);
+        self.pending_image = None;
         self.menu = Some(SemanticOverlayMenu {
             position,
             menu: menu_entity,
@@ -2387,6 +2390,7 @@ impl SemanticCanvasPanel {
                     preview,
                 });
                 self.pending_role = None;
+                self.pending_image = None;
                 cx.notify();
             }
             Err(refusal) => {
@@ -2435,6 +2439,7 @@ impl SemanticCanvasPanel {
             target: address,
         });
         self.pending_prompt = None;
+        self.pending_image = None;
         let panel = cx.weak_entity();
         let menu_entity = PopupMenu::build(window, cx, move |menu, window, cx| {
             role_menu(panel.clone(), &options)
@@ -2872,7 +2877,7 @@ impl SemanticCanvasPanel {
             }))
             .drag_over::<SemanticLibraryDrag>(|style, _, _, cx| drop_highlight(style, cx))
             .drag_over::<ExternalPaths>(|style, paths, _, cx| {
-                if paths.paths().iter().all(|path| is_image_path(path)) {
+                if accepted_image_paths(paths.paths()).is_some() {
                     drop_highlight(style, cx)
                 } else {
                     style
