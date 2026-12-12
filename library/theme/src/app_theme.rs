@@ -1113,6 +1113,16 @@ mod tests {
                 };
                 assert_eq!(theme.home_background(), expected);
                 assert_ne!(theme.home_background(), theme.colors.surface.canvas);
+                let result: Rgba = theme.home_background().into();
+                let canvas: Rgba = theme.colors.surface.canvas.into();
+                let target: Rgba = match mode {
+                    ResolvedMode::Light => theme.colors.surface.panel.into(),
+                    ResolvedMode::Dark => theme.colors.surface.raised.into(),
+                };
+                let distance = |from: Rgba, to: Rgba| {
+                    (from.r - to.r).abs() + (from.g - to.g).abs() + (from.b - to.b).abs()
+                };
+                assert!(distance(result, target) < distance(result, canvas));
             }
         }
     }

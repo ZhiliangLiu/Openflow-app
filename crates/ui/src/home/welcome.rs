@@ -765,8 +765,8 @@ fn welcome_art_slot(theme: &AppTheme, max_width: Pixels) -> impl IntoElement {
             div()
                 .absolute()
                 .left_0()
-                .top(feather)
-                .bottom(feather)
+                .top_0()
+                .bottom_0()
                 .w(feather)
                 .bg(theme.canvas_fade(90.)),
         )
@@ -774,8 +774,8 @@ fn welcome_art_slot(theme: &AppTheme, max_width: Pixels) -> impl IntoElement {
             div()
                 .absolute()
                 .right_0()
-                .top(feather)
-                .bottom(feather)
+                .top_0()
+                .bottom_0()
                 .w(feather)
                 .bg(theme.canvas_fade(270.)),
         )
