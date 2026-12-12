@@ -152,6 +152,7 @@ impl CompareState {
             && self.multiplier == 1.
             && self.offset == Point::default()
             && !self.dragging
+            && !self.hovered
         {
             return;
         }
@@ -160,6 +161,7 @@ impl CompareState {
         self.multiplier = 1.;
         self.offset = Point::default();
         self.dragging = false;
+        self.hovered = false;
         cx.notify();
     }
 
