@@ -2884,19 +2884,17 @@ impl AppHandle {
             from: RenameSubject::Canvas(canvas),
             to,
         } = &request
-        {
-            if let Err(error) = semantic
+            && let Err(error) = semantic
                 .update_local_state(&workspace, |state| {
                     state.rename_canvas(canvas.as_str(), to.as_str());
                     Ok(())
                 })
                 .await
-            {
-                logging::warn!(
-                    error.code = %error.code(),
-                    "canvas local state rekey failed"
-                );
-            }
+        {
+            logging::warn!(
+                error.code = %error.code(),
+                "canvas local state rekey failed"
+            );
         }
         Ok(result)
     }
