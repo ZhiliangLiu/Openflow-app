@@ -152,14 +152,15 @@ impl RenderOnce for Row {
 }
 
 pub(super) struct RowProfile {
-    height: Pixels,
+    pub(super) height: Pixels,
     padding_x: Pixels,
     gap: Pixels,
-    radius: Pixels,
+    pub(super) radius: Pixels,
     typography: TypographyRole,
     text_color: Hsla,
     selected_weight: Option<FontWeight>,
     animate_selection: bool,
+    section_indicator: bool,
     role: Role,
     icon_size: Pixels,
     text_size: Size,
@@ -176,6 +177,7 @@ pub(super) fn list_profile(theme: &AppTheme, size: Size) -> RowProfile {
         text_color: theme.colors.text.primary,
         selected_weight: None,
         animate_selection: true,
+        section_indicator: false,
         role: Role::Button,
         icon_size: metrics.icon,
         text_size: size,
@@ -193,13 +195,18 @@ pub(super) fn table_profile(theme: &AppTheme, size: Size) -> RowProfile {
         text_color: theme.colors.text.primary,
         selected_weight: None,
         animate_selection: false,
+        section_indicator: false,
         role: Role::Row,
         icon_size: metrics.icon,
         text_size: size,
     }
 }
 
-pub(super) fn navigation_profile(theme: &AppTheme, rail: bool) -> RowProfile {
+pub(super) fn navigation_profile(
+    theme: &AppTheme,
+    rail: bool,
+    section_indicator: bool,
+) -> RowProfile {
     let metrics = theme.style.size_metrics(Size::Medium);
     let ring = theme.style.focus_ring_width();
     let height = match theme.style_theme {
@@ -220,6 +227,7 @@ pub(super) fn navigation_profile(theme: &AppTheme, rail: bool) -> RowProfile {
         text_color: theme.colors.text.secondary,
         selected_weight: Some(FontWeight::MEDIUM),
         animate_selection: false,
+        section_indicator,
         role: Role::Button,
         icon_size: metrics.icon,
         text_size: theme.style.default_size,
@@ -319,7 +327,7 @@ fn render_row(row: Row, profile: RowProfile, window: &mut Window, cx: &mut App) 
         .pl(profile.padding_x + indent)
         .pr(profile.padding_x)
         .rounded(profile.radius)
-        .bg(background)
+        .when(!profile.section_indicator, |element| element.bg(background))
         .text_color(text_color)
         .aria_selected(selected)
         .role(profile.role)

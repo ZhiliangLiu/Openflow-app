@@ -2,6 +2,7 @@ use std::collections::{HashMap, VecDeque};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::time::Instant;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{Scrollbar, VirtualListScrollHandle, h_flex, v_flex, v_virtual_list};
@@ -129,6 +130,88 @@ pub(crate) enum ProjectDetails {
     Unavailable,
 }
 
+#[derive(Clone, Default)]
+pub(crate) struct RevealBatch {
+    generation: u64,
+    started: Option<Instant>,
+    items: Vec<ElementId>,
+}
+
+impl RevealBatch {
+    pub(crate) fn is_initial(&self) -> bool {
+        self.generation == 0
+    }
+
+    pub(crate) fn start(&mut self, items: impl IntoIterator<Item = ElementId>, cx: &App) {
+        self.generation = self.generation.wrapping_add(1);
+        self.started = Some(cx.background_executor().now());
+        self.items = items
+            .into_iter()
+            .take(cx.global::<AppTheme>().style.motion.stagger_max_items)
+            .collect();
+    }
+
+    pub(crate) fn cancel(&mut self) {
+        self.generation = self.generation.max(1);
+        self.started = None;
+    }
+
+    fn is_running(&self, window: &Window, cx: &App) -> bool {
+        let tokens = cx.global::<AppTheme>().style.motion;
+        window.is_window_active()
+            && !cx.reduce_motion()
+            && self.started.is_some_and(|started| {
+                cx.background_executor()
+                    .now()
+                    .saturating_duration_since(started)
+                    < tokens.slow
+            })
+    }
+
+    pub(crate) fn item(
+        &self,
+        id: &ElementId,
+        child: AnyElement,
+        window: &Window,
+        cx: &App,
+    ) -> AnyElement {
+        let Some(index) = self.items.iter().position(|item| item == id) else {
+            return child;
+        };
+        let stage = div()
+            .id((id.clone(), self.generation.to_string()))
+            .w_full()
+            .child(child);
+        let Some(started) = self.started.filter(|_| self.is_running(window, cx)) else {
+            return stage.into_any_element();
+        };
+        let elapsed = cx
+            .background_executor()
+            .now()
+            .saturating_duration_since(started);
+        let tokens = cx.global::<AppTheme>().style.motion;
+        let delay = crate::motion::stagger_delay(index, cx);
+        let last_delay =
+            crate::motion::stagger_delay(tokens.stagger_max_items.saturating_sub(1), cx);
+        let duration = tokens.fast.min(tokens.slow.saturating_sub(last_delay));
+        if duration.is_zero() || elapsed >= delay + duration {
+            return stage.into_any_element();
+        }
+        let progress = crate::motion::easing(crate::motion::MotionEasing::Enter, cx)
+            .sample(elapsed.saturating_sub(delay).as_secs_f32() / duration.as_secs_f32());
+        crate::shell::root::request_motion_frame(window);
+        stage
+            .relative()
+            .top(tokens.distance_short * (1. - progress))
+            .opacity(progress)
+            .into_any_element()
+    }
+}
+
+fn project_reveal_id(directory: &Path) -> ElementId {
+    ElementId::Name(format!("project-reveal-{}", directory.display()).into())
+}
+
 pub struct ProjectsView {
     app_state: Entity<AppState>,
     prefs: Entity<UiPreferences>,
@@ -136,6 +219,7 @@ pub struct ProjectsView {
     sort: ProjectSort,
     filter: ProjectFilter,
     query: String,
+    reveal: RevealBatch,
     arranged: Vec<usize>,
     total: usize,
     details: HashMap<PathBuf, ProjectDetails>,
@@ -337,6 +421,7 @@ impl ProjectsView {
         let subscriptions = vec![
             cx.subscribe_in(&search, window, |this, _, event, _, cx| {
                 if let InputEvent::Change = event {
+                    this.reveal.cancel();
                     this.reset_offsets();
                     this.rearrange(cx);
                 }
@@ -380,6 +465,7 @@ impl ProjectsView {
             sort: ProjectSort::LastOpened,
             filter: ProjectFilter::All,
             query: String::new(),
+            reveal: RevealBatch::default(),
             arranged: Vec::new(),
             total: 0,
             details: HashMap::new(),
@@ -470,6 +556,9 @@ impl ProjectsView {
         self.query = query.trim().to_lowercase();
         self.arranged = arranged;
         self.total = total;
+        if self.reveal.is_initial() && !self.arranged.is_empty() {
+            self.start_reveal(cx);
+        }
         self.pending_details.clear();
         cx.notify();
     }
@@ -497,7 +586,29 @@ impl ProjectsView {
             self.filter = filter;
             self.reset_offsets();
             self.rearrange(cx);
+            self.start_reveal(cx);
         }
+    }
+
+    fn start_reveal(&mut self, cx: &App) {
+        if !self.query.is_empty() {
+            self.reveal.cancel();
+            return;
+        }
+        let projects = self.registry_projects(self.app_state.read(cx));
+        let items = self
+            .arranged
+            .iter()
+            .take(cx.global::<AppTheme>().style.motion.stagger_max_items)
+            .filter_map(|index| projects.get(*index))
+            .map(|project| project_reveal_id(project.directory()))
+            .collect::<Vec<_>>();
+        self.reveal.start(items, cx);
+    }
+
+    pub(crate) fn skip_reveal(&mut self, cx: &mut Context<Self>) {
+        self.reveal.cancel();
+        cx.notify();
     }
 
     fn set_sort(&mut self, sort: ProjectSort, cx: &mut Context<Self>) {
@@ -509,11 +620,17 @@ impl ProjectsView {
     }
 
     fn clear_filters(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let reveal = self.filter != ProjectFilter::All && self.query.is_empty();
         self.filter = ProjectFilter::All;
-        self.search
-            .update(cx, |input, cx| input.set_value("", window, cx));
+        if !self.search.read(cx).value().is_empty() {
+            self.search
+                .update(cx, |input, cx| input.set_value("", window, cx));
+        }
         self.reset_offsets();
         self.rearrange(cx);
+        if reveal {
+            self.start_reveal(cx);
+        }
     }
 
     fn is_filtering(&self) -> bool {
@@ -1195,7 +1312,8 @@ impl ProjectsView {
             window,
             cx,
         );
-        self.render_card(
+        let id = project_reveal_id(&data.directory);
+        let card = self.render_card(
             data,
             image,
             metrics.card_width,
@@ -1203,7 +1321,8 @@ impl ProjectsView {
             true,
             window,
             cx,
-        )
+        );
+        self.reveal.item(&id, card, window, cx)
     }
 
     fn render_feature_row(
@@ -1237,23 +1356,14 @@ impl ProjectsView {
         let peer_cards = peers
             .iter()
             .map(|index| {
-                let Some(data) = self.card_data(*index, cx) else {
-                    return div().into_any_element();
-                };
-                self.ensure_detail(&data.directory, window, cx);
-                let image = self.cover_image(
-                    data.cover.as_deref(),
-                    metrics.peer_width,
-                    metrics.peer_cover,
-                    window,
-                    cx,
-                );
-                self.render_card(
-                    data,
-                    image,
-                    metrics.peer_width,
-                    metrics.peer_cover,
-                    true,
+                self.render_grid_card(
+                    *index,
+                    GridMetrics {
+                        card_width: metrics.peer_width,
+                        cover_height: metrics.peer_cover,
+                        cover_display: metrics.peer_width,
+                        ..metrics
+                    },
                     window,
                     cx,
                 )
@@ -1481,7 +1591,7 @@ impl ProjectsView {
                     .flex_shrink_0()
                     .when_some(status, |cell, status| cell.child(status)),
             );
-        div()
+        let row = div()
             .w_full()
             .min_w_0()
             .h(metrics.row_height)
@@ -1500,7 +1610,9 @@ impl ProjectsView {
                     .trailing(detail)
                     .trailing_actions(menu),
             )
-            .into_any_element()
+            .into_any_element();
+        self.reveal
+            .item(&project_reveal_id(&data.directory), row, window, cx)
     }
 }
 
@@ -2447,7 +2559,7 @@ mod tests {
     use gpui_kit::component::{Icon, Root, WindowExt as _};
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
-        AnyElement, AppContext as _, Context, IntoElement, ParentElement as _, Render,
+        AnyElement, AppContext as _, Context, ElementId, IntoElement, ParentElement as _, Render,
         ScrollStrategy, Styled as _, TestAppContext, Window, div, point, px, size,
     };
     use theme::{ThemePreference, ThemeRegistry};
@@ -2675,6 +2787,32 @@ mod tests {
             });
         });
         runtime.block_on(harness.shutdown()).expect("test shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn projects_search_query_suppresses_the_reveal_batch(cx: &mut TestAppContext) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime");
+        let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+        install_test_theme(cx);
+        let handle = harness.handle();
+        let app_state = cx.update(|cx| cx.new(|cx| AppState::new(handle.clone(), cx)));
+        let prefs = cx.update(|cx| cx.new(|cx| UiPreferences::new(handle, None, cx)));
+        let (projects, window) =
+            cx.add_window_view(|window, cx| ProjectsView::new(app_state, prefs, window, cx));
+        window.update(|_, cx| {
+            projects.update(cx, |view, cx| {
+                view.reveal.start([ElementId::from("recent-project")], cx);
+                let generation = view.reveal.generation;
+                view.query = "recent".to_owned();
+                view.start_reveal(cx);
+                assert_eq!(view.reveal.generation, generation);
+                assert!(view.reveal.started.is_none());
+            });
+        });
+        assert!(runtime.block_on(harness.shutdown()).is_ok());
     }
 
     #[gpui_kit::test]

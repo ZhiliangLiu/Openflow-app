@@ -51,6 +51,7 @@ use crate::design::{
     action_button,
 };
 use crate::format;
+use crate::home::projects::RevealBatch;
 use crate::i18n::localize_error;
 use crate::layout::WindowClass;
 use crate::shell::root::Navigate;
@@ -875,6 +876,8 @@ pub struct AssetLibraryView {
     sidebar: bool,
     query: Entity<InputState>,
     _query_task: Option<Task<()>>,
+    reveal: RevealBatch,
+    reveal_on_load: bool,
     grid_cache: Entity<ThumbnailCache>,
     details_cache: Entity<ThumbnailCache>,
     grid_state: Entity<MediaGridState>,
@@ -982,6 +985,8 @@ impl AssetLibraryView {
             sidebar,
             query,
             _query_task: None,
+            reveal: RevealBatch::default(),
+            reveal_on_load: false,
             grid_cache,
             details_cache,
             grid_state,
@@ -1068,6 +1073,19 @@ impl AssetLibraryView {
         }
     }
 
+    pub(crate) fn skip_reveal(&mut self, cx: &mut Context<Self>) {
+        self.reveal.cancel();
+        self.reveal_on_load = false;
+        cx.notify();
+    }
+
+    fn start_reveal(&mut self, cx: &App) {
+        if !self.sidebar && self.trimmed_query(cx).is_empty() {
+            self.reveal
+                .start(self.view_model.iter().map(|item| item.id().clone()), cx);
+        }
+    }
+
     fn sync_project(&mut self, cx: &App) {
         let directory = self
             .app_state
@@ -1098,6 +1116,7 @@ impl AssetLibraryView {
     }
 
     fn schedule_query(&mut self, _window: &Window, cx: &mut Context<Self>) {
+        self.skip_reveal(cx);
         let generation = self.page.begin();
         self._query_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(QUERY_DEBOUNCE).await;
@@ -1156,6 +1175,11 @@ impl AssetLibraryView {
                             view.child_entries = all.clone();
                             view.entries = all;
                             view.sort_and_refresh(cx);
+                            if std::mem::take(&mut view.reveal_on_load)
+                                || (view.reveal.is_initial() && !view.view_model.is_empty())
+                            {
+                                view.start_reveal(cx);
+                            }
                             view.load_metadata(cx);
                         }
                         Err(error) => {
@@ -1201,6 +1225,7 @@ impl AssetLibraryView {
             return;
         }
         self.visible_limit = self.visible_limit.saturating_add(PAGE_SIZE);
+        self.skip_reveal(cx);
         self.refresh_model(cx);
         self.load_metadata(cx);
         cx.notify();
@@ -1392,6 +1417,11 @@ impl AssetLibraryView {
         self.filter = filter;
         self.visible_limit = PAGE_SIZE;
         self.refresh_model(cx);
+        if self.loading {
+            self.reveal_on_load = !self.sidebar && self.trimmed_query(cx).is_empty();
+        } else {
+            self.start_reveal(cx);
+        }
         self.load_metadata(cx);
         cx.notify();
     }
@@ -1433,6 +1463,9 @@ impl AssetLibraryView {
         if !directory.as_str().is_empty() && media_section(&directory).is_none() {
             return;
         }
+        let changes_section = media_section(&self.current) != media_section(&directory);
+        self.skip_reveal(cx);
+        self.reveal_on_load = !self.sidebar && changes_section && self.trimmed_query(cx).is_empty();
         self.current = directory;
         self.selected.clear();
         self.selection_mode = false;
@@ -3112,6 +3145,7 @@ impl AssetLibraryView {
             return self.render_empty(cx);
         }
         let view = cx.weak_entity();
+        let reveal = self.reveal.clone();
         MediaGrid::new("assets-media-grid", self.grid_state.clone())
             .view(self.view)
             .density(self.density)
@@ -3119,6 +3153,9 @@ impl AssetLibraryView {
             .selected_ids(Arc::from(self.selected.clone()))
             .selection_mode(self.selection_mode)
             .sort(self.sort_column, self.sort_descending)
+            .when(!self.sidebar, |grid| {
+                grid.map_item(move |id, item, window, cx| reveal.item(id, item, window, cx))
+            })
             .on_open({
                 let view = view.clone();
                 move |id, window, cx| {

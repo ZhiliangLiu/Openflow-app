@@ -343,6 +343,7 @@ Replaces: the text segmented control and accent color text buttons in `settings/
 | Purpose | Global sidebar, settings sidebar, workspace file panel top switch |
 | API | `AppSidebar::new(id).collapsed(bool).header(…).footer(…).section(NavSection)`; `NavItem::new(id, icon, label).count(usize).status(StatusTone).selected(bool).on_click(…)` |
 | Implementation | Based on Kit `Sidebar` (`collapsible`, `collapsed`, `gpui-component-0.12.0/src/sidebar/mod.rs:276,282`), width tokens `layout.sidebar_width` / `rail_width` |
+| Motion | The selected background slides vertically with `MotionSpring::Move` between equal-height rows of the same `NavSection`. Between sections each indicator fades at its own row position. The icon rail uses the same indicator. Reduced Motion snaps the position and caps fades at `motion.fast`. Document tabs switch instantly. |
 | Replaces | `shell/root.rs:1087` sidebar assembly, `settings/shell_and_general.rs:1770-1802` hand-written settings sidebar |
 
 #### SimpleTable
