@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 
+use app::AssetType;
 use app::TrashEntry;
 use app::TrashId;
 use app::TrashPurgeApproval;
@@ -17,7 +18,7 @@ use theme::{AppTheme, TypographyRole};
 use crate::design::dialog::{
     AppDialog, AppDialogWindowExt, DialogActions, DialogSize, DialogVariant,
 };
-use crate::design::icons::{Concept, concept};
+use crate::design::icons::{Concept, asset_type, concept};
 use crate::design::{
     EmptyState, EmptyStateVariant, InlineAlert, Row, ScrollRegion, StatusTone, action_button,
     typography,
@@ -419,9 +420,10 @@ fn expiry_label(entry: &TrashEntry) -> String {
 }
 
 impl Render for ProjectTrashPanel {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.global::<AppTheme>().clone();
         let size = theme.style.default_size;
+        let region_focused = self.focus_handle.contains_focused(window, cx);
         let entries = self.entries.clone();
         let entry_count = entries.len();
         let selected = self.selected.clone();
@@ -443,7 +445,7 @@ impl Render for ProjectTrashPanel {
             .iter()
             .map(|entry| {
                 let selected = selected.as_ref().is_some_and(|id| id == entry.id());
-                trash_entry_row(entry, selected, busy, cx)
+                trash_entry_row(entry, selected, busy, region_focused, cx)
             })
             .collect::<Vec<AnyElement>>();
         v_flex()
@@ -463,31 +465,31 @@ impl Render for ProjectTrashPanel {
             }))
             .child(
                 h_flex()
+                    .w_full()
                     .items_center()
                     .justify_between()
-                    .gap_2()
+                    .gap(theme.style.space.control_gap)
                     .child(
-                        typography(div(), TypographyRole::SectionTitle, size, cx)
-                            .text_color(theme.colors.text.primary)
-                            .child(t!("project_trash.title")),
+                        typography(
+                            div().flex_1().min_w_0().truncate(),
+                            TypographyRole::Caption,
+                            size,
+                            cx,
+                        )
+                        .text_color(theme.colors.text.muted)
+                        .child(summary),
                     )
                     .child(
-                        typography(div(), TypographyRole::Caption, size, cx)
-                            .text_color(theme.colors.text.muted)
-                            .child(summary),
+                        action_button("project-trash-purge-all", !busy && entry_count > 0, cx)
+                            .danger()
+                            .outline()
+                            .xsmall()
+                            .icon(Icon::new(concept(Concept::Delete)).xsmall())
+                            .label(t!("project_trash.purge.action"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.confirm_purge(window, cx);
+                            })),
                     ),
-            )
-            .child(
-                h_flex().items_center().gap_2().child(
-                    action_button("project-trash-purge-all", !busy && entry_count > 0, cx)
-                        .danger()
-                        .outline()
-                        .xsmall()
-                        .label(t!("project_trash.purge.action"))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.confirm_purge(window, cx);
-                        })),
-                ),
             )
             .when_some(error, |panel, error| {
                 panel.child(
@@ -532,15 +534,34 @@ impl Render for ProjectTrashPanel {
     }
 }
 
+fn entry_asset_type(path: &str) -> AssetType {
+    let extension = path
+        .rsplit_once('.')
+        .map(|(_, extension)| extension.to_ascii_lowercase())
+        .unwrap_or_default();
+    match extension.as_str() {
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "avif" | "bmp" | "svg" => AssetType::Image,
+        "mp4" | "webm" | "mov" => AssetType::Video,
+        "mp3" | "wav" | "ogg" | "flac" | "m4a" => AssetType::Audio,
+        "glb" | "gltf" | "obj" | "fbx" | "stl" | "usdz" => AssetType::Model3d,
+        "md" | "txt" | "csv" | "log" | "json" | "xml" | "html" | "css" | "js" | "ts" | "pdf" => {
+            AssetType::Document
+        }
+        _ => AssetType::Other,
+    }
+}
+
 fn trash_entry_row(
     entry: &TrashEntry,
     selected: bool,
     busy: bool,
+    region_focused: bool,
     cx: &mut Context<ProjectTrashPanel>,
 ) -> AnyElement {
     let theme = cx.global::<AppTheme>().clone();
     let size = Size::Small;
     let id = entry.id().clone();
+    let (icon, _) = asset_type(entry_asset_type(entry.original_path().as_str()));
     let restore_id = SharedString::from(format!("project-trash-restore-{}", id.as_str()));
     let restore_entry_id = id.clone();
     let restore = action_button(restore_id, !busy, cx)
@@ -561,11 +582,8 @@ fn trash_entry_row(
         id.as_str()
     )))
     .with_size(size)
-    .leading(
-        Icon::new(concept(Concept::Delete))
-            .small()
-            .text_color(theme.colors.text.muted),
-    )
+    .multiline()
+    .leading(Icon::new(icon).small().text_color(theme.colors.text.muted))
     .child(
         v_flex()
             .flex_1()
@@ -583,6 +601,7 @@ fn trash_entry_row(
             ),
     )
     .trailing(restore)
+    .region_focused(region_focused)
     .selected(selected)
     .on_click(cx.listener(move |this, _, _, cx| {
         this.select_entry_by_id(id.clone(), cx);
