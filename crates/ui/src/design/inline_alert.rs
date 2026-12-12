@@ -5,7 +5,7 @@ use gpui_kit::component::{Icon, Sizable as _, alert::Alert, button::Button};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     App, ClickEvent, ElementId, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
-    RenderOnce, SharedString, Styled, TestSupportExt as _, Window, div, px,
+    RenderOnce, SharedString, Styled, TestSupportExt as _, Window, div, px, transparent_white,
 };
 use theme::{AppTheme, TypographyRole};
 
@@ -101,7 +101,7 @@ impl RenderOnce for InlineAlert {
         .p(Pixels::ZERO)
         .border(Pixels::ZERO)
         .rounded(Pixels::ZERO)
-        .bg(theme.colors.surface.panel)
+        .bg(transparent_white())
         .text_color(theme.colors.text.primary);
         let close = self
             .dismissible
@@ -129,10 +129,20 @@ impl RenderOnce for InlineAlert {
             .gap(theme.style.space.control_gap)
             .px(theme.style.space.panel_padding)
             .py(theme.style.space.control_gap)
-            .bg(theme.colors.surface.panel)
+            .bg(theme.surface_tint(color))
             .rounded(theme.style.radius.md)
-            .border_l(px(3.))
-            .border_color(color)
+            .border_1()
+            .border_color(theme.colors.border.subtle)
+            .overflow_hidden()
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .left_0()
+                    .w(px(3.))
+                    .bg(color),
+            )
             .child(
                 v_flex()
                     .flex_1()
