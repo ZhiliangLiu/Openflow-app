@@ -242,6 +242,8 @@ const PRECISION_LAYOUT: LayoutTokens = LayoutTokens {
     inspector_padding: px(16.),
     field_group_gap: px(20.),
     popover_width: px(320.),
+    creative_studio_width: px(460.),
+    template_preview_width: px(380.),
 };
 
 #[non_exhaustive]
@@ -352,6 +354,8 @@ pub struct LayoutTokens {
     pub inspector_padding: Pixels,
     pub field_group_gap: Pixels,
     pub popover_width: Pixels,
+    pub creative_studio_width: Pixels,
+    pub template_preview_width: Pixels,
 }
 
 impl Default for LayoutTokens {
@@ -765,6 +769,19 @@ mod tests {
                     layout.field_group_gap,
                     layout.popover_width,
                 ],
+                expected,
+                "{style:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn creative_studio_and_template_preview_tokens_match_precision_for_both_styles() {
+        let expected = [px(460.), px(380.)];
+        for style in [StyleTheme::Precision, StyleTheme::Tactile] {
+            let layout = StyleTokens::for_style(style).layout;
+            assert_eq!(
+                [layout.creative_studio_width, layout.template_preview_width],
                 expected,
                 "{style:?}"
             );

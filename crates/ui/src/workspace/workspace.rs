@@ -10,9 +10,9 @@ use gpui_kit::component::Size as ControlSize;
 use gpui_kit::component::breadcrumb::{Breadcrumb, BreadcrumbItem};
 use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::label::Label;
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu};
 use gpui_kit::component::resizable::ResizableState;
 use gpui_kit::component::tab::{Tab, TabBar};
-use gpui_kit::component::tag::{Tag, TagVariant};
 use gpui_kit::component::{Disableable, Icon, Selectable, Sizable};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -34,8 +34,9 @@ use crate::design::media::viewer::ViewerOpenResult;
 use crate::design::toast::Toast;
 use crate::design::{
     AppMenu, AppMenuItem, AppSplit, ArtTone, EmptyState, EmptyStateVariant, GenerativeArt,
-    OverlayPanel, SplitPanel, StatusDot, StatusTone, TaskCenterPopover, TextStateSwap,
-    action_button, icon_button, tab_style, typography,
+    OverlayHeader, OverlayPanel, SegmentedControl, SegmentedItem, SplitPanel, StatusDot,
+    StatusTone, TaskCenterPopover, TextStateSwap, action_button, icon_button, tab_style,
+    typography,
 };
 use crate::document::panel::{DocumentDirtyChanged, DocumentPanel, DocumentReferenceJump};
 use crate::home::asset_viewer::open_image_viewer;
@@ -113,8 +114,13 @@ const CENTER_WIDTH_MIN: f32 = 420.0;
 const COMPACT_INSPECTOR_WIDTH: f32 = 320.0;
 const HISTORY_PANEL_WIDTH: f32 = 440.0;
 const TRASH_PANEL_WIDTH: f32 = 420.0;
-const TEMPLATE_PREVIEW_WIDTH: f32 = 380.0;
 const STATUS_SEPARATOR: &str = " · ";
+
+const WORKSPACE_MODE_CONTROLS: [(CenterMode, &str); 3] = [
+    (CenterMode::Canvas, "workspace.mode.canvas"),
+    (CenterMode::Document, "workspace.mode.document"),
+    (CenterMode::Split, "workspace.mode.split"),
+];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WorkspacePanel {
@@ -216,6 +222,43 @@ struct SaveBadge {
     highlight: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WorkspaceMoreAction {
+    VersionHistory,
+    Trash,
+    CreativeStudio,
+}
+
+const WORKSPACE_MORE_ACTIONS: [WorkspaceMoreAction; 3] = [
+    WorkspaceMoreAction::VersionHistory,
+    WorkspaceMoreAction::Trash,
+    WorkspaceMoreAction::CreativeStudio,
+];
+
+impl WorkspaceMoreAction {
+    fn label_key(self) -> &'static str {
+        match self {
+            WorkspaceMoreAction::VersionHistory => "project_history.title",
+            WorkspaceMoreAction::Trash => "project_trash.title",
+            WorkspaceMoreAction::CreativeStudio => "studio.title",
+        }
+    }
+
+    fn icon(self) -> IconName {
+        match self {
+            WorkspaceMoreAction::VersionHistory => IconName::Clock,
+            WorkspaceMoreAction::Trash => concept(Concept::Delete),
+            WorkspaceMoreAction::CreativeStudio => concept(Concept::Video),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WorkspaceChromeSurface {
+    Search,
+    MoreMenu,
+}
+
 type PendingLocalStateUpdate = Box<dyn FnOnce(&mut app::ProjectLocalState) + Send>;
 
 pub struct WorkspaceShell {
@@ -265,6 +308,7 @@ pub struct WorkspaceShell {
     right_focus: FocusHandle,
     status_focus: FocusHandle,
     show_search: bool,
+    more_menu_open: bool,
     error: Option<app::AppError>,
     save_badge_settle: Option<Task<()>>,
     local_state_saving: bool,
@@ -356,6 +400,7 @@ impl WorkspaceShell {
             right_focus: cx.focus_handle(),
             status_focus: cx.focus_handle(),
             show_search: false,
+            more_menu_open: false,
             error: None,
             save_badge_settle: None,
             local_state_saving: false,
@@ -2411,18 +2456,10 @@ impl WorkspaceShell {
                 t!("workspace.status.saved"),
                 t!("workspace.status.unsaved"),
             ]);
-        Tag::new()
-            .with_variant(TagVariant::Custom {
-                color: theme.colors.surface.panel,
-                foreground: dot_color,
-                border: dot_color.opacity(0.5),
-            })
-            .outline()
-            .small()
-            .rounded(theme.style.radius.xs)
-            .gap_1p5()
-            .px_2()
-            .py_0p5()
+        h_flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap(theme.style.space.control_gap)
             .child(dot)
             .child(label)
             .into_any_element()
@@ -2462,9 +2499,8 @@ impl WorkspaceShell {
         .detach();
     }
 
-    fn history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.agent
-            .update(cx, |agent, cx| agent.open_history_sheet(window, cx));
+    fn chrome_surface_selected(&self, surface: WorkspaceChromeSurface) -> bool {
+        workspace_surface_selected(surface, self.show_search, self.more_menu_open)
     }
 
     fn tab_bar(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -2525,6 +2561,7 @@ impl WorkspaceShell {
                     .prefix(
                         h_flex()
                             .items_center()
+                            .gap(theme.style.space.control_gap)
                             .child(Icon::new(icon).with_size(size)),
                     )
                     .label(label)
@@ -2589,7 +2626,7 @@ impl WorkspaceShell {
                 h_flex()
                     .items_center()
                     .px_2()
-                    .child(self.mode_control(size, cx)),
+                    .child(self.mode_control(cx)),
             )
             .when_some(self.tabs.active_index(), |bar, active| {
                 bar.selected_index(active)
@@ -2647,28 +2684,20 @@ impl WorkspaceShell {
             .into_any_element()
     }
 
-    fn mode_control(&self, size: ControlSize, cx: &mut Context<Self>) -> impl IntoElement {
-        let selected = match self.mode {
-            CenterMode::Canvas => 0,
-            CenterMode::Document => 1,
-            CenterMode::Split => 2,
-        };
-        TabBar::new("workspace-mode")
-            .segmented()
-            .flex_shrink_0()
-            .with_size(size)
-            .selected_index(selected)
-            .on_click(cx.listener(|this, index: &usize, _, cx| {
-                let mode = match index {
-                    0 => CenterMode::Canvas,
-                    1 => CenterMode::Document,
-                    _ => CenterMode::Split,
+    fn mode_control(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let size = cx.global::<AppTheme>().style.default_size;
+        let control = SegmentedControl::new("workspace-mode", self.mode).with_size(size);
+        WORKSPACE_MODE_CONTROLS
+            .into_iter()
+            .fold(control, |control, (mode, label)| {
+                let id = match mode {
+                    CenterMode::Canvas => "workspace-mode-canvas",
+                    CenterMode::Document => "workspace-mode-document",
+                    CenterMode::Split => "workspace-mode-split",
                 };
-                this.set_mode(mode, cx);
-            }))
-            .child(tab_style(Tab::new(), size, true, cx).label(t!("workspace.mode.canvas")))
-            .child(tab_style(Tab::new(), size, true, cx).label(t!("workspace.mode.document")))
-            .child(tab_style(Tab::new(), size, true, cx).label(t!("workspace.mode.split")))
+                control.item(SegmentedItem::text(mode, t!(label)).id(id))
+            })
+            .on_change(cx.listener(|this, mode: &CenterMode, _, cx| this.set_mode(*mode, cx)))
     }
 
     fn center(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -2752,15 +2781,6 @@ impl WorkspaceShell {
         let theme = cx.global::<AppTheme>().clone();
         let available = self.viewport_width - theme.style.space.panel_inset * 2.;
         let canvas_surface = theme.colors.surface.canvas;
-        let main = v_flex()
-            .size_full()
-            .min_w_0()
-            .min_h_0()
-            .bg(canvas_surface)
-            .id("workspace-center")
-            .track_focus(&self.main_focus)
-            .child(self.center(cx))
-            .test_support();
         let inspector = self.inspector_active(cx);
         let compact = self.is_compact();
         let show_left = if compact {
@@ -2778,6 +2798,26 @@ impl WorkspaceShell {
         } else {
             !self.layout.right_collapsed
         };
+        let right_width = if compact && self.right_tab != WorkspaceRightTab::Inspector {
+            RIGHT_WIDTH_MIN
+        } else {
+            self.right_width()
+        };
+        let drawer_inset = creative_drawer_inset(
+            self.creative_studio.read(cx).is_drawer_open(),
+            theme.style.layout.creative_studio_width,
+            show_right.then_some(px(right_width)),
+        );
+        let main = v_flex()
+            .size_full()
+            .min_w_0()
+            .min_h_0()
+            .pr(drawer_inset)
+            .bg(canvas_surface)
+            .id("workspace-center")
+            .track_focus(&self.main_focus)
+            .child(self.center(cx))
+            .test_support();
         let left_priority = if inspector { 0 } else { 1 };
         let right_priority = if inspector { 1 } else { 0 };
         let mut split = AppSplit::horizontal(group_id, &self.columns_state)
@@ -2801,11 +2841,6 @@ impl WorkspaceShell {
             );
         }
         if show_right {
-            let right_width = if compact && self.right_tab != WorkspaceRightTab::Inspector {
-                RIGHT_WIDTH_MIN
-            } else {
-                self.right_width()
-            };
             split = split.panel(
                 SplitPanel::new("workspace-right")
                     .side(Side::Right)
@@ -2906,6 +2941,7 @@ impl WorkspaceShell {
                 self.agent.clone().cached(full_size()).into_any_element()
             }
         };
+        let padding = cx.global::<AppTheme>().style.space.panel_padding;
         v_flex()
             .id("workspace-right")
             .size_full()
@@ -2914,7 +2950,7 @@ impl WorkspaceShell {
             .test_support()
             .child(
                 TabBar::new("workspace-right-tabs")
-                    .underline()
+                    .p(padding)
                     .with_size(ControlSize::XSmall)
                     .selected_index(index)
                     .children(tabs.iter().map(|tab| {
@@ -2949,8 +2985,8 @@ impl WorkspaceShell {
 
     fn library_overlay_panel(&self, cx: &mut Context<Self>) -> AnyElement {
         let workspace = cx.entity().downgrade();
-        let padding = cx.global::<AppTheme>().style.space.panel_padding;
         OverlayPanel::new("semantic-library-overlay", Side::Left)
+            .header(OverlayHeader::Close)
             .width(px(self.library_width()))
             .on_dismiss(move |_, cx| {
                 let Some(workspace) = workspace.upgrade() else {
@@ -2962,13 +2998,7 @@ impl WorkspaceShell {
                     cx.notify();
                 });
             })
-            .child(
-                v_flex()
-                    .size_full()
-                    .min_h_0()
-                    .p(padding)
-                    .child(self.library.clone().cached(full_size())),
-            )
+            .child(self.library.clone().cached(full_size()))
             .into_any_element()
     }
 
@@ -3267,11 +3297,22 @@ impl WorkspaceShell {
                     return;
                 };
                 self.matrix_shoot_in_flight = true;
+                let selection: Vec<usize> = self
+                    .creative_studio
+                    .read(cx)
+                    .state()
+                    .selected_matrix_indices()
+                    .iter()
+                    .copied()
+                    .collect();
                 let generation = self.creative_studio_generation;
                 let expected_project = self.active_project_key.clone();
                 let handle = self.app_state.read(cx).handle().clone();
                 cx.spawn(async move |this, cx| {
-                    match handle.dispatch_matrix_shoot(&spec, true).await {
+                    match handle
+                        .dispatch_matrix_shoot_selected(&spec, &selection, true)
+                        .await
+                    {
                         Ok(result) => {
                             let ledger = handle.load_budget_ledger().ok();
                             let generation_error = result.generation_error.clone();
@@ -4300,8 +4341,10 @@ impl WorkspaceShell {
     fn creative_studio_overlay(&self, cx: &mut Context<Self>) -> AnyElement {
         let studio = self.creative_studio.clone();
         let workspace = cx.entity().downgrade();
+        let width = cx.global::<AppTheme>().style.layout.creative_studio_width;
         OverlayPanel::new("creative-studio-overlay", Side::Right)
-            .width(px(460.0))
+            .header(OverlayHeader::None)
+            .width(width)
             .restore_focus(self.main_focus.clone())
             .on_dismiss(move |_, cx| {
                 studio.update(cx, |panel, cx| {
@@ -4317,9 +4360,10 @@ impl WorkspaceShell {
 
     fn history_overlay(&self, cx: &mut Context<Self>) -> AnyElement {
         let workspace = cx.entity().downgrade();
-        let padding = cx.global::<AppTheme>().style.space.panel_padding;
+        let title = t!("project_history.title").into_owned();
         let focus = self.history.read(cx).focus_handle();
         OverlayPanel::new("project-history-overlay", Side::Right)
+            .header(OverlayHeader::Title(title.into()))
             .width(px(HISTORY_PANEL_WIDTH))
             .focus_handle(focus)
             .restore_focus(self.main_focus.clone())
@@ -4333,21 +4377,16 @@ impl WorkspaceShell {
                     cx.notify();
                 });
             })
-            .child(
-                v_flex()
-                    .size_full()
-                    .min_h_0()
-                    .p(padding)
-                    .child(self.history.clone().cached(full_size())),
-            )
+            .child(self.history.clone().cached(full_size()))
             .into_any_element()
     }
 
     fn trash_overlay(&self, cx: &mut Context<Self>) -> AnyElement {
         let workspace = cx.entity().downgrade();
-        let padding = cx.global::<AppTheme>().style.space.panel_padding;
+        let title = t!("project_trash.title").into_owned();
         let focus = self.trash.read(cx).focus_handle();
         OverlayPanel::new("project-trash-overlay", Side::Right)
+            .header(OverlayHeader::Title(title.into()))
             .width(px(TRASH_PANEL_WIDTH))
             .focus_handle(focus)
             .restore_focus(self.main_focus.clone())
@@ -4361,22 +4400,18 @@ impl WorkspaceShell {
                     cx.notify();
                 });
             })
-            .child(
-                v_flex()
-                    .size_full()
-                    .min_h_0()
-                    .p(padding)
-                    .child(self.trash.clone().cached(full_size())),
-            )
+            .child(self.trash.clone().cached(full_size()))
             .into_any_element()
     }
 
     fn template_preview_overlay(&self, cx: &mut Context<Self>) -> AnyElement {
         let workspace = cx.entity().downgrade();
-        let padding = cx.global::<AppTheme>().style.space.panel_padding;
+        let title = t!("file_tree.template.preview_title").into_owned();
+        let width = cx.global::<AppTheme>().style.layout.template_preview_width;
         let focus = self.template_preview.read(cx).focus_handle();
         OverlayPanel::new("template-preview-overlay", Side::Left)
-            .width(px(TEMPLATE_PREVIEW_WIDTH))
+            .header(OverlayHeader::Title(title.into()))
+            .width(width)
             .focus_handle(focus)
             .restore_focus(self.main_focus.clone())
             .on_dismiss(move |_, cx| {
@@ -4388,13 +4423,7 @@ impl WorkspaceShell {
                     cx.notify();
                 });
             })
-            .child(
-                v_flex()
-                    .size_full()
-                    .min_h_0()
-                    .p(padding)
-                    .child(self.template_preview.clone().cached(full_size())),
-            )
+            .child(self.template_preview.clone().cached(full_size()))
             .into_any_element()
     }
 
@@ -4487,6 +4516,31 @@ fn subscribe_canvas_events(
     })
 }
 
+fn workspace_more_menu_item(
+    action: WorkspaceMoreAction,
+    workspace: &WeakEntity<WorkspaceShell>,
+) -> AppMenuItem {
+    let item = AppMenuItem::new(t!(action.label_key())).icon(action.icon());
+    let workspace = workspace.clone();
+    match action {
+        WorkspaceMoreAction::VersionHistory => item.on_select(move |_, _, cx| {
+            run_workspace_action(&workspace, cx, |workspace, window, cx| {
+                workspace.open_version_history(window, cx);
+            });
+        }),
+        WorkspaceMoreAction::Trash => item.on_select(move |_, _, cx| {
+            run_workspace_action(&workspace, cx, |workspace, window, cx| {
+                workspace.open_trash(window, cx);
+            });
+        }),
+        WorkspaceMoreAction::CreativeStudio => item.on_select(move |_, _, cx| {
+            run_workspace_action(&workspace, cx, |workspace, window, cx| {
+                workspace.open_creative_drawer(CreativeStudioDrawer::RoughCutStrip, window, cx);
+            });
+        }),
+    }
+}
+
 fn run_workspace_action(
     workspace: &WeakEntity<WorkspaceShell>,
     cx: &mut App,
@@ -4527,6 +4581,29 @@ fn mention_target(source: &app::MentionSource) -> Option<MentionTarget> {
         }
         app::MentionSource::Template { .. } => None,
     }
+}
+
+fn workspace_surface_selected(
+    surface: WorkspaceChromeSurface,
+    show_search: bool,
+    more_menu_open: bool,
+) -> bool {
+    match surface {
+        WorkspaceChromeSurface::Search => show_search,
+        WorkspaceChromeSurface::MoreMenu => more_menu_open,
+    }
+}
+
+fn creative_drawer_inset(
+    drawer_open: bool,
+    drawer_width: Pixels,
+    visible_right_panel_width: Option<Pixels>,
+) -> Pixels {
+    if !drawer_open {
+        return px(0.);
+    }
+    let visible = visible_right_panel_width.map_or(0., |width| width.as_f32());
+    px((drawer_width.as_f32() - visible).max(0.))
 }
 
 fn save_status_tone(state: WorkspaceSaveState, highlight: bool) -> StatusTone {
@@ -4719,6 +4796,16 @@ impl Render for WorkspaceShell {
                         .text_color(theme.colors.text.secondary),
                 )
             });
+        let more_menu_view = cx.weak_entity();
+        let more_menu_open_view = more_menu_view.clone();
+        let more_menu = move |menu: PopupMenu, _: &mut Window, _: &mut Context<PopupMenu>| {
+            WORKSPACE_MORE_ACTIONS
+                .into_iter()
+                .fold(AppMenu::new(), |menu, action| {
+                    menu.item(workspace_more_menu_item(action, &more_menu_view))
+                })
+                .build(menu)
+        };
         let title_bar = h_flex()
             .min_h(rems(2.75))
             .flex_shrink_0()
@@ -4748,51 +4835,28 @@ impl Render for WorkspaceShell {
                             true,
                             cx,
                         )
+                        .selected(self.chrome_surface_selected(WorkspaceChromeSurface::Search))
                         .on_click(cx.listener(|this, _, _, cx| this.toggle_search(cx))),
                     )
                     .child(
-                        action_button("workspace-version-history", true, cx)
-                            .ghost()
-                            .icon(Icon::new(IconName::Clock))
-                            .label(t!("project_history.title"))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.open_version_history(window, cx);
-                            })),
-                    )
-                    .child(
                         icon_button(
-                            "workspace-trash",
-                            concept(Concept::Delete),
-                            t!("project_trash.title"),
+                            "workspace-more",
+                            concept(Concept::More),
+                            t!("workspace.titlebar.more"),
                             true,
                             cx,
                         )
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.open_trash(window, cx);
-                        })),
-                    )
-                    .child(
-                        icon_button(
-                            "workspace-creative-studio",
-                            concept(Concept::Video),
-                            t!("studio.title"),
-                            true,
-                            cx,
-                        )
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.open_creative_drawer(
-                                CreativeStudioDrawer::RoughCutStrip,
-                                window,
-                                cx,
-                            );
-                        })),
-                    )
-                    .child(
-                        action_button("workspace-history", true, cx)
-                            .ghost()
-                            .icon(Icon::new(IconName::RotateCcw))
-                            .label(t!("workspace.titlebar.history"))
-                            .on_click(cx.listener(|this, _, window, cx| this.history(window, cx))),
+                        .selected(self.chrome_surface_selected(WorkspaceChromeSurface::MoreMenu))
+                        .dropdown_menu(more_menu)
+                        .on_open_change(move |open, _, cx| {
+                            let Some(workspace) = more_menu_open_view.upgrade() else {
+                                return;
+                            };
+                            workspace.update(cx, |workspace, cx| {
+                                workspace.more_menu_open = *open;
+                                cx.notify();
+                            });
+                        }),
                     )
                     .child(
                         action_button("workspace-share", true, cx)
@@ -5039,9 +5103,16 @@ mod tests {
     };
     use theme::{ThemePreference, ThemeRegistry};
 
-    use super::{ToggleLeftPanel, WorkspaceRegion, WorkspaceShell};
+    use super::{
+        ToggleLeftPanel, WORKSPACE_MODE_CONTROLS, WORKSPACE_MORE_ACTIONS, WorkspaceChromeSurface,
+        WorkspaceMoreAction, WorkspaceRegion, WorkspaceShell, creative_drawer_inset,
+        workspace_surface_selected,
+    };
     use crate::design::StatusTone;
+    use crate::design::icons::{Concept, concept};
     use crate::state::{AppState, UiPreferences};
+    use crate::workspace::tabs::CenterMode;
+    use gpui_kit::assets::IconName;
     use rich_text::RichTextEditor;
     use std::cell::Cell;
     use std::rc::Rc;
@@ -5179,6 +5250,144 @@ mod tests {
             super::save_status_tone(super::WorkspaceSaveState::Saving, true),
             StatusTone::Info
         );
+    }
+
+    #[test]
+    fn more_menu_offers_version_history_trash_and_studio() {
+        assert_eq!(
+            WORKSPACE_MORE_ACTIONS,
+            [
+                WorkspaceMoreAction::VersionHistory,
+                WorkspaceMoreAction::Trash,
+                WorkspaceMoreAction::CreativeStudio,
+            ]
+        );
+        assert_eq!(
+            WORKSPACE_MORE_ACTIONS.map(WorkspaceMoreAction::label_key),
+            [
+                "project_history.title",
+                "project_trash.title",
+                "studio.title",
+            ]
+        );
+        assert_eq!(
+            WORKSPACE_MORE_ACTIONS.map(WorkspaceMoreAction::icon),
+            [
+                IconName::Clock,
+                concept(Concept::Delete),
+                concept(Concept::Video),
+            ]
+        );
+    }
+
+    #[test]
+    fn chrome_triggers_select_only_their_own_open_surface() {
+        assert!(!workspace_surface_selected(
+            WorkspaceChromeSurface::Search,
+            false,
+            false
+        ));
+        assert!(workspace_surface_selected(
+            WorkspaceChromeSurface::Search,
+            true,
+            false
+        ));
+        assert!(!workspace_surface_selected(
+            WorkspaceChromeSurface::Search,
+            false,
+            true
+        ));
+        assert!(!workspace_surface_selected(
+            WorkspaceChromeSurface::MoreMenu,
+            false,
+            false
+        ));
+        assert!(workspace_surface_selected(
+            WorkspaceChromeSurface::MoreMenu,
+            false,
+            true
+        ));
+        assert!(!workspace_surface_selected(
+            WorkspaceChromeSurface::MoreMenu,
+            true,
+            false
+        ));
+        let source = include_str!("workspace.rs");
+        let search_trigger = concat!(
+            ".selected(self.chrome_surface_selected(",
+            "WorkspaceChromeSurface::Search))"
+        );
+        let more_trigger = concat!(
+            ".selected(self.chrome_surface_selected(",
+            "WorkspaceChromeSurface::MoreMenu))"
+        );
+        assert_eq!(source.matches(search_trigger).count(), 1);
+        assert_eq!(source.matches(more_trigger).count(), 1);
+    }
+
+    #[test]
+    fn mode_control_keeps_canvas_document_and_split_order() {
+        assert_eq!(
+            WORKSPACE_MODE_CONTROLS.map(|(mode, _)| mode),
+            [CenterMode::Canvas, CenterMode::Document, CenterMode::Split]
+        );
+        assert_eq!(
+            WORKSPACE_MODE_CONTROLS.map(|(_, label)| label),
+            [
+                "workspace.mode.canvas",
+                "workspace.mode.document",
+                "workspace.mode.split",
+            ]
+        );
+        let source = include_str!("workspace.rs");
+        let selection = concat!("SegmentedControl::new(\"workspace-mode\", ", "self.mode)");
+        assert_eq!(source.matches(selection).count(), 1);
+    }
+
+    #[test]
+    fn creative_drawer_inset_accounts_for_the_visible_right_panel() {
+        assert_eq!(
+            creative_drawer_inset(true, px(460.), Some(px(400.))),
+            px(60.)
+        );
+        assert_eq!(
+            creative_drawer_inset(true, px(460.), Some(px(460.))),
+            px(0.)
+        );
+        assert_eq!(
+            creative_drawer_inset(true, px(460.), Some(px(520.))),
+            px(0.)
+        );
+        assert_eq!(creative_drawer_inset(true, px(460.), None), px(460.));
+        assert_eq!(
+            creative_drawer_inset(false, px(460.), Some(px(400.))),
+            px(0.)
+        );
+    }
+
+    #[test]
+    fn workspace_overlays_use_shared_headers_without_child_padding() {
+        let source = include_str!("workspace.rs");
+        let close_header = concat!(".header(OverlayHeader::", "Close)");
+        let title_header = concat!(".header(OverlayHeader::", "Title(");
+        let no_header = concat!(".header(OverlayHeader::", "None)");
+        let tag_badge = concat!("Tag", "::new()");
+        let child_padding = concat!(".p(", "padding)");
+        let padded_off = concat!(".padded(", "false)");
+        assert_eq!(source.matches(close_header).count(), 1);
+        assert_eq!(source.matches(title_header).count(), 3);
+        assert_eq!(source.matches(no_header).count(), 1);
+        assert_eq!(source.matches(tag_badge).count(), 0);
+        assert_eq!(source.matches(child_padding).count(), 1);
+        assert_eq!(source.matches(padded_off).count(), 0);
+    }
+
+    #[test]
+    fn inspector_locate_copy_is_present_and_history_copy_is_gone() {
+        let locales = include_str!("../../locales/workspace.yml");
+        assert!(locales.contains("workspace.inspector.locate:"));
+        assert!(!locales.contains("workspace.titlebar.history:"));
+        assert!(!locales.contains("..."));
     }
 
     #[test]

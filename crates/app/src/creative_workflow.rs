@@ -7,15 +7,15 @@ use media::probe::{
 use project_model::{
     AdoptedDigestRecord, BudgetStatus, CanvasSelectionPrompt, CascadeImpactSummary,
     ContinuityProbeMetrics, ContinuityReport, ContinuityThresholds, Diagnostic, DialogueLine,
-    EntityContactSheet, GenerationKind, InstantiatedSubgraph, MatrixShootPlan, MatrixShootSpec,
-    ProjectBudgetLedger, RoughCutTimeline, RunLayers, ScriptCanvasLinkIndex, SemanticSnapshot,
-    ShotDurationEstimate, ShotMediaOverlay, ShotSourceKind, SpendCategory, SpendEntry,
-    StalenessExplanation, SubgraphRecipe, SymbolCategory, SymbolId, TakeAnnotation, TimedCaption,
-    VoiceBinding, build_entity_contact_sheet, build_patch_prompt_hint, content_digest_hex,
-    escape_xml_attribute, escape_xml_text, estimate_line_speech_ms, estimate_shot_durations,
-    evaluate_continuity, explain_staleness, export_capcut_draft_json, export_fcpxml,
-    export_otio_json, extract_dialogue_lines, format_srt, is_generation_parameter_name,
-    parse_entity, summarize_cascade_impact,
+    EntityContactSheet, GenerationKind, InstantiatedSubgraph, MatrixCell, MatrixShootPlan,
+    MatrixShootSpec, ProjectBudgetLedger, RoughCutTimeline, RunLayers, ScriptCanvasLinkIndex,
+    SemanticSnapshot, ShotDurationEstimate, ShotMediaOverlay, ShotSourceKind, SpendCategory,
+    SpendEntry, StalenessExplanation, SubgraphRecipe, SymbolCategory, SymbolId, TakeAnnotation,
+    TimedCaption, VoiceBinding, build_entity_contact_sheet, build_patch_prompt_hint,
+    content_digest_hex, escape_xml_attribute, escape_xml_text, estimate_line_speech_ms,
+    estimate_shot_durations, evaluate_continuity, explain_staleness, export_capcut_draft_json,
+    export_fcpxml, export_otio_json, extract_dialogue_lines, format_srt,
+    is_generation_parameter_name, parse_entity, summarize_cascade_impact,
 };
 use serde::{Deserialize, Serialize};
 use types::CancellationToken;
@@ -784,16 +784,30 @@ impl AppHandle {
         spec: &MatrixShootSpec,
         enforce_budget_cap: bool,
     ) -> Result<MatrixShootDispatchResult, AppError> {
+        self.dispatch_matrix_shoot_selected(spec, &[], enforce_budget_cap)
+            .await
+    }
+
+    pub async fn dispatch_matrix_shoot_selected(
+        &self,
+        spec: &MatrixShootSpec,
+        selection: &[usize],
+        enforce_budget_cap: bool,
+    ) -> Result<MatrixShootDispatchResult, AppError> {
         let ledger = self.load_budget_ledger()?;
-        let budgeted = CreativeWorkflowService::plan_matrix_shoot(spec, &ledger)
-            .map_err(|_| app_error("project_model.matrix.invalid"))?;
+        let plan = CreativeWorkflowService::plan_matrix_shoot(spec, &ledger)
+            .map_err(|_| app_error("project_model.matrix.invalid"))?
+            .plan;
+        let target_node = plan.target_node;
+        let cells = filter_selected_matrix_cells(plan.cells, selection);
+        let total_estimated_cost_cents = matrix_cells_cost(&cells);
         let reserved_cents = budget_reservations(&self.local_project_state()?)
             .iter()
             .map(|reservation| reservation.cost_cents)
             .fold(0u64, u64::saturating_add);
         if enforce_budget_cap
             && is_budget_exceeded(&ledger.evaluate_planned_run(
-                reserved_cents.saturating_add(budgeted.plan.total_estimated_cost_cents),
+                reserved_cents.saturating_add(total_estimated_cost_cents),
             ))
         {
             return Err(app_error("creative.budget_exceeded"));
@@ -819,12 +833,12 @@ impl AppHandle {
             .unwrap_or(GenerationKind::Image);
         let batch_id = new_batch_id();
         let mut transaction = ProjectTransaction::new(epoch);
-        let mut created_nodes = Vec::with_capacity(budgeted.plan.cells.len());
+        let mut created_nodes = Vec::with_capacity(cells.len());
         let mut estimated_by_node = BTreeMap::new();
         let mut paths = BTreeSet::new();
 
-        for cell in &budgeted.plan.cells {
-            let node_id = matrix_variant_node_id(&budgeted.plan.target_node, cell.index, &batch_id);
+        for cell in &cells {
+            let node_id = matrix_variant_node_id(&target_node, cell.index, &batch_id);
             SymbolId::parse(&node_id).map_err(|_| app_error("project_model.matrix.invalid"))?;
             let rel_path = format!("nodes/{node_id}.xml");
             let ws_path = WorkspacePath::parse(&rel_path)?;
@@ -1178,6 +1192,23 @@ fn attempted_generation(disposition: RunDisposition) -> bool {
     )
 }
 
+fn filter_selected_matrix_cells(cells: Vec<MatrixCell>, selection: &[usize]) -> Vec<MatrixCell> {
+    if selection.is_empty() {
+        return cells;
+    }
+    cells
+        .into_iter()
+        .filter(|cell| selection.contains(&cell.index))
+        .collect()
+}
+
+fn matrix_cells_cost(cells: &[MatrixCell]) -> u64 {
+    cells
+        .iter()
+        .map(|cell| cell.estimated_cost_cents)
+        .fold(0u64, u64::saturating_add)
+}
+
 fn matrix_dispatch_without_generation(
     created_nodes: Vec<String>,
     batch_id: String,
@@ -1470,6 +1501,42 @@ mod tests {
         let fcpxml = CreativeWorkflowService::export_rough_cut(&tl, NleExportFormat::Fcpxml);
         assert!(fcpxml.contains("Test Cut"));
         assert_eq!(NleExportFormat::Otio.file_extension(), "otio");
+    }
+
+    fn matrix_cell(index: usize, cost_cents: u64) -> MatrixCell {
+        MatrixCell {
+            index,
+            label: String::new(),
+            provider: None,
+            model: None,
+            prompt: String::new(),
+            seed: None,
+            parameters: BTreeMap::new(),
+            estimated_cost_cents: cost_cents,
+        }
+    }
+
+    #[test]
+    fn matrix_selection_filters_cells_and_empty_selection_keeps_all() {
+        let cells = vec![
+            matrix_cell(0, 100),
+            matrix_cell(1, 200),
+            matrix_cell(2, 300),
+        ];
+        let all = filter_selected_matrix_cells(cells.clone(), &[]);
+        assert_eq!(
+            all.iter().map(|cell| cell.index).collect::<Vec<_>>(),
+            vec![0, 1, 2]
+        );
+        assert_eq!(matrix_cells_cost(&all), 600);
+
+        let subset = filter_selected_matrix_cells(cells, &[0, 2]);
+        assert_eq!(
+            subset.iter().map(|cell| cell.index).collect::<Vec<_>>(),
+            vec![0, 2]
+        );
+        assert_eq!(matrix_cells_cost(&subset), 400);
+        assert!(filter_selected_matrix_cells(Vec::new(), &[0]).is_empty());
     }
 
     #[test]
