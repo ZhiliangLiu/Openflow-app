@@ -848,6 +848,10 @@ impl AppShell {
         self.app_state.update(cx, |state, cx| state.resync(cx));
     }
 
+    pub fn snapshot_palette_files_ready(&self, cx: &App) -> bool {
+        self.palette.read(cx).snapshot_files_ready()
+    }
+
     pub fn snapshot_set_log_row_expanded(&mut self, expanded: bool, cx: &mut Context<Self>) {
         if let Some(settings) = self.settings.as_ref() {
             settings.update(cx, |settings, cx| {

@@ -56,9 +56,9 @@ const POST_SETTLE_FRAMES: usize = 3;
 
 const POINTER_AWAY: (f32, f32) = (-1.0, -1.0);
 const DISMISS_POINT: (f32, f32) = (4.0, 4.0);
-const CANVAS_EMPTY_POINT: (f32, f32) = (340.0, 190.0);
-const CANVAS_NODE_POINT: (f32, f32) = (450.0, 250.0);
-const CANVAS_ADD_NODE_POINT: (f32, f32) = (340.0, 190.0);
+const CANVAS_EMPTY_POINT: (f32, f32) = (520.0, 600.0);
+const CANVAS_NODE_POINT: (f32, f32) = (380.0, 245.0);
+const CANVAS_ADD_NODE_POINT: (f32, f32) = (520.0, 600.0);
 const COMPACT_CANVAS_EMPTY_POINT: (f32, f32) = (840.0, 520.0);
 const COMPACT_CANVAS_NODE_POINT: (f32, f32) = (340.0, 240.0);
 const COMPACT_CANVAS_ADD_NODE_POINT: (f32, f32) = (840.0, 520.0);
@@ -656,7 +656,7 @@ const SEMANTIC_ROUTE_SPECS: &[RouteSpec] = &[
         slug: "creative-studio-lightbox",
         aliases: &[],
         fixture: FixtureState::CreativeStudioLightbox,
-        window_height: None,
+        window_height: Some(1600),
     },
     RouteSpec {
         route: Route::Workspace,
@@ -1152,6 +1152,20 @@ async fn prepare_semantic_sample(handle: &AppHandle, directory: &Path) -> Result
                 .source(error)
                 .build()
         })?;
+    for (name, color) in [
+        ("take-1.png", [92, 126, 158, 255]),
+        ("take-2.png", [158, 122, 92, 255]),
+        ("take-3.png", [122, 158, 92, 255]),
+        ("take-4.png", [158, 92, 122, 255]),
+    ] {
+        image::RgbaImage::from_pixel(320, 180, image::Rgba(color))
+            .save(directory.join("media/imports").join(name))
+            .map_err(|error| {
+                AppError::builder(app::ErrorCode::from_static("app.io"))
+                    .source(error)
+                    .build()
+            })?;
+    }
     handle.refresh_semantic_snapshot().await?;
     Ok(())
 }
@@ -1990,6 +2004,7 @@ fn capture_overlay(
         overlay,
         SnapshotOverlay::WorkspaceVersionHistory | SnapshotOverlay::WorkspaceTrash
     ) {
+        reset_overlays(window_handle, cx)?;
         if let Err(error) = capture_workspace_panel(
             window_handle,
             shell,
@@ -2033,6 +2048,16 @@ fn capture_overlay(
         eprintln!("skipped overlay {slug}: {error}");
         remove_stale_capture(&output_path, slug);
     } else {
+        if overlay == SnapshotOverlay::QuickOpen {
+            for _ in 0..300 {
+                let ready = cx.update(|cx| shell.read(cx).snapshot_palette_files_ready(cx));
+                if ready {
+                    break;
+                }
+                settle(cx, Duration::from_millis(10));
+                pump_frames(window_handle, 1, Some(POINTER_AWAY), cx)?;
+            }
+        }
         if overlay == SnapshotOverlay::HoverPrimaryButton {
             let cursor = hovered_cursor_style(window_handle, cx);
             match cursor.as_deref() {

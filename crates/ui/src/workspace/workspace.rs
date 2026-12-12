@@ -1348,7 +1348,7 @@ impl WorkspaceShell {
                     LightboxTake {
                         take_id: "take_1".to_owned(),
                         label: "Take 1 · 门半开".to_owned(),
-                        media_path: "media/imports/take-1.mp4".to_owned(),
+                        media_path: "media/imports/take-1.png".to_owned(),
                         duration_ms: Some(4_200),
                         decision: TakeDecision::Adopted,
                         annotations: Vec::new(),
@@ -1356,7 +1356,7 @@ impl WorkspaceShell {
                     LightboxTake {
                         take_id: "take_2".to_owned(),
                         label: "Take 2 · 灯笼侧光".to_owned(),
-                        media_path: "media/imports/take-2.mp4".to_owned(),
+                        media_path: "media/imports/take-2.png".to_owned(),
                         duration_ms: Some(3_800),
                         decision: TakeDecision::Shortlisted,
                         annotations: Vec::new(),
@@ -1364,7 +1364,7 @@ impl WorkspaceShell {
                     LightboxTake {
                         take_id: "take_3".to_owned(),
                         label: "Take 3 · 雨幕过曝".to_owned(),
-                        media_path: "media/imports/take-3.mp4".to_owned(),
+                        media_path: "media/imports/take-3.png".to_owned(),
                         duration_ms: Some(4_400),
                         decision: TakeDecision::Rejected,
                         annotations: Vec::new(),
@@ -1372,7 +1372,7 @@ impl WorkspaceShell {
                     LightboxTake {
                         take_id: "take_4".to_owned(),
                         label: "Take 4 · 袖口特写".to_owned(),
-                        media_path: "media/imports/take-4.mp4".to_owned(),
+                        media_path: "media/imports/take-4.png".to_owned(),
                         duration_ms: Some(3_200),
                         decision: TakeDecision::Pending,
                         annotations: Vec::new(),

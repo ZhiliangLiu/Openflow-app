@@ -491,6 +491,10 @@ impl CommandPalette {
         cx.notify();
     }
 
+    pub(crate) fn snapshot_files_ready(&self) -> bool {
+        self.file_results.is_some()
+    }
+
     fn reset_file_scan(&mut self, cx: &mut Context<Self>) {
         self.file_scan = None;
         self.file_results = None;
