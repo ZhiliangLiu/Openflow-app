@@ -1442,13 +1442,36 @@ fn the_reference_at_the_caret_is_active_until_the_caret_leaves(cx: &mut TestAppC
             .active_reference_source()),
         Some("@{linxiao}".to_string())
     );
-    click_right(test_cx, "乙");
+    let bounds = text_bounds_containing(test_cx, "乙");
+    test_cx.simulate_click(
+        point(bounds.right() - px(0.5), bounds.center().y),
+        Modifiers::default(),
+    );
     assert_eq!(
         host.read_with(test_cx, |host, cx| host
             .editor
             .read(cx)
             .active_reference_source()),
         None
+    );
+}
+
+#[gpui_kit::test]
+fn focusing_a_reference_marks_its_chip_active(cx: &mut TestAppContext) {
+    let (host, test_cx) = mount(cx, "甲 @{linxiao} 乙\n");
+    set_references(test_cx, &host, catalog());
+    draw(test_cx);
+    let focused = host.update_in(test_cx, |host, window, cx| {
+        host.editor
+            .update(cx, |editor, cx| editor.focus_reference("@{linxiao}", window, cx))
+    });
+    assert!(focused);
+    assert_eq!(
+        host.read_with(test_cx, |host, cx| host
+            .editor
+            .read(cx)
+            .active_reference_source()),
+        Some("@{linxiao}".to_string())
     );
 }
 
@@ -1480,7 +1503,7 @@ fn accepting_a_captured_mention_during_composition_leaves_it_alone(
 ) {
     let (host, test_cx) = mount(cx, "ab\n");
     draw(test_cx);
-    click_end(test_cx, "ab");
+    click_right(test_cx, "ab");
     let capture = host.update(test_cx, |host, cx| {
         host.editor
             .update(cx, |editor, _| editor.capture_source_range_at_caret(0..2))

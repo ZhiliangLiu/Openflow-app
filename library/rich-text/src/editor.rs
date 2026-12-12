@@ -910,6 +910,7 @@ impl RichTextEditor {
             if change != SessionChange::Unchanged {
                 window.notify_text_selection_changed(&self.focus_handle);
             }
+            self.sync_active_reference();
             if reveal {
                 self.scroll_to_caret();
             }
@@ -919,6 +920,7 @@ impl RichTextEditor {
         if self.session.selected_reference_source().as_deref() == Some(source) {
             self.focus_handle.focus(window, cx);
             window.notify_text_selection_changed(&self.focus_handle);
+            self.sync_active_reference();
             if reveal {
                 self.scroll_to_caret();
             }
@@ -945,6 +947,7 @@ impl RichTextEditor {
             if change != SessionChange::Unchanged {
                 window.notify_text_selection_changed(&self.focus_handle);
             }
+            self.sync_active_reference();
             if reveal {
                 self.scroll_to_caret();
             }
@@ -959,6 +962,7 @@ impl RichTextEditor {
         if change != SessionChange::Unchanged {
             window.notify_text_selection_changed(&self.focus_handle);
         }
+        self.sync_active_reference();
         if reveal {
             self.scroll_to_caret();
         }
@@ -1027,6 +1031,7 @@ impl RichTextEditor {
         if change != SessionChange::Unchanged {
             window.notify_text_selection_changed(&self.focus_handle);
         }
+        self.sync_active_reference();
         self.scroll_to_caret();
         cx.notify();
         true
@@ -1188,6 +1193,7 @@ impl RichTextEditor {
         };
         let change = self.session.set_selection(selection);
         if change != SessionChange::Unchanged {
+            self.sync_active_reference();
             self.scroll_to_caret();
             cx.notify();
         }

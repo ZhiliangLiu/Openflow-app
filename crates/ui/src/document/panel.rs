@@ -1103,7 +1103,6 @@ impl DocumentPanel {
         });
         let save_shown = save_visible(self.dirty, loaded, conflict);
         let save = action_button("doc-save", save_shown, cx)
-            .ghost()
             .when(self.dirty, |button| button.outline())
             .label(t!("doc.action.save"))
             .on_click(cx.listener(|panel, _, _, cx| panel.flush_save(cx).detach()));
