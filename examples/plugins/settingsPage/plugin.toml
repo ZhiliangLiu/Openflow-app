@@ -1,0 +1,23 @@
+schema_version = 1
+id = "example.settings-page"
+name = "Example Settings Page"
+version = "1.0.0"
+world = "interactive-plugin"
+wit_version = "1.0.0"
+
+[permissions]
+
+[contributions]
+settings_page = true
+
+[config.fields.compact]
+type = "boolean"
+default = false
+
+[config.fields.display_name]
+type = "string"
+default = "Openflow"
+
+[config.fields.refresh_minutes]
+type = "integer"
+default = 5

@@ -1,0 +1,13 @@
+schema_version = 1
+id = "example.media-provider"
+name = "Example Media Provider"
+version = "1.0.0"
+world = "media-provider-plugin"
+wit_version = "1.0.0"
+
+[permissions]
+
+[contributions]
+
+[[contributions.media_providers]]
+id = "fake-media"

@@ -1,0 +1,17 @@
+schema_version = 1
+id = "example.node-action"
+name = "Example Node Action"
+version = "1.0.0"
+world = "interactive-plugin"
+wit_version = "1.0.0"
+
+[permissions]
+node_read = true
+node_status = true
+
+[contributions]
+
+[[contributions.node_actions]]
+id = "tag-image"
+label_key = "actions.tag-image"
+node_types = ["image"]
