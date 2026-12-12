@@ -6,6 +6,7 @@ use gpui_kit::App;
 use gpui_kit::BorderStyle;
 use gpui_kit::Bounds;
 use gpui_kit::ContentMask;
+use gpui_kit::Corners;
 use gpui_kit::Element;
 use gpui_kit::ElementId;
 use gpui_kit::Entity;
@@ -28,12 +29,11 @@ use gpui_kit::Size as PixelSize;
 use gpui_kit::Styled;
 use gpui_kit::Window;
 use gpui_kit::div;
-use gpui_kit::fill;
 use gpui_kit::point;
 use gpui_kit::px;
 use gpui_kit::quad;
-use gpui_kit::transparent_black;
 use theme::AppTheme;
+use theme::Elevation;
 use theme::ThemePreference;
 use theme::ThemeRegistry;
 
@@ -229,11 +229,12 @@ impl Element for MiniMapCanvas {
             (None, None) => Rect::default(),
         };
         let mapping = mapping_for(bounds, union);
+        let paint_mapping = mapping_for(inset_bounds(bounds, theme.style.radius.sm), union);
         let nodes = graph
             .nodes()
             .map(|node| {
                 let world = Rect::new(node.position, node.size.unwrap_or_default());
-                let mut pixels = mapping.rect_to_pixels(world);
+                let mut pixels = paint_mapping.rect_to_pixels(world);
                 let minimum = theme.style.focus_ring_width();
                 if pixels.size.width < minimum || pixels.size.height < minimum {
                     pixels = pixels.dilate(minimum);
@@ -244,7 +245,7 @@ impl Element for MiniMapCanvas {
                 }
             })
             .collect();
-        let viewport = visible.map(|visible| mapping.rect_to_pixels(visible));
+        let viewport = visible.map(|visible| paint_mapping.rect_to_pixels(visible));
         let hitbox = window.insert_hitbox(bounds, HitboxBehavior::BlockMouse);
         let geometry = Rc::new(MiniMapGeometry {
             mapping,
@@ -279,16 +280,29 @@ impl Element for MiniMapCanvas {
             self.controller.clone(),
             window,
         );
+        let radius = frame.theme.style.radius.sm;
+        window.paint_drop_shadows(
+            frame.bounds,
+            Corners::all(radius),
+            &frame.theme.floating_shadow(Elevation::Popover),
+        );
+        window.paint_quad(quad(
+            frame.bounds,
+            Corners::all(radius),
+            frame.theme.colors.surface.raised,
+            frame.theme.style.border.width,
+            frame.theme.colors.border.default,
+            BorderStyle::Solid,
+        ));
         window.with_content_mask(
             Some(ContentMask {
                 bounds: frame.bounds,
             }),
             |window| {
-                window.paint_quad(fill(frame.bounds, frame.theme.colors.surface.panel));
                 for node in &frame.geometry.nodes {
                     window.paint_quad(quad(
                         node.pixels,
-                        2.0,
+                        frame.theme.style.radius.xs,
                         frame.theme.colors.surface.node,
                         px(1.0),
                         frame.theme.colors.border.default,
@@ -298,9 +312,9 @@ impl Element for MiniMapCanvas {
                 if let Some(viewport) = frame.geometry.viewport {
                     window.paint_quad(quad(
                         viewport,
-                        0.0,
-                        transparent_black(),
-                        px(1.0),
+                        frame.theme.style.radius.xs,
+                        frame.theme.colors.accent.subtle,
+                        frame.theme.style.border.width,
                         frame.theme.colors.canvas.edge_active,
                         BorderStyle::Solid,
                     ));
@@ -508,6 +522,16 @@ fn visible_world(inputs: &FrameInputs) -> Option<Rect> {
         screen_to_world(inputs.viewport, Point::new(0.0, 0.0)),
         screen_to_world(inputs.viewport, Point::new(width, height)),
     ))
+}
+
+fn inset_bounds(bounds: Bounds<Pixels>, inset: Pixels) -> Bounds<Pixels> {
+    Bounds::new(
+        point(bounds.origin.x + inset, bounds.origin.y + inset),
+        PixelSize::new(
+            (bounds.size.width - inset * 2.0).max(px(0.0)),
+            (bounds.size.height - inset * 2.0).max(px(0.0)),
+        ),
+    )
 }
 
 fn mapping_for(bounds: Bounds<Pixels>, world: Rect) -> MiniMapMapping {

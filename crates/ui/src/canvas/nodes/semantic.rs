@@ -10,6 +10,7 @@ use app::{
     SemanticEntityRequest, SemanticSnapshot, SymbolCategory, SymbolId, SymbolRow, Target,
     ViewPatch, WorkspacePath,
 };
+use gpui_kit::assets::IconName;
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::input::{Redo, Undo};
 use gpui_kit::component::label::Label;
@@ -24,7 +25,7 @@ use node_graph::{
 };
 use rust_i18n::t;
 use serde::{Deserialize, Serialize};
-use theme::{AppTheme, Category, Elevation, TypographyRole};
+use theme::{AppTheme, Category, TypographyRole};
 
 use crate::canvas::candidate_strip::CandidateStrip;
 use crate::canvas::run_bar::{RunBar, RunBarPhase};
@@ -54,6 +55,11 @@ const GROUP_MIN_HEIGHT: f64 = 240.0;
 const GENERATION_PROMPT_OPEN: &str = "<prompt>";
 const GENERATION_PROMPT_CLOSE: &str = "</prompt>";
 const CANVAS_THUMBNAIL_BUDGET: usize = 32 << 20;
+const MINIMAP_WIDTH: f32 = 168.0;
+const MINIMAP_HEIGHT: f32 = 104.0;
+const MENU_ESTIMATE_WIDTH: f32 = 220.0;
+const MENU_ESTIMATE_HEIGHT: f32 = 200.0;
+const ZOOM_STEP_FACTOR: f32 = 1.25;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ProjectionPurpose {
@@ -2025,10 +2031,7 @@ impl SemanticCanvasPanel {
             });
             edge.from = from;
             edge.to = to;
-            edge.style = match line.purpose() {
-                ProjectionPurpose::Input => EdgeStyle::Polyline,
-                ProjectionPurpose::Prompt => EdgeStyle::Bezier,
-            };
+            edge.style = EdgeStyle::Bezier;
             edges.push(edge);
         }
         self.graph.update(cx, |graph, cx| {
@@ -2106,6 +2109,31 @@ impl SemanticCanvasPanel {
         Point::new(f64::from(x), f64::from(y)).ok()
     }
 
+    fn zoom_by(&self, steps: i32, window: &mut Window) {
+        let Some(center) = self.viewport_center() else {
+            return;
+        };
+        let zoom = stepped_zoom(
+            self.viewport.zoom,
+            steps,
+            app::Viewport::MIN_ZOOM as f32,
+            app::Viewport::MAX_ZOOM as f32,
+        );
+        self.center_view_at(center, zoom, window);
+    }
+
+    fn zoom_to(&self, zoom: f32, window: &mut Window) {
+        let Some(center) = self.viewport_center() else {
+            return;
+        };
+        self.center_view_at(center, zoom, window);
+    }
+
+    fn center_view_at(&self, center: Point, zoom: f32, window: &mut Window) {
+        let center = node_graph::Point::new(center.x() as f32, center.y() as f32);
+        self.controller.center_on(center, Some(zoom), window);
+    }
+
     fn open_add_menu(&mut self, at: Option<Point>, window: &mut Window, cx: &mut Context<Self>) {
         if self.document.is_none() {
             return;
@@ -2121,9 +2149,7 @@ impl SemanticCanvasPanel {
         let position = self.screen_position(at);
         let panel = cx.weak_entity();
         let menu_entity = PopupMenu::build(window, cx, move |menu, window, cx| {
-            add_node_menu(panel.clone())
-                .build_in(menu, window, cx)
-                .min_w(px(240.0))
+            add_node_menu(panel.clone()).build_in(menu, window, cx)
         });
         let subscription = cx.subscribe(&menu_entity, |this, _, _: &DismissEvent, cx| {
             this.menu = None;
@@ -2162,9 +2188,7 @@ impl SemanticCanvasPanel {
         let multi = self.selection.nodes().len() > 1;
         let panel = cx.weak_entity();
         let menu_entity = PopupMenu::build(window, cx, move |menu, window, cx| {
-            node_menu(panel.clone(), address.clone(), multi)
-                .build_in(menu, window, cx)
-                .min_w(px(220.0))
+            node_menu(panel.clone(), address.clone(), multi).build_in(menu, window, cx)
         });
         let subscription = cx.subscribe(&menu_entity, |this, _, _: &DismissEvent, cx| {
             this.menu = None;
@@ -2174,6 +2198,8 @@ impl SemanticCanvasPanel {
         self.pending_prompt = None;
         self.pending_role = None;
         self.pending_image = None;
+        let position = Point::new(f64::from(position.x), f64::from(position.y))
+            .map_or(position, |at| self.screen_position(at));
         self.menu = Some(SemanticOverlayMenu {
             position,
             menu: menu_entity,
@@ -2247,7 +2273,6 @@ impl SemanticCanvasPanel {
         let menu_entity = PopupMenu::build(window, cx, move |menu, window, cx| {
             image_drop_menu(panel.clone())
                 .build_in(menu, window, cx)
-                .min_w(px(220.0))
                 .accessibility_label(t!("canvas.semantic.image_drop.menu"))
         });
         let subscription = cx.subscribe(&menu_entity, |this, _, _: &DismissEvent, cx| {
@@ -2865,9 +2890,7 @@ impl SemanticCanvasPanel {
         self.pending_image = None;
         let panel = cx.weak_entity();
         let menu_entity = PopupMenu::build(window, cx, move |menu, window, cx| {
-            role_menu(panel.clone(), &options)
-                .build_in(menu, window, cx)
-                .min_w(px(220.0))
+            role_menu(panel.clone(), &options).build_in(menu, window, cx)
         });
         let subscription = cx.subscribe(&menu_entity, |this, _, _: &DismissEvent, cx| {
             this.pending_role = None;
@@ -3183,85 +3206,6 @@ impl SemanticCanvasPanel {
         }
     }
 
-    fn header(&self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.global::<AppTheme>().clone();
-        let title = self
-            .document
-            .as_ref()
-            .map(|document| document.name().to_owned())
-            .unwrap_or_else(|| t!("canvas.semantic.title").into_owned());
-        let count_key = if self.projection.lines().len() == 1 {
-            "canvas.semantic.header.line"
-        } else {
-            "canvas.semantic.header.lines"
-        };
-        let add = action_button("semantic-canvas-add", self.document.is_some(), cx)
-            .label(t!("canvas.semantic.add_node"))
-            .icon(Icon::new(concept(Concept::Add)).xsmall())
-            .on_click(cx.listener(|this, _, window, cx| {
-                this.open_add_menu(None, window, cx);
-            }));
-        h_flex()
-            .h(theme.style.size_metrics(Size::Large).button_height)
-            .flex_shrink_0()
-            .items_center()
-            .justify_between()
-            .gap(theme.style.space.control_gap)
-            .px(theme.style.space.panel_padding)
-            .border_b(theme.style.border.width)
-            .border_color(theme.colors.border.subtle)
-            .bg(theme.colors.surface.panel)
-            .child(
-                h_flex()
-                    .min_w_0()
-                    .items_center()
-                    .gap(theme.style.space.control_gap)
-                    .child(Icon::new(concept(Concept::Canvas)).small())
-                    .child(
-                        typography(
-                            div().truncate(),
-                            TypographyRole::Body,
-                            theme.style.default_size,
-                            cx,
-                        )
-                        .child(title),
-                    )
-                    .child(
-                        Label::new(
-                            t!(count_key, count = self.projection.lines().len()).into_owned(),
-                        )
-                        .text_color(theme.colors.text.muted)
-                        .text_size(
-                            theme
-                                .style
-                                .typography(TypographyRole::Caption, theme.style.default_size)
-                                .size,
-                        ),
-                    ),
-            )
-            .child(
-                h_flex()
-                    .items_center()
-                    .gap(theme.style.space.control_gap)
-                    .when(!self.loading, |actions| {
-                        let percent = (self.viewport.zoom * 100.).round() as u32;
-                        let label = crate::format::percentage(percent);
-                        actions.child(
-                            RollingNumber::new("semantic-canvas-zoom", label.clone())
-                                .value(f64::from(percent))
-                                .reserve(crate::format::percentage(
-                                    (app::Viewport::MAX_ZOOM * 100.).round() as u32,
-                                ))
-                                .size(Size::Small)
-                                .text_color(theme.colors.text.muted)
-                                .accessibility_label(t!("canvas.semantic.zoom", percent = label)),
-                        )
-                    })
-                    .child(add),
-            )
-            .into_any_element()
-    }
-
     fn canvas(&mut self, cx: &mut Context<Self>) -> AnyElement {
         if self.loading {
             return v_flex()
@@ -3285,6 +3229,7 @@ impl SemanticCanvasPanel {
         let controller = self.controller.clone();
         let selection = self.selection.clone();
         let graph = self.graph.clone();
+        let category_panel = panel.clone();
         let mut config = GraphConfig::default();
         config.tool = node_graph::GraphTool::Select;
         config.viewport_duration = theme.style.motion.normal;
@@ -3302,7 +3247,17 @@ impl SemanticCanvasPanel {
                 .with_visible(true)
                 .with_reduced_motion(cx.reduce_motion()),
         )
-        .node_renderer(move |id, _detail, zoom, hovered, selected, window, cx| {
+        .node_category(move |id, cx| {
+            let node_id = NodeId::parse(id.as_str()).ok()?;
+            let panel = category_panel.upgrade()?;
+            panel.read_with(cx, |panel, _| {
+                panel
+                    .projection
+                    .card(&node_id)
+                    .map(|card| card_category(card.card_type(), card.generation()))
+            })
+        })
+        .node_renderer(move |id, _detail, _zoom, _hovered, _selected, window, cx| {
             let Ok(node_id) = NodeId::parse(id.as_str()) else {
                 return div().into_any_element();
             };
@@ -3327,7 +3282,7 @@ impl SemanticCanvasPanel {
                 window,
                 cx,
             );
-            semantic_card_element(&card, zoom, hovered, selected, panel.clone(), thumbnail, cx)
+            semantic_card_element(&card, panel.clone(), thumbnail, cx)
         })
         .on_event(move |event, window, cx| {
             if let Some(panel) = drop_panel.upgrade() {
@@ -3336,15 +3291,11 @@ impl SemanticCanvasPanel {
                 });
             }
         });
+        let margin = theme.style.layout.canvas_edge_margin;
         div()
             .flex_1()
             .min_h_0()
             .relative()
-            .rounded(theme.style.radius.md)
-            .border(theme.style.focus_ring_width())
-            .border_dashed()
-            .border_color(theme.colors.surface.canvas)
-            .p(theme.style.focus_ring_width())
             .on_children_prepainted(move |bounds, window, cx| {
                 if let Some(bounds) = bounds.first() {
                     settle_canvas_thumbnails(
@@ -3406,10 +3357,47 @@ impl SemanticCanvasPanel {
                 }),
             )
             .child(element)
+            .when(empty, |surface| {
+                surface.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            EmptyState::new(
+                                "semantic-canvas-empty",
+                                Icon::new(concept(Concept::Canvas)),
+                                t!("canvas.semantic.empty.title"),
+                            )
+                            .variant(EmptyStateVariant::Inline)
+                            .description(t!("canvas.semantic.empty.description")),
+                        ),
+                )
+            })
+            .child(
+                div().absolute().top(margin).left(margin).occlude().child(
+                    FloatingToolbar::new("semantic-canvas-toolbar").child(
+                        action_button("semantic-canvas-add", self.document.is_some(), cx)
+                            .label(t!("canvas.semantic.add_node"))
+                            .icon(Icon::new(concept(Concept::Add)).xsmall())
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_add_menu(None, window, cx);
+                            })),
+                    ),
+                ),
+            )
             .when(!empty, |surface| {
-                let margin = theme.style.layout.canvas_edge_margin;
                 let fit = controller.clone();
-                let reset = controller.clone();
+                let percent = (self.viewport.zoom * 100.0).round() as u32;
+                let label = crate::format::percentage(percent);
+                let bar_bottom = margin
+                    + theme
+                        .style
+                        .size_metrics(theme.style.default_size)
+                        .button_height
+                    + theme.style.space.control_gap * 3.0;
                 surface
                     .child(
                         div()
@@ -3432,11 +3420,56 @@ impl SemanticCanvasPanel {
                                         ),
                                     )
                                     .child(
-                                        action_button("semantic-canvas-reset", true, cx)
-                                            .label(crate::format::percentage(100))
-                                            .on_click(move |_, window, _| {
-                                                reset.reset_zoom(window);
+                                        IconButton::new(
+                                            "semantic-canvas-zoom-out",
+                                            Icon::new(IconName::ZoomOut),
+                                            t!("canvas.semantic.zoom_out"),
+                                        )
+                                        .on_click(
+                                            cx.listener(|this, _, window, _| {
+                                                this.zoom_by(-1, window);
                                             }),
+                                        ),
+                                    )
+                                    .child(
+                                        RollingNumber::new(
+                                            "semantic-canvas-zoom-value",
+                                            label.clone(),
+                                        )
+                                        .value(f64::from(percent))
+                                        .reserve(crate::format::percentage(
+                                            (app::Viewport::MAX_ZOOM * 100.0).round() as u32,
+                                        ))
+                                        .size(Size::Small)
+                                        .text_color(theme.colors.text.muted)
+                                        .accessibility_label(t!(
+                                            "canvas.semantic.zoom",
+                                            percent = label
+                                        )),
+                                    )
+                                    .child(
+                                        IconButton::new(
+                                            "semantic-canvas-reset",
+                                            Icon::new(concept(Concept::Retry)),
+                                            t!("canvas.semantic.reset_zoom"),
+                                        )
+                                        .on_click(
+                                            cx.listener(|this, _, window, _| {
+                                                this.zoom_to(1.0, window);
+                                            }),
+                                        ),
+                                    )
+                                    .child(
+                                        IconButton::new(
+                                            "semantic-canvas-zoom-in",
+                                            Icon::new(IconName::ZoomIn),
+                                            t!("canvas.semantic.zoom_in"),
+                                        )
+                                        .on_click(
+                                            cx.listener(|this, _, window, _| {
+                                                this.zoom_by(1, window);
+                                            }),
+                                        ),
                                     ),
                             ),
                     )
@@ -3445,50 +3478,46 @@ impl SemanticCanvasPanel {
                             .absolute()
                             .bottom(margin)
                             .right(margin)
-                            .w(px(168.))
-                            .h(px(104.))
+                            .w(px(MINIMAP_WIDTH))
+                            .h(px(MINIMAP_HEIGHT))
                             .child(
                                 MiniMap::new("semantic-minimap", self.graph.clone(), &controller)
                                     .hide_when_fitted(),
                             ),
                     )
-            })
-            .when(empty, |surface| {
-                surface.child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(
-                            EmptyState::new(
-                                "semantic-canvas-empty",
-                                Icon::new(concept(Concept::Canvas)),
-                                t!("canvas.semantic.empty.title"),
-                            )
-                            .variant(EmptyStateVariant::Inline)
-                            .description(t!("canvas.semantic.empty.description")),
-                        ),
-                )
+                    .child(
+                        div()
+                            .absolute()
+                            .bottom(bar_bottom)
+                            .left(margin)
+                            .occlude()
+                            .child(self.run_bar.clone()),
+                    )
             })
             .into_any_element()
     }
 
     fn overlays(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut overlays = Vec::new();
+        let theme = cx.global::<AppTheme>().clone();
         if let Some(menu) = self.menu.as_ref() {
             let (origin_x, origin_y) = self.surface_origin.get().unwrap_or((0.0, 0.0));
-            let position = point(
-                px(origin_x + menu.position.x.max(0.0)),
-                px(origin_y + menu.position.y.max(0.0)),
-            );
+            let margin = f32::from(theme.style.layout.canvas_edge_margin);
+            let anchor = self.surface_size.get().map_or(menu.position, |surface| {
+                menu_anchor(
+                    menu.position,
+                    surface,
+                    margin,
+                    !self.projection.cards().is_empty(),
+                )
+            });
+            let position = point(px(origin_x + anchor.x), px(origin_y + anchor.y));
             overlays.push(
                 deferred(
                     anchored()
                         .anchor(Anchor::TopLeft)
                         .position(position)
-                        .snap_to_window_with_margin(px(8.0))
+                        .snap_to_window_with_margin(theme.style.layout.canvas_edge_margin)
                         .child(menu.menu.clone()),
                 )
                 .into_any_element(),
@@ -3562,20 +3591,12 @@ impl SemanticCanvasPanel {
 impl Render for SemanticCanvasPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.global::<AppTheme>().clone();
-        let header = self.header(cx);
         let canvas = self.canvas(cx);
         let overlays = self.overlays(cx);
-        let has_generation = self
-            .projection
-            .cards()
-            .iter()
-            .any(|card| card.generation().is_some());
         let candidate = self.candidate_strip.clone();
-        let run_bar = self.run_bar.clone();
         v_flex()
             .size_full()
             .bg(theme.colors.surface.canvas)
-            .child(header)
             .child(canvas)
             .when_some(candidate, |layout, strip| {
                 layout.child(
@@ -3588,17 +3609,6 @@ impl Render for SemanticCanvasPanel {
                         .child(strip),
                 )
             })
-            .when(has_generation, |layout| {
-                layout.child(
-                    div()
-                        .flex_shrink_0()
-                        .border_t(theme.style.border.width)
-                        .border_color(theme.colors.border.subtle)
-                        .bg(theme.colors.surface.panel)
-                        .p(theme.style.space.panel_padding)
-                        .child(run_bar),
-                )
-            })
             .children(overlays)
     }
 }
@@ -3608,6 +3618,42 @@ fn purpose_key(purpose: ProjectionPurpose) -> &'static str {
         ProjectionPurpose::Input => "input",
         ProjectionPurpose::Prompt => "prompt",
     }
+}
+
+pub fn stepped_zoom(zoom: f32, steps: i32, min: f32, max: f32) -> f32 {
+    let zoom = if zoom.is_finite() { zoom } else { 1.0 };
+    let min = if min.is_finite() { min } else { 0.2 };
+    let max = if max.is_finite() { max } else { 8.0 };
+    let (min, max) = if min <= max { (min, max) } else { (max, min) };
+    (zoom * ZOOM_STEP_FACTOR.powi(steps)).clamp(min, max)
+}
+
+fn menu_anchor(
+    position: node_graph::Point,
+    surface: (f32, f32),
+    margin: f32,
+    minimap_visible: bool,
+) -> node_graph::Point {
+    let max_x = (surface.0 - margin).max(margin);
+    let max_y = (surface.1 - margin).max(margin);
+    let mut x = position.x.clamp(margin, max_x);
+    let mut y = position.y.clamp(margin, max_y);
+    if !minimap_visible {
+        return node_graph::Point::new(x, y);
+    }
+    let minimap_left = (surface.0 - margin - MINIMAP_WIDTH).max(margin);
+    let minimap_top = (surface.1 - margin - MINIMAP_HEIGHT).max(margin);
+    let overlaps = x + MENU_ESTIMATE_WIDTH > minimap_left && y + MENU_ESTIMATE_HEIGHT > minimap_top;
+    if !overlaps {
+        return node_graph::Point::new(x, y);
+    }
+    let clear_x = minimap_left - margin - MENU_ESTIMATE_WIDTH;
+    if clear_x >= margin {
+        x = clear_x;
+    } else {
+        y = (minimap_top - margin - MENU_ESTIMATE_HEIGHT).max(margin);
+    }
+    node_graph::Point::new(x, y)
 }
 
 fn source_media(snapshot: &SemanticSnapshot, row: &SymbolRow) -> ReferenceMedia {
@@ -3857,28 +3903,12 @@ fn settle_canvas_thumbnails(
 
 fn semantic_card_element(
     card: &SemanticCard,
-    zoom: f32,
-    hovered: bool,
-    selected: bool,
     panel: WeakEntity<SemanticCanvasPanel>,
     thumbnail: Option<AnyElement>,
     cx: &mut App,
 ) -> AnyElement {
     let theme = cx.global::<AppTheme>().clone();
-    let category = match card.card_type() {
-        SemanticCardType::Reference => match card.generation() {
-            Some(SemanticGenerationCategory::Text) => Category::Text,
-            Some(SemanticGenerationCategory::Image) => Category::Image,
-            Some(SemanticGenerationCategory::Video) => Category::Video,
-            Some(SemanticGenerationCategory::Audio) => Category::Audio,
-            None => Category::Tool,
-        },
-        SemanticCardType::Media => Category::Image,
-        SemanticCardType::Note => Category::Text,
-        SemanticCardType::Group => Category::Tool,
-        SemanticCardType::Previz => Category::Video,
-    };
-    let color = theme.category(category);
+    let color = theme.category(card_category(card.card_type(), card.generation()));
     let title = card.title().clone();
     let address = card.address().map(str::to_owned);
     let mut body = v_flex()
@@ -3963,7 +3993,6 @@ fn semantic_card_element(
             );
         }
     }
-    let radius = px(f32::from(theme.style.radius.md) * zoom.max(1.0));
     let consumer = card.id().clone();
     let body_panel = panel.clone();
     let input_panel = panel.clone();
@@ -3974,18 +4003,8 @@ fn semantic_card_element(
         ))
         .w(rems(16.0))
         .min_w_0()
-        .rounded(radius)
         .p(theme.style.space.node_padding)
-        .bg(theme.colors.surface.node)
-        .border(theme.style.border.width)
-        .border_color(if selected {
-            theme.colors.accent.default
-        } else if hovered {
-            theme.colors.border.default
-        } else {
-            theme.colors.border.subtle
-        })
-        .shadow(theme.shadow(Elevation::Node))
+        .drag_over::<SemanticLibraryDrag>(|style, _, _, cx| drop_highlight(style, cx))
         .when(card.generation().is_some(), |card_element| {
             card_element.on_drop(move |value: &SemanticLibraryDrag, _, cx| {
                 if let Some(panel) = body_panel.upgrade() {
@@ -4004,13 +4023,9 @@ fn semantic_card_element(
                         format!("semantic-input-{}", card.id().as_str()).into(),
                     ))
                     .absolute()
-                    .left(px(-7.0))
-                    .top(px(22.0))
-                    .size(px(14.0))
-                    .rounded(theme.style.radius.full)
-                    .border(px(2.0))
-                    .border_color(theme.colors.border.default)
-                    .bg(theme.colors.surface.node)
+                    .left(px(-8.0))
+                    .top(px(14.0))
+                    .size(px(16.0))
                     .on_drop(move |value: &SemanticLibraryDrag, window, cx| {
                         if let Some(panel) = input_panel.upgrade() {
                             let consumer = input_consumer.clone();
@@ -4024,6 +4039,25 @@ fn semantic_card_element(
         })
         .child(body)
         .into_any_element()
+}
+
+fn card_category(
+    card_type: SemanticCardType,
+    generation: Option<SemanticGenerationCategory>,
+) -> Category {
+    match card_type {
+        SemanticCardType::Reference => match generation {
+            Some(SemanticGenerationCategory::Text) => Category::Text,
+            Some(SemanticGenerationCategory::Image) => Category::Image,
+            Some(SemanticGenerationCategory::Video) => Category::Video,
+            Some(SemanticGenerationCategory::Audio) => Category::Audio,
+            None => Category::Tool,
+        },
+        SemanticCardType::Media => Category::Image,
+        SemanticCardType::Note => Category::Text,
+        SemanticCardType::Group => Category::Tool,
+        SemanticCardType::Previz => Category::Video,
+    }
 }
 
 fn card_concept(card: &SemanticCard) -> Concept {
@@ -4092,46 +4126,54 @@ fn node_menu(
 ) -> AppMenu {
     let delete_panel = panel.clone();
     let mut menu = AppMenu::new();
+    let mut leading = false;
     if multi {
         let group_panel = panel.clone();
         let arrange_panel = panel.clone();
         menu = menu
             .item(
-                AppMenuItem::new(t!("canvas.semantic.node_menu.group")).on_select(
-                    move |_, _, cx| {
+                AppMenuItem::new(t!("canvas.semantic.node_menu.group"))
+                    .concept(Concept::Group)
+                    .on_select(move |_, _, cx| {
                         if let Some(panel) = group_panel.upgrade() {
                             panel.update(cx, |panel, cx| panel.group_selection(cx));
                         }
-                    },
-                ),
+                    }),
             )
             .item(
-                AppMenuItem::new(t!("canvas.semantic.node_menu.arrange")).on_select(
-                    move |_, _, cx| {
+                AppMenuItem::new(t!("canvas.semantic.node_menu.arrange"))
+                    .concept(Concept::AutoArrange)
+                    .on_select(move |_, _, cx| {
                         if let Some(panel) = arrange_panel.upgrade() {
                             panel.update(cx, |panel, cx| panel.arrange_selection(cx));
                         }
-                    },
-                ),
+                    }),
             );
+        leading = true;
     }
-    menu = menu.item(
-        AppMenuItem::new(t!("canvas.semantic.node_menu.delete")).on_select(move |_, window, cx| {
-            if let Some(panel) = delete_panel.upgrade() {
-                panel.update(cx, |panel, cx| panel.delete_selection(window, cx));
-            }
-        }),
-    );
     if let Some(address) = address {
+        leading = true;
         menu = menu.item(
-            AppMenuItem::new(t!("canvas.semantic.node_menu.copy_address")).on_select(
-                move |_, _, cx| {
+            AppMenuItem::new(t!("canvas.semantic.node_menu.copy_address"))
+                .concept(Concept::Copy)
+                .on_select(move |_, _, cx| {
                     cx.write_to_clipboard(ClipboardItem::new_string(address.clone()));
-                },
-            ),
+                }),
         );
     }
-    menu
+    if leading {
+        menu = menu.separator();
+    }
+    menu.item(
+        AppMenuItem::new(t!("canvas.semantic.node_menu.delete"))
+            .concept(Concept::Delete)
+            .danger()
+            .on_select(move |_, window, cx| {
+                if let Some(panel) = delete_panel.upgrade() {
+                    panel.update(cx, |panel, cx| panel.delete_selection(window, cx));
+                }
+            }),
+    )
 }
 
 fn category_item(panel: WeakEntity<SemanticCanvasPanel>, category: &'static str) -> AppMenuItem {
@@ -4187,8 +4229,9 @@ fn role_menu(panel: WeakEntity<SemanticCanvasPanel>, options: &[RoleOption]) -> 
 mod tests {
     use super::{
         GROUP_PADDING, GenerationPreview, LoadSequence, Selection, SemanticCanvasPanel,
-        SemanticGenerationCategory, generation_preview, group_bounds, local_position,
-        media_preview_path, selection_roots, world_positions,
+        SemanticCardType, SemanticGenerationCategory, card_category, generation_preview,
+        group_bounds, local_position, media_preview_path, menu_anchor, selection_roots,
+        stepped_zoom, world_positions,
     };
     use crate::state::AppState;
     use app::{
@@ -4196,6 +4239,61 @@ mod tests {
         NewSemanticProject, NodeId, NoteContent, Point, ReferenceView, WorkspacePath,
     };
     use gpui_kit::{AppContext as _, TestAppContext};
+    use theme::Category;
+
+    #[test]
+    fn stepped_zoom_moves_in_steps_and_clamps_to_the_viewport_range() {
+        let min = app::Viewport::MIN_ZOOM as f32;
+        let max = app::Viewport::MAX_ZOOM as f32;
+        assert_eq!(stepped_zoom(1.0, 0, min, max), 1.0);
+        assert_eq!(stepped_zoom(1.0, 1, min, max), 1.25);
+        assert_eq!(stepped_zoom(1.0, -1, min, max), 0.8);
+        assert_eq!(stepped_zoom(max, 1, min, max), max);
+        assert_eq!(stepped_zoom(min, -1, min, max), min);
+    }
+
+    #[test]
+    fn card_categories_follow_the_card_type_and_generation() {
+        assert_eq!(
+            card_category(
+                SemanticCardType::Reference,
+                Some(SemanticGenerationCategory::Text)
+            ),
+            Category::Text
+        );
+        assert_eq!(
+            card_category(
+                SemanticCardType::Reference,
+                Some(SemanticGenerationCategory::Video)
+            ),
+            Category::Video
+        );
+        assert_eq!(
+            card_category(SemanticCardType::Reference, None),
+            Category::Tool
+        );
+        assert_eq!(
+            card_category(SemanticCardType::Media, None),
+            Category::Image
+        );
+        assert_eq!(card_category(SemanticCardType::Note, None), Category::Text);
+        assert_eq!(card_category(SemanticCardType::Group, None), Category::Tool);
+        assert_eq!(
+            card_category(SemanticCardType::Previz, None),
+            Category::Video
+        );
+    }
+
+    #[test]
+    fn canvas_menus_stay_inside_the_surface_and_clear_the_minimap() {
+        let surface = (960.0, 600.0);
+        let clamped = menu_anchor(node_graph::Point::new(1200.0, 700.0), surface, 16.0, false);
+        assert_eq!(clamped.x, 944.0);
+        assert_eq!(clamped.y, 584.0);
+        let cleared = menu_anchor(node_graph::Point::new(880.0, 560.0), surface, 16.0, true);
+        assert_eq!(cleared.x, 540.0);
+        assert_eq!(cleared.y, 560.0);
+    }
 
     #[test]
     fn nested_group_positions_are_absolute_and_moves_stay_local() {

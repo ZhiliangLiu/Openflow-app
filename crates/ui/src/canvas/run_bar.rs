@@ -16,6 +16,8 @@ use crate::design::{
 };
 use crate::state::{AppState, AppStateEvent};
 
+const RUN_BAR_BODY_MAX_HEIGHT: f32 = 320.0;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum RunBarPhase {
     #[default]
@@ -838,12 +840,15 @@ impl RunBar {
 impl Render for RunBar {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.global::<AppTheme>().clone();
-        let size = theme.style.default_size;
         let planned_body = self
             .phase
             .eq(&RunBarPhase::Planned)
             .then(|| self.plan.as_ref().map(|plan| self.plan_body(plan, cx)))
             .flatten();
+        let requote_body = self.requote.as_ref().map(|requote| {
+            let requoted = plan_view(&requote.quote, self.app_state.read(cx));
+            (requoted.scheduled_count(), self.plan_body(&requoted, cx))
+        });
         let progress = self.task_progress(cx);
         let outcomes = self
             .outcomes
@@ -870,105 +875,173 @@ impl Render for RunBar {
                     .into_any_element()
             })
             .collect::<Vec<_>>();
-        v_flex()
+        div()
             .id("semantic-run-bar")
             .test_support()
             .track_focus(&self.focus_handle)
-            .w_full()
+            .w(theme.style.layout.dialog_sm)
             .min_w_0()
-            .gap(theme.style.space.control_gap)
             .child(
-                h_flex()
+                Surface::new()
+                    .variant(SurfaceVariant::Floating)
                     .w_full()
-                    .items_center()
-                    .justify_between()
-                    .gap(theme.style.space.control_gap)
                     .child(
-                        typography(div(), TypographyRole::SectionTitle, size, cx)
-                            .child(t!("node.run_bar.title")),
-                    )
-                    .child(
-                        h_flex()
-                            .items_center()
-                            .gap(theme.style.space.control_gap)
-                            .child(StatusDot::new(self.phase.tone()))
-                            .child(
-                                TextStateSwap::new("run-bar-phase", t!(self.phase.label_key()))
-                                    .text_color(theme.colors.text.secondary)
-                                    .reserve(
-                                        [
-                                            RunBarPhase::Idle,
-                                            RunBarPhase::Planning,
-                                            RunBarPhase::Planned,
-                                            RunBarPhase::Running,
-                                            RunBarPhase::Gate,
-                                            RunBarPhase::Requote,
-                                            RunBarPhase::Finished,
-                                            RunBarPhase::Failed,
-                                        ]
-                                        .map(|phase| t!(phase.label_key()).into_owned()),
-                                    ),
-                            ),
-                    ),
-            )
-            .when(self.phase == RunBarPhase::Idle, |bar| {
-                bar.child(
-                    typography(div(), TypographyRole::Caption, ComponentSize::Small, cx)
-                        .text_color(theme.colors.text.muted)
-                        .child(t!(
-                            "node.run_bar.targets",
-                            count = crate::format::integer(self.targets.len() as i64)
-                        )),
-                )
-                .child(
-                    action_button("run-bar-plan", !self.targets.is_empty(), cx)
-                        .xsmall()
-                        .label(t!("node.run_bar.plan"))
-                        .on_click(cx.listener(|this, _, _, cx| this.plan(cx))),
-                )
-            })
-            .when(self.phase == RunBarPhase::Planning, |bar| {
-                bar.child(
-                    typography(div(), TypographyRole::Caption, ComponentSize::Small, cx)
-                        .text_color(theme.colors.text.muted)
-                        .child(t!("node.run_bar.planning")),
-                )
-            })
-            .when_some(planned_body, |bar, body| bar.child(body))
-            .when(self.phase == RunBarPhase::Planned, |bar| {
-                bar.child(
-                    h_flex()
-                        .w_full()
-                        .flex_wrap()
-                        .gap(theme.style.space.control_gap)
-                        .child(
-                            action_button("run-bar-automatic", true, cx)
-                                .xsmall()
-                                .label(t!("node.run_bar.automatic"))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.start_automatic(cx);
-                                })),
-                        )
-                        .child(
-                            action_button("run-bar-step", true, cx)
-                                .xsmall()
-                                .outline()
-                                .label(t!("node.run_bar.step"))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.start_step_gate(cx);
-                                })),
-                        ),
-                )
-            })
-            .when(self.phase == RunBarPhase::Running, |bar| {
-                bar.child(
                     v_flex()
                         .w_full()
                         .min_w_0()
                         .gap(theme.style.space.control_gap)
-                        .when_some(progress, |panel, (label, progress)| {
-                            panel
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .min_w_0()
+                                .items_center()
+                                .justify_between()
+                                .gap(theme.style.space.control_gap)
                                 .child(
+                                    h_flex()
+                                        .min_w_0()
+                                        .items_center()
+                                        .gap(theme.style.space.control_gap)
+                                        .child(StatusDot::new(self.phase.tone()))
+                                        .child(
+                                            TextStateSwap::new(
+                                                "run-bar-phase",
+                                                t!(self.phase.label_key()),
+                                            )
+                                            .text_color(theme.colors.text.secondary)
+                                            .reserve(
+                                                [
+                                                    RunBarPhase::Idle,
+                                                    RunBarPhase::Planning,
+                                                    RunBarPhase::Planned,
+                                                    RunBarPhase::Running,
+                                                    RunBarPhase::Gate,
+                                                    RunBarPhase::Requote,
+                                                    RunBarPhase::Finished,
+                                                    RunBarPhase::Failed,
+                                                ]
+                                                .map(|phase| t!(phase.label_key()).into_owned()),
+                                            ),
+                                        )
+                                        .when(self.phase == RunBarPhase::Idle, |row| {
+                                            row.child(
+                                                typography(
+                                                    div(),
+                                                    TypographyRole::Caption,
+                                                    ComponentSize::Small,
+                                                    cx,
+                                                )
+                                                .text_color(theme.colors.text.muted)
+                                                .child(t!(
+                                                    "node.run_bar.targets",
+                                                    count = crate::format::integer(
+                                                        self.targets.len() as i64
+                                                    )
+                                                )),
+                                            )
+                                        }),
+                                )
+                                .when(self.phase == RunBarPhase::Idle, |row| {
+                                    row.child(
+                                        action_button("run-bar-plan", !self.targets.is_empty(), cx)
+                                            .label(t!("node.run_bar.plan"))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.plan(cx);
+                                            })),
+                                    )
+                                }),
+                        )
+                        .when(self.phase == RunBarPhase::Planning, |bar| {
+                            bar.child(
+                                typography(
+                                    div(),
+                                    TypographyRole::Caption,
+                                    ComponentSize::Small,
+                                    cx,
+                                )
+                                .text_color(theme.colors.text.muted)
+                                .child(t!("node.run_bar.planning")),
+                            )
+                        })
+                        .when_some(planned_body, |bar, body| bar.child(scrollable_body(body)))
+                        .when(self.phase == RunBarPhase::Planned, |bar| {
+                            bar.child(
+                                h_flex()
+                                    .w_full()
+                                    .flex_wrap()
+                                    .gap(theme.style.space.control_gap)
+                                    .child(
+                                        action_button("run-bar-automatic", true, cx)
+                                            .xsmall()
+                                            .label(t!("node.run_bar.automatic"))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.start_automatic(cx);
+                                            })),
+                                    )
+                                    .child(
+                                        action_button("run-bar-step", true, cx)
+                                            .xsmall()
+                                            .outline()
+                                            .label(t!("node.run_bar.step"))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.start_step_gate(cx);
+                                            })),
+                                    ),
+                            )
+                        })
+                        .when(self.phase == RunBarPhase::Running, |bar| {
+                            bar.child(
+                                v_flex()
+                                    .w_full()
+                                    .min_w_0()
+                                    .gap(theme.style.space.control_gap)
+                                    .when_some(progress, |panel, (label, progress)| {
+                                        panel
+                                            .child(
+                                                typography(
+                                                    div(),
+                                                    TypographyRole::Caption,
+                                                    ComponentSize::Small,
+                                                    cx,
+                                                )
+                                                .text_color(theme.colors.text.secondary)
+                                                .child(label),
+                                            )
+                                            .when_some(progress, |panel, progress| {
+                                                let percent = (progress * 100.0).round() as u32;
+                                                panel.child(
+                                                    RollingNumber::new(
+                                                        "run-bar-progress",
+                                                        t!(
+                                                            "node.run_bar.progress",
+                                                            percent =
+                                                                crate::format::percentage(percent)
+                                                        ),
+                                                    )
+                                                    .value(f64::from(percent))
+                                                    .reserve(t!(
+                                                        "node.run_bar.progress",
+                                                        percent = crate::format::percentage(100)
+                                                    ))
+                                                    .size(ComponentSize::Small)
+                                                    .text_color(theme.colors.text.muted),
+                                                )
+                                            })
+                                    })
+                                    .child(
+                                        action_button("run-bar-cancel", true, cx)
+                                            .xsmall()
+                                            .danger()
+                                            .label(t!("node.run_bar.cancel"))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.cancel(cx);
+                                            })),
+                                    ),
+                            )
+                        })
+                        .when(self.phase == RunBarPhase::Gate, |bar| {
+                            bar.when_some(self.gate.as_ref(), |bar, gate| {
+                                bar.child(
                                     typography(
                                         div(),
                                         TypographyRole::Caption,
@@ -976,129 +1049,113 @@ impl Render for RunBar {
                                         cx,
                                     )
                                     .text_color(theme.colors.text.secondary)
-                                    .child(label),
+                                    .child(t!(
+                                        "node.run_bar.gate",
+                                        layer = crate::format::integer(gate.layer as i64 + 1)
+                                    )),
                                 )
-                                .when_some(progress, |panel, progress| {
-                                    let percent = (progress * 100.0).round() as u32;
-                                    panel.child(
-                                        RollingNumber::new(
-                                            "run-bar-progress",
-                                            t!(
-                                                "node.run_bar.progress",
-                                                percent = crate::format::percentage(percent)
-                                            ),
+                                .children(
+                                    gate.strips
+                                        .iter()
+                                        .map(|strip| strip.clone().into_any_element()),
+                                )
+                                .child(
+                                    h_flex()
+                                        .w_full()
+                                        .gap(theme.style.space.control_gap)
+                                        .child(
+                                            action_button("run-bar-gate-continue", true, cx)
+                                                .xsmall()
+                                                .label(t!("node.run_bar.continue"))
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.continue_gate(cx);
+                                                })),
                                         )
-                                        .value(f64::from(percent))
-                                        .reserve(t!(
-                                            "node.run_bar.progress",
-                                            percent = crate::format::percentage(100)
-                                        ))
-                                        .size(ComponentSize::Small)
-                                        .text_color(theme.colors.text.muted),
-                                    )
-                                })
+                                        .child(
+                                            action_button("run-bar-gate-cancel", true, cx)
+                                                .xsmall()
+                                                .outline()
+                                                .label(t!("node.run_bar.cancel"))
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.cancel_gate(cx);
+                                                })),
+                                        ),
+                                )
+                            })
                         })
-                        .child(
-                            action_button("run-bar-cancel", true, cx)
-                                .xsmall()
-                                .danger()
-                                .label(t!("node.run_bar.cancel"))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.cancel(cx);
-                                })),
-                        ),
-                )
-            })
-            .when(self.phase == RunBarPhase::Gate, |bar| {
-                bar.when_some(self.gate.as_ref(), |bar, gate| {
-                    bar.child(
-                        typography(div(), TypographyRole::Caption, ComponentSize::Small, cx)
-                            .text_color(theme.colors.text.secondary)
-                            .child(t!(
-                                "node.run_bar.gate",
-                                layer = crate::format::integer(gate.layer as i64 + 1)
-                            )),
-                    )
-                    .children(
-                        gate.strips
-                            .iter()
-                            .map(|strip| strip.clone().into_any_element()),
-                    )
-                    .child(
-                        h_flex()
-                            .w_full()
-                            .gap(theme.style.space.control_gap)
-                            .child(
-                                action_button("run-bar-gate-continue", true, cx)
-                                    .xsmall()
-                                    .label(t!("node.run_bar.continue"))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.continue_gate(cx);
-                                    })),
+                        .when(self.phase == RunBarPhase::Requote, |bar| {
+                            bar.when_some(requote_body, |bar, (count, body)| {
+                                bar.child(
+                                    InlineAlert::new(
+                                        "run-bar-requote",
+                                        t!("node.run_bar.requote_title"),
+                                    )
+                                    .tone(StatusTone::Warning)
+                                    .detail(t!(
+                                        "node.run_bar.requote_detail",
+                                        count = crate::format::integer(count as i64)
+                                    )),
+                                )
+                                .child(scrollable_body(body))
+                                .child(
+                                    h_flex()
+                                        .w_full()
+                                        .gap(theme.style.space.control_gap)
+                                        .child(
+                                            action_button("run-bar-requote-confirm", true, cx)
+                                                .xsmall()
+                                                .label(t!("node.run_bar.requote_confirm"))
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.confirm_requote(cx);
+                                                })),
+                                        )
+                                        .child(
+                                            action_button("run-bar-requote-cancel", true, cx)
+                                                .xsmall()
+                                                .outline()
+                                                .label(t!("node.run_bar.cancel"))
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.cancel_requote(cx);
+                                                })),
+                                        ),
+                                )
+                            })
+                        })
+                        .when(self.phase == RunBarPhase::Finished, |bar| {
+                            bar.child(
+                                typography(
+                                    div(),
+                                    TypographyRole::Caption,
+                                    ComponentSize::Small,
+                                    cx,
+                                )
+                                .text_color(theme.colors.text.secondary)
+                                .child(t!(
+                                    "node.run_bar.finished",
+                                    count = crate::format::integer(outcomes.len() as i64)
+                                )),
                             )
-                            .child(
-                                action_button("run-bar-gate-cancel", true, cx)
-                                    .xsmall()
-                                    .outline()
-                                    .label(t!("node.run_bar.cancel"))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.cancel_gate(cx);
-                                    })),
-                            ),
-                    )
-                })
-            })
-            .when(self.phase == RunBarPhase::Requote, |bar| {
-                bar.when_some(self.requote.as_ref(), |bar, requote| {
-                    let requoted = plan_view(&requote.quote, self.app_state.read(cx));
-                    bar.child(
-                        InlineAlert::new("run-bar-requote", t!("node.run_bar.requote_title"))
-                            .tone(StatusTone::Warning)
-                            .detail(t!(
-                                "node.run_bar.requote_detail",
-                                count = crate::format::integer(requoted.scheduled_count() as i64)
-                            )),
-                    )
-                    .child(self.plan_body(&requoted, cx))
-                    .child(
-                        h_flex()
-                            .w_full()
-                            .gap(theme.style.space.control_gap)
-                            .child(
-                                action_button("run-bar-requote-confirm", true, cx)
-                                    .xsmall()
-                                    .label(t!("node.run_bar.requote_confirm"))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.confirm_requote(cx);
-                                    })),
+                            .children(outcomes)
+                        })
+                        .when_some(self.error.clone(), |bar, error| {
+                            bar.child(
+                                InlineAlert::new("run-bar-error", error).tone(StatusTone::Danger),
                             )
-                            .child(
-                                action_button("run-bar-requote-cancel", true, cx)
-                                    .xsmall()
-                                    .outline()
-                                    .label(t!("node.run_bar.cancel"))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.cancel_requote(cx);
-                                    })),
-                            ),
-                    )
-                })
-            })
-            .when(self.phase == RunBarPhase::Finished, |bar| {
-                bar.child(
-                    typography(div(), TypographyRole::Caption, ComponentSize::Small, cx)
-                        .text_color(theme.colors.text.secondary)
-                        .child(t!(
-                            "node.run_bar.finished",
-                            count = crate::format::integer(outcomes.len() as i64)
-                        )),
-                )
-                .children(outcomes)
-            })
-            .when_some(self.error.clone(), |bar, error| {
-                bar.child(InlineAlert::new("run-bar-error", error).tone(StatusTone::Danger))
-            })
+                        }),
+                ),
+            )
     }
+}
+
+fn scrollable_body(body: AnyElement) -> AnyElement {
+    div()
+        .id("run-bar-plan-scroll")
+        .w_full()
+        .min_w_0()
+        .max_h(px(RUN_BAR_BODY_MAX_HEIGHT))
+        .overflow_y_scroll()
+        .child(body)
+        .into_any_element()
 }
 
 fn disposition_label(disposition: app::RunDisposition) -> SharedString {
