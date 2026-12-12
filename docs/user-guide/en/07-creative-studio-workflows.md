@@ -4,7 +4,7 @@ This chapter explains how to open the Creative Studio drawer dock inside a proje
 
 ## Opening Creative Studio
 
-Creative Studio docks inside the active project workspace so you can review, triage, budget, and export shots without leaving the canvas.
+Choose `More` → `Creative Studio` in the workspace. The same panel stays open as you switch workflows, and the header names the active drawer.
 
 - Press `Cmd+Shift+S` on macOS or `Ctrl+Shift+S` on Windows and Linux to toggle the Creative Studio dock.
 - Select any of the eight drawer tabs along the top of the dock to switch workflows.
@@ -26,7 +26,7 @@ When one or more unlocked nodes are selected on the canvas, press `Cmd+K` (macOS
 | **Synced Take Triage** | Review up to four takes side by side with synchronized playback, keyboard triage, Pin-to-Fix markup, and continuity checks | Adopted take, shortlisted/rejected statuses, regional fix prompts |
 | **Matrix Shoot** | Sweep up to 24 combinations across model, prompt suffix, seed, and parameter axes under budget guardrails | Parallel batch generation runs |
 | **Entity Visual Bible** | Audit every entity and variant across all shots in a unified contact sheet, check continuity, and bind default voices | Continuity reports, entity voice bindings |
-| **Audio-First Timing & SRT** | Extract script dialogue, bind character voices, compute shot target durations, synthesize scratch WAVs, and export subtitles | Scratch `.wav` tracks, `.srt` subtitle files |
+| **Audio-First Timing & SRT** | Extract script dialogue, bind character voices, compute shot target durations, write placeholder WAVs, and export subtitles | Scratch `.wav` tracks, `.srt` subtitle files |
 | **Staleness & Cascade** | Diagnose why downstream nodes are stale and rerun unlocked stale nodes in dependency order | Updated downstream takes while preserving locked nodes |
 | **Subgraph Recipes** | Save and instantiate reusable parameterized node subgraphs onto the canvas | Atomic multi-node subgraphs with preserved wiring |
 | **Script-Canvas Sync** | Maintain a bidirectional index between script segments and canvas shot nodes | Direct jump links between script lines and shot nodes |
@@ -38,6 +38,8 @@ When one or more unlocked nodes are selected on the canvas, press `Cmd+K` (macOS
 The **Rough-Cut & Animatic Strip** drawer projects your ordered shot nodes onto a sequential timeline so you can verify pacing, cut transitions, and video coverage before exporting to an external editor.
 
 ![Rough-Cut and Animatic Strip drawer in Creative Studio](../assets/screenshots/en/creative-studio-rough-cut.png)
+
+Use the shot names in the strip to identify the clips on either side of a cut.
 
 ### Timeline Clip Projection
 
@@ -124,6 +126,8 @@ The **Matrix Shoot** drawer runs systematic parameter sweeps across a grid of up
 
 ![Matrix Shoot parameter grid and budget guardrails](../assets/screenshots/en/creative-studio-matrix-shoot.png)
 
+Each new plan starts with every row selected. Clear rows you want to skip. As you scroll, the fixed footer shows the selected count, estimated cost and dispatch action.
+
 ### Configuring Sweep Axes
 
 Combine axes to build your test matrix (maximum 24 total cells):
@@ -142,7 +146,7 @@ Before launching a batch, Openflow calculates the **Estimated total** (`{total} 
 - If the planned batch exceeds the per-run soft cap, Openflow displays `Planned run exceeds per-run soft budget cap`.
 - If cumulative spend would exceed the project soft cap, Openflow displays `Projected spend exceeds project soft budget cap`.
 - When a hard cap blocks execution, the dispatch button switches to **Blocked: exceeds budget cap**. Reduce the number of cells or adjust your budget cap before proceeding.
-- When within budget, click **Dispatch Matrix Shoot** to execute all cells in parallel and inspect the outputs in **Synced Take Triage**.
+- When within budget, click **Dispatch Matrix Shoot** to execute the selected cells in parallel and inspect the outputs in **Synced Take Triage**.
 
 ---
 
@@ -168,7 +172,7 @@ The **Audio-First Timing & SRT** drawer drives shot durations from spoken dialog
 1. **Extract Dialogue**: Openflow parses dialogue lines from your project script and maps them to shots, showing a header summary (`{lines} dialogue lines · {shots} shots`) and per-shot summaries (`{lines} lines · target {duration}`).
 2. **Bind Character Voices**: Assign voices in **Entity Voice Binding** (or from the **Entity Visual Bible**) so each speaker has a consistent vocal profile.
 3. **Review Duration Estimates**: Each shot displays whether its target duration is **Estimated** (calculated from speaking rate) or **Measured** (calculated from actual synthesized audio length).
-4. **Synthesize Scratch Audio**: Click **Generate Scratch WAVs** to produce temporary dialogue WAV tracks for timing checks and rough-cut assembly. When finished, the drawer confirms `{count} scratch WAV tracks ready` and switches timing badges from **Estimated** to **Measured**.
+4. Choose **Write Placeholder WAVs** to create temporary timing tracks. Check the number of tracks written, then review each shot’s **Estimated** or **Measured** timing.
 5. **Preview and Export Subtitles**: Inspect the generated timecodes in **SRT Preview**, then click **Export SRT** to save a standard `.srt` subtitle file for your NLE or delivery pipeline.
 
 ---

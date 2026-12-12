@@ -143,7 +143,7 @@ Each component lists the tokens it reads, its states and motion, and the existin
 | Purpose | All cards, inset areas, floating toolbars, and overlay frames |
 | API | `Surface::new().variant(SurfaceVariant::{Card, Inset, Raised, Floating, Overlay})` + `.interactive(id)` (returns `InteractiveSurface`, supporting `on_click`, `Selectable`, `Disableable`) + `ParentElement` + `Styled` (layout only) |
 | Tokens | `surface.panel/sunken/raised`, `border.default`, `border.strong()`, `radius.card` / `radius.md` / `radius.overlay`, `shadow(Elevation::{Node, Popover, Overlay})`, `floating_shadow()`, `style.space.panel_padding` |
-| States | Interactive: hover `border.strong` + Node shadow; pressed `state.pressed`; selected 2 px `accent.default` stroke; focus outset focus ring |
+| States | Paint the shadow on the outer surface and clip children inside the rounded inner surface. Interactive cards strengthen the border on hover and use an outset focus ring. |
 | Replaces | `design.rs:438` `settings_card`, `design.rs:544` `raised_surface`, `agent/cards.rs:137` `status_card`, `home/projects.rs:734` card body and `:691` `project_card_button`, `home/assets.rs:1102` card body, `shell/command_palette.rs:890-905` panel frame, `canvas/panel.rs:829` toolbar and `:928` zoom bar frame, `canvas/panel.rs:1535` add-node panel frame, `home/home.rs:1040-1056` hint card |
 
 #### PageScaffold
@@ -218,9 +218,9 @@ Each component lists the tokens it reads, its states and motion, and the existin
 | Item | Content |
 | --- | --- |
 | Purpose | Side panels manually opened under Compact after being collapsed to yield, and the asset details column |
-| API | `OverlayPanel::new(id, side: Side).width(px).present(bool).header(OverlayHeader::{Close, Title(title), None}).header_meta(…).header_trailing(…).elevated(bool).on_dismiss(…).child(…)` |
+| API | `OverlayPanel::new(id, side: Side).width(px).present(bool).header(OverlayHeader::{Close, Title(title), None}).header_meta(…).header_trailing(…).elevated(bool).padded(bool).on_dismiss(…).child(…)` |
 | Tokens | Default: `surface.panel`, `border.default`, `shadow(Elevation::Panel)`; `elevated(true)`: `surface.raised`, `floating_shadow(Elevation::Popover)`; header and body use `style.space.panel_padding`, `style.space.control_gap` and `style.space.section_gap`; the title divider uses `border.subtle` at `style.border.divider_width`; enter with `motion.normal` and `easing_enter`, exit with `motion.fast` and `easing_exit`; displacement uses `distance_medium`. Known limitation: no restrained elevation token exists between Panel and Overlay, so `elevated(true)` reads the Popover level, the closest visible shadow. |
-| Behavior | `Close` is the default and shows only the close control. `Title` puts the title, optional muted meta text and trailing actions beside the close control on one row above a full-bleed `border.subtle` divider; the title truncates before the meta, trailing actions and close control. `None` renders no overlay header or close control. The body is one column with `panel_padding` and `section_gap`. Reversals continue from the sampled offset and opacity. Reduced motion applies the offset immediately and caps the fade at `motion.fast`. The caller keeps the departing content until the exit finishes. |
+| Behavior | `Close` is the default and shows only the close control. `Title` puts the title, optional muted meta text and trailing actions beside the close control on one row above a full-bleed `border.subtle` divider; the title truncates before the meta, trailing actions and close control. `None` renders no overlay header or close control. The body defaults to `panel_padding` and `section_gap`. Use `.padded(false)` when the child supplies both. Reversals continue from the sampled offset and opacity. Reduced motion applies the offset immediately and caps the fade at `motion.fast`. The caller keeps the departing content until the exit finishes. |
 | Rules | The panel overlays the main area. Esc, the close button, and outside clicks dismiss it and restore trigger focus. Asset detail overlays and anchored reference details share one active detail surface per window. Opening either dismisses the previous one without moving focus away from the new surface. The wide asset details split remains inline. |
 
 #### ScrollRegion
@@ -235,10 +235,10 @@ Each component lists the tokens it reads, its states and motion, and the existin
 
 | Item | Content |
 | --- | --- |
-| Purpose | Feature rows that break the default grid (one large, four small) and horizontally scrolling rows |
+| Purpose | Feature rows that break the default grid (one large, up to three small) and horizontally scrolling rows |
 | API | `FeatureRow::new(id).feature(…).items(Vec<…>)`; `HorizontalScroller::new(id).item_width(px).fade_color(Hsla).children(…)` (**NEW** `.fade_color`) |
 | Implementation | `grid_cols(4)` + `col_span(2)` / `row_span(2)` (`gpui-pre-0.3.15/src/styled.rs:752`, `:836`, `:878`); 24-wide fade masks on both ends of horizontal rows. The fade color defaults to `surface.canvas`; `.fade_color(Hsla)` sets it to the containing surface, such as `AppTheme::home_background()` for the Compact Home row, so the masks disappear into the backdrop |
-| Rules | Appearance conditions in [Page Layout · Breaking the Default Grid](LAYOUT.md#breaking-the-default-grid); FeatureRow degrades to a regular grid under Compact |
+| Rules | Home uses a horizontal scroller for Continue creating under Compact. Projects always uses a uniform grid. |
 
 ### Buttons and Controls
 
@@ -278,10 +278,14 @@ Buttons use Kit `Button` directly (`Button::new(id).primary()` / `.outline()` / 
 | Item | Content |
 | --- | --- |
 | Purpose | 2–4 mutually exclusive options; view switching |
-| API | See the example above; `SegmentedItem::text(value, label)`, `SegmentedItem::icon(value, icon, label)` |
-| Tokens | Track `surface.sunken` + 1 px `border.hairline()`; selected item `surface.raised` tinted by `state.selected` + `Elevation::Control` + `text.primary` 500; unselected `text.secondary`; `radius.md` / `radius.sm`; `size_metrics(size).tab_height` |
+| API | `SegmentedItem::text(value, label)` and `SegmentedItem::icon(value, icon, label)` accept labels. Use `.full_width(true)` for equal segments across the available width. |
+| Tokens | Track with a 2 px inset and `surface.sunken` + 1 px `border.hairline()`; selected item L3 `surface.raised` tinted by `state.selected` + `Elevation::Control` + `text.primary` 500; unselected `text.secondary`; `radius.md` / `radius.sm`; `size_metrics(size).tab_height` |
 | Motion | Equal-width items use `spring_move` for the selected block position; unequal widths switch immediately |
 | Replaces | `settings.rs:115` `segmented`, `home/home.rs:1240` activity segmented, `workspace/workspace.rs:924` mode segmented, `home/projects.rs:648` view switch |
+
+#### Command Keycaps
+
+Command rows and footer hints share Kit `Kbd` styling through `shell/command_palette.rs` · `shortcut_keycap`. Follow the [keycap tokens](DESIGN_SPEC.md#keycap-tokens).
 
 #### SearchField
 
@@ -334,9 +338,9 @@ Replaces: the text segmented control and accent color text buttons in `settings/
 | Item | Content |
 | --- | --- |
 | Purpose | All interactive list rows: inside nav items, file tree, search results, recent projects, table rows, menu-style lists |
-| API | `Row::new(id).leading(…).child(…).trailing(…).depth(usize).selected(bool).disabled(bool).on_click(…)` |
+| API | `Row::new(id).leading(…).child(…).trailing(…).trailing_actions(…).depth(usize).selected(bool).disabled(bool).on_click(…)` |
 | Tokens | `size_metrics(size).list_row_height`; `state.hover/pressed/selected` through `state_layer()`; `accent.text`; inset focus ring; `radius.sm` |
-| Rules | The row component is the only place that sets `hover` / `active`; trailing actions appear on hover or focus and have another entry point |
+| Rules | Selected list rows show an indicator and `FontWeight::MEDIUM`. `.multiline()` lets the row grow with its content. Reveal trailing actions on hover or focus and keep them visible on selection. |
 | Replaces | `design.rs:262` `list_row`, `design.rs:284` `focusable_row`, `settings.rs:233` `table_row`, `workspace/file_tree.rs:819` `file_row`, `workspace/search.rs:345` `result_row`, the two hand-written hover usages in `shell/root.rs` (`:235-236`, `:330-331`), `agent/panel.rs:544-545`, `home/home.rs:834-835`, and all `.blend(state.*)` overlays |
 
 #### NavItem and AppSidebar
@@ -365,7 +369,7 @@ Replaces: the text segmented control and accent color text buttons in `settings/
 | Item | Content |
 | --- | --- |
 | Purpose | Expandable rows or cards: log details, Agent tool calls, advanced groups, folders |
-| API | `Disclosure::new(id).expanded(bool).summary(…).child(…).on_change(…)` |
+| API | `Disclosure::new(id).bordered(bool).expanded(bool).summary(…).child(…).on_change(…)`. Enable `bordered(true)` for a subtle frame and panel padding around the summary and content. |
 | Motion | Expand/collapse pattern: chevron `Icon::rotate` + content opacity `motion.normal` + height `motion.emphasis` |
 
 #### AppMenuItem
@@ -395,8 +399,8 @@ Replaces: the text segmented control and accent color text buttons in `settings/
 | --- | --- |
 | Purpose | Persistent region-level condition |
 | API | `InlineAlert::new(id, message).tone(StatusTone::{Info, Success, Warning, Danger}).title(…).detail(external_message).action(Button).dismissible(bool)` |
-| Implementation | Based on Kit `Alert::new(id, message)` (`gpui-component-0.12.0/src/alert.rs:75`) |
-| Tokens | `surface.panel` background, 3 px `status.*` color bar on the left, `status.*` icon; `radius.md`; `Body` |
+| Implementation | Wrap a transparent Kit `Alert` in a tone-tinted surface with a subtle border (`design/inline_alert.rs`). |
+| Tokens | `border.subtle`, tone-colored icon, `radius.md`, `Body` |
 | Replaces | The custom-drawn error bar in `state/errors.rs`; the "temporarily unavailable" text in `home/plugins.rs` and `settings/shell_and_general.rs:1682` |
 
 #### Toast
@@ -441,7 +445,7 @@ Use for short state labels such as the workspace save indicator and the RunBar p
 | --- | --- |
 | Purpose | Background task entry and task list; no notification center ([Decided #18](DESIGN_LANGUAGE.md#decided)) |
 | API | `TaskCenterButton::new(id)` (status bar and sidebar bottom), with `icon_only(true)` for the collapsed sidebar rail; `TaskCenterPopover` (width 360) reads the task list from `AppState` |
-| Rows | Type icon, name, source, progress and elapsed time, cancel / retry / open result; retry and open appear only when the task has original inputs or a produced result |
+| Rows | Bound the scroll area below the fixed header and apply `floating_shadow(Elevation::Popover)` to the panel. Show progress and task-specific actions within Active and Recent. |
 | Rules | [Common Patterns · Long Tasks and Queues](PATTERNS.md#long-tasks-and-queues) |
 | Replaces | The "N 个任务运行中" (N tasks running) text in `workspace/workspace.rs:1328` |
 
@@ -471,8 +475,8 @@ Use for short state labels such as the workspace save indicator and the RunBar p
 | Item | Content |
 | --- | --- |
 | Purpose | All Dialogs and AlertDialogs |
-| API | `AppDialog::new(id).variant(DialogVariant::{Form, Confirm, Destructive}).size(DialogSize::{Small, Medium, Large}).title(…).subtitle(…).child(…).actions(DialogActions::new().cancel(…).primary(…).leading(…)).dirty(bool)`; `window.open_app_dialog(move \|window, cx\| AppDialog::new(…))` |
-| Implementation | `Form` builds Kit `Dialog`, `Confirm` / `Destructive` build Kit `AlertDialog`; uniformly sets `.width(min(step, viewport − 2 × overlay_edge_margin))`, `.margin_top(max(48, viewport height × 0.15))`, `.entrance(DialogEntrance::FadeSlide)` (`gpui-component-0.12.0/src/dialog/dialog.rs:535,560,596`, `alert_dialog.rs:293`); when `dirty`, `.overlay_closable(false)` and Esc asks for confirmation first |
+| API | `AppDialog::new(id).variant(DialogVariant::{Form, Confirm, Destructive}).size(DialogSize::{Small, Medium, Large}).title(…).subtitle(…).hint(…).max_h(px).child(…).actions(DialogActions::new().cancel(…).primary(…).leading(…)).dirty(bool)`; `window.open_app_dialog(move \|window, cx\| AppDialog::new(…))` |
+| Implementation | A form with body content draws a subtle divider above it. `hint` adds supporting text. `max_h` caps the dialog and constrains its scrolling body (`design/dialog.rs`). |
 | Tokens | `surface.raised`, `radius.overlay`, `shadow(Elevation::Overlay)` + `floating_shadow`, `surface.scrim`, `ModalTitle`, `Body`, `layout.dialog_*`; the 32 px icon container of Destructive is `danger_surface()` |
 | Replaces | `design.rs:359` `dialog_style`, `:365` `dialog_close_button`, `:376` `closable_dialog`, `:387` `alert_dialog_style`, `:393` `dialog_width`, `:399` `dialog_footer`, `:414` `confirm_footer`, `settings.rs:317` `styled_dialog`, `:321` `styled_alert`, `:330` `modal_title`; preferred-width literals 360 / 392 / 420 / 440 / 456 in various places |
 

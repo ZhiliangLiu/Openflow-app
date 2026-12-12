@@ -62,11 +62,11 @@ The minimum window is 960 × 700 ([Decided #12](DESIGN_LANGUAGE.md#decided); the
 | Global sidebar | Home, projects, assets, plugins, Previz (`Route::shows_home_sidebar`, `root.rs` test `home_sidebar_is_hidden_in_workspace_and_settings`) | 232, collapsed 52, drag 180–320 | L1 `surface.panel` | Structure in [Interaction Guidelines · Global Sidebar](UX_GUIDELINES.md#global-sidebar) |
 | Settings sidebar | Settings | 232, collapsed 52 under Compact | L1 | Same AppSidebar component as the global sidebar, with a Back row at the top |
 | Header | Non-workspace routes | Height follows content | Same background as the page | Structure in [Header Structure](#header-structure) |
-| Workspace top bar | Workspace | 44 (`workspace.rs:1241`) | L1 | Left: breadcrumbs; center: save status; right: history, share, run (the only Primary) |
+| Workspace top bar | Workspace | 44 | L1 | Breadcrumbs on the left, borderless save status in the center, search, More, Share and Run on the right |
 | Document tab strip | Workspace | 34 (`workspace.rs:834`) | L1 | Tabs scroll horizontally when they overflow, with a fixed More tabs menu at the far right; the active tab always scrolls into view |
-| Left panel | Workspace | 232, 180–420 (`workspace.rs:41-43`) | L1 | Tabs: Files, Outline, Assets, Skills, Library. The Library tab remembers its own width: default 280, range 220–420 |
+| Left panel | Workspace | 232, 180–420 (`workspace.rs:41-43`) | L1 | Tabs: Files, Outline, Assets, Skills, Templates, Library. The Library tab remembers its own width: default 280, range 220–420 |
 | Main area | Workspace | Fills, ≥ 420 | Canvas `surface.canvas`; document reading column on `surface.canvas` | Hosts the canvas or the document; split evenly when split |
-| Right panel | Workspace | 400, 320–640 (`workspace.rs:44-46`) | L1 | Inspector / AI assistant |
+| Right panel | Workspace | 400, 320–640 (`workspace.rs:44-46`) | L1 | Inspector / Assistant tabs without underlines |
 | Status bar | Workspace | 24 (`workspace.rs:1303`) | L1, top edge `border.subtle` | Only global status: running task count, background task entry, connection status; no editable controls; separator ` · ` |
 
 Between panels: Precision separates with 1 px `border.subtle` and `panel_gap` 0; Tactile uses `panel_gap` 8 and `panel_inset` 8 to make panels floating blocks (`library/theme/src/style.rs:43-45`, `:99-101`).
@@ -112,9 +112,8 @@ Each route belongs to one archetype. The archetype decides composition, width, a
 │ Description (optional)                                                                                    │
 │ Filter bar (fixed): [search] [type segmented] [sort]                             [view] [density]         │
 │ ┌───────────────────────┐   ┌ grid / list (virtualized) ──────────────────────┐   ┌─────────────────────┐ │
-│ │ Folder column 216     │   │ Feature row (first screen, unfiltered,          │   │ Details column 300  │ │
-│ │ (assets only)         │   │ sorted by recent)                               │   │ (when selected)     │ │
-│ │                       │   │ Regular grid                                    │   │                     │ │
+│ │ Folder column 216     │   │ Uniform project cards or asset thumbnails       │   │ Details column 300  │ │
+│ │ (assets only)         │   │ Fill the available height                       │   │ (when selected)     │ │
 │ └───────────────────────┘   └─────────────────────────────────────────────────┘   └─────────────────────┘ │
 ```
 
@@ -145,7 +144,7 @@ Each route belongs to one archetype. The archetype decides composition, width, a
 
 ### E Editor
 
-- Document toolbar 40 high, fixed at the top of the document area; body column `reading_width` 720 centered, top padding 40, with blank space of 50% viewport height at the bottom so the last line can scroll to the middle of the viewport.
+- Fix the compact toolbar above the centered `reading_width` column. Compute its height with `document/panel.rs` · `toolbar_height` and inset the editor vertically by `layout.editor_padding_y`.
 - Wide content (tables, images, code blocks) may break out to 960 while staying centered; tables wider than 960 scroll horizontally inside their block.
 - The outline lives in the Outline tab of the left panel, not in a separate column beside the body.
 
@@ -184,7 +183,7 @@ Each route belongs to one archetype. The archetype decides composition, width, a
 ```
 
 - Content column is capped at `layout.dialog_lg` 560 on the first step and `layout.reading_width` 720 on later steps. The first step centers the content column and artwork as a group; later steps are left-aligned at the page inset. The first step centers vertically in the body; later steps start at `page_padding_top` (24 under Short). The step toolbar pads its top and bottom by `space.panel_padding`.
-- The first step uses the page canvas directly, with no `Surface` frame: a left-aligned content column beside an uncropped curated `4:3` studio arch that blends into the page canvas at its edges; under Compact the art recedes behind the content (E3). Later steps keep E0 form content below a fixed 16:9 banner.
+- Welcome occupies the window without a sidebar. Pair the first step with a rounded 4:3 art card. Under Compact the artwork moves behind the content. Later steps place the form below a banner.
 - Each step has exactly one primary action inside the content; `Back` sits in the fixed footer, `Skip` is an Outline button at the top right, and the Welcome step's language dropdown is an Outline control showing the current language. Step count ≤ 4.
 - When the new project is presented as a Dialog `dialog_md`, it also follows "one primary action per step".
 
@@ -196,6 +195,10 @@ Each route belongs to one archetype. The archetype decides composition, width, a
 | `layout.wide_width` | 1080 | Home main column, plugins page |
 | **NEW** `layout.browse_max_width` | 1440 | Grid of the projects and assets browse pages |
 | `layout.dialog_sm` / `md` / `lg` | 360 / 440 / 560 | Dialogs and wizards |
+| `layout.editor_padding_y` / `layout.inspector_padding` | 40 / 16 | Editor top and bottom / Inspector content |
+| `layout.field_group_gap` | 20 | Gap between field groups in reference details |
+| `layout.popover_width` | 320 | Caret picker and reference details |
+| `layout.creative_studio_width` / `layout.template_preview_width` | 460 / 380 | Creative Studio and template overlays |
 | **NEW** `layout.grid_columns` | 12 | Asymmetric splits inside wide columns |
 | **NEW** `layout.grid_gutter` | 24 (Compact 16) | Gutter of the 12-column grid |
 
@@ -232,7 +235,7 @@ Description Body 13/20 text.secondary (≤ 2 lines, max width 640)
 - The count follows the title 8 apart, for example "项目 24" (Projects 24). When filters are active, the count shows "12 / 24".
 - The description is optional; a description shown every time on the same route only needs to be written once, and does not say "Here you can…" ([Copy and Formatting](WRITING.md)).
 - Filters, sorting, and view switching belong to the filter bar, not the header button area.
-- E3 pages (home, welcome) do not use the standard header but their own hero areas; E1 browse pages use the standard header, with personality coming from the feature row or type count strip below it.
+- Home and Welcome use hero areas. Projects uses a title and count above a uniform grid. Assets places the type strip below the header.
 
 ## Toolbars
 
@@ -240,7 +243,7 @@ Description Body 13/20 text.secondary (≤ 2 lines, max width 640)
 | --- | --- | --- | --- |
 | Filter bar FilterBar | 40 / 48 | Below the header, fixed outside the scroll area | Left: SearchField (240–320, stretchable) → type SegmentedControl → other filters (Select); right: sort Select → view switch (icon segmented) → density. Active filters are listed on the second row as Tags with "Clear all". |
 | Selection bar SelectionBar | Same as the filter bar | Replaces the filter bar content | Appears with multi-select: left "N selected" + deselect; right bulk actions, with dangerous actions farthest right ([Common Patterns · Multi-Selection and Bulk Actions](PATTERNS.md#multi-selection-and-bulk-actions)) |
-| Document toolbar | 40 | Fixed at the top of the document area | Arranged in groups with ToolbarSeparator between groups; when width is insufficient, low-priority groups are collected into a More menu starting from the right, and the order is declared in the component |
+| Document toolbar | `space.control_height + font.size_lg` | Fixed above the editor | Keep the filename in the tab and reserve Save for unsaved edits without a conflict. |
 | Floating toolbar FloatingToolbar | 34 | Canvas, media viewer | See [Component Interfaces · FloatingToolbar](COMPONENTS.md#floatingtoolbar) |
 | Workspace top bar | 44 | Top of the workspace | See Shell Regions above |
 
@@ -288,7 +291,7 @@ Browse pages, home, and generation results may break the regular grid, and only 
 
 | Composition | When | Rule |
 | --- | --- | --- |
-| Feature row | Projects page first screen, assets page "Recent generations" | One large card spanning 2 columns and 2 rows + 2 × 2 small cards on the right; the large card uses a large cover and the project name in `SectionTitle` |
+| Feature row | Home, Continue creating | One large cover with up to three smaller projects alongside it. Under Compact use a horizontal scroller. |
 | Cross-column card | Recommended templates | `col_span(2)`; at most one per row |
 | Asymmetric split | Home main column + activity column, detail page 8 + 4, generation result 8 + 4 (large image + variant column) | Primary/secondary ratio is fixed; never 6 + 6 |
 | Horizontally scrolling row | Home "Continue creating" under Compact, template collections | Row height fixed, left and right fade masks hint that it scrolls; the mask color is set with `HorizontalScroller::fade_color(Hsla)` and matches the containing surface, such as `home_background()`; keyboard ←/→ moves within the row |

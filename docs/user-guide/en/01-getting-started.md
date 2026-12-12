@@ -20,11 +20,11 @@ The application enforces a minimum window size of **960 × 700** pixels and defa
 
 ## Launching Openflow and the Welcome Wizard
 
-When you launch Openflow for the first time (before a project has been opened), the **Welcome to Openflow** wizard guides you through three setup steps (`Step 1 of 3` through `Step 3 of 3`). The progress label appears at the top; `Skip` moves past the current step, and `Back` returns to the previous one. The first step shows the welcome content beside a 4:3 studio illustration that blends into the page background; in a narrow window the illustration moves behind the content.
+When you launch Openflow for the first time (before a project has been opened), the **Welcome to Openflow** wizard guides you through three setup steps (`Step 1 of 3` through `Step 3 of 3`). The progress label appears at the top; `Skip` moves past the current step, and `Back` returns to the previous one. The wizard fills the window without the sidebar. A rounded illustration sits beside the first step and moves behind it in a narrow window.
 
 1. **Choose interface language**: Use the language dropdown at the top right; it shows the current language. Choose `System` (follows your OS locale), `English`, or `简体中文`. You can change this later in `Settings`.
 2. **Connect a text model**: Click `Connect a text model…` to configure an AI provider so the Assistant can help write scripts, break down storyboards, and edit nodes. You can click the `Skip` button at the top right to configure models later, or `Continue` once the status shows `A text model is connected.`.
-3. **Start your first project**: On the first or third step, choose `New project…` to create a fresh project folder or `Open folder…` to open an existing Openflow project directory. `Continue last project` on the first step reopens the most recently registered project.
+3. **Start your first project**: On the first or third step, choose `New project…` to create a fresh project folder or `Open folder…` to open an existing Openflow project directory. When a recent project is available, `Continue last project` on the first step reopens the most recently registered project.
 
 ![Openflow First-Run Welcome Wizard](../assets/screenshots/en/welcome-wizard.png)
 
