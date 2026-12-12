@@ -23,11 +23,12 @@ use crate::design::media::cache::{DecodeTier, ThumbnailCache, ThumbnailRequest};
 use crate::design::media::frame::{MediaFit, MediaFrame, MediaItem, MediaSource, MediaState};
 use crate::design::toast::Toast;
 use crate::design::{
-    EmptyState, EmptyStateVariant, Field, HoldToConfirmButton, InlineAlert, MentionAcceptance,
-    MentionPicker, MentionState, ReferenceDetails, ReferenceDetailsEvent, ScrollRegion,
-    SearchField, StatusBadge, StatusTone, Surface, SurfaceVariant, action_button, apply_mention,
-    check_menu_item, diagnostic_message, icon_button, input_style, reference_addresses,
-    reference_at_offset, reference_catalog_for, tab_style, textarea_style, typography,
+    EmptyState, EmptyStateVariant, Field, HoldToConfirmButton, IconButton, InlineAlert,
+    MentionAcceptance, MentionPicker, MentionState, ReferenceDetails, ReferenceDetailsEvent,
+    ScrollRegion, SearchField, StatusBadge, StatusTone, Surface, SurfaceVariant, action_button,
+    apply_mention, check_menu_item, diagnostic_message, icon_button, input_style,
+    reference_addresses, reference_at_offset, reference_catalog_for, tab_style, textarea_style,
+    typography,
 };
 use crate::state::{AppState, ErrorCenter};
 use crate::workspace::pose_studio::PoseStudioPanel;
@@ -2725,14 +2726,13 @@ impl Render for SemanticInspector {
                     .child(row.root().as_str().to_owned()),
                 )
                 .child(
-                    icon_button(
-                        "semantic-inspector-copy-path",
-                        Icon::new(concept(Concept::Copy)),
+                    IconButton::new(
+                        format!("semantic-inspector-copy-path-{}", row.file()),
+                        concept(Concept::Copy),
                         t!("workspace.inspector.copy_path"),
-                        true,
-                        cx,
                     )
                     .xsmall()
+                    .confirming(concept(Concept::Copied))
                     .on_click({
                         let path = row.file().to_owned();
                         move |_, _, cx| {

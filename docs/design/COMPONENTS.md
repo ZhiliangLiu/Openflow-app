@@ -239,9 +239,9 @@ Buttons use Kit `Button` directly (`Button::new(id).primary()` / `.outline()` / 
 | Item | Content |
 | --- | --- |
 | Purpose | Icon-only buttons: toolbars, row-end actions, close |
-| API | `IconButton::new(id, icon: IconName, label: SharedString)`, `.variant(IconButtonVariant::{Ghost, Outline})`, `.selected()`, `.shortcut(&dyn Action)`, `.confirming(IconName)` (icon confirmation mode), `on_click` |
+| API | `IconButton::new(id, icon: IconName, label: SharedString)`, `.variant(IconButtonVariant::{Ghost, Outline})`, `.selected()`, `.shortcut(&dyn Action)`, `.confirming(icon).on_click(handler)`. For async actions, use `.on_click_with_confirmation(icon, handler)` and call `confirmation.confirm(window, cx)` on success. |
 | Tokens | `size_metrics(size).button_height` / `icon`; state overlays per the interaction guidelines |
-| Motion | Icon confirmation: `Icon::transform` scaling + opacity, `motion.fast`, reset after `motion.confirm_hold` |
+| Motion | The confirmation icon swaps with scale and opacity over `motion.fast`. Reduced Motion makes the swap immediate. Each confirmation restarts `motion.confirm_hold`. Unmounting the button cancels its timer. |
 | Replaces | `design.rs:59` `icon_button`, `design.rs:296` `clickable` (deleted; cursor becomes the default arrow), `canvas/panel.rs:1695` `tool_button` |
 
 #### MultiStateButton
