@@ -74,6 +74,44 @@ enum ActivityFilter {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ActivityEmpty {
+    NoActivity,
+    NoMatches,
+}
+
+impl ActivityEmpty {
+    fn from_contents(activity_empty: bool) -> Self {
+        if activity_empty {
+            Self::NoActivity
+        } else {
+            Self::NoMatches
+        }
+    }
+
+    fn icon(self) -> IconName {
+        match self {
+            Self::NoActivity => concept(Concept::Projects),
+            Self::NoMatches => concept(Concept::Copied),
+        }
+    }
+
+    fn title_key(self) -> &'static str {
+        match self {
+            Self::NoActivity => "home.activity.start_empty",
+            Self::NoMatches => "home.activity.attention_empty",
+        }
+    }
+
+    #[cfg(test)]
+    fn offers_start_actions(self) -> bool {
+        match self {
+            Self::NoActivity => true,
+            Self::NoMatches => false,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum RevealState {
     Unseen,
     Priming,
@@ -96,6 +134,7 @@ enum StartBlock {
     EmptyDraft,
 }
 
+#[derive(Clone)]
 struct ActivityEntry {
     id: String,
     title: String,
@@ -113,6 +152,9 @@ struct StartInput {
     models_loading: bool,
     has_model: bool,
 }
+
+#[derive(Clone, Copy)]
+struct QuickStartWidth(Option<Pixels>);
 
 pub struct HomeView {
     app_state: Entity<AppState>,
@@ -980,8 +1022,20 @@ impl Render for HomeView {
         let viewport = window.viewport_size();
         let window_class = WindowClass::from_width(viewport.width);
         let height_class = HeightClass::from_height(viewport.height);
-        let theme = cx.global::<AppTheme>();
-        let layout = theme.style.layout;
+        let compact = window_class == WindowClass::Compact;
+        let (layout, page_gap, inner_gap, home_background) = {
+            let theme = cx.global::<AppTheme>();
+            (
+                theme.style.layout,
+                if compact {
+                    theme.style.space.section_gap
+                } else {
+                    theme.style.layout.section_gap
+                },
+                theme.style.space.section_gap,
+                theme.home_background(),
+            )
+        };
         let padding_x = match window_class {
             WindowClass::Compact => layout.page_padding_x_compact,
             WindowClass::Regular | WindowClass::Wide | WindowClass::Ultra => layout.page_padding_x,
@@ -990,8 +1044,6 @@ impl Render for HomeView {
             HeightClass::Short => layout.page_padding_top_compact,
             HeightClass::Regular => layout.page_padding_top_hero,
         };
-        let gap = layout.section_gap;
-        let compact = window_class == WindowClass::Compact;
         let has_recent = !self.app_state.read(cx).projects().is_empty();
 
         let greeting = self.render_greeting(window, cx);
@@ -1013,52 +1065,45 @@ impl Render for HomeView {
             cx,
         );
 
+        let intro = v_flex()
+            .w_full()
+            .min_w_0()
+            .gap(inner_gap)
+            .child(greeting)
+            .child(composer);
+        let main = v_flex()
+            .w_full()
+            .min_w_0()
+            .gap(page_gap)
+            .child(intro)
+            .child(quick)
+            .children(recent);
+        let page = v_flex()
+            .w_full()
+            .max_w(layout.browse_max_width)
+            .mx_auto()
+            .px(padding_x)
+            .pt(padding_top)
+            .pb(layout.page_padding_bottom)
+            .gap(page_gap);
         let content = if compact {
-            v_flex()
-                .w_full()
-                .max_w(layout.browse_max_width)
-                .mx_auto()
-                .px(padding_x)
-                .pt(padding_top)
-                .pb(layout.page_padding_bottom)
-                .gap(gap)
-                .child(greeting)
-                .child(composer)
-                .child(quick)
-                .children(recent)
-                .child(activity)
+            page.child(main).child(activity)
         } else {
-            v_flex()
-                .w_full()
-                .max_w(layout.browse_max_width)
-                .mx_auto()
-                .px(padding_x)
-                .pt(padding_top)
-                .pb(layout.page_padding_bottom)
-                .gap(gap)
-                .child(
-                    h_flex()
-                        .w_full()
-                        .items_start()
-                        .gap(layout.grid_gutter)
-                        .child(
-                            v_flex()
-                                .flex_1()
-                                .min_w_0()
-                                .gap(gap)
-                                .child(greeting)
-                                .child(composer)
-                                .child(quick),
-                        )
-                        .child(div().w(layout.activity_width).flex_none().child(activity)),
-                )
-                .children(recent)
+            page.child(
+                h_flex()
+                    .w_full()
+                    .items_start()
+                    .gap(layout.grid_gutter)
+                    .child(div().flex_1().min_w_0().child(main))
+                    .child(div().w(layout.activity_width).flex_none().child(activity)),
+            )
         };
 
         div()
             .id("home-page")
             .size_full()
             .min_h_0()
+            .bg(home_background)
             .tab_index(0)
             .tab_stop(false)
             .track_focus(&self.region_focus)
@@ -1115,7 +1160,6 @@ impl HomeView {
         let slot_height = title_line.max(button_height);
         let greeting = greeting_key(crate::snapshot::snapshot_local_now().hour());
         let palette_label = t!("home.command_palette");
-        let composer_focused = self.composer_focused(window, cx);
         h_flex()
             .w_full()
             .min_w_0()
@@ -1125,8 +1169,7 @@ impl HomeView {
                 div().flex_1().min_w_0().child(
                     crate::design::HeroHeader::new("home-hero", t!(greeting))
                         .variant(crate::design::HeroHeaderVariant::Display)
-                        .subtitle(t!("home.subtitle"))
-                        .wash(!composer_focused),
+                        .subtitle(t!("home.subtitle")),
                 ),
             )
             .child(
@@ -1326,6 +1369,7 @@ impl HomeView {
         ];
 
         let field = DropZone::new("home-composer-drop")
+            .frameless()
             .accepts(vec![
                 app::AssetType::Image,
                 app::AssetType::Video,
@@ -1337,6 +1381,20 @@ impl HomeView {
             .on_drop_paths(cx.listener(|this, paths: &[std::path::PathBuf], _, cx| {
                 this.add_attachment_paths(paths.to_vec(), cx);
             }))
+            .w_full()
+            .min_w_0()
+            .p(style.space.panel_padding)
+            .bg(colors.surface.panel)
+            .border(style.border.width)
+            .border_color(if focused {
+                colors.border.focus
+            } else {
+                colors.border.default
+            })
+            .rounded(style.radius.card)
+            .when(focused, |field| {
+                field.shadow(theme.composer_focus_shadow(colors.surface.panel))
+            })
             .child(
                 div()
                     .flex()
@@ -1344,18 +1402,6 @@ impl HomeView {
                     .w_full()
                     .min_w_0()
                     .gap(style.space.control_gap)
-                    .p(style.space.panel_padding)
-                    .bg(colors.surface.panel)
-                    .border(style.border.width)
-                    .border_color(if focused {
-                        colors.border.focus
-                    } else {
-                        colors.border.default
-                    })
-                    .rounded(style.radius.card)
-                    .when(focused, |field| {
-                        field.shadow(theme.composer_focus_shadow(colors.surface.panel))
-                    })
                     .child(
                         Textarea::new(&self.composer)
                             .appearance(false)
@@ -1532,24 +1578,22 @@ impl HomeView {
             .into_any_element()
     }
 
-    fn render_quick_start(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    fn render_quick_start(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.global::<AppTheme>().clone();
         let style = &theme.style;
         let layout = style.layout;
         let size = style.default_size;
-        let viewport = window.viewport_size();
-        let window_class = WindowClass::from_width(viewport.width);
-        let padding_x = match window_class {
-            WindowClass::Compact => layout.page_padding_x_compact,
-            WindowClass::Regular | WindowClass::Wide | WindowClass::Ultra => layout.page_padding_x,
+        let window_class = WindowClass::from_width(window.viewport_size().width);
+        let measured =
+            window.use_keyed_state(ElementId::from("home-quick-start-width"), cx, |_, _| {
+                QuickStartWidth(None)
+            });
+        let available = measured.read(cx).0;
+        let columns = quick_start_columns(window_class, available, layout.reading_width);
+        let gutter = match window_class {
+            WindowClass::Compact => layout.grid_gutter_compact,
+            WindowClass::Regular | WindowClass::Wide | WindowClass::Ultra => layout.grid_gutter,
         };
-        let content = (viewport.width - padding_x * 2.).min(layout.browse_max_width);
-        let usable = if window_class == WindowClass::Compact {
-            content
-        } else {
-            content - layout.activity_width - layout.grid_gutter
-        };
-        let columns = quick_start_columns(window_class, usable, layout.reading_width);
         let min_height =
             style.size_metrics(Size::Medium).button_height * 2. + style.space.panel_padding;
         let templates: [QuickStartTemplate; 4] = [
@@ -1586,10 +1630,33 @@ impl HomeView {
                 Some("home.quickstart.img2vid_prompt"),
             ),
         ];
+        let probe = {
+            let measured_width = available;
+            container_query(move |size, window, cx| {
+                if measured_width != Some(size.width) && measured.read(cx).0 != Some(size.width) {
+                    let width = size.width;
+                    window.defer(cx, move |_, cx| {
+                        measured.update(cx, |state, cx| {
+                            if state.0 != Some(width) {
+                                state.0 = Some(width);
+                                cx.notify();
+                            }
+                        });
+                    });
+                }
+                div()
+            })
+            .absolute()
+            .top_0()
+            .left_0()
+            .w_full()
+            .h_0()
+        };
         v_flex()
+            .relative()
             .w_full()
             .min_w_0()
-            .gap(style.space.control_gap)
+            .gap(style.space.section_gap)
             .child(SectionHeader::new(t!("home.quickstart.title")))
             .child(
                 div()
@@ -1597,12 +1664,15 @@ impl HomeView {
                     .min_w_0()
                     .grid()
                     .grid_cols(columns)
-                    .gap(layout.grid_gutter)
-                    .children(templates.into_iter().enumerate().map(
-                        |(index, (id, title_key, description_key, icon, category, prompt_key))| {
+                    .gap(gutter)
+                    .items_stretch()
+                    .children(templates.into_iter().map(
+                        |(id, title_key, description_key, icon, category, prompt_key)| {
                             let title = t!(title_key).into_owned();
-                            let card = Surface::new()
+                            Surface::new()
                                 .interactive(id)
+                                .w_full()
+                                .min_w_0()
                                 .min_h(min_height)
                                 .gap(style.space.control_gap)
                                 .child(
@@ -1612,13 +1682,13 @@ impl HomeView {
                                 )
                                 .child(
                                     typography(
-                                        div().w_full().min_w_0(),
+                                        div().w_full().min_w_0().truncate(),
                                         TypographyRole::Control,
                                         size,
                                         cx,
                                     )
                                     .font_weight(FontWeight::MEDIUM)
-                                    .child(title.clone()),
+                                    .child(title),
                                 )
                                 .child(
                                     typography(
@@ -1637,15 +1707,11 @@ impl HomeView {
                                         }
                                         None => this.open_new_project(None, window, cx),
                                     },
-                                ));
-                            if index == 0 {
-                                div().col_span(2).min_w_0().child(card).into_any_element()
-                            } else {
-                                card.into_any_element()
-                            }
+                                ))
                         },
                     )),
             )
+            .child(probe)
             .into_any_element()
     }
 
@@ -1665,6 +1731,7 @@ impl HomeView {
         let body = if window_class == WindowClass::Compact {
             HorizontalScroller::new("home-continue-compact")
                 .item_width(layout.reading_width / 3.0)
+                .fade_color(theme.home_background())
                 .children(projects.iter().map(|project| {
                     self.project_card(project, current.as_deref(), false, window, cx)
                 }))
@@ -1699,7 +1766,7 @@ impl HomeView {
         v_flex()
             .w_full()
             .min_w_0()
-            .gap(layout.section_gap)
+            .gap(theme.style.space.section_gap)
             .child(
                 SectionHeader::new(t!("home.recent.title")).trailing(
                     action_button("home-all-projects", true, cx)
@@ -1881,10 +1948,17 @@ impl HomeView {
 
     fn render_activity_column(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.global::<AppTheme>();
+        let window_class = WindowClass::from_width(window.viewport_size().width);
+        let gap = match window_class {
+            WindowClass::Compact => theme.style.space.section_gap,
+            WindowClass::Regular | WindowClass::Wide | WindowClass::Ultra => {
+                theme.style.layout.section_gap
+            }
+        };
         v_flex()
             .w_full()
             .min_w_0()
-            .gap(theme.style.layout.section_gap)
+            .gap(gap)
             .children(self.render_checklist(cx))
             .children(self.render_tasks(window, cx))
             .child(self.render_activity(window, cx))
@@ -2018,71 +2092,91 @@ impl HomeView {
         let size = style.default_size;
         let active = window.is_window_active();
         Some(
-            v_flex()
+            div()
+                .id("home-tasks-panel")
+                .test_support()
                 .w_full()
                 .min_w_0()
-                .gap(style.space.control_gap)
-                .child(SectionHeader::new(t!("home.tasks.title")))
-                .children(tasks.into_iter().map(|task| {
-                    let id = task.id().clone();
-                    let stage = task_stage(&task);
-                    let tone = task_tone(task.state());
-                    let percent = task.progress().and_then(progress_percent);
-                    let requesting_cancel = task.cancellation_requested();
-                    let cancel_label = if requesting_cancel {
-                        t!("home.tasks.cancel_requested").into_owned()
-                    } else {
-                        t!("shell.action.cancel").into_owned()
-                    };
-                    let cancel_id = id.clone();
-                    Row::new(SharedString::from(format!("home-task-{id}")))
-                        .leading(StatusDot::new(tone))
-                        .label(stage)
-                        .trailing(
-                            h_flex()
-                                .items_center()
-                                .gap_2()
-                                .when_some(percent.filter(|_| active), |trailing, percent| {
-                                    trailing.child(
-                                        Progress::new(SharedString::from(format!(
-                                            "home-task-progress-{id}"
-                                        )))
-                                        .small()
-                                        .loading(false)
-                                        .value(percent)
-                                        .w(style.size_metrics(Size::Medium).button_height * 2.),
-                                    )
-                                })
-                                .when_some(percent, |trailing, percent| {
-                                    trailing.child(
-                                        typography(div(), TypographyRole::Metadata, size, cx)
-                                            .text_color(theme.colors.text.muted)
-                                            .child(format::percentage(percent as u32)),
-                                    )
-                                })
-                                .child(
-                                    IconButton::new(
-                                        ElementId::Name(format!("home-task-cancel-{id}").into()),
-                                        concept(Concept::Close),
-                                        cancel_label,
-                                    )
-                                    .with_size(Size::XSmall)
-                                    .disabled(requesting_cancel)
-                                    .on_click(cx.listener(
-                                        move |this, _, _, cx| {
-                                            this.cancel_task(cancel_id.clone(), cx);
-                                        },
-                                    )),
-                                ),
-                        )
-                }))
+                .child(
+                    Surface::new()
+                        .w_full()
+                        .min_w_0()
+                        .gap(style.space.control_gap)
+                        .child(SectionHeader::new(t!("home.tasks.title")))
+                        .children(tasks.into_iter().map(|task| {
+                            let id = task.id().clone();
+                            let stage = task_stage(&task);
+                            let tone = task_tone(task.state());
+                            let percent = task.progress().and_then(progress_percent);
+                            let requesting_cancel = task.cancellation_requested();
+                            let cancel_label = if requesting_cancel {
+                                t!("home.tasks.cancel_requested").into_owned()
+                            } else {
+                                t!("shell.action.cancel").into_owned()
+                            };
+                            let cancel_id = id.clone();
+                            Row::new(SharedString::from(format!("home-task-{id}")))
+                                .leading(StatusDot::new(tone))
+                                .label(stage)
+                                .trailing(
+                                    h_flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .when_some(
+                                            percent.filter(|_| active),
+                                            |trailing, percent| {
+                                                trailing.child(
+                                                    Progress::new(SharedString::from(format!(
+                                                        "home-task-progress-{id}"
+                                                    )))
+                                                    .small()
+                                                    .loading(false)
+                                                    .value(percent)
+                                                    .w(style
+                                                        .size_metrics(Size::Medium)
+                                                        .button_height
+                                                        * 2.),
+                                                )
+                                            },
+                                        )
+                                        .when_some(percent, |trailing, percent| {
+                                            trailing.child(
+                                                typography(
+                                                    div(),
+                                                    TypographyRole::Metadata,
+                                                    size,
+                                                    cx,
+                                                )
+                                                .text_color(theme.colors.text.muted)
+                                                .child(format::percentage(percent as u32)),
+                                            )
+                                        })
+                                        .child(
+                                            IconButton::new(
+                                                ElementId::Name(
+                                                    format!("home-task-cancel-{id}").into(),
+                                                ),
+                                                concept(Concept::Close),
+                                                cancel_label,
+                                            )
+                                            .with_size(Size::XSmall)
+                                            .disabled(requesting_cancel)
+                                            .on_click(
+                                                cx.listener(move |this, _, _, cx| {
+                                                    this.cancel_task(cancel_id.clone(), cx);
+                                                }),
+                                            ),
+                                        ),
+                                )
+                        }))
+                        .into_any_element(),
+                )
                 .into_any_element(),
         )
     }
 
     fn render_activity(&self, _window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let needs_attention_only = self.activity_filter == ActivityFilter::NeedsAttention;
-        let (entries, genuinely_empty) = {
+        let entries = {
             let state = self.app_state.read(cx);
             let approvals = state.approvals().iter().map(|approval| ActivityEntry {
                 id: format!("home-approval-{}", approval.id()),
@@ -2102,17 +2196,13 @@ impl HomeView {
                 needs_attention: true,
             });
             let tasks = state.tasks().iter().rev().filter_map(task_activity);
-            let entries = approvals
-                .chain(questions)
-                .chain(tasks)
-                .filter(|entry| !needs_attention_only || entry.needs_attention)
-                .take(ACTIVITY_LIMIT)
-                .collect::<Vec<_>>();
-            let empty = state.tasks().is_empty()
-                && state.approvals().is_empty()
-                && state.questions().is_empty();
-            (entries, empty)
+            approvals.chain(questions).chain(tasks).collect::<Vec<_>>()
         };
+        let all_empty = entries.is_empty();
+        let entries = filter_activity(entries, self.activity_filter);
+        let empty_kind = entries
+            .is_empty()
+            .then(|| ActivityEmpty::from_contents(all_empty));
         let theme = cx.global::<AppTheme>().clone();
         let style = &theme.style;
         let size = style.default_size;
@@ -2133,66 +2223,93 @@ impl HomeView {
                 this.activity_filter = *filter;
                 cx.notify();
             }));
-        v_flex()
+        let header = v_flex()
             .w_full()
             .min_w_0()
             .gap(style.space.control_gap)
-            .child(SectionHeader::new(t!("home.activity.title")).trailing(filter))
-            .when(entries.is_empty(), |column| {
-                let (icon, title) = if genuinely_empty {
-                    (concept(Concept::Projects), t!("home.activity.start_empty"))
-                } else {
-                    (
-                        concept(Concept::Copied),
-                        t!("home.activity.attention_empty"),
-                    )
-                };
-                let actions = h_flex()
-                    .gap_2()
-                    .flex_wrap()
-                    .child(
-                        action_button("home-empty-new-project", true, cx)
-                            .ghost()
-                            .label(t!("home.composer.new_project"))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.open_new_project(None, window, cx);
-                            })),
-                    )
-                    .child(
-                        action_button("home-empty-open-folder", true, cx)
-                            .ghost()
-                            .label(t!("home.activity.open_folder"))
-                            .on_click(cx.listener({
-                                let app_state = self.app_state.clone();
-                                move |_, _, _, cx| {
-                                    pick_and_open_project(&app_state, cx);
-                                }
-                            })),
-                    );
-                let empty = EmptyState::new("home-activity-empty", Icon::new(icon), title)
-                    .variant(EmptyStateVariant::Inline);
-                column.child(if genuinely_empty {
-                    empty.action(actions)
-                } else {
-                    empty
-                })
-            })
-            .children(entries.into_iter().map(|entry| {
-                Row::new(SharedString::from(entry.id))
-                    .leading(StatusDot::new(entry.tone))
-                    .label(entry.title)
-                    .trailing(
-                        typography(
-                            div().min_w_0().truncate(),
-                            TypographyRole::Caption,
-                            size,
-                            cx,
+            .child(SectionHeader::new(t!("home.activity.title")))
+            .child(h_flex().w_full().min_w_0().child(filter));
+        let body = if let Some(empty) = empty_kind {
+            let empty_state = EmptyState::new(
+                "home-activity-empty",
+                Icon::new(empty.icon()),
+                t!(empty.title_key()),
+            )
+            .variant(EmptyStateVariant::Inline);
+            match empty {
+                ActivityEmpty::NoActivity => {
+                    let actions = h_flex()
+                        .gap_2()
+                        .flex_wrap()
+                        .child(
+                            action_button("home-empty-new-project", true, cx)
+                                .ghost()
+                                .label(t!("home.composer.new_project"))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_new_project(None, window, cx);
+                                })),
                         )
-                        .text_color(theme.colors.text.muted)
-                        .child(entry.detail),
+                        .child(
+                            action_button("home-empty-open-folder", true, cx)
+                                .ghost()
+                                .label(t!("home.activity.open_folder"))
+                                .on_click(cx.listener({
+                                    let app_state = self.app_state.clone();
+                                    move |_, _, _, cx| {
+                                        pick_and_open_project(&app_state, cx);
+                                    }
+                                })),
+                        );
+                    empty_state.action(actions).into_any_element()
+                }
+                ActivityEmpty::NoMatches => empty_state
+                    .action(
+                        action_button("home-activity-clear-filter", true, cx)
+                            .ghost()
+                            .label(t!("projects.filter.clear"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.activity_filter = ActivityFilter::All;
+                                cx.notify();
+                            })),
                     )
-                    .region_focused(false)
-            }))
+                    .into_any_element(),
+            }
+        } else {
+            v_flex()
+                .w_full()
+                .min_w_0()
+                .gap(style.space.control_gap)
+                .children(entries.into_iter().map(|entry| {
+                    Row::new(SharedString::from(entry.id))
+                        .leading(StatusDot::new(entry.tone))
+                        .label(entry.title)
+                        .trailing(
+                            typography(
+                                div().min_w_0().truncate(),
+                                TypographyRole::Caption,
+                                size,
+                                cx,
+                            )
+                            .text_color(theme.colors.text.muted)
+                            .child(entry.detail),
+                        )
+                        .region_focused(false)
+                }))
+                .into_any_element()
+        };
+        div()
+            .id("home-activity-panel")
+            .test_support()
+            .w_full()
+            .min_w_0()
+            .child(
+                Surface::new()
+                    .w_full()
+                    .min_w_0()
+                    .gap(style.space.section_gap)
+                    .child(header)
+                    .child(body),
+            )
             .into_any_element()
     }
 }
@@ -2490,18 +2607,29 @@ fn greeting_key(hour: u32) -> &'static str {
     }
 }
 
-fn quick_start_columns(window_class: WindowClass, usable: Pixels, reading: Pixels) -> u16 {
-    match window_class {
-        WindowClass::Compact => 2,
-        WindowClass::Regular => 3,
-        WindowClass::Wide | WindowClass::Ultra => {
-            if usable >= reading {
-                5
-            } else {
-                3
-            }
-        }
+fn quick_start_columns(
+    window_class: WindowClass,
+    available: Option<Pixels>,
+    reading: Pixels,
+) -> u16 {
+    if window_class == WindowClass::Compact {
+        return 2;
     }
+    match available {
+        Some(width) if width >= reading => 4,
+        Some(_) | None => 2,
+    }
+}
+
+fn filter_activity(entries: Vec<ActivityEntry>, filter: ActivityFilter) -> Vec<ActivityEntry> {
+    entries
+        .into_iter()
+        .filter(|entry| match filter {
+            ActivityFilter::All => true,
+            ActivityFilter::NeedsAttention => entry.needs_attention,
+        })
+        .take(ACTIVITY_LIMIT)
+        .collect()
 }
 
 fn start_block_reason(input: &StartInput) -> Option<StartBlock> {
@@ -2702,16 +2830,19 @@ mod tests {
 
     use app::test_support::TestAppHarness;
     use gpui_kit::test::TestWindowExt as _;
-    use gpui_kit::{AppContext as _, Role, TestAppContext};
-    use theme::{ThemePreference, ThemeRegistry};
+    use gpui_kit::{AppContext as _, Role, TestAppContext, px, size};
+    use theme::{AppTheme, AppearanceMode, StyleTheme, ThemePreference, ThemeRegistry};
 
     use super::{
-        ATTACHMENT_LIMIT_CODE, HomeView, MAX_ATTACHMENTS, MIN_PREVIZ_PREVIEW_HEIGHT, PreviewRatio,
-        PrevizHomeView, RevealStart, StartBlock, StartInput, attachment_rejection,
-        checklist_visible, generation_milestone_available, greeting_key, preview_size,
-        previz_preview_overhead, reveal_cancelled, reveal_start, start_block_reason,
-        task_needs_attention,
+        ACTIVITY_LIMIT, ATTACHMENT_LIMIT_CODE, ActivityEmpty, ActivityEntry, ActivityFilter,
+        HomeView, MAX_ATTACHMENTS, MIN_PREVIZ_PREVIEW_HEIGHT, PreviewRatio, PrevizHomeView,
+        RevealStart, StartBlock, StartInput, attachment_rejection, checklist_visible,
+        filter_activity, generation_milestone_available, greeting_key, preview_size,
+        previz_preview_overhead, quick_start_columns, reveal_cancelled, reveal_start,
+        start_block_reason, task_needs_attention,
     };
+    use crate::design::StatusTone;
+    use crate::layout::WindowClass;
     use crate::state::{AppState, UiPreferences};
 
     fn install_theme(cx: &mut gpui_kit::App) {
@@ -2758,6 +2889,30 @@ mod tests {
         }
     }
 
+    fn open_home(
+        cx: &mut TestAppContext,
+        harness: &TestAppHarness,
+        width: Pixels,
+        height: Pixels,
+    ) -> (gpui_kit::Entity<HomeView>, gpui_kit::VisualTestContext) {
+        let handle = harness.handle();
+        let (view, window) = cx.add_window_view(|window, cx| {
+            let app_state = cx.new(|cx| AppState::new(handle.clone(), cx));
+            let prefs = cx.new(|cx| UiPreferences::new(handle.clone(), None, cx));
+            HomeView::new(app_state, prefs, window, cx)
+        });
+        window.simulate_resize(size(width, height));
+        window.update(|window, cx| window.render_frame(cx));
+        (view, window)
+    }
+
+    fn assert_close(actual: Pixels, expected: Pixels, label: &str) {
+        assert!(
+            (f32::from(actual) - f32::from(expected)).abs() <= 1.,
+            "{label}: expected {expected:?}, got {actual:?}"
+        );
+    }
+
     #[test]
     fn greeting_follows_local_hour_buckets() {
         assert_eq!(greeting_key(0), "home.greeting.morning");
@@ -2766,6 +2921,80 @@ mod tests {
         assert_eq!(greeting_key(17), "home.greeting.afternoon");
         assert_eq!(greeting_key(18), "home.greeting.evening");
         assert_eq!(greeting_key(23), "home.greeting.evening");
+    }
+
+    #[test]
+    fn quick_start_switches_to_four_columns_at_reading_width() {
+        let reading = px(720.);
+        assert_eq!(
+            quick_start_columns(WindowClass::Regular, Some(reading), reading),
+            4
+        );
+        assert_eq!(
+            quick_start_columns(WindowClass::Regular, Some(reading - px(1.)), reading),
+            2
+        );
+        assert_eq!(
+            quick_start_columns(WindowClass::Wide, Some(reading), reading),
+            4
+        );
+        assert_eq!(quick_start_columns(WindowClass::Regular, None, reading), 2);
+        assert_eq!(
+            quick_start_columns(WindowClass::Compact, Some(px(1440.)), reading),
+            2
+        );
+    }
+
+    #[test]
+    fn activity_empty_kind_keeps_no_activity_and_no_matches_distinct() {
+        let start = ActivityEmpty::from_contents(true);
+        let filtered = ActivityEmpty::from_contents(false);
+        assert_eq!(start, ActivityEmpty::NoActivity);
+        assert_eq!(filtered, ActivityEmpty::NoMatches);
+        assert_ne!(start.title_key(), filtered.title_key());
+        assert!(start.offers_start_actions());
+        assert!(!filtered.offers_start_actions());
+    }
+
+    #[test]
+    fn activity_filter_keeps_attention_entries_and_caps_the_list() {
+        fn entry(id: &str, needs_attention: bool) -> ActivityEntry {
+            ActivityEntry {
+                id: id.to_owned(),
+                title: id.to_owned(),
+                detail: String::new(),
+                tone: StatusTone::Neutral,
+                needs_attention,
+            }
+        }
+
+        let all = filter_activity(
+            vec![
+                entry("home-activity-ok", false),
+                entry("home-activity-attention", true),
+            ],
+            ActivityFilter::All,
+        );
+        assert_eq!(all.len(), 2);
+        let attention = filter_activity(
+            vec![
+                entry("home-activity-ok", false),
+                entry("home-activity-attention", true),
+            ],
+            ActivityFilter::NeedsAttention,
+        );
+        assert_eq!(attention.len(), 1);
+        assert_eq!(
+            attention.first().map(|entry| entry.id.as_str()),
+            Some("home-activity-attention")
+        );
+        let capped = (0..ACTIVITY_LIMIT + 4)
+            .map(|index| entry(&format!("home-activity-{index}"), true))
+            .collect();
+        assert_eq!(
+            filter_activity(capped, ActivityFilter::All).len(),
+            ACTIVITY_LIMIT
+        );
     }
 
     #[test]
@@ -2888,6 +3117,175 @@ mod tests {
             attachment_rejection(0, true),
             Some("home.composer.attach_project_required")
         );
+    }
+
+    #[gpui_kit::test]
+    fn home_activity_panel_fits_every_builtin_theme_in_english(cx: &mut TestAppContext) {
+        let _locale = crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime");
+        let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+        cx.update(install_theme);
+        let (_view, mut window) = open_home(cx, &harness, px(1280.), px(800.));
+        let registry = ThemeRegistry::with_builtins();
+        let palettes = registry
+            .palettes()
+            .map(|palette| palette.id.clone())
+            .collect::<Vec<_>>();
+        for palette in palettes {
+            for appearance in [AppearanceMode::Light, AppearanceMode::Dark] {
+                for style in [StyleTheme::Precision, StyleTheme::Tactile] {
+                    let mut preference = ThemePreference::default();
+                    preference.palette = palette.clone();
+                    preference.appearance = appearance;
+                    preference.style = style;
+                    let theme = registry.resolve(&preference, None);
+                    let activity_width = theme.style.layout.activity_width;
+                    let page_padding = theme.style.layout.page_padding_x;
+                    cx.update(|cx| theme::install(theme, cx));
+                    window.update(|window, cx| {
+                        window.render_frame(cx);
+                        let panel = window.find("home-activity-panel").bounds();
+                        assert_close(panel.size.width, activity_width, "activity panel width");
+                        assert_close(
+                            panel.right(),
+                            px(1280.) - page_padding,
+                            "activity panel right edge",
+                        );
+                        let filter = window.find("home-activity-filter-attention").bounds();
+                        assert!(filter.left() >= panel.left());
+                        assert!(filter.right() <= panel.right());
+                        assert!(filter.top() > panel.top());
+                        let empty = window.find("home-activity-empty").bounds();
+                        assert!(empty.left() >= panel.left());
+                        assert!(empty.right() <= panel.right());
+                        for action in ["home-empty-new-project", "home-empty-open-folder"] {
+                            let bounds = window.find(action).bounds();
+                            assert!(bounds.left() >= panel.left());
+                            assert!(bounds.right() <= panel.right());
+                        }
+                    });
+                }
+            }
+        }
+        cx.update(|cx| {
+            theme::install(
+                ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None),
+                cx,
+            );
+        });
+        window.simulate_resize(size(px(1610.), px(1224.)));
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            let panel = window.find("home-activity-panel").bounds();
+            let layout = cx.global::<AppTheme>().style.layout;
+            let page_width = (px(1610.) - layout.page_padding_x * 2.).min(layout.browse_max_width);
+            let page_left = (px(1610.) - page_width) / 2.;
+            assert_close(panel.size.width, layout.activity_width, "wide panel width");
+            assert_close(
+                panel.right(),
+                page_left + page_width,
+                "wide panel right edge",
+            );
+        });
+        window.simulate_resize(size(px(960.), px(700.)));
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            let panel = window.find("home-activity-panel").bounds();
+            let layout = cx.global::<AppTheme>().style.layout;
+            assert_close(
+                panel.left(),
+                layout.page_padding_x_compact,
+                "compact activity panel left",
+            );
+            assert_close(
+                panel.right(),
+                px(960.) - layout.page_padding_x_compact,
+                "compact activity panel right",
+            );
+        });
+        runtime.block_on(harness.shutdown()).expect("test shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn home_activity_empty_state_offers_start_actions(cx: &mut TestAppContext) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime");
+        let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+        cx.update(install_theme);
+        let (_view, mut window) = open_home(cx, &harness, px(1280.), px(800.));
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("home-activity-empty").is_some());
+            assert!(window.try_find("home-tasks-panel").is_none());
+            assert!(window.try_find("home-empty-new-project").is_some());
+            assert!(window.try_find("home-empty-open-folder").is_some());
+            assert!(window.try_find("home-activity-clear-filter").is_none());
+        });
+        runtime.block_on(harness.shutdown()).expect("test shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn home_activity_populated_and_filtered_empty_states(cx: &mut TestAppContext) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime");
+        let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+        harness.seed_snapshot_completed_activity();
+        cx.update(install_theme);
+        let (_view, mut window) = open_home(cx, &harness, px(1280.), px(800.));
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("home-activity-empty").is_none());
+            assert!(window.try_find("home-tasks-panel").is_none());
+        });
+        window.update(|window, cx| {
+            window.click("home-activity-filter-attention", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("home-activity-empty").is_some());
+            assert!(window.try_find("home-activity-clear-filter").is_some());
+            assert!(window.try_find("home-empty-new-project").is_none());
+        });
+        window.update(|window, cx| {
+            window.click("home-activity-clear-filter", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("home-activity-empty").is_none());
+        });
+        runtime.block_on(harness.shutdown()).expect("test shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn home_task_queue_groups_with_the_activity_column(cx: &mut TestAppContext) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime");
+        let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+        harness.seed_snapshot_tasks();
+        cx.update(install_theme);
+        let (_view, mut window) = open_home(cx, &harness, px(1280.), px(800.));
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            let layout = cx.global::<AppTheme>().style.layout;
+            let tasks = window.find("home-tasks-panel").bounds();
+            let activity = window.find("home-activity-panel").bounds();
+            assert_close(tasks.size.width, layout.activity_width, "task queue width");
+            assert_close(
+                activity.size.width,
+                layout.activity_width,
+                "activity panel width",
+            );
+            assert!(tasks.bottom() <= activity.top());
+            window.click("home-activity-filter-attention", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("home-activity-empty").is_none());
+        });
+        runtime.block_on(harness.shutdown()).expect("test shutdown");
     }
 
     #[gpui_kit::test]
