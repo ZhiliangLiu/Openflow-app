@@ -3307,17 +3307,14 @@ impl SemanticCanvasPanel {
                 return div().into_any_element();
             };
             let card = panel.upgrade().and_then(|panel| {
-                panel
-                    .read_with(cx, |panel, cx| {
-                        let card = panel.projection.card(&node_id).cloned()?;
-                        let generating = card
-                            .address()
-                            .and_then(|address| SymbolId::parse(address).ok())
-                            .is_some_and(|symbol| {
-                                panel.run_bar.read(cx).node_is_generating(&symbol)
-                            });
-                        Some((card, generating))
-                    })
+                panel.read_with(cx, |panel, cx| {
+                    let card = panel.projection.card(&node_id).cloned()?;
+                    let generating = card
+                        .address()
+                        .and_then(|address| SymbolId::parse(address).ok())
+                        .is_some_and(|symbol| panel.run_bar.read(cx).node_is_generating(&symbol));
+                    Some((card, generating))
+                })
             });
             let Some((card, generating)) = card else {
                 return div().into_any_element();
