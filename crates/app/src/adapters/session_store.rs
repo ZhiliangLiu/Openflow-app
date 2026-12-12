@@ -14,6 +14,8 @@ use workspace::{
 use crate::PortFuture;
 
 const SESSION_ROOT: &str = ".openflow/sessions";
+const BUSY_RETRY_LIMIT: usize = 12;
+const BUSY_RETRY_DELAY: std::time::Duration = std::time::Duration::from_millis(20);
 
 pub(crate) struct WorkspaceSessionStore {
     workspace: Workspace,
@@ -28,12 +30,9 @@ impl WorkspaceSessionStore {
         }
     }
 
-    async fn ensure_directory(&self) -> Result<(), AgentError> {
-        let path = WorkspacePath::parse(SESSION_ROOT).map_err(|_| AgentError::SessionStoreIo)?;
-        self.workspace
-            .create_directory(&path)
-            .await
-            .map_err(session_error)
+    async fn ensure_directory(&self) -> Result<(), WorkspaceError> {
+        let path = WorkspacePath::parse(SESSION_ROOT).map_err(|_| WorkspaceError::InvalidPath)?;
+        self.workspace.create_directory(&path).await
     }
 
     fn session_path(&self, file: &SessionFile) -> Result<WorkspacePath, AgentError> {
@@ -139,18 +138,32 @@ impl SessionStore for WorkspaceSessionStore {
                 return Err(AgentError::SessionNotFound);
             }
             let path = self.session_path(&file)?;
-            self.ensure_directory().await?;
-            let revision = self
-                .workspace
-                .write_with_options(
-                    &path,
-                    &bytes,
-                    WriteMode::CreateNew,
-                    WriteOptions::default().owner_only(),
-                )
-                .await
-                .map_err(session_error)?;
-            Ok(SessionRevision::from_host(revision.as_str()))
+            let mut attempts = 0;
+            loop {
+                let outcome = match self.ensure_directory().await {
+                    Ok(()) => {
+                        self.workspace
+                            .write_with_options(
+                                &path,
+                                &bytes,
+                                WriteMode::CreateNew,
+                                WriteOptions::default().owner_only(),
+                            )
+                            .await
+                    }
+                    Err(error) => Err(error),
+                };
+                match outcome {
+                    Ok(revision) => {
+                        return Ok(SessionRevision::from_host(revision.as_str()));
+                    }
+                    Err(WorkspaceError::Busy) if attempts < BUSY_RETRY_LIMIT => {
+                        attempts += 1;
+                        tokio::time::sleep(BUSY_RETRY_DELAY).await;
+                    }
+                    Err(error) => return Err(session_error(error)),
+                }
+            }
         })
     }
 
@@ -166,31 +179,41 @@ impl SessionStore for WorkspaceSessionStore {
                 return Err(AgentError::SessionNotFound);
             }
             let path = self.session_path(&file)?;
-            let content = self
-                .workspace
-                .read(&path, &CancellationToken::new())
-                .await
-                .map_err(session_error)?;
-            let entry_key = content.entry_key().clone();
-            let (_, current) = content.into_parts();
-            if current.as_str() != expected.as_str() {
-                return Err(AgentError::SessionWriteConflict);
+            let mut attempts = 0;
+            loop {
+                let outcome = match self.workspace.read(&path, &CancellationToken::new()).await {
+                    Ok(content) => {
+                        let entry_key = content.entry_key().clone();
+                        let (_, current) = content.into_parts();
+                        if current.as_str() != expected.as_str() {
+                            return Err(AgentError::SessionWriteConflict);
+                        }
+                        self.workspace
+                            .write_with_options(
+                                &path,
+                                &bytes,
+                                WriteMode::Overwrite {
+                                    expected: Some(current),
+                                },
+                                WriteOptions::default()
+                                    .owner_only()
+                                    .with_expected_entry(entry_key),
+                            )
+                            .await
+                    }
+                    Err(error) => Err(error),
+                };
+                match outcome {
+                    Ok(revision) => {
+                        return Ok(SessionRevision::from_host(revision.as_str()));
+                    }
+                    Err(WorkspaceError::Busy) if attempts < BUSY_RETRY_LIMIT => {
+                        attempts += 1;
+                        tokio::time::sleep(BUSY_RETRY_DELAY).await;
+                    }
+                    Err(error) => return Err(session_error(error)),
+                }
             }
-            let revision = self
-                .workspace
-                .write_with_options(
-                    &path,
-                    &bytes,
-                    WriteMode::Overwrite {
-                        expected: Some(current),
-                    },
-                    WriteOptions::default()
-                        .owner_only()
-                        .with_expected_entry(entry_key),
-                )
-                .await
-                .map_err(session_error)?;
-            Ok(SessionRevision::from_host(revision.as_str()))
         })
     }
 }
