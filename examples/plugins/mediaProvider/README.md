@@ -15,7 +15,9 @@ A `media-provider-plugin` that implements `bind`, `generate`, `resume`, `cancel`
 
 ## Build and package
 
-Prerequisites: Rust 1.85 or newer with the `wasm32-unknown-unknown` target, `wasm-tools` from the 1.254 release line, and Info-ZIP `zip`.
+Prerequisites: Rust 1.85 or newer with the `wasm32-unknown-unknown` target, `wasm-tools` from the 1.254 release line, and Info-ZIP `zip` or Python 3 with the standard `zipfile` module.
+
+`cargo generate-lockfile` creates the `Cargo.lock` that `--locked` requires. Run it once before the first `--locked` build when the example has no lock file; `--locked` fails until the file exists.
 
 ```sh
 rustup target add wasm32-unknown-unknown
@@ -35,7 +37,26 @@ cd ..
 unzip -l example-media-provider.ofplugin
 ```
 
-The package is `example-media-provider.ofplugin` in this directory.
+The package is `example-media-provider.ofplugin` in this directory. It contains exactly `plugin.toml`, `plugin.wasm`, `i18n/en.json`, and `i18n/zh-CN.json`.
+
+On a host without `zip`, run the commands above through `cp -R i18n dist/`, then create the archive with Python:
+
+```sh
+cd dist
+rm -f ../example-media-provider.ofplugin
+python3 - <<'PY'
+import zipfile
+
+entries = ["plugin.toml", "plugin.wasm", "i18n/en.json", "i18n/zh-CN.json"]
+with zipfile.ZipFile("../example-media-provider.ofplugin", "w", zipfile.ZIP_DEFLATED) as archive:
+    for entry in entries:
+        archive.write(entry, entry)
+PY
+cd ..
+python3 -m zipfile -l example-media-provider.ofplugin
+```
+
+The Python archive contains only the listed entries, has no directory entries, and uses Deflated entries.
 
 ## Install and run
 

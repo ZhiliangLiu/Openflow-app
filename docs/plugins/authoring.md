@@ -28,7 +28,7 @@ Inside the sandbox a plugin has no filesystem, no clock, no threads, no randomne
 | Rust target | `wasm32-unknown-unknown` |
 | `wit-bindgen` | `=0.60.0` |
 | `wasm-tools` | A release from the 1.254 line, which is built on `wit-component` 0.254 |
-| `zip` | Info-ZIP `zip` 3.0 or a compatible implementation with `-X`, `-D`, `-9`, and `-r` |
+| `zip` or Python | Info-ZIP `zip` 3.0 or a compatible implementation with `-X`, `-D`, `-9`, and `-r`, or Python 3 with the standard `zipfile` module |
 
 The host compiles components with Wasmtime 48.0.11 and parses WIT with `wit-component` and `wit-parser` pinned to `=0.254.2` in the workspace `Cargo.toml`. `wit-bindgen` 0.60.0 is built on `wit-parser` and `wit-component` 0.254, so guest bindings and host type checking use the same wasm-tools line. `wit-bindgen` 0.57.1 is built on 0.247 and 0.61 on 0.258; those are different lines and are not the tested pairing. Confirm the resolved line with:
 
@@ -367,7 +367,7 @@ The event JSON has the form `{"revision":1,"id":"settings.save","kind":"click","
 
 ### Node Actions
 
-`invoke(action-id, input)` runs one declared node action. `input.node` is a lease for the selected node and `input.media-type` is its media type. The lease is only valid for this invocation. The host calls `invoke` only when the action id is declared in the manifest and lists that media type, and only for a single selected node.
+`invoke(action-id, input)` runs one declared node action. `input.node` is a lease for the selected node and `input.media-type` is its media type. The lease is only valid for this invocation. The host calls `invoke` only when the action id is declared in the manifest, the plugin has the approved `node_read` permission, and the action lists that node's media type; only a single selected node is supported.
 
 | Host call | Requirement |
 | --- | --- |
@@ -382,7 +382,7 @@ A status with `cancellable = true` shows a cancel button on the node card. Cance
 | Export | Contract |
 | --- | --- |
 | `bind(binding) -> result<catalog, failure>` | Called for one provider instance. `binding.provider-id` must equal the declared contribution id. `settings-json` is supplied by the host binding. Returns a descriptor, model schemas, and legacy mappings. |
-| `generate(request) -> result<submission, failure>` | Starts one generation. Return `submission::pending(task-data)` with a `remote-id` and opaque `extra-json`, or `submission::completed(artifacts)` when the result is already available. |
+| `generate(request) -> result<submission, failure>` | Starts one generation. Return `submission::pending(task-data)` with an optional `remote-id` and opaque `extra-json`, or `submission::completed(artifacts)` when the result is already available. |
 | `resume(task) -> result<poll, failure>` | Polls one task. Return `poll::waiting(progress)` with an optional progress value in `0.0..=1.0`, `poll::completed(artifacts)`, `poll::failed`, or `poll::cancelled`. `task.extra-json` is the value returned to the host by `generate`. |
 | `cancel(task) -> result<cancel-outcome, failure>` | Returns `cancelled`, `already-finished`, `unsupported`, or `unconfirmed`. |
 | `price(request) -> result<option<string>, failure>` | Returns an opaque JSON string, or `none` when no price is known. |
@@ -394,9 +394,9 @@ Artifacts are either `artifact::remote(remote-artifact)` with a URL and an optio
 
 ### Host HTTP
 
-`host-http.send(request)` sends one request to an origin listed in `permissions.network_origins`. `method` is one of `get`, `post`, `put`, `patch`, and `delete`. `body` is `empty`, `bytes`, or `multipart`; multipart bodies are not available in this release and return `plugins.capability_unavailable`. `use-bound-auth` asks the host to attach a bound credential; no credential binding exists in this release, so pass `false`.
+`host-http.send(request)` sends one request to an origin listed in `permissions.network_origins`. `method` is one of `get`, `post`, `put`, `patch`, and `delete`. `body` is `empty`, `bytes`, or `multipart`; multipart bodies are not available in this release and return `plugins.capability_unavailable`. `use-bound-auth` is reserved: credential binding is not implemented in this release, and a request with `use-bound-auth = true` fails with `plugins.capability_unavailable`, so pass `false`.
 
-Every request is checked against the live grants for the current call. A URL whose canonical origin is not approved returns `plugins.permission_denied`. HTTP calls are rejected during `activate`. The host applies its own timeout, response size cap, redirect policy, and header policy; do not assume a response larger than 2 MiB.
+Every request is checked against the live grants for the current call. A URL whose canonical origin is not approved returns `plugins.permission_denied`. HTTP calls are rejected during `activate`. The host applies its own timeout, request and response size caps, redirect policy, and header policy; do not send a request body or assume a response larger than 2 MiB.
 
 ### Host Configuration
 
@@ -404,7 +404,7 @@ Every request is checked against the live grants for the current call. A URL who
 
 `json` is a JSON object whose keys are exactly the fields declared under `[config.fields]` in the manifest. Writing a key that is not declared returns `plugins.invalid_package`. A value whose type does not match the declaration returns `plugins.invalid_package`. A stale `expected-revision` returns `plugins.config_conflict`.
 
-Writes are merges, not replacements, but the merge resets any omitted declared field to its manifest default. Always send the complete configuration object:
+Writes are merges, not replacements: an omitted declared field keeps its stored value, or takes its manifest default when no valid stored value exists. A required field that has neither a stored nor a default value fails the write with `plugins.invalid_package`. Always send the complete configuration object:
 
 ```json
 {"compact":false,"display_name":"Openflow","refresh_minutes":5}
@@ -529,7 +529,7 @@ Field names are camelCase. A field that is not listed for a component in this ta
 | `textInput.value` | string, at most 4096 characters | empty string |
 | `progress.value` | `null` or a finite number in `0.0..=1.0` | `null` |
 
-`labelKey`, `a11yKey`, and `placeholderKey` are non-empty strings of at most 4096 characters. They are dictionary keys resolved against the package localization for the interface locale, then the base language, then `en`. When no entry exists, the raw string is displayed, so a literal value is allowed for dynamic text. All text-bearing components (`heading`, `text`, `badge`, `callout`, `button`, `switch`, `textInput`) require `labelKey`. All interactive components (`button`, `switch`, `textInput`) require `a11yKey`. `column`, `row`, `divider`, and `progress` do not require either key.
+`labelKey`, `a11yKey`, and `placeholderKey` are non-empty strings of at most 4096 characters. The host resolves each key against the package localization for the interface locale, then the base language, then `en`. An unresolved key is displayed as literal text only when it contains a space or starts with an uppercase letter; any other unresolved `labelKey` or `a11yKey` prevents the settings page from displaying, and the host accepts `placeholderKey` but does not display a placeholder in this release. Add every label and accessibility key to `i18n/en.json`. All text-bearing components (`heading`, `text`, `badge`, `callout`, `button`, `switch`, `textInput`) require `labelKey`. All interactive components (`button`, `switch`, `textInput`) require `a11yKey`. `column`, `row`, `divider`, and `progress` do not require either key.
 
 ### Tree Limits
 
@@ -544,13 +544,15 @@ Field names are camelCase. A field that is not listed for a component in this ta
 
 An empty container is valid. A tree may use any node as its root; a root `column` is the usual choice.
 
+The settings page renderer measures `labelKey`, `a11yKey`, and `textInput.value` in bytes and rejects values longer than 4096 bytes, so multi-byte text reaches that limit before 4096 characters.
+
 ### Events and Revisions
 
 The host owns revisions. The first accepted tree has revision 1 and every accepted `on-settings-event` response increments it by one. The guest receives the revision of the tree the event belongs to; it never chooses a revision and never needs to store one for validation, because the host drops events for older trees before calling the guest.
 
 Only one interaction is in flight. A click on a button, a committed switch value, or a committed text input value produces one event. The tree returned from the handler replaces the previous tree; it must be complete and independently valid. Returning a tree that fails validation surfaces `plugins.invalid_ui` and keeps the last valid tree on screen.
 
-This tree is valid and contains one primary button, one switch, one text input, and a callout:
+This tree passes the schema checks and contains one primary button, one switch, one text input, and a callout:
 
 ```json
 {
@@ -574,28 +576,28 @@ Every package contains `i18n/<locale>.json`, and `i18n/en.json` is mandatory. Th
 
 A locale file is UTF-8 and a flat JSON object mapping string keys to string values. Nested objects, arrays, numbers, booleans, and null values are invalid. Duplicate keys are invalid. Keys are at most 128 characters and values at most 4096 characters.
 
-Lookups use the interface locale first, then its base language (the part before `-` or `_`), then `en`. There is no interpolation and no plural handling; a plugin that needs dynamic text puts the final string in a `labelKey` value and lets the raw fallback display it.
+Lookups use the interface locale first, then its base language (the part before `-` or `_`), then `en`. There is no interpolation and no plural handling; a plugin that needs dynamic text puts the final string in a `labelKey` value that contains a space or starts with an uppercase letter, so the literal fallback displays it.
 
-`en.json` is validated at install time for every node action `label_key`. A missing key rejects the package with `plugins.invalid_package`. Node status labels are checked at runtime against the same dictionary, and a missing key returns `plugins.permission_denied`. UI labels are not checked at install time because the tree is dynamic, but every key used by a UI tree should exist in `en.json`.
+`en.json` is validated at install time for every node action `label_key`. A missing key rejects the package with `plugins.invalid_package`. Node status labels are checked at runtime against the same dictionary, and a missing key returns `plugins.permission_denied`. UI labels are not checked at install time because the tree is dynamic, but every `labelKey` and `a11yKey` used by a UI tree must resolve at runtime, either from the dictionary or as a literal that follows the rule above.
 
 ## Error Codes
 
-All stable codes start with `plugins.`. They are the only codes a plugin can observe or return.
+All stable plugin codes start with `plugins.`. They are the only plugin error codes the host or a plugin reports.
 
 | Code | When it happens |
 | --- | --- |
 | `plugins.invalid_package` | The archive, manifest, configuration JSON, or localization file violates a structural rule. Also returned for a manifest field with the wrong type or an unknown key, and for a config write with an undeclared key or wrong value type |
 | `plugins.incompatible_version` | `wit_version` is not `1.0.0`, or the component's imports and exports do not match the declared world. Unknown imports, missing exports, and mismatched signatures all fail ABI validation with this code |
 | `plugins.not_newer` | An install would replace an existing plugin id with a version whose precedence is not strictly greater, or with the same version and different package bytes |
-| `plugins.permission_denied` | A host call is outside the manifest declaration, the approved grants, or the current call purpose. Also returned for an undeclared node action or provider id, and for a status label missing from `en.json` |
-| `plugins.capability_unavailable` | The capability does not exist for this plugin: a settings page that was not declared, provider calls on a non-provider world, a browser world load, multipart HTTP, or an absent host facility |
-| `plugins.resource_limit` | The guest exceeded 10,000,000 fuel units in one call, grew total linear memory beyond 64 MiB, exceeded the table limit, or the package source exceeded 20 MiB |
+| `plugins.permission_denied` | A host call is outside the manifest declaration, the approved grants, or the current call purpose. Also returned for an undeclared provider id, a node action without the approved `node_read` grant, and a status label missing from `en.json` |
+| `plugins.capability_unavailable` | The capability does not exist for this plugin: a settings page that was not declared, provider calls on a non-provider world, a browser world load, multipart HTTP, a bound-auth HTTP request, or an absent host facility |
+| `plugins.resource_limit` | The guest exceeded 10,000,000 fuel units in one call, grew total linear memory beyond 64 MiB, exceeded the 10,000-element table limit or the 32-call queue, sent an HTTP request body larger than 2 MiB, or supplied a package file larger than 20 MiB |
 | `plugins.trap` | The guest trapped: a panic, an `unreachable`, an out-of-bounds access, or an integer division by zero. The generation is marked faulted and stops serving calls |
 | `plugins.timeout` | A call exceeded 10 seconds or activation exceeded 5 seconds |
 | `plugins.cancelled` | The host cancelled the call, for example because the plugin was disabled, uninstalled, replaced, or the node action was cancelled |
-| `plugins.legacy_unsupported` | Reserved for legacy JavaScript plugins. This release lists those plugins read-only and never loads them |
+| `plugins.legacy_unsupported` | Openflow reports it for legacy JavaScript plugin inventory entries, which are listed read-only; it never loads or runs them |
 | `plugins.invalid_ui` | A UI tree exceeds a limit, contains an unknown component, key, or enumeration value, has duplicate ids or two primary buttons, or an event value does not match the node |
-| `plugins.stale_handle` | A call targets a generation that is no longer active, a UI event uses an old revision, or a node or media lease is no longer valid |
+| `plugins.stale_handle` | A call targets a generation that is no longer active, a UI event uses an old revision, a node or media lease is no longer valid, or a node action id is no longer declared |
 | `plugins.config_conflict` | `set-config` used an `expected-revision` that is not the current configuration revision |
 
 A guest returns a failure from any export as `failure { code, detail-key }`. `code` may be the full stable string (`plugins.permission_denied`) or only the suffix (`permission_denied`); an unrecognized value becomes `plugins.trap`. `detail-key` is forwarded to the host only when the key exists in `en.json`; otherwise it is dropped. Returning a failure does not fault the plugin, even when the code maps to `plugins.trap`; only an actual Wasm trap faults the generation.
@@ -651,13 +653,32 @@ cd ..
 unzip -l example-settings-page.ofplugin
 ```
 
-`cargo generate-lockfile` is needed once because the examples ship without a `Cargo.lock`; after that, `--locked` builds reproduce the resolved versions. `wasm-tools component new` wraps the core module into a component and embeds the component type generated by `wit-bindgen`; do not strip custom sections before this step. `wasm-tools validate` checks the resulting component.
+`cargo generate-lockfile` creates the `Cargo.lock` that `--locked` requires. Run it once before the first `--locked` build when the example has no lock file; `--locked` fails until the file exists. After that, `--locked` builds reproduce the resolved versions. `wasm-tools component new` wraps the core module into a component and embeds the component type generated by `wit-bindgen`; do not strip custom sections before this step. `wasm-tools validate` checks the resulting component.
 
-`zip -X` omits extra file attributes, `-D` omits directory entries, `-9` uses Deflate, and `-r` recurses into `i18n`. The archive is created one directory above `dist`, so the `plugin.toml`, `plugin.wasm`, and `i18n/` entries are at the root of the archive. The `rm -f` makes the command repeatable instead of updating an old archive. Never create the archive with a file manager that adds `__MACOSX/` or `.DS_Store`.
+`zip -X` omits extra file attributes, `-D` omits directory entries, `-9` uses Deflate, and `-r` recurses into `i18n`. The archive is created one directory above `dist`, so the `plugin.toml`, `plugin.wasm`, and `i18n/` entries are at the root of the archive. Info-ZIP may store an entry instead of deflating it when compression is ineffective; both Stored and Deflated entries are accepted. The `rm -f` makes the command repeatable instead of updating an old archive. Never create the archive with a file manager that adds `__MACOSX/` or `.DS_Store`.
 
 A package with `assets/` also copies that directory into `dist` and adds `assets` to the `zip` file list after `i18n`.
 
-`unzip -l` must show only the intended files. `wasm-tools component wit plugin.wasm` prints the component's worlds, imports, and exports for comparison with the WIT contract.
+On a host without `zip`, run the commands through `cp -R i18n dist/` and create the archive with Python:
+
+```sh
+cd dist
+rm -f ../example-settings-page.ofplugin
+python3 - <<'PY'
+import zipfile
+
+entries = ["plugin.toml", "plugin.wasm", "i18n/en.json", "i18n/zh-CN.json"]
+with zipfile.ZipFile("../example-settings-page.ofplugin", "w", zipfile.ZIP_DEFLATED) as archive:
+    for entry in entries:
+        archive.write(entry, entry)
+PY
+cd ..
+python3 -m zipfile -l example-settings-page.ofplugin
+```
+
+The Python archive contains only the listed entries, has no directory entries, and uses Deflated entries. Add every locale file and `assets/<file>` entry to the list.
+
+`unzip -l` or `python3 -m zipfile -l` must show only the intended files. `wasm-tools component wit plugin.wasm` prints the component's worlds, imports, and exports for comparison with the WIT contract.
 
 ## Installing and Running in Openflow
 
@@ -675,7 +696,7 @@ Packages are local files and are not signed in this release. The SHA-256 digest 
 
 Settings pages open from **Configure…** on the plugin card, under **Settings > Plugins**. The page is rendered entirely from the plugin's declarative tree; it contains host-rendered headings, text, callouts, badges, buttons, switches, text inputs, and progress bars.
 
-Node actions appear in the semantic node context menu under **Plugin actions** when exactly one node is selected and the action lists that node's media type. If the action can contact network origins, Openflow first shows a confirmation that names the destinations; an action without destinations runs directly. While the action runs, the node card shows a read-only status row with the plugin label and, when the status is cancellable, a cancel button.
+Node actions appear in the semantic node context menu under **Plugin actions** when exactly one node is selected, the plugin has the approved `node_read` permission, and the action lists that node's media type. If the action can contact network origins, Openflow first shows a confirmation that names the destinations; an action without destinations runs directly. While the action runs, the node card shows a read-only status row with the plugin label and, when the status is cancellable, a cancel button.
 
 Media provider packages appear in the installed list and pass the same verification, but they contribute no settings page and no node actions. Their provider functions are reached through the host provider API; product screens do not call them in this release.
 
@@ -710,7 +731,8 @@ During development, either bump the patch version for each package or uninstall 
 | `plugins.invalid_package` | A network origin uses `http`, has a path, or is `localhost` | Use a public `https://host` origin with no path or port |
 | `plugins.invalid_package` | A locale file contains nested objects, numbers, or duplicate keys | Use a flat object of unique string keys and string values |
 | `plugins.invalid_package` | A config string default exceeds 4096 bytes | Shorten it |
-| `plugins.invalid_package` | The archive or its unpacked content exceeds 20 MiB, or the source package exceeds 20 MiB at install | Build release, remove build artifacts and unused assets, and keep only the packaged files |
+| `plugins.invalid_package` | The archive or its unpacked content exceeds 20 MiB | Build release, remove build artifacts and unused assets, and keep only the packaged files |
+| `plugins.resource_limit` | The selected package file exceeds 20 MiB before inspection | Reduce the package size; the source file is checked before the archive is parsed |
 | `plugins.invalid_package` | A required config field has no default, so installation cannot build the initial configuration | Add a default or make the field optional |
 | `plugins.invalid_ui` | A text-bearing node has no `labelKey`, or an interactive node has no `a11yKey` | Add both keys |
 | `plugins.invalid_ui` | A tree has two `primary` buttons | Keep one primary button and use `secondary` for the rest |
@@ -739,7 +761,7 @@ During development, either bump the patch version for each package or uninstall 
 | Queued calls per generation | 32 |
 | In-flight calls per application | 8 |
 | Live plugin stores | 16 |
-| HTTP response | 2 MiB |
+| HTTP request and response | 2 MiB each |
 | UI JSON, nodes, depth | 256 KiB, 512 nodes, 16 levels |
 | Configuration object and strings | 64 KiB and 4096 bytes |
 
@@ -1149,7 +1171,9 @@ An `interactive-plugin` that contributes a settings page. The page reads and wri
 
 ## Build and package
 
-Prerequisites: Rust 1.85 or newer with the `wasm32-unknown-unknown` target, `wasm-tools` from the 1.254 release line, and Info-ZIP `zip`.
+Prerequisites: Rust 1.85 or newer with the `wasm32-unknown-unknown` target, `wasm-tools` from the 1.254 release line, and Info-ZIP `zip` or Python 3 with the standard `zipfile` module.
+
+`cargo generate-lockfile` creates the `Cargo.lock` that `--locked` requires. Run it once before the first `--locked` build when the example has no lock file; `--locked` fails until the file exists.
 
 ```sh
 rustup target add wasm32-unknown-unknown
@@ -1170,6 +1194,25 @@ unzip -l example-settings-page.ofplugin
 ```
 
 The package is `example-settings-page.ofplugin` in this directory. It contains exactly `plugin.toml`, `plugin.wasm`, `i18n/en.json`, and `i18n/zh-CN.json`.
+
+On a host without `zip`, run the commands above through `cp -R i18n dist/`, then create the archive with Python:
+
+```sh
+cd dist
+rm -f ../example-settings-page.ofplugin
+python3 - <<'PY'
+import zipfile
+
+entries = ["plugin.toml", "plugin.wasm", "i18n/en.json", "i18n/zh-CN.json"]
+with zipfile.ZipFile("../example-settings-page.ofplugin", "w", zipfile.ZIP_DEFLATED) as archive:
+    for entry in entries:
+        archive.write(entry, entry)
+PY
+cd ..
+python3 -m zipfile -l example-settings-page.ofplugin
+```
+
+The Python archive contains only the listed entries, has no directory entries, and uses Deflated entries.
 
 ## Install and run
 
@@ -1387,7 +1430,9 @@ An `interactive-plugin` that contributes the image node action `tag-image`. The 
 
 ## Build and package
 
-Prerequisites: Rust 1.85 or newer with the `wasm32-unknown-unknown` target, `wasm-tools` from the 1.254 release line, and Info-ZIP `zip`.
+Prerequisites: Rust 1.85 or newer with the `wasm32-unknown-unknown` target, `wasm-tools` from the 1.254 release line, and Info-ZIP `zip` or Python 3 with the standard `zipfile` module.
+
+`cargo generate-lockfile` creates the `Cargo.lock` that `--locked` requires. Run it once before the first `--locked` build when the example has no lock file; `--locked` fails until the file exists.
 
 ```sh
 rustup target add wasm32-unknown-unknown
@@ -1407,7 +1452,26 @@ cd ..
 unzip -l example-node-action.ofplugin
 ```
 
-The package is `example-node-action.ofplugin` in this directory.
+The package is `example-node-action.ofplugin` in this directory. It contains exactly `plugin.toml`, `plugin.wasm`, `i18n/en.json`, and `i18n/zh-CN.json`.
+
+On a host without `zip`, run the commands above through `cp -R i18n dist/`, then create the archive with Python:
+
+```sh
+cd dist
+rm -f ../example-node-action.ofplugin
+python3 - <<'PY'
+import zipfile
+
+entries = ["plugin.toml", "plugin.wasm", "i18n/en.json", "i18n/zh-CN.json"]
+with zipfile.ZipFile("../example-node-action.ofplugin", "w", zipfile.ZIP_DEFLATED) as archive:
+    for entry in entries:
+        archive.write(entry, entry)
+PY
+cd ..
+python3 -m zipfile -l example-node-action.ofplugin
+```
+
+The Python archive contains only the listed entries, has no directory entries, and uses Deflated entries.
 
 ## Install and run
 
@@ -1415,7 +1479,7 @@ The package is `example-node-action.ofplugin` in this directory.
 2. Choose **Install plugin…** and select `example-node-action.ofplugin`.
 3. Review the permission dialog and choose **Install**.
 4. Open a project, select a single image node, and open its context menu.
-5. Choose **Plugin actions**, then **Tag image**, then **Run action**.
+5. Choose **Plugin actions**, then **Tag image**. The action runs directly because it declares no network origins.
 
 The action reads the node through `read-input` and calls `set-status` with `cancellable = true` before it does its work, then `clear-status`. While the status is set, the node card shows a status row with a cancel button. Cancelling stops the plugin generation and interrupts the call; the host then attempts to deliver a `node-cancelled` event for the lease. The plugin records such events and checks the record before clearing status, so it never touches a revoked lease.
 
@@ -1678,7 +1742,9 @@ A `media-provider-plugin` that implements `bind`, `generate`, `resume`, `cancel`
 
 ## Build and package
 
-Prerequisites: Rust 1.85 or newer with the `wasm32-unknown-unknown` target, `wasm-tools` from the 1.254 release line, and Info-ZIP `zip`.
+Prerequisites: Rust 1.85 or newer with the `wasm32-unknown-unknown` target, `wasm-tools` from the 1.254 release line, and Info-ZIP `zip` or Python 3 with the standard `zipfile` module.
+
+`cargo generate-lockfile` creates the `Cargo.lock` that `--locked` requires. Run it once before the first `--locked` build when the example has no lock file; `--locked` fails until the file exists.
 
 ```sh
 rustup target add wasm32-unknown-unknown
@@ -1698,7 +1764,26 @@ cd ..
 unzip -l example-media-provider.ofplugin
 ```
 
-The package is `example-media-provider.ofplugin` in this directory.
+The package is `example-media-provider.ofplugin` in this directory. It contains exactly `plugin.toml`, `plugin.wasm`, `i18n/en.json`, and `i18n/zh-CN.json`.
+
+On a host without `zip`, run the commands above through `cp -R i18n dist/`, then create the archive with Python:
+
+```sh
+cd dist
+rm -f ../example-media-provider.ofplugin
+python3 - <<'PY'
+import zipfile
+
+entries = ["plugin.toml", "plugin.wasm", "i18n/en.json", "i18n/zh-CN.json"]
+with zipfile.ZipFile("../example-media-provider.ofplugin", "w", zipfile.ZIP_DEFLATED) as archive:
+    for entry in entries:
+        archive.write(entry, entry)
+PY
+cd ..
+python3 -m zipfile -l example-media-provider.ofplugin
+```
+
+The Python archive contains only the listed entries, has no directory entries, and uses Deflated entries.
 
 ## Install and run
 

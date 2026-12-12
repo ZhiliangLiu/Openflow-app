@@ -15,7 +15,9 @@ An `interactive-plugin` that contributes the image node action `tag-image`. The 
 
 ## Build and package
 
-Prerequisites: Rust 1.85 or newer with the `wasm32-unknown-unknown` target, `wasm-tools` from the 1.254 release line, and Info-ZIP `zip`.
+Prerequisites: Rust 1.85 or newer with the `wasm32-unknown-unknown` target, `wasm-tools` from the 1.254 release line, and Info-ZIP `zip` or Python 3 with the standard `zipfile` module.
+
+`cargo generate-lockfile` creates the `Cargo.lock` that `--locked` requires. Run it once before the first `--locked` build when the example has no lock file; `--locked` fails until the file exists.
 
 ```sh
 rustup target add wasm32-unknown-unknown
@@ -35,7 +37,26 @@ cd ..
 unzip -l example-node-action.ofplugin
 ```
 
-The package is `example-node-action.ofplugin` in this directory.
+The package is `example-node-action.ofplugin` in this directory. It contains exactly `plugin.toml`, `plugin.wasm`, `i18n/en.json`, and `i18n/zh-CN.json`.
+
+On a host without `zip`, run the commands above through `cp -R i18n dist/`, then create the archive with Python:
+
+```sh
+cd dist
+rm -f ../example-node-action.ofplugin
+python3 - <<'PY'
+import zipfile
+
+entries = ["plugin.toml", "plugin.wasm", "i18n/en.json", "i18n/zh-CN.json"]
+with zipfile.ZipFile("../example-node-action.ofplugin", "w", zipfile.ZIP_DEFLATED) as archive:
+    for entry in entries:
+        archive.write(entry, entry)
+PY
+cd ..
+python3 -m zipfile -l example-node-action.ofplugin
+```
+
+The Python archive contains only the listed entries, has no directory entries, and uses Deflated entries.
 
 ## Install and run
 
@@ -43,7 +64,7 @@ The package is `example-node-action.ofplugin` in this directory.
 2. Choose **Install plugin…** and select `example-node-action.ofplugin`.
 3. Review the permission dialog and choose **Install**.
 4. Open a project, select a single image node, and open its context menu.
-5. Choose **Plugin actions**, then **Tag image**, then **Run action**.
+5. Choose **Plugin actions**, then **Tag image**. The action runs directly because it declares no network origins.
 
 The action reads the node through `read-input` and calls `set-status` with `cancellable = true` before it does its work, then `clear-status`. While the status is set, the node card shows a status row with a cancel button. Cancelling stops the plugin generation and interrupts the call; the host then attempts to deliver a `node-cancelled` event for the lease. The plugin records such events and checks the record before clearing status, so it never touches a revoked lease.
 
