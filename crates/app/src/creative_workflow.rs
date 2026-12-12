@@ -1,7 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 
-use media::probe::{ConcatSegment, FfmpegQualityProber, encode_silence_wav};
+use media::probe::{
+    ConcatAudio, ConcatSegment, FfmpegQualityProber, MediaProbeError, encode_silence_wav,
+};
 use project_model::{
     AdoptedDigestRecord, BudgetStatus, CanvasSelectionPrompt, CascadeImpactSummary,
     ContinuityProbeMetrics, ContinuityReport, ContinuityThresholds, Diagnostic, DialogueLine,
@@ -17,11 +19,13 @@ use project_model::{
 };
 use serde::{Deserialize, Serialize};
 use types::CancellationToken;
-use workspace::{WorkspacePath, WriteMode, WriteOptions};
+use uuid::Uuid;
+use workspace::{Workspace, WorkspacePath, WriteMode, WriteOptions};
 
 use crate::project_transaction::{ProjectPatch, ProjectTransaction, TransactionReceipt};
 use crate::{
-    AdoptSemanticTake, AppError, AppHandle, CascadeMode, RunDisposition, SaveTarget, app_error,
+    AdoptSemanticTake, AppError, AppHandle, CascadeMode, ProjectLocalState, ProviderPrice,
+    RunDisposition, RunQuoteReason, SaveTarget, SkipReason, app_error,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -66,7 +70,9 @@ pub struct CascadeRerunDispatch {
 #[derive(Clone, Debug)]
 pub struct MatrixShootDispatchResult {
     pub created_nodes: Vec<String>,
+    pub batch_id: String,
     pub total_estimated_cost_cents: u64,
+    pub generation_error: Option<String>,
     pub receipt: TransactionReceipt,
 }
 
@@ -76,7 +82,19 @@ pub struct ScratchAudioTrack {
     pub speaker_id: String,
     pub relative_path: String,
     pub duration_ms: u64,
+    pub is_placeholder: bool,
 }
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct BudgetReservation {
+    batch_id: String,
+    node_id: String,
+    take_id: String,
+    category: SpendCategory,
+    cost_cents: u64,
+}
+
+const BUDGET_RESERVATIONS_KEY: &str = "budget_reservations";
 
 #[derive(Clone, Debug, Default)]
 pub struct CreativeWorkflowService;
@@ -201,6 +219,46 @@ impl CreativeWorkflowService {
         }
     }
 
+    pub fn apply_scratch_audio_placeholders(
+        timeline: &RoughCutTimeline,
+        lines: &[DialogueLine],
+        tracks: &[ScratchAudioTrack],
+    ) -> RoughCutTimeline {
+        let mut updated = timeline.clone();
+        let mut track_by_text = BTreeMap::new();
+        for track in tracks {
+            if let Some(line) = lines.iter().find(|line| line.index == track.line_index) {
+                track_by_text.insert(line.text.as_str(), track);
+            }
+        }
+        for shot in &mut updated.shots {
+            let matched = shot
+                .subtitle_text
+                .as_deref()
+                .and_then(|text| track_by_text.get(text).copied())
+                .or_else(|| tracks.get(shot.order));
+            let Some(track) = matched else {
+                continue;
+            };
+            shot.scratch_audio_path = Some(track.relative_path.clone());
+            let duration_ms = track.duration_ms.max(100);
+            shot.duration_ms = duration_ms;
+            shot.out_point_ms = shot.in_point_ms.saturating_add(duration_ms);
+        }
+        let mut cursor_ms = 0u64;
+        for shot in &mut updated.shots {
+            shot.start_on_timeline_ms = cursor_ms;
+            cursor_ms = cursor_ms.saturating_add(shot.duration_ms);
+        }
+        updated.total_duration_ms = cursor_ms;
+        for (index, cut_point) in updated.cut_points.iter_mut().enumerate() {
+            if let Some(shot) = updated.shots.get(index + 1) {
+                cut_point.cut_time_ms = shot.start_on_timeline_ms;
+            }
+        }
+        updated
+    }
+
     pub fn check_take_continuity(
         node_id: impl Into<String>,
         take_id: impl Into<String>,
@@ -274,12 +332,68 @@ impl AppHandle {
         &self,
         entry: SpendEntry,
     ) -> Result<ProjectBudgetLedger, AppError> {
-        let mut local = self.local_project_state()?;
-        let mut ledger = local.budget_ledger();
-        ledger.record(entry);
-        local.set_budget_ledger(&ledger);
-        self.save_local_project_state(local).await?;
-        Ok(ledger)
+        self.update_local_project_state(move |local| {
+            let mut ledger = local.budget_ledger();
+            ledger.record(entry);
+            local.set_budget_ledger(&ledger);
+            Ok(ledger)
+        })
+        .await
+    }
+
+    async fn reserve_budget_batch(
+        &self,
+        entries: Vec<BudgetReservation>,
+        enforce_budget_cap: bool,
+    ) -> Result<(ProjectBudgetLedger, BudgetStatus), AppError> {
+        self.update_local_project_state(move |local| {
+            let ledger = local.budget_ledger();
+            let mut reservations = budget_reservations(local);
+            let already_reserved = reservations
+                .iter()
+                .map(|reservation| reservation.cost_cents)
+                .fold(0u64, u64::saturating_add);
+            let requested = entries
+                .iter()
+                .map(|reservation| reservation.cost_cents)
+                .fold(0u64, u64::saturating_add);
+            let status = ledger.evaluate_planned_run(already_reserved.saturating_add(requested));
+            if enforce_budget_cap && is_budget_exceeded(&status) {
+                return Err(app_error("creative.budget_exceeded"));
+            }
+            reservations.extend(entries);
+            store_budget_reservations(local, &reservations)?;
+            Ok((ledger, status))
+        })
+        .await
+    }
+
+    async fn settle_budget_batch(
+        &self,
+        batch_id: String,
+        settled: Vec<SpendEntry>,
+    ) -> Result<ProjectBudgetLedger, AppError> {
+        self.update_local_project_state(move |local| {
+            let mut ledger = local.budget_ledger();
+            let mut reservations = budget_reservations(local);
+            reservations.retain(|reservation| reservation.batch_id != batch_id);
+            for entry in settled {
+                ledger.record(entry);
+            }
+            local.set_budget_ledger(&ledger);
+            store_budget_reservations(local, &reservations)?;
+            Ok(ledger)
+        })
+        .await
+    }
+
+    async fn release_budget_batch(&self, batch_id: String) -> Result<(), AppError> {
+        self.update_local_project_state(move |local| {
+            let mut reservations = budget_reservations(local);
+            reservations.retain(|reservation| reservation.batch_id != batch_id);
+            store_budget_reservations(local, &reservations)
+        })
+        .await
     }
 
     pub fn load_adopted_digests(&self) -> Result<BTreeMap<String, AdoptedDigestRecord>, AppError> {
@@ -291,11 +405,13 @@ impl AppHandle {
         node_id: String,
         record: AdoptedDigestRecord,
     ) -> Result<(), AppError> {
-        let mut local = self.local_project_state()?;
-        let mut digests = local.adopted_digests();
-        digests.insert(node_id, record);
-        local.set_adopted_digests(&digests);
-        self.save_local_project_state(local).await
+        self.update_local_project_state(move |local| {
+            let mut digests = local.adopted_digests();
+            digests.insert(node_id, record);
+            local.set_adopted_digests(&digests);
+            Ok(())
+        })
+        .await
     }
 
     pub async fn save_adopted_digest_for_node(&self, node: &SymbolId) -> Result<(), AppError> {
@@ -337,15 +453,20 @@ impl AppHandle {
         if recipe.validate().is_err() {
             return Err(app_error("project_model.recipe.invalid"));
         }
-        let mut local = self.local_project_state()?;
-        let mut recipes = local.subgraph_recipes();
-        if let Some(existing) = recipes.iter_mut().find(|r| r.id == recipe.id) {
-            *existing = recipe;
-        } else {
-            recipes.push(recipe);
-        }
-        local.set_subgraph_recipes(&recipes);
-        self.save_local_project_state(local).await
+        self.update_local_project_state(move |local| {
+            let mut recipes = local.subgraph_recipes();
+            if let Some(existing) = recipes
+                .iter_mut()
+                .find(|candidate| candidate.id == recipe.id)
+            {
+                *existing = recipe;
+            } else {
+                recipes.push(recipe);
+            }
+            local.set_subgraph_recipes(&recipes);
+            Ok(())
+        })
+        .await
     }
 
     pub async fn commit_instantiated_recipe(
@@ -414,6 +535,11 @@ impl AppHandle {
         let root_path = root.path().to_path_buf();
         let media_path = media_path.to_path_buf();
         let reference_media_path = reference_media_path.map(Path::to_path_buf);
+        let settings = self.settings().await.ok();
+        let tools = crate::media_generation::resolve_ffmpeg_tools(
+            settings.as_ref().map(crate::Settings::values),
+        )
+        .ok_or_else(|| app_error("media.capability_unavailable"))?;
         self.on_runtime(async move {
             let (probe, visual) = tokio::task::spawn_blocking(move || {
                 let media_path = resolve_project_media_path(&root_path, &media_path)
@@ -425,8 +551,7 @@ impl AppHandle {
                     ),
                     None => None,
                 };
-                let prober = FfmpegQualityProber::from_system_path()
-                    .map_err(|_| app_error("media.capability_unavailable"))?;
+                let prober = FfmpegQualityProber::new(tools.ffmpeg, tools.ffprobe);
                 let probe = prober
                     .probe_media_quality(&media_path)
                     .map_err(|_| app_error("media.probe_failed"))?;
@@ -478,146 +603,173 @@ impl AppHandle {
     pub async fn render_rough_cut_preview(
         &self,
         timeline: &RoughCutTimeline,
+        cancel: &CancellationToken,
     ) -> Result<PathBuf, AppError> {
         let (workspace, root) = self.current_project()?;
         let root_path = root.path().to_path_buf();
-        let mut segments = Vec::new();
-        for shot in &timeline.shots {
-            let Some(visual_raw) = shot.visual_path.as_deref() else {
-                continue;
-            };
-            let Some(visual_path) =
-                resolve_optional_project_media_path(&root_path, Path::new(visual_raw))?
-            else {
-                continue;
-            };
-            let audio_path = match shot.scratch_audio_path.as_deref() {
-                Some(raw) => resolve_optional_project_media_path(&root_path, Path::new(raw))?,
-                None => None,
-            };
-            segments.push(ConcatSegment {
-                visual_path,
-                is_still_image: shot.source_kind == ShotSourceKind::AnimaticKeyframe,
-                duration_ms: shot.duration_ms.max(100),
-                audio_path,
-            });
-        }
+        let segments = rough_cut_concat_segments(&root_path, timeline)?;
         if segments.is_empty() {
             return Err(app_error("creative.rough_cut.no_renderable_media"));
         }
+        let settings = self.settings().await.ok();
+        let tools = crate::media_generation::resolve_ffmpeg_tools(
+            settings.as_ref().map(crate::Settings::values),
+        )
+        .ok_or_else(|| app_error("media.capability_unavailable"))?;
 
+        let previews = WorkspacePath::parse(".openflow/previews")?;
+        workspace.create_directory(&previews).await?;
         let keep_path = WorkspacePath::parse(".openflow/previews/.keep")?;
-        workspace
-            .create_directory(&WorkspacePath::parse(".openflow/previews")?)
-            .await?;
         workspace
             .write_with_options(
                 &keep_path,
                 b"",
                 WriteMode::Overwrite { expected: None },
-                WriteOptions::default().with_cancel(CancellationToken::new()),
+                WriteOptions::default().with_cancel(cancel.clone()),
             )
             .await?;
 
+        let batch = new_batch_id();
+        let temp_relative = format!(".openflow/previews/rough-cut-preview-{batch}.tmp.mp4");
+        let final_relative = format!(".openflow/previews/rough-cut-preview-{batch}.mp4");
+        let temp_workspace_path = WorkspacePath::parse(&temp_relative)?;
+        let final_workspace_path = WorkspacePath::parse(&final_relative)?;
+        let temp_path = validate_project_output_path(&root_path, Path::new(&temp_relative))?;
+        let final_path = validate_project_output_path(&root_path, Path::new(&final_relative))?;
         let width = timeline.width;
         let height = timeline.height;
         let fps = timeline.fps;
-        self.on_runtime(async move {
-            tokio::task::spawn_blocking(move || {
-                let output_path = validate_project_output_path(
-                    &root_path,
-                    Path::new(".openflow/previews/rough-cut-preview.mp4"),
-                )?;
-                let prober = FfmpegQualityProber::from_system_path()
-                    .map_err(|_| app_error("media.capability_unavailable"))?;
-                prober
-                    .render_rough_cut(&segments, width, height, fps, &output_path)
-                    .map_err(|_| app_error("media.render_failed"))
+        let render_cancel = cancel.clone();
+        let rendered = self
+            .on_runtime(async move {
+                tokio::task::spawn_blocking(move || {
+                    let prober = FfmpegQualityProber::new(tools.ffmpeg, tools.ffprobe);
+                    prober
+                        .render_rough_cut(&segments, width, height, fps, &temp_path, &render_cancel)
+                        .map_err(render_error)
+                })
+                .await
+                .map_err(|_| app_error("media.render_failed"))?
             })
+            .await;
+        if let Err(error) = rendered {
+            discard_preview_temp(&workspace, &temp_relative).await;
+            return Err(error);
+        }
+        if let Err(error) = workspace
+            .rename(&temp_workspace_path, &final_workspace_path)
             .await
-            .map_err(|_| app_error("media.render_failed"))?
-        })
-        .await
+        {
+            discard_preview_temp(&workspace, &temp_relative).await;
+            return Err(error.into());
+        }
+        Ok(final_path)
     }
 
     pub async fn rerun_stale_unlocked_nodes(
         &self,
         targets: Vec<SymbolId>,
-        default_cost_cents: u64,
         enforce_budget_cap: bool,
     ) -> Result<CascadeRerunDispatch, AppError> {
         let snapshot = self.semantic_snapshot()?;
-        let ledger = self.load_budget_ledger()?;
-        let digests = self.load_adopted_digests()?;
-        let mut per_node_cost = BTreeMap::new();
-        for row in snapshot.core().symbols() {
-            if row.category() == SymbolCategory::GenerationNode {
-                per_node_cost.insert(row.root().as_str().to_owned(), default_cost_cents);
-            }
-        }
-        let (_layers, summary, budget_status) = CreativeWorkflowService::plan_cascade_with_budget(
-            snapshot.core(),
-            &targets,
-            &per_node_cost,
-            &digests,
-            &ledger,
-        )
-        .map_err(|_| app_error("project_model.invalid_schema"))?;
-
-        if enforce_budget_cap && is_budget_exceeded(&budget_status) {
-            return Err(app_error("creative.budget_exceeded"));
-        }
-
-        let mut launched_nodes = Vec::new();
-        let mut actual_cost_cents = 0u64;
-        if !summary.will_run.is_empty() {
-            let mut run_ids = Vec::with_capacity(summary.will_run.len());
-            for id in &summary.will_run {
-                run_ids.push(
-                    SymbolId::parse(id).map_err(|_| app_error("project_model.invalid_schema"))?,
-                );
-            }
-            let quote = self.plan_semantic_run(run_ids)?.result().await?;
-            let run_summary = self
-                .run_semantic_plan(quote, CascadeMode::Automatic)?
-                .result()
-                .await?;
-            for outcome in run_summary.outcomes() {
-                let disposition = outcome.disposition();
-                if matches!(
-                    disposition,
-                    RunDisposition::Reused | RunDisposition::Locked | RunDisposition::Blocked
-                ) {
-                    continue;
+        let quote = self.plan_semantic_run(targets)?.result().await?;
+        let batch_id = new_batch_id();
+        let mut reservations = Vec::new();
+        let mut skipped_locked_nodes = Vec::new();
+        for entry in quote.entries() {
+            let node_id = entry.node().as_str().to_owned();
+            match entry.reason() {
+                RunQuoteReason::Scheduled { .. } => {
+                    let category = snapshot
+                        .core()
+                        .row(&node_id)
+                        .and_then(|row| row.generation_kind())
+                        .map(spend_category)
+                        .unwrap_or(SpendCategory::Image);
+                    let cost_cents = entry
+                        .quote()
+                        .price()
+                        .and_then(provider_price_cents)
+                        .unwrap_or(0);
+                    reservations.push(BudgetReservation {
+                        batch_id: batch_id.clone(),
+                        node_id,
+                        take_id: format!("{batch_id}:{node_id}"),
+                        category,
+                        cost_cents,
+                    });
                 }
-                let node_id = outcome.node().as_str().to_owned();
-                let category = snapshot
-                    .core()
-                    .row(&node_id)
-                    .and_then(|row| row.generation_kind())
-                    .map(spend_category)
-                    .unwrap_or(SpendCategory::Image);
-                let take_id = outcome
-                    .adopted()
-                    .or_else(|| outcome.candidates().first())
-                    .map(ToString::to_string)
-                    .unwrap_or_else(|| "cascade-rerun".into());
-                self.record_budget_spend(SpendEntry {
-                    node_id: node_id.clone(),
-                    take_id,
-                    category,
-                    cost_cents: default_cost_cents,
-                    adopted: disposition == RunDisposition::Adopted,
-                })
-                .await?;
-                launched_nodes.push(node_id);
-                actual_cost_cents = actual_cost_cents.saturating_add(default_cost_cents);
+                RunQuoteReason::Reused { locked: true } => skipped_locked_nodes.push(node_id),
+                RunQuoteReason::Reused { locked: false } => {}
+                RunQuoteReason::Skipped { reason } => {
+                    if matches!(reason, SkipReason::Locked) {
+                        skipped_locked_nodes.push(node_id);
+                    }
+                }
             }
         }
-
+        if reservations.is_empty() {
+            return Ok(CascadeRerunDispatch {
+                launched_nodes: Vec::new(),
+                skipped_locked_nodes,
+                estimated_cost_cents: 0,
+                budget_status: self.load_budget_ledger()?.evaluate_planned_run(0),
+            });
+        }
+        let (_, budget_status) = self
+            .reserve_budget_batch(reservations.clone(), enforce_budget_cap)
+            .await?;
+        let run_summary = match self
+            .run_semantic_plan(quote, CascadeMode::Automatic)?
+            .result()
+            .await
+        {
+            Ok(summary) => summary,
+            Err(error) => {
+                if let Err(release_error) = self.release_budget_batch(batch_id).await {
+                    logging::warn!(
+                        state = "degraded",
+                        reason = ?release_error,
+                        "cascade rerun budget reservation release failed"
+                    );
+                }
+                return Err(error);
+            }
+        };
+        let mut launched_nodes = Vec::new();
+        let mut settled = Vec::new();
+        let mut actual_cost_cents = 0u64;
+        for outcome in run_summary.outcomes() {
+            let node_id = outcome.node().as_str().to_owned();
+            let Some(reservation) = reservations
+                .iter()
+                .find(|reservation| reservation.node_id == node_id)
+            else {
+                continue;
+            };
+            launched_nodes.push(node_id.clone());
+            let disposition = outcome.disposition();
+            if !charges_provider(disposition) {
+                continue;
+            }
+            let take_id = outcome
+                .adopted()
+                .or_else(|| outcome.candidates().first())
+                .map(ToString::to_string)
+                .unwrap_or_else(|| reservation.take_id.clone());
+            settled.push(SpendEntry {
+                node_id,
+                take_id,
+                category: reservation.category,
+                cost_cents: reservation.cost_cents,
+                adopted: disposition == RunDisposition::Adopted,
+            });
+            actual_cost_cents = actual_cost_cents.saturating_add(reservation.cost_cents);
+        }
+        let _ledger = self.settle_budget_batch(batch_id, settled).await?;
         Ok(CascadeRerunDispatch {
             launched_nodes,
-            skipped_locked_nodes: summary.protected_locked,
+            skipped_locked_nodes,
             estimated_cost_cents: actual_cost_cents,
             budget_status,
         })
@@ -631,7 +783,15 @@ impl AppHandle {
         let ledger = self.load_budget_ledger()?;
         let budgeted = CreativeWorkflowService::plan_matrix_shoot(spec, &ledger)
             .map_err(|_| app_error("project_model.matrix.invalid"))?;
-        if enforce_budget_cap && is_budget_exceeded(&budgeted.budget_status) {
+        let reserved_cents = budget_reservations(&self.local_project_state()?)
+            .iter()
+            .map(|reservation| reservation.cost_cents)
+            .fold(0u64, u64::saturating_add);
+        if enforce_budget_cap
+            && is_budget_exceeded(&ledger.evaluate_planned_run(
+                reserved_cents.saturating_add(budgeted.plan.total_estimated_cost_cents),
+            ))
+        {
             return Err(app_error("creative.budget_exceeded"));
         }
 
@@ -653,12 +813,14 @@ impl AppHandle {
         let target_kind = target_row
             .generation_kind()
             .unwrap_or(GenerationKind::Image);
+        let batch_id = new_batch_id();
         let mut transaction = ProjectTransaction::new(epoch);
         let mut created_nodes = Vec::with_capacity(budgeted.plan.cells.len());
+        let mut estimated_by_node = BTreeMap::new();
         let mut paths = BTreeSet::new();
 
         for cell in &budgeted.plan.cells {
-            let node_id = format!("{}_m{}", budgeted.plan.target_node, cell.index + 1);
+            let node_id = matrix_variant_node_id(&budgeted.plan.target_node, cell.index, &batch_id);
             SymbolId::parse(&node_id).map_err(|_| app_error("project_model.matrix.invalid"))?;
             let rel_path = format!("nodes/{node_id}.xml");
             let ws_path = WorkspacePath::parse(&rel_path)?;
@@ -703,27 +865,137 @@ impl AppHandle {
 
             transaction =
                 transaction.with_patch(ProjectPatch::write(ws_path, xml.into_bytes(), None));
+            estimated_by_node.insert(node_id.clone(), cell.estimated_cost_cents);
             created_nodes.push(node_id);
         }
 
         let receipt = self
             .commit_project_edit(transaction, CancellationToken::new())
             .await?;
-
-        for (cell, node_id) in budgeted.plan.cells.iter().zip(created_nodes.iter()) {
-            self.record_budget_spend(SpendEntry {
-                node_id: node_id.clone(),
-                take_id: format!("matrix-cell-{}", cell.index + 1),
-                category: spend_category(target_kind),
-                cost_cents: cell.estimated_cost_cents,
-                adopted: false,
+        let run_ids = created_nodes
+            .iter()
+            .map(|node_id| {
+                SymbolId::parse(node_id).map_err(|_| app_error("project_model.matrix.invalid"))
             })
-            .await?;
+            .collect::<Result<Vec<_>, _>>()?;
+        let quote = match self.plan_semantic_run(run_ids) {
+            Ok(task) => match task.result().await {
+                Ok(quote) => quote,
+                Err(error) => {
+                    return Ok(matrix_dispatch_without_generation(
+                        created_nodes,
+                        batch_id,
+                        receipt,
+                        error.code().as_str(),
+                    ));
+                }
+            },
+            Err(error) => {
+                return Ok(matrix_dispatch_without_generation(
+                    created_nodes,
+                    batch_id,
+                    receipt,
+                    error.code().as_str(),
+                ));
+            }
+        };
+        let mut reservations = Vec::new();
+        for entry in quote.entries() {
+            if !matches!(entry.reason(), RunQuoteReason::Scheduled { .. }) {
+                continue;
+            }
+            let node_id = entry.node().as_str().to_owned();
+            let cost_cents = entry
+                .quote()
+                .price()
+                .and_then(provider_price_cents)
+                .or_else(|| estimated_by_node.get(&node_id).copied())
+                .unwrap_or(0);
+            reservations.push(BudgetReservation {
+                batch_id: batch_id.clone(),
+                take_id: format!("{batch_id}:{node_id}"),
+                node_id,
+                category: spend_category(target_kind),
+                cost_cents,
+            });
+        }
+        if !reservations.is_empty() {
+            if let Err(error) = self
+                .reserve_budget_batch(reservations.clone(), enforce_budget_cap)
+                .await
+            {
+                return Ok(matrix_dispatch_without_generation(
+                    created_nodes,
+                    batch_id,
+                    receipt,
+                    error.code().as_str(),
+                ));
+            }
+            let run_summary = match self
+                .run_semantic_plan(quote, CascadeMode::Single)?
+                .result()
+                .await
+            {
+                Ok(summary) => summary,
+                Err(error) => {
+                    self.release_budget_batch(batch_id.clone()).await?;
+                    return Ok(matrix_dispatch_without_generation(
+                        created_nodes,
+                        batch_id,
+                        receipt,
+                        error.code().as_str(),
+                    ));
+                }
+            };
+            let mut settled = Vec::new();
+            let mut settled_cost_cents = 0u64;
+            let mut produced = false;
+            for outcome in run_summary.outcomes() {
+                let node_id = outcome.node().as_str().to_owned();
+                let Some(reservation) = reservations
+                    .iter()
+                    .find(|reservation| reservation.node_id == node_id)
+                else {
+                    continue;
+                };
+                let disposition = outcome.disposition();
+                if matches!(disposition, RunDisposition::Adopted | RunDisposition::Ready) {
+                    produced = true;
+                }
+                if !charges_provider(disposition) {
+                    continue;
+                }
+                let take_id = outcome
+                    .adopted()
+                    .or_else(|| outcome.candidates().first())
+                    .map(ToString::to_string)
+                    .unwrap_or_else(|| reservation.take_id.clone());
+                settled.push(SpendEntry {
+                    node_id,
+                    take_id,
+                    category: reservation.category,
+                    cost_cents: reservation.cost_cents,
+                    adopted: disposition == RunDisposition::Adopted,
+                });
+                settled_cost_cents = settled_cost_cents.saturating_add(reservation.cost_cents);
+            }
+            let generation_error = (!produced && !reservations.is_empty())
+                .then(|| "creative.matrix.generation_failed".to_owned());
+            let _ledger = self.settle_budget_batch(batch_id.clone(), settled).await?;
+            return Ok(MatrixShootDispatchResult {
+                created_nodes,
+                batch_id,
+                total_estimated_cost_cents: settled_cost_cents,
+                generation_error,
+                receipt,
+            });
         }
 
         Ok(MatrixShootDispatchResult {
             created_nodes,
-            total_estimated_cost_cents: budgeted.plan.total_estimated_cost_cents,
+            batch_id,
+            total_estimated_cost_cents: 0,
+            generation_error: None,
             receipt,
         })
     }
@@ -792,39 +1064,188 @@ impl AppHandle {
             .await
     }
 
-    pub async fn synthesize_scratch_audio_tracks(
+    pub async fn write_scratch_audio_placeholders(
         &self,
         lines: &[DialogueLine],
         measured_audio_ms: &BTreeMap<usize, u64>,
     ) -> Result<Vec<ScratchAudioTrack>, AppError> {
         let (workspace, _root) = self.current_project()?;
-        let audio_directory = WorkspacePath::parse(".openflow/audio-scratch")?;
+        let audio_directory = WorkspacePath::parse(".openflow/audio-placeholders")?;
         workspace.create_directory(&audio_directory).await?;
+        let batch = new_batch_id();
         let mut tracks = Vec::with_capacity(lines.len());
-        for (index, line) in lines.iter().enumerate() {
+        for line in lines {
             let duration_ms = measured_audio_ms
-                .get(&index)
+                .get(&line.index)
                 .copied()
-                .unwrap_or_else(|| estimate_line_speech_ms(&line.text));
+                .unwrap_or_else(|| estimate_line_speech_ms(&line.text))
+                .clamp(100, 600_000);
             let wav_bytes = encode_silence_wav(duration_ms, 16_000);
-            let rel_str = format!(".openflow/audio-scratch/line_{:03}.wav", index + 1);
+            let rel_str = format!(
+                ".openflow/audio-placeholders/placeholder_line_{:03}_{batch}.wav",
+                line.index + 1
+            );
             let ws_path = WorkspacePath::parse(&rel_str)?;
             workspace
                 .write_with_options(
                     &ws_path,
                     &wav_bytes,
-                    WriteMode::Overwrite { expected: None },
+                    WriteMode::CreateNew,
                     WriteOptions::default().with_cancel(CancellationToken::new()),
                 )
                 .await?;
             tracks.push(ScratchAudioTrack {
-                line_index: index,
+                line_index: line.index,
                 speaker_id: line.speaker_id.clone(),
                 relative_path: rel_str,
                 duration_ms,
+                is_placeholder: true,
             });
         }
         Ok(tracks)
+    }
+}
+
+fn new_batch_id() -> String {
+    Uuid::new_v4()
+        .simple()
+        .to_string()
+        .chars()
+        .take(8)
+        .collect()
+}
+
+fn matrix_variant_node_id(target_node: &str, cell_index: usize, batch_id: &str) -> String {
+    let suffix = format!("_m{}_{}", cell_index + 1, batch_id);
+    let base_length = SymbolId::MAX_BYTES.saturating_sub(suffix.len());
+    let base: String = target_node.chars().take(base_length).collect();
+    format!("{base}{suffix}")
+}
+
+fn provider_price_cents(price: &ProviderPrice) -> Option<u64> {
+    let total = price.total_amount?;
+    if !total.is_finite() || total < 0.0 {
+        return None;
+    }
+    Some((total * 100.0).round() as u64)
+}
+
+fn budget_reservations(local: &ProjectLocalState) -> Vec<BudgetReservation> {
+    local
+        .creative_studio_value(BUDGET_RESERVATIONS_KEY)
+        .and_then(|value| serde_json::from_value(value.clone()).ok())
+        .unwrap_or_default()
+}
+
+fn store_budget_reservations(
+    local: &mut ProjectLocalState,
+    reservations: &[BudgetReservation],
+) -> Result<(), AppError> {
+    if reservations.is_empty() {
+        local.set_creative_studio_value(BUDGET_RESERVATIONS_KEY, None);
+        return Ok(());
+    }
+    let value =
+        serde_json::to_value(reservations).map_err(|_| app_error("app.local_state_corrupt"))?;
+    local.set_creative_studio_value(BUDGET_RESERVATIONS_KEY, Some(value));
+    Ok(())
+}
+
+fn charges_provider(disposition: RunDisposition) -> bool {
+    matches!(
+        disposition,
+        RunDisposition::Adopted | RunDisposition::Ready | RunDisposition::ResultUnknown
+    )
+}
+
+fn matrix_dispatch_without_generation(
+    created_nodes: Vec<String>,
+    batch_id: String,
+    receipt: TransactionReceipt,
+    generation_error: &str,
+) -> MatrixShootDispatchResult {
+    MatrixShootDispatchResult {
+        created_nodes,
+        batch_id,
+        total_estimated_cost_cents: 0,
+        generation_error: Some(generation_error.to_owned()),
+        receipt,
+    }
+}
+
+fn rough_cut_concat_segments(
+    root: &Path,
+    timeline: &RoughCutTimeline,
+) -> Result<Vec<ConcatSegment>, AppError> {
+    let mut segments = Vec::with_capacity(timeline.shots.len());
+    for shot in &timeline.shots {
+        let visual_path = match shot.visual_path.as_deref() {
+            Some(raw) => resolve_optional_project_media_path(root, Path::new(raw))?,
+            None => None,
+        };
+        let source_audio = || {
+            if shot.source_kind == ShotSourceKind::AdoptedVideo && visual_path.is_some() {
+                ConcatAudio::Source
+            } else {
+                ConcatAudio::Silence
+            }
+        };
+        let audio = match shot.scratch_audio_path.as_deref() {
+            Some(raw) => match resolve_optional_project_media_path(root, Path::new(raw))? {
+                Some(path) => ConcatAudio::Track(path),
+                None => source_audio(),
+            },
+            None => source_audio(),
+        };
+        segments.push(ConcatSegment {
+            visual_path,
+            is_still_image: shot.source_kind == ShotSourceKind::AnimaticKeyframe,
+            duration_ms: shot.duration_ms.max(100),
+            in_point_ms: shot.in_point_ms,
+            audio,
+        });
+    }
+    Ok(segments)
+}
+
+async fn discard_preview_temp(workspace: &Workspace, relative: &str) {
+    let Ok(path) = WorkspacePath::parse(relative) else {
+        logging::warn!(
+            state = "degraded",
+            "rough cut preview temporary path is invalid"
+        );
+        return;
+    };
+    match workspace.prepare_deletion(&path, false).await {
+        Ok(target) => {
+            if let Err(error) = workspace.remove(target).await {
+                logging::warn!(
+                    state = "degraded",
+                    reason = ?error,
+                    "rough cut preview temporary cleanup failed"
+                );
+            }
+        }
+        Err(workspace::WorkspaceError::NotFound) => {}
+        Err(error) => {
+            logging::warn!(
+                state = "degraded",
+                reason = ?error,
+                "rough cut preview temporary inspection failed"
+            );
+        }
+    }
+}
+
+fn render_error(error: MediaProbeError) -> AppError {
+    match error {
+        MediaProbeError::Cancelled => app_error("app.cancelled"),
+        MediaProbeError::TimedOut => app_error("media.render_failed"),
+        MediaProbeError::ToolUnavailable(_) => app_error("media.capability_unavailable"),
+        MediaProbeError::IoFailure(_) | MediaProbeError::CommandFailed { .. } => {
+            app_error("media.render_failed")
+        }
+        _ => app_error("media.render_failed"),
     }
 }
 
@@ -1066,6 +1487,86 @@ mod tests {
                 cap_cents: 500
             }
         ));
+    }
+
+    #[test]
+    fn scratch_audio_placeholders_backfill_timeline_audio_and_duration() {
+        let shot = SymbolId::parse("shot_01").expect("valid");
+        let mut overlays = BTreeMap::new();
+        overlays.insert(
+            "shot_01".to_string(),
+            ShotMediaOverlay {
+                visual_path: Some("shot_01.png".into()),
+                is_video: false,
+                subtitle_text: Some("Tonight we cross the bridge.".into()),
+                duration_ms: Some(2000),
+                ..Default::default()
+            },
+        );
+        let timeline = RoughCutTimeline::project(
+            "Audio First",
+            &SemanticSnapshot::empty(),
+            &[shot],
+            &overlays,
+            3000,
+        );
+        let lines = vec![DialogueLine {
+            index: 0,
+            shot_heading: "Shot 1".into(),
+            speaker_id: "char_lin".into(),
+            text: "Tonight we cross the bridge.".into(),
+            byte_range: 0..28,
+        }];
+        let tracks = vec![ScratchAudioTrack {
+            line_index: 0,
+            speaker_id: "char_lin".into(),
+            relative_path: ".openflow/audio-placeholders/placeholder_line_001_abcd.wav".into(),
+            duration_ms: 1800,
+            is_placeholder: true,
+        }];
+        let updated =
+            CreativeWorkflowService::apply_scratch_audio_placeholders(&timeline, &lines, &tracks);
+        assert_eq!(
+            updated.shots[0].scratch_audio_path.as_deref(),
+            Some(".openflow/audio-placeholders/placeholder_line_001_abcd.wav")
+        );
+        assert_eq!(updated.shots[0].duration_ms, 1800);
+        assert_eq!(updated.total_duration_ms, 1800);
+    }
+
+    #[test]
+    fn rough_cut_segments_keep_in_points_placeholders_and_source_audio() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let root = directory.path();
+        std::fs::write(root.join("clip.mp4"), b"clip").expect("clip");
+        let first = SymbolId::parse("shot_01").expect("valid");
+        let second = SymbolId::parse("shot_02").expect("valid");
+        let mut overlays = BTreeMap::new();
+        overlays.insert(
+            "shot_01".to_string(),
+            ShotMediaOverlay {
+                visual_path: Some("clip.mp4".into()),
+                is_video: true,
+                duration_ms: Some(4000),
+                in_point_ms: Some(1500),
+                out_point_ms: Some(3500),
+                ..Default::default()
+            },
+        );
+        let timeline = RoughCutTimeline::project(
+            "Preview",
+            &SemanticSnapshot::empty(),
+            &[first, second],
+            &overlays,
+            2000,
+        );
+        let segments = rough_cut_concat_segments(root, &timeline).expect("segments");
+        assert_eq!(segments.len(), 2);
+        assert_eq!(segments[0].in_point_ms, 1500);
+        assert_eq!(segments[0].duration_ms, 2000);
+        assert_eq!(segments[0].audio, ConcatAudio::Source);
+        assert!(segments[1].visual_path.is_none());
+        assert_eq!(segments[1].audio, ConcatAudio::Silence);
     }
 
     #[test]

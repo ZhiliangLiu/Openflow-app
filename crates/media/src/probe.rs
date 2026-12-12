@@ -1,6 +1,15 @@
 use std::ffi::OsString;
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex as StdMutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use types::CancellationToken;
+
+const RENDER_POLL_INTERVAL: Duration = Duration::from_millis(50);
+const RENDER_MAX_RUNTIME: Duration = Duration::from_secs(60 * 60);
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct MediaQualityProbe {
@@ -18,6 +27,8 @@ pub enum MediaProbeError {
     ToolUnavailable(String),
     IoFailure(String),
     CommandFailed { tool: String, stderr: String },
+    Cancelled,
+    TimedOut,
 }
 
 impl std::fmt::Display for MediaProbeError {
@@ -28,6 +39,8 @@ impl std::fmt::Display for MediaProbeError {
             Self::CommandFailed { tool, stderr } => {
                 write!(f, "{tool} failed: {}", stderr.trim())
             }
+            Self::Cancelled => write!(f, "media probe command cancelled"),
+            Self::TimedOut => write!(f, "media probe command timed out"),
         }
     }
 }
@@ -35,11 +48,20 @@ impl std::fmt::Display for MediaProbeError {
 impl std::error::Error for MediaProbeError {}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ConcatAudio {
+    Silence,
+    Source,
+    Track(PathBuf),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ConcatSegment {
-    pub visual_path: PathBuf,
+    pub visual_path: Option<PathBuf>,
     pub is_still_image: bool,
     pub duration_ms: u64,
-    pub audio_path: Option<PathBuf>,
+    pub in_point_ms: u64,
+    pub audio: ConcatAudio,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -144,6 +166,31 @@ impl FfmpegQualityProber {
         Ok(metrics)
     }
 
+    pub fn has_audio_stream(&self, path: &Path) -> Result<bool, MediaProbeError> {
+        let out = Command::new(&self.ffprobe)
+            .args([
+                "-v",
+                "error",
+                "-select_streams",
+                "a:0",
+                "-show_entries",
+                "stream=index",
+                "-of",
+                "csv=p=0",
+            ])
+            .arg(path)
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|error| MediaProbeError::IoFailure(error.to_string()))?;
+        if !out.status.success() {
+            return Err(MediaProbeError::CommandFailed {
+                tool: "ffprobe".into(),
+                stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+            });
+        }
+        Ok(!String::from_utf8_lossy(&out.stdout).trim().is_empty())
+    }
+
     pub fn render_rough_cut(
         &self,
         segments: &[ConcatSegment],
@@ -151,6 +198,7 @@ impl FfmpegQualityProber {
         height: u32,
         fps: u32,
         output_path: &Path,
+        cancel: &CancellationToken,
     ) -> Result<PathBuf, MediaProbeError> {
         if segments.is_empty() {
             return Err(MediaProbeError::CommandFailed {
@@ -158,19 +206,85 @@ impl FfmpegQualityProber {
                 stderr: "rough cut has no renderable segments".into(),
             });
         }
-        let args = build_rough_cut_ffmpeg_args(segments, width, height, fps, output_path);
-        let out = Command::new(&self.ffmpeg)
+        if cancel.is_cancelled() {
+            return Err(MediaProbeError::Cancelled);
+        }
+        let resolved = segments
+            .iter()
+            .map(|segment| self.resolve_segment_audio(segment))
+            .collect::<Vec<_>>();
+        let args = build_rough_cut_ffmpeg_args(&resolved, width, height, fps, output_path);
+        let started = Instant::now();
+        let mut child = Command::new(&self.ffmpeg)
             .args(&args)
             .stdin(Stdio::null())
-            .output()
-            .map_err(|e| MediaProbeError::IoFailure(e.to_string()))?;
-        if !out.status.success() {
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|error| MediaProbeError::IoFailure(error.to_string()))?;
+        let stderr = Arc::new(StdMutex::new(String::new()));
+        let reader = child.stderr.take().map(|mut pipe| {
+            let collected = Arc::clone(&stderr);
+            thread::spawn(move || {
+                let mut buffer = String::new();
+                if pipe.read_to_string(&mut buffer).is_ok() {
+                    collected
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner())
+                        .push_str(&buffer);
+                }
+            })
+        });
+        let status = wait_for_render(&mut child, cancel, started)?;
+        if let Some(reader) = reader
+            && reader.join().is_err()
+        {
+            logging::debug!(
+                state = "degraded",
+                "rough cut stderr reader terminated unexpectedly"
+            );
+        }
+        if !status.success() {
+            let stderr = stderr
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .clone();
             return Err(MediaProbeError::CommandFailed {
                 tool: "ffmpeg".into(),
-                stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+                stderr,
+            });
+        }
+        let metadata = std::fs::metadata(output_path)
+            .map_err(|error| MediaProbeError::IoFailure(error.to_string()))?;
+        if metadata.len() == 0 {
+            return Err(MediaProbeError::CommandFailed {
+                tool: "ffmpeg".into(),
+                stderr: "rough cut render produced an empty file".into(),
             });
         }
         Ok(output_path.to_path_buf())
+    }
+
+    fn resolve_segment_audio(&self, segment: &ConcatSegment) -> ConcatSegment {
+        match &segment.audio {
+            ConcatAudio::Source => {}
+            ConcatAudio::Silence | ConcatAudio::Track(_) => return segment.clone(),
+        }
+        let Some(path) = segment.visual_path.as_deref() else {
+            return segment_with_audio(segment, ConcatAudio::Silence);
+        };
+        match self.has_audio_stream(path) {
+            Ok(true) => segment.clone(),
+            Ok(false) => segment_with_audio(segment, ConcatAudio::Silence),
+            Err(error) => {
+                logging::debug!(
+                    state = "degraded",
+                    reason = %error,
+                    "rough cut source audio probe failed"
+                );
+                segment_with_audio(segment, ConcatAudio::Silence)
+            }
+        }
     }
 
     pub fn extract_rgb_frame_48x48(&self, path: &Path) -> Result<Vec<u8>, MediaProbeError> {
@@ -396,7 +510,14 @@ pub fn build_rough_cut_ffmpeg_args(
     fps: u32,
     output_path: &Path,
 ) -> Vec<OsString> {
-    let mut args: Vec<OsString> = vec![OsString::from("-y")];
+    let mut args: Vec<OsString> = vec![
+        OsString::from("-hide_banner"),
+        OsString::from("-nostdin"),
+        OsString::from("-nostats"),
+        OsString::from("-loglevel"),
+        OsString::from("error"),
+        OsString::from("-n"),
+    ];
     let safe_w = (width.max(2).saturating_add(1)) & !1;
     let safe_h = (height.max(2).saturating_add(1)) & !1;
     let safe_fps = fps.max(1);
@@ -404,53 +525,78 @@ pub fn build_rough_cut_ffmpeg_args(
     let mut audio_inputs: Vec<Option<usize>> = Vec::with_capacity(segments.len());
     let mut next_input = 0usize;
 
-    for seg in segments {
-        video_inputs.push(next_input);
+    for segment in segments {
+        let video_input = next_input;
+        video_inputs.push(video_input);
         next_input += 1;
-        let dur_s = ((seg.duration_ms.max(100)) as f64) / 1000.0;
-        if seg.is_still_image {
-            args.extend([
-                OsString::from("-loop"),
-                OsString::from("1"),
-                OsString::from("-t"),
-                OsString::from(format!("{dur_s:.3}")),
-                OsString::from("-i"),
-                seg.visual_path.as_os_str().to_os_string(),
-            ]);
-        } else {
-            args.extend([
-                OsString::from("-t"),
-                OsString::from(format!("{dur_s:.3}")),
-                OsString::from("-i"),
-                seg.visual_path.as_os_str().to_os_string(),
-            ]);
+        let duration_s = ((segment.duration_ms.max(100)) as f64) / 1000.0;
+        match segment.visual_path.as_deref() {
+            Some(path) if segment.is_still_image => {
+                args.extend([
+                    OsString::from("-loop"),
+                    OsString::from("1"),
+                    OsString::from("-t"),
+                    OsString::from(format!("{duration_s:.3}")),
+                    OsString::from("-i"),
+                    path.as_os_str().to_os_string(),
+                ]);
+            }
+            Some(path) => {
+                let in_point_s = (segment.in_point_ms as f64) / 1000.0;
+                if segment.in_point_ms > 0 {
+                    args.extend([
+                        OsString::from("-ss"),
+                        OsString::from(format!("{in_point_s:.3}")),
+                    ]);
+                }
+                args.extend([
+                    OsString::from("-t"),
+                    OsString::from(format!("{duration_s:.3}")),
+                    OsString::from("-i"),
+                    path.as_os_str().to_os_string(),
+                ]);
+            }
+            None => {
+                args.extend([
+                    OsString::from("-f"),
+                    OsString::from("lavfi"),
+                    OsString::from("-t"),
+                    OsString::from(format!("{duration_s:.3}")),
+                    OsString::from("-i"),
+                    OsString::from(format!("color=c=0x1a1a1a:s={safe_w}x{safe_h}:r={safe_fps}")),
+                ]);
+            }
         }
-        if let Some(audio_path) = &seg.audio_path {
-            audio_inputs.push(Some(next_input));
-            next_input += 1;
-            args.extend([
-                OsString::from("-t"),
-                OsString::from(format!("{dur_s:.3}")),
-                OsString::from("-i"),
-                audio_path.as_os_str().to_os_string(),
-            ]);
-        } else {
-            audio_inputs.push(None);
+        match &segment.audio {
+            ConcatAudio::Source => audio_inputs.push(Some(video_input)),
+            ConcatAudio::Track(path) => {
+                let audio_input = next_input;
+                audio_inputs.push(Some(audio_input));
+                next_input += 1;
+                args.extend([
+                    OsString::from("-t"),
+                    OsString::from(format!("{duration_s:.3}")),
+                    OsString::from("-i"),
+                    path.as_os_str().to_os_string(),
+                ]);
+            }
+            ConcatAudio::Silence => audio_inputs.push(None),
         }
     }
 
     if !segments.is_empty() {
-        let mut filter_parts = Vec::with_capacity(segments.len() + 1);
+        let mut filter_parts = Vec::with_capacity(segments.len() * 2 + 1);
         let mut concat_inputs = String::new();
         for (index, input) in video_inputs.iter().enumerate() {
-            let dur_s = ((segments[index].duration_ms.max(100)) as f64) / 1000.0;
-            if segments[index].is_still_image {
+            let segment = &segments[index];
+            let duration_s = ((segment.duration_ms.max(100)) as f64) / 1000.0;
+            if segment.is_still_image || segment.visual_path.is_none() {
                 filter_parts.push(format!(
                     "[{input}:v]scale={safe_w}:{safe_h}:force_original_aspect_ratio=decrease,pad={safe_w}:{safe_h}:(ow-iw)/2:(oh-ih)/2,fps={safe_fps},setsar=1[v{index}]"
                 ));
             } else {
                 filter_parts.push(format!(
-                    "[{input}:v]scale={safe_w}:{safe_h}:force_original_aspect_ratio=decrease,pad={safe_w}:{safe_h}:(ow-iw)/2:(oh-ih)/2,fps={safe_fps},tpad=stop_mode=clone:stop_duration={dur_s:.3},trim=duration={dur_s:.3},setpts=PTS-STARTPTS,setsar=1[v{index}]"
+                    "[{input}:v]scale={safe_w}:{safe_h}:force_original_aspect_ratio=decrease,pad={safe_w}:{safe_h}:(ow-iw)/2:(oh-ih)/2,fps={safe_fps},tpad=stop_mode=clone:stop_duration={duration_s:.3},trim=duration={duration_s:.3},setpts=PTS-STARTPTS,setsar=1[v{index}]"
                 ));
             }
             concat_inputs.push_str(&format!("[v{index}]"));
@@ -460,53 +606,100 @@ pub fn build_rough_cut_ffmpeg_args(
             segments.len()
         ));
 
-        let has_audio = audio_inputs.iter().any(Option::is_some);
-        if has_audio {
-            let mut audio_concat_inputs = String::new();
-            for (index, input) in audio_inputs.iter().enumerate() {
-                let dur_s = ((segments[index].duration_ms.max(100)) as f64) / 1000.0;
-                match input {
-                    Some(input) => filter_parts.push(format!(
-                        "[{input}:a]atrim=duration={dur_s:.3},asetpts=PTS-STARTPTS,aformat=sample_rates=48000:channel_layouts=stereo,apad=whole_dur={dur_s:.3}[a{index}]"
-                    )),
-                    None => filter_parts.push(format!(
-                        "aevalsrc=0|0:d={dur_s:.3}:s=48000:c=stereo[a{index}]"
-                    )),
-                }
-                audio_concat_inputs.push_str(&format!("[a{index}]"));
+        let mut audio_concat_inputs = String::new();
+        for (index, input) in audio_inputs.iter().enumerate() {
+            let duration_s = ((segments[index].duration_ms.max(100)) as f64) / 1000.0;
+            match input {
+                Some(input) => filter_parts.push(format!(
+                    "[{input}:a]atrim=duration={duration_s:.3},asetpts=PTS-STARTPTS,aformat=sample_rates=48000:channel_layouts=stereo,apad=whole_dur={duration_s:.3}[a{index}]"
+                )),
+                None => filter_parts.push(format!(
+                    "aevalsrc=0|0:d={duration_s:.3}:s=48000:c=stereo[a{index}]"
+                )),
             }
-            filter_parts.push(format!(
-                "{audio_concat_inputs}concat=n={}:v=0:a=1[aout]",
-                segments.len()
-            ));
+            audio_concat_inputs.push_str(&format!("[a{index}]"));
         }
+        filter_parts.push(format!(
+            "{audio_concat_inputs}concat=n={}:v=0:a=1[aout]",
+            segments.len()
+        ));
 
         args.extend([
             OsString::from("-filter_complex"),
             OsString::from(filter_parts.join(";")),
         ]);
         args.extend([OsString::from("-map"), OsString::from("[vout]")]);
-        if has_audio {
-            args.extend([OsString::from("-map"), OsString::from("[aout]")]);
-        }
+        args.extend([OsString::from("-map"), OsString::from("[aout]")]);
         args.extend([
             OsString::from("-c:v"),
             OsString::from("libx264"),
             OsString::from("-pix_fmt"),
             OsString::from("yuv420p"),
+            OsString::from("-c:a"),
+            OsString::from("aac"),
+            OsString::from("-b:a"),
+            OsString::from("192k"),
         ]);
-        if has_audio {
-            args.extend([
-                OsString::from("-c:a"),
-                OsString::from("aac"),
-                OsString::from("-b:a"),
-                OsString::from("192k"),
-            ]);
-        }
-        args.push(output_path.as_os_str().to_os_string());
     }
+    args.push(output_path.as_os_str().to_os_string());
 
     args
+}
+
+fn segment_with_audio(segment: &ConcatSegment, audio: ConcatAudio) -> ConcatSegment {
+    ConcatSegment {
+        visual_path: segment.visual_path.clone(),
+        is_still_image: segment.is_still_image,
+        duration_ms: segment.duration_ms,
+        in_point_ms: segment.in_point_ms,
+        audio,
+    }
+}
+
+fn wait_for_render(
+    child: &mut Child,
+    cancel: &CancellationToken,
+    started: Instant,
+) -> Result<std::process::ExitStatus, MediaProbeError> {
+    loop {
+        if cancel.is_cancelled() {
+            terminate_child(child);
+            return Err(MediaProbeError::Cancelled);
+        }
+        if started.elapsed() > RENDER_MAX_RUNTIME {
+            terminate_child(child);
+            return Err(MediaProbeError::TimedOut);
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => return Ok(status),
+            Ok(None) => thread::sleep(RENDER_POLL_INTERVAL),
+            Err(error) => {
+                terminate_child(child);
+                return Err(MediaProbeError::IoFailure(error.to_string()));
+            }
+        }
+    }
+}
+
+fn terminate_child(child: &mut Child) {
+    match child.kill() {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::InvalidInput => {}
+        Err(error) => {
+            logging::debug!(
+                state = "degraded",
+                reason = %error,
+                "rough cut render termination failed"
+            );
+        }
+    }
+    if let Err(error) = child.wait() {
+        logging::debug!(
+            state = "degraded",
+            reason = %error,
+            "rough cut render wait failed"
+        );
+    }
 }
 
 fn parse_rational_fps(raw: &str) -> Option<f64> {
@@ -591,21 +784,40 @@ format_duration=\"4.500000\"
         assert_eq!(parse_volumedetect_max_db(vol), Some(-0.3));
     }
 
+    fn video_segment(path: &str, duration_ms: u64, audio: ConcatAudio) -> ConcatSegment {
+        ConcatSegment {
+            visual_path: Some(PathBuf::from(path)),
+            is_still_image: false,
+            duration_ms,
+            in_point_ms: 0,
+            audio,
+        }
+    }
+
     #[test]
-    fn builds_rough_cut_concat_command() {
+    fn builds_rough_cut_concat_command_with_trim_and_placeholder() {
         let args = build_rough_cut_ffmpeg_args(
             &[
                 ConcatSegment {
-                    visual_path: PathBuf::from("shot_01.mp4"),
+                    visual_path: Some(PathBuf::from("shot_01.mp4")),
                     is_still_image: false,
                     duration_ms: 3000,
-                    audio_path: Some(PathBuf::from("line_01.wav")),
+                    in_point_ms: 1500,
+                    audio: ConcatAudio::Track(PathBuf::from("line_01.wav")),
                 },
                 ConcatSegment {
-                    visual_path: PathBuf::from("shot_02.png"),
+                    visual_path: Some(PathBuf::from("shot_02.png")),
                     is_still_image: true,
                     duration_ms: 2000,
-                    audio_path: None,
+                    in_point_ms: 0,
+                    audio: ConcatAudio::Silence,
+                },
+                ConcatSegment {
+                    visual_path: None,
+                    is_still_image: false,
+                    duration_ms: 1000,
+                    in_point_ms: 0,
+                    audio: ConcatAudio::Silence,
                 },
             ],
             1920,
@@ -614,9 +826,15 @@ format_duration=\"4.500000\"
             Path::new("rough_cut.mp4"),
         );
         assert!(args.iter().any(|a| a == "-loop"));
+        assert!(args.iter().any(|a| a == "-ss"));
+        assert!(args.iter().any(|a| a == "1.500"));
         assert!(args.iter().any(|a| {
             a.to_str()
-                .is_some_and(|s| s.contains("concat=n=2:v=1:a=0[vout]"))
+                .is_some_and(|s| s.starts_with("color=c=0x1a1a1a:s=1920x1080"))
+        }));
+        assert!(args.iter().any(|a| {
+            a.to_str()
+                .is_some_and(|s| s.contains("concat=n=3:v=1:a=0[vout]"))
         }));
         assert!(args.iter().any(|a| {
             a.to_str()
@@ -636,21 +854,42 @@ format_duration=\"4.500000\"
         }));
         assert!(args.iter().any(|a| {
             a.to_str()
-                .is_some_and(|s| s.contains("concat=n=2:v=0:a=1[aout]"))
+                .is_some_and(|s| s.contains("concat=n=3:v=0:a=1[aout]"))
         }));
         assert!(args.iter().any(|a| a == "[aout]"));
         assert!(args.iter().any(|a| a == "aac"));
     }
 
     #[test]
+    fn source_audio_uses_the_video_input_instead_of_silence() {
+        let args = build_rough_cut_ffmpeg_args(
+            &[
+                video_segment("shot_01.mp4", 2000, ConcatAudio::Source),
+                video_segment("shot_02.mp4", 1000, ConcatAudio::Silence),
+            ],
+            1280,
+            720,
+            24,
+            Path::new("out.mp4"),
+        );
+        assert!(args.iter().any(|a| {
+            a.to_str()
+                .is_some_and(|s| s.contains("[0:a]atrim=duration=2.000"))
+        }));
+        assert!(args.iter().any(|a| {
+            a.to_str()
+                .is_some_and(|s| s.contains("aevalsrc=0|0:d=1.000:s=48000:c=stereo[a1]"))
+        }));
+        assert_eq!(
+            args.iter().filter(|arg| arg.to_str() == Some("-i")).count(),
+            2
+        );
+    }
+
+    #[test]
     fn rounds_odd_dimensions_to_even_for_yuv420p() {
         let args = build_rough_cut_ffmpeg_args(
-            &[ConcatSegment {
-                visual_path: PathBuf::from("shot_01.mp4"),
-                is_still_image: false,
-                duration_ms: 1000,
-                audio_path: None,
-            }],
+            &[video_segment("shot_01.mp4", 1000, ConcatAudio::Silence)],
             1081,
             721,
             24,
@@ -666,6 +905,27 @@ format_duration=\"4.500000\"
         }));
     }
 
+    #[test]
+    fn cancelled_render_stops_before_spawning_ffmpeg() {
+        let prober = FfmpegQualityProber::new(
+            PathBuf::from("missing-ffmpeg"),
+            PathBuf::from("missing-ffprobe"),
+        );
+        let cancel = CancellationToken::new();
+        cancel.cancel();
+        let error = prober
+            .render_rough_cut(
+                &[video_segment("shot_01.mp4", 1000, ConcatAudio::Silence)],
+                1280,
+                720,
+                24,
+                Path::new("out.mp4"),
+                &cancel,
+            )
+            .expect_err("cancelled render");
+        assert_eq!(error, MediaProbeError::Cancelled);
+    }
+
     #[cfg(unix)]
     #[test]
     fn preserves_non_utf8_paths_in_ffmpeg_args() {
@@ -675,10 +935,11 @@ format_duration=\"4.500000\"
         let raw_output = PathBuf::from(OsString::from_vec(b"out_\xfe.mp4".to_vec()));
         let args = build_rough_cut_ffmpeg_args(
             &[ConcatSegment {
-                visual_path: raw_visual.clone(),
+                visual_path: Some(raw_visual.clone()),
                 is_still_image: false,
                 duration_ms: 1000,
-                audio_path: None,
+                in_point_ms: 0,
+                audio: ConcatAudio::Silence,
             }],
             1280,
             720,

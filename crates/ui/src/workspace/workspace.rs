@@ -2796,7 +2796,8 @@ impl WorkspaceShell {
                 let expected_project = self.active_project_key.clone();
                 let handle = self.app_state.read(cx).handle().clone();
                 cx.spawn_in(window, async move |this, cx| {
-                    match handle.render_rough_cut_preview(&timeline).await {
+                    let cancel = app::CancellationToken::new();
+                    match handle.render_rough_cut_preview(&timeline, &cancel).await {
                         Ok(output_path) => {
                             let display_path = output_path.display().to_string();
                             let accepted = match this.update(cx, |workspace, cx| {
@@ -2955,7 +2956,7 @@ impl WorkspaceShell {
                 let expected_project = self.active_project_key.clone();
                 let handle = self.app_state.read(cx).handle().clone();
                 cx.spawn(async move |this, cx| {
-                    match handle.rerun_stale_unlocked_nodes(targets, 100, true).await {
+                    match handle.rerun_stale_unlocked_nodes(targets, true).await {
                         Ok(dispatch) => {
                             let ledger = handle.load_budget_ledger().ok();
                             if let Err(error) = this.update(cx, |workspace, cx| {
@@ -3187,9 +3188,13 @@ impl WorkspaceShell {
                 let generation = self.creative_studio_generation;
                 let expected_project = self.active_project_key.clone();
                 let handle = self.app_state.read(cx).handle().clone();
+                let placeholder_lines = lines.clone();
                 cx.spawn(async move |this, cx| {
                     match handle
-                        .synthesize_scratch_audio_tracks(&lines, &std::collections::BTreeMap::new())
+                        .write_scratch_audio_placeholders(
+                            &lines,
+                            &std::collections::BTreeMap::new(),
+                        )
                         .await
                     {
                         Ok(tracks) => {
@@ -3201,6 +3206,15 @@ impl WorkspaceShell {
                                 }
                                 workspace.scratch_audio_in_flight = false;
                                 workspace.creative_studio.update(cx, |panel, cx| {
+                                    if let Some(timeline) = panel.state().rough_cut.clone() {
+                                        panel.state_mut().rough_cut = Some(
+                                            app::CreativeWorkflowService::apply_scratch_audio_placeholders(
+                                                &timeline,
+                                                &placeholder_lines,
+                                                &tracks,
+                                            ),
+                                        );
+                                    }
                                     panel.state_mut().scratch_audio_tracks = tracks;
                                     cx.notify();
                                 });
