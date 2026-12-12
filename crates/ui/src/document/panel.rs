@@ -300,7 +300,8 @@ impl DocumentPanel {
         }
         let anchor = editor
             .read(cx)
-            .reference_anchor(&source)
+            .reference_anchor_at_selection()
+            .or_else(|| editor.read(cx).reference_anchor(&source))
             .unwrap_or_else(|| point(px(16.), px(16.)));
         self.reference_details.update(cx, |details, cx| {
             details.open(source, anchor, window, cx);
@@ -352,6 +353,11 @@ impl DocumentPanel {
             return;
         }
         let anchor = anchor
+            .or_else(|| {
+                self.editor
+                    .as_ref()
+                    .and_then(|editor| editor.read(cx).reference_anchor_at_selection())
+            })
             .or_else(|| {
                 self.editor
                     .as_ref()

@@ -948,6 +948,37 @@ fn focusing_a_reference_keeps_the_selected_occurrence_when_the_source_repeats(
 }
 
 #[gpui_kit::test]
+fn the_reference_anchor_follows_the_clicked_occurrence(cx: &mut TestAppContext) {
+    let (host, test_cx) = mount(cx, "甲 @{linxiao} 乙 @{linxiao} 丙\n");
+    set_references(test_cx, &host, catalog());
+    draw(test_cx);
+    let bounds = test_cx.update(|window, _| {
+        snapshots(window)
+            .into_iter()
+            .filter(|snapshot| snapshot.label() == Some("实体 林霄"))
+            .map(|snapshot| snapshot.bounds())
+            .fold(
+                None,
+                |rightmost: Option<Bounds<Pixels>>, bounds| match rightmost {
+                    Some(current) if current.left() >= bounds.left() => Some(current),
+                    Some(_) | None => Some(bounds),
+                },
+            )
+            .expect("second chip")
+    });
+    test_cx.simulate_click(bounds.center(), Modifiers::default());
+    let anchor = host
+        .read_with(test_cx, |host, cx| {
+            host.editor.read(cx).reference_anchor_at_selection()
+        })
+        .expect("anchor at the clicked chip");
+    assert!(
+        anchor.x >= bounds.left() && anchor.x <= bounds.right(),
+        "{anchor:?} outside {bounds:?}"
+    );
+}
+
+#[gpui_kit::test]
 fn revealing_a_source_range_lands_on_the_section_block(cx: &mut TestAppContext) {
     let source = "# 丙\n\n@{linxiao} 推开木门。\n";
     let (host, test_cx) = mount(cx, source);

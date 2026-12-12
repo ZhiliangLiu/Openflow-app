@@ -482,7 +482,8 @@ impl AgentPanel {
         }
         let anchor = editor
             .read(cx)
-            .reference_anchor(&source)
+            .reference_anchor_at_selection()
+            .or_else(|| editor.read(cx).reference_anchor(&source))
             .unwrap_or_else(|| point(px(16.), px(16.)));
         self.reference_details.update(cx, |details, cx| {
             details.open(source, anchor, window, cx);

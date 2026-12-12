@@ -115,6 +115,23 @@ fn chip_bounds(cx: &mut VisualTestContext, label: &str) -> gpui_kit::Bounds<Pixe
     })
 }
 
+fn rightmost_chip_bounds(cx: &mut VisualTestContext, label: &str) -> gpui_kit::Bounds<Pixels> {
+    cx.update(|window, _| {
+        snapshots(window)
+            .into_iter()
+            .filter(|snapshot| snapshot.label() == Some(label))
+            .map(|snapshot| snapshot.bounds())
+            .fold(
+                None,
+                |rightmost: Option<gpui_kit::Bounds<Pixels>>, bounds| match rightmost {
+                    Some(current) if current.left() >= bounds.left() => Some(current),
+                    Some(_) | None => Some(bounds),
+                },
+            )
+            .expect("rendered chip")
+    })
+}
+
 fn editor_source(cx: &mut VisualTestContext, editor: &Entity<RichTextEditor>) -> String {
     editor.read_with(cx, |editor, _| editor.source_text().to_owned())
 }
@@ -144,7 +161,8 @@ impl ReferenceEditorHost {
         let anchor = self
             .editor
             .read(cx)
-            .reference_anchor(&source)
+            .reference_anchor_at_selection()
+            .or_else(|| self.editor.read(cx).reference_anchor(&source))
             .unwrap_or_else(|| point(px(16.), px(16.)));
         self.details
             .update(cx, |details, cx| details.open(source, anchor, window, cx));
@@ -196,8 +214,16 @@ fn editor_host(
     state: Entity<AppState>,
     cx: &mut TestAppContext,
 ) -> (Entity<ReferenceEditorHost>, &mut VisualTestContext) {
+    editor_host_with_source(state, "甲 @{linxiao} 乙\n", cx)
+}
+
+fn editor_host_with_source<'a>(
+    state: Entity<AppState>,
+    source: &'static str,
+    cx: &'a mut TestAppContext,
+) -> (Entity<ReferenceEditorHost>, &'a mut VisualTestContext) {
     cx.add_window_view(move |window, cx| {
-        let editor = RichTextEditor::open("甲 @{linxiao} 乙\n", window, cx).expect("editor opens");
+        let editor = RichTextEditor::open(source, window, cx).expect("editor opens");
         let details = cx.new(|cx| ReferenceDetails::new(state.clone(), cx));
         let editor_subscription = cx.subscribe_in(
             &editor,
@@ -390,6 +416,37 @@ fn a_reference_edit_during_ime_composition_is_ignored(cx: &mut TestAppContext) {
             events.borrow()
         );
     });
+    runtime.block_on(harness.shutdown()).expect("test shutdown");
+}
+
+#[gpui_kit::test]
+fn editing_the_second_identical_reference_keeps_the_picker_and_edit_on_it(cx: &mut TestAppContext) {
+    let runtime = start_runtime();
+    let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+    let (state, _directory) = prepare_project(cx, &runtime, &harness);
+    let (host, window) = editor_host_with_source(state, "甲 @{linxiao} 乙 @{linxiao} 丙\n", cx);
+    let editor = host.read_with(window, |host, _| host.editor.clone());
+    draw(window);
+    let bounds = rightmost_chip_bounds(window, "Entity 林霄");
+    window.simulate_click(bounds.center(), Modifiers::default());
+    window.run_until_parked();
+    draw(window);
+    let anchor = host.read_with(window, |host, cx| {
+        host.details.read(cx).state().map(|state| state.anchor())
+    });
+    let anchor = anchor.expect("picker open");
+    assert!(
+        anchor.x >= bounds.left() && anchor.x <= bounds.right(),
+        "{anchor:?} outside {bounds:?}"
+    );
+    window.update(|window, cx| {
+        window.click("reference-details-panel-choice-variant-linxiao/elder", cx);
+    });
+    window.run_until_parked();
+    assert_eq!(
+        editor_source(window, &editor),
+        "甲 @{linxiao} 乙 @{linxiao/elder} 丙\n"
+    );
     runtime.block_on(harness.shutdown()).expect("test shutdown");
 }
 

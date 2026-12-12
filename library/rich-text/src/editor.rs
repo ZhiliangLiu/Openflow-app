@@ -243,8 +243,11 @@ impl RichTextEditor {
     }
 
     pub fn reference_at_caret(&self) -> Option<String> {
-        self.session
-            .reference_source_at(self.session.selection().head)
+        let head = self.session.selection().head;
+        if let Some(active) = self.active_reference_at(head) {
+            return Some(active.source.clone());
+        }
+        self.session.reference_source_at(head)
     }
 
     pub fn replace_reference_at_caret(
@@ -253,9 +256,15 @@ impl RichTextEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<bool, EditError> {
-        let change = self
-            .session
-            .replace_reference_source(self.session.selection().head, source)?;
+        let head = self.session.selection().head;
+        let position = match self.active_reference_at(head) {
+            Some(active) if active.range.end > active.range.start => Position {
+                offset: active.range.start + 1,
+                ..head
+            },
+            Some(_) | None => head,
+        };
+        let change = self.session.replace_reference_source(position, source)?;
         if change == SessionChange::Unchanged {
             return Ok(false);
         }
@@ -391,13 +400,45 @@ impl RichTextEditor {
         }
         let geometry = self.geometry.get(&leaf_key(start.block, start.leaf))?;
         let projection = self.session.projection(start.block, start.leaf)?;
-        let reference = projection.references.iter().find(|reference| {
-            !reference.anchor
-                && reference.source.start == start.offset
-                && reference.source.end == end.offset
-        })?;
+        let reference = if start.offset == end.offset {
+            let active = self.active_reference_at(start);
+            let mut fallback = None;
+            let mut matched = None;
+            for candidate in projection.references.iter().filter(|reference| {
+                !reference.anchor
+                    && start.offset >= reference.source.start
+                    && start.offset <= reference.source.end
+            }) {
+                if active.is_some_and(|active| active.range == candidate.source) {
+                    matched = Some(candidate);
+                    break;
+                }
+                if fallback.is_none() {
+                    fallback = Some(candidate);
+                }
+            }
+            matched.or(fallback)
+        } else {
+            projection.references.iter().find(|reference| {
+                !reference.anchor
+                    && reference.source.start == start.offset
+                    && reference.source.end == end.offset
+            })
+        }?;
         let position = geometry.position_for_index(reference.coordinate.start);
         Some(point(position.x, position.y + geometry.line_height()))
+    }
+
+    fn active_reference_at(&self, position: Position) -> Option<&ActiveReference> {
+        if self.session.source_mode() {
+            return None;
+        }
+        self.active_reference.as_ref().filter(|active| {
+            active.block == position.block
+                && active.leaf == position.leaf
+                && position.offset >= active.range.start
+                && position.offset <= active.range.end
+        })
     }
 
     pub fn focus_reference(
