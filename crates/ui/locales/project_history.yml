@@ -5,6 +5,9 @@ project_history.title:
 project_history.history.heading:
   en: 'Checkpoints'
   zh-CN: '检查点'
+project_history.history.files_heading:
+  en: 'Affected files'
+  zh-CN: '受影响文件'
 project_history.history.head:
   en: 'HEAD'
   zh-CN: '当前'
@@ -62,9 +65,24 @@ project_history.history.preview_loading:
 project_history.history.no_changes:
   en: 'No changes relative to this checkpoint.'
   zh-CN: '与该检查点相比没有更改。'
-project_history.history.changes_summary:
-  en: '%{added} added · %{modified} modified · %{deleted} deleted'
-  zh-CN: '新增 %{added} · 修改 %{modified} · 删除 %{deleted}'
+project_history.history.summary.added:
+  en: '%{count} added'
+  zh-CN: '新增 %{count}'
+project_history.history.summary.added_one:
+  en: '%{count} added'
+  zh-CN: '新增 %{count}'
+project_history.history.summary.modified:
+  en: '%{count} modified'
+  zh-CN: '修改 %{count}'
+project_history.history.summary.modified_one:
+  en: '%{count} modified'
+  zh-CN: '修改 %{count}'
+project_history.history.summary.deleted:
+  en: '%{count} deleted'
+  zh-CN: '删除 %{count}'
+project_history.history.summary.deleted_one:
+  en: '%{count} deleted'
+  zh-CN: '删除 %{count}'
 project_history.history.change.added:
   en: 'Added'
   zh-CN: '新增'

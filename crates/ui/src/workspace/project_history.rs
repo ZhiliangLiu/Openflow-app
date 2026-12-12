@@ -28,8 +28,8 @@ use crate::design::dialog::{
 };
 use crate::design::icons::{Concept, concept};
 use crate::design::{
-    EmptyState, EmptyStateVariant, InlineAlert, Row, ScrollRegion, StatusTone, action_button,
-    icon_button, input_style, typography,
+    EmptyState, EmptyStateVariant, InlineAlert, Row, ScrollRegion, StatusBadge, StatusBadgeVariant,
+    StatusTone, action_button, input_style, typography,
 };
 use crate::format::date_time;
 use crate::i18n::{localize_count, localize_error};
@@ -134,6 +134,35 @@ pub fn automatic_run_keys(entries: &[HistoryEntry]) -> HashSet<CommitId> {
         index = end;
     }
     keys
+}
+
+fn run_key_containing(
+    entries: impl IntoIterator<Item = (&CommitId, bool)>,
+    commit: &CommitId,
+) -> Option<CommitId> {
+    let mut run_start = None;
+    let mut run_len = 0;
+    let mut run_contains = false;
+    for (id, automatic) in entries {
+        if automatic {
+            if run_start.is_none() {
+                run_start = Some(id);
+            }
+            run_len += 1;
+            run_contains |= id == commit;
+        } else {
+            if run_len > 1 && run_contains {
+                return run_start.cloned();
+            }
+            run_start = None;
+            run_len = 0;
+            run_contains = false;
+        }
+    }
+    if run_len > 1 && run_contains {
+        return run_start.cloned();
+    }
+    None
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -505,6 +534,15 @@ impl ProjectHistoryPanel {
     }
 
     fn select_commit(&mut self, commit: CommitId, cx: &mut Context<Self>) {
+        let run_key = run_key_containing(
+            self.entries
+                .iter()
+                .map(|entry| (entry.commit().id(), entry.origin().is_automatic())),
+            &commit,
+        );
+        if let Some(key) = run_key {
+            self.expanded_runs.insert(key);
+        }
         self.selected = Some(HistorySelection::Entry(commit.clone()));
         self.plan = None;
         self.selected_change = None;
@@ -1028,6 +1066,7 @@ impl Render for ProjectHistoryPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.global::<AppTheme>().clone();
         let size = theme.style.default_size;
+        let region_focused = self.focus_handle.contains_focused(window, cx);
         let rows = self.rows();
         let row_count = rows.len();
         let entry_count = self.entries.len();
@@ -1063,6 +1102,7 @@ impl Render for ProjectHistoryPanel {
                         *time,
                         expanded,
                         matches!(&selected, Some(HistorySelection::Run(run)) if run == key),
+                        region_focused,
                         cx,
                     )
                 }
@@ -1070,7 +1110,7 @@ impl Render for ProjectHistoryPanel {
                     let commit = entry.commit().id().clone();
                     let selected =
                         matches!(&selected, Some(HistorySelection::Entry(id)) if id == &commit);
-                    history_entry_row(entry, selected, cx)
+                    history_entry_row(entry, selected, region_focused, cx)
                 }
             })
             .collect::<Vec<AnyElement>>();
@@ -1084,7 +1124,7 @@ impl Render for ProjectHistoryPanel {
                         let selected = selected_change
                             .as_ref()
                             .is_some_and(|path| path == change.path());
-                        history_change_row(change, selected, restoring, cx)
+                        history_change_row(change, selected, restoring, region_focused, cx)
                     })
                     .collect::<Vec<AnyElement>>()
             })
@@ -1106,22 +1146,6 @@ impl Render for ProjectHistoryPanel {
                 }
             }))
             .child(
-                h_flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .child(
-                        typography(div(), TypographyRole::SectionTitle, size, cx)
-                            .text_color(theme.colors.text.primary)
-                            .child(t!("project_history.title")),
-                    )
-                    .child(
-                        typography(div(), TypographyRole::Caption, size, cx)
-                            .text_color(theme.colors.text.muted)
-                            .child(localize_count("project_history.history.count", entry_count)),
-                    ),
-            )
-            .child(
                 v_flex()
                     .gap_1p5()
                     .child(
@@ -1138,7 +1162,7 @@ impl Render for ProjectHistoryPanel {
                                     Input::new(&self.checkpoint_title).w_full().aria_label(
                                         t!("project_history.checkpoint.title").into_owned(),
                                     ),
-                                    Size::Small,
+                                    size,
                                     !saving_checkpoint,
                                     self.checkpoint_title
                                         .read(cx)
@@ -1149,19 +1173,18 @@ impl Render for ProjectHistoryPanel {
                                 )),
                             )
                             .child(
-                                icon_button(
+                                action_button(
                                     "project-history-checkpoint",
-                                    concept(Concept::Add),
-                                    checkpoint_hint.clone(),
                                     checkpoint_enabled,
                                     cx,
                                 )
-                                .xsmall()
-                                .on_click(cx.listener(
-                                    |this, _, window, cx| {
-                                        this.create_checkpoint(window, cx);
-                                    },
-                                )),
+                                .primary()
+                                .icon(Icon::new(concept(Concept::Add)).xsmall())
+                                .label(t!("project_history.checkpoint.action"))
+                                .tooltip(checkpoint_hint)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.create_checkpoint(window, cx);
+                                })),
                             ),
                     ),
             )
@@ -1189,9 +1212,24 @@ impl Render for ProjectHistoryPanel {
                                     .w_full()
                                     .gap_1()
                                     .child(
-                                        typography(div(), TypographyRole::Caption, size, cx)
-                                            .text_color(theme.colors.text.secondary)
-                                            .child(t!("project_history.history.heading")),
+                                        h_flex()
+                                            .w_full()
+                                            .items_center()
+                                            .justify_between()
+                                            .gap(theme.style.space.control_gap)
+                                            .child(
+                                                typography(div(), TypographyRole::Caption, size, cx)
+                                                    .text_color(theme.colors.text.secondary)
+                                                    .child(t!("project_history.history.heading")),
+                                            )
+                                            .child(
+                                                typography(div(), TypographyRole::Caption, size, cx)
+                                                    .text_color(theme.colors.text.muted)
+                                                    .child(localize_count(
+                                                        "project_history.history.count",
+                                                        entry_count,
+                                                    )),
+                                            ),
                                     )
                                     .when(self.loading && entry_count == 0, |list| {
                                         list.child(
@@ -1271,13 +1309,14 @@ impl Render for ProjectHistoryPanel {
                                     })
                                     .when_some(plan.clone(), |detail, plan| {
                                         detail
-                                            .child(render_plan(&plan, restoring, cx))
+                                            .child(render_plan(&plan, cx))
                                             .when(!changes.is_empty(), |detail| {
-                                                detail.children(changes)
+                                                detail.child(render_change_list(changes, cx))
                                             })
                                             .when_some(diff.clone(), |detail, diff| {
                                                 detail.child(render_diff(&diff, cx))
                                             })
+                                            .child(render_restore(&plan, restoring, cx))
                                     })
                                     .when_some(restored.clone(), |detail, commit| {
                                         detail.child(
@@ -1311,7 +1350,125 @@ impl Render for ProjectHistoryPanel {
     }
 }
 
-fn render_plan(
+fn render_plan(plan: &RestorePlan, cx: &mut Context<ProjectHistoryPanel>) -> AnyElement {
+    let theme = cx.global::<AppTheme>().clone();
+    let size = theme.style.default_size;
+    let (added, modified, deleted) = change_counts(plan);
+    let (from_trash, missing, conflicted) = media_counts(plan);
+    let blocked = conflicted > 0;
+    v_flex()
+        .w_full()
+        .gap_2()
+        .child(
+            h_flex()
+                .w_full()
+                .items_center()
+                .gap(theme.style.space.control_gap)
+                .flex_wrap()
+                .child(
+                    StatusBadge::new(
+                        StatusTone::Success,
+                        localize_count("project_history.history.summary.added", added),
+                    )
+                    .variant(StatusBadgeVariant::Soft),
+                )
+                .child(
+                    StatusBadge::new(
+                        StatusTone::Info,
+                        localize_count("project_history.history.summary.modified", modified),
+                    )
+                    .variant(StatusBadgeVariant::Soft),
+                )
+                .child(
+                    StatusBadge::new(
+                        StatusTone::Danger,
+                        localize_count("project_history.history.summary.deleted", deleted),
+                    )
+                    .variant(StatusBadgeVariant::Soft),
+                ),
+        )
+        .when(added + modified + deleted == 0, |detail| {
+            detail.child(
+                typography(div(), TypographyRole::Caption, size, cx)
+                    .text_color(theme.colors.text.muted)
+                    .child(t!("project_history.history.no_changes")),
+            )
+        })
+        .when(deleted > 0, |detail| {
+            detail.child(
+                InlineAlert::new(
+                    "project-history-deletion-warning",
+                    localize_count("project_history.history.deletions_warning", deleted),
+                )
+                .tone(StatusTone::Warning),
+            )
+        })
+        .when(from_trash > 0, |detail| {
+            detail.child(
+                typography(div(), TypographyRole::Caption, size, cx)
+                    .text_color(theme.colors.text.secondary)
+                    .child(localize_count(
+                        "project_history.history.media_from_trash",
+                        from_trash,
+                    )),
+            )
+        })
+        .when(missing > 0, |detail| {
+            detail.child(
+                InlineAlert::new(
+                    "project-history-media-missing",
+                    localize_count("project_history.history.media_missing", missing),
+                )
+                .tone(StatusTone::Warning),
+            )
+        })
+        .when(conflicted > 0, |detail| {
+            detail.child(
+                InlineAlert::new(
+                    "project-history-media-conflict",
+                    localize_count("project_history.history.media_conflicted", conflicted),
+                )
+                .tone(StatusTone::Danger),
+            )
+        })
+        .when(blocked, |detail| {
+            detail.child(
+                InlineAlert::new(
+                    "project-history-restore-conflict",
+                    t!("project_history.restore.conflict"),
+                )
+                .tone(StatusTone::Danger),
+            )
+        })
+        .into_any_element()
+}
+
+fn render_change_list(rows: Vec<AnyElement>, cx: &mut Context<ProjectHistoryPanel>) -> AnyElement {
+    let theme = cx.global::<AppTheme>().clone();
+    let size = theme.style.default_size;
+    v_flex()
+        .w_full()
+        .bg(theme.colors.surface.panel)
+        .border(theme.style.border.width)
+        .border_color(theme.colors.border.subtle)
+        .rounded(theme.style.radius.md)
+        .overflow_hidden()
+        .child(
+            h_flex()
+                .w_full()
+                .px(theme.style.space.panel_padding)
+                .py(theme.style.space.control_gap)
+                .child(
+                    typography(div(), TypographyRole::Caption, size, cx)
+                        .text_color(theme.colors.text.secondary)
+                        .child(t!("project_history.history.files_heading")),
+                ),
+        )
+        .children(rows)
+        .into_any_element()
+}
+
+fn render_restore(
     plan: &RestorePlan,
     restoring: bool,
     cx: &mut Context<ProjectHistoryPanel>,
@@ -1319,7 +1476,7 @@ fn render_plan(
     let theme = cx.global::<AppTheme>().clone();
     let size = theme.style.default_size;
     let (added, modified, deleted) = change_counts(plan);
-    let (from_trash, missing, conflicted) = media_counts(plan);
+    let (_, _, conflicted) = media_counts(plan);
     let blocked = conflicted > 0;
     let destructive = deleted > 0;
     let has_changes = added + modified + deleted > 0 || !plan.media().is_empty();
@@ -1339,79 +1496,26 @@ fn render_plan(
     };
     v_flex()
         .w_full()
-        .gap_2()
+        .gap(theme.style.space.section_gap)
         .child(
-            typography(div(), TypographyRole::Caption, size, cx)
-                .text_color(theme.colors.text.secondary)
-                .child(t!(
-                    "project_history.history.changes_summary",
-                    added = added.to_string(),
-                    modified = modified.to_string(),
-                    deleted = deleted.to_string()
-                )),
+            div()
+                .w_full()
+                .h(theme.style.border.divider_width)
+                .bg(theme.colors.border.subtle),
         )
-        .when(added + modified + deleted == 0, |detail| {
-            detail.child(
-                typography(div(), TypographyRole::Caption, size, cx)
-                    .text_color(theme.colors.text.muted)
-                    .child(t!("project_history.history.no_changes")),
-            )
-        })
-        .when(deleted > 0, |detail| {
-            detail.child(
-                typography(div(), TypographyRole::Caption, size, cx)
-                    .text_color(theme.colors.status.warning)
-                    .child(localize_count(
-                        "project_history.history.deletions_warning",
-                        deleted,
-                    )),
-            )
-        })
-        .when(from_trash > 0, |detail| {
-            detail.child(
-                typography(div(), TypographyRole::Caption, size, cx)
-                    .text_color(theme.colors.text.secondary)
-                    .child(localize_count(
-                        "project_history.history.media_from_trash",
-                        from_trash,
-                    )),
-            )
-        })
-        .when(missing > 0, |detail| {
-            detail.child(
-                typography(div(), TypographyRole::Caption, size, cx)
-                    .text_color(theme.colors.status.warning)
-                    .child(localize_count(
-                        "project_history.history.media_missing",
-                        missing,
-                    )),
-            )
-        })
-        .when(conflicted > 0, |detail| {
-            detail.child(
-                typography(div(), TypographyRole::Caption, size, cx)
-                    .text_color(theme.colors.status.danger)
-                    .child(localize_count(
-                        "project_history.history.media_conflicted",
-                        conflicted,
-                    )),
-            )
-        })
-        .when(blocked, |detail| {
-            detail.child(
-                typography(div(), TypographyRole::Caption, size, cx)
-                    .text_color(theme.colors.status.danger)
-                    .child(t!("project_history.restore.conflict")),
-            )
-        })
-        .child(h_flex().w_full().child(restore))
-        .when(restoring, |detail| {
-            detail.child(
-                typography(div(), TypographyRole::Caption, size, cx)
-                    .text_color(theme.colors.text.muted)
-                    .child(t!("project_history.restore.loading")),
-            )
-        })
+        .child(
+            v_flex()
+                .w_full()
+                .gap(theme.style.space.control_gap)
+                .child(h_flex().w_full().child(restore))
+                .when(restoring, |block| {
+                    block.child(
+                        typography(div(), TypographyRole::Caption, size, cx)
+                            .text_color(theme.colors.text.muted)
+                            .child(t!("project_history.restore.loading")),
+                    )
+                }),
+        )
         .into_any_element()
 }
 
@@ -1421,6 +1525,7 @@ fn history_run_row(
     time: SystemTime,
     expanded: bool,
     selected: bool,
+    region_focused: bool,
     cx: &mut Context<ProjectHistoryPanel>,
 ) -> AnyElement {
     let theme = cx.global::<AppTheme>().clone();
@@ -1456,6 +1561,7 @@ fn history_run_row(
             )
             .child(Icon::new(icon).small().text_color(theme.colors.text.muted)),
     )
+    .region_focused(region_focused)
     .selected(selected)
     .on_click(cx.listener(move |this, _, _, cx| this.toggle_run(key.clone(), cx)))
     .into_any_element()
@@ -1464,46 +1570,83 @@ fn history_run_row(
 fn history_entry_row(
     entry: &HistoryEntry,
     selected: bool,
+    region_focused: bool,
     cx: &mut Context<ProjectHistoryPanel>,
 ) -> AnyElement {
     let theme = cx.global::<AppTheme>().clone();
     let size = Size::Small;
     let commit = entry.commit().id().clone();
     let row_id = SharedString::from(format!("project-history-entry-{}", commit.as_str()));
-    let trailing = h_flex()
-        .items_center()
-        .gap_1p5()
-        .when(entry.is_head(), |row| {
-            row.child(
-                typography(div(), TypographyRole::Caption, size, cx)
-                    .text_color(theme.colors.accent.text)
-                    .child(t!("project_history.history.head")),
-            )
-        })
-        .child(
-            typography(div(), TypographyRole::Caption, size, cx)
-                .text_color(theme.colors.text.muted)
-                .child(author_label(entry.commit().author().name())),
-        )
-        .child(
-            typography(div(), TypographyRole::Caption, size, cx)
-                .text_color(theme.colors.text.muted)
-                .child(time_label(entry.commit().time())),
-        )
-        .child(
-            typography(div(), TypographyRole::Code, size, cx)
-                .text_color(theme.colors.text.muted)
-                .child(entry.commit().id().short().to_owned()),
-        );
+    let title = checkpoint_title(entry);
+    let author = author_label(entry.commit().author().name());
+    let time = time_label(entry.commit().time());
+    let short = entry.commit().id().short().to_owned();
+    let head = entry.is_head();
     Row::new(row_id)
         .with_size(size)
+        .multiline()
         .leading(
             Icon::new(checkpoint_icon(entry.origin()))
                 .small()
                 .text_color(theme.colors.text.muted),
         )
-        .label(checkpoint_title(entry))
-        .trailing(trailing)
+        .label(title.clone())
+        .hide_label()
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .gap_0p5()
+                .child(
+                    h_flex()
+                        .w_full()
+                        .min_w_0()
+                        .items_center()
+                        .gap(theme.style.space.control_gap)
+                        .child(
+                            typography(
+                                div().flex_1().min_w_0().truncate(),
+                                TypographyRole::Control,
+                                size,
+                                cx,
+                            )
+                            .text_color(theme.colors.text.primary)
+                            .child(title),
+                        )
+                        .when(head, |line| {
+                            line.child(
+                                StatusBadge::new(
+                                    StatusTone::Info,
+                                    t!("project_history.history.head"),
+                                )
+                                .variant(StatusBadgeVariant::Soft),
+                            )
+                        }),
+                )
+                .child(
+                    h_flex()
+                        .w_full()
+                        .min_w_0()
+                        .items_center()
+                        .gap(theme.style.space.control_gap)
+                        .child(
+                            typography(
+                                div().flex_1().min_w_0().truncate(),
+                                TypographyRole::Caption,
+                                size,
+                                cx,
+                            )
+                            .text_color(theme.colors.text.muted)
+                            .child(format!("{author} · {time}")),
+                        )
+                        .child(
+                            typography(div().flex_shrink_0(), TypographyRole::Code, size, cx)
+                                .text_color(theme.colors.text.muted)
+                                .child(short),
+                        ),
+                ),
+        )
+        .region_focused(region_focused)
         .selected(selected)
         .on_click(cx.listener(move |this, _, _, cx| this.select_commit(commit.clone(), cx)))
         .into_any_element()
@@ -1513,6 +1656,7 @@ fn history_change_row(
     change: &app::RestoreChange,
     selected: bool,
     restoring: bool,
+    region_focused: bool,
     cx: &mut Context<ProjectHistoryPanel>,
 ) -> AnyElement {
     let theme = cx.global::<AppTheme>().clone();
@@ -1532,9 +1676,8 @@ fn history_change_row(
         )
         .label(path.as_str().to_owned())
         .trailing(
-            typography(div(), TypographyRole::Caption, size, cx)
-                .text_color(change_tone(change.action()).color(&theme))
-                .child(change_label(change)),
+            StatusBadge::new(change_tone(change.action()), change_label(change))
+                .variant(StatusBadgeVariant::Soft),
         )
         .trailing_actions(
             action_button(restore_id, !restoring, cx)
@@ -1544,6 +1687,7 @@ fn history_change_row(
                     this.confirm_restore_file(restore_path.clone(), window, cx);
                 })),
         )
+        .region_focused(region_focused)
         .selected(selected)
         .on_click(cx.listener(move |this, _, _, cx| {
             this.select_change(click_path.clone(), cx);
@@ -1604,7 +1748,40 @@ fn render_diff(diff: &DiffPreview, cx: &mut Context<ProjectHistoryPanel>) -> Any
 mod tests {
     extern crate gpui_kit as gpui;
 
-    use super::{DiffLineTone, diff_lines};
+    use app::CommitId;
+
+    use super::{DiffLineTone, diff_lines, run_key_containing};
+
+    fn commit_id(hex: char) -> CommitId {
+        CommitId::parse(&hex.to_string().repeat(40)).expect("commit id")
+    }
+
+    #[test]
+    fn run_key_containing_finds_the_run_for_a_member_commit() {
+        let run = commit_id('a');
+        let first = commit_id('b');
+        let second = commit_id('c');
+        let manual = commit_id('d');
+        let entries = [(&run, true), (&first, true), (&second, true), (&manual, false)];
+        assert_eq!(run_key_containing(entries, &second), Some(run));
+    }
+
+    #[test]
+    fn run_key_containing_ignores_a_commit_outside_the_run() {
+        let run = commit_id('a');
+        let member = commit_id('b');
+        let manual = commit_id('c');
+        let entries = [(&run, true), (&member, true), (&manual, false)];
+        assert_eq!(run_key_containing(entries, &manual), None);
+    }
+
+    #[test]
+    fn run_key_containing_returns_none_for_a_single_automatic_checkpoint() {
+        let single = commit_id('a');
+        let manual = commit_id('b');
+        let entries = [(&single, true), (&manual, false)];
+        assert_eq!(run_key_containing(entries, &single), None);
+    }
 
     #[test]
     fn diff_keeps_a_context_line_around_the_change() {
