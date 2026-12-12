@@ -106,7 +106,6 @@ const SCHEDULED_BUILTIN_TOOLS: &[&str] = &[
     "memory_read",
     "memory_search",
     "memory_save",
-    "memory_delete",
 ];
 const TEMPORARY_BUILTIN_TOOLS: &[&str] = &[];
 
@@ -4341,7 +4340,6 @@ mod scope_tests {
                 "memory_read",
                 "memory_search",
                 "memory_save",
-                "memory_delete",
             ]
         );
         assert!(builtin_tool_names(ToolScope::Temporary).is_empty());

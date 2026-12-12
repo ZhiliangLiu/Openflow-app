@@ -90,8 +90,8 @@ settings.personalization.delete_memory_title:
   en: 'Delete local memory?'
   zh-CN: '删除本地记忆？'
 settings.personalization.delete_memory_body:
-  en: 'This permanently deletes shared local memory and discards any unsaved memory edits. Your Openflow instructions are kept.'
-  zh-CN: '此操作会永久删除共用的本地记忆，并放弃未保存的记忆修改。Openflow 说明会保留。'
+  en: 'This permanently deletes all shared local memory, including saved memory entries and the memory document, and discards any unsaved memory edits. Your Openflow instructions and project memory are kept.'
+  zh-CN: '此操作会永久删除全部共用的本地记忆，包括已保存的记忆条目与记忆文档，并放弃未保存的记忆修改。Openflow 说明与项目记忆会保留。'
 settings.developer.gate_title:
   en: 'Enter developer options'
   zh-CN: '确认进入开发者选项'
@@ -302,9 +302,6 @@ settings.personalization.memory_enabled_description:
 settings.personalization.danger_zone:
   en: 'Danger zone'
   zh-CN: '危险区'
-settings.personalization.memory_absent:
-  en: 'There is no local memory to delete.'
-  zh-CN: '暂无可删除的本地记忆。'
 settings.personalization.reload_memory_body:
   en: 'Reloading replaces the editor with the saved local memory. Unsaved changes are lost.'
   zh-CN: '重新加载会用已保存的本地记忆覆盖编辑器，未保存的修改将丢失。'

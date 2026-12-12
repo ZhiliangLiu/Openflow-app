@@ -16,6 +16,7 @@ const PROJECT_MEMORY_DIR: &str = ".openflow/memories";
 const FRONTMATTER_DELIMITER: &str = "---";
 const MAX_MEMORY_ID_LENGTH: usize = 96;
 const MAX_MEMORY_ENTRY_BYTES: u64 = 256 * 1024;
+const MAX_MEMORY_HEADER_BYTES: u64 = 8 * 1024;
 
 pub(crate) struct AppMemoryStore {
     handle: Weak<Shared>,
@@ -85,9 +86,9 @@ impl MemoryStore for AppMemoryStore {
                     continue;
                 };
                 let entries =
-                    list_entries(&target_workspace, directory, current_scope, &cancel).await?;
+                    list_summaries(&target_workspace, directory, current_scope, &cancel).await?;
                 for entry in entries {
-                    summaries.push(summary_from_entry(&entry));
+                    summaries.push(entry);
                 }
             }
             Ok(summaries)
@@ -142,6 +143,7 @@ impl MemoryStore for AppMemoryStore {
             );
             entry.tags = write.tags;
             entry.updated_at = updated_at;
+            entry.location = format!("{directory}/{}.md", entry.id);
             let encoded = encode_markdown(&entry)?;
             if encoded.len() as u64 > MAX_MEMORY_ENTRY_BYTES {
                 return Err(AgentError::InvalidCommand("memory_size".to_owned()));
@@ -151,15 +153,38 @@ impl MemoryStore for AppMemoryStore {
                 .create_directory(&directory_path)
                 .await
                 .map_err(map_workspace_error)?;
-            target_workspace
+            let mode = match write.expected_version.as_deref() {
+                None => WriteMode::CreateNew,
+                Some(expected) => {
+                    let content = match target_workspace
+                        .read_limited(&path, MAX_MEMORY_ENTRY_BYTES, &cancel)
+                        .await
+                    {
+                        Ok(content) => content,
+                        Err(WorkspaceError::NotFound) => {
+                            return Err(AgentError::SessionWriteConflict);
+                        }
+                        Err(error) => return Err(map_workspace_error(error)),
+                    };
+                    let (_, revision) = content.into_parts();
+                    if revision.as_str() != expected {
+                        return Err(AgentError::SessionWriteConflict);
+                    }
+                    WriteMode::Overwrite {
+                        expected: Some(revision),
+                    }
+                }
+            };
+            let revision = target_workspace
                 .write_with_options(
                     &path,
                     encoded.as_bytes(),
-                    WriteMode::Overwrite { expected: None },
+                    mode,
                     WriteOptions::default().with_cancel(cancel.clone()),
                 )
                 .await
                 .map_err(map_workspace_error)?;
+            entry.version = revision.as_str().to_owned();
             Ok(entry)
         })
     }
@@ -169,6 +194,7 @@ impl MemoryStore for AppMemoryStore {
         workspace: WorkspaceId,
         scope: MemoryScope,
         id: String,
+        expected_version: String,
         cancel: CancellationToken,
     ) -> PortFuture<'_, Result<bool, AgentError>> {
         Box::pin(async move {
@@ -186,6 +212,18 @@ impl MemoryStore for AppMemoryStore {
                 Err(WorkspaceError::NotFound) => return Ok(false),
                 Err(error) => return Err(map_workspace_error(error)),
             };
+            let digest = match target_workspace
+                .digest_file_checked(&path, None, &cancel)
+                .await
+            {
+                Ok(digest) => digest,
+                Err(WorkspaceError::NotFound) => return Ok(false),
+                Err(error) => return Err(map_workspace_error(error)),
+            };
+            let current = digest.revision().ok_or(AgentError::SessionWriteConflict)?;
+            if current.as_str() != expected_version.as_str() {
+                return Err(AgentError::SessionWriteConflict);
+            }
             match target_workspace.remove(target.confirmed_by_user()).await {
                 Ok(()) => Ok(true),
                 Err(WorkspaceError::NotFound) => Ok(false),
@@ -269,9 +307,111 @@ fn entry_path(directory: &str, id: &str) -> Result<WorkspacePath, AgentError> {
 fn map_workspace_error(error: WorkspaceError) -> AgentError {
     match error {
         WorkspaceError::Cancelled => AgentError::Cancelled,
+        WorkspaceError::Conflict | WorkspaceError::AlreadyExists => {
+            AgentError::SessionWriteConflict
+        }
         WorkspaceError::NotFound => AgentError::SessionNotFound,
         _ => AgentError::SessionStoreIo,
     }
+}
+
+async fn list_summaries(
+    target_workspace: &Workspace,
+    directory: &str,
+    scope: MemoryScope,
+    cancel: &CancellationToken,
+) -> Result<Vec<MemorySummary>, AgentError> {
+    let path = WorkspacePath::parse(directory).map_err(|_| AgentError::SessionStoreIo)?;
+    let listing = match target_workspace.list(&path).await {
+        Ok(listing) => listing,
+        Err(WorkspaceError::NotFound | WorkspaceError::UnsupportedEntry) => {
+            return Ok(Vec::new());
+        }
+        Err(error) => return Err(map_workspace_error(error)),
+    };
+    let mut summaries = Vec::new();
+    for item in listing {
+        if cancel.is_cancelled() {
+            return Err(AgentError::Cancelled);
+        }
+        if item.entry_type() != EntryType::File {
+            continue;
+        }
+        let file_name = item.path().as_str().rsplit('/').next().unwrap_or_default();
+        let Some(id) = file_name.strip_suffix(".md") else {
+            continue;
+        };
+        if entry_path(directory, id).is_err() {
+            continue;
+        }
+        match read_entry_summary(target_workspace, item.path(), scope, id, cancel).await {
+            Ok(Some(summary)) => summaries.push(summary),
+            Ok(None) => {}
+            Err(AgentError::Cancelled) => return Err(AgentError::Cancelled),
+            Err(error) => {
+                logging::warn!(
+                    error.code = error.code(),
+                    memory_id = id,
+                    "skipping unreadable memory entry"
+                );
+            }
+        }
+    }
+    Ok(summaries)
+}
+
+async fn read_entry_summary(
+    target_workspace: &Workspace,
+    path: &WorkspacePath,
+    scope: MemoryScope,
+    id: &str,
+    cancel: &CancellationToken,
+) -> Result<Option<MemorySummary>, AgentError> {
+    let bytes = match target_workspace
+        .read_range(path, 0..MAX_MEMORY_HEADER_BYTES, cancel)
+        .await
+    {
+        Ok(bytes) => bytes,
+        Err(WorkspaceError::NotFound) => return Ok(None),
+        Err(error) => return Err(map_workspace_error(error)),
+    };
+    let text = String::from_utf8_lossy(&bytes);
+    Ok(Some(decode_summary(scope, id, &text)))
+}
+
+fn decode_summary(scope: MemoryScope, id: &str, text: &str) -> MemorySummary {
+    let normalized = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let mut title = id.to_owned();
+    let mut summary = String::new();
+    let mut updated_at = String::new();
+    let mut lines = normalized.lines();
+    if lines
+        .next()
+        .is_some_and(|line| line.trim() == FRONTMATTER_DELIMITER)
+    {
+        let mut closed = false;
+        for line in lines.by_ref() {
+            if line.trim() == FRONTMATTER_DELIMITER {
+                closed = true;
+                break;
+            }
+            if let Some(raw) = line.strip_prefix("title:") {
+                title = parse_header_string(raw.trim());
+            } else if let Some(raw) = line.strip_prefix("summary:") {
+                summary = parse_header_string(raw.trim());
+            } else if let Some(raw) = line.strip_prefix("updated_at:") {
+                updated_at = parse_header_string(raw.trim());
+            }
+        }
+        if !closed {
+            title = id.to_owned();
+            summary.clear();
+            updated_at.clear();
+        }
+    }
+    let mut entry = MemorySummary::new(scope, id.to_owned(), title, summary);
+    entry.updated_at = updated_at;
+    entry
 }
 
 async fn list_entries(
@@ -334,11 +474,14 @@ async fn read_entry(
         Err(WorkspaceError::NotFound) => return Ok(None),
         Err(error) => return Err(map_workspace_error(error)),
     };
-    let (bytes, _) = content.into_parts();
+    let (bytes, revision) = content.into_parts();
     let Ok(text) = String::from_utf8(bytes) else {
         return Ok(None);
     };
-    Ok(Some(decode_markdown(scope, id, &text)))
+    let mut entry = decode_markdown(scope, id, &text);
+    entry.version = revision.as_str().to_owned();
+    entry.location = path.as_str().to_owned();
+    Ok(Some(entry))
 }
 
 fn summary_from_entry(entry: &MemoryEntry) -> MemorySummary {
@@ -548,12 +691,16 @@ mod workspace_tests {
             .expect("search global");
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].id, "tone");
+        let version = loaded.version.clone();
+        assert!(!version.is_empty());
+        assert_eq!(loaded.location, "memories/entries/tone.md");
         assert!(
             store
                 .delete(
                     global_workspace,
                     MemoryScope::Global,
                     "tone".to_owned(),
+                    version,
                     cancel.clone(),
                 )
                 .await
@@ -632,5 +779,102 @@ mod workspace_tests {
                 .join("memories/entries/oversized.md")
                 .exists()
         );
+    }
+
+    #[tokio::test]
+    async fn save_creates_exclusively_and_rejects_stale_or_missing_versions() {
+        let harness = TestAppHarness::start().await.expect("harness");
+        let handle = harness.handle();
+        let store = AppMemoryStore::new(Arc::downgrade(&handle.0));
+        let cancel = CancellationToken::new();
+        let workspace = WorkspaceId::new();
+        let create = || {
+            MemoryWrite::new(
+                MemoryScope::Global,
+                "tone",
+                "Global Tone",
+                "Prefer concise lines",
+                "Keep sentences short.",
+            )
+        };
+
+        let created = store
+            .save(workspace.clone(), create(), cancel.clone())
+            .await
+            .expect("create");
+        assert!(!created.version.is_empty());
+
+        let duplicate = store
+            .save(workspace.clone(), create(), cancel.clone())
+            .await;
+        assert_eq!(duplicate.err(), Some(AgentError::SessionWriteConflict));
+
+        let stale = store
+            .save(
+                workspace.clone(),
+                create().with_expected_version("stale-version"),
+                cancel.clone(),
+            )
+            .await;
+        assert_eq!(stale.err(), Some(AgentError::SessionWriteConflict));
+
+        let mut update = create();
+        update.content = "Updated body.".to_owned();
+        update.expected_version = Some(created.version.clone());
+        let updated = store
+            .save(workspace.clone(), update, cancel.clone())
+            .await
+            .expect("update");
+        assert_eq!(updated.content, "Updated body.");
+        assert_ne!(updated.version, created.version);
+
+        let deleted = store
+            .delete(
+                workspace,
+                MemoryScope::Global,
+                "tone".to_owned(),
+                created.version,
+                cancel,
+            )
+            .await;
+        assert_eq!(deleted.err(), Some(AgentError::SessionWriteConflict));
+        assert!(
+            harness
+                .data_directory()
+                .join("memories/entries/tone.md")
+                .exists(),
+            "a stale delete must not remove the entry"
+        );
+    }
+
+    #[tokio::test]
+    async fn list_reads_only_frontmatter_headers() {
+        let harness = TestAppHarness::start().await.expect("harness");
+        let handle = harness.handle();
+        let store = AppMemoryStore::new(Arc::downgrade(&handle.0));
+        let cancel = CancellationToken::new();
+        let workspace = WorkspaceId::new();
+        let entries = harness.data_directory().join("memories/entries");
+        std::fs::create_dir_all(&entries).expect("entries");
+        let body = "b".repeat(MAX_MEMORY_ENTRY_BYTES as usize + 1024);
+        std::fs::write(
+            entries.join("large.md"),
+            format!(
+                "---\ntitle: \"Large Entry\"\nsummary: \"Header summary\"\ntags: []\nupdated_at: \"2026-12-10T12:00:00Z\"\n---\n{body}\n"
+            ),
+        )
+        .expect("large entry");
+
+        let listed = store
+            .list(workspace, None, cancel)
+            .await
+            .expect("list memories");
+        let summary = listed
+            .iter()
+            .find(|summary| summary.id == "large")
+            .expect("large summary");
+        assert_eq!(summary.title, "Large Entry");
+        assert_eq!(summary.summary, "Header summary");
+        assert_eq!(summary.updated_at, "2026-12-10T12:00:00Z");
     }
 }

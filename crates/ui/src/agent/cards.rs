@@ -669,32 +669,42 @@ pub fn render_approval(
         }
         app::ApprovalRequest::AgentPatch { approval } => {
             let files = approval.files.clone();
-            let detail = v_flex().gap_1().children(files.into_iter().map(|file| {
-                h_flex()
-                    .gap_2()
-                    .justify_between()
-                    .child(
-                        typography(div().min_w_0(), TypographyRole::Code, size, cx)
-                            .truncate()
-                            .child(SharedString::from(file.path)),
-                    )
-                    .child(
-                        h_flex()
-                            .gap_1()
-                            .flex_shrink_0()
-                            .child(
-                                typography(div(), TypographyRole::Metadata, size, cx)
-                                    .text_color(theme.colors.status.success)
-                                    .child(SharedString::from(format!("+{}", file.additions))),
-                            )
-                            .child(
-                                typography(div(), TypographyRole::Metadata, size, cx)
-                                    .text_color(theme.colors.status.danger)
-                                    .child(SharedString::from(format!("−{}", file.deletions))),
-                            ),
-                    )
-                    .into_any_element()
-            }));
+            let reason = approval.reason.clone();
+            let detail = v_flex()
+                .gap_1()
+                .children(files.into_iter().map(|file| {
+                    h_flex()
+                        .gap_2()
+                        .justify_between()
+                        .child(
+                            typography(div().min_w_0(), TypographyRole::Code, size, cx)
+                                .truncate()
+                                .child(SharedString::from(file.path)),
+                        )
+                        .child(
+                            h_flex()
+                                .gap_1()
+                                .flex_shrink_0()
+                                .child(
+                                    typography(div(), TypographyRole::Metadata, size, cx)
+                                        .text_color(theme.colors.status.success)
+                                        .child(SharedString::from(format!("+{}", file.additions))),
+                                )
+                                .child(
+                                    typography(div(), TypographyRole::Metadata, size, cx)
+                                        .text_color(theme.colors.status.danger)
+                                        .child(SharedString::from(format!("−{}", file.deletions))),
+                                ),
+                        )
+                        .into_any_element()
+                }))
+                .when_some(reason, |detail, reason| {
+                    detail.child(field_row(
+                        t!("agent.approval.reason").into_owned(),
+                        reason,
+                        cx,
+                    ))
+                });
             (
                 localize_count("agent.approval.patch_title", approval.files.len()),
                 Some(detail.into_any_element()),
