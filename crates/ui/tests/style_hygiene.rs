@@ -95,6 +95,11 @@ const ALLOW: &[Exception] = &[
         reason: "Preferences persist color values as hex strings and parse them with gpui_kit::rgb.",
     },
     Exception {
+        check: CHECK_COLOR_FUNCTION,
+        path: "src/workspace/template_preview.rs",
+        reason: "The pinned TextView mark API requires an HTML hex color; the value is converted from the active theme accent at runtime.",
+    },
+    Exception {
         check: CHECK_DURATION_CONST,
         path: "src/home/assets.rs",
         reason: "The asset search debounce is a named 180 ms constant, not animation timing.",

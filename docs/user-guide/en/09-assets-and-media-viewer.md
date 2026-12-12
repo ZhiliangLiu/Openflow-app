@@ -8,6 +8,8 @@ Open **Assets** from the main sidebar to browse, search, import, and manage medi
 
 ![Asset library view with sidebar, filters, and media grid](../assets/screenshots/en/assets-library.png)
 
+Choose a type in the count strip and check the result count on the right. Drop files anywhere in the grid, which fills the space below the controls. The same thumbnails help you recognize items across views.
+
 ### Sidebar Sections
 
 The left navigation pane organizes project media into four areas:
@@ -24,7 +26,7 @@ Use the toolbar across the top of the library to narrow and arrange large asset 
 | Control | Options |
 | --- | --- |
 | **Search** (`Search assets`) | Filter loaded assets by filename or path. When a folder exceeds the initial load window, click **Load more** or search to narrow results. |
-| **Type filters** | **All**, **Images**, **Videos**, **Audio**, **Documents**, **3D**, **Other** (and **Folder**). Click **Clear filters** to reset. |
+| **Type filters** | **All**, **Images**, **Videos**, **Audio**, **Documents**, **3D**, **Other**. Click **Clear filters** to reset. |
 | **Sort order** | **Name**, **Last modified**, **Size**, **Type**, **Dimensions**. |
 | **View mode** | **Grid** (uniform tiles), **Rows** (justified equal-height rows), **List** (tabular columns for Name, Type, Dimensions or duration, Size, Modified). |
 | **Density** | **Compact**, **Standard**, **Comfortable**. |
@@ -42,9 +44,11 @@ Use the toolbar across the top of the library to narrow and arrange large asset 
 
 ## Media Viewer
 
-Double-click any asset thumbnail or click **Preview…** to open the full-window **Media viewer**. The viewer displays an item counter (`{index} / {total}`), a bottom filmstrip for rapid browsing, zoom/pan controls, backdrop switching, and a collapsible **File info** inspector.
+Double-click any asset thumbnail or click **Preview…** to open the full-window **Media viewer**. The viewer displays an item counter (`{index} / {total}`), a bottom filmstrip in sufficiently large windows outside comparison mode, zoom/pan controls, backdrop switching, and a collapsible **File info** inspector.
 
-![Media viewer overlay with filmstrip and File info panel](../assets/screenshots/en/media-viewer.png)
+![Video playback controls and the Details panel](../assets/screenshots/en/media-viewer.png)
+
+On supported platforms, play or seek in the bar over the video. Open `File info` to see `Details` on the right. For image comparisons, use the viewer’s comparison controls.
 
 ### Viewer Keyboard Controls
 

@@ -82,4 +82,4 @@
 
 ---
 
-[上一章：第 7 章 创作工作室专业工作流](07-creative-studio-workflows.md) · [目录](README.md) · [下一章：第 9 章 素材库与媒体查看器](09-assets-and-media-viewer.md)
+[上一章：第 7 章 创意工作室专业工作流](07-creative-studio-workflows.md) · [目录](README.md) · [下一章：第 9 章 素材库与媒体查看器](09-assets-and-media-viewer.md)

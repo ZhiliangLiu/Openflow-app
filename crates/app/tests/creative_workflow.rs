@@ -538,6 +538,76 @@ async fn matrix_shoot_dispatches_unique_batches_and_settles_actual_cost() {
 }
 
 #[tokio::test]
+async fn matrix_shoot_selected_cells_create_only_selected_variants() {
+    let temp = tempfile::tempdir().expect("temp");
+    let provider = Arc::new(ScriptedCreativeProvider::new());
+    provider.set_price_cents(150);
+    provider.push_image();
+    provider.push_image();
+    let (mut app, handle) = start_app_with_provider(&temp, Arc::clone(&provider)).await;
+    let directory = temp.path().join("matrix-selected");
+    std::fs::create_dir_all(&directory).expect("project directory");
+    handle
+        .create_semantic_project(app::NewSemanticProject::new(directory, "Matrix Selected"))
+        .await
+        .expect("create semantic project");
+
+    let target_path = WorkspacePath::parse("nodes/shot_01.xml").expect("target path");
+    let target_xml = r#"<image-gen id="shot_01" name="Matrix Target"><params provider="studio" model="image-preview" /><prompt>Rainy neon alley</prompt></image-gen>"#;
+    let epoch = handle.project_epoch().expect("epoch");
+    let tx = app::ProjectTransaction::new(epoch).with_patch(app::ProjectPatch::write(
+        target_path,
+        target_xml.as_bytes().to_vec(),
+        None,
+    ));
+    handle
+        .commit_project_edit(tx, types::CancellationToken::new())
+        .await
+        .expect("create target node");
+    handle
+        .refresh_semantic_snapshot()
+        .await
+        .expect("refresh snapshot");
+
+    let spec = MatrixShootSpec {
+        target_node: "shot_01".into(),
+        base_prompt: "Rainy neon alley".into(),
+        default_cost_cents: 150,
+        axes: vec![MatrixAxis::Seed {
+            label: "Seed".into(),
+            seeds: vec![101, 202, 303],
+        }],
+    };
+    let selected = handle
+        .dispatch_matrix_shoot_selected(&spec, &[0, 2], true)
+        .await
+        .expect("selected matrix shoot");
+    assert_eq!(selected.created_nodes.len(), 2);
+    assert!(selected.created_nodes[0].starts_with("shot_01_m1_"));
+    assert!(selected.created_nodes[1].starts_with("shot_01_m3_"));
+    assert_eq!(selected.total_estimated_cost_cents, 300);
+    assert_eq!(provider.generate_calls(), 2);
+    assert!(selected.receipt.can_undo());
+
+    handle.undo_project().await.expect("undo").expect("receipt");
+    provider.push_image();
+    provider.push_image();
+    provider.push_image();
+    let all = handle
+        .dispatch_matrix_shoot_selected(&spec, &[], true)
+        .await
+        .expect("all matrix shoot");
+    assert_eq!(all.created_nodes.len(), 3);
+    assert!(all.created_nodes[0].starts_with("shot_01_m1_"));
+    assert!(all.created_nodes[1].starts_with("shot_01_m2_"));
+    assert!(all.created_nodes[2].starts_with("shot_01_m3_"));
+    assert_eq!(all.total_estimated_cost_cents, 450);
+    assert_eq!(provider.generate_calls(), 5);
+
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
 async fn matrix_shoot_creates_variants_without_charging_when_generation_is_unavailable() {
     let temp = tempfile::tempdir().expect("temp");
     let (mut app, handle) = common::start_app(&temp).await;

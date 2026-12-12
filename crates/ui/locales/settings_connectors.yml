@@ -17,6 +17,9 @@ connectors.mcp.add_confirm:
 connectors.mcp.name:
   en: 'Name'
   zh-CN: '名称'
+connectors.mcp.name_hint:
+  en: 'Project tools'
+  zh-CN: '项目工具'
 connectors.mcp.transport:
   en: 'Transport'
   zh-CN: '传输方式'
@@ -44,15 +47,21 @@ connectors.mcp.error_import:
 connectors.mcp.command:
   en: 'Launch command'
   zh-CN: '启动命令'
+connectors.mcp.command_hint:
+  en: 'npx'
+  zh-CN: 'npx'
 connectors.mcp.arguments:
-  en: 'Arguments, one per line'
-  zh-CN: '参数，每行一个'
+  en: 'Arguments'
+  zh-CN: '参数'
 connectors.mcp.arguments_hint:
-  en: '--flag value'
-  zh-CN: '--flag value'
+  en: '--flag value, one per line'
+  zh-CN: '--flag value，每行一个'
 connectors.mcp.working_directory:
   en: 'Working directory'
   zh-CN: '工作目录'
+connectors.mcp.working_directory_hint:
+  en: '/path/to/project'
+  zh-CN: '/项目路径'
 connectors.mcp.environment:
   en: 'Environment variables'
   zh-CN: '环境变量'
@@ -62,6 +71,9 @@ connectors.mcp.environment_hint:
 connectors.mcp.service_url:
   en: 'Service URL'
   zh-CN: '服务 URL'
+connectors.mcp.service_url_hint:
+  en: 'https://example.com/mcp'
+  zh-CN: 'https://example.com/mcp'
 connectors.mcp.request_headers:
   en: 'Request headers'
   zh-CN: '请求头'
@@ -125,6 +137,9 @@ connectors.mcp.import:
 connectors.mcp.import_json:
   en: 'Import MCP JSON'
   zh-CN: '导入 MCP JSON'
+connectors.mcp.import_hint:
+  en: 'Paste an MCP server JSON block'
+  zh-CN: '粘贴 MCP 服务器 JSON 配置'
 connectors.a2a.title:
   en: 'A2A teams'
   zh-CN: 'A2A 团队'
@@ -158,6 +173,9 @@ connectors.browser.title:
 connectors.browser.path:
   en: 'Executable path'
   zh-CN: '可执行文件路径'
+connectors.browser.path_placeholder:
+  en: 'System default'
+  zh-CN: '系统默认'
 connectors.browser.choose:
   en: 'Choose…'
   zh-CN: '选择…'
@@ -194,6 +212,12 @@ connectors.web_search.deepseek_ready:
 connectors.web_search.deepseek_missing:
   en: 'DeepSeek key not configured'
   zh-CN: 'DeepSeek 密钥未配置'
+connectors.web_search.tavily_ready:
+  en: 'Tavily key configured'
+  zh-CN: 'Tavily 密钥已配置'
+connectors.web_search.tavily_missing:
+  en: 'Tavily key not configured'
+  zh-CN: 'Tavily 密钥未配置'
 connectors.web_fetch.title:
   en: 'Web fetch'
   zh-CN: '网页抓取'

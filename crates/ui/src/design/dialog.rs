@@ -1,5 +1,6 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::dialog::{AlertDialog, Cancel, Confirm, Dialog, DialogEntrance};
@@ -7,7 +8,7 @@ use gpui_kit::component::{Icon, IconName, Sizable as _, Size, WindowExt as _, h_
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, ClickEvent, Div, ElementId, InteractiveElement as _, ParentElement, Pixels,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
+    SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, div,
 };
 use rust_i18n::t;
 use theme::{AppTheme, Elevation, TypographyRole};
@@ -136,6 +137,8 @@ pub struct AppDialog {
     subtitle: Option<SharedString>,
     actions: DialogActions,
     dirty: bool,
+    hint: Option<SharedString>,
+    max_height: Option<Pixels>,
     children: Vec<AnyElement>,
     on_confirm: Option<Rc<DialogConfirm>>,
     on_cancel: Option<Rc<DialogCancel>>,
@@ -151,6 +154,8 @@ impl AppDialog {
             subtitle: None,
             actions: DialogActions::new(),
             dirty: false,
+            hint: None,
+            max_height: None,
             children: Vec::new(),
             on_confirm: None,
             on_cancel: None,
@@ -187,6 +192,16 @@ impl AppDialog {
         self
     }
 
+    pub fn hint(mut self, hint: impl Into<SharedString>) -> Self {
+        self.hint = Some(hint.into());
+        self
+    }
+
+    pub fn max_h(mut self, max_height: impl Into<Pixels>) -> Self {
+        self.max_height = Some(max_height.into());
+        self
+    }
+
     pub fn on_confirm(
         mut self,
         handler: impl Fn(&ClickEvent, &mut Window, &mut App) -> bool + 'static,
@@ -219,6 +234,8 @@ impl AppDialog {
             subtitle,
             actions,
             dirty,
+            hint,
+            max_height,
             children,
             on_confirm,
             on_cancel,
@@ -226,21 +243,39 @@ impl AppDialog {
         let primary_enabled = actions.primary_enabled();
         let footer = actions.element(&id, false, cx);
         let viewport = window.viewport_size();
-        let has_body = subtitle.is_some() || !children.is_empty();
+        let has_body = subtitle.is_some() || hint.is_some() || !children.is_empty();
         let body = has_body.then(|| {
             v_flex()
                 .id((id.clone(), "body"))
+                .test_support()
                 .w_full()
-                .max_h(dialog_body_max_height(&theme, viewport.height))
+                .max_h(dialog_body_max_height_within(
+                    &theme,
+                    viewport.height,
+                    max_height,
+                ))
                 .overflow_y_scroll()
                 .gap(theme.style.space.section_gap)
-                .py(theme.style.size_metrics(Size::XSmall).button_height)
+                .border_t(theme.style.border.width)
+                .border_color(theme.colors.border.subtle)
+                .pt(theme.style.space.panel_padding)
+                .pb(theme.style.space.panel_padding)
                 .when_some(subtitle, |body, subtitle| {
                     body.child(
                         styled_text(div(), TypographyRole::Body, theme.style.default_size, cx)
                             .flex_shrink_0()
                             .text_color(theme.colors.text.secondary)
                             .child(subtitle),
+                    )
+                })
+                .when_some(hint, |body, hint| {
+                    body.child(
+                        styled_text(div(), TypographyRole::Caption, theme.style.default_size, cx)
+                            .id(ElementId::NamedChild(Arc::new(id.clone()), "hint".into()))
+                            .test_support()
+                            .flex_shrink_0()
+                            .text_color(theme.colors.text.muted)
+                            .child(hint),
                     )
                 })
                 .children(
@@ -260,6 +295,7 @@ impl AppDialog {
             .px(theme.style.space.panel_padding)
             .pt(theme.style.space.panel_padding)
             .pb(Pixels::ZERO)
+            .when_some(max_height, |dialog, max_height| dialog.max_h(max_height))
             .footer(footer)
             .when_some(title, |dialog, title| dialog.title(title))
             .when_some(body, |dialog, body| dialog.child(body));
@@ -307,6 +343,8 @@ impl AppDialog {
             subtitle,
             actions,
             dirty: _,
+            hint: _,
+            max_height,
             children,
             on_confirm,
             on_cancel,
@@ -339,6 +377,7 @@ impl AppDialog {
             .shadow(theme.floating_shadow(Elevation::Overlay))
             .px(theme.style.space.panel_padding)
             .pb(Pixels::ZERO)
+            .when_some(max_height, |alert, max_height| alert.max_h(max_height))
             .footer(footer)
             .when_some(title, |alert, title| alert.title(title))
             .when_some(subtitle, |alert, subtitle| alert.description(subtitle))
@@ -485,7 +524,11 @@ fn dialog_max_height(theme: &AppTheme, viewport_height: Pixels) -> Pixels {
         .max(Pixels::ZERO)
 }
 
-fn dialog_body_max_height(theme: &AppTheme, viewport_height: Pixels) -> Pixels {
+fn dialog_body_max_height_within(
+    theme: &AppTheme,
+    viewport_height: Pixels,
+    max_height: Option<Pixels>,
+) -> Pixels {
     let size = theme.style.default_size;
     let padding = theme.style.space.panel_padding;
     let title = theme
@@ -493,7 +536,11 @@ fn dialog_body_max_height(theme: &AppTheme, viewport_height: Pixels) -> Pixels {
         .typography(TypographyRole::ModalTitle, size)
         .line_height;
     let footer = theme.style.size_metrics(size).button_height + padding * 2.;
-    (dialog_max_height(theme, viewport_height) - padding * 3. - title - footer).max(Pixels::ZERO)
+    let available = match max_height {
+        Some(max_height) => dialog_max_height(theme, viewport_height).min(max_height),
+        None => dialog_max_height(theme, viewport_height),
+    };
+    (available - padding * 3. - title - footer).max(Pixels::ZERO)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -517,17 +564,19 @@ mod tests {
 
     use super::{
         AppDialog, AppDialogWindowExt, CancelOutcome, DialogActions, DialogSize, cancel_outcome,
-        clamp_dialog_width, dialog_body_max_height, dialog_max_height, dialog_top_margin,
+        clamp_dialog_width, dialog_body_max_height_within, dialog_max_height, dialog_top_margin,
     };
+    use crate::design::action_button;
     use gpui_kit::component::{Root, WindowExt as _};
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
-        App, AppContext as _, Context, InteractiveElement as _, IntoElement, Modifiers,
-        ParentElement as _, Render, ScrollDelta, ScrollEvent, Styled as _, TestAppContext, Window,
-        div, point, px,
+        App, AppContext as _, Context, ElementId, InteractiveElement as _, IntoElement, Modifiers,
+        ParentElement as _, Render, ScrollDelta, ScrollEvent, Styled as _, TestAppContext,
+        TestSupportExt as _, Window, div, point, px,
     };
     use std::cell::Cell;
     use std::rc::Rc;
+    use std::sync::Arc;
     use theme::{AppTheme, ThemePreference, ThemeRegistry};
 
     fn theme() -> AppTheme {
@@ -572,9 +621,19 @@ mod tests {
             viewport - top - theme.style.layout.overlay_edge_margin
         );
         assert!(
-            dialog_body_max_height(&theme, viewport) < dialog_max_height(&theme, viewport),
+            dialog_body_max_height_within(&theme, viewport, None)
+                < dialog_max_height(&theme, viewport),
             "the body leaves room for the dialog title and footer"
         );
+    }
+
+    #[test]
+    fn dialog_max_height_caps_the_body_below_the_requested_surface() {
+        let theme = theme();
+        let viewport = px(700.);
+        let capped = dialog_body_max_height_within(&theme, viewport, Some(px(320.)));
+        assert!(capped > px(0.));
+        assert!(capped < dialog_body_max_height_within(&theme, viewport, None));
     }
 
     #[test]
@@ -780,5 +839,127 @@ mod tests {
         window.run_until_parked();
         window.update(|window, cx| assert!(!window.has_active_dialog(cx)));
         assert_eq!(confirmed.get(), 1);
+    }
+
+    #[gpui_kit::test]
+    fn form_hint_renders_with_the_dialog_body(cx: &mut TestAppContext) {
+        cx.update(install_theme);
+        let (_, window) =
+            cx.add_window_view(|window, cx| Root::new(cx.new(|_| DialogHost), window, cx));
+        window.update(|window, cx| {
+            window.open_app_dialog(cx, move |_, _| {
+                AppDialog::new("hinted-form")
+                    .title("Edit")
+                    .hint("You can change this later")
+                    .actions(DialogActions::new().cancel("Cancel").primary("Save"))
+                    .child(div().h(px(80.)))
+            });
+        });
+        window.run_until_parked();
+        window.update(|window, cx| window.draw(cx).clear(cx));
+        window.run_until_parked();
+        window.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window
+                .find(ElementId::NamedChild(
+                    Arc::new(ElementId::Name("hinted-form".into())),
+                    "hint".into(),
+                ))
+                .bounds();
+        });
+    }
+
+    #[gpui_kit::test]
+    fn form_body_keeps_the_header_divider_and_panel_padding(cx: &mut TestAppContext) {
+        cx.update(install_theme);
+        let (_, window) =
+            cx.add_window_view(|window, cx| Root::new(cx.new(|_| DialogHost), window, cx));
+        window.update(|window, cx| {
+            window.open_app_dialog(cx, move |_, _| {
+                AppDialog::new("padded-form")
+                    .title("Edit")
+                    .actions(DialogActions::new().cancel("Cancel").primary("Save"))
+                    .child(div().id("body-probe").test_support().h(px(40.)))
+            });
+        });
+        window.run_until_parked();
+        window.update(|window, cx| window.draw(cx).clear(cx));
+        window.run_until_parked();
+        let theme = theme();
+        let padding = theme.style.space.panel_padding;
+        let border = theme.style.border.width;
+        window.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let body = window
+                .find(ElementId::NamedChild(
+                    Arc::new(ElementId::Name("padded-form".into())),
+                    "body".into(),
+                ))
+                .bounds();
+            let probe = window.find("body-probe").bounds();
+            let top_gap = probe.origin.y - body.origin.y;
+            let bottom_gap = body.origin.y + body.size.height - probe.origin.y - probe.size.height;
+            assert!(((top_gap - border - padding) / px(1.)).abs() < 0.5);
+            assert!(((bottom_gap - padding) / px(1.)).abs() < 0.5);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn dialog_max_height_caps_the_surface(cx: &mut TestAppContext) {
+        cx.update(install_theme);
+        let (_, window) =
+            cx.add_window_view(|window, cx| Root::new(cx.new(|_| DialogHost), window, cx));
+        window.update(|window, cx| {
+            window.open_app_dialog(cx, move |_, _| {
+                AppDialog::new("capped-form")
+                    .title("Edit")
+                    .max_h(px(360.))
+                    .actions(DialogActions::new().cancel("Cancel").primary("Save"))
+                    .child(div().h(px(1200.)))
+            });
+        });
+        window.run_until_parked();
+        window.update(|window, cx| window.draw(cx).clear(cx));
+        window.run_until_parked();
+        window.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let surface = window.find("surface").bounds();
+            assert!(surface.size.height <= px(361.));
+            assert!(surface.size.height > px(300.));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn footer_keeps_the_leading_button_on_the_left(cx: &mut TestAppContext) {
+        cx.update(install_theme);
+        let (_, window) =
+            cx.add_window_view(|window, cx| Root::new(cx.new(|_| DialogHost), window, cx));
+        window.update(|window, cx| {
+            window.open_app_dialog(cx, move |_, cx| {
+                AppDialog::new("leading-form")
+                    .title("Edit")
+                    .actions(
+                        DialogActions::new()
+                            .leading(action_button("dialog-leading", true, cx).label("Later"))
+                            .cancel("Cancel")
+                            .primary("Save"),
+                    )
+                    .child(div().h(px(80.)))
+            });
+        });
+        window.run_until_parked();
+        window.update(|window, cx| window.draw(cx).clear(cx));
+        window.run_until_parked();
+        window.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let leading = window.find("dialog-leading").bounds();
+            let cancel = window.find("leading-form-cancel").bounds();
+            let primary = window.find("leading-form-primary").bounds();
+            assert!(leading.origin.x < cancel.origin.x);
+            assert!(cancel.origin.x < primary.origin.x);
+            let leading_center = leading.center().y;
+            let cancel_center = cancel.center().y;
+            assert!(((leading_center - cancel_center) / px(1.)).abs() < 0.5);
+        });
     }
 }

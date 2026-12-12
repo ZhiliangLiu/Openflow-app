@@ -46,7 +46,7 @@ The `Rich text` editor supports full structured writing with native CJK IME comp
 
 ## The `@` Reference Picker and Inline Pills
 
-Type `@` anywhere in a document to open the **Insert reference** picker.
+Type `@` to open `Insert reference` at the caret.
 
 ![Document @ Reference Picker](../assets/screenshots/en/document-reference-picker.png)
 
@@ -61,8 +61,8 @@ Use the keyboard hint bar (`↑↓ preview · / members · # selector · Enter i
 
 ### Working with Inline Reference Pills
 
-- **Inspect**: Hover or click a pill to open the `Reference` details popover showing its resolved preview and metadata.
-- **Go to definition**: Click `Jump to definition` in the popover to open the referenced entity, node, or document section directly.
+- Click a reference chip to see its resolved name, address and any diagnostics.
+- Choose `Jump to definition` to open the target.
 - **Edit inline**: Adjust `Variant`, `Media`, or `Selector` directly on the pill (`Tab switches fields · arrows choose · Enter applies`).
 - **Invalid references**: Broken references highlight inline (`Invalid reference <address>`) so you can fix or relink them immediately.
 
@@ -72,7 +72,7 @@ Click `Insert asset…` in the document toolbar (or under `More actions`) to emb
 
 ## Saving and Disk Conflict Resolution
 
-The document toolbar displays live save state (`Saved`, `Unsaved changes`, `Loading document…`, `Loaded version from disk`, or `Saved a copy`) alongside the `Save` button.
+The tab shows the filename. The compact toolbar shows `Save` only when the document is loaded, has unsaved edits and has no disk conflict.
 
 If the AI Assistant or an external tool modifies the file on disk while you have unsaved edits in the editor, Openflow displays a conflict banner (`This file changed on disk. Saving is paused until you reload or overwrite it.`) with three safe recovery actions:
 

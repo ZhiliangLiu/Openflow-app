@@ -6,7 +6,9 @@ Openflow integrates a project-aware **AI assistant** directly into the Workspace
 
 Open the `Assistant` tab in the Workspace right panel (`Cmd/Ctrl+J` toggles the panel). On an empty session, starter suggestions help you begin immediately (`Write the opening shot for the current scene`, `Break this scene into a shot list`, `Check the story for plot holes`).
 
-![AI Assistant Panel with @ Mention Chip and Composer](../assets/screenshots/en/assistant-panel.png)
+![Assistant conversation in the right panel](../assets/screenshots/en/assistant-panel.png)
+
+Automatic context appears in the tray above the input. On its own it leaves the outlined `Send` button disabled. Type a message to highlight `Send`. During a run use `Stop` to interrupt it. Themed Markdown shows resolved `@{…}` references as names and keeps code literal. Hover to reveal `Copy`. Copying your message preserves the original addresses.
 
 ### Model and Reasoning Level Selector
 
@@ -105,7 +107,7 @@ Open the `Templates` tab in the Workspace left panel to browse reusable writing 
 
 ### Template Preview Panel (`TemplatePreviewPanel`)
 
-Select any template to open the `Template` preview pane with four actions:
+Select a template to see its content under the `Template` heading. Built-in templates use localized names where available and omit the file location and refresh control. Available actions depend on the source.
 
 - `Attach to chat`: Inserts the template into the Assistant composer as a context reference.
 - `Edit in editor`: Opens a writable `Global` or `Project` template in your local text editor.
@@ -145,6 +147,8 @@ Relevant memory summaries are indexed automatically into new Assistant sessions 
 Click `Tasks` in the bottom status bar to open the **Background tasks** center (`TaskCenter`).
 
 ![Background Tasks Center](../assets/screenshots/en/task-center.png)
+
+Scroll through `Active` and `Recent` while the header keeps the active count and `Clear completed` in view. Queued tasks omit elapsed time. Durations under a second appear as `<1 s`. Click the close button or press `Esc` to dismiss the panel.
 
 `Background tasks` tracks every asynchronous job across Openflow: `Image generation`, `Video generation`, `Audio generation`, `Canvas run`, `Assistant run`, `Asset import`, `Project export`, `Project clone`, `Project search`, `Project replace`, `Price estimate`, `Provider setup`, and `App update`.
 

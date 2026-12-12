@@ -48,7 +48,7 @@ Expressive elements counted toward the budget: the `hero_wash()` background, an 
 
 ### Expressiveness Tools
 
-All procedural tools are driven by theme tokens and adapt to palette, style, and appearance; curated E1/E3 showcase surfaces (`Welcome`, `CoverArt`, page-level `EmptyState`, and the AI empty banner) may additionally use pre-sized Light/Dark studio art from `resources/art/` (≤ 1 MiB total budget). `CoverArt`, page-level `EmptyState`, and the Welcome hero keep a `GenerativeArt` decode fallback underneath. The Welcome hero shows its studio arch uncropped at `4:3` beside the content and blends the artwork edges into the page canvas.
+All procedural tools are driven by theme tokens and adapt to palette, style, and appearance; curated E1/E3 showcase surfaces (`Welcome`, `CoverArt`, page-level `EmptyState`, and the AI empty banner) may additionally use pre-sized Light/Dark studio art from `resources/art/` (≤ 1 MiB total budget). `CoverArt`, page-level `EmptyState`, and the Welcome hero keep a `GenerativeArt` decode fallback underneath. The Welcome hero shows its studio arch uncropped at `4:3` beside the content in a rounded art card.
 
 | Tool | Token / API | Usage | GPUI basis |
 | --- | --- | --- | --- |
@@ -87,7 +87,7 @@ All procedural tools are driven by theme tokens and adapt to palette, style, and
 
 ### Preventing Sameness
 
-1. **Pages that must have a distinctive header**: home (E3 greeting area), welcome page (E3), projects page ("继续创作" Continue Creating feature row), assets page (type count strip + media-first grid), empty project canvas (E3 empty state), Previz (preview-first composition). Settings, plugins, and logs keep the standard header as a deliberate contrast.
+1. **Pages that must have a distinctive header**: home (E3 greeting area), welcome page (E3), projects page (count badge above a uniform cover grid), assets page (type count strip + media-first grid), empty project canvas (E3 empty state), Previz (preview-first composition). Settings, plugins, and logs keep the standard header as a deliberate contrast.
 2. **When the default grid may be broken**: see [Page Layout · Breaking the Default Grid](LAYOUT.md#breaking-the-default-grid). As soon as search, filtering, or sorting changes, return to the regular grid so results stay predictable.
 3. **No adjacent repetition**: two adjacent blocks on the same page do not use the same composition (for example two consecutive card grids of the same size); the second block becomes a list, a horizontally scrolling row, or cards of a different size.
 4. **Silhouette test**: during acceptance, scale the home, projects, assets, plugins, and welcome routes to 240 wide side by side; any two pages must be distinguishable by outline. When they are not, the lower-tier page adjusts its expressive elements or composition.
@@ -161,7 +161,7 @@ New roles:
 
 | Role | Font | Size / line height | Weight | Usage |
 | --- | --- | --- | --- | --- |
-| **NEW** `TypographyRole::Display` | PingFang SC | 32 / 40 | 600 | Home greeting, welcome page title; at most one place per screen |
+| **NEW** `TypographyRole::Display` | PingFang SC | 32 / 40 | 600 | Home greeting; at most one place per screen |
 | **NEW** `TypographyRole::Body` | PingFang SC | 13 / 20 | 400 | Page descriptions, empty-state descriptions, card descriptions, table cells |
 | **NEW** `TypographyRole::Hero` | PingFang SC | 40 / 48 | 600 | Main title of the welcome page and first run; only for E3, at most one place per screen, not on the same screen as `Display` |
 

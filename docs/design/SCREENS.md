@@ -10,7 +10,7 @@ Each screen's composition archetype is in [Page Layout · Page Archetypes](LAYOU
 | --- | --- | --- | --- | --- |
 | `home` | A Home | E3 / E2 / E1 | Greeting + input; "继续创作" (Continue creating) cover feature row | `Display` greeting, FeatureRow, input focus glow |
 | `welcome` | H Wizard | E3 | Left-aligned content column with an uncropped 4:3 studio arch beside it + `Hero` title | Curated studio art, `Hero` |
-| `projects` | B Browse | E1 | First-screen "最近打开" (Recently opened) feature row, cover-led cards | FeatureRow |
+| `projects` | B Browse | E1 | Uniform cover grid with a filtered count | 0 |
 | `assets` | B Browse | E1 | Type count strip (category dots) + media-first grid, switchable equal-height rows | Type count strip |
 | `plugins` | B Browse | E1 | Standard header, deliberately plain | 0 |
 | `previz` | F Canvas (preview-first) | E2 | Preview image at the selected aspect ratio dominates | Preview image (artwork, not counted), generate button `accent_gradient()` |
@@ -57,23 +57,21 @@ Each screen's composition archetype is in [Page Layout · Page Archetypes](LAYOU
 
 | Goal | Component / token |
 | --- | --- |
-| Page skeleton, title + count ("项目 24" (Projects 24), "12 / 24" when filtered), header actions aligned to the content column's right edge; content max width 1440 | PageScaffold `Browse`, `.count()` |
-| On the first screen, unfiltered, sorted by recent, the first row is a feature row (large cover of the most recently opened project) | FeatureRow |
-| Remove the 12-per-page pagination (`home/projects.rs:27`), change to virtualized scrolling; restore scroll position on return | MediaGrid's grid implementation, ScrollRegion |
+| One header badge shows the total or the filtered count. Search, status, sort and view controls share one filter bar. | CountBadge, FilterBar |
+| Every sort uses one responsive grid of equal columns with a 240 px minimum. The first project occupies one slot. | `home/projects.rs` · `uniform_grid_rows`, `grid_columns` |
 | The search field has a magnifier and matches the height of the sort selector; status filters sit in the left group of the same tool row | SearchField, `size_metrics` |
 | Grid / list switching is an icon SegmentedControl with Tooltips | SegmentedControl |
-| Project card: curated cover artwork, clear border in dark mode, stronger stroke and shadow on hover, "…" button appearing only on hover or focus and vertically centered with the title | CoverArt, Surface Interactive |
+| Join available metadata with ` · ` and omit missing fields and spare separators. Anchor the `…` menu to its card and keep the trigger visible on the current project. | CoverArt, Surface Interactive, AppMenu |
 | List view rows use SimpleTable, 44 high, status column StatusBadge | SimpleTable, StatusBadge |
-| The total count shows in the header count, no longer a footer | PageScaffold `.count()` |
 | Page empty state when there are no projects; Inline empty state + clear filters when filters yield nothing | EmptyState |
 
 ### `welcome` Welcome
 
 | Goal | Component / token |
 | --- | --- |
-| Wizard archetype first step: the page canvas without a `Surface` frame, with a left-aligned content column (Logo 48, `Hero` title, one sentence of value, New project Primary, Open folder Outline). The 4:3 themed studio arch is shown uncropped beside the content and blends into the page canvas at its edges; under Compact the artwork recedes behind the content. The step toolbar pads its top and bottom by `space.panel_padding` | HeroHeader, curated studio art (`resources/art/welcome-*.jpg`), `TypographyRole::Hero` |
+| The wizard fills the window without a sidebar. The first step pairs a left-aligned Hero with a rounded 4:3 art card. Use Primary for New project… and Outline for Open folder… | HeroHeader, `home/welcome.rs` |
 | Subsequent steps: connect a model provider (skippable) → create the first project or open an existing folder; one primary action per step, "跳过" (Skip) as an Outline button at the top right | [Page Layout · Wizard and Onboarding](LAYOUT.md#h-wizard-and-onboarding), Outline `Button` |
-| When the sidebar already has recent projects, the welcome card's third action is "继续上次的项目" (Continue the last project) | NavItem data |
+| Offer Continue last project as a Ghost action when a recent project exists. | `welcome_actions` |
 | The language switch is an Outline dropdown labelled with the current language, uses `Control` size, and shares the top-right toolbar row with `Skip` | Kit `DropdownMenu`, Outline `Button` |
 
 The wizard keeps three steps: Skip advances to the next step and finishes from the last one, Back returns to the previous step, the language change applies immediately, and Continue last project opens the most recent registered project.
@@ -82,11 +80,11 @@ The wizard keeps three steps: Skip advances to the next step and finishes from t
 
 | Goal | Component / token |
 | --- | --- |
-| Top bar breadcrumbs at 13 (project name 500, file name 400); "历史" (History) and "分享" (Share) are Ghost icon + text buttons; "运行" (Run) is the only Primary | Kit `Breadcrumb`, Kit `Button` |
-| Save status shows in only one place, the top bar (status dot + text), and the status bar does not repeat it; when saving → saved the status dot color transitions and returns to neutral after 2 s | StatusDot, status color transition |
+| More opens Version history, Trash and Creative Studio. Share and Run stay on the top bar. | `workspace/workspace.rs` · `WorkspaceMoreAction` |
+| Center a borderless save badge in the top bar. The tab strip carries the Canvas / Document / Split segmented control. Inspector and Assistant tabs have no underline. | StatusDot, SegmentedControl, Tab |
 | Document tabs are the solid rounded variant with close buttons, showing a dot when unsaved | `tab_style` migrated to the Kit Tab projection |
-| Left panel tabs: Files, Outline, Assets, Skills, Library. The Library tab remembers its own width; the category filter, pinyin search and the virtualized thumbnail grid share one scroll area, and the quick-create row at the top supports image import. | AppSplit, SearchField, MediaFrame |
-| Status bar separators unify to ` · `, zoom percentage shows only in the zoom bar; "N 个任务运行中" (N tasks running) becomes the task entry, opening the task Popover on click | Status bar, TaskCenter |
+| Left panel tabs: Files, Outline, Assets, Skills, Templates, Library. The Library tab remembers its own width; the category filter, pinyin search and the virtualized thumbnail grid share one scroll area, and the quick-create row at the top supports image import. | AppSplit, SearchField, MediaFrame |
+| Tasks opens Background tasks from the status bar. Keep save status in the top bar. | TaskCenterButton, TaskCenterPopover |
 | The right panel switches between Inspector and assistant; semantic editing stays docked. At 960×700, opening Inspector collapses the left panel automatically and keeps the main area and the 320-wide Inspector; `Cmd/Ctrl+B` opens the Library as an overlay, which collapses when dragging starts. Version history and trash are separate keyboard-operable entries. | AppSplit, Tab, Diff, [User experience and interaction flow](../architecture/modules/project-model.md#user-experience-and-interaction-flows) |
 | When the document editor has focus, `Cmd/Ctrl+B` only bolds and does not toggle the left panel (`workspace/workspace.rs:36` conflicts with `library/rich-text/src/editor.rs:509`) | [Page Layout · Multi-Panel Focus](LAYOUT.md#multi-panel-focus) |
 
@@ -112,8 +110,8 @@ The wizard keeps three steps: Skip advances to the next step and finishes from t
 
 | Goal | Component / token |
 | --- | --- |
-| Header and bottom bar use SectionHeader and status bar rules | SectionHeader |
-| The body is a centered 720 reading column, wide content may reach 960; the document toolbar is 40 high, fixed at the top | [Page Layout · Editor](LAYOUT.md#e-editor) |
+| Keep the filename in the tab. The compact toolbar shows Save only for a loaded, dirty document without a conflict. | `document/panel.rs` · `toolbar_height`, `save_visible` |
+| Center the reading column with `layout.editor_padding_y` above and below. Mount the mention picker at the caret and edit existing references in place from their chips. | ReferenceDetails, [Page Layout · Editor](LAYOUT.md#e-editor) |
 | The external modification notice becomes an InlineAlert (Warning) at the top of the document area with "重新载入" (Reload) | InlineAlert |
 | The semantic document Chip gets completion, hover, jump and diagnostics from the same snapshot. Clicking a Chip or pressing Enter on it opens the anchored reference picker for variant, media and selector changes. Conflicts keep the local and disk versions for comparison, and resolving validates the current revision. | Chip, ReferenceDetails, InlineAlert, Diff |
 | Canvas ↔ document split switching uses content swap | Content swap pattern |
@@ -123,17 +121,13 @@ The wizard keeps three steps: Skip advances to the next step and finishes from t
 | Goal | Component / token |
 | --- | --- |
 | The folder panel aligns its bottom edge with the content area; the panel is 216 wide (`home/assets.rs:40`), title `Eyebrow`, rows use Row; hidden when the content area width < 900 | Row, PageScaffold `Browse` |
-| Filter bar: search, type filter, and sort form a group on the left; view (grid / equal-height rows / list) and density on the right; the import button is in the header; controls share a height | FilterBar |
-| Below the header is the type count strip: one category color dot + count per type, clicking filters; this is the assets page's source of personality, distinguishing it from the projects page | `category()`, FilterBar |
+| The type strip owns type filtering. Show one result count alongside it. Group search and sort below with view and density controls. | FilterBar, `home/assets.rs` |
 | Three grid densities (120 / 180 / 260); text below the image, not over the asset; non-image types show type icons (video `Film`, audio `AudioLines`) | MediaGrid, MediaCard, ConceptIcon |
 | The details column is 300 wide, resizable 260–420, appearing as an overlay when the content area < 1100; metadata uses MediaInfo, and generated assets show provenance | AppSplit, OverlayPanel, MediaInfo |
-| The whole grid area is a drop target; in multi-select the filter bar becomes a SelectionBar, and bulk delete uses hold to confirm | DropZone, SelectionBar, HoldToConfirmButton |
+| The grid fills the remaining height and accepts drops over its entire area. Grid, rows and list share thumbnail rendering. | `DropZone::frameless()`, MediaFrame |
 | The cache entry cap is computed from the byte budget, no longer fixed at 64 | `ThumbnailCache`, [Media Presentation · Performance](MEDIA.md#performance) |
-| Breadcrumbs and counts use two gray levels, 12 / 16 apart | `text.secondary` / `text.muted` |
 | The empty asset library uses a Page empty state, with the button "打开示例素材" (Open sample assets) or an Outline import (the header already has a Primary import); the drop hint goes into the empty-state description | EmptyState Page |
 | Asset card hover strengthens the stroke, the type badge uses category colors; the selection frame is drawn outside the image, with no selection tint overlay | MediaCard, `category()` |
-| Preview becomes MediaViewer: transition from the card position, neutral media background, no wrap at the ends, `Cmd/Ctrl` + wheel zoom, unmodified wheel pans, filmstrip and info column, compare mode | MediaViewer, CompareView, [Media Presentation · Preview and Viewer](MEDIA.md#preview-and-viewer) |
-| Video plays inside the viewer, replacing the current implementation that only shows an AlertDialog (`home/asset_viewer.rs:505-549`); grid cards show the cover frame, duration, and hover preview, audio cards show the waveform and play button; when the codec is unsupported, show an InlineAlert in the viewer with "用默认应用播放" (Play with default app) | MediaViewer, VideoPlayer, Waveform, [Media Presentation · Video](MEDIA.md#video) |
 | Thumbnail and viewer decoding apply EXIF orientation; the viewer no longer re-encodes through PNG | MediaFrame |
 
 ### `plugins` Plugins
@@ -157,13 +151,13 @@ The wizard keeps three steps: Skip advances to the next step and finishes from t
 | Goal | Component / token |
 | --- | --- |
 | Empty conversation uses brand atmosphere + title + 3 suggestion cards (click to fill the Composer) | BrandBackdrop, Surface Interactive |
-| Composer bottom bar: model selector on the left, context usage readout (`Metadata`) and send button on the right; send is a multi-state button, stoppable while generating | MultiStateButton, `TypographyRole::Metadata` |
-| The send button's color transitions when it changes from disabled to enabled | Status color transition |
+| Keep automatic context in the pending tray. With defaults alone Send stays disabled and Outline. Real input makes it Primary. Show Stop during a run. | `agent/composer.rs` · `send_button_style` |
+| Theme Markdown and display resolved `@{…}` references as names. Preserve literal addresses in code spans and blocks. Reveal Copy on hover. | `agent/transcript.rs` · `readable_references`, IconButton |
 | Run stages use segmented progress; tool call cards expand; copying messages and code blocks uses icon confirmation | StageProgress, Disclosure, IconButton `.confirming()` |
 | Cards unify as Surface Inset, no longer each setting its own border | Surface |
 | Thinking is a three-dot pulse, stopping when the window loses focus; after completion the thinking card collapses to "思考了 12 s" (Thought for 12 s) | Loading and thinking pattern, [Common Patterns · AI Conversations](PATTERNS.md#ai-conversations) |
 | Auto-follow stops after the user scrolls up and a "跳到最新" (Jump to latest) appears; rate-limit errors show a countdown that becomes "重试" (Retry) when it reaches zero | [Common Patterns · AI Conversations](PATTERNS.md#ai-conversations) |
-| Images in messages display at their original ratio within 320 × 240, clicking opens MediaViewer; references to project objects show as link Chips | MediaFrame, MediaViewer |
+| Images in messages display at their original ratio within 320 × 240, clicking opens MediaViewer; resolved references use readable names | MediaFrame, MediaViewer |
 
 ### Settings
 
@@ -172,10 +166,10 @@ All settings pages: PageScaffold `Reading`; cards are Surface Card + SectionHead
 
 | Route | Goal | Component / token |
 | --- | --- | --- |
-| `settings-general` | Add one line of description per row; consistent row heights; language and appearance are SegmentedControl; the switch off-state track has a `border.strong` stroke | SettingRow, SegmentedControl |
+| `settings-general` | Group everyday settings under Preferences and canvas controls under Canvas. | Surface, SettingRow |
 | `settings-text-models` | The card header has only one Primary (add provider); editing a provider goes through the row menu; the table shares one font size, first column 500; empty values `—`; after selecting a row, details appear below the table with content swap | SimpleTable, AppMenuItem, content swap |
 | `settings-media-models` | Provider filter and type filter merge into one row: type is SegmentedControl, provider is Select; status column StatusBadge; the table has row lines and hover | SegmentedControl, StatusBadge, SimpleTable |
-| `settings-appearance` | Style, palette, and appearance become ChoiceCards with ThemePreview; accent color is ColorSwatch; the UI scale slider track is visible; custom color input has a swatch before it; "恢复默认" (Reset to default) sits after a divider at the bottom of the card; add a three-state "减弱动态效果" (Reduce motion) setting | ChoiceCard, ThemePreview, ColorSwatch, [Open Questions](DESIGN_LANGUAGE.md#open-questions) #7 |
+| `settings-appearance` | Let ChoiceCards fill their rows. System previews light and dark together. Theme default clears the accent override. The custom swatch previews the editable hex value. Fit Display and motion within the column at 1280 px window width. | ChoiceCard, ThemePreview, ColorSwatch |
 | `settings-personalization` | Use an Inline empty state instead of placeholder text when memory is empty; "删除本地记忆" (Delete local memory) is DangerOutline in the danger zone, disabled when there is no memory; the two cards' button positions and semantics match | EmptyState, FormActions |
 | `settings-connectors` | Only the header "添加连接器" (Add connector) is Primary; MCP and A2A empty cards use Inline empty states with add entries; the web search summary becomes a labeled Field read-only value (provider display name, unit); the browser path has a "选择…" (Choose…) button | EmptyState, Field, FormActions |
 | `settings-plugins` | Button copy states the action ("打开插件页" (Open plugins page)); when the plugins page is unavailable, do not link there, show an InlineAlert instead | InlineAlert |
@@ -188,7 +182,7 @@ All settings pages: PageScaffold `Reading`; cards are Surface Card + SectionHead
 
 | slug | Goal | Component / token |
 | --- | --- | --- |
-| `command-palette` | Attaches to the window root layer, `scrim_soft` scrim, centered on the window with the top edge at 12%; remove repeated group names per row, the right column holds only shortcuts | Surface Overlay, `scrim_soft()`, Kit `Kbd` |
+| `command-palette` | Clip the overlay to its rounded corners. Use `Search projects and commands…` / `搜索项目和命令…`, default-size rows, spacing between groups and trailing shortcut keycaps. Group footer hints by `↑↓`, `↵` and `Esc`. | Surface Overlay, `shell/command_palette.rs` · `shortcut_keycap` |
 | `quick-open` | Same as above; file rows show the relative path on the right (`text.muted`, single-line elided); the panel height follows content when there are few results | Same as above |
 | `canvas-add-node-menu` | Opens from Add node or a canvas double-click; the single "新建实体" (New entity) row expands into the six entity categories; the floating menu has no search field | Surface Floating, `floating_shadow()` |
 | `canvas-context-menu` | Right-clicking the empty canvas places the "新建实体" (New entity) menu at the pointer; one row with a submenu chevron and no icon column | AppMenu, `floating_shadow()` |
@@ -206,6 +200,10 @@ All settings pages: PageScaffold `Reading`; cards are Surface Card + SectionHead
 | `settings-media-configure` | Title "配置 Snapshot Media" (Configure Snapshot Media) on one line; the provider name is no longer a second, larger title | AppDialog `subtitle` |
 | `settings-media-cost-reminder` | Unified field spacing and top labels; checkbox focus ring does not overflow the dialog padding; amounts have a currency prefix | Field, inset focus ring rule |
 | `settings-logs-export` | Labels baseline-aligned with controls (top labels); dialog edges clear in dark mode; export is a multi-state button + segmented progress | Field, `floating_shadow()`, MultiStateButton, StageProgress |
-| **NEW** `media-viewer` | New overlay in `ui_snapshot` with fixed assets; neutral background, file name and "3 / 24", filmstrip, info column; also capture `media-viewer-compare` slider comparison | MediaViewer, CompareView |
-| **NEW** `task-center` | New overlay: two running, one queued, one failed task, showing progress, cancel, and retry | TaskCenter |
+| `workspace-version-history` | The overlay owns the only static title and content has one layer of padding. Use two-line checkpoints with a HEAD badge, change summary pills, inline warnings and an Affected files panel. Place Restore project after the changes and diff. | OverlayPanel, Row, InlineAlert |
+| `workspace-trash` | Use the same title and padding rules. Put item count and size above a compact Empty trash toolbar. Lead rows with asset-type icons. | OverlayPanel, Row |
+| Creative Studio | One shell and header identify the active drawer. Use readable shot references in the cut, selectable matrix rows with a fixed footer showing selection count, cost and dispatch, and per-shot dialogue timing for audio-first work. | `workspace/creative_studio.rs`, OverlayPanel |
+| Template preview | Use one overlay title and a localized built-in name where available. Hide location and refresh for built-ins. | TemplatePreviewPanel, OverlayPanel |
+| `media-viewer` | Keep playback transport over the media, details in the info column and comparison controls in `media-viewer-compare`. | MediaViewer, CompareView |
+| `task-center` | A floating shadow separates the panel from the workspace. Keep the header fixed while the bounded task list scrolls. | TaskCenterPopover, [Long Tasks and Queues](PATTERNS.md#long-tasks-and-queues) |
 | Toast (all) | Surface Floating + tone color bar on the left; motion from tokens; auto-dismiss varies by tone | Toast |

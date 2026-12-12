@@ -857,8 +857,6 @@ fn dropping_images_on_the_empty_canvas_places_media_nodes(cx: &mut TestAppContex
         cx.add_window_view(|_, cx| SemanticCanvasPanel::from_view(state, view, cx));
     window.update(|window, cx| window.draw(cx).clear(cx));
     let surface_bounds = window.update(|window, _| window.find("semantic-canvas-surface").bounds());
-    let ring =
-        window.update(|_, cx| f32::from(cx.global::<theme::AppTheme>().style.focus_ring_width()));
     let source = directory.path().join("drop.png");
     image::RgbaImage::from_pixel(4, 4, image::Rgba([120, 180, 200, 255]))
         .save(&source)
@@ -883,8 +881,8 @@ fn dropping_images_on_the_empty_canvas_places_media_nodes(cx: &mut TestAppContex
     });
     let positions = wait_for_projection_cards(window, &runtime, &panel, 1);
     assert_eq!(positions.len(), 1);
-    let graph_origin_x = f32::from(surface_bounds.origin.x) + 2.0 * ring;
-    let graph_origin_y = f32::from(surface_bounds.origin.y) + 2.0 * ring;
+    let graph_origin_x = f32::from(surface_bounds.origin.x);
+    let graph_origin_y = f32::from(surface_bounds.origin.y);
     let expected_x = (f32::from(position.x) - graph_origin_x - 12.0) / 1.5;
     let expected_y = (f32::from(position.y) - graph_origin_y - 34.0) / 1.5;
     assert!(
@@ -1074,14 +1072,12 @@ fn inspector_title_drag_mounts_at_world_drop_point(cx: &mut TestAppContext) {
     window.update(|window, cx| window.draw(cx).clear(cx));
     let graph_id = "semantic-canvas-empty";
     let surface_bounds = window.update(|window, _| window.find("semantic-canvas-surface").bounds());
-    let ring =
-        window.update(|_, cx| f32::from(cx.global::<theme::AppTheme>().style.focus_ring_width()));
     window.update(|window, cx| {
         window.drag_to("semantic-inspector-title", graph_id, cx);
     });
     let positions = wait_for_projection_cards(window, &runtime, &canvas, 1);
-    let graph_width = f32::from(surface_bounds.size.width) - 4.0 * ring;
-    let graph_height = f32::from(surface_bounds.size.height) - 4.0 * ring;
+    let graph_width = f32::from(surface_bounds.size.width);
+    let graph_height = f32::from(surface_bounds.size.height);
     let expected_x = (graph_width / 2.0 - 12.0) / 1.5;
     let expected_y = (graph_height / 2.0 - 34.0) / 1.5;
     let position = positions.first().expect("mounted card");

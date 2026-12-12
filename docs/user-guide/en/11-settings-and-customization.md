@@ -8,7 +8,7 @@ Open **Settings** at any time by pressing `Cmd+,` (macOS) or `Ctrl+,` (Windows/L
 
 | Section | Purpose |
 | --- | --- |
-| **General** | Language, quick appearance mode, notifications, asset folders, canvas connection visuals, canvas shortcuts, node menu, and default file handlers |
+| **General** | Language, appearance mode, notifications, asset folders and canvas connections |
 | **Text models** | Language model providers, API keys, model discovery, token limits, and reasoning levels (see [Chapter 10](10-models-connectors-and-plugins.md#text-models)) |
 | **Media models** | Image/video/audio providers, balances, cost reminders, and legacy `.ts` provider cleanup (see [Chapter 10](10-models-connectors-and-plugins.md#media-models)) |
 | **Appearance** | Style, palette, mode, accent color, interface scale, motion preferences, startup animation, and live preview |
@@ -27,6 +27,8 @@ Open **Settings** at any time by pressing `Cmd+,` (macOS) or `Ctrl+,` (Windows/L
 
 ![General settings page in Openflow](../assets/screenshots/en/settings-general.png)
 
+Use `Preferences` for language, appearance, notifications and asset folders. The `Canvas` card controls connection animation and highlighting.
+
 | Setting | Description |
 | --- | --- |
 | **Language** | Choose **Follow system**, **English**, or **简体中文** for menus and controls. |
@@ -35,9 +37,6 @@ Open **Settings** at any time by pressing `Cmd+,` (macOS) or `Ctrl+,` (Windows/L
 | **Expand asset folders** | Automatically expand folder trees when opening the **Asset library**. |
 | **Connection animation** | Animate active edges and data flow connections on the canvas. |
 | **Connection highlight** | Choose how canvas connections highlight: **None**, **Theme**, or **Custom** color. |
-| **Canvas shortcuts** | Customize canvas keyboard shortcuts. Openflow validates bindings automatically and blocks duplicates (`Conflicts with "{other}". Choose another shortcut.`). |
-| **Node menu** | Manage which node types appear in the canvas creation menu. |
-| **Default handlers…** | Configure default external applications used to open project files and assets. |
 
 ---
 
@@ -62,8 +61,8 @@ Open **Settings** at any time by pressing `Cmd+,` (macOS) or `Ctrl+,` (Windows/L
   - **Graphite** — Neutral cool-gray studio palette.
   - **Paper** — Warm editorial paper-toned palette.
   - **Tide** — Subtle oceanic slate-tinted palette.
-- **Appearance mode**: **System**, **Light**, or **Dark**.
-- **Accent color**: Choose one of six built-in accent presets or enter a **Custom color** in `#rrggbb` hex format (`Enter a color as #rrggbb.`):
+- **Appearance mode**: **System** (split light and dark preview), **Light**, or **Dark**.
+- Under **Accent color**, choose **Theme default** to clear the accent override, or pick a preset below. For **Custom color**, enter a `#rrggbb` value. The swatch beside the field only previews the color.
 
 | Preset | Hex Value |
 | --- | --- |
@@ -74,7 +73,7 @@ Open **Settings** at any time by pressing `Cmd+,` (macOS) or `Ctrl+,` (Windows/L
 | **Amber** | `#e89524` |
 | **Teal** | `#18a17c` |
 
-### Display and Motion
+### Display and motion
 
 - **Interface scale**: Drag the slider between **85%** and **125%** to scale UI typography and spacing globally.
 - **Reduce motion**: Choose **Follow system**, **On**, or **Off** to adjust animations and transitions across the app.

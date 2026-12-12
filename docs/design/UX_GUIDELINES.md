@@ -176,7 +176,7 @@ Rules:
 - Row separators inside a surface use `border.hairline`, with no outer frame added; tables inside cards do not get a bordered container.
 - When a table row is expandable: chevron at the row start, the expanded area indented to the second column's start, background `surface.sunken`, with a 2 px `border.default` vertical line on the left.
 - Collections over 200 rows use a virtual list (`uniform_list` or Kit `DataTable`), with selection kept by domain ID, not index.
-- Inline row actions that appear only on hover must be shortcuts to commands reachable elsewhere; the project card "…" button is hidden at rest and appears when hovering or when keyboard focus enters the card.
+- Keep the project card `…` trigger visible on the current card and anchor the menu to it. Selected rows retain their trailing actions. Provide another route to commands revealed only on hover.
 - Density: Precision defaults to `Size::Small`, Tactile to `Size::Medium`; do not mix two row heights on the same page.
 
 ## Interaction States

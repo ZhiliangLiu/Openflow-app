@@ -66,7 +66,7 @@ pub use mention_picker::{
     reference_chips, reference_preview, reference_source_address,
 };
 pub use menu::{AppMenu, AppMenuItem};
-pub use overlay_panel::OverlayPanel;
+pub use overlay_panel::{OverlayHeader, OverlayPanel};
 pub use page::{FloatingToolbar, PageScaffold, PageWidth, SectionHeader, ToolbarSeparator};
 pub use reference_details::{
     ReferenceAnchor, ReferenceDetails, ReferenceDetailsContent, ReferenceDetailsEvent,
@@ -277,8 +277,6 @@ pub fn textarea_style(
         invalid,
         cx,
     )
-    .px(scaled(style.space.control_padding_x, cx))
-    .py(scaled(style.size_metrics(Size::Small).input_padding_x, cx))
     .line_height(scaled(
         style
             .typography(TypographyRole::Multiline, style.default_size)
@@ -511,11 +509,15 @@ pub fn wrap_text(text: &str, role: TypographyRole, size: Size, width: Pixels, cx
 
 #[expect(
     clippy::disallowed_methods,
-    reason = "The user's font scale lives only on the Kit theme, so this shared length scaler reads its runtime font size."
+    reason = "The user's font scale lives only on the Kit theme, so this shared text scale factor reads its runtime font size."
 )]
-fn scaled(length: Pixels, cx: &App) -> Pixels {
+pub(crate) fn text_scale(cx: &App) -> f32 {
     let base_size = cx.global::<AppTheme>().style.font.size_md;
-    length * (Theme::global(cx).font_size / base_size)
+    Theme::global(cx).font_size / base_size
+}
+
+fn scaled(length: Pixels, cx: &App) -> Pixels {
+    length * text_scale(cx)
 }
 
 fn field_style<T: Styled + FluentBuilder>(
