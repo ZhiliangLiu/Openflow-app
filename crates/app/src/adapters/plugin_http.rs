@@ -6,7 +6,7 @@ use connectors::{
     RequestContext, SearchOptions, WebClient, WebNetwork,
 };
 use plugins::{
-    CallContext, PermissionGrants, PluginError, PluginErrorCode, PluginHttpMethod,
+    CallContext, PermissionGrants, PermissionSet, PluginError, PluginErrorCode, PluginHttpMethod,
     PluginHttpRequest, PluginHttpResponse, PluginId,
 };
 use types::CancellationToken;
@@ -28,14 +28,15 @@ pub struct PluginHttpCall {
 impl PluginHttpCall {
     pub fn new(
         call: &CallContext,
-        effective_grants: PermissionGrants,
+        live_grants: &PermissionGrants,
+        declared_permissions: &PermissionSet,
         request: PluginHttpRequest,
     ) -> Self {
         Self {
             plugin: call.plugin().clone(),
             deadline: call.deadline(),
             cancellation: call.cancellation().clone(),
-            effective_grants,
+            effective_grants: live_grants.intersect(declared_permissions),
             request,
         }
     }
@@ -62,6 +63,15 @@ impl PluginHttpCall {
 }
 
 impl AppHandle {
+    pub fn plugin_http_call(
+        call: &CallContext,
+        live_grants: &PermissionGrants,
+        declared_permissions: &PermissionSet,
+        request: PluginHttpRequest,
+    ) -> PluginHttpCall {
+        PluginHttpCall::new(call, live_grants, declared_permissions, request)
+    }
+
     pub async fn plugin_http_request(
         &self,
         call: PluginHttpCall,
@@ -84,15 +94,17 @@ impl AppHandle {
 pub(crate) async fn send_plugin_http(
     _handle: &AppHandle,
     call: &CallContext,
-    grants: &PermissionGrants,
+    live_grants: &PermissionGrants,
+    declared_permissions: &PermissionSet,
     request: PluginHttpRequest,
 ) -> Result<PluginHttpResponse, PluginError> {
     call.check()?;
+    let effective_grants = live_grants.intersect(declared_permissions);
     let response = execute_plugin_http(
         call.plugin(),
         call.deadline(),
         call.cancellation(),
-        grants,
+        &effective_grants,
         request,
     )
     .await?;
@@ -253,8 +265,12 @@ async fn resolve_addresses(
 }
 
 fn request_header_allowed(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    if name.starts_with("proxy-") {
+        return false;
+    }
     !matches!(
-        name.to_ascii_lowercase().as_str(),
+        name.as_str(),
         "authorization"
             | "cookie"
             | "cookie2"
@@ -263,14 +279,11 @@ fn request_header_allowed(name: &str) -> bool {
             | "transfer-encoding"
             | "connection"
             | "keep-alive"
-            | "proxy-connection"
             | "te"
             | "trailer"
             | "upgrade"
             | "expect"
             | "http2-settings"
-            | "proxy-authorization"
-            | "proxy-authenticate"
     )
 }
 
@@ -351,4 +364,37 @@ fn connector_error(error: ConnectorError) -> PluginError {
 
 fn plugin_error(code: PluginErrorCode) -> PluginError {
     PluginError::new(code)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::request_header_allowed;
+
+    #[test]
+    fn strips_credential_proxy_and_hop_by_hop_request_headers() {
+        for name in [
+            "Authorization",
+            "Cookie",
+            "Cookie2",
+            "Proxy-Authorization",
+            "Proxy-Authenticate",
+            "Proxy-Connection",
+            "Proxy-Custom",
+            "Connection",
+            "Keep-Alive",
+            "Transfer-Encoding",
+            "TE",
+            "Trailer",
+            "Upgrade",
+            "Host",
+            "Content-Length",
+            "Expect",
+            "HTTP2-Settings",
+        ] {
+            assert!(!request_header_allowed(name), "{name}");
+        }
+        for name in ["Accept", "Content-Type", "X-Plugin-Data"] {
+            assert!(request_header_allowed(name), "{name}");
+        }
+    }
 }
