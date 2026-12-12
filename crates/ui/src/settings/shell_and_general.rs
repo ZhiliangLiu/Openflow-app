@@ -13,7 +13,8 @@ use gpui_kit::*;
 use rust_i18n::t;
 use serde_json::Value;
 use theme::{
-    AppTheme, AppearanceMode, PaletteId, StyleTheme, ThemePreference, ThemeRegistry, TypographyRole,
+    AppTheme, AppearanceMode, PaletteId, ResolvedMode, StyleTheme, ThemePreference, ThemeRegistry,
+    TypographyRole,
 };
 
 use crate::design::dialog::AppDialogWindowExt;
@@ -84,6 +85,122 @@ const REDUCE_MOTION_CHOICES: [(ReduceMotionPreference, &str); 3] = [
 
 const REDUCE_MOTION_SETTING: [&str; 3] = ["settings", "ui", "reduce_motion"];
 const REPOSITORY_URL: &str = "https://github.com/OpenflowAI/Openflow";
+
+const GENERAL_PREFERENCES_ROWS: [(&str, &str); 4] = [
+    (
+        "settings.general.language",
+        "settings.general.language_description",
+    ),
+    (
+        "settings.appearance.mode",
+        "settings.general.appearance_description",
+    ),
+    (
+        "settings.general.notifications",
+        "settings.general.notifications_description",
+    ),
+    (
+        "settings.general.asset_folders",
+        "settings.general.asset_folders_description",
+    ),
+];
+
+const GENERAL_CANVAS_ROWS: [(&str, &str); 2] = [
+    (
+        "settings.general.edge_animation",
+        "settings.general.edge_animation_description",
+    ),
+    (
+        "settings.general.edge_color",
+        "settings.general.edge_color_description",
+    ),
+];
+
+#[cfg(test)]
+const GENERAL_CARDS: [(&str, &[(&str, &str)]); 2] = [
+    ("settings.general.preferences", &GENERAL_PREFERENCES_ROWS),
+    ("settings.general.canvas", &GENERAL_CANVAS_ROWS),
+];
+
+fn row_divider(index: usize, count: usize) -> bool {
+    index + 1 < count
+}
+
+fn general_card<const N: usize>(
+    id: &'static str,
+    title: &'static str,
+    rows: [(&'static str, &'static str); N],
+    controls: [AnyElement; N],
+    cx: &mut Context<SettingsShell>,
+) -> Surface {
+    let theme = cx.global::<AppTheme>();
+    let mut list = v_flex()
+        .id(id)
+        .test_support()
+        .w_full()
+        .min_w_0()
+        .border_t(theme.style.border.divider_width)
+        .border_color(theme.border_hairline());
+    for (index, ((title, description), control)) in rows.into_iter().zip(controls).enumerate() {
+        list = list.child(
+            SettingRow::new(t!(title))
+                .description(t!(description))
+                .control(control)
+                .divider(row_divider(index, N)),
+        );
+    }
+    surface_card(cx)
+        .child(SectionHeader::new(t!(title)))
+        .child(list)
+}
+
+fn appearance_choice_group(label: impl Into<SharedString>, cards: Div, cx: &App) -> Div {
+    let theme = cx.global::<AppTheme>();
+    v_flex()
+        .w_full()
+        .min_w_0()
+        .gap_2()
+        .child(
+            typography(div(), TypographyRole::Caption, theme.style.default_size, cx)
+                .text_color(theme.colors.text.secondary)
+                .child(label.into()),
+        )
+        .child(cards)
+}
+
+fn mode_theme(
+    registry: &ThemeRegistry,
+    preference: &ThemePreference,
+    mode: AppearanceMode,
+    system_mode: Option<ResolvedMode>,
+) -> AppTheme {
+    registry.resolve(&mode_candidate(preference, mode), system_mode)
+}
+
+fn mode_preview(
+    registry: &ThemeRegistry,
+    preference: &ThemePreference,
+    mode: AppearanceMode,
+    system_mode: Option<ResolvedMode>,
+) -> ThemePreview {
+    match mode {
+        AppearanceMode::System => ThemePreview::split(
+            &mode_theme(registry, preference, AppearanceMode::Light, system_mode),
+            &mode_theme(registry, preference, AppearanceMode::Dark, system_mode),
+        ),
+        AppearanceMode::Light | AppearanceMode::Dark => {
+            ThemePreview::new(&mode_theme(registry, preference, mode, system_mode))
+        }
+    }
+}
+
+fn custom_accent_selected(normalized: Option<&str>) -> bool {
+    normalized.is_some_and(|hex| {
+        ACCENT_PRESETS
+            .iter()
+            .all(|(value, _)| accent_value_hex(*value) != hex)
+    })
+}
 
 fn accent_value_hex(value: u32) -> String {
     format!("#{value:06x}")
@@ -1493,42 +1610,34 @@ impl SettingsShell {
                 });
                 cx.notify();
             }));
-        let rows = v_flex()
+        let preferences = general_card(
+            "general-preferences-rows",
+            "settings.general.preferences",
+            GENERAL_PREFERENCES_ROWS,
+            [
+                language.into_any_element(),
+                appearance_control.into_any_element(),
+                notifications.into_any_element(),
+                asset_folders.into_any_element(),
+            ],
+            cx,
+        );
+        let canvas = general_card(
+            "general-canvas-rows",
+            "settings.general.canvas",
+            GENERAL_CANVAS_ROWS,
+            [
+                edge_animation.into_any_element(),
+                edge_control.into_any_element(),
+            ],
+            cx,
+        );
+        v_flex()
             .w_full()
             .min_w_0()
-            .child(
-                SettingRow::new(t!("settings.general.language"))
-                    .description(t!("settings.general.language_description"))
-                    .control(language),
-            )
-            .child(
-                SettingRow::new(t!("settings.section.appearance"))
-                    .description(t!("settings.general.appearance_description"))
-                    .control(appearance_control),
-            )
-            .child(
-                SettingRow::new(t!("settings.general.notifications"))
-                    .description(t!("settings.general.notifications_description"))
-                    .control(notifications),
-            )
-            .child(
-                SettingRow::new(t!("settings.general.asset_folders"))
-                    .description(t!("settings.general.asset_folders_description"))
-                    .control(asset_folders),
-            )
-            .child(
-                SettingRow::new(t!("settings.general.edge_animation"))
-                    .description(t!("settings.general.edge_animation_description"))
-                    .control(edge_animation),
-            )
-            .child(
-                SettingRow::new(t!("settings.general.edge_color"))
-                    .description(t!("settings.general.edge_color_description"))
-                    .control(edge_control),
-            );
-        surface_card(cx)
-            .child(SectionHeader::new(t!("settings.general.preferences")))
-            .child(rows)
+            .gap(cx.global::<AppTheme>().style.layout.section_gap)
+            .child(preferences)
+            .child(canvas)
             .into_any_element()
     }
 
@@ -1539,73 +1648,92 @@ impl SettingsShell {
         let scale = self.prefs.read(cx).font_scale();
         let normalized_accent = preference.accent_override.map(accent_hex_of);
         let effective_accent = theme.colors.accent.default;
+        let mut default_preference = preference.clone();
+        default_preference.accent_override = None;
+        let default_accent = self
+            .registry
+            .resolve(&default_preference, system_mode)
+            .colors
+            .accent
+            .default;
         let mut styles = h_flex()
+            .w_full()
             .flex_wrap()
-            .items_start()
+            .items_stretch()
             .gap(theme.style.space.control_gap);
         for (style, key) in STYLE_CHOICES {
             let candidate = style_candidate(&preference, style);
             let resolved = self.registry.resolve(&candidate, system_mode);
             styles = styles.child(
-                ChoiceCard::new(format!("appearance-style-{}", style_slug(style)), t!(key))
-                    .preview(ThemePreview::new(&resolved))
-                    .selected(preference.style == style)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.prefs.update(cx, |prefs, cx| {
-                            prefs.set_theme_style(style, cx);
-                        });
-                        cx.notify();
-                    })),
+                div().flex_1().min_w(px(148.)).child(
+                    ChoiceCard::new(format!("appearance-style-{}", style_slug(style)), t!(key))
+                        .fill_width(true)
+                        .preview(ThemePreview::new(&resolved))
+                        .selected(preference.style == style)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.prefs.update(cx, |prefs, cx| {
+                                prefs.set_theme_style(style, cx);
+                            });
+                            cx.notify();
+                        })),
+                ),
             );
         }
         let mut palettes = h_flex()
+            .w_full()
             .flex_wrap()
-            .items_start()
+            .items_stretch()
             .gap(theme.style.space.control_gap);
         for (palette, key) in PALETTE_CHOICES {
             let candidate = palette_candidate(&preference, palette);
             let resolved = self.registry.resolve(&candidate, system_mode);
             palettes = palettes.child(
-                ChoiceCard::new(format!("appearance-palette-{palette}"), t!(key))
-                    .preview(ThemePreview::new(&resolved))
-                    .selected(preference.palette.0 == palette)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.prefs.update(cx, |prefs, cx| {
-                            prefs.set_theme_palette(palette, cx);
-                        });
-                        cx.notify();
-                    })),
+                div().flex_1().min_w(px(148.)).child(
+                    ChoiceCard::new(format!("appearance-palette-{palette}"), t!(key))
+                        .fill_width(true)
+                        .preview(ThemePreview::new(&resolved))
+                        .selected(preference.palette.0 == palette)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.prefs.update(cx, |prefs, cx| {
+                                prefs.set_theme_palette(palette, cx);
+                            });
+                            cx.notify();
+                        })),
+                ),
             );
         }
         let mut modes = h_flex()
+            .w_full()
             .flex_wrap()
-            .items_start()
+            .items_stretch()
             .gap(theme.style.space.control_gap);
         for (mode, key) in MODE_CHOICES {
-            let candidate = mode_candidate(&preference, mode);
-            let resolved = self.registry.resolve(&candidate, system_mode);
+            let preview = mode_preview(&self.registry, &preference, mode, system_mode);
             modes = modes.child(
-                ChoiceCard::new(
-                    format!(
-                        "appearance-mode-{}",
-                        match mode {
-                            AppearanceMode::System => "system",
-                            AppearanceMode::Light => "light",
-                            AppearanceMode::Dark => "dark",
-                        }
-                    ),
-                    t!(key),
-                )
-                .preview(ThemePreview::new(&resolved))
-                .selected(preference.appearance == mode)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.prefs.update(cx, |prefs, cx| {
-                        let mut next = prefs.theme_preference().clone();
-                        next.appearance = mode;
-                        prefs.set_theme_preference(next, cx);
-                    });
-                    cx.notify();
-                })),
+                div().flex_1().min_w(px(148.)).child(
+                    ChoiceCard::new(
+                        format!(
+                            "appearance-mode-{}",
+                            match mode {
+                                AppearanceMode::System => "system",
+                                AppearanceMode::Light => "light",
+                                AppearanceMode::Dark => "dark",
+                            }
+                        ),
+                        t!(key),
+                    )
+                    .fill_width(true)
+                    .preview(preview)
+                    .selected(preference.appearance == mode)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.prefs.update(cx, |prefs, cx| {
+                            let mut next = prefs.theme_preference().clone();
+                            next.appearance = mode;
+                            prefs.set_theme_preference(next, cx);
+                        });
+                        cx.notify();
+                    })),
+                ),
             );
         }
         let scale_control = h_flex()
@@ -1640,6 +1768,27 @@ impl SettingsShell {
             .flex_wrap()
             .items_center()
             .gap(theme.style.space.control_gap);
+        let default_label = t!("settings.appearance.accent_default").into_owned();
+        let default_swatch = ColorSwatch::new(
+            "appearance-accent-default",
+            default_accent,
+            default_label.clone(),
+        )
+        .selected(normalized_accent.is_none())
+        .on_click(cx.listener(|this, _, window, cx| {
+            this.accent_invalid = false;
+            this.prefs.update(cx, |prefs, cx| {
+                prefs.set_primary_color(None, cx);
+            });
+            this.set_accent_input(String::new(), window, cx);
+            cx.notify();
+        }));
+        accent_group = accent_group.child(
+            div()
+                .id("appearance-accent-default-wrap")
+                .tooltip(move |window, cx| Tooltip::new(default_label.clone()).build(window, cx))
+                .child(default_swatch),
+        );
         for (value, key) in ACCENT_PRESETS {
             let preset_hex = accent_value_hex(value);
             let selected = normalized_accent.as_deref() == Some(preset_hex.as_str());
@@ -1666,12 +1815,20 @@ impl SettingsShell {
                     .child(swatch),
             );
         }
+        accent_group = accent_group.child(
+            div()
+                .w(theme.style.border.width)
+                .h(theme.style.space.control_height)
+                .flex_shrink_0()
+                .bg(theme.border_hairline()),
+        );
         let custom_swatch = ColorSwatch::new(
             "appearance-custom-swatch",
             effective_accent,
             t!("settings.appearance.accent_custom"),
         )
-        .disabled(true);
+        .selected(custom_accent_selected(normalized_accent.as_deref()))
+        .preview_only(true);
         accent_group = accent_group.child(
             h_flex()
                 .items_center()
@@ -1679,7 +1836,7 @@ impl SettingsShell {
                 .child(custom_swatch)
                 .child(
                     input_field(&self.accent_hex, true, self.accent_invalid, window, cx)
-                        .w(rems(9.))
+                        .w(rems(7.5))
                         .aria_label(t!("settings.appearance.accent_custom").into_owned()),
                 ),
         );
@@ -1756,11 +1913,20 @@ impl SettingsShell {
                 this.set_accent_input(String::new(), window, cx);
                 cx.notify();
             }));
+        let style_group = appearance_choice_group(t!("settings.appearance.style"), styles, cx);
+        let palette_group =
+            appearance_choice_group(t!("settings.appearance.palette"), palettes, cx);
+        let mode_group = appearance_choice_group(t!("settings.appearance.mode"), modes, cx);
+        let theme_groups = v_flex()
+            .w_full()
+            .min_w_0()
+            .gap(theme.style.space.panel_padding)
+            .child(style_group)
+            .child(palette_group)
+            .child(mode_group);
         let theme_card = surface_card(cx)
             .child(SectionHeader::new(t!("settings.appearance.theme_section")))
-            .child(Field::new(t!("settings.appearance.style")).child(styles))
-            .child(Field::new(t!("settings.appearance.palette")).child(palettes))
-            .child(Field::new(t!("settings.appearance.mode")).child(modes));
+            .child(theme_groups);
         let display_rows = v_flex()
             .w_full()
             .min_w_0()
@@ -1770,7 +1936,11 @@ impl SettingsShell {
                     .description(t!("settings.appearance.motion_description"))
                     .control(reduce_motion),
             )
-            .child(SettingRow::new(t!("settings.appearance.startup_anim")).control(startup));
+            .child(
+                SettingRow::new(t!("settings.appearance.startup_anim"))
+                    .control(startup)
+                    .divider(false),
+            );
         let display_card = surface_card(cx)
             .child(SectionHeader::new(t!(
                 "settings.appearance.display_section"
@@ -1895,7 +2065,8 @@ impl SettingsShell {
                             });
                             cx.notify();
                         },
-                    )),
+                    ))
+                    .divider(false),
             );
         if let Some(error) = self.memory_state.error.clone() {
             memory_card = memory_card.child(document_error_alert(
@@ -1983,7 +2154,8 @@ impl SettingsShell {
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.confirm_delete_memory(window, cx);
                             })),
-                    ),
+                    )
+                    .divider(false),
             );
         if let Some(error) = self.memory_delete_error.clone() {
             danger_card = danger_card.child(document_error_alert(
@@ -2158,7 +2330,8 @@ impl SettingsShell {
         let mut update_rows = v_flex().w_full().min_w_0().child(
             SettingRow::new(t!("settings.about.updates"))
                 .description(summary)
-                .control(update_action),
+                .control(update_action)
+                .divider(false),
         );
         if let UpdateStatus::Available { notes, .. } = &status
             && let Some(notes) = notes
@@ -2234,7 +2407,11 @@ impl SettingsShell {
             .min_w_0()
             .child(update_rows)
             .child(SettingRow::new(t!("settings.about.github")).control(repository))
-            .child(SettingRow::new(t!("settings.about.data_dir")).control(data_control));
+            .child(
+                SettingRow::new(t!("settings.about.data_dir"))
+                    .control(data_control)
+                    .divider(false),
+            );
         let brand = Surface::new()
             .variant(SurfaceVariant::Card)
             .w_full()
@@ -2483,10 +2660,11 @@ mod tests {
     };
 
     use super::{
-        DocumentState, EditorTarget, REPOSITORY_URL, SettingsShell, UpdateControl, UpdateStatus,
-        can_delete_memory, can_save_developer, can_save_document, downloading_summary_in,
-        normalize_accent_hex, palette_candidate, scale_from_slider, style_candidate,
-        system_prompt_valid, update_control,
+        DocumentState, EditorTarget, GENERAL_CARDS, REPOSITORY_URL, SettingsShell, UpdateControl,
+        UpdateStatus, can_delete_memory, can_save_developer, can_save_document,
+        custom_accent_selected, downloading_summary_in, mode_preview, normalize_accent_hex,
+        palette_candidate, row_divider, scale_from_slider, style_candidate, system_prompt_valid,
+        update_control,
     };
     use crate::i18n::LocalePreference;
     use crate::shell::root::{SettingsSection, reduce_motion_value, stored_reduce_motion};
@@ -3555,6 +3733,115 @@ mod tests {
                     .canonicalize()
                     .expect("canonical data directory")
             ]
+        );
+        runtime.block_on(harness.shutdown()).expect("shutdown");
+    }
+
+    #[test]
+    fn general_cards_leave_the_last_row_without_a_divider() {
+        assert_eq!(GENERAL_CARDS.len(), 2);
+        for (title, rows) in GENERAL_CARDS {
+            assert!(rows.len() > 1, "{title}");
+            assert!(!row_divider(rows.len() - 1, rows.len()), "{title} last row");
+            assert!(row_divider(0, rows.len()), "{title} first row");
+        }
+    }
+
+    #[test]
+    fn custom_accent_selection_excludes_theme_default_and_presets() {
+        assert!(!custom_accent_selected(None));
+        assert!(!custom_accent_selected(Some("#0ea5e9")));
+        assert!(custom_accent_selected(Some("#123456")));
+    }
+
+    #[test]
+    fn system_mode_preview_joins_light_and_dark() {
+        let registry = ThemeRegistry::with_builtins();
+        let preference = ThemePreference::default();
+        assert!(
+            mode_preview(
+                &registry,
+                &preference,
+                AppearanceMode::System,
+                Some(ResolvedMode::Light)
+            )
+            .is_split()
+        );
+        for mode in [AppearanceMode::Light, AppearanceMode::Dark] {
+            assert!(
+                !mode_preview(&registry, &preference, mode, Some(ResolvedMode::Light)).is_split()
+            );
+        }
+    }
+
+    #[gpui_kit::test]
+    fn general_page_renders_preferences_and_canvas_cards(cx: &mut TestAppContext) {
+        let _locale_guard = crate::i18n::scope_locale(LocalePreference::En, None);
+        let (runtime, harness) = start_app();
+        let handle = harness.handle();
+        let settings = runtime.block_on(handle.settings()).expect("read settings");
+        cx.update(install_theme);
+        let (_shell, _prefs, window) =
+            open_shell(cx, handle.clone(), settings, SettingsSection::General);
+        window.update(|window, cx| window.render_frame(cx));
+        for id in [
+            "general-preferences-rows",
+            "general-canvas-rows",
+            "general-language-en",
+            "general-appearance-light",
+            "general-notifications",
+            "general-assets-expanded",
+            "general-edge-animation",
+            "general-edge-theme",
+        ] {
+            assert!(
+                window.update(|window, _| window.try_find(id).is_some()),
+                "{id}"
+            );
+        }
+        runtime.block_on(harness.shutdown()).expect("shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn accent_default_swatch_tracks_and_clears_the_override(cx: &mut TestAppContext) {
+        let (runtime, harness) = start_app();
+        let handle = harness.handle();
+        let settings = runtime.block_on(handle.settings()).expect("read settings");
+        cx.update(install_theme);
+        let (_shell, _prefs, window) =
+            open_shell(cx, handle.clone(), settings, SettingsSection::Appearance);
+        window.update(|window, cx| window.render_frame(cx));
+        assert_eq!(
+            window.update(|window, _| window.find("appearance-accent-default").checked()),
+            Some(true)
+        );
+
+        focus_and_activate(window, "appearance-accent-0ea5e9");
+        wait_for_setting(
+            &runtime,
+            window,
+            &handle,
+            &["settings", "ui", "primaryColor"],
+            json!("#0ea5e9"),
+        );
+        window.update(|window, cx| window.render_frame(cx));
+        assert_eq!(
+            window.update(|window, _| window.find("appearance-accent-default").checked()),
+            Some(false)
+        );
+
+        focus_and_activate(window, "appearance-accent-default");
+        wait_for_setting(
+            &runtime,
+            window,
+            &handle,
+            &["settings", "ui", "primaryColor"],
+            Value::Null,
+        );
+        window.update(|window, cx| window.render_frame(cx));
+        assert_eq!(
+            window.update(|window, _| window.find("appearance-accent-default").checked()),
+            Some(true)
         );
         runtime.block_on(harness.shutdown()).expect("shutdown");
     }
