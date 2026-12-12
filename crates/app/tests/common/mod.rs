@@ -131,6 +131,31 @@ async fn start_app_with_options(
     (app, handle)
 }
 
+pub async fn start_app_at_data_directory(
+    temp: &tempfile::TempDir,
+    data_directory: PathBuf,
+) -> (App, AppHandle) {
+    let install = temp.path().join("install");
+    let logs = temp.path().join("logs");
+    std::fs::create_dir_all(&install).expect("install dir");
+    std::fs::create_dir_all(&logs).expect("log dir");
+    std::fs::create_dir_all(&data_directory).expect("data dir");
+    let config = AppConfig::new(
+        data_directory,
+        install,
+        LogConfig::new(logs, "0.1.0").with_stderr(false),
+    )
+    .with_user_directory(temp.path().join("user"))
+    .with_lock_directory(temp.path().join("locks"))
+    .with_runtime(tokio::runtime::Handle::current())
+    .with_credential_store(Arc::new(MemoryCredentials::default()));
+    let app = App::start(config, PlatformPorts::default())
+        .await
+        .expect("start app");
+    let handle = app.handle();
+    (app, handle)
+}
+
 pub async fn create_project(
     handle: &AppHandle,
     temp: &tempfile::TempDir,

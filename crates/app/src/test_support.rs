@@ -542,6 +542,7 @@ pub struct TestAppHarness {
     ports: RecordingPlatformPorts,
     credentials: RecordingCredentialStore,
     runtime: Option<tokio::runtime::Runtime>,
+    _plugin_lease: Option<ProjectEditLease>,
 }
 
 impl TestAppHarness {
@@ -558,11 +559,78 @@ impl TestAppHarness {
             .await
     }
 
+    pub async fn start_with_plugin_capability_unavailable() -> Result<Self, AppError> {
+        let data_directory = tempfile::tempdir().map_err(io_error)?;
+        let lock_directory = data_directory.path().join("locks");
+        let root = WorkspaceRoot::open_or_create(data_directory.path()).await?;
+        let lease = root
+            .try_lock_editing(&lock_directory.join("plugins"))
+            .await?;
+        Self::start_configured(
+            RecordingPlatformPorts::new(),
+            None,
+            data_directory,
+            Some(lease),
+        )
+        .await
+    }
+
+    pub async fn install_plugin_package(
+        &self,
+        bytes: Vec<u8>,
+    ) -> Result<InstalledPlugin, AppError> {
+        let path = self.data_directory.path().join(format!(
+            "incoming-{}.ofplugin",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::write(&path, &bytes).map_err(io_error)?;
+        let inspection = self
+            .handle
+            .inspect_plugin_package(path, "en".to_owned(), CancellationToken::new())
+            .await?;
+        let request = PluginInstallRequest::new(inspection.ticket().clone()).approve_permissions();
+        self.handle
+            .confirm_plugin_install(request, CancellationToken::new())
+            .await
+    }
+
+    pub async fn install_plugin_fixture(&self, name: &str) -> Result<InstalledPlugin, AppError> {
+        let (manifest, component, locales) = match name {
+            "example.preferences" => (
+                plugins::test_support::SETTINGS_MANIFEST,
+                plugins::test_support::interactive_minimal(),
+                &[("en", plugins::test_support::SETTINGS_LOCALE_EN)][..],
+            ),
+            "example.captions" => (
+                plugins::test_support::NODE_ACTION_MANIFEST,
+                plugins::test_support::interactive_minimal(),
+                &[("en", plugins::test_support::NODE_ACTION_LOCALE_EN)][..],
+            ),
+            "example.media" => (
+                plugins::test_support::MEDIA_MANIFEST,
+                plugins::test_support::media_minimal(),
+                &[("en", plugins::test_support::MEDIA_LOCALE_EN)][..],
+            ),
+            _ => return Err(app_error("app.not_found")),
+        };
+        let bytes = plugins::test_support::package(manifest, &component, locales);
+        self.install_plugin_package(bytes).await
+    }
+
     async fn start_with_ports_and_filter(
         ports: RecordingPlatformPorts,
         log_filter: Option<String>,
     ) -> Result<Self, AppError> {
         let data_directory = tempfile::tempdir().map_err(io_error)?;
+        Self::start_configured(ports, log_filter, data_directory, None).await
+    }
+
+    async fn start_configured(
+        ports: RecordingPlatformPorts,
+        log_filter: Option<String>,
+        data_directory: tempfile::TempDir,
+        _plugin_lease: Option<ProjectEditLease>,
+    ) -> Result<Self, AppError> {
         let installation_directory = tempfile::tempdir().map_err(io_error)?;
         let log_directory = data_directory.path().join("logs");
         if log_filter.is_none() {
@@ -593,6 +661,7 @@ impl TestAppHarness {
                     ports,
                     credentials,
                     runtime: None,
+                    _plugin_lease,
                 });
             }
             Err(_) => tokio::runtime::Builder::new_multi_thread()
@@ -612,6 +681,7 @@ impl TestAppHarness {
             ports,
             credentials,
             runtime: Some(runtime),
+            _plugin_lease,
         })
     }
 

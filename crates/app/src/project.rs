@@ -85,9 +85,11 @@ impl AppHandle {
             }
         };
         if let Some(previous_id) = previous_id {
+            self.0.plugins.invalidate_project(previous_id);
             self.invalidate_project_interactions(previous_id);
             self.0.agent.on_project_closed(previous_id).await;
             self.0.media.on_project_closed(previous_id).await;
+            self.0.plugins.on_project_closed(previous_id).await;
         }
         let case_insensitive_root = super::project_checks::case_insensitive_root(root.path());
         let warnings = semantic_open.warnings;
@@ -288,9 +290,11 @@ impl AppHandle {
                 watcher.abort();
             }
             let closed_project_id = project.id;
+            self.0.plugins.invalidate_project(closed_project_id);
             self.invalidate_project_interactions(closed_project_id);
             self.0.agent.on_project_closed(closed_project_id).await;
             self.0.media.on_project_closed(closed_project_id).await;
+            self.0.plugins.on_project_closed(closed_project_id).await;
             if let Err(error) = self.close_connector_browser_inner().await {
                 logging::warn!(
                     error.code = %error.code(),

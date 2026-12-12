@@ -12,6 +12,7 @@ path = "src/app.rs"
 logging.workspace = true
 types.workspace = true
 media.workspace = true
+plugins.workspace = true
 scene.workspace = true
 canvas.workspace = true
 workspace.workspace = true
@@ -34,7 +35,7 @@ semver = "1"
 url = { workspace = true }
 
 [features]
-test-support = ["dep:tempfile"]
+test-support = ["dep:tempfile", "plugins/test-support"]
 
 [dev-dependencies]
 futures = "0.3.34"

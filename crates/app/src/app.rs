@@ -14,6 +14,7 @@ pub mod playback;
 mod pose_studio;
 
 mod platform_entry;
+mod plugins_runtime;
 mod project;
 mod project_checks;
 mod project_history;
@@ -37,6 +38,7 @@ mod watcher;
 #[cfg(feature = "test-support")]
 pub mod test_support;
 
+pub use crate::adapters::plugin_http::PluginHttpCall;
 pub use contracts::*;
 pub use creative_workflow::{
     AudioFirstPlan, BudgetedMatrixPlan, CascadeRerunDispatch, CreativeWorkflowService,
