@@ -76,7 +76,7 @@ Each screen's composition archetype is in [Page Layout · Page Archetypes](LAYOU
 | When the sidebar already has recent projects, the welcome card's third action is "继续上次的项目" (Continue the last project) | NavItem data |
 | The language switch is an Outline dropdown labelled with the current language, uses `Control` size, and shares the top-right toolbar row with `Skip` | Kit `DropdownMenu`, Outline `Button` |
 
-The three steps, Skip and Back targets, language switching, and continue-last-project behavior are unchanged by the inset layout.
+The wizard keeps three steps: Skip and Back move to the adjacent step, the language change applies immediately, and Continue last project opens the most recent registered project.
 
 ### `workspace` Workspace Shell
 
