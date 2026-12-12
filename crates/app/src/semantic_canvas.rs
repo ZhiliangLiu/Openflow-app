@@ -623,8 +623,8 @@ impl AppHandle {
             if request.canvas != canvas || request.expected != expected {
                 return Err(app_error("app.semantic_transaction_invalid"));
             }
-            let mut content = MediaContent::new(request.media.as_str().to_owned())
-                .map_err(AppError::from)?;
+            let mut content =
+                MediaContent::new(request.media.as_str().to_owned()).map_err(AppError::from)?;
             if let Some(label) = &request.label {
                 content = content.with_label(label.clone()).map_err(AppError::from)?;
             }

@@ -1778,40 +1778,34 @@ impl AssetLibraryView {
                     receipt,
                 } = outcome;
                 if let (Some(receipt), Some(epoch)) = (receipt, epoch) {
-                    let message = t!("assets.notice.added");
                     let undo_handle = handle.clone();
-                    let undo_epoch = epoch;
                     let undo_transaction = receipt.transaction().clone();
-                    let can_undo = receipt.can_undo();
-                    let mut toast = Toast::success(message);
-                    if can_undo {
-                        toast = toast.action(t!("assets.action.undo"), move |_, cx| {
+                    Toast::success(t!("assets.notice.added"))
+                        .action(t!("assets.action.undo"), move |_, cx| {
                             let handle = undo_handle.clone();
-                            let epoch = undo_epoch.clone();
+                            let epoch = epoch.clone();
                             let transaction = undo_transaction.clone();
                             cx.spawn(async move |cx| {
-                                match handle.undo_project_transaction(epoch, transaction).await {
-                                    Ok(_) => {}
-                                    Err(error) => {
-                                        logging::warn!(
-                                            error.code = %error.code(),
-                                            "canvas undo after adding an asset failed"
+                                if let Err(error) =
+                                    handle.undo_project_transaction(epoch, transaction).await
+                                {
+                                    logging::warn!(
+                                        error.code = %error.code(),
+                                        "canvas undo after adding an asset failed"
+                                    );
+                                    if let Err(update_error) = cx.update(|cx| {
+                                        ErrorCenter::report("assets.undo", error, cx);
+                                    }) {
+                                        logging::debug!(
+                                            reason = %update_error,
+                                            "asset undo window unavailable"
                                         );
-                                        if let Err(update_error) = cx.update(|cx| {
-                                            ErrorCenter::report("assets.undo", error, cx);
-                                        }) {
-                                            logging::debug!(
-                                                reason = %update_error,
-                                                "asset undo window unavailable"
-                                            );
-                                        }
                                     }
                                 }
                             })
                             .detach();
-                        });
-                    }
-                    toast.push(window, cx);
+                        })
+                        .push(window, cx);
                 }
                 if let Some(error) = error {
                     logging::warn!(
@@ -1855,6 +1849,9 @@ impl AssetLibraryView {
                 Err(error) => {
                     if let Err(update_error) = cx.update(|_, cx| {
                         ErrorCenter::report("assets.delete", error, cx);
+                        if let Some(view) = view.upgrade() {
+                            view.update(cx, |view, cx| view.reload(cx));
+                        }
                     }) {
                         logging::debug!(
                             reason = %update_error,
@@ -1944,6 +1941,9 @@ impl AssetLibraryView {
                 Err(error) => {
                     if let Err(update_error) = cx.update(|_, cx| {
                         ErrorCenter::report("assets.delete", error, cx);
+                        if let Some(view) = view.upgrade() {
+                            view.update(cx, |view, cx| view.reload(cx));
+                        }
                     }) {
                         logging::debug!(
                             reason = %update_error,
@@ -2163,9 +2163,11 @@ impl AssetLibraryView {
                             Toast::success(t!("assets.delete.success", count = deleted));
                         if !trashed.is_empty() {
                             let restore_handle = handle.clone();
+                            let restore_view = view.clone();
                             let entries = trashed.clone();
                             toast = toast.action(t!("assets.action.undo"), move |_, cx| {
                                 let handle = restore_handle.clone();
+                                let view = restore_view.clone();
                                 let entries = entries.clone();
                                 cx.spawn(async move |cx| {
                                     for entry in entries {
@@ -2186,6 +2188,14 @@ impl AssetLibraryView {
                                             }
                                             break;
                                         }
+                                    }
+                                    if let Err(update_error) = cx.update(|cx| {
+                                        view.update(cx, |view, cx| view.reload(cx));
+                                    }) {
+                                        logging::debug!(
+                                            reason = %update_error,
+                                            "asset restore window unavailable"
+                                        );
                                     }
                                 })
                                 .detach();

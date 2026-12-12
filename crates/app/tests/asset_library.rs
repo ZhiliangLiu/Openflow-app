@@ -142,7 +142,11 @@ async fn batch_mount_undoes_in_a_single_step() {
         .await
         .expect("open canvas");
     assert_eq!(view.document().nodes().len(), 2);
-    handle.undo_project().await.expect("undo mount").expect("step");
+    handle
+        .undo_project()
+        .await
+        .expect("undo mount")
+        .expect("step");
     let view = handle
         .open_semantic_canvas(&canvas)
         .await
