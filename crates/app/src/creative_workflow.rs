@@ -691,10 +691,11 @@ impl AppHandle {
                         .price()
                         .and_then(provider_price_cents)
                         .unwrap_or(0);
+                    let take_id = format!("{batch_id}:{node_id}");
                     reservations.push(BudgetReservation {
                         batch_id: batch_id.clone(),
                         node_id,
-                        take_id: format!("{batch_id}:{node_id}"),
+                        take_id,
                         category,
                         cost_cents,
                     });
