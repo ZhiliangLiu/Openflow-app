@@ -33,8 +33,8 @@ use crate::design::media::frame::{MediaItem, MediaSource};
 use crate::design::media::viewer::ViewerOpenResult;
 use crate::design::toast::Toast;
 use crate::design::{
-    AppMenu, AppMenuItem, EmptyState, EmptyStateVariant, StatusDot, StatusTone, Surface,
-    SurfaceVariant, action_button, typography,
+    AppMenu, AppMenuItem, EmptyState, EmptyStateVariant, RollingNumber, StatusDot, StatusTone,
+    Surface, SurfaceVariant, action_button, typography,
 };
 use crate::state::{AppState, AppStateEvent, ErrorCenter};
 use crate::workspace::semantic_library::{SemanticLibraryDrag, is_image_path};
@@ -2786,7 +2786,26 @@ impl SemanticCanvasPanel {
                         ),
                     ),
             )
-            .child(add)
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap(theme.style.space.control_gap)
+                    .when(!self.loading, |actions| {
+                        let percent = (self.viewport.zoom * 100.).round() as u32;
+                        let label = crate::format::percentage(percent);
+                        actions.child(
+                            RollingNumber::new("semantic-canvas-zoom", label.clone())
+                                .value(f64::from(percent))
+                                .reserve(crate::format::percentage(
+                                    (app::Viewport::MAX_ZOOM * 100.).round() as u32,
+                                ))
+                                .size(Size::Small)
+                                .text_color(theme.colors.text.muted)
+                                .accessibility_label(t!("canvas.semantic.zoom", percent = label)),
+                        )
+                    })
+                    .child(add),
+            )
             .into_any_element()
     }
 

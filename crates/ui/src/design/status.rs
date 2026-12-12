@@ -3,13 +3,14 @@ use std::time::Duration;
 use gpui_kit::base::h_flex;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    Animation, AnimationExt as _, App, ElementId, Hsla, InteractiveElement as _, IntoElement,
-    ParentElement as _, RenderOnce, Role, SharedString, StatefulInteractiveElement as _, Styled,
-    Window, div, px,
+    Animation, AnimationExt as _, AnyElement, App, ElementId, Hsla, InteractiveElement as _,
+    IntoElement, ParentElement as _, RenderOnce, Role, SharedString,
+    StatefulInteractiveElement as _, Styled, Window, div, px,
 };
 use theme::{AppTheme, TypographyRole};
 
-use super::typography;
+use super::rolling_number::{Swap, SwapFrame, animated_label};
+use super::{scaled, typography};
 use crate::motion;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -142,6 +143,91 @@ impl RenderOnce for StatusBadge {
             })
             .child(StatusDot::new(self.tone))
             .child(label)
+    }
+}
+
+#[derive(IntoElement)]
+pub struct TextStateSwap {
+    id: ElementId,
+    text: SharedString,
+    alternatives: Vec<SharedString>,
+    color: Option<Hsla>,
+}
+
+impl TextStateSwap {
+    pub fn new(id: impl Into<ElementId>, text: impl Into<SharedString>) -> Self {
+        Self {
+            id: id.into(),
+            text: text.into(),
+            alternatives: Vec::new(),
+            color: None,
+        }
+    }
+
+    pub fn reserve(
+        mut self,
+        alternatives: impl IntoIterator<Item = impl Into<SharedString>>,
+    ) -> Self {
+        self.alternatives = alternatives.into_iter().map(Into::into).collect();
+        self
+    }
+
+    pub fn text_color(mut self, color: Hsla) -> Self {
+        self.color = Some(color);
+        self
+    }
+
+    fn layout(&self, state: &mut Swap<SharedString>, window: &Window, cx: &App) -> AnyElement {
+        let theme = cx.global::<AppTheme>();
+        let size = theme.style.default_size;
+        let height = theme
+            .style
+            .typography(TypographyRole::Caption, size)
+            .line_height;
+        let distance = scaled(theme.style.motion.distance_short, cx) * 0.5;
+        let mut frame = SwapFrame::new(false, window, cx);
+        state.retarget(Some(self.text.clone()), distance, px(0.), &frame);
+        let layers = state.sample(&mut frame);
+        frame.request_next(window);
+        typography(
+            div()
+                .id("text-state")
+                .role(Role::Status)
+                .aria_label(self.text.clone())
+                .relative()
+                .flex()
+                .flex_col()
+                .flex_shrink_0()
+                .h(scaled(height, cx))
+                .whitespace_nowrap(),
+            TypographyRole::Caption,
+            size,
+            cx,
+        )
+        .when_some(self.color, |label, color| label.text_color(color))
+        .children(
+            self.alternatives
+                .iter()
+                .chain(std::iter::once(&self.text))
+                .map(|text| div().h_0().hidden().child(text.clone())),
+        )
+        .children(layers.into_iter().map(|(text, pose)| {
+            div()
+                .absolute()
+                .left_0()
+                .top(pose.offset)
+                .opacity(pose.opacity)
+                .child(text)
+        }))
+        .into_any_element()
+    }
+}
+
+impl RenderOnce for TextStateSwap {
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        animated_label(self.id.clone(), move |state, window, cx| {
+            self.layout(state, window, cx)
+        })
     }
 }
 
