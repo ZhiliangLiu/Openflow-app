@@ -11,7 +11,7 @@ use crate::contracts::{
     ModelSelection, SessionFile, ToolAccess, ToolContext, ToolDefinition, ToolError,
     ToolInvocation, ToolOutput,
 };
-use crate::runtime::RuntimeInner;
+use crate::runtime::{RuntimeInner, SessionOpenRequest};
 
 pub(crate) struct ManageAutomationTool {
     pub(crate) inner: Weak<RuntimeInner>,
@@ -967,7 +967,7 @@ mod tests {
     ) -> (SessionHandle, ToolContext) {
         let session = inner
             .clone()
-            .open_session(workspace.clone(), None)
+            .open_session(workspace.clone(), SessionOpenRequest::Current)
             .await
             .unwrap();
         let context = ToolContext::new(
