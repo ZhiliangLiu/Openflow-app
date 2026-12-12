@@ -1764,6 +1764,10 @@ impl SymbolRow {
         self.details.prompt.as_deref()
     }
 
+    pub fn generation_prompt_range(&self) -> Option<&Range<usize>> {
+        self.details.prompt_ranges.first()
+    }
+
     pub fn location(&self) -> SourceLocation {
         SourceLocation::new(
             self.file.clone(),

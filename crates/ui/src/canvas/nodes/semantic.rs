@@ -1654,7 +1654,12 @@ impl SemanticCanvasPanel {
         });
     }
 
-    fn locate_symbol(&mut self, symbol: &SymbolId, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn reveal_symbol(
+        &mut self,
+        symbol: &app::SymbolId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let card = self
             .projection
             .cards()
@@ -1668,7 +1673,7 @@ impl SemanticCanvasPanel {
             })
             .cloned();
         let Some(card) = card else {
-            return;
+            return false;
         };
         self.selection = Selection::new(
             std::iter::once(node_graph::NodeId::new(card.id().as_str().to_owned())),
@@ -1683,6 +1688,11 @@ impl SemanticCanvasPanel {
         }
         self.focus_handle.focus(window, cx);
         cx.notify();
+        true
+    }
+
+    fn locate_symbol(&mut self, symbol: &SymbolId, window: &mut Window, cx: &mut Context<Self>) {
+        self.reveal_symbol(symbol, window, cx);
     }
 
     pub fn projection(&self) -> &SemanticProjection {

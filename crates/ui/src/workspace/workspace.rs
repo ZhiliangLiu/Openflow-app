@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 use std::time::{Duration, Instant};
 
 use gpui_kit::TestSupportExt as _;
@@ -17,7 +18,7 @@ use gpui_kit::*;
 use rust_i18n::t;
 use theme::{AppTheme, TypographyRole};
 
-use crate::agent::panel::{AgentPanel, LocateMention};
+use crate::agent::panel::{AgentPanel, LocateMention, LocateReference};
 use crate::assets::{EmptyArtScene, empty_art_path};
 use crate::canvas::nodes::semantic::{SemanticCanvasEvent, SemanticCanvasPanel};
 use crate::canvas::run_bar::RunBarPhase;
@@ -31,7 +32,7 @@ use crate::design::{
     OverlayPanel, SplitPanel, StatusDot, StatusTone, TaskCenterPopover, action_button, icon_button,
     tab_style, typography,
 };
-use crate::document::panel::{DocumentDirtyChanged, DocumentPanel};
+use crate::document::panel::{DocumentDirtyChanged, DocumentPanel, DocumentReferenceJump};
 use crate::home::asset_viewer::open_image_viewer;
 use crate::i18n::localize_count;
 use crate::layout::WindowClass;
@@ -472,6 +473,14 @@ impl WorkspaceShell {
                     this.reset_columns(cx);
                     cx.notify();
                 }
+                SemanticInspectorEvent::JumpToReference { source } => {
+                    if let Err(diagnostic) = this.jump_to_reference(source, window, cx) {
+                        logging::debug!(
+                            code = %diagnostic.code().as_str(),
+                            "reference jump skipped by the project index"
+                        );
+                    }
+                }
             },
         );
         shell._subscriptions.push(inspector_subscription);
@@ -498,6 +507,19 @@ impl WorkspaceShell {
             },
         );
         shell._subscriptions.push(agent_subscription);
+        let reference_subscription = cx.subscribe_in(
+            &shell.agent,
+            window,
+            |this, _, event: &LocateReference, window, cx| {
+                if let Err(diagnostic) = this.jump_to_reference(event.source(), window, cx) {
+                    logging::debug!(
+                        code = %diagnostic.code().as_str(),
+                        "reference jump skipped by the project index"
+                    );
+                }
+            },
+        );
+        shell._subscriptions.push(reference_subscription);
         let studio_subscription = cx.subscribe_in(
             &shell.creative_studio,
             window,
@@ -980,6 +1002,13 @@ impl WorkspaceShell {
             .map(str::to_owned)
     }
 
+    pub fn inspector_variant(&self, cx: &App) -> Option<String> {
+        self.inspector
+            .read(cx)
+            .selected_variant()
+            .map(str::to_owned)
+    }
+
     pub fn edit_selected_name(
         &mut self,
         name: impl Into<String>,
@@ -1067,6 +1096,14 @@ impl WorkspaceShell {
 
     pub fn semantic_canvas_panel(&self) -> Option<&Entity<SemanticCanvasPanel>> {
         self.semantic_canvas.as_ref()
+    }
+
+    pub fn document_panel(&self) -> Option<&Entity<DocumentPanel>> {
+        self.document.as_ref()
+    }
+
+    pub fn library(&self) -> &Entity<SemanticLibrary> {
+        &self.library
     }
 
     pub fn toggle_left_panel(&mut self, cx: &mut Context<Self>) {
@@ -1188,6 +1225,80 @@ impl WorkspaceShell {
         self.persist_local_state(cx);
         self.reset_columns(cx);
         cx.notify();
+    }
+
+    pub fn jump_to_reference(
+        &mut self,
+        source: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), app::Diagnostic> {
+        let Some(snapshot) = self.app_state.read(cx).semantic_snapshot().cloned() else {
+            return Ok(());
+        };
+        let resolved = snapshot.resolve_reference(source)?;
+        match resolved.category() {
+            app::SymbolCategory::Entity | app::SymbolCategory::Variant => {
+                self.open_inspector(resolved.address(), window, cx);
+                let library_address = resolved
+                    .source_symbol()
+                    .map(app::SymbolId::as_str)
+                    .unwrap_or_else(|| resolved.address());
+                self.left.update(cx, |left, cx| left.show_library(cx));
+                self.library.update(cx, |library, cx| {
+                    library.reveal(library_address, window, cx)
+                });
+            }
+            app::SymbolCategory::Document | app::SymbolCategory::Section => {
+                self.reveal_definition(&resolved, window, cx);
+            }
+            app::SymbolCategory::GenerationNode | app::SymbolCategory::TimeMarker => {
+                let revealed = if matches!(self.mode, CenterMode::Canvas | CenterMode::Split)
+                    && let Some(symbol) = resolved.source_symbol()
+                    && let Some(canvas) = self.semantic_canvas.clone()
+                {
+                    canvas.update(cx, |panel, cx| panel.reveal_symbol(symbol, window, cx))
+                } else {
+                    false
+                };
+                if !revealed {
+                    self.reveal_definition(&resolved, window, cx);
+                }
+            }
+            app::SymbolCategory::Media => {
+                let library_address = resolved
+                    .source_symbol()
+                    .map(app::SymbolId::as_str)
+                    .unwrap_or_else(|| resolved.address());
+                self.left.update(cx, |left, cx| left.show_library(cx));
+                self.library.update(cx, |library, cx| {
+                    library.reveal(library_address, window, cx)
+                });
+            }
+            app::SymbolCategory::Project => {}
+            _ => self.reveal_definition(&resolved, window, cx),
+        }
+        Ok(())
+    }
+
+    fn reveal_definition(
+        &mut self,
+        resolved: &app::ResolvedTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let definition = resolved.definition();
+        let range: Range<usize> = definition.range().clone();
+        let Ok(path) = app::WorkspacePath::parse(definition.path()) else {
+            logging::debug!("reference definition path rejected");
+            return;
+        };
+        self.open_target(WorkspaceTabTarget::Document(path), false, window, cx);
+        if let Some(document) = self.document.clone() {
+            document.update(cx, |panel, cx| {
+                panel.reveal_source_range(range, window, cx);
+            });
+        }
     }
 
     pub fn close_inspector(&mut self, cx: &mut Context<Self>) {
@@ -1767,6 +1878,19 @@ impl WorkspaceShell {
             cx.notify();
         });
         self.document_subscription = Some(subscription);
+        let reference_subscription = cx.subscribe_in(
+            &document,
+            window,
+            |this, _, event: &DocumentReferenceJump, window, cx| {
+                if let Err(diagnostic) = this.jump_to_reference(event.source(), window, cx) {
+                    logging::debug!(
+                        code = %diagnostic.code().as_str(),
+                        "reference jump skipped by the project index"
+                    );
+                }
+            },
+        );
+        self._subscriptions.push(reference_subscription);
         self.document = Some(document);
         cx.notify();
     }

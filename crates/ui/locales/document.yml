@@ -194,6 +194,18 @@ doc.reference.category.unknown:
 doc.reference.invalid:
   en: 'Invalid reference %{address}'
   zh-CN: '无效引用 %{address}'
+doc.reference.details.title:
+  en: 'Reference'
+  zh-CN: '引用'
+doc.reference.details.dismiss:
+  en: 'to close'
+  zh-CN: '关闭'
+doc.reference.details.unavailable:
+  en: 'The project reference index is unavailable'
+  zh-CN: '项目引用索引不可用'
+doc.reference.jump:
+  en: 'Jump to definition'
+  zh-CN: '跳转到定义'
 doc.reference.selector.name:
   en: 'Name'
   zh-CN: '名称'
