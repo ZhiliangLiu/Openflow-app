@@ -29,7 +29,8 @@ use crate::design::{
     ReferenceDetailsEvent, ScrollRegion, SearchField, SegmentedControl, SegmentedItem, StatusBadge,
     StatusTone, Surface, SurfaceVariant, action_button, apply_mention, apply_reference_edit,
     check_menu_item, diagnostic_message, icon_button, input_style, reference_addresses,
-    reference_at_offset, reference_catalog_for, tab_style, textarea_style, typography,
+    reference_at_offset, reference_catalog_for, selection_switch, tab_style, textarea_style,
+    typography,
 };
 use crate::state::{AppState, ErrorCenter};
 use crate::workspace::pose_studio::PoseStudioPanel;
