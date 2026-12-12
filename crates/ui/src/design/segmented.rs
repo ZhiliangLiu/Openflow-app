@@ -1,4 +1,5 @@
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Disableable, Icon, Sizable, Size};
@@ -55,6 +56,7 @@ pub struct SegmentedControl<T: Clone + PartialEq + 'static> {
     selected: T,
     size: Option<Size>,
     disabled: bool,
+    full_width: bool,
     on_change: Option<Rc<ChangeHandler<T>>>,
 }
 
@@ -66,12 +68,18 @@ impl<T: Clone + PartialEq + 'static> SegmentedControl<T> {
             selected,
             size: None,
             disabled: false,
+            full_width: false,
             on_change: None,
         }
     }
 
     pub fn item(mut self, item: SegmentedItem<T>) -> Self {
         self.items.push(item);
+        self
+    }
+
+    pub fn full_width(mut self, full_width: bool) -> Self {
+        self.full_width = full_width;
         self
     }
 
@@ -102,6 +110,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
         let metrics = theme.style.size_metrics(size);
         let selected_fill = theme.state_layer(theme.colors.surface.raised, Interaction::Selected);
         let count = self.items.len();
+        let full_width = self.full_width;
         let index = self
             .items
             .iter()
@@ -111,7 +120,8 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
                 .iter()
                 .map(|item| item_glyph_width(item, size, window, cx)),
         );
-        let indicator = index.filter(|_| equal).map(|index| {
+        let share_width = full_width || equal;
+        let indicator = index.filter(|_| share_width).map(|index| {
             let position = if cx.reduce_motion() || !window.is_window_active() {
                 index as f32
             } else {
@@ -140,7 +150,8 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
             .rounded(theme.style.radius.md)
             .border(theme.style.border.width)
             .border_color(theme.border_hairline())
-            .cursor_default();
+            .cursor_default()
+            .when(full_width, |track| track.w_full());
         let mut content = div()
             .relative()
             .size_full()
@@ -150,6 +161,8 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
         if let Some(left) = indicator {
             content = content.child(
                 div()
+                    .id(indicator_id(&self.id))
+                    .test_support()
                     .absolute()
                     .top_0()
                     .bottom_0()
@@ -207,10 +220,10 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
                             theme.focus_ring(FocusRingPlacement::Inset, theme.colors.surface.panel),
                         )
                     })
-                    .when(equal, |segment| segment.flex_1());
+                    .when(share_width, |segment| segment.flex_1());
                 if selected {
                     segment = segment.text_color(theme.colors.text.primary);
-                    if !equal {
+                    if !share_width {
                         segment = segment
                             .bg(selected_fill)
                             .border(selected_surface_border(&theme))
@@ -275,6 +288,10 @@ fn selected_surface_border(theme: &AppTheme) -> Pixels {
     theme.style.border.control_width
 }
 
+fn indicator_id(control_id: &ElementId) -> ElementId {
+    ElementId::NamedChild(Arc::new(control_id.clone()), "indicator".into())
+}
+
 fn equal_widths(mut widths: impl Iterator<Item = Option<(Pixels, Pixels)>>) -> bool {
     let Some(Some(first)) = widths.next() else {
         return false;
@@ -326,12 +343,14 @@ fn item_glyph_width<T>(
 mod tests {
     extern crate gpui_kit as gpui;
 
-    use super::{SegmentedControl, SegmentedItem, equal_widths, selected_surface_border};
+    use super::{
+        SegmentedControl, SegmentedItem, equal_widths, indicator_id, selected_surface_border,
+    };
     use gpui_kit::component::{Icon, IconName, v_flex};
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
-        App, Context, IntoElement, ParentElement as _, Render, Styled as _, TestAppContext, Window,
-        px,
+        App, Context, ElementId, IntoElement, ParentElement as _, Render, Styled as _,
+        TestAppContext, Window, div, px,
     };
     use theme::{AppTheme, StyleTheme, ThemePreference, ThemeRegistry};
 
@@ -357,6 +376,21 @@ mod tests {
             v_flex()
                 .size_full()
                 .gap_4()
+                .child(
+                    div().w(px(320.)).child(
+                        SegmentedControl::new("segmented-full", 1)
+                            .full_width(true)
+                            .item(SegmentedItem::text(0, "Short").id("full-one"))
+                            .item(SegmentedItem::text(1, "A much longer label").id("full-two")),
+                    ),
+                )
+                .child(
+                    div().w(px(320.)).child(
+                        SegmentedControl::new("segmented-fit", 0)
+                            .item(SegmentedItem::text(0, "Short").id("fit-one"))
+                            .item(SegmentedItem::text(1, "A much longer label").id("fit-two")),
+                    ),
+                )
                 .child(
                     SegmentedControl::new("segmented-equal", 0)
                         .item(
@@ -410,6 +444,50 @@ mod tests {
                 assert_eq!(segment.origin.x - track.origin.x, inset);
                 assert_eq!(segment.origin.y - track.origin.y, inset);
             }
+        });
+    }
+
+    #[gpui_kit::test]
+    fn full_width_tracks_fill_the_parent_and_share_the_indicator(cx: &mut TestAppContext) {
+        cx.update(install_theme);
+        let (_, window) = cx.add_window_view(|_, _| SegmentedHost);
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            let full_track = window.find("segmented-full").bounds();
+            let first = window.find("full-one").bounds();
+            let second = window.find("full-two").bounds();
+            let indicator = window
+                .find(indicator_id(&ElementId::Name("segmented-full".into())))
+                .bounds();
+            assert_eq!(full_track.size.width, px(320.));
+            let item_gap = first.size.width - second.size.width;
+            assert!((item_gap / px(1.)).abs() < 0.5);
+            let share = first.size.width / px(1.);
+            assert!(share > 100.);
+            let origin_gap = indicator.origin.x - second.origin.x;
+            let width_gap = indicator.size.width - second.size.width;
+            assert!((origin_gap / px(1.)).abs() < 0.5);
+            assert!((width_gap / px(1.)).abs() < 0.5);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn fit_content_tracks_keep_natural_item_widths(cx: &mut TestAppContext) {
+        cx.update(install_theme);
+        let (_, window) = cx.add_window_view(|_, _| SegmentedHost);
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            let fit_track = window.find("segmented-fit").bounds();
+            let first = window.find("fit-one").bounds();
+            let second = window.find("fit-two").bounds();
+            assert!(fit_track.size.width < px(320.));
+            let item_gap = first.size.width - second.size.width;
+            assert!((item_gap / px(1.)).abs() > 1.);
+            assert!(
+                window
+                    .try_find(indicator_id(&ElementId::Name("segmented-fit".into())))
+                    .is_none()
+            );
         });
     }
 }

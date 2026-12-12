@@ -48,6 +48,7 @@ pub struct Disclosure {
     on_change: Option<Rc<ChangeHandler>>,
     size: Option<Size>,
     disabled: bool,
+    bordered: bool,
     children: Vec<AnyElement>,
 }
 
@@ -60,12 +61,18 @@ impl Disclosure {
             on_change: None,
             size: None,
             disabled: false,
+            bordered: false,
             children: Vec::new(),
         }
     }
 
     pub fn expanded(mut self, expanded: bool) -> Self {
         self.expanded = expanded;
+        self
+    }
+
+    pub fn bordered(mut self, bordered: bool) -> Self {
+        self.bordered = bordered;
         self
     }
 
@@ -127,6 +134,7 @@ impl RenderOnce for Disclosure {
         let summary_focus = state.read(cx).summary_focus.clone();
         let body_focus = state.read(cx).body_focus.clone();
         let reduced_motion = cx.reduce_motion();
+        let bordered = self.bordered;
         let (opacity_target, chevron_target) = expansion_targets(expanded);
 
         let opacity_policy = transition_policy(
@@ -286,6 +294,12 @@ impl RenderOnce for Disclosure {
                     }
                 });
             })
+            .when(bordered, |root| {
+                root.border(theme.style.border.width)
+                    .border_color(theme.colors.border.subtle)
+                    .rounded(theme.style.radius.md)
+                    .p(theme.style.space.panel_padding)
+            })
             .child(summary_button);
         if show_wrapper {
             root = root.child(body);
@@ -296,9 +310,51 @@ impl RenderOnce for Disclosure {
 
 #[cfg(test)]
 mod tests {
-    use gpui_kit::px;
+    use gpui_kit::component::v_flex;
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{
+        App, Context, IntoElement, ParentElement as _, Render, Styled as _, TestAppContext,
+        TestSupportExt as _, Window, div, px,
+    };
+    use theme::{AppTheme, ThemePreference, ThemeRegistry};
 
-    use super::{expansion_targets, height_target};
+    use super::{Disclosure, expansion_targets, height_target};
+
+    fn theme() -> AppTheme {
+        ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None)
+    }
+
+    fn install_theme(cx: &mut App) {
+        gpui_kit::init(cx);
+        theme::install(theme(), cx);
+    }
+
+    struct DisclosureHost;
+
+    impl Render for DisclosureHost {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            v_flex()
+                .size_full()
+                .gap_4()
+                .child(
+                    div().w(px(320.)).child(
+                        Disclosure::new("disclosure-plain")
+                            .expanded(true)
+                            .summary("Plain")
+                            .child(div().id("plain-body").test_support().h(px(40.))),
+                    ),
+                )
+                .child(
+                    div().w(px(320.)).child(
+                        Disclosure::new("disclosure-bordered")
+                            .bordered(true)
+                            .expanded(true)
+                            .summary("Bordered")
+                            .child(div().id("bordered-body").test_support().h(px(40.))),
+                    ),
+                )
+        }
+    }
 
     #[test]
     fn expansion_channels_have_independent_targets() {
@@ -318,5 +374,25 @@ mod tests {
         assert_eq!(height_target(false, measured), px(0.));
         assert_eq!(height_target(true, measured), px(120.));
         assert_eq!(height_target(true, None), px(0.));
+    }
+
+    #[gpui_kit::test]
+    fn bordered_disclosure_wraps_the_summary_without_changing_expansion(cx: &mut TestAppContext) {
+        cx.update(install_theme);
+        let inset = theme().style.border.width + theme().style.space.panel_padding;
+        let (_, window) = cx.add_window_view(|_, _| DisclosureHost);
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            let plain = window.find("disclosure-plain");
+            let bordered = window.find("disclosure-bordered");
+            assert_eq!(plain.expanded(), Some(true));
+            assert_eq!(bordered.expanded(), Some(true));
+            let width_gap = plain.bounds().size.width - bordered.bounds().size.width;
+            let edge_gap = bordered.bounds().origin.x - plain.bounds().origin.x;
+            assert!(((width_gap - inset * 2.) / px(1.)).abs() < 0.5);
+            assert!(((edge_gap - inset) / px(1.)).abs() < 0.5);
+            assert!(window.try_find("plain-body").is_some());
+            assert!(window.try_find("bordered-body").is_some());
+        });
     }
 }
