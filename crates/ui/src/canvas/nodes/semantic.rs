@@ -1966,7 +1966,7 @@ impl SemanticCanvasPanel {
         }
     }
 
-    pub(crate) fn snapshot_open_plugin_action(
+    pub fn snapshot_open_plugin_action(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,

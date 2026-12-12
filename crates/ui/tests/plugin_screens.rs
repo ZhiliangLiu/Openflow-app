@@ -466,7 +466,7 @@ fn legacy_entry_is_read_only_and_explains_the_incompatibility(cx: &mut TestAppCo
 }
 
 #[gpui_kit::test]
-fn upgrade_warns_before_install(cx: &mut TestAppContext) {
+fn upgrade_with_changed_digest_warns_before_install(cx: &mut TestAppContext) {
     install_theme(cx);
     let (runtime, harness) = start_app();
     let plugin = install_fixture(&runtime, &harness, "example.captions");
@@ -484,5 +484,60 @@ fn upgrade_warns_before_install(cx: &mut TestAppContext) {
         );
         assert!(window.try_find(warning).is_some());
     });
+    runtime.block_on(harness.shutdown()).expect("test shutdown");
+}
+
+#[gpui_kit::test]
+fn cancelling_uninstall_does_not_call_the_host(cx: &mut TestAppContext) {
+    install_theme(cx);
+    let (runtime, harness) = start_app();
+    install_fixture(&runtime, &harness, "example.preferences");
+    let handle = harness.handle();
+    let (view, mut window) = open_plugins_view(cx, handle.clone());
+    pump(&runtime, &mut window, 2);
+    window.update(|window, cx| {
+        view.update(cx, |view, cx| view.snapshot_open_uninstall(window, cx))
+            .expect("uninstall dialog");
+    });
+    pump(&runtime, &mut window, 5);
+    assert!(dialog_visible(&mut window, "plugin-uninstall"));
+    window.update(|window, cx| window.click("plugin-uninstall-cancel", cx));
+    pump(&runtime, &mut window, 5);
+    assert_eq!(
+        handle
+            .plugin_inventory()
+            .expect("plugin inventory")
+            .plugins()
+            .len(),
+        1
+    );
+    runtime.block_on(harness.shutdown()).expect("test shutdown");
+}
+
+#[gpui_kit::test]
+fn cancelling_the_delete_data_dialog_keeps_the_local_data(cx: &mut TestAppContext) {
+    install_theme(cx);
+    let (runtime, harness) = start_app();
+    install_fixture(&runtime, &harness, "example.preferences");
+    let handle = harness.handle();
+    let (view, mut window) = open_plugins_view(cx, handle.clone());
+    pump(&runtime, &mut window, 2);
+    window.update(|window, cx| {
+        view.update(cx, |view, cx| view.snapshot_open_delete_data(window, cx))
+            .expect("delete data dialog");
+    });
+    pump(&runtime, &mut window, 5);
+    assert!(dialog_visible(&mut window, "plugin-delete-data"));
+    window.update(|window, cx| window.click("plugin-delete-data-cancel", cx));
+    pump(&runtime, &mut window, 5);
+    assert!(!dialog_visible(&mut window, "plugin-delete-data"));
+    assert_eq!(
+        handle
+            .plugin_inventory()
+            .expect("plugin inventory")
+            .plugins()
+            .len(),
+        1
+    );
     runtime.block_on(harness.shutdown()).expect("test shutdown");
 }
