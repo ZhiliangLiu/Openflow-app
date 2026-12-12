@@ -2552,19 +2552,10 @@ impl MediaModelsPage {
                 )
                 .into_owned()
             });
-        let configure = action_button("media-configure-header", true, cx)
-            .outline()
-            .label(t!("models.media.configure"))
-            .on_click(cx.listener({
-                let provider = provider.clone();
-                move |this, _, window, cx| {
-                    this.open_configure_dialog(provider.clone(), window, cx);
-                }
-            }));
         let mut detail = Surface::new()
             .w_full()
             .gap(gap)
-            .child(SectionHeader::new(model.label.clone()).trailing(configure))
+            .child(SectionHeader::new(model.label.clone()))
             .child(
                 h_flex()
                     .w_full()
