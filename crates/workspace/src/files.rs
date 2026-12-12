@@ -861,7 +861,15 @@ impl Workspace {
     fn prepare_read(&self, path: &WorkspacePath) -> Result<PreparedRead, WorkspaceError> {
         let (parent, leaf, parent_path) = self.resolve_access_parent(path)?;
         let probe = parent.open_regular_file(&leaf)?;
-        let name = parent.actual_name(&leaf, &probe)?;
+        let name = match parent.actual_name(&leaf, &probe) {
+            Ok(name) => name,
+            Err(WorkspaceError::NotFound) => match parent.inspect(&leaf)? {
+                Some(info) if info.kind == EntryKind::File => leaf.clone(),
+                Some(_) => return Err(WorkspaceError::UnsupportedEntry),
+                None => return Err(WorkspaceError::NotFound),
+            },
+            Err(error) => return Err(error),
+        };
         drop(probe);
         let key = WorkspaceEntryKey::new(parent.identity(), name.clone());
         let canonical = parent_path.join(&name)?;

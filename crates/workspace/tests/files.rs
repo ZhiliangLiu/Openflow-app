@@ -236,6 +236,76 @@ async fn external_edit_or_move_conflicts() {
     );
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_replacement_never_reports_missing_file() {
+    let (_directory, workspace) = temporary_workspace().await;
+    let directory = WorkspacePath::parse("entities").expect("directory path");
+    workspace
+        .create_directory(&directory)
+        .await
+        .expect("create directory");
+    let path = WorkspacePath::parse("entities/linxiao.xml").expect("path");
+    let first = b"<entity name=\"first\"/>".as_slice();
+    let second = b"<entity name=\"second\"/>".as_slice();
+    workspace
+        .write(&path, first, WriteMode::CreateNew)
+        .await
+        .expect("write initial content");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let writer = tokio::spawn({
+        let workspace = workspace.clone();
+        let path = path.clone();
+        async move {
+            let mut writes = 0_u64;
+            while Instant::now() < deadline {
+                let bytes = if writes.is_multiple_of(2) {
+                    second
+                } else {
+                    first
+                };
+                workspace
+                    .write(&path, bytes, WriteMode::Overwrite { expected: None })
+                    .await
+                    .expect("replace content");
+                writes += 1;
+            }
+            writes
+        }
+    });
+    let mut readers = Vec::new();
+    for _ in 0..3 {
+        readers.push(tokio::spawn({
+            let workspace = workspace.clone();
+            let path = path.clone();
+            async move {
+                let cancel = CancellationToken::new();
+                let mut reads = 0_u64;
+                while Instant::now() < deadline {
+                    let bytes = workspace
+                        .read(&path, &cancel)
+                        .await
+                        .expect("read during replacement")
+                        .into_parts()
+                        .0;
+                    assert!(
+                        bytes == first || bytes == second,
+                        "torn read: {}",
+                        String::from_utf8_lossy(&bytes)
+                    );
+                    reads += 1;
+                }
+                reads
+            }
+        }));
+    }
+    assert!(writer.await.expect("writer task") > 0);
+    let mut reads = 0_u64;
+    for reader in readers {
+        reads += reader.await.expect("reader task");
+    }
+    assert!(reads > 0);
+}
+
 #[tokio::test]
 async fn conditional_write_conflicts_when_parent_is_gone() {
     let (directory, workspace) = temporary_workspace().await;
