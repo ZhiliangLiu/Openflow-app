@@ -5,12 +5,12 @@ use gpui_kit::base::text::TextViewState;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::text::{TextView, TextViewStyle};
 use gpui_kit::component::{Disableable, FocusableExt as _, Icon, Selectable, Sizable, Size};
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     Action, App, ClickEvent, ClipboardItem, ElementId, Entity, InteractiveElement as _,
     IntoElement, ParentElement as _, RenderOnce, SharedString, StyleRefinement, Styled as _, Task,
     Transformation, WeakEntity, Window, div, size,
 };
-use gpui_kit::prelude::FluentBuilder;
 use rust_i18n::t;
 use theme::{AppTheme, FocusRingPlacement, TypographyRole};
 
@@ -234,7 +234,10 @@ impl RenderOnce for IconButton {
 pub(crate) fn markdown_with_code_copy(state: &Entity<TextViewState>, cx: &App) -> TextView {
     let style = &cx.global::<AppTheme>().style;
     let height = style.size_metrics(Size::XSmall).button_height;
-    let top_padding = scaled(height + style.space.control_gap + style.space.control_padding_x, cx);
+    let top_padding = scaled(
+        height + style.space.control_gap + style.space.control_padding_x,
+        cx,
+    );
     let mut code_block = StyleRefinement::default();
     code_block.padding.top = Some(top_padding.into());
 
@@ -275,8 +278,8 @@ mod tests {
     use gpui_kit::prelude::FluentBuilder;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
-        App, Context, IntoElement, ParentElement as _, Render, Styled as _, TestAppContext,
-        Window, div,
+        App, Context, IntoElement, ParentElement as _, Render, Styled as _, TestAppContext, Window,
+        div,
     };
     use theme::{AppTheme, ThemePreference, ThemeRegistry};
 
