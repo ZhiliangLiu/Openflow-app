@@ -896,6 +896,38 @@ async fn legacy_migration_validation_surfaces_unparseable_canvas_sources() {
 }
 
 #[tokio::test]
+async fn legacy_migration_validation_requires_confirmation_for_unreadable_sources() {
+    let temp = TempDir::new().expect("temp");
+    let (_app, handle) = common::start_app(&temp).await;
+    let (_project, directory) = common::create_semantic_project(&handle, &temp, "project").await;
+    let padding = "x".repeat(9 * 1024 * 1024);
+    let canvas = format!(
+        r#"{{"openflowCanvas":true,"version":2,"id":"main","name":"Main","nodes":[],"edges":[],"padding":"{padding}"}}"#
+    );
+    std::fs::write(directory.join("canvases/main.json"), canvas).expect("oversized canvas");
+    let validation = handle
+        .legacy_migration_validation(&[])
+        .await
+        .expect("migration validation");
+    assert!(
+        validation.omissions().iter().any(|omission| {
+            omission.code() == "app.migration_source_unreadable"
+                && omission.path() == "canvases/main.json"
+        }),
+        "a source beyond the read limit must need confirmation: {:?}",
+        validation.omissions()
+    );
+    assert!(
+        validation
+            .diagnostics()
+            .iter()
+            .all(|diagnostic| diagnostic.code() != "app.migration_source_unreadable"),
+        "a source beyond the read limit must not block completion: {:?}",
+        validation.diagnostics()
+    );
+}
+
+#[tokio::test]
 async fn legacy_canvas_after_long_nodes_is_offered_for_migration() {
     let temp = TempDir::new().expect("temp");
     let source = temp.path().join("legacy-long");

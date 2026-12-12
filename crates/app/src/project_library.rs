@@ -452,13 +452,15 @@ impl AppHandle {
                         true
                     }
                 };
-                validation = validation.with_omissions(migration_omissions(
+                let mut omissions = validation.omissions().to_vec();
+                omissions.extend(migration_omissions(
                     &report,
                     &parsed,
                     scan.canvas_paths(),
                     scan.scan_incomplete(),
                     output_changed,
                 ));
+                validation = validation.with_omissions(omissions);
                 if output.outcome() != &RunOutcome::Completed {
                     validation = validation.with_diagnostic(LegacyMigrationDiagnostic::new(
                         String::new(),
@@ -510,6 +512,7 @@ impl AppHandle {
         let snapshot = semantic.snapshot();
         let sources = semantic.snapshot_state().sources;
         let mut diagnostics = Vec::new();
+        let mut omissions = Vec::new();
         for path in sources.keys() {
             for diagnostic in snapshot.diagnostics(path) {
                 if diagnostic.severity() == project_model::Severity::Info {
@@ -560,9 +563,9 @@ impl AppHandle {
                 Ok(content) => content.into_parts().0,
                 Err(WorkspaceError::Cancelled) => return Err(app_error("app.cancelled")),
                 Err(_) => {
-                    push_source_diagnostic(
-                        &mut diagnostics,
-                        &path,
+                    push_omission(
+                        &mut omissions,
+                        path.as_str(),
                         "app.migration_source_unreadable",
                     );
                     continue;
@@ -597,10 +600,7 @@ impl AppHandle {
                 unresolved_media.push(reference);
             }
         }
-        Ok(LegacyMigrationValidation::new(
-            diagnostics,
-            unresolved_media,
-        ))
+        Ok(LegacyMigrationValidation::new(diagnostics, unresolved_media).with_omissions(omissions))
     }
 
     async fn ensure_legacy_migration_target(&self, directory: &Path) -> Result<(), AppError> {
@@ -645,6 +645,9 @@ impl AppHandle {
         let validation = self
             .legacy_migration_validation_inner(outcome.adoptions(), Some(&target))
             .await?;
+        if validation.has_omissions() && !confirm_omissions {
+            return Err(app_error("app.migration_omissions_unconfirmed"));
+        }
         if !validation.is_clean() {
             return Err(app_error("app.migration_incomplete"));
         }
