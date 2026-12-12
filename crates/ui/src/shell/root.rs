@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::time::Instant;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{
@@ -35,6 +36,7 @@ use crate::home::new_project::{
 use crate::home::plugins::PluginsView;
 use crate::home::projects::ProjectsView;
 use crate::home::welcome::WelcomeView;
+use crate::motion::{self, MotionEasing};
 use crate::settings::shell_and_general::SettingsShell;
 use crate::shell::command_palette::{CommandPalette, PaletteAction, PaletteMode};
 use crate::shell::menu_and_window::{
@@ -131,6 +133,88 @@ impl Route {
             Route::Workspace | Route::Settings(_) => false,
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RouteTransitionDirection {
+    Sibling,
+    Forward,
+    Backward,
+}
+
+fn route_transition_direction(from: Route, to: Route) -> RouteTransitionDirection {
+    match (from.shows_home_sidebar(), to.shows_home_sidebar()) {
+        (true, false) => RouteTransitionDirection::Forward,
+        (false, true) => RouteTransitionDirection::Backward,
+        (true, true) | (false, false) => RouteTransitionDirection::Sibling,
+    }
+}
+
+pub(crate) fn content_transition(
+    stage: Div,
+    id: &'static str,
+    generation: u64,
+    direction: RouteTransitionDirection,
+    window: &mut Window,
+    cx: &mut App,
+) -> Div {
+    if generation == 0 {
+        return stage;
+    }
+    let active = window.is_window_active();
+    let now = cx.background_executor().now();
+    let started = window.use_keyed_state((id, generation), cx, |_, _| active.then_some(now));
+    let Some(started) = *started.read(cx) else {
+        return stage;
+    };
+    sample_content_transition(stage, direction, started, window, cx)
+}
+
+pub(crate) fn sample_content_transition(
+    stage: Div,
+    direction: RouteTransitionDirection,
+    started: Instant,
+    window: &Window,
+    cx: &App,
+) -> Div {
+    if !window.is_window_active() {
+        return stage;
+    }
+    let tokens = cx.global::<AppTheme>().style.motion;
+    let elapsed = cx
+        .background_executor()
+        .now()
+        .saturating_duration_since(started);
+    let reduced = cx.reduce_motion();
+    let duration = if reduced || direction == RouteTransitionDirection::Sibling {
+        tokens.fast
+    } else {
+        tokens.normal
+    };
+    if elapsed >= duration {
+        return stage;
+    }
+    let progress = motion::easing(MotionEasing::Enter, cx)
+        .sample(elapsed.as_secs_f32() / duration.as_secs_f32());
+    let (starting_opacity, offset) = match direction {
+        RouteTransitionDirection::Sibling => (0.85, Pixels::ZERO),
+        RouteTransitionDirection::Forward => (0., tokens.distance_medium),
+        RouteTransitionDirection::Backward => (0., -tokens.distance_medium),
+    };
+    request_motion_frame(window);
+    stage
+        .relative()
+        .when(!reduced, |stage| stage.left(offset * (1. - progress)))
+        .opacity(starting_opacity + (1. - starting_opacity) * progress)
+}
+
+pub(crate) fn request_motion_frame(window: &Window) {
+    let view = window.current_view();
+    window.on_next_frame(move |window, cx| {
+        if window.is_window_active() {
+            cx.notify(view);
+        }
+    });
 }
 
 #[derive(Clone, Debug)]
@@ -231,6 +315,8 @@ pub struct AppShell {
     errors: Entity<ErrorCenter>,
     window: AnyWindowHandle,
     route: Route,
+    route_generation: u64,
+    route_transition: RouteTransitionDirection,
     previous_route: Route,
     last_settings_section: SettingsSection,
     sidebar_collapsed: bool,
@@ -379,6 +465,8 @@ impl AppShell {
             errors,
             window: window.window_handle(),
             route,
+            route_generation: 0,
+            route_transition: RouteTransitionDirection::Sibling,
             previous_route: Route::Home,
             last_settings_section: SettingsSection::General,
             sidebar_collapsed: window_narrow,
@@ -544,6 +632,25 @@ impl AppShell {
     pub fn navigate(&mut self, route: Route, cx: &mut Context<Self>) {
         if route == self.route {
             return;
+        }
+        self.route_generation = self.route_generation.wrapping_add(1);
+        self.route_transition = route_transition_direction(self.route, route);
+        if self.route_transition == RouteTransitionDirection::Backward {
+            if route == Route::Projects
+                && let Some(projects) = &self.projects
+            {
+                projects.update(cx, |projects, cx| projects.skip_reveal(cx));
+            }
+            if route == Route::Assets
+                && let Some(assets) = &self.assets
+            {
+                assets.update(cx, |assets, cx| assets.skip_reveal(cx));
+            }
+            if route == Route::Plugins
+                && let Some(plugins) = &self.plugins
+            {
+                plugins.update(cx, |plugins, cx| plugins.skip_reveal(cx));
+            }
         }
         if let Route::Settings(_) = self.route
             && let Some(settings) = &self.settings
@@ -1032,6 +1139,7 @@ impl AppShell {
         let app_state = self.app_state.clone();
         let prefs = self.prefs.clone();
         let subscriptions = &mut self._subscriptions;
+        let skip_reveal = self.route_transition == RouteTransitionDirection::Backward;
         match self.route {
             Route::Home => ensure_view(&mut self.home, subscriptions, window, cx, |window, cx| {
                 cx.new(|cx| HomeView::new(app_state, prefs, window, cx))
@@ -1042,12 +1150,26 @@ impl AppShell {
                 subscriptions,
                 window,
                 cx,
-                |window, cx| cx.new(|cx| ProjectsView::new(app_state, prefs, window, cx)),
+                |window, cx| {
+                    cx.new(|cx| {
+                        let mut view = ProjectsView::new(app_state, prefs, window, cx);
+                        if skip_reveal {
+                            view.skip_reveal(cx);
+                        }
+                        view
+                    })
+                },
             )
             .into(),
             Route::Assets => {
                 ensure_view(&mut self.assets, subscriptions, window, cx, |window, cx| {
-                    cx.new(|cx| AssetLibraryView::new_page(app_state, prefs, window, cx))
+                    cx.new(|cx| {
+                        let mut view = AssetLibraryView::new_page(app_state, prefs, window, cx);
+                        if skip_reveal {
+                            view.skip_reveal(cx);
+                        }
+                        view
+                    })
                 })
                 .into()
             }
@@ -1056,7 +1178,15 @@ impl AppShell {
                 subscriptions,
                 window,
                 cx,
-                |window, cx| cx.new(|cx| PluginsView::new(window, cx)),
+                |window, cx| {
+                    cx.new(|cx| {
+                        let mut view = PluginsView::new(window, cx);
+                        if skip_reveal {
+                            view.skip_reveal(cx);
+                        }
+                        view
+                    })
+                },
             )
             .into(),
             Route::TrumanMap => {
@@ -1379,17 +1509,6 @@ impl Render for AppShell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.global::<AppTheme>().clone();
         let route_view = self.current_route_view();
-        if route_view.is_none() {
-            let shell = cx.weak_entity();
-            window.defer(cx, move |window, cx| {
-                if let Some(shell) = shell.upgrade() {
-                    shell.update(cx, |shell, cx| {
-                        shell.ensure_route_view(window, cx);
-                        cx.notify();
-                    });
-                }
-            });
-        }
         let error_banners = self.error_banners(cx);
         let shows_sidebar = self.route.shows_home_sidebar();
         let overlay_sidebar = shows_sidebar && self.window_narrow && !self.sidebar_collapsed;
@@ -1410,12 +1529,26 @@ impl Render for AppShell {
                 }),
             )
             .children(error_banners)
-            .child(match route_view {
-                Some(view) => view
-                    .cached(StyleRefinement::default().size_full())
-                    .into_any_element(),
-                None => div().size_full().into_any_element(),
-            });
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .w_full()
+                    .overflow_hidden()
+                    .children(route_view.map(|view| {
+                        content_transition(
+                            div()
+                                .size_full()
+                                .child(view.cached(StyleRefinement::default().size_full())),
+                            "shell-route-enter",
+                            self.route_generation,
+                            self.route_transition,
+                            window,
+                            cx,
+                        )
+                    })),
+            );
         let mut shell = h_flex()
             .items_stretch()
             .size_full()
@@ -1471,12 +1604,82 @@ impl Render for AppShell {
 
 #[cfg(test)]
 mod tests {
+    extern crate gpui_kit as gpui;
+
+    use app::test_support::TestAppHarness;
+    use gpui_kit::component::Root;
+    use gpui_kit::{AppContext as _, TestAppContext, WindowAppearance};
+    use theme::{ResolvedMode, ThemePreference, ThemeRegistry};
+
     use super::{
-        Route, SettingsSection, ShellRegion, adjacent_region, back_target, previous_route_after,
-        resolved_mode,
+        AppShell, Route, RouteTransitionDirection, SettingsSection, ShellRegion, adjacent_region,
+        back_target, previous_route_after, resolved_mode, route_transition_direction,
     };
-    use gpui_kit::WindowAppearance;
-    use theme::ResolvedMode;
+    use crate::state::{AppState, ErrorCenter, UiPreferences};
+
+    #[test]
+    fn route_transition_direction_classifies_sibling_and_hierarchy() {
+        let settings = Route::Settings(SettingsSection::General);
+        use RouteTransitionDirection::{Backward, Forward, Sibling};
+        for (from, to, expected) in [
+            (Route::Projects, Route::Assets, Sibling),
+            (Route::Home, Route::Workspace, Forward),
+            (Route::Plugins, settings, Forward),
+            (Route::Workspace, Route::Projects, Backward),
+            (settings, Route::Home, Backward),
+            (
+                settings,
+                Route::Settings(SettingsSection::Appearance),
+                Sibling,
+            ),
+        ] {
+            assert_eq!(route_transition_direction(from, to), expected);
+        }
+    }
+
+    #[gpui_kit::test]
+    fn navigation_advances_the_generation_only_when_the_route_changes(cx: &mut TestAppContext) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime");
+        let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+        let handle = harness.handle();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::install(
+                ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None),
+                cx,
+            );
+        });
+        let mut shell = None;
+        let (_, window) = cx.add_window_view(|window, cx| {
+            let state = cx.new(|cx| AppState::new(handle.clone(), cx));
+            let prefs = cx.new(|cx| UiPreferences::new(handle, None, cx));
+            let errors = cx.new(ErrorCenter::new);
+            ErrorCenter::install_global(errors.clone(), cx);
+            let view = cx.new(|cx| AppShell::new(state, prefs, errors, None, None, window, cx));
+            shell = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        let shell = shell.expect("shell view");
+        window.update(|_, cx| {
+            shell.update(cx, |shell, cx| {
+                assert_eq!(shell.route_generation, 0);
+                let initial = shell.current_route();
+                shell.navigate(initial, cx);
+                assert_eq!(shell.route_generation, 0);
+                shell.navigate(Route::Projects, cx);
+                assert_eq!(shell.route_generation, 1);
+                shell.navigate(Route::Projects, cx);
+                assert_eq!(shell.route_generation, 1);
+                shell.navigate(Route::Settings(SettingsSection::General), cx);
+                assert_eq!(shell.route_generation, 2);
+                assert_eq!(shell.route_transition, RouteTransitionDirection::Forward);
+            });
+        });
+        assert!(runtime.block_on(harness.shutdown()).is_ok());
+    }
 
     #[test]
     fn settings_back_returns_to_the_route_settings_was_opened_from() {

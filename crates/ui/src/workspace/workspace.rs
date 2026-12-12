@@ -2485,6 +2485,7 @@ impl WorkspaceShell {
                     .child(
                         v_flex()
                             .size_full()
+                            .overflow_hidden()
                             .track_focus(&self.left_focus)
                             .child(self.left.clone().cached(full_size())),
                     ),
@@ -2503,7 +2504,12 @@ impl WorkspaceShell {
                     .range(px(RIGHT_WIDTH_MIN)..px(RIGHT_WIDTH_MAX))
                     .collapsed(false)
                     .priority(right_priority)
-                    .child(self.right_panel(cx)),
+                    .child(
+                        v_flex()
+                            .size_full()
+                            .overflow_hidden()
+                            .child(self.right_panel(cx)),
+                    ),
             );
         }
         let split = split.on_persist(move |sizes, cx| {
@@ -3454,6 +3460,7 @@ impl WorkspaceShell {
         let workspace = cx.entity().downgrade();
         OverlayPanel::new(id, side)
             .width(px(width))
+            .overflow_hidden()
             .on_dismiss(move |_, cx| {
                 let Some(workspace) = workspace.upgrade() else {
                     return;

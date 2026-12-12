@@ -328,6 +328,7 @@ impl MediaGridState {
 type OpenHandler = dyn Fn(&ElementId, &mut Window, &mut App);
 type ChangeHandler = dyn Fn(&Vec<ElementId>, &mut Window, &mut App);
 type SortHandler = dyn Fn(&MediaSortColumn, &mut Window, &mut App);
+type ItemMapper = dyn Fn(&ElementId, AnyElement, &Window, &App) -> AnyElement;
 
 #[derive(IntoElement)]
 pub struct MediaGrid {
@@ -344,6 +345,7 @@ pub struct MediaGrid {
     on_open: Option<Rc<OpenHandler>>,
     on_change: Option<Rc<ChangeHandler>>,
     on_sort: Option<Rc<SortHandler>>,
+    map_item: Option<Rc<ItemMapper>>,
 }
 
 impl MediaGrid {
@@ -362,6 +364,7 @@ impl MediaGrid {
             on_open: None,
             on_change: None,
             on_sort: None,
+            map_item: None,
         }
     }
 
@@ -387,6 +390,14 @@ impl MediaGrid {
 
     pub fn selection_mode(mut self, selection_mode: bool) -> Self {
         self.selection_mode = selection_mode;
+        self
+    }
+
+    pub(crate) fn map_item(
+        mut self,
+        mapper: impl Fn(&ElementId, AnyElement, &Window, &App) -> AnyElement + 'static,
+    ) -> Self {
+        self.map_item = Some(Rc::new(mapper));
         self
     }
 
@@ -783,6 +794,13 @@ impl RenderOnce for MediaGrid {
                     }
                 }
             });
+        let map_item = move |id: &ElementId, item, window: &Window, cx: &App| {
+            if let Some(mapper) = &self.map_item {
+                mapper(id, item, window, cx)
+            } else {
+                item
+            }
+        };
         match view {
             MediaView::Grid => {
                 let rows_count = items.len().div_ceil(columns);
@@ -804,7 +822,7 @@ impl RenderOnce for MediaGrid {
                                 let end = ((row + 1) * columns).min(items_for_render.len());
                                 let row_element = h_flex().w_full().gap(gap).children(
                                     items_for_render[start..end].iter().map(|item| {
-                                        gpui::div().flex_1().min_w_0().child(grid_card(
+                                        let card = grid_card(
                                             item,
                                             &items_for_render,
                                             density,
@@ -816,6 +834,12 @@ impl RenderOnce for MediaGrid {
                                             &state_for_render,
                                             &open,
                                             &change,
+                                            window,
+                                            cx,
+                                        );
+                                        gpui::div().flex_1().min_w_0().child(map_item(
+                                            item.id(),
+                                            card,
                                             window,
                                             cx,
                                         ))
@@ -884,7 +908,7 @@ impl RenderOnce for MediaGrid {
                                 gpui::div()
                                     .w(px(*width))
                                     .h_full()
-                                    .child(card)
+                                    .child(map_item(item.id(), card, window, cx))
                                     .into_any_element()
                             })
                         }))
@@ -915,7 +939,7 @@ impl RenderOnce for MediaGrid {
                                     range
                                         .filter_map(|index| {
                                             items_for_render.get(index).map(|item| {
-                                                list_row(
+                                                let row = list_row(
                                                     item,
                                                     &items_for_render,
                                                     density,
@@ -928,7 +952,8 @@ impl RenderOnce for MediaGrid {
                                                     &change,
                                                     window,
                                                     cx,
-                                                )
+                                                );
+                                                map_item(item.id(), row, window, cx)
                                             })
                                         })
                                         .collect()
