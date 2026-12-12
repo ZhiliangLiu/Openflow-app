@@ -364,6 +364,7 @@ pub struct HttpPolicy {
     hosts: Vec<String>,
     max_response_bytes: usize,
     max_request_bytes: usize,
+    follow_redirects: bool,
 }
 
 impl HttpPolicy {
@@ -379,6 +380,7 @@ impl HttpPolicy {
             hosts: normalized,
             max_response_bytes: DEFAULT_RESPONSE_LIMIT,
             max_request_bytes: DEFAULT_REQUEST_LIMIT,
+            follow_redirects: true,
         })
     }
 
@@ -396,6 +398,11 @@ impl HttpPolicy {
         }
         self.max_request_bytes = bytes;
         Ok(self)
+    }
+
+    pub fn with_follow_redirects(mut self, follow: bool) -> Self {
+        self.follow_redirects = follow;
+        self
     }
 
     fn allows(&self, url: &Url) -> Result<(), ConnectorError> {
@@ -1049,7 +1056,7 @@ impl WebClient {
                 status = status.as_u16(),
                 "web request response"
             );
-            if matches!(status.as_u16(), 301 | 302 | 303 | 307 | 308) {
+            if policy.follow_redirects && matches!(status.as_u16(), 301 | 302 | 303 | 307 | 308) {
                 if redirects >= MAX_REDIRECTS {
                     return Err(phase_error(
                         ConnectorErrorCode::FetchRedirectLimit,
@@ -3775,6 +3782,45 @@ mod tests {
         let request = HttpRequest::new(Method::POST, format!("http://target.example:{port}/start"));
         let error = client.request(request, other, context()).await.unwrap_err();
         assert_eq!(error.kind(), ConnectorErrorCode::PermissionDenied);
+    }
+
+    #[tokio::test]
+    async fn request_without_redirects_returns_redirect_response() {
+        let server = TestServer::start(vec![
+            Reply::status(302)
+                .header("location", "/second")
+                .body(b"redirecting".to_vec()),
+            Reply::status(200).body(b"done".to_vec()),
+        ])
+        .await;
+        let port = server.address.port();
+        let resolver = Arc::new(SequenceResolver::new(
+            Vec::new(),
+            vec![SocketAddr::from(([127, 0, 0, 1], port))],
+        ));
+        let network = Network {
+            resolver,
+            allow_loopback: true,
+            proxy_probe: None,
+            peer_override: None,
+            root_certificate: None,
+        };
+        let client = fetch_client(40_000, network);
+        let policy = HttpPolicy::new(vec!["target.example".to_owned()])
+            .unwrap()
+            .with_follow_redirects(false);
+        let request = HttpRequest::new(Method::GET, format!("http://target.example:{port}/start"));
+        let response = client.request(request, policy, context()).await.unwrap();
+        assert_eq!(response.status_code(), 302);
+        assert!(
+            response
+                .headers()
+                .iter()
+                .any(|(name, value)| name == "location" && value == "/second")
+        );
+        assert_eq!(response.body(), b"redirecting");
+        assert_eq!(server.requests().len(), 1);
+        assert_eq!(server.requests()[0].path, "/start");
     }
 
     #[tokio::test]
