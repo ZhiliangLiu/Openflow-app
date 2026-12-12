@@ -59,6 +59,7 @@ pub struct CreativeStudioPanel {
     inline_prompt_input: Entity<InputState>,
     pin_to_fix_input: Entity<InputState>,
     inline_prompt_snapshot: Option<Arc<SemanticSnapshot>>,
+    reset_inputs: bool,
     focus_handle: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -108,6 +109,7 @@ impl CreativeStudioPanel {
             inline_prompt_input,
             pin_to_fix_input,
             inline_prompt_snapshot: None,
+            reset_inputs: false,
             focus_handle: cx.focus_handle().tab_stop(true),
             _subscriptions: subscriptions,
         }
@@ -142,6 +144,7 @@ impl CreativeStudioPanel {
     pub fn reset_project_state(&mut self, cx: &mut Context<Self>) {
         self.state = CreativeStudioState::new();
         self.inline_prompt_snapshot = None;
+        self.reset_inputs = true;
         cx.notify();
     }
 
@@ -1599,7 +1602,14 @@ impl CreativeStudioPanel {
 }
 
 impl Render for CreativeStudioPanel {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.reset_inputs {
+            self.reset_inputs = false;
+            self.inline_prompt_input
+                .update(cx, |input, cx| input.set_value("", window, cx));
+            self.pin_to_fix_input
+                .update(cx, |input, cx| input.set_value("", window, cx));
+        }
         let colors = cx.global::<AppTheme>().colors.clone();
         let (title, body) = match self.state.active_drawer {
             CreativeStudioDrawer::Closed => return div().into_any_element(),

@@ -1902,6 +1902,8 @@ impl SemanticCanvasPanel {
             return;
         };
         self.add_at = Some(at);
+        self.pending_prompt = None;
+        self.pending_role = None;
         self.pending_image = None;
         let position = self.screen_position(at);
         let panel = cx.weak_entity();
@@ -1954,6 +1956,8 @@ impl SemanticCanvasPanel {
             cx.notify();
         });
         menu_entity.read(cx).focus_handle(cx).focus(window, cx);
+        self.pending_prompt = None;
+        self.pending_role = None;
         self.pending_image = None;
         self.menu = Some(SemanticOverlayMenu {
             position,

@@ -3266,6 +3266,22 @@ impl WorkspaceShell {
                             return;
                         }
                     };
+                    let still_current = match this.update(cx, |workspace, _| {
+                        workspace.creative_studio_generation == generation
+                            && workspace.active_project_key == expected_project
+                    }) {
+                        Ok(still_current) => still_current,
+                        Err(error) => {
+                            logging::warn!(
+                                reason = ?error,
+                                "workspace released before srt export"
+                            );
+                            false
+                        }
+                    };
+                    if !still_current {
+                        return;
+                    }
                     if let Err(error) = handle
                         .export_dialogue_srt_to_path(&lines, target.path())
                         .await

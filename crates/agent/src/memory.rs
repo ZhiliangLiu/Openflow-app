@@ -132,6 +132,7 @@ fn validate_memory_id(id: &str) -> Result<String, ToolError> {
 fn map_store_error(error: AgentError) -> ToolError {
     match error {
         AgentError::Cancelled => ToolError::Cancelled,
+        AgentError::InvalidCommand(detail) => ToolError::InvalidArguments(detail),
         other => ToolError::Failed(other.code().to_owned()),
     }
 }

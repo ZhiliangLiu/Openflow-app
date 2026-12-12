@@ -3427,14 +3427,26 @@ pub(crate) async fn read_entity_image_bytes(
         {
             return Err(app_error("agent.attachment_invalid"));
         }
+        let mut reader = file.take(ENTITY_IMAGE_BYTE_LIMIT as u64 + 1);
         let mut bytes = Vec::with_capacity(file_meta.len() as usize);
-        file.take(ENTITY_IMAGE_BYTE_LIMIT as u64 + 1)
-            .read_to_end(&mut bytes)
-            .map_err(|error| {
+        let mut chunk = [0u8; 65536];
+        loop {
+            if read_cancel.is_cancelled() {
+                return Err(app_error("app.cancelled"));
+            }
+            let read = reader.read(&mut chunk).map_err(|error| {
                 AppError::builder(ErrorCode::from_static("agent.attachment_read_failed"))
                     .source(error)
                     .build()
             })?;
+            if read == 0 {
+                break;
+            }
+            bytes.extend_from_slice(&chunk[..read]);
+            if bytes.len() > ENTITY_IMAGE_BYTE_LIMIT {
+                return Err(app_error("agent.attachment_invalid"));
+            }
+        }
         if bytes.is_empty() || bytes.len() > ENTITY_IMAGE_BYTE_LIMIT {
             return Err(app_error("agent.attachment_invalid"));
         }
