@@ -1151,7 +1151,7 @@ mod tests {
 
     #[test]
     fn levels_map_to_localized_names() {
-        crate::i18n::apply_locale(crate::i18n::LocalePreference::En, None);
+        let _locale_guard = crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
         assert_eq!(level_key(logging::Level::ERROR), "logs.level.error");
         assert_eq!(localize_level(logging::Level::ERROR), "Error");
         assert_eq!(localize_level(logging::Level::WARN), "Warn");

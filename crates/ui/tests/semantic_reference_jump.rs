@@ -336,7 +336,7 @@ fn reference_details_show_the_selector_label_and_the_raw_address(cx: &mut TestAp
     let runtime = start_runtime();
     let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
     let (state, _directory) = prepare_project(cx, &runtime, &harness);
-    ui::i18n::apply_locale(ui::i18n::LocalePreference::En, None);
+    let _locale_guard = ui::i18n::scope_locale(ui::i18n::LocalePreference::En, None);
     let (details, window) = cx.add_window_view(|_, cx| ReferenceDetails::new(state, cx));
     window.update(|window, cx| {
         details.update(cx, |details, cx| {

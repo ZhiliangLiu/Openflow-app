@@ -591,6 +591,14 @@ fn selection_mode_after(previous: bool, ids: &[ElementId]) -> bool {
     }
 }
 
+fn selection_mode_after_refresh(
+    selection_mode: bool,
+    had_selection: bool,
+    remaining: usize,
+) -> bool {
+    selection_mode && !(had_selection && remaining == 0)
+}
+
 #[derive(Clone, Debug)]
 struct PageState<Cursor> {
     generation: u64,
@@ -1374,10 +1382,10 @@ impl AssetLibraryView {
             .iter()
             .map(|entry| entry_id(entry.path()))
             .collect();
+        let had_selection = !self.selected.is_empty();
         retain_visible(&mut self.selected, &visible_ids);
-        if self.selected.is_empty() {
-            self.selection_mode = false;
-        }
+        self.selection_mode =
+            selection_mode_after_refresh(self.selection_mode, had_selection, self.selected.len());
         let items: Vec<MediaItem> = visible_entries.iter().copied().map(media_item).collect();
         let items: Arc<[MediaItem]> = Arc::from(items);
         self.grid_state
@@ -3829,7 +3837,7 @@ impl Render for AssetLibraryView {
 mod tests {
     use std::cell::RefCell;
     use std::rc::Rc;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use app::test_support::TestAppHarness;
     use app::{CreativeDefaults, NewSemanticProject};
@@ -3845,6 +3853,30 @@ mod tests {
 
     fn id(value: &str) -> ElementId {
         ElementId::from(SharedString::from(value.to_owned()))
+    }
+
+    const ASSET_WAIT_DEADLINE: Duration = Duration::from_secs(120);
+
+    fn pump_assets_until(
+        runtime: &tokio::runtime::Runtime,
+        window: &mut gpui_kit::VisualTestContext,
+        view: &Entity<AssetLibraryView>,
+        condition: impl Fn(&AssetLibraryView) -> bool,
+        message: &str,
+    ) {
+        let deadline = Instant::now() + ASSET_WAIT_DEADLINE;
+        loop {
+            window.run_until_parked();
+            window.update(|window, cx| window.render_frame(cx));
+            window.run_until_parked();
+            if window.update(|_, cx| condition(view.read(cx))) {
+                return;
+            }
+            assert!(Instant::now() < deadline, "{message}");
+            runtime.block_on(async {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            });
+        }
     }
 
     fn path(value: &str) -> AssetPath {
@@ -3980,6 +4012,14 @@ mod tests {
     }
 
     #[test]
+    fn explicit_selection_mode_survives_a_refresh_without_a_selection() {
+        assert!(selection_mode_after_refresh(true, false, 0));
+        assert!(selection_mode_after_refresh(true, true, 2));
+        assert!(!selection_mode_after_refresh(true, true, 0));
+        assert!(!selection_mode_after_refresh(false, false, 0));
+    }
+
+    #[test]
     fn asset_listing_accepts_only_the_latest_generation() {
         let mut page = PageState::<()>::default();
         let first = page.begin();
@@ -3996,6 +4036,7 @@ mod tests {
 
     #[test]
     fn retained_media_reports_a_localized_count() {
+        let _locale_guard = crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
         assert_eq!(retained_notice(0), None);
         assert_eq!(
             retained_notice(1).as_deref(),
@@ -4641,24 +4682,23 @@ mod tests {
                 view.reload(cx);
             });
         });
-        for _ in 0..40 {
-            runtime.block_on(async {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            });
-            window.update(|window, cx| {
-                window.resize(size(px(960.), px(700.)));
-                window.bounds_changed(cx);
-            });
-            window.run_until_parked();
-            window.update(|window, cx| window.render_frame(cx));
-            window.run_until_parked();
-            if window.update(|_, cx| view.read(cx).entries.len()) >= 3 {
-                break;
-            }
-        }
-        assert!(
-            window.update(|_, cx| view.read(cx).entries.len()) >= 3,
-            "assets loaded"
+        window.update(|window, cx| {
+            window.resize(size(px(960.), px(700.)));
+            window.bounds_changed(cx);
+        });
+        pump_assets_until(
+            &runtime,
+            window,
+            &view,
+            |view| view.entries.len() >= 3,
+            "assets loaded",
+        );
+        pump_assets_until(
+            &runtime,
+            window,
+            &view,
+            |view| !view.loading && !view.metadata_loading && !view.preference_loading,
+            "assets settled",
         );
 
         window.update(|window, cx| {
@@ -4683,6 +4723,18 @@ mod tests {
 
         window.update(|window, cx| window.click("assets-select", cx));
         assert!(window.update(|_, cx| view.read(cx).selection_mode));
+        window.update(|_, cx| view.update(cx, |view, cx| view.reload(cx)));
+        pump_assets_until(
+            &runtime,
+            window,
+            &view,
+            |view| view.entries.len() >= 3 && !view.loading && !view.metadata_loading,
+            "assets reload without a selection",
+        );
+        assert!(
+            window.update(|_, cx| view.read(cx).selection_mode),
+            "an explicit selection mode survives a refresh without a selection"
+        );
         window.update(|window, cx| {
             view.update(cx, |view, cx| {
                 view.change_selection(
@@ -4717,6 +4769,7 @@ mod tests {
             window.press("escape", cx);
         });
         assert!(window.update(|_, cx| view.read(cx).selected.is_empty()));
+        assert!(!window.update(|_, cx| view.read(cx).selection_mode));
         window.update(|window, cx| {
             view.update(cx, |view, cx| {
                 view.change_selection(vec![id("media/imports/one.txt")], window, cx);
@@ -4772,18 +4825,16 @@ mod tests {
         window.run_until_parked();
         window.update(|window, cx| window.render_frame(cx));
         window.update(|window, cx| window.pointer_up(center, MouseButton::Left, cx));
-        for _ in 0..40 {
-            runtime.block_on(async {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            });
-            window.update(|window, cx| window.render_frame(cx));
-            window.run_until_parked();
-            if !assets_directory.join("one.txt").exists()
-                && !assets_directory.join("two.txt").exists()
-            {
-                break;
-            }
-        }
+        pump_assets_until(
+            &runtime,
+            window,
+            &view,
+            |_| {
+                !assets_directory.join("one.txt").exists()
+                    && !assets_directory.join("two.txt").exists()
+            },
+            "a completed hold deletes both frozen targets",
+        );
         assert!(
             !assets_directory.join("one.txt").exists(),
             "a completed hold deletes the first frozen target"
@@ -4792,19 +4843,20 @@ mod tests {
             !assets_directory.join("two.txt").exists(),
             "a completed hold deletes the second frozen target"
         );
-        for _ in 0..10 {
-            runtime.block_on(async {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            });
-            window.update(|window, cx| window.render_frame(cx));
-            window.run_until_parked();
-        }
+        pump_assets_until(
+            &runtime,
+            window,
+            &view,
+            |view| !view.delete_in_flight && !view.loading && !view.metadata_loading,
+            "assets settle after delete",
+        );
 
         runtime.block_on(harness.shutdown()).expect("shutdown");
     }
 
     #[gpui_kit::test]
     fn referenced_media_deletion_is_retained_and_reported(cx: &mut TestAppContext) {
+        let _locale_guard = crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -4852,15 +4904,13 @@ mod tests {
                 view.reload(cx);
             });
         });
-        for _ in 0..40 {
-            runtime.block_on(async {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            });
-            window.run_until_parked();
-            if window.update(|_, cx| view.read(cx).entries.len() >= 3) {
-                break;
-            }
-        }
+        pump_assets_until(
+            &runtime,
+            window,
+            &view,
+            |view| view.entries.len() >= 3,
+            "assets loaded for the retained deletion",
+        );
         window.update(|window, cx| {
             view.update(cx, |view, cx| {
                 view.change_selection(vec![id("media/imports/one.txt")], window, cx);
@@ -4879,16 +4929,13 @@ mod tests {
             })
         });
         assert!(started, "deletion starts from the current selection");
-        for _ in 0..60 {
-            runtime.block_on(async {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            });
-            window.update(|window, cx| window.render_frame(cx));
-            window.run_until_parked();
-            if window.update(|_, cx| !view.read(cx).delete_in_flight) {
-                break;
-            }
-        }
+        pump_assets_until(
+            &runtime,
+            window,
+            &view,
+            |view| !view.delete_in_flight,
+            "referenced deletion settles",
+        );
         assert!(
             directory.path().join("media/imports/one.txt").exists(),
             "referenced media stays on disk"

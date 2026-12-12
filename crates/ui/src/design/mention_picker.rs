@@ -1074,6 +1074,7 @@ mod tests {
 
     #[test]
     fn template_and_scope_candidates_use_distinct_groups_and_badges() {
+        let _locale_guard = crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
         let template = MentionCandidate {
             label: "Character profile".to_owned(),
             address: "template:character/profile".to_owned(),
@@ -1193,7 +1194,7 @@ mod tests {
 
     #[test]
     fn every_diagnostic_code_resolves_to_a_localized_message() {
-        crate::i18n::apply_locale(crate::i18n::LocalePreference::En, None);
+        let _locale_guard = crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
         assert_eq!(
             diagnostic_message("project_model.ref.root_missing"),
             "The referenced object was not found"
