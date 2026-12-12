@@ -242,20 +242,9 @@ pub(crate) async fn install_semantic_media_ports(
         );
         return ports;
     }
-    let materializer = match configured_ffmpeg_path(settings) {
-        Some(ffmpeg) => match ffprobe_path(&ffmpeg) {
-            Some(ffprobe) => Some(media::clip::FfmpegClipMaterializer::new(
-                ffmpeg,
-                ffprobe,
-                staging_root.clone(),
-            )),
-            None => {
-                logging::warn!("configured ffprobe is unavailable");
-                media::clip::FfmpegClipMaterializer::from_system_path(staging_root).ok()
-            }
-        },
-        None => media::clip::FfmpegClipMaterializer::from_system_path(staging_root).ok(),
-    };
+    let materializer = resolve_ffmpeg_tools(settings).map(|tools| {
+        media::clip::FfmpegClipMaterializer::new(tools.ffmpeg, tools.ffprobe, staging_root.clone())
+    });
     match materializer {
         Some(materializer) => ports.with_semantic_clip_materializer(Arc::new(materializer)),
         None => {
@@ -263,6 +252,32 @@ pub(crate) async fn install_semantic_media_ports(
             ports
         }
     }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct FfmpegTools {
+    pub(crate) ffmpeg: PathBuf,
+    pub(crate) ffprobe: PathBuf,
+}
+
+pub(crate) fn resolve_ffmpeg_tools(settings: Option<&Map<String, Value>>) -> Option<FfmpegTools> {
+    let configured = configured_ffmpeg_path(settings);
+    match configured {
+        Some(ffmpeg) => match ffprobe_path(&ffmpeg) {
+            Some(ffprobe) => Some(FfmpegTools { ffmpeg, ffprobe }),
+            None => {
+                logging::warn!("configured ffprobe is unavailable");
+                system_ffmpeg_tools()
+            }
+        },
+        None => system_ffmpeg_tools(),
+    }
+}
+
+fn system_ffmpeg_tools() -> Option<FfmpegTools> {
+    let ffmpeg = find_program("ffmpeg")?;
+    let ffprobe = find_program("ffprobe")?;
+    Some(FfmpegTools { ffmpeg, ffprobe })
 }
 
 fn configured_ffmpeg_path(settings: Option<&Map<String, Value>>) -> Option<PathBuf> {

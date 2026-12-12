@@ -413,3 +413,6 @@ error.app.migration_source_unreadable:
 error.app.migration_source_invalid:
   en: 'A migrated project file is not valid JSON, so its media references could not be verified.'
   zh-CN: '迁移后项目中的一个文件不是有效的 JSON，因此无法核对其中的媒体引用。'
+error.creative.matrix.generation_failed:
+  en: 'The variant nodes were created, but no generation finished. Run them from the canvas or undo the shoot.'
+  zh-CN: '变体节点已创建，但没有任何生成完成。请从画布运行它们，或撤销本次试拍。'

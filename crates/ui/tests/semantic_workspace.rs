@@ -422,10 +422,11 @@ fn opening_a_project_falls_back_when_the_last_canvas_is_invalid(cx: &mut TestApp
     runtime
         .block_on(handle.write_project_file(&broken, r#"{"openflowCanvas":true,"nodes":[]}"#, None))
         .expect("broken canvas written");
-    let mut local = handle.local_project_state().expect("local state");
-    local.set_last_canvas(Some(broken.as_str()));
     runtime
-        .block_on(handle.save_local_project_state(local))
+        .block_on(handle.update_local_project_state(move |local| {
+            local.set_last_canvas(Some(broken.as_str()));
+            Ok(())
+        }))
         .expect("local state saved");
     install_test_theme(cx);
     let state = app_state(&handle, cx);
@@ -470,10 +471,11 @@ fn opening_a_canvas_marks_it_active_for_the_asset_library(cx: &mut TestAppContex
             Default::default(),
         ))
         .expect("story canvas");
-    let mut local = handle.local_project_state().expect("local state");
-    local.set_last_canvas(Some("canvases/main.json"));
     runtime
-        .block_on(handle.save_local_project_state(local))
+        .block_on(handle.update_local_project_state(|local| {
+            local.set_last_canvas(Some("canvases/main.json"));
+            Ok(())
+        }))
         .expect("local state saved");
     install_test_theme(cx);
     let state = app_state(&handle, cx);

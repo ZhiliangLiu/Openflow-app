@@ -192,14 +192,14 @@ studio.contact_sheet.bind_voice:
   en: 'Bind Default Voice'
   zh-CN: '绑定角色声线'
 studio.audio_first.synthesize_scratch:
-  en: 'Generate Scratch WAVs'
-  zh-CN: '生成占位音轨'
+  en: 'Write Placeholder WAVs'
+  zh-CN: '写入占位音轨'
 studio.audio_first.export_srt:
   en: 'Export SRT'
   zh-CN: '导出 SRT 字幕'
 studio.audio_first.tracks_ready:
-  en: '%{count} scratch WAV tracks ready'
-  zh-CN: '已生成 %{count} 条占位音轨'
+  en: '%{count} placeholder WAV tracks ready'
+  zh-CN: '已写入 %{count} 条占位音轨'
 studio.staleness.title:
   en: 'Staleness & Cascade'
   zh-CN: '过时检查与级联重跑'

@@ -514,6 +514,33 @@ impl ProjectLocalState {
         }
     }
 
+    pub fn creative_studio_value(&self, key: &str) -> Option<&Value> {
+        self.value.get("creative_studio")?.get(key)
+    }
+
+    pub fn set_creative_studio_value(&mut self, key: &str, value: Option<Value>) {
+        let Some(root) = self.root_mut() else {
+            return;
+        };
+        let studio = root
+            .entry("creative_studio".to_owned())
+            .or_insert_with(|| Value::Object(Default::default()));
+        if !studio.is_object() {
+            *studio = Value::Object(Default::default());
+        }
+        let Some(studio) = studio.as_object_mut() else {
+            return;
+        };
+        match value {
+            Some(value) => {
+                studio.insert(key.to_owned(), value);
+            }
+            None => {
+                studio.remove(key);
+            }
+        }
+    }
+
     pub fn budget_ledger(&self) -> project_model::ProjectBudgetLedger {
         self.value
             .get("creative_studio")
@@ -1120,19 +1147,24 @@ impl SemanticProject {
         data.undo.can_redo()
     }
 
-    pub(crate) async fn save_local_state(
+    pub(crate) async fn update_local_state<T: Send>(
         &self,
         workspace: &Workspace,
-        state: ProjectLocalState,
-    ) -> Result<(), AppError> {
+        update: impl FnOnce(&mut ProjectLocalState) -> Result<T, AppError> + Send,
+    ) -> Result<T, AppError> {
         let _lane = self.local_lane.lock().await;
-        let (expected, blocked) = {
+        let (mut state, expected, blocked) = {
             let data = self.data.lock().unwrap_or_else(|error| error.into_inner());
-            (data.local_state_revision.clone(), data.local_state_blocked)
+            (
+                data.local_state.clone(),
+                data.local_state_revision.clone(),
+                data.local_state_blocked,
+            )
         };
         if blocked {
             return Err(app_error("app.local_state_corrupt"));
         }
+        let result = update(&mut state)?;
         let revision = workspace
             .write_local_state(
                 self.project_id().as_str(),
@@ -1144,7 +1176,7 @@ impl SemanticProject {
         let mut data = self.data.lock().unwrap_or_else(|error| error.into_inner());
         data.local_state = state;
         data.local_state_revision = Some(revision);
-        Ok(())
+        Ok(result)
     }
 
     pub(crate) fn manifest_summary(&self) -> (ProjectId, String) {
@@ -2012,11 +2044,17 @@ impl AppHandle {
         });
     }
 
-    pub async fn save_local_project_state(&self, state: ProjectLocalState) -> Result<(), AppError> {
+    pub async fn update_local_project_state<T>(
+        &self,
+        update: impl FnOnce(&mut ProjectLocalState) -> Result<T, AppError> + Send + 'static,
+    ) -> Result<T, AppError>
+    where
+        T: Send + 'static,
+    {
         let handle = self.clone();
         self.on_runtime(async move {
             let (workspace, semantic) = handle.semantic_workspace()?;
-            semantic.save_local_state(&workspace, state).await
+            semantic.update_local_state(&workspace, update).await
         })
         .await
     }
@@ -2846,9 +2884,13 @@ impl AppHandle {
             to,
         } = &request
         {
-            let mut state = semantic.local_state();
-            state.rename_canvas(canvas.as_str(), to.as_str());
-            if let Err(error) = semantic.save_local_state(&workspace, state).await {
+            if let Err(error) = semantic
+                .update_local_state(&workspace, |state| {
+                    state.rename_canvas(canvas.as_str(), to.as_str());
+                    Ok(())
+                })
+                .await
+            {
                 logging::warn!(
                     error.code = %error.code(),
                     "canvas local state rekey failed"

@@ -659,16 +659,20 @@ impl AppHandle {
             ensure_not_last_canvas(&workspace, &path, recursive, case_insensitive).await?;
             workspace.remove(target.confirmed_by_user()).await?;
             handle.coordinate_entry_change(&path, None).await;
-            if let Ok(mut local_state) = handle.local_project_state()
-                && local_state.last_canvas() == Some(path.as_str())
+            let deleted_canvas = path.clone();
+            if let Err(error) = handle
+                .update_local_project_state(move |local_state| {
+                    if local_state.last_canvas() == Some(deleted_canvas.as_str()) {
+                        local_state.set_last_canvas(None);
+                    }
+                    Ok(())
+                })
+                .await
             {
-                local_state.set_last_canvas(None);
-                if let Err(error) = handle.save_local_project_state(local_state).await {
-                    logging::warn!(
-                        error.code = %error.code(),
-                        "local state update after entry deletion failed"
-                    );
-                }
+                logging::warn!(
+                    error.code = %error.code(),
+                    "local state update after entry deletion failed"
+                );
             }
             Ok(())
         })
