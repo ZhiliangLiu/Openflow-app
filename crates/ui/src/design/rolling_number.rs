@@ -193,7 +193,13 @@ impl RollingNumber {
         )
         .when_some(self.color, |label, color| label.text_color(color))
         .when_some(self.reserve.clone(), |label, reserve| {
-            label.child(div().h_0().invisible().child(reserve))
+            label.child(
+                div()
+                    .flex()
+                    .h_0()
+                    .invisible()
+                    .children(reserve.chars().map(|value| div().child(SharedString::from(value)))),
+            )
         })
         .child(
             div()
@@ -664,6 +670,11 @@ mod tests {
             .cx
             .background_executor
             .advance_clock(MotionTokens::default().normal);
+        window.run_until_parked();
+        window.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.simulate_next_frame(cx);
+        });
         window.update(|window, cx| {
             window.draw(cx).clear(cx);
             assert_eq!(window.simulate_next_frame(cx), 0);
