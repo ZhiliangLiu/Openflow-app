@@ -601,7 +601,7 @@ pub struct MiniPlayer {
 #[derive(Clone, PartialEq, Eq)]
 struct MiniPlayerContent {
     status: PlaybackStatus,
-    second: u64,
+    position: Duration,
     duration: Option<Duration>,
     label: SharedString,
 }
@@ -615,7 +615,7 @@ fn mini_player_content(runtime: &PlaybackRuntime) -> Option<MiniPlayerContent> {
     )
     .then(|| MiniPlayerContent {
         status: snapshot.status,
-        second: snapshot.position.as_secs(),
+        position: snapshot.position,
         duration: snapshot
             .metadata
             .as_ref()
@@ -770,7 +770,7 @@ impl Render for MiniPlayer {
         }
         let playing = content.status == PlaybackStatus::Playing;
         let duration = content.duration;
-        let position = Duration::from_secs(content.second);
+        let position = content.position;
         let label = content.label.clone();
         let offset = if cx.reduce_motion() {
             gpui::Pixels::ZERO
