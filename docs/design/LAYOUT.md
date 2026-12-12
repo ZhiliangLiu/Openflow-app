@@ -180,12 +180,12 @@ Each route belongs to one archetype. The archetype decides composition, width, a
 │             │  Description                                          │                  │
 │             │  This step's content                                  │                  │
 │             └───────────────────────────────────────────────────────┘                  │
-│ Footer (fixed): [Back]                                          [Next / Finish]        │
+│ Footer (fixed): [Back]                                                                 │
 ```
 
-- Content column `layout.dialog_lg` 560, horizontally centered; vertically it starts at 20% of viewport height, or 32 under Short. The step toolbar sits above the content; the first step's inset clears it by `space.section_gap`.
-- The first step is one inset with centered content. The curated `4:3` studio arch is uncropped inside the inset and blends into the page canvas at its edges; under Compact the art recedes behind the content (E3). Subsequent steps are E0.
-- Each step has exactly one primary action; `Skip` is an Outline button at the top right, and the Welcome step's language dropdown is an Outline control showing the current language. Step count ≤ 4.
+- Content column is capped at `layout.dialog_lg` 560 on the first step and `layout.reading_width` 720 on later steps. The first step centers the content column and artwork as a group; later steps are left-aligned at the page inset. The first step centers vertically in the body; later steps start at `page_padding_top` (24 under Short). The step toolbar pads its top and bottom by `space.panel_padding`.
+- The first step uses the page canvas directly, with no `Surface` frame: a left-aligned content column beside an uncropped curated `4:3` studio arch that blends into the page canvas at its edges; under Compact the art recedes behind the content (E3). Subsequent steps are E0.
+- Each step has exactly one primary action inside the content; `Back` sits in the fixed footer, `Skip` is an Outline button at the top right, and the Welcome step's language dropdown is an Outline control showing the current language. Step count ≤ 4.
 - When the new project is presented as a Dialog `dialog_md`, it also follows "one primary action per step".
 
 ## Content Width and Grid

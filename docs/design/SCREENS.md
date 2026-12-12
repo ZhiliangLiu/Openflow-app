@@ -9,7 +9,7 @@ Each screen's composition archetype is in [Page Layout · Page Archetypes](LAYOU
 | Screen | Archetype | Tier | Personality source | Expressive elements (≤ cap) |
 | --- | --- | --- | --- | --- |
 | `home` | A Home | E3 / E2 / E1 | Greeting + input; "继续创作" (Continue creating) cover feature row | `Display` greeting, FeatureRow, input focus glow |
-| `welcome` | H Wizard | E3 | Single inset with centered text and an uncropped 4:3 studio arch + `Hero` title | Curated studio art, `Hero` |
+| `welcome` | H Wizard | E3 | Left-aligned content column with an uncropped 4:3 studio arch beside it + `Hero` title | Curated studio art, `Hero` |
 | `projects` | B Browse | E1 | First-screen "最近打开" (Recently opened) feature row, cover-led cards | FeatureRow |
 | `assets` | B Browse | E1 | Type count strip (category dots) + media-first grid, switchable equal-height rows | Type count strip |
 | `plugins` | B Browse | E1 | Standard header, deliberately plain | 0 |
@@ -50,7 +50,7 @@ Each screen's composition archetype is in [Page Layout · Page Archetypes](LAYOU
 | Continue creating sits below Quick start in the main column: recent project large cover spanning 2 × 2, three small cards on the right; with one project only the large card shows; under Compact it becomes a horizontally scrolling row whose fade color matches `home_background()` | FeatureRow, CoverArt, HorizontalScroller |
 | The activity column starts with the "开始使用" (Get started) checklist (connect model, create project, first generation), disappearing when all are done or dismissed. Assistant activity is its own bordered, padded panel that hugs its content, like the checklist, with a title and "全部 / 需处理" (All / Needs attention) filter header, inline empty state and actions, and rows; under Compact the activity column moves below the main column | Surface, EmptyState Inline, Row, SegmentedControl, [Common Patterns · First Run](PATTERNS.md#first-run-and-empty-projects) |
 | Attachments show as AttachmentChip, images with a 56 thumbnail | AttachmentChip |
-| When the activity panel is empty, use an Inline empty state with actions ("新建项目" (New project), "打开示例" (Open sample)), not a large blank; hint cards become ordinary card faces + a 3 px color bar on the left | EmptyState Inline, Surface |
+| When the activity panel is empty, use an Inline empty state with actions ("新建项目" (New project), "打开文件夹…" (Open folder…)), not a large blank; hint cards become ordinary card faces + a 3 px color bar on the left | EmptyState Inline, Surface |
 | Blocks stagger in on first paint | First reveal pattern |
 
 ### `projects` Projects
@@ -71,12 +71,12 @@ Each screen's composition archetype is in [Page Layout · Page Archetypes](LAYOU
 
 | Goal | Component / token |
 | --- | --- |
-| Wizard archetype first step: a single inset with centered content (Logo 48, `Hero` title, one sentence of value, New project Primary, Open folder Outline). The 4:3 themed studio arch is shown uncropped inside the inset and blends into the page canvas at its edges; under Compact the artwork recedes behind the content. The inset clears the step toolbar above it by `space.section_gap` | `Surface` `Inset`, HeroHeader, curated studio art (`resources/art/welcome-*.jpg`), `TypographyRole::Hero` |
-| Subsequent steps: connect a model provider (skippable) → create the first project or open a sample; one primary action per step, "跳过" (Skip) as an Outline button at the top right | [Page Layout · Wizard and Onboarding](LAYOUT.md#h-wizard-and-onboarding), Outline `Button` |
+| Wizard archetype first step: the page canvas without a `Surface` frame, with a left-aligned content column (Logo 48, `Hero` title, one sentence of value, New project Primary, Open folder Outline). The 4:3 themed studio arch is shown uncropped beside the content and blends into the page canvas at its edges; under Compact the artwork recedes behind the content. The step toolbar pads its top and bottom by `space.panel_padding` | HeroHeader, curated studio art (`resources/art/welcome-*.jpg`), `TypographyRole::Hero` |
+| Subsequent steps: connect a model provider (skippable) → create the first project or open an existing folder; one primary action per step, "跳过" (Skip) as an Outline button at the top right | [Page Layout · Wizard and Onboarding](LAYOUT.md#h-wizard-and-onboarding), Outline `Button` |
 | When the sidebar already has recent projects, the welcome card's third action is "继续上次的项目" (Continue the last project) | NavItem data |
 | The language switch is an Outline dropdown labelled with the current language, uses `Control` size, and shares the top-right toolbar row with `Skip` | Kit `DropdownMenu`, Outline `Button` |
 
-The wizard keeps three steps: Skip and Back move to the adjacent step, the language change applies immediately, and Continue last project opens the most recent registered project.
+The wizard keeps three steps: Skip advances to the next step and finishes from the last one, Back returns to the previous step, the language change applies immediately, and Continue last project opens the most recent registered project.
 
 ### `workspace` Workspace Shell
 

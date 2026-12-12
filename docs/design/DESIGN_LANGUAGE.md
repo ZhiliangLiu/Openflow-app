@@ -48,7 +48,7 @@ Expressive elements counted toward the budget: the `hero_wash()` background, an 
 
 ### Expressiveness Tools
 
-All procedural tools are driven by theme tokens and adapt to palette, style, and appearance; curated E1/E3 showcase surfaces (`Welcome`, `CoverArt`, page-level `EmptyState`, and the AI empty banner) may additionally use pre-sized Light/Dark studio art from `resources/art/` (≤ 1 MiB total budget). `CoverArt`, page-level `EmptyState`, and the Welcome hero keep a `GenerativeArt` decode fallback underneath. The Welcome hero shows its studio arch uncropped at `4:3` and blends the artwork edges into the page canvas.
+All procedural tools are driven by theme tokens and adapt to palette, style, and appearance; curated E1/E3 showcase surfaces (`Welcome`, `CoverArt`, page-level `EmptyState`, and the AI empty banner) may additionally use pre-sized Light/Dark studio art from `resources/art/` (≤ 1 MiB total budget). `CoverArt`, page-level `EmptyState`, and the Welcome hero keep a `GenerativeArt` decode fallback underneath. The Welcome hero shows its studio arch uncropped at `4:3` beside the content and blends the artwork edges into the page canvas.
 
 | Tool | Token / API | Usage | GPUI basis |
 | --- | --- | --- | --- |
@@ -58,7 +58,7 @@ All procedural tools are driven by theme tokens and adapt to palette, style, and
 | Type size contrast | `Display` 32/40, **NEW** `Hero` 40/48 | At most one place per E3 screen; the ratio of the largest type size on that screen to body text ≥ 2.4 | Typography roles |
 | Image-led | MediaCard ([Media Presentation](MEDIA.md#thumbnails-and-aspect-ratios)) | Browse page cards are led by the image, with text below or on a bottom fade mask | `img` + `ObjectFit::Cover` (`style.rs:29-40`) |
 | Layout rhythm | Feature rows, cross-column cards, 8 + 4 asymmetric split ([Page Layout · Breaking the Default Grid](LAYOUT.md#breaking-the-default-grid)) | Browse page first screen, home, generation results | `grid_cols` / `col_span` / `row_span` (`styled.rs:752`, `:836`, `:878`) |
-| Generated graphics | **NEW** `GenerativeArt` ([Component Interfaces](COMPONENTS.md#generativeart)) | Project cover fallback, E3 empty state, welcome page | `canvas()` (`elements/canvas.rs:10`) + `PathBuilder::cubic_bezier_to` / `arc_to` (`path_builder.rs:185`, `:196`) + `paint_path` accepting gradients (`window.rs:5252`) |
+| Generated graphics | **NEW** `GenerativeArt` ([Component Interfaces](COMPONENTS.md#generativeart)) | Project cover fallback, E3 empty state, Welcome hero decode fallback | `canvas()` (`elements/canvas.rs:10`) + `PathBuilder::cubic_bezier_to` / `arc_to` (`path_builder.rs:185`, `:196`) + `paint_path` accepting gradients (`window.rs:5252`) |
 | Celebration | **NEW** `Celebration` ([Component Interfaces](COMPONENTS.md#celebration)) | Creation milestones | `with_animation` (`elements/animation.rs:98`); particles are drawn by `paint_quad` inside `canvas()` (`window.rs:5140`) |
 | Warm copy | [Copy and Formatting](WRITING.md) | Greetings, empty states, completion notices | — |
 

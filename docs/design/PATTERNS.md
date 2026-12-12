@@ -161,9 +161,9 @@ Rules:
 
 | Stage | Rule |
 | --- | --- |
-| Welcome (`welcome`) | Wizard archetype ([Page Layout · H](LAYOUT.md#h-wizard-and-onboarding)), E3 first step: Hero title, one sentence of value, generated graphic background; subsequent steps: connect a model provider (skippable) → create the first project or open a sample project |
+| Welcome (`welcome`) | Wizard archetype ([Page Layout · H](LAYOUT.md#h-wizard-and-onboarding)), E3 first step: a left-aligned Hero title and one sentence of value with an uncropped 4:3 studio arch beside the content (behind it under Compact); the toolbar carries the language dropdown and Skip; subsequent steps: connect a model provider (skippable) → create the first project or open an existing folder |
 | Skip | Every step can be skipped; after skipping model setup, the first generation attempt is guided to provider settings with an InlineAlert |
-| Getting-started checklist | The top of the home activity column shows three items: "连接模型" (Connect model), "创建项目" (Create project), "完成第一次生成" (Complete the first generation), with completed items checked; disappears when all are done or the user closes it |
+| Getting-started checklist | The activity column starts with the three-item "开始使用" (Get started) checklist in a content-sized panel: "连接模型" (Connect model), "创建项目" (Create project), "完成第一次生成" (Complete the first generation), with completed items checked; it disappears when all are done or the user closes it |
 | Empty project | E3 empty state in the center of the canvas: curated empty-canvas studio art over a GenerativeArt fallback, a "从一句话开始" (Start with a sentence) input, and three starter template cards; disappears after the first node is added |
 | Empty asset library | The whole grid area is a drop target, with a centered empty state: "把图片、视频、音频拖到这里" (Drag images, videos, and audio here) + "导入…" (Import…) |
 | Celebration | First project creation and first successful generation, once each ([Design Language · Celebration](DESIGN_LANGUAGE.md#celebration)) |

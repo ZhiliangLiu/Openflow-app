@@ -190,7 +190,7 @@ Each component lists the tokens it reads, its states and motion, and the existin
 | Purpose | Hero area of E3 pages: home greeting, welcome page first step, empty project |
 | API | `HeroHeader::new(id, title).subtitle(…).art(Option<GenerativeArt>).wash(bool).child(…)` (`child` holds the input or primary action) |
 | Tokens | `TypographyRole::Display` or `Hero`; `hero_atmosphere()`; under Short height the title drops to `PageTitle` ([Page Layout · Height Classes](LAYOUT.md#height-classes)) |
-| Rules | One per screen; counts toward the expressive element budget ([Design Language · Expressiveness Tiers](DESIGN_LANGUAGE.md#expressiveness-tiers)); the first-reveal motion plays only the first time it appears in a session. The Home greeting does not call `.wash(true)`; its E3 expression comes from the greeting and the page's `home_background()` |
+| Rules | One per screen; counts toward the expressive element budget ([Design Language · Expressiveness Tiers](DESIGN_LANGUAGE.md#expressiveness-tiers)); the first-reveal motion plays only the first time it appears in a session. The Home greeting does not call `.wash(true)`; its E3 expression comes from the `Display` greeting, and the page uses the solid `home_background()` canvas |
 | Replaces | `home/home.rs` greeting area, `home/welcome.rs` title area |
 
 #### FilterBar and SelectionBar
@@ -546,7 +546,7 @@ All components live in **NEW** `crates/ui/src/design/media/`. Rules are in [Medi
 
 | Item | Content |
 | --- | --- |
-| Purpose | Project cover fallback, page-level empty states, welcome page, generation queue placeholder, full-page errors |
+| Purpose | Project cover fallback, page-level empty states, Welcome hero fallback, generation queue placeholder, full-page errors |
 | API | `GenerativeArt::new(seed: u64).tone(ArtTone::{Vivid, Soft, Muted})` + `Styled` (size only) |
 | Rendering | Inside `canvas()` (`gpui-pre-0.3.15/src/elements/canvas.rs:10`), uses `PathBuilder` (`path_builder.rs:185`, `:196`) to construct one of four brand motifs (`ArchStage`, `SilkFlow`, `ApertureArc`, `LightPlanes`) from 3–5 primitives, filling curated gradients with `paint_path` (`window.rs:5252`) and adding a 1.5 px hairline stroke; all colors come from `curated_cover_gradient(seed)`, `curated_cover_accent(seed)`, and `text.primary`; static geometry cached per seed and bounds |
 | Logic and tests | Seed → composition parameters as pure functions: the same seed is stable, different seeds distribute motifs and curated palettes, and all coordinates are within 0–1 |
