@@ -211,6 +211,8 @@ struct SaveBadge {
     highlight: bool,
 }
 
+type PendingLocalStateUpdate = Box<dyn FnOnce(&mut app::ProjectLocalState) + Send>;
+
 pub struct WorkspaceShell {
     app_state: Entity<AppState>,
     prefs: Entity<UiPreferences>,
@@ -261,7 +263,7 @@ pub struct WorkspaceShell {
     error: Option<app::AppError>,
     save_badge_settle: Option<Task<()>>,
     local_state_saving: bool,
-    pending_local_state: Option<app::ProjectLocalState>,
+    pending_local_state: Vec<PendingLocalStateUpdate>,
     creative_studio_generation: u64,
     rough_cut_preview_in_flight: bool,
     matrix_shoot_in_flight: bool,
@@ -352,7 +354,7 @@ impl WorkspaceShell {
             error: None,
             save_badge_settle: None,
             local_state_saving: false,
-            pending_local_state: None,
+            pending_local_state: Vec::new(),
             creative_studio_generation: 0,
             rough_cut_preview_in_flight: false,
             matrix_shoot_in_flight: false,
@@ -580,7 +582,7 @@ impl WorkspaceShell {
             self.creative_studio
                 .update(cx, |panel, cx| panel.reset_project_state(cx));
             self.local_state = None;
-            self.pending_local_state = None;
+            self.pending_local_state.clear();
             self.creative_studio_generation = self.creative_studio_generation.wrapping_add(1);
             self.rough_cut_preview_in_flight = false;
             self.matrix_shoot_in_flight = false;
@@ -653,7 +655,7 @@ impl WorkspaceShell {
             self.template_preview_open = false;
             self.template_preview
                 .update(cx, |panel, cx| panel.clear(cx));
-            self.pending_local_state = None;
+            self.pending_local_state.clear();
             self.app_state
                 .update(cx, |state, _| state.set_active_canvas(None));
             self.sync_file_tree_tab(cx);
@@ -1068,7 +1070,19 @@ impl WorkspaceShell {
             return;
         };
         self.local_state = Some(state.clone());
-        self.save_local_state(state, cx);
+        self.save_local_state(
+            move |local| {
+                for panel in ["left", "library", "right"] {
+                    if let Some(width) = state.panel_width(panel) {
+                        local.set_panel_width(panel, width);
+                    }
+                    if let Some(tab) = state.panel_tab(panel) {
+                        local.set_panel_tab(panel, tab);
+                    }
+                }
+            },
+            cx,
+        );
     }
 
     pub fn apply_local_project_state(
@@ -1429,8 +1443,9 @@ impl WorkspaceShell {
             return;
         };
         state.set_viewport(canvas, viewport);
-        self.local_state = Some(state.clone());
-        self.save_local_state(state, cx);
+        self.local_state = Some(state);
+        let canvas = canvas.to_owned();
+        self.save_local_state(move |local| local.set_viewport(&canvas, viewport), cx);
     }
 
     pub fn set_last_canvas(&mut self, canvas: Option<&str>, cx: &mut Context<Self>) {
@@ -1438,8 +1453,9 @@ impl WorkspaceShell {
             return;
         };
         state.set_last_canvas(canvas);
-        self.local_state = Some(state.clone());
-        self.save_local_state(state, cx);
+        self.local_state = Some(state);
+        let canvas = canvas.map(str::to_owned);
+        self.save_local_state(move |local| local.set_last_canvas(canvas.as_deref()), cx);
     }
 
     fn remember_last_canvas(&mut self, canvas: Option<&str>, cx: &mut Context<Self>) {
@@ -1450,22 +1466,32 @@ impl WorkspaceShell {
         self.local_state = Some(state);
     }
 
-    fn save_local_state(&mut self, state: app::ProjectLocalState, cx: &mut Context<Self>) {
-        self.pending_local_state = Some(state);
+    fn save_local_state(
+        &mut self,
+        update: impl FnOnce(&mut app::ProjectLocalState) + Send + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        self.pending_local_state.push(Box::new(update));
         self.start_local_state_save(cx);
     }
 
     fn start_local_state_save(&mut self, cx: &mut Context<Self>) {
-        if self.local_state_saving {
+        if self.local_state_saving || self.pending_local_state.is_empty() {
             return;
         }
-        let Some(state) = self.pending_local_state.take() else {
-            return;
-        };
+        let pending = std::mem::take(&mut self.pending_local_state);
         let handle = self.app_state.read(cx).handle().clone();
         self.local_state_saving = true;
         cx.spawn(async move |this, cx| {
-            if let Err(error) = handle.save_local_project_state(state).await {
+            if let Err(error) = handle
+                .update_local_project_state(move |state| {
+                    for update in pending {
+                        update(state);
+                    }
+                    Ok(())
+                })
+                .await
+            {
                 logging::warn!(
                     error.code = %error.code(),
                     "local project state save failed"

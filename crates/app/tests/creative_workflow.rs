@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use app::{
     App, AppConfig, AppHandle, GeneratedMedia, MediaSource, MediaType, NleExportFormat,
     PlatformPorts, ProjectLocation, ProviderBalance, ProviderDescriptor, ProviderModel,
-    ProviderModelType, ProviderPrice, WorkspacePath,
+    ProviderModelType, ProviderPrice, Viewport, WorkspacePath,
 };
 use futures::future::BoxFuture;
 use project_model::{
@@ -648,6 +648,59 @@ async fn concurrent_creative_state_writes_keep_every_update() {
 }
 
 #[tokio::test]
+async fn budget_reservation_survives_a_concurrent_canvas_viewport_write() {
+    let temp = tempfile::tempdir().expect("temp");
+    let (mut app, handle) = common::start_app(&temp).await;
+    let directory = temp.path().join("reservation-race");
+    std::fs::create_dir_all(&directory).expect("project directory");
+    handle
+        .create_semantic_project(app::NewSemanticProject::new(directory, "Reservation Race"))
+        .await
+        .expect("create semantic project");
+
+    let reservation = serde_json::json!([{
+        "batch_id": "batch-race",
+        "node_id": "shot_01",
+        "take_id": "batch-race:shot_01",
+        "category": "Image",
+        "cost_cents": 240,
+    }]);
+    let reserved = reservation.clone();
+    let reserve = {
+        let handle = handle.clone();
+        async move {
+            handle
+                .update_local_project_state(move |local| {
+                    local.set_creative_studio_value("budget_reservations", Some(reserved));
+                    Ok(())
+                })
+                .await
+        }
+    };
+    let viewport = handle.set_semantic_canvas_viewport(
+        WorkspacePath::parse("canvases/main.json").expect("canvas path"),
+        Viewport::new(12.0, 24.0, 1.5).expect("viewport"),
+    );
+    futures::future::try_join(reserve, viewport)
+        .await
+        .expect("concurrent local state writes");
+
+    let local = handle.local_project_state().expect("local state");
+    assert_eq!(
+        local.creative_studio_value("budget_reservations"),
+        Some(&reservation)
+    );
+    assert_eq!(
+        local
+            .viewport("canvases/main.json")
+            .map(|viewport| viewport.zoom()),
+        Some(1.5)
+    );
+
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
 async fn cascade_rerun_reserves_real_quotes_and_serializes_concurrent_runs() {
     let temp = tempfile::tempdir().expect("temp");
     let provider = Arc::new(ScriptedCreativeProvider::new());
@@ -663,14 +716,16 @@ async fn cascade_rerun_reserves_real_quotes_and_serializes_concurrent_runs() {
     write_image_node(&handle, "shot_a").await;
     write_image_node(&handle, "shot_b").await;
 
-    let mut local = handle.local_project_state().expect("local state");
-    local.set_budget_ledger(&ProjectBudgetLedger::new(BudgetPolicy {
+    let policy = ProjectBudgetLedger::new(BudgetPolicy {
         per_run_soft_cap_cents: Some(300),
         project_soft_cap_cents: Some(300),
         warn_threshold_percent: 80,
-    }));
+    });
     handle
-        .save_local_project_state(local)
+        .update_local_project_state(move |local| {
+            local.set_budget_ledger(&policy);
+            Ok(())
+        })
         .await
         .expect("save budget policy");
 

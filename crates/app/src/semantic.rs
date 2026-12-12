@@ -1147,33 +1147,6 @@ impl SemanticProject {
         data.undo.can_redo()
     }
 
-    pub(crate) async fn save_local_state(
-        &self,
-        workspace: &Workspace,
-        state: ProjectLocalState,
-    ) -> Result<(), AppError> {
-        let _lane = self.local_lane.lock().await;
-        let (expected, blocked) = {
-            let data = self.data.lock().unwrap_or_else(|error| error.into_inner());
-            (data.local_state_revision.clone(), data.local_state_blocked)
-        };
-        if blocked {
-            return Err(app_error("app.local_state_corrupt"));
-        }
-        let revision = workspace
-            .write_local_state(
-                self.project_id().as_str(),
-                state.value().clone(),
-                expected.as_ref(),
-                &CancellationToken::new(),
-            )
-            .await?;
-        let mut data = self.data.lock().unwrap_or_else(|error| error.into_inner());
-        data.local_state = state;
-        data.local_state_revision = Some(revision);
-        Ok(())
-    }
-
     pub(crate) async fn update_local_state<T: Send>(
         &self,
         workspace: &Workspace,
@@ -2071,16 +2044,7 @@ impl AppHandle {
         });
     }
 
-    pub async fn save_local_project_state(&self, state: ProjectLocalState) -> Result<(), AppError> {
-        let handle = self.clone();
-        self.on_runtime(async move {
-            let (workspace, semantic) = handle.semantic_workspace()?;
-            semantic.save_local_state(&workspace, state).await
-        })
-        .await
-    }
-
-    pub(crate) async fn update_local_project_state<T>(
+    pub async fn update_local_project_state<T>(
         &self,
         update: impl FnOnce(&mut ProjectLocalState) -> Result<T, AppError> + Send + 'static,
     ) -> Result<T, AppError>
@@ -2877,9 +2841,13 @@ impl AppHandle {
             to,
         } = &request
         {
-            let mut state = semantic.local_state();
-            state.rename_canvas(canvas.as_str(), to.as_str());
-            if let Err(error) = semantic.save_local_state(&workspace, state).await {
+            if let Err(error) = semantic
+                .update_local_state(&workspace, |state| {
+                    state.rename_canvas(canvas.as_str(), to.as_str());
+                    Ok(())
+                })
+                .await
+            {
                 logging::warn!(
                     error.code = %error.code(),
                     "canvas local state rekey failed"

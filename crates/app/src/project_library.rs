@@ -364,12 +364,16 @@ impl AppHandle {
         let migration_source = Arc::new(LegacyMigrationSource::new(source_workspace));
         let manager = crate::adapters::run_admission::AgentManager::for_handle(self)?;
         manager.set_migration_source(session.file().clone(), Arc::clone(&migration_source));
-        if let Ok(semantic) = self.semantic_project() {
-            let mut local_state = semantic.local_state();
-            local_state.set_migration(Some(&source_directory), Some(session.file().as_str()));
-            if let Err(error) = self.save_local_project_state(local_state).await {
-                logging::warn!(error.code = %error.code(), "migration source state save failed");
-            }
+        let migration_session = session.file().clone();
+        if let Err(error) = self
+            .update_local_project_state(move |local_state| {
+                local_state
+                    .set_migration(Some(&source_directory), Some(migration_session.as_str()));
+                Ok(())
+            })
+            .await
+        {
+            logging::warn!(error.code = %error.code(), "migration source state save failed");
         }
         let message = format!(
             "{LEGACY_MIGRATION_GUIDE}\n\n\

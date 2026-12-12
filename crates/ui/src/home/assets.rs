@@ -4356,10 +4356,11 @@ mod tests {
         runtime
             .block_on(handle.refresh_semantic_snapshot())
             .expect("snapshot refreshed");
-        let mut local_state = handle.local_project_state().expect("local state");
-        local_state.set_last_canvas(Some("canvases/main.json"));
         runtime
-            .block_on(handle.save_local_project_state(local_state))
+            .block_on(handle.update_local_project_state(|local_state| {
+                local_state.set_last_canvas(Some("canvases/main.json"));
+                Ok(())
+            }))
             .expect("persisted canvas");
         cx.update(|cx| {
             gpui_kit::init(cx);

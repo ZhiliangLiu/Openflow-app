@@ -6,8 +6,8 @@ use std::time::Duration;
 
 use app::{
     AppEvent, AppEventDelivery, AppHandle, CreativeDefaults, FileRevision, ManifestEdit,
-    ManifestField, ManifestValue, NewSemanticProject, ProjectLocalState, ProjectPatch,
-    ProjectSummary, ProjectTransaction, ViewPatch, WorkspacePath,
+    ManifestField, ManifestValue, NewSemanticProject, ProjectPatch, ProjectSummary,
+    ProjectTransaction, ViewPatch, WorkspacePath,
 };
 use types::CancellationToken;
 use workspace::JournalFault;
@@ -528,17 +528,18 @@ async fn local_state_round_trips_and_cover_falls_back_to_the_project_id() {
         overview.cover().map(WorkspacePath::as_str),
         Some("media/imports/cover.png")
     );
-    let mut state: ProjectLocalState = handle.local_project_state().expect("state");
-    state.set_last_canvas(Some("main"));
-    state.set_viewport(
-        "main",
-        app::Viewport::new(12.0, 24.0, 1.5).expect("viewport"),
-    );
-    state.set_panel_width("library", 280);
-    state.set_panel_tab("inspector", "properties");
-    state.set_document_source_mode("docs/script.md", true);
     handle
-        .save_local_project_state(state)
+        .update_local_project_state(|state| {
+            state.set_last_canvas(Some("main"));
+            state.set_viewport(
+                "main",
+                app::Viewport::new(12.0, 24.0, 1.5).expect("viewport"),
+            );
+            state.set_panel_width("library", 280);
+            state.set_panel_tab("inspector", "properties");
+            state.set_document_source_mode("docs/script.md", true);
+            Ok(())
+        })
         .await
         .expect("save state");
     handle.close_project().await.expect("close");

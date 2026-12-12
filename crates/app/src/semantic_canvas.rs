@@ -775,9 +775,12 @@ impl AppHandle {
     ) -> Result<(), AppError> {
         let handle = self.clone();
         self.on_runtime(async move {
-            let mut state = handle.local_project_state()?;
-            state.set_viewport(path.as_str(), viewport);
-            handle.save_local_project_state(state).await
+            handle
+                .update_local_project_state(move |state| {
+                    state.set_viewport(path.as_str(), viewport);
+                    Ok(())
+                })
+                .await
         })
         .await
     }
