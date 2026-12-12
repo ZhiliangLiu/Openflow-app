@@ -1707,6 +1707,87 @@ async fn purging_keeps_media_that_running_tasks_still_need() {
 }
 
 #[tokio::test]
+async fn corrupt_task_record_does_not_block_media_trash() {
+    let temp = tempfile::tempdir().expect("temp");
+    let provider = Arc::new(ScriptedLedgerProvider::new());
+    provider.push_generate(GenerateAction::Complete(b"protected image".to_vec()));
+    let (mut app, handle) = start_app_with_provider(&temp, Arc::clone(&provider)).await;
+    let (directory, _) = create_project(&handle, &temp, "corrupt-record").await;
+    write_node(&handle, NODE, "protected prompt").await;
+    let node = SymbolId::parse(NODE).expect("node");
+    let task = TaskId::new();
+    handle
+        .semantic_generation_execute_media_for_test(node, task.clone(), image_request())
+        .await
+        .expect("execute");
+    let protected = b"protected input".to_vec();
+    let protected_path =
+        WorkspacePath::parse("media/imports/protected.png").expect("protected path");
+    let unrelated = b"unrelated media".to_vec();
+    let unrelated_path =
+        WorkspacePath::parse("media/imports/unrelated.png").expect("unrelated path");
+    let epoch = handle.project_epoch().expect("epoch");
+    handle
+        .commit_project_edit(
+            ProjectTransaction::new(epoch).with_patches([
+                ProjectPatch::write(protected_path.clone(), protected.clone(), None),
+                ProjectPatch::write(unrelated_path.clone(), unrelated.clone(), None),
+            ]),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("write media");
+    let mut record: serde_json::Value = record_value(&handle, &task).await;
+    record["state"] = serde_json::Value::String("pending".to_owned());
+    let revision = FileRevision::from_bytes(&protected);
+    record["sources"]
+        .as_array_mut()
+        .expect("sources")
+        .push(serde_json::json!({
+            "path": protected_path.as_str(),
+            "revision": revision.as_str(),
+        }));
+    handle
+        .semantic_generation_write_record_for_test(&task, record)
+        .await
+        .expect("write pending record");
+    let corrupt = TaskId::new();
+    std::fs::write(
+        task_path(&directory, &corrupt),
+        b"not a semantic task record",
+    )
+    .expect("corrupt task record");
+    let request = |path: WorkspacePath, bytes: Vec<u8>| {
+        app::MediaTrashRequest::new().with_candidate(app::MediaTrashCandidate::new(
+            path,
+            FileRevision::from_bytes(&bytes),
+            TrashReason::Manual,
+        ))
+    };
+    let moved = handle
+        .trash_media(
+            request(unrelated_path.clone(), unrelated.clone()),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("corrupt record does not block trash");
+    assert_eq!(moved.entries().len(), 1);
+    assert!(moved.retained().is_empty());
+    assert!(!directory.join("media/imports/unrelated.png").exists());
+    let retained = handle
+        .trash_media(
+            request(protected_path.clone(), protected.clone()),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("active input stays protected");
+    assert!(retained.entries().is_empty());
+    assert_eq!(retained.retained(), std::slice::from_ref(&protected_path));
+    assert!(directory.join("media/imports/protected.png").is_file());
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
 async fn legacy_migration_adoption_writes_managed_results() {
     let temp = tempfile::tempdir().expect("temp");
     let provider = Arc::new(ScriptedLedgerProvider::new());

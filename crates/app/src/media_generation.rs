@@ -2764,7 +2764,18 @@ pub(crate) async fn active_semantic_media_inputs(
         let Ok(task_id) = TaskId::parse(stem) else {
             continue;
         };
-        let Some(loaded) = read_semantic_record(workspace, project_id, &task_id).await? else {
+        let loaded = match read_semantic_record(workspace, project_id, &task_id).await {
+            Ok(loaded) => loaded,
+            Err(error) => {
+                logging::warn!(
+                    error.code = %error.code(),
+                    task = task_id.as_str(),
+                    "semantic task record skipped"
+                );
+                continue;
+            }
+        };
+        let Some(loaded) = loaded else {
             continue;
         };
         if loaded.record.state.is_terminal() {
