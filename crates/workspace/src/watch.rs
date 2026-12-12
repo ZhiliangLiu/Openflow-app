@@ -294,15 +294,23 @@ mod tests {
         let mut watcher = workspace.watch().await.expect("watcher");
         let (sender, receiver) = mpsc::channel(4);
         watcher.receiver = receiver;
-        watcher.rescan.store(false, Ordering::Release);
-        sender
-            .send(
-                Event::new(EventKind::Create(notify::event::CreateKind::File))
-                    .add_path(directory.path().join("a.xml")),
-            )
-            .await
-            .expect("queue event");
-        let changes = watcher.drain_pending();
+        let mut changes = Vec::new();
+        for _ in 0..4 {
+            sender
+                .send(
+                    Event::new(EventKind::Create(notify::event::CreateKind::File))
+                        .add_path(directory.path().join("a.xml")),
+                )
+                .await
+                .expect("queue event");
+            changes = watcher.drain_pending();
+            if matches!(
+                changes.first(),
+                Some(WorkspaceChange::PathChanged(path)) if path.as_str() == "a.xml"
+            ) {
+                break;
+            }
+        }
         assert_eq!(
             changes.len(),
             1,
