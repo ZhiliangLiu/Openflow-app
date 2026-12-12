@@ -17,11 +17,13 @@ cargo run -p ui --example ui_snapshot -- --out /path/to/snapshots
 ### Flags
 
 - `--out <dir>` (required): destination root directory for captured PNGs.
-- `--routes <list|all|none>` (optional): comma-separated route slugs to capture (for example `home,projects,workspace,settings-text-models`, or `settings` for all settings sections). Defaults to all routes: `welcome`, `home`, `projects`, `assets`, `plugins`, `previz`, `workspace`, `document`, `document-reference-picker`, every `settings-<section>` route, `settings-developer-unlocked`, `settings-logs-seeded`, `design-gallery`, `design-gallery-2`, `design-gallery-tactile` and `design-gallery-tactile-2`. The group slugs `design-gallery` and `design-gallery-tactile` expand to both pages of their style.
+- `--routes <list|all|none>` (optional): comma-separated route slugs to capture (for example `home,projects,workspace,settings-text-models`, or `settings` for all settings sections). Defaults to all routes: `welcome`, `home`, `projects`, `assets`, `plugins`, `previz`, `workspace`, `document`, `document-reference-picker`, every `settings-<section>` route, `settings-developer-unlocked`, `settings-logs-seeded`, `design-gallery`, `design-gallery-2`, `design-gallery-tactile` and `design-gallery-tactile-2`. The group slugs `design-gallery` and `design-gallery-tactile` expand to both pages of their style. The `semantic-*`, `assistant-panel`, `templates-tab-preview`, `creative-studio-*` and `pose-studio-inspector` routes and `home-activity` are opt-in and are not part of the default set.
 - `--overlays <list|all|none>` (optional): comma-separated overlay slugs to capture (see [Overlays](#overlays)). Defaults to all overlays.
 - `--modes <list>` (optional): comma-separated appearance modes (`light`, `dark`). Defaults to `light,dark`.
 - `--locale <en|zh-CN>` (optional): interface locale. Defaults to `zh-CN`.
 - `--size <WIDTHxHEIGHT>` (optional): logical window size. Defaults to `1280x800`; sizes below the app's 960×700 minimum window are rejected. The documented presets are `960x700` (compact), `1280x800` (default), `1920x1080` (full HD) and `2560x1080` (ultrawide); larger sizes are allowed. The size is not part of the output path, so give each size its own `--out` directory.
+- `--palette <graphite|paper|tide>` (optional): palette installed in the snapshot app for every capture. Defaults to the palette in the seeded app settings (`graphite`). Accepts one value per invocation.
+- `--style <precision|tactile>` (optional): style installed in the snapshot app for every route and overlay capture. Defaults to the style in the seeded app settings (`precision`). Accepts one value per invocation. Design-gallery captures keep their own style per page.
 
 Capturing one overlay in isolation:
 
@@ -30,6 +32,37 @@ cargo run -p ui --example ui_snapshot -- \
   --routes none --overlays new-project,canvas-context-menu --modes light --locale en \
   --out /tmp/snapshots
 ```
+
+### Theme Regression Captures
+
+The palette and style flags override the theme that `UiPreferences::set_theme_preference` installs, and the run verifies the installed `AppTheme` before capturing. Capture every palette, style and appearance combination into separate output directories:
+
+```sh
+for palette in graphite paper tide; do
+  for style in precision tactile; do
+    cargo run -p ui --example ui_snapshot -- \
+      --routes home,welcome,projects --overlays none \
+      --palette "$palette" --style "$style" \
+      --out "/tmp/snapshots/$palette-$style"
+  done
+done
+```
+
+Each invocation writes its own `<out>/<locale>/<mode>/home.png`, `welcome.png` and `projects.png`; the theme is not part of the output path.
+
+Gallery captures install their page's style, so after the gallery loop the run restores the pre-gallery style, reapplies the requested mode and palette, and verifies the installed `AppTheme`. To check that a gallery page's style does not leak into a later capture, capture a gallery route together with the deferred `document` route in one invocation; `document.png` is written after the galleries and must use the requested theme:
+
+```sh
+cargo run -p ui --example ui_snapshot -- \
+  --routes design-gallery,design-gallery-tactile,document \
+  --overlays none \
+  --palette tide --style tactile --modes dark \
+  --out /tmp/snapshots/gallery-restore
+```
+
+Run the same command without `--style` to check the default path; `document.png` must then use the seeded Precision style.
+
+`--routes home-activity` captures Home with the seeded task fixtures, so the activity column shows the finished and failed task entries. The run seeds the tasks and resyncs app state before the capture, then clears the tasks and resyncs again, so no other route or overlay sees the fixture tasks. Capture `home-activity,home` in one invocation and compare the second `home.png` with the `home.png` from a run without `home-activity`; the images match when the fixture state is cleared.
 
 ### Output Layout
 
@@ -98,7 +131,7 @@ Overlay captures open the same dialogs, popovers and menus the app opens for a u
 | `workspace-version-history` | Version history panel with a manual checkpoint, collapsed automatic checkpoints and a restore preview | `ProjectHistoryPanel` in a dedicated window over a semantic fixture project |
 | `workspace-trash` | Trash panel with one replaced media entry, its reason and remaining days | `ProjectTrashPanel` in a dedicated window over a semantic fixture project |
 
-The pointer captures use window coordinates that stay inside the sample-project layout at every supported size: the menu captures click the canvas, a node, a file tree row and a tab, and `hover-primary-button` targets the Welcome primary button, which is centered in the main area, in both `en` and `zh-CN`. `hover-primary-button` also prints the window cursor style reported by GPUI next to the written path, for example `hover-primary-button cursor_style=PointingHand`.
+The pointer captures use window coordinates that stay inside the sample-project layout at every supported size: the menu captures click the canvas, a node, a file tree row and a tab. `hover-primary-button` renders the Welcome step and targets the `welcome-new` element through the test window's element query, falling back to the fixed primary-button coordinates when the element is absent, in both `en` and `zh-CN`. `hover-primary-button` also prints the window cursor style reported by GPUI next to the written path, for example `hover-primary-button cursor_style=Arrow`.
 
 The snapshot window is activated like a focused desktop window, so settings forms that fill their inputs through the active window show their stored values. The sample project seeds one text provider named `Snapshot Provider` with a single `Snapshot Model` entry so that the text model dialog has something to edit. It also installs a fixture media provider named `Snapshot Media` with image and video models, so both media provider dialogs can be captured. `settings-developer-unlocked` opens the Developer section with the developer preference unlocked, and `settings-logs-seeded` shows the seeded log records with the newest record expanded. Log record timestamps are pinned; the Logs page still uses the app's message redaction rules, so unregistered fixture records render as `log event`.
 

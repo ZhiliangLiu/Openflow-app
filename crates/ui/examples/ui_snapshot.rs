@@ -24,7 +24,7 @@ use gpui_kit::{
     TitlebarOptions, WindowBounds, WindowOptions, point, px, size,
 };
 use serde_json::{Value, json};
-use theme::{AppearanceMode, ResolvedMode, StyleTheme};
+use theme::{AppTheme, AppearanceMode, PaletteId, ResolvedMode, StyleTheme};
 use ui::assets::{AppAssets, window_icon};
 use ui::bench_fixtures::{snapshot_media_items, snapshot_video_bytes, snapshot_wav};
 use ui::design::gallery::{GalleryPage, GalleryView};
@@ -391,6 +391,7 @@ enum FixtureState {
     Plain,
     DeveloperUnlocked,
     LogsSeeded,
+    HomeActivity,
     ReferenceDocument,
     SemanticLibrary,
     SemanticInspector,
@@ -427,6 +428,7 @@ fn workspace_fixture(fixture: FixtureState) -> Option<SnapshotFixture> {
         FixtureState::Plain
         | FixtureState::DeveloperUnlocked
         | FixtureState::LogsSeeded
+        | FixtureState::HomeActivity
         | FixtureState::ReferenceDocument
         | FixtureState::SemanticLibrary
         | FixtureState::SemanticInspector
@@ -681,6 +683,14 @@ const SEMANTIC_ROUTE_SPECS: &[RouteSpec] = &[
     },
 ];
 
+const OPT_IN_ROUTE_SPECS: &[RouteSpec] = &[RouteSpec {
+    route: Route::Home,
+    slug: "home-activity",
+    aliases: &[],
+    fixture: FixtureState::HomeActivity,
+    window_height: None,
+}];
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct GallerySpec {
     slug: &'static str,
@@ -723,6 +733,23 @@ struct WindowSize {
     height: u32,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SnapshotPalette {
+    Graphite,
+    Paper,
+    Tide,
+}
+
+impl SnapshotPalette {
+    fn id(self) -> &'static str {
+        match self {
+            SnapshotPalette::Graphite => "graphite",
+            SnapshotPalette::Paper => "paper",
+            SnapshotPalette::Tide => "tide",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct SnapshotOptions {
     output_directory: PathBuf,
@@ -732,6 +759,8 @@ struct SnapshotOptions {
     modes: Vec<ResolvedMode>,
     locale: LocalePreference,
     window_size: WindowSize,
+    palette: Option<SnapshotPalette>,
+    style: Option<StyleTheme>,
 }
 
 fn default_routes() -> Vec<RouteSpec> {
@@ -846,6 +875,7 @@ fn parse_route_token(token: &str) -> Result<Vec<RouteSpec>, String> {
     if let Some(spec) = ROUTE_SPECS
         .iter()
         .chain(SEMANTIC_ROUTE_SPECS.iter())
+        .chain(OPT_IN_ROUTE_SPECS.iter())
         .copied()
         .find(|spec| spec.slug == normalized || spec.aliases.contains(&normalized.as_str()))
     {
@@ -973,6 +1003,27 @@ fn parse_locale(value: &str) -> Result<LocalePreference, String> {
     }
 }
 
+fn parse_palette(value: &str) -> Result<SnapshotPalette, String> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "graphite" => Ok(SnapshotPalette::Graphite),
+        "paper" => Ok(SnapshotPalette::Paper),
+        "tide" => Ok(SnapshotPalette::Tide),
+        _ => Err(format!(
+            "unsupported palette: {value} (expected graphite, paper or tide)"
+        )),
+    }
+}
+
+fn parse_style(value: &str) -> Result<StyleTheme, String> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "precision" => Ok(StyleTheme::Precision),
+        "tactile" => Ok(StyleTheme::Tactile),
+        _ => Err(format!(
+            "unsupported style: {value} (expected precision or tactile)"
+        )),
+    }
+}
+
 fn parse_window_size(value: &str) -> Result<WindowSize, String> {
     let invalid = || format!("invalid size: {value} (expected WIDTHxHEIGHT, e.g. 1280x800)");
     let (width, height) = value
@@ -1022,6 +1073,8 @@ where
     let mut modes: Option<Vec<ResolvedMode>> = None;
     let mut locale = LocalePreference::ZhCn;
     let mut window_size = DEFAULT_WINDOW_SIZE;
+    let mut palette = None;
+    let mut style = None;
     let mut iterator = arguments.into_iter();
     while let Some(argument) = iterator.next() {
         let (flag, inline) = match argument.split_once('=') {
@@ -1053,6 +1106,14 @@ where
                 let value = next_flag_value("--size", inline, &mut iterator)?;
                 window_size = parse_window_size(&value)?;
             }
+            "--palette" => {
+                let value = next_flag_value("--palette", inline, &mut iterator)?;
+                palette = Some(parse_palette(&value)?);
+            }
+            "--style" => {
+                let value = next_flag_value("--style", inline, &mut iterator)?;
+                style = Some(parse_style(&value)?);
+            }
             _ => return Err(format!("unknown argument: {argument}")),
         }
     }
@@ -1070,6 +1131,8 @@ where
         modes: modes.unwrap_or_else(default_modes),
         locale,
         window_size,
+        palette,
+        style,
     })
 }
 
@@ -1476,8 +1539,35 @@ fn open_overlay(
     }
     settle(cx, ROUTE_SETTLE_DELAY);
     cx.update(|cx| cx.refresh_windows());
-    pump_frames(window_handle, POST_SETTLE_FRAMES, Some(pointer), cx)?;
+    let settle_pointer = match gesture {
+        PointerGesture::Hover(fallback) => {
+            if hover_primary_button(window_handle, cx)? {
+                None
+            } else {
+                Some(fallback)
+            }
+        }
+        PointerGesture::None | PointerGesture::RightClick(_) | PointerGesture::DoubleClick(_) => {
+            Some(pointer)
+        }
+    };
+    pump_frames(window_handle, POST_SETTLE_FRAMES, settle_pointer, cx)?;
     Ok(())
+}
+
+fn hover_primary_button(
+    window_handle: AnyWindowHandle,
+    cx: &mut HeadlessAppContext,
+) -> Result<bool, String> {
+    cx.update_window(window_handle, |_, window, cx| {
+        window.render_frame(cx);
+        if window.try_find("welcome-new").is_none() {
+            return Ok(false);
+        }
+        window.hover("welcome-new", cx);
+        Ok(true)
+    })
+    .map_err(|error| format!("window unavailable while hovering the primary button: {error}"))?
 }
 
 fn hovered_cursor_style(
@@ -1520,6 +1610,7 @@ struct SnapshotProjects<'a> {
 struct CaptureEnvironment<'a> {
     shell: &'a Entity<AppShell>,
     preferences: &'a Entity<UiPreferences>,
+    harness: &'a TestAppHarness,
     projects: &'a SnapshotProjects<'a>,
     options: &'a SnapshotOptions,
 }
@@ -1708,6 +1799,13 @@ fn open_snapshot_canvas(
     }
 }
 
+fn resync_snapshot_state(shell: &Entity<AppShell>, cx: &mut HeadlessAppContext) {
+    cx.update(|cx| {
+        shell.update(cx, |shell, cx| shell.snapshot_resync(cx));
+        cx.refresh_windows();
+    });
+}
+
 fn capture_route(
     window_handle: AnyWindowHandle,
     environment: &CaptureEnvironment<'_>,
@@ -1716,7 +1814,12 @@ fn capture_route(
     cx: &mut HeadlessAppContext,
 ) -> Result<(), String> {
     let reference = spec.fixture == FixtureState::ReferenceDocument;
+    let home_activity = spec.fixture == FixtureState::HomeActivity;
     let autosave = cx.update(|cx| environment.preferences.read(cx).autosave());
+    if home_activity {
+        environment.harness.seed_snapshot_tasks();
+        resync_snapshot_state(environment.shell, cx);
+    }
     if reference {
         cx.update(|cx| {
             environment.preferences.update(cx, |preferences, cx| {
@@ -1732,6 +1835,11 @@ fn capture_route(
         )?;
     }
     let result = capture_route_inner(window_handle, environment, mode, spec, reference, cx);
+    if home_activity {
+        environment.harness.clear_snapshot_tasks();
+        resync_snapshot_state(environment.shell, cx);
+        settle(cx, FRAME_STEP_DELAY);
+    }
     if reference {
         cx.update(|cx| {
             environment.preferences.update(cx, |preferences, cx| {
@@ -1911,6 +2019,7 @@ fn capture_route_inner(
                     FixtureState::Plain
                     | FixtureState::DeveloperUnlocked
                     | FixtureState::LogsSeeded
+                    | FixtureState::HomeActivity
                     | FixtureState::ReferenceDocument
                     | FixtureState::AssistantPanel
                     | FixtureState::TemplatesPreview
@@ -2114,12 +2223,13 @@ fn capture_all_snapshots(
     let environment = CaptureEnvironment {
         shell: &shell,
         preferences: &preferences,
+        harness,
         projects,
         options: &options,
     };
     for mode in &options.modes {
         if current_mode != Some(*mode) {
-            apply_snapshot_mode(&preferences, *mode, cx);
+            apply_snapshot_mode(&preferences, *mode, options.style, options.palette, cx)?;
             current_mode = Some(*mode);
         }
         for spec in options
@@ -2146,6 +2256,9 @@ fn capture_all_snapshots(
             )?;
         }
         if !options.galleries.is_empty() {
+            let gallery_style = options
+                .style
+                .unwrap_or_else(|| cx.update(|cx| preferences.read(cx).theme_preference().style));
             cx.update(|cx| cx.set_reduce_motion(false));
             for spec in &options.galleries {
                 let (gallery_handle, gallery_view) = open_gallery_window(
@@ -2174,15 +2287,17 @@ fn capture_all_snapshots(
                     .map_err(|error| format!("failed to reactivate snapshot window: {error}"))?;
             }
             cx.update(|cx| cx.set_reduce_motion(true));
-            cx.update(|cx| {
-                preferences.update(cx, |preferences, cx| {
-                    preferences.set_theme_style(StyleTheme::Precision, cx);
-                });
-            });
+            apply_snapshot_mode(
+                &preferences,
+                *mode,
+                Some(gallery_style),
+                options.palette,
+                cx,
+            )?;
         }
     }
     for mode in &options.modes {
-        apply_snapshot_mode(&preferences, *mode, cx);
+        apply_snapshot_mode(&preferences, *mode, options.style, options.palette, cx)?;
         for overlay in options
             .overlays
             .iter()
@@ -2201,7 +2316,7 @@ fn capture_all_snapshots(
         }
     }
     for mode in &options.modes {
-        apply_snapshot_mode(&preferences, *mode, cx);
+        apply_snapshot_mode(&preferences, *mode, options.style, options.palette, cx)?;
         for spec in options
             .routes
             .iter()
@@ -2216,17 +2331,52 @@ fn capture_all_snapshots(
 fn apply_snapshot_mode(
     preferences: &Entity<UiPreferences>,
     mode: ResolvedMode,
+    style: Option<StyleTheme>,
+    palette: Option<SnapshotPalette>,
     cx: &mut HeadlessAppContext,
-) {
+) -> Result<(), String> {
     let appearance = appearance_for_mode(mode);
-    cx.update(|cx| {
+    let (installed_style, installed_palette, installed_mode) = cx.update(|cx| {
         preferences.update(cx, |preferences, cx| {
             let mut theme = preferences.theme_preference().clone();
             theme.appearance = appearance;
+            if let Some(style) = style {
+                theme.style = style;
+            }
+            if let Some(palette) = palette {
+                theme.palette = PaletteId(palette.id().to_owned());
+            }
             preferences.set_theme_preference(theme, cx);
         });
         cx.refresh_windows();
+        let installed = cx.global::<AppTheme>();
+        (
+            installed.style_theme,
+            installed.palette.0.clone(),
+            installed.mode,
+        )
     });
+    if installed_mode != mode {
+        return Err(format!(
+            "snapshot mode {mode} was not installed (installed {installed_mode})"
+        ));
+    }
+    if let Some(style) = style
+        && installed_style != style
+    {
+        return Err(format!(
+            "snapshot style {style:?} was not installed (installed {installed_style:?})"
+        ));
+    }
+    if let Some(palette) = palette
+        && installed_palette != palette.id()
+    {
+        return Err(format!(
+            "snapshot palette {} was not installed (installed {installed_palette})",
+            palette.id()
+        ));
+    }
+    Ok(())
 }
 
 fn captures_in_panel_window(overlay: SnapshotOverlay) -> bool {
@@ -2933,9 +3083,10 @@ fn run_snapshot(options: SnapshotOptions) -> Result<(), String> {
 }
 
 fn usage() -> &'static str {
-    "usage: ui_snapshot --out <dir> [--routes <list|all|none>] [--overlays <list|all|none>] [--modes light,dark] [--locale en|zh-CN] [--size WIDTHxHEIGHT]\n\
+    "usage: ui_snapshot --out <dir> [--routes <list|all|none>] [--overlays <list|all|none>] [--modes light,dark] [--locale en|zh-CN] [--size WIDTHxHEIGHT] [--palette graphite|paper|tide] [--style precision|tactile]\n\
      \n\
      The semantic-library and semantic-inspector routes are opt-in: pass one or both in --routes.\n\
+     The home-activity route is opt-in and captures Home with seeded task activity.\n\
      Workspace routes and overlays use the semantic sample project; the document route uses a separate reference project."
 }
 
@@ -2967,9 +3118,10 @@ fn main() -> ExitCode {
 mod tests {
     use super::{
         DEFAULT_WINDOW_SIZE, FixtureState, GALLERY_SPECS, LocalePreference, ROUTE_SPECS,
-        ResolvedMode, Route, SettingsSection, SnapshotOverlay, WindowSize, default_galleries,
-        default_modes, default_overlays, default_routes, overlay_output_path, parse_arguments,
-        parse_overlays, parse_window_size, route_slug, snapshot_output_path,
+        ResolvedMode, Route, SettingsSection, SnapshotOverlay, SnapshotPalette, WindowSize,
+        default_galleries, default_modes, default_overlays, default_routes, overlay_output_path,
+        parse_arguments, parse_overlays, parse_palette, parse_style, parse_window_size, route_slug,
+        snapshot_output_path,
     };
     use std::path::{Path, PathBuf};
     use theme::StyleTheme;
@@ -2986,6 +3138,8 @@ mod tests {
             assert_eq!(options.modes, default_modes());
             assert_eq!(options.locale, LocalePreference::ZhCn);
             assert_eq!(options.window_size, DEFAULT_WINDOW_SIZE);
+            assert_eq!(options.palette, None);
+            assert_eq!(options.style, None);
         }
     }
 
@@ -3102,6 +3256,89 @@ mod tests {
             );
             assert_eq!(options.modes, vec![ResolvedMode::Dark]);
             assert_eq!(options.locale, LocalePreference::En);
+        }
+    }
+
+    #[test]
+    fn parses_palette_and_style_overrides() {
+        let parsed = parse_arguments([
+            "--out".to_owned(),
+            "/tmp/out".to_owned(),
+            "--palette".to_owned(),
+            "paper".to_owned(),
+            "--style".to_owned(),
+            "tactile".to_owned(),
+        ]);
+        assert!(parsed.is_ok());
+        if let Ok(options) = parsed {
+            assert_eq!(options.palette, Some(SnapshotPalette::Paper));
+            assert_eq!(options.style, Some(StyleTheme::Tactile));
+        }
+        assert_eq!(parse_palette(" TIDE "), Ok(SnapshotPalette::Tide));
+        assert_eq!(parse_style("Precision"), Ok(StyleTheme::Precision));
+    }
+
+    #[test]
+    fn rejects_unknown_palette_and_style_values() {
+        for (flag, value) in [("--palette", "neon"), ("--style", "rounded")] {
+            assert!(
+                parse_arguments([
+                    "--out".to_owned(),
+                    "/tmp/out".to_owned(),
+                    flag.to_owned(),
+                    value.to_owned(),
+                ])
+                .is_err()
+            );
+        }
+        assert!(parse_palette("graphite,paper").is_err());
+        assert!(parse_style("precision,tactile").is_err());
+        for flag in ["--palette", "--style"] {
+            assert!(
+                parse_arguments(["--out".to_owned(), "/tmp/out".to_owned(), flag.to_owned(),])
+                    .is_err()
+            );
+            assert!(
+                parse_arguments([
+                    "--out".to_owned(),
+                    "/tmp/out".to_owned(),
+                    format!("{flag}="),
+                ])
+                .is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn keeps_home_activity_route_opt_in_and_ordered() {
+        assert!(
+            !default_routes()
+                .iter()
+                .any(|spec| spec.slug == "home-activity")
+        );
+        let parsed = parse_arguments([
+            "--out".to_owned(),
+            "/tmp/out".to_owned(),
+            "--routes".to_owned(),
+            "home-activity,welcome,home".to_owned(),
+            "--overlays".to_owned(),
+            "none".to_owned(),
+        ]);
+        assert!(parsed.is_ok());
+        if let Ok(options) = parsed {
+            assert_eq!(
+                options
+                    .routes
+                    .iter()
+                    .map(|spec| spec.slug)
+                    .collect::<Vec<_>>(),
+                vec!["home-activity", "welcome", "home"]
+            );
+            if let Some(spec) = options.routes.first() {
+                assert_eq!(spec.slug, "home-activity");
+                assert_eq!(spec.route, Route::Home);
+                assert_eq!(spec.fixture, FixtureState::HomeActivity);
+            }
         }
     }
 
