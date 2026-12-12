@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use gpui_kit::TestSupportExt as _;
@@ -89,8 +89,12 @@ pub struct RichTextEditor {
     geometry: HashMap<u64, LeafGeometry>,
     dragging: bool,
     active_reference: Option<ActiveReference>,
+    active_chip: Arc<Mutex<Option<ChipSelection>>>,
+    capture_serial: u64,
+    captured_range: Option<CapturedRange>,
     tracked_reference: Option<TrackedReference>,
     reference_bounds: ReferenceBounds,
+    caret_bounds: ReferenceBounds,
     search: Option<(SearchQuery, Vec<SearchMatch>, usize)>,
     images: HashMap<String, Arc<Image>>,
     requested_images: HashSet<String>,
@@ -104,6 +108,25 @@ struct ActiveReference {
     leaf: u32,
     range: Range<usize>,
     source: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ChipSelection {
+    key: u64,
+    source_range: Range<usize>,
+}
+
+struct CapturedRange {
+    token: u64,
+    block: BlockId,
+    leaf: u32,
+    range: Range<usize>,
+}
+
+impl ChipSelection {
+    fn matches(&self, key: u64, source_range: &Range<usize>) -> bool {
+        self.key == key && &self.source_range == source_range
+    }
 }
 
 #[derive(Clone)]
@@ -137,6 +160,13 @@ impl std::fmt::Debug for ReferenceBounds {
 }
 
 impl ReferenceBounds {
+    pub fn fixed(bounds: Bounds<Pixels>) -> Self {
+        let reference = Self::default();
+        reference.bounds.set(Some(bounds));
+        reference.measured.set(true);
+        reference
+    }
+
     pub fn get(&self) -> Option<Bounds<Pixels>> {
         self.bounds.get()
     }
@@ -235,8 +265,12 @@ impl RichTextEditor {
                 geometry: HashMap::new(),
                 dragging: false,
                 active_reference: None,
+                active_chip: Arc::new(Mutex::new(None)),
+                capture_serial: 0,
+                captured_range: None,
                 tracked_reference: None,
                 reference_bounds: ReferenceBounds::default(),
+                caret_bounds: ReferenceBounds::default(),
                 search: None,
                 images: HashMap::new(),
                 requested_images: HashSet::new(),
@@ -297,6 +331,7 @@ impl RichTextEditor {
             return;
         }
         self.clear_tracked_reference(cx);
+        self.sync_active_reference();
         self.refresh_rendered(cx);
         window.notify_text_input_changed(&self.focus_handle);
         window.notify_text_selection_changed(&self.focus_handle);
@@ -375,6 +410,8 @@ impl RichTextEditor {
         let session = EditSession::new(document)?;
         self.session = session;
         self.active_reference = None;
+        self.publish_active_chip();
+        self.captured_range = None;
         self.clear_tracked_reference(cx);
         self.search = None;
         self.refresh_rendered(cx);
@@ -421,6 +458,53 @@ impl RichTextEditor {
         let change = self.session.edit(operation)?;
         self.after_change(change, window, cx);
         Ok(())
+    }
+
+    pub fn capture_source_range_at_caret(&mut self, range: Range<usize>) -> u64 {
+        self.capture_serial = self.capture_serial.wrapping_add(1);
+        let token = self.capture_serial;
+        let head = self.session.selection().head;
+        self.captured_range = Some(CapturedRange {
+            token,
+            block: head.block,
+            leaf: head.leaf,
+            range,
+        });
+        token
+    }
+
+    pub fn replace_captured_source_range(
+        &mut self,
+        token: u64,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<bool, EditError> {
+        let Some(capture) = self
+            .captured_range
+            .take()
+            .filter(|capture| capture.token == token)
+        else {
+            return Ok(false);
+        };
+        if self.session.read_only() {
+            return Err(EditError::ReadOnly);
+        }
+        if self.session.composition().is_some() {
+            return Ok(false);
+        }
+        let operation = EditOperation::ReplaceRange {
+            block: capture.block,
+            leaf: capture.leaf,
+            range: capture.range,
+            text: text.to_owned(),
+        };
+        let change = self.session.edit(operation)?;
+        if change == SessionChange::Unchanged {
+            return Ok(false);
+        }
+        self.after_change(change, window, cx);
+        Ok(true)
     }
 
     pub fn focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -472,6 +556,20 @@ impl RichTextEditor {
     pub fn reference_bounds_at_selection(&self) -> Option<Bounds<Pixels>> {
         let occurrence = self.selected_occurrence()?;
         self.occurrence_bounds(&occurrence)
+    }
+
+    pub fn caret_window_bounds(&self) -> Option<Bounds<Pixels>> {
+        self.caret_rect()
+    }
+
+    pub fn tracked_caret_bounds(&self) -> ReferenceBounds {
+        self.caret_bounds.clone()
+    }
+
+    pub fn active_reference_source(&self) -> Option<String> {
+        self.active_reference
+            .as_ref()
+            .map(|active| active.source.clone())
     }
 
     pub fn track_reference(
@@ -724,6 +822,61 @@ impl RichTextEditor {
                 && position.offset >= active.range.start
                 && position.offset <= active.range.end
         })
+    }
+
+    fn reference_at_head(&self) -> Option<ActiveReference> {
+        if self.session.source_mode() {
+            return None;
+        }
+        let head = self.session.selection().head;
+        let projection = self.session.projection(head.block, head.leaf)?;
+        let reference = projection.references.iter().find(|reference| {
+            !reference.anchor
+                && head.offset >= reference.source.start
+                && head.offset <= reference.source.end
+        })?;
+        Some(ActiveReference {
+            block: head.block,
+            leaf: head.leaf,
+            range: reference.source.clone(),
+            source: reference.raw.clone(),
+        })
+    }
+
+    fn sync_active_reference(&mut self) {
+        self.active_reference = self.reference_at_head();
+        self.publish_active_chip();
+    }
+
+    fn publish_active_chip(&self) {
+        let next = self.active_reference.as_ref().map(|active| ChipSelection {
+            key: leaf_key(active.block, active.leaf),
+            source_range: active.range.clone(),
+        });
+        if let Ok(mut current) = self.active_chip.lock()
+            && *current != next
+        {
+            *current = next;
+        }
+    }
+
+    fn caret_rect(&self) -> Option<Bounds<Pixels>> {
+        let head = self.session.selection().head;
+        let projection = self.session.projection(head.block, head.leaf)?;
+        let coordinate = projection.coordinate_offset_for_source(head.offset);
+        let geometry = self.geometry.get(&leaf_key(head.block, head.leaf))?;
+        let origin = geometry.position_for_index(coordinate);
+        Some(Bounds::new(origin, size(px(2.), geometry.caret_height())))
+    }
+
+    fn update_caret_bounds(&mut self, clip: Bounds<Pixels>, cx: &mut App) {
+        let bounds = self.caret_rect().filter(|bounds| {
+            bounds.right() > clip.left()
+                && bounds.left() < clip.right()
+                && bounds.bottom() > clip.top()
+                && bounds.top() < clip.bottom()
+        });
+        self.caret_bounds.publish(bounds, cx);
     }
 
     pub fn focus_reference(
@@ -1238,6 +1391,8 @@ impl RichTextEditor {
     ) {
         if matches!(&change, SessionChange::Content(_)) {
             self.active_reference = None;
+            self.publish_active_chip();
+            self.captured_range = None;
         }
         let handled = self.rebuild_change(&change, cx);
         if !handled {
@@ -1249,9 +1404,11 @@ impl RichTextEditor {
                 window.notify_text_input_changed(&self.focus_handle);
             }
             SessionChange::Selection => {
+                self.sync_active_reference();
                 window.notify_text_selection_changed(&self.focus_handle);
             }
             SessionChange::Projection => {
+                self.sync_active_reference();
                 window.notify_text_input_changed(&self.focus_handle);
                 window.notify_text_selection_changed(&self.focus_handle);
             }
@@ -1262,12 +1419,21 @@ impl RichTextEditor {
     }
 
     fn apply_windowless(&mut self, change: SessionChange, cx: &mut Context<Self>) {
+        if matches!(&change, SessionChange::Content(_)) {
+            self.active_reference = None;
+            self.publish_active_chip();
+            self.captured_range = None;
+        }
         let handled = self.rebuild_change(&change, cx);
         if !handled {
             return;
         }
-        if matches!(change, SessionChange::Content(_)) {
-            cx.emit(EditorEvent::Changed);
+        match &change {
+            SessionChange::Content(_) => cx.emit(EditorEvent::Changed),
+            SessionChange::Selection | SessionChange::Projection => {
+                self.sync_active_reference();
+            }
+            SessionChange::Display(_) | SessionChange::Unchanged => {}
         }
         self.scroll_to_caret();
         cx.notify();
@@ -2006,6 +2172,7 @@ impl RichTextEditor {
                 range: reference.source.clone(),
                 source: reference.raw.clone(),
             });
+            self.publish_active_chip();
             let event = if event.modifiers.secondary(cx) {
                 EditorEvent::ReferenceJumpRequested(reference.raw.clone())
             } else {
@@ -2160,7 +2327,9 @@ impl RichTextEditor {
             .with_body_font_size(theme.style.font.size_md)
             .with_markdown_extensions(Arc::new(
                 MarkdownExtensions::default()
-                    .plugin(ReferenceChipPlugin)
+                    .plugin(ReferenceChipPlugin {
+                        active: self.active_chip.clone(),
+                    })
                     .plugin(HeadingAnchorPlugin),
             ))
             .with_image_source(move |uri: &gpui_kit::SharedUri| {
@@ -2370,6 +2539,7 @@ impl Element for EditorElement {
         let clip = window.content_mask().bounds.intersect(&bounds);
         self.editor.update(cx, |editor, cx| {
             editor.geometry = geometry;
+            editor.update_caret_bounds(clip, cx);
             editor.update_tracked_reference_bounds(clip, cx);
         });
     }
@@ -2796,6 +2966,8 @@ fn reference_node(reference: &ProjectedReference, key: u64, offset: usize) -> In
     let element_id = key ^ ((offset as u64) << 32);
     let data = ReferenceChipData {
         element_id,
+        key,
+        source_range: reference.source.clone(),
         category: reference.category,
         disposition: reference.disposition,
         interactive: reference.interactive,
@@ -2821,12 +2993,16 @@ fn reference_node(reference: &ProjectedReference, key: u64, offset: usize) -> In
 #[derive(Clone)]
 struct ReferenceChipData {
     element_id: u64,
+    key: u64,
+    source_range: Range<usize>,
     category: ReferenceCategory,
     disposition: ReferenceDisposition,
     interactive: bool,
 }
 
-struct ReferenceChipPlugin;
+struct ReferenceChipPlugin {
+    active: Arc<Mutex<Option<ChipSelection>>>,
+}
 
 impl MarkdownPlugin for ReferenceChipPlugin {
     fn name(&self) -> &str {
@@ -2846,7 +3022,13 @@ impl MarkdownPlugin for ReferenceChipPlugin {
         let Some(data) = node.data::<ReferenceChipData>().cloned() else {
             return div().child(node.as_text().to_string()).into_any_element();
         };
-        let (background, foreground) = match data.disposition {
+        let selected = match self.active.lock() {
+            Ok(active) => active
+                .as_ref()
+                .is_some_and(|active| active.matches(data.key, &data.source_range)),
+            Err(_) => false,
+        };
+        let (mut background, mut foreground) = match data.disposition {
             ReferenceDisposition::Valid => (theme.colors.accent.subtle, theme.colors.accent.text),
             ReferenceDisposition::Pending => {
                 (theme.colors.surface.sunken, theme.colors.text.secondary)
@@ -2855,7 +3037,7 @@ impl MarkdownPlugin for ReferenceChipPlugin {
                 (theme.colors.surface.sunken, theme.colors.status.danger)
             }
         };
-        let border = match data.category {
+        let mut border = match data.category {
             ReferenceCategory::Media => theme.colors.status.info,
             ReferenceCategory::Section => theme.colors.border.subtle,
             ReferenceCategory::Entity
@@ -2865,6 +3047,11 @@ impl MarkdownPlugin for ReferenceChipPlugin {
             | ReferenceCategory::Selector
             | ReferenceCategory::Unknown => theme.colors.border.subtle,
         };
+        if selected {
+            background = theme.colors.state.selected;
+            foreground = theme.colors.accent.text;
+            border = theme.colors.accent.default;
+        }
         let role = if data.interactive {
             Role::Button
         } else {

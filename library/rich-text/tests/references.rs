@@ -1407,3 +1407,96 @@ fn setting_the_source_text_rebuilds_the_document(cx: &mut TestAppContext) {
             .any(|event| event == &EditorEvent::Changed)
     );
 }
+
+#[gpui_kit::test]
+fn caret_window_bounds_track_the_caret_after_layout(cx: &mut TestAppContext) {
+    let (host, test_cx) = mount(cx, "甲 乙\n");
+    draw(test_cx);
+    click_left(test_cx, "甲 乙");
+    draw(test_cx);
+    let first = host
+        .read_with(test_cx, |host, cx| host.editor.read(cx).caret_window_bounds())
+        .expect("caret measured");
+    assert!(first.size.height > px(0.));
+    click_right(test_cx, "甲 乙");
+    draw(test_cx);
+    let second = host
+        .read_with(test_cx, |host, cx| host.editor.read(cx).caret_window_bounds())
+        .expect("caret measured");
+    assert!(
+        second.left() > first.left(),
+        "{second:?} should follow the caret past {first:?}"
+    );
+}
+
+#[gpui_kit::test]
+fn the_reference_at_the_caret_is_active_until_the_caret_leaves(cx: &mut TestAppContext) {
+    let (host, test_cx) = mount(cx, "甲 @{linxiao} 乙\n");
+    set_references(test_cx, &host, catalog());
+    draw(test_cx);
+    click_right(test_cx, "甲 ");
+    assert_eq!(
+        host.read_with(test_cx, |host, cx| host
+            .editor
+            .read(cx)
+            .active_reference_source()),
+        Some("@{linxiao}".to_string())
+    );
+    click_right(test_cx, "乙");
+    assert_eq!(
+        host.read_with(test_cx, |host, cx| host
+            .editor
+            .read(cx)
+            .active_reference_source()),
+        None
+    );
+}
+
+#[gpui_kit::test]
+fn a_captured_mention_range_replaces_after_the_caret_and_focus_move(
+    cx: &mut TestAppContext,
+) {
+    let (host, test_cx) = mount(cx, "hello @li\nworld\n");
+    draw(test_cx);
+    click_right(test_cx, "hello @li");
+    let capture = host.update(test_cx, |host, cx| {
+        host.editor
+            .update(cx, |editor, _| editor.capture_source_range_at_caret(6..9))
+    });
+    click_left(test_cx, "world");
+    test_cx.update(|window, cx| window.blur(cx));
+    let applied = host.update_in(test_cx, |host, window, cx| {
+        host.editor.update(cx, |editor, cx| {
+            editor.replace_captured_source_range(capture, "@{linxiao}", window, cx)
+        })
+    });
+    assert_eq!(applied, Ok(true));
+    assert_eq!(source_text(test_cx, &host), "hello @{linxiao}\nworld\n");
+}
+
+#[gpui_kit::test]
+fn accepting_a_captured_mention_during_composition_leaves_it_alone(
+    cx: &mut TestAppContext,
+) {
+    let (host, test_cx) = mount(cx, "ab\n");
+    draw(test_cx);
+    click_end(test_cx, "ab");
+    let capture = host.update(test_cx, |host, cx| {
+        host.editor
+            .update(cx, |editor, _| editor.capture_source_range_at_caret(0..2))
+    });
+    with_input(test_cx, &host, |input, cx| {
+        input.compose_text(None, "n", Some(1..1), cx);
+    });
+    assert!(host.read_with(test_cx, |host, cx| host.editor.read(cx).is_composing()));
+    let applied = host.update_in(test_cx, |host, window, cx| {
+        host.editor.update(cx, |editor, cx| {
+            editor.replace_captured_source_range(capture, "你", window, cx)
+        })
+    });
+    assert_eq!(applied, Ok(false));
+    assert!(host.read_with(test_cx, |host, cx| host.editor.read(cx).is_composing()));
+    assert_eq!(edited_source(test_cx, &host), None);
+    with_input(test_cx, &host, |input, cx| input.commit_text("你", cx));
+    assert_eq!(edited_source(test_cx, &host), Some("ab你\n".to_string()));
+}

@@ -4,23 +4,24 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui_kit::base::text::TextViewState;
-use gpui_kit::base::{h_flex, v_flex};
+use gpui_kit::base::{ElementExt as _, h_flex, v_flex};
 use gpui_kit::component::Sizable;
 use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::menu::DropdownMenu;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use rich_text::{CaretSource, EditorEvent, RichTextEditor};
+use rich_text::{CaretSource, EditorEvent, ReferenceBounds, RichTextEditor};
 use rust_i18n::t;
 use theme::{AppTheme, StyleTokens, TypographyRole};
 
 use crate::design::dialog::AppDialogWindowExt;
 use crate::design::icon_button::markdown_with_code_copy;
 use crate::design::icons::{Concept, concept};
+use crate::design::reference_details::AttachedOverlay;
 use crate::design::{
     AppDialog, DialogActions, DialogSize, DialogVariant, InlineAlert, MentionAcceptance,
     MentionPicker, MentionState, ReferenceAnchor, ReferenceDetails, ReferenceDetailsEvent,
-    SectionHeader, SegmentedControl, SegmentedItem, StatusTone, ToolbarSeparator, action_button,
+    SegmentedControl, SegmentedItem, StatusTone, ToolbarSeparator, action_button,
     apply_reference_edit, check_menu_item, completion, icon_button, insert_reference,
     reference_addresses, reference_catalog_for, typography,
 };
@@ -81,7 +82,79 @@ fn overflowing_groups(available: Pixels, inline_min_width: Pixels) -> Vec<Docume
     ordered
 }
 
-struct MeasuredToolbarWidth(Option<Pixels>);
+fn toolbar_overflow(
+    available: Option<Pixels>,
+    inline_left: Option<Pixels>,
+    actions: Option<Pixels>,
+    gap: Pixels,
+) -> Vec<DocumentToolbarGroup> {
+    let (Some(available), Some(inline_left), Some(actions)) = (available, inline_left, actions)
+    else {
+        return Vec::new();
+    };
+    overflowing_groups(available, inline_left + actions + gap)
+}
+
+fn save_visible(dirty: bool, loaded: bool, conflict: bool) -> bool {
+    dirty && loaded && !conflict
+}
+
+fn picker_anchor(caret: Option<&ReferenceBounds>, fallback: Point<Pixels>) -> ReferenceAnchor {
+    match caret.filter(|bounds| bounds.get().is_some()) {
+        Some(bounds) => ReferenceAnchor::tracking(bounds.clone()),
+        None => ReferenceAnchor::at(fallback),
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct MeasuredToolbarWidths {
+    available: Option<Pixels>,
+    inline_left: Option<Pixels>,
+    actions: Option<Pixels>,
+}
+
+#[derive(Clone, Copy)]
+enum ToolbarWidth {
+    InlineLeft,
+    Actions,
+}
+
+impl MeasuredToolbarWidths {
+    fn get(&self, slot: ToolbarWidth) -> Option<Pixels> {
+        match slot {
+            ToolbarWidth::InlineLeft => self.inline_left,
+            ToolbarWidth::Actions => self.actions,
+        }
+    }
+
+    fn set(&mut self, slot: ToolbarWidth, width: Pixels) {
+        match slot {
+            ToolbarWidth::InlineLeft => self.inline_left = Some(width),
+            ToolbarWidth::Actions => self.actions = Some(width),
+        }
+    }
+}
+
+fn width_recorder(
+    state: Entity<MeasuredToolbarWidths>,
+    slot: ToolbarWidth,
+) -> impl Fn(Bounds<Pixels>, &mut Window, &mut App) {
+    move |bounds, window, cx| {
+        let measured = bounds.size.width;
+        if state.read(cx).get(slot) == Some(measured) {
+            return;
+        }
+        let state = state.clone();
+        window.defer(cx, move |_, cx| {
+            state.update(cx, |state, cx| {
+                if state.get(slot) != Some(measured) {
+                    state.set(slot, measured);
+                    cx.notify();
+                }
+            });
+        });
+    }
+}
 
 pub struct DocumentPanel {
     path: app::WorkspacePath,
@@ -90,6 +163,8 @@ pub struct DocumentPanel {
     editor: Option<Entity<RichTextEditor>>,
     preview: Entity<TextViewState>,
     mention: MentionState,
+    mention_target: Option<u64>,
+    caret_bounds: Option<ReferenceBounds>,
     reference_details: Entity<ReferenceDetails>,
     document: Option<app::DocumentView>,
     mode: DocumentViewMode,
@@ -141,6 +216,8 @@ impl DocumentPanel {
             editor: None,
             preview,
             mention: MentionState::default(),
+            mention_target: None,
+            caret_bounds: None,
             reference_details,
             document: None,
             mode: DocumentViewMode::RichText,
@@ -253,12 +330,23 @@ impl DocumentPanel {
                 _ => {}
             },
         ));
+        let caret_bounds = editor.read(cx).tracked_caret_bounds();
+        let panel = cx.weak_entity();
+        caret_bounds.on_change(move |cx| {
+            if let Some(panel) = panel.upgrade()
+                && panel.read(cx).mention.is_active()
+            {
+                cx.notify(panel.entity_id());
+            }
+        });
+        self.caret_bounds = Some(caret_bounds);
         self.editor = Some(editor);
         self.saved_text = document.text().clone();
         self.path = document.path().clone();
         self.document = Some(document);
         self.conflict = false;
         self.mention.clear();
+        self.mention_target = None;
         self.close_reference_details(cx);
         self.apply_mode(window, cx);
         self.refresh_references(cx);
@@ -460,39 +548,48 @@ impl DocumentPanel {
         });
     }
 
+    fn clear_mention(&mut self, cx: &mut Context<Self>) {
+        self.mention.clear();
+        self.mention_target = None;
+        cx.notify();
+    }
+
     fn refresh_mention(&mut self, cx: &mut Context<Self>) {
         let Some(editor) = self.editor.clone() else {
-            self.mention.clear();
-            cx.notify();
+            self.clear_mention(cx);
             return;
         };
-        if self.mode == DocumentViewMode::Preview {
-            self.mention.clear();
-            cx.notify();
+        let (composing, caret) = {
+            let editor = editor.read(cx);
+            (editor.is_composing(), editor.caret_source())
+        };
+        if self.mode == DocumentViewMode::Preview || composing {
+            self.clear_mention(cx);
             return;
         }
-        let Some(caret) = editor.read(cx).caret_source() else {
-            self.mention.clear();
-            cx.notify();
+        let Some(caret) = caret else {
+            self.clear_mention(cx);
             return;
         };
         if caret.in_code() {
-            self.mention.clear();
-            cx.notify();
+            self.clear_mention(cx);
             return;
         }
         let Some(snapshot) = self.app_state.read(cx).semantic_snapshot().cloned() else {
-            self.mention.clear();
-            cx.notify();
+            self.clear_mention(cx);
             return;
         };
         let result = completion(snapshot.core(), caret.text(), caret.offset());
         if result.candidates().is_empty() {
-            self.mention.clear();
-        } else {
-            self.mention
-                .refresh(result.candidates().to_vec(), result.range().clone());
+            self.clear_mention(cx);
+            return;
         }
+        let range = result.range().clone();
+        self.mention_target = Some(
+            editor.update(cx, |editor, _cx| editor.capture_source_range_at_caret(range)),
+        );
+        self.mention
+            .refresh(result.candidates().to_vec(), result.range().clone());
         cx.notify();
     }
 
@@ -505,16 +602,28 @@ impl DocumentPanel {
         let Some(editor) = self.editor.clone() else {
             return;
         };
-        let result = editor.update(cx, |editor, cx| {
-            editor.replace_caret_source_range(
-                acceptance.range().clone(),
-                acceptance.text(),
-                window,
-                cx,
-            )
+        if editor.read(cx).is_composing() {
+            self.clear_mention(cx);
+            return;
+        }
+        let target = self.mention_target;
+        let result = editor.update(cx, |editor, cx| match target {
+            Some(target) => {
+                editor.replace_captured_source_range(target, acceptance.text(), window, cx)
+            }
+            None => editor
+                .replace_caret_source_range(
+                    acceptance.range().clone(),
+                    acceptance.text(),
+                    window,
+                    cx,
+                )
+                .map(|_| true),
         });
-        if let Err(error) = result {
-            logging::warn!(reason = ?error, "mention insertion refused");
+        match result {
+            Ok(true) => editor.update(cx, |editor, cx| editor.focus(window, cx)),
+            Ok(false) => {}
+            Err(error) => logging::warn!(reason = ?error, "mention insertion refused"),
         }
         self.refresh_references(cx);
         self.refresh_mention(cx);
@@ -538,6 +647,13 @@ impl DocumentPanel {
         cx: &mut Context<Self>,
     ) -> bool {
         if !self.mention.is_active() {
+            return false;
+        }
+        if self
+            .editor
+            .as_ref()
+            .is_some_and(|editor| editor.read(cx).is_composing())
+        {
             return false;
         }
         let key = event.keystroke.key.as_str();
@@ -932,7 +1048,12 @@ impl DocumentPanel {
         });
     }
 
-    fn render_toolbar(&self, overflow: &[DocumentToolbarGroup], cx: &mut Context<Self>) -> Div {
+    fn render_toolbar(
+        &self,
+        overflow: &[DocumentToolbarGroup],
+        measured: Entity<MeasuredToolbarWidths>,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let theme = cx.global::<AppTheme>().clone();
         let style = &theme.style;
         let gap = style.space.control_gap;
@@ -980,19 +1101,11 @@ impl DocumentPanel {
                 )
             })
         });
-        let save = action_button("doc-save", self.dirty && loaded, cx)
+        let save_shown = save_visible(self.dirty, loaded, conflict);
+        let save = action_button("doc-save", save_shown, cx)
             .ghost()
+            .when(self.dirty, |button| button.outline())
             .label(t!("doc.action.save"))
-            .when(!loaded, |button| {
-                button.tooltip(SharedString::from(
-                    t!("doc.save.unavailable.loading").into_owned(),
-                ))
-            })
-            .when(loaded && !self.dirty, |button| {
-                button.tooltip(SharedString::from(
-                    t!("doc.save.unavailable.clean").into_owned(),
-                ))
-            })
             .on_click(cx.listener(|panel, _, _, cx| panel.flush_save(cx).detach()));
         let save_copy = action_button("doc-save-copy", loaded, cx)
             .outline()
@@ -1004,35 +1117,53 @@ impl DocumentPanel {
             .label(t!("doc.conflict.overwrite"))
             .on_click(cx.listener(|panel, _, window, cx| panel.confirm_overwrite(window, cx)));
 
-        h_flex()
+        let left = h_flex()
             .items_center()
             .gap(gap)
             .when(!modes_overflow, |row| {
                 row.child(mode_control).child(ToolbarSeparator::new())
             })
-            .when(conflict, |row| row.child(save_copy).child(overwrite))
-            .when(!conflict, |row| row.child(save))
             .when(modes_overflow, |row| row.child(more))
+            .when(!modes_overflow, |row| {
+                row.on_prepaint(width_recorder(measured.clone(), ToolbarWidth::InlineLeft))
+            });
+        let actions = h_flex()
+            .items_center()
+            .gap(gap)
+            .when(conflict, |row| row.child(save_copy).child(overwrite))
+            .when(!conflict && save_shown, |row| row.child(save))
+            .on_prepaint(width_recorder(measured, ToolbarWidth::Actions));
+
+        h_flex()
+            .w_full()
+            .items_center()
+            .justify_between()
+            .gap(gap)
+            .child(left)
+            .child(actions)
     }
 
     fn toolbar(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.global::<AppTheme>().clone();
-        let reading_width = theme.style.layout.reading_width;
+        let gap = theme.style.space.control_gap;
         let measured = window.use_keyed_state(
-            (ElementId::from("document"), "toolbar-width"),
+            (ElementId::from("document"), "toolbar-widths"),
             cx,
-            |_, _| MeasuredToolbarWidth(None),
+            |_, _| MeasuredToolbarWidths::default(),
         );
-        let available = measured.read(cx).0.unwrap_or(reading_width);
-        let overflow = overflowing_groups(available, reading_width);
+        let widths = *measured.read(cx);
+        let overflow = toolbar_overflow(widths.available, widths.inline_left, widths.actions, gap);
         let probe_state = measured.clone();
+        let known_available = widths.available;
         let probe = container_query(move |size, window, cx| {
-            if available != size.width && probe_state.read(cx).0 != Some(size.width) {
+            if known_available != Some(size.width)
+                && probe_state.read(cx).available != Some(size.width)
+            {
                 let width = size.width;
                 window.defer(cx, move |_, cx| {
                     probe_state.update(cx, |state, cx| {
-                        if state.0 != Some(width) {
-                            state.0 = Some(width);
+                        if state.available != Some(width) {
+                            state.available = Some(width);
                             cx.notify();
                         }
                     });
@@ -1055,9 +1186,7 @@ impl DocumentPanel {
             .bg(theme.colors.surface.panel)
             .border_b(theme.style.border.width)
             .border_color(theme.colors.border.subtle)
-            .child(
-                SectionHeader::new(self.file_name()).trailing(self.render_toolbar(&overflow, cx)),
-            )
+            .child(self.render_toolbar(&overflow, measured, cx))
             .child(probe)
     }
 }
@@ -1158,23 +1287,45 @@ impl Render for DocumentPanel {
         };
         let picker = self.mention.is_active().then(|| {
             let panel = cx.weak_entity();
-            MentionPicker::new("doc-mention-picker", &self.mention).on_pick(
+            let picker = MentionPicker::new("doc-mention-picker", &self.mention).on_pick(
                 move |index, window, cx| {
                     if let Some(panel) = panel.upgrade() {
-                        let editor = panel.read(cx).editor.clone();
                         let acceptance = panel.update(cx, |panel, _cx| {
                             panel.mention.select(index);
                             panel.mention.acceptance()
                         });
-                        if let (Some(editor), Some(acceptance)) = (editor, acceptance)
-                            && let Err(error) =
-                                crate::design::apply_mention(&editor, &acceptance, window, cx)
-                        {
-                            logging::warn!(reason = ?error, "mention insertion refused");
+                        if let Some(acceptance) = acceptance {
+                            panel.update(cx, |panel, cx| {
+                                panel.apply_mention(acceptance, window, cx);
+                            });
                         }
                     }
                 },
+            );
+            let fallback = point(
+                style.layout.page_padding_x_compact,
+                toolbar_height(style) + style.layout.editor_padding_y,
+            );
+            let anchor = picker_anchor(self.caret_bounds.as_ref(), fallback);
+            deferred(
+                AttachedOverlay::new(
+                    anchor,
+                    None,
+                    style.space.panel_padding,
+                    style.space.control_gap,
+                )
+                .child(
+                    div()
+                        .id("doc-mention-overlay")
+                        .test_support()
+                        .w(style.layout.popover_width)
+                        .max_w(style.layout.popover_width)
+                        .min_w_0()
+                        .occlude()
+                        .child(picker),
+                ),
             )
+            .into_any_element()
         });
         let conflict_alert =
             InlineAlert::new("doc-conflict", t!("doc.conflict.notice").into_owned())
@@ -1189,11 +1340,9 @@ impl Render for DocumentPanel {
                 );
         let localized_error = self.error.as_ref().map(crate::i18n::localize_error);
         let body = v_flex()
-            .id("doc-body")
             .flex_1()
             .min_h_0()
             .w_full()
-            .px(style.layout.page_padding_x_compact)
             .capture_key_down(cx.listener(|panel, event: &KeyDownEvent, window, cx| {
                 if panel.handle_mention_key(event, window, cx) {
                     cx.stop_propagation();
@@ -1206,11 +1355,15 @@ impl Render for DocumentPanel {
             ))
             .child(
                 v_flex()
+                    .id("doc-body")
                     .flex_1()
                     .min_h_0()
                     .w_full()
                     .max_w(style.layout.reading_width)
                     .mx_auto()
+                    .pt(style.layout.editor_padding_y)
+                    .pb(style.layout.editor_padding_y)
+                    .px(style.layout.page_padding_x_compact)
                     .gap(style.space.section_gap)
                     .when(self.conflict, |column| column.child(conflict_alert))
                     .when_some(localized_error, |column, error| {
@@ -1222,16 +1375,16 @@ impl Render for DocumentPanel {
                                 }),
                         )
                     })
+                    .child(content)
                     .when_some(picker, |column, picker| column.child(picker))
-                    .child(content),
+                    .child(self.reference_details.clone()),
             );
         v_flex()
             .size_full()
             .min_h_0()
-            .bg(colors.surface.canvas)
+            .bg(colors.surface.panel)
             .child(self.toolbar(window, cx))
             .child(body)
-            .child(self.reference_details.clone())
     }
 }
 
@@ -1242,11 +1395,36 @@ impl gpui_kit::EventEmitter<DocumentReferenceJump> for DocumentPanel {}
 #[cfg(test)]
 mod tests {
     use super::{
-        DocumentToolbarGroup, copy_file_name, is_external_link, overflowing_groups,
-        project_relative,
+        AttachedOverlay, DocumentToolbarGroup, ReferenceAnchor, ReferenceBounds,
+        copy_file_name, is_external_link, overflowing_groups, picker_anchor, project_relative,
+        save_visible, toolbar_overflow,
     };
-    use gpui_kit::px;
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{
+        Bounds, Context, IntoElement, ParentElement as _, Render, TestAppContext,
+        TestSupportExt as _, Window, deferred, div, point, px, size,
+    };
     use std::path::Path;
+
+    struct OverlayHost {
+        anchor: ReferenceAnchor,
+    }
+
+    impl Render for OverlayHost {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().child(
+                deferred(
+                    AttachedOverlay::new(self.anchor.clone(), None, px(8.), px(6.)).child(
+                        div()
+                            .id("doc-mention-overlay-probe")
+                            .test_support()
+                            .w(px(200.))
+                            .h(px(120.)),
+                    ),
+                ),
+            )
+        }
+    }
 
     #[test]
     fn only_web_links_open_externally() {
@@ -1280,17 +1458,104 @@ mod tests {
 
     #[test]
     fn narrow_toolbars_move_low_priority_groups_into_the_more_menu() {
-        assert!(overflowing_groups(px(720.), px(720.)).is_empty());
+        assert!(overflowing_groups(px(420.), px(420.)).is_empty());
         assert_eq!(
-            overflowing_groups(px(640.), px(720.)),
+            overflowing_groups(px(400.), px(420.)),
             vec![DocumentToolbarGroup::Modes]
         );
     }
 
     #[test]
     fn the_toolbar_keeps_its_highest_priority_group_inline() {
-        let overflow = overflowing_groups(px(320.), px(720.));
+        let overflow = overflowing_groups(px(320.), px(420.));
         assert!(!overflow.contains(&DocumentToolbarGroup::Actions));
         assert!(overflow.contains(&DocumentToolbarGroup::Modes));
+    }
+
+    #[test]
+    fn save_appears_only_for_dirty_loaded_documents_without_a_conflict() {
+        assert!(save_visible(true, true, false));
+        assert!(!save_visible(false, true, false));
+        assert!(!save_visible(true, false, false));
+        assert!(!save_visible(true, true, true));
+    }
+
+    #[test]
+    fn measured_groups_keep_modes_inline_at_the_central_width() {
+        let gap = px(8.);
+        assert!(toolbar_overflow(Some(px(656.)), Some(px(314.)), Some(px(96.)), gap).is_empty());
+        assert_eq!(
+            toolbar_overflow(Some(px(300.)), Some(px(314.)), Some(px(96.)), gap),
+            vec![DocumentToolbarGroup::Modes]
+        );
+        assert!(toolbar_overflow(None, None, None, gap).is_empty());
+        assert!(toolbar_overflow(Some(px(300.)), None, Some(px(96.)), gap).is_empty());
+    }
+
+    #[test]
+    fn unmeasured_caret_bounds_fall_back_to_the_document_origin() {
+        let fallback = point(px(32.), px(64.));
+        assert_eq!(
+            picker_anchor(None, fallback).bounds(),
+            Some(Bounds::new(fallback, size(px(0.), px(0.))))
+        );
+        let unmeasured = ReferenceBounds::default();
+        assert_eq!(
+            picker_anchor(Some(&unmeasured), fallback),
+            ReferenceAnchor::at(fallback)
+        );
+        let anchor = Bounds::new(point(px(120.), px(200.)), size(px(2.), px(18.)));
+        let measured = ReferenceBounds::fixed(anchor);
+        assert_eq!(
+            picker_anchor(Some(&measured), fallback),
+            ReferenceAnchor::tracking(measured.clone())
+        );
+    }
+
+    #[gpui_kit::test]
+    fn the_mention_overlay_flips_above_and_clamps_inside_the_window(cx: &mut TestAppContext) {
+        let anchor = Bounds::new(point(px(360.), px(260.)), size(px(2.), px(18.)));
+        let (_host, test_cx) = cx.add_window_view(|_, _| OverlayHost {
+            anchor: ReferenceAnchor::tracking(ReferenceBounds::fixed(anchor)),
+        });
+        test_cx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+        test_cx.simulate_resize(size(px(400.), px(300.)));
+        test_cx.run_until_parked();
+        test_cx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+        let bounds = test_cx.update(|window, _| window.find("doc-mention-overlay-probe").bounds());
+        assert!(
+            bounds.bottom() <= px(260.),
+            "{bounds:?} should flip above the caret"
+        );
+        assert!(
+            bounds.left() >= px(8.) && bounds.right() <= px(392.),
+            "{bounds:?} should stay inside the window margins"
+        );
+        assert!(bounds.top() >= px(8.), "{bounds:?} should stay inside the top margin");
+    }
+
+    #[gpui_kit::test]
+    fn the_mention_overlay_clamps_a_fallback_anchor_inside_the_window(cx: &mut TestAppContext) {
+        let (_host, test_cx) = cx.add_window_view(|_, _| OverlayHost {
+            anchor: ReferenceAnchor::at(point(px(390.), px(290.))),
+        });
+        test_cx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+        test_cx.simulate_resize(size(px(400.), px(300.)));
+        test_cx.run_until_parked();
+        test_cx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+        let bounds = test_cx.update(|window, _| window.find("doc-mention-overlay-probe").bounds());
+        assert!(
+            (bounds.left() - px(192.)).abs() <= px(1.)
+                && (bounds.top() - px(172.)).abs() <= px(1.),
+            "{bounds:?} should clamp to the window margins"
+        );
     }
 }

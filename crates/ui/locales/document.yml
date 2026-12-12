@@ -14,12 +14,6 @@ doc.action.save:
 doc.action.more:
   en: 'More actions'
   zh-CN: '更多操作'
-doc.save.unavailable.clean:
-  en: 'No unsaved changes'
-  zh-CN: '没有未保存的修改'
-doc.save.unavailable.loading:
-  en: 'The document is still loading'
-  zh-CN: '文档仍在载入'
 doc.action.insert_asset:
   en: 'Insert asset…'
   zh-CN: '插入素材…'
