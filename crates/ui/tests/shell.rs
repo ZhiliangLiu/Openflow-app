@@ -252,6 +252,117 @@ fn error_reported(
 }
 
 #[gpui_kit::test]
+fn sidebar_search_trigger_keeps_its_field_id_and_platform_shortcut(cx: &mut TestAppContext) {
+    let runtime = start_runtime();
+    let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+    let handle = harness.handle();
+    let project = tempfile::tempdir().expect("project directory");
+    create_project(&handle, &runtime, project.path());
+    runtime
+        .block_on(handle.close_project())
+        .expect("project closed");
+    let (_app_state, _errors, shell, window) = open_shell(cx, &handle, None, None);
+    pump_until(&runtime, window, 200, |window| {
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            window.try_find("sidebar-search").is_some()
+        })
+    });
+    window.update(|window, cx| window.render_frame(cx));
+    let search = window.update(|window, _| window.find("sidebar-search"));
+    assert!(search.visible());
+    assert!(search.label().is_some_and(|label| !label.is_empty()));
+    let shortcut_selector: &'static str = if cfg!(target_os = "macos") {
+        "kbd:⌘K"
+    } else {
+        "kbd:Ctrl+K"
+    };
+    assert!(
+        window.debug_bounds(shortcut_selector).is_some(),
+        "the expanded search trigger shows the platform shortcut"
+    );
+    window.update(|_, cx| shell.update(cx, |shell, cx| shell.set_sidebar_collapsed(true, cx)));
+    window.update(|window, cx| window.render_frame(cx));
+    let collapsed = window.update(|window, _| window.find("sidebar-search"));
+    assert!(collapsed.visible());
+    let shortcut = if cfg!(target_os = "macos") {
+        "⌘K"
+    } else {
+        "Ctrl+K"
+    };
+    assert!(
+        collapsed
+            .description()
+            .is_some_and(|description| description.ends_with(shortcut)),
+        "the collapsed search trigger keeps the shortcut in its tooltip"
+    );
+    assert!(window.debug_bounds(shortcut_selector).is_none());
+    runtime.block_on(harness.shutdown()).expect("test shutdown");
+}
+
+#[gpui_kit::test]
+fn sidebar_footer_workspace_row_separates_from_the_navigation(cx: &mut TestAppContext) {
+    let runtime = start_runtime();
+    let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+    let handle = harness.handle();
+    let project = tempfile::tempdir().expect("project directory");
+    create_project(&handle, &runtime, project.path());
+    runtime
+        .block_on(handle.close_project())
+        .expect("project closed");
+    let (_app_state, _errors, _shell, window) = open_shell(cx, &handle, None, None);
+    pump_until(&runtime, window, 200, |window| {
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            window.try_find("sidebar-workspace-row").is_some()
+        })
+    });
+    window.update(|window, cx| window.render_frame(cx));
+    let search = window.update(|window, _| window.find("sidebar-search").bounds());
+    let row = window.update(|window, _| window.find("sidebar-workspace-row").bounds());
+    let settings = window.update(|window, _| window.find("sidebar-settings").bounds());
+    assert!(row.origin.y > search.bottom());
+    assert!(settings.origin.y >= row.origin.y);
+    runtime.block_on(harness.shutdown()).expect("test shutdown");
+}
+
+#[gpui_kit::test]
+fn welcome_hides_the_sidebar_without_overwriting_the_collapsed_preference(
+    cx: &mut TestAppContext,
+) {
+    let runtime = start_runtime();
+    let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+    let handle = harness.handle();
+    let project = tempfile::tempdir().expect("project directory");
+    create_project(&handle, &runtime, project.path());
+    runtime
+        .block_on(handle.close_project())
+        .expect("project closed");
+    let (_app_state, _errors, shell, window) = open_shell(cx, &handle, None, None);
+    pump_until(&runtime, window, 200, |window| {
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            window.try_find("home-sidebar").is_some()
+        })
+    });
+    window.update(|_, cx| shell.update(cx, |shell, cx| shell.set_sidebar_collapsed(true, cx)));
+    window.update(|window, cx| window.render_frame(cx));
+    assert!(window.update(|_, cx| shell.read(cx).sidebar_collapsed()));
+    window.update(|_, cx| shell.update(cx, |shell, cx| shell.navigate(Route::Welcome, cx)));
+    pump_until(&runtime, window, 200, |window| {
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            window.try_find("welcome-new").is_some()
+        })
+    });
+    window.update(|window, cx| window.render_frame(cx));
+    assert!(window.update(|window, _| window.try_find("home-sidebar").is_none()));
+    assert!(window.update(|window, _| window.try_find("sidebar-search").is_none()));
+    assert!(window.update(|_, cx| shell.read(cx).sidebar_collapsed()));
+    runtime.block_on(harness.shutdown()).expect("test shutdown");
+}
+
+#[gpui_kit::test]
 fn welcome_resume_offers_legacy_migration_once_without_side_effects(cx: &mut TestAppContext) {
     let runtime = start_runtime();
     let harness = runtime.block_on(TestAppHarness::start()).expect("test app");

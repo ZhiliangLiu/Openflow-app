@@ -9,7 +9,8 @@ use gpui_kit::base::{
 };
 use gpui_kit::component::Size as ControlSize;
 use gpui_kit::component::avatar::Avatar;
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::button::Button;
+use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::label::Label;
 use gpui_kit::component::{Icon, Selectable, Sizable};
 use gpui_kit::prelude::FluentBuilder;
@@ -124,13 +125,8 @@ pub enum Route {
 impl Route {
     pub fn shows_home_sidebar(self) -> bool {
         match self {
-            Route::Home
-            | Route::Projects
-            | Route::Assets
-            | Route::Plugins
-            | Route::Previz
-            | Route::Welcome => true,
-            Route::Workspace | Route::Settings(_) => false,
+            Route::Home | Route::Projects | Route::Assets | Route::Plugins | Route::Previz => true,
+            Route::Welcome | Route::Workspace | Route::Settings(_) => false,
         }
     }
 }
@@ -307,6 +303,14 @@ pub fn brand_header(collapsed: bool, window: &Window, cx: &App) -> impl IntoElem
                     .font_weight(FontWeight::SEMIBOLD),
             )
         })
+}
+
+fn search_shortcut_label() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "⌘K"
+    } else {
+        "Ctrl+K"
+    }
 }
 
 pub struct AppShell {
@@ -672,6 +676,9 @@ impl AppShell {
         logging::debug!(from = ?self.route, to = ?route, "route changed");
         self.previous_route = previous_route_after(self.route, self.previous_route);
         self.route = route;
+        if !route.shows_home_sidebar() {
+            self.region = ShellRegion::Main;
+        }
         if self.current_route_view().is_none() {
             let shell = cx.weak_entity();
             let window = self.window;
@@ -1250,6 +1257,15 @@ impl AppShell {
             t!("shell.sidebar.collapse").into_owned()
         };
         let search_label = t!("shell.sidebar.search").into_owned();
+        let theme = cx.global::<AppTheme>().clone();
+        let size = theme.style.default_size;
+        let metrics = theme.style.size_metrics(size);
+        let shortcut = search_shortcut_label();
+        let search_tooltip = if collapsed {
+            format!("{search_label} {shortcut}")
+        } else {
+            search_label.clone()
+        };
         v_flex()
             .w_full()
             .gap_2()
@@ -1280,20 +1296,51 @@ impl AppShell {
             )
             .child(
                 Button::new("sidebar-search")
-                    .ghost()
                     .w_full()
-                    .when(collapsed, |button| button.justify_center())
-                    .icon(Icon::new(concept(Concept::Search)))
-                    .when(!collapsed, |button| button.label(search_label.clone()))
+                    .min_w_0()
+                    .h(metrics.input_height)
+                    .px(theme.style.space.control_padding_x)
+                    .rounded(theme.style.radius.sm)
+                    .bg(theme.colors.surface.sunken)
+                    .border(theme.style.border.width)
+                    .border_color(theme.colors.border.subtle)
+                    .cursor_default()
                     .accessibility_label(search_label.clone())
-                    .tooltip(search_label)
+                    .tooltip(search_tooltip)
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.open_palette(PaletteMode::All, window, cx);
-                    })),
+                    }))
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .min_w_0()
+                            .gap(theme.style.space.control_gap)
+                            .items_center()
+                            .when(collapsed, |row| row.justify_center())
+                            .child(
+                                Icon::new(concept(Concept::Search))
+                                    .with_size(ControlSize::Size(metrics.icon))
+                                    .text_color(theme.colors.text.muted),
+                            )
+                            .when(!collapsed, |row| {
+                                row.child(
+                                    typography(
+                                        div().flex_1().min_w_0().truncate(),
+                                        TypographyRole::Control,
+                                        size,
+                                        cx,
+                                    )
+                                    .text_color(theme.colors.text.muted)
+                                    .child(search_label.clone()),
+                                )
+                                .child(Kbd::label(shortcut))
+                            }),
+                    ),
             )
     }
 
     fn sidebar_footer(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.global::<AppTheme>().clone();
         let collapsed = self.sidebar_collapsed;
         let settings_label = t!("shell.sidebar.settings").into_owned();
         let name = t!("shell.sidebar.local_workspace").into_owned();
@@ -1311,10 +1358,14 @@ impl AppShell {
             .when(!collapsed, |footer| footer.child(self.mini_player.clone()))
             .child(
                 h_flex()
+                    .id("sidebar-workspace-row")
                     .w_full()
                     .gap_2()
                     .items_center()
                     .justify_between()
+                    .border_t(theme.style.border.divider_width.max(theme.style.border.width))
+                    .border_color(theme.colors.border.subtle)
+                    .pt(theme.style.space.panel_padding)
                     .when(collapsed, |row| row.flex_col().justify_center())
                     .child(
                         h_flex()
@@ -1341,7 +1392,8 @@ impl AppShell {
                             settings_label,
                         )
                         .on_click(cx.listener(|this, _, _, cx| this.open_settings(cx))),
-                    ),
+                    )
+                    .test_support(),
             )
     }
 
@@ -1617,6 +1669,7 @@ mod tests {
     use super::{
         AppShell, Route, RouteTransitionDirection, SettingsSection, ShellRegion, adjacent_region,
         back_target, previous_route_after, resolved_mode, route_transition_direction,
+        search_shortcut_label,
     };
     use crate::state::{AppState, ErrorCenter, UiPreferences};
 
@@ -1627,6 +1680,9 @@ mod tests {
         for (from, to, expected) in [
             (Route::Projects, Route::Assets, Sibling),
             (Route::Home, Route::Workspace, Forward),
+            (Route::Home, Route::Welcome, Forward),
+            (Route::Welcome, Route::Home, Backward),
+            (Route::Welcome, Route::Workspace, Sibling),
             (Route::Plugins, settings, Forward),
             (Route::Workspace, Route::Projects, Backward),
             (settings, Route::Home, Backward),
@@ -1666,7 +1722,7 @@ mod tests {
             Root::new(view, window, cx)
         });
         let shell = shell.expect("shell view");
-        window.update(|_, cx| {
+        window.update(|window, cx| {
             shell.update(cx, |shell, cx| {
                 assert_eq!(shell.route_generation, 0);
                 let initial = shell.current_route();
@@ -1679,6 +1735,14 @@ mod tests {
                 shell.navigate(Route::Settings(SettingsSection::General), cx);
                 assert_eq!(shell.route_generation, 2);
                 assert_eq!(shell.route_transition, RouteTransitionDirection::Forward);
+                shell.navigate(Route::Home, cx);
+                shell.set_region(ShellRegion::Sidebar, cx);
+                shell.navigate(Route::Welcome, cx);
+                assert_eq!(shell.region, ShellRegion::Main);
+                shell.cycle_region(true, window, cx);
+                assert_eq!(shell.region, ShellRegion::Main);
+                shell.cycle_region(false, window, cx);
+                assert_eq!(shell.region, ShellRegion::Main);
             });
         });
         assert!(runtime.block_on(harness.shutdown()).is_ok());
@@ -1709,10 +1773,50 @@ mod tests {
     }
 
     #[test]
-    fn home_sidebar_is_hidden_in_workspace_and_settings() {
-        assert!(Route::Projects.shows_home_sidebar());
-        assert!(!Route::Workspace.shows_home_sidebar());
-        assert!(!Route::Settings(SettingsSection::About).shows_home_sidebar());
+    fn home_sidebar_visibility_covers_every_route() {
+        for route in [
+            Route::Home,
+            Route::Projects,
+            Route::Assets,
+            Route::Plugins,
+            Route::Previz,
+        ] {
+            assert!(route.shows_home_sidebar(), "{route:?}");
+        }
+        for route in std::iter::once(Route::Welcome)
+            .chain(std::iter::once(Route::Workspace))
+            .chain(SettingsSection::ALL.into_iter().map(Route::Settings))
+        {
+            assert!(!route.shows_home_sidebar(), "{route:?}");
+        }
+    }
+
+    #[test]
+    fn search_shortcut_label_matches_the_platform() {
+        let expected = if cfg!(target_os = "macos") {
+            "⌘K"
+        } else {
+            "Ctrl+K"
+        };
+        assert_eq!(search_shortcut_label(), expected);
+    }
+
+    #[test]
+    fn welcome_region_navigation_stays_in_the_main_area() {
+        let has_sidebar = Route::Welcome.shows_home_sidebar();
+        assert!(!has_sidebar);
+        assert_eq!(
+            adjacent_region(ShellRegion::Sidebar, true, has_sidebar),
+            ShellRegion::Main
+        );
+        assert_eq!(
+            adjacent_region(ShellRegion::Main, true, has_sidebar),
+            ShellRegion::Main
+        );
+        assert_eq!(
+            adjacent_region(ShellRegion::Main, false, has_sidebar),
+            ShellRegion::Main
+        );
     }
 
     #[test]
