@@ -1322,7 +1322,7 @@ mod tests {
             )
             .await
             .expect_err("stale version");
-        assert!(matches!(error, ToolError::Failed(message) if message.contains("已被修改")));
+        assert!(matches!(error, ToolError::Failed(message) if message.contains("已被其他会话或外部编辑修改")));
 
         let mut current = arguments;
         current["content"] = Value::String("updated body".to_owned());
