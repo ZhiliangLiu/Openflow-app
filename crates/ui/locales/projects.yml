@@ -203,6 +203,9 @@ projects.new.creating:
 projects.new.picker_error:
   en: 'The folder picker couldn’t open. Try again.'
   zh-CN: '无法打开文件夹选择器，请重试。'
+projects.rename.invalid_name:
+  en: 'Use a single-line name without control characters.'
+  zh-CN: '请输入单行名称，且不要使用控制字符。'
 projects.rename.name:
   en: 'Project name'
   zh-CN: '项目名称'

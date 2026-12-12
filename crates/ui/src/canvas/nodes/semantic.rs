@@ -14,7 +14,7 @@ use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::input::{Redo, Undo};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::menu::PopupMenu;
-use gpui_kit::component::{Icon, Sizable, Size};
+use gpui_kit::component::{Icon, Sizable, Size, WindowExt as _};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use node_graph::{
@@ -28,6 +28,9 @@ use theme::{AppTheme, Category, Elevation, TypographyRole};
 
 use crate::canvas::candidate_strip::CandidateStrip;
 use crate::canvas::run_bar::RunBar;
+use crate::design::dialog::{
+    AppDialog, AppDialogWindowExt as _, DialogActions, DialogSize, DialogVariant,
+};
 use crate::design::icons::{Concept, concept};
 use crate::design::media::cache::{
     DecodeTier, ThumbnailCache, ThumbnailPresentation, ThumbnailRequest,
@@ -36,8 +39,9 @@ use crate::design::media::frame::{MediaFit, MediaFrame, MediaItem, MediaSource};
 use crate::design::media::viewer::{ViewerOpenResult, ViewerOrigin, visible_origin};
 use crate::design::toast::Toast;
 use crate::design::{
-    AppMenu, AppMenuItem, EmptyState, EmptyStateVariant, FloatingToolbar, IconButton,
-    RollingNumber, StatusDot, StatusTone, Surface, SurfaceVariant, action_button, typography,
+    AppMenu, AppMenuItem, EmptyState, EmptyStateVariant, FloatingToolbar, HoldToConfirmButton,
+    IconButton, RollingNumber, StatusDot, StatusTone, Surface, SurfaceVariant, action_button,
+    typography,
 };
 use crate::state::{AppState, AppStateEvent, ErrorCenter};
 use crate::workspace::semantic_library::{SemanticLibraryDrag, is_image_path};
@@ -2397,26 +2401,97 @@ impl SemanticCanvasPanel {
         self.mount_at(addresses, None, cx);
     }
 
-    fn delete_selection(&mut self, cx: &mut Context<Self>) {
+    fn delete_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let nodes: Vec<NodeId> = self
             .selection
             .nodes()
             .iter()
             .filter_map(|id| NodeId::parse(id.as_str()).ok())
             .collect();
-        if nodes.is_empty() {
-            return;
+        match nodes.len() {
+            0 => return,
+            1 => {
+                self.unmount_nodes(nodes, window, cx);
+                return;
+            }
+            _ => {}
         }
+        let names = nodes
+            .iter()
+            .map(|id| {
+                self.projection.card(id).map_or_else(
+                    || id.as_str().to_owned().into(),
+                    |card| card.title().clone(),
+                )
+            })
+            .collect::<Vec<_>>();
+        let count = crate::format::integer(nodes.len() as i64);
+        let panel = cx.weak_entity();
+        let handle = self.app_state.read(cx).handle().clone();
+        let epoch = handle.project_epoch().ok();
+        window.open_app_dialog(cx, move |_, cx| {
+            let confirm = panel.clone();
+            let nodes = nodes.clone();
+            let handle = handle.clone();
+            let epoch = epoch.clone();
+            let hold = HoldToConfirmButton::new(
+                "canvas-unmount-selection-hold",
+                t!("canvas.semantic.unmount.hold", count = count.clone()),
+            )
+            .on_confirm(move |window, cx| {
+                window.close_dialog(cx);
+                if let Some(panel) = confirm.upgrade()
+                    && handle.project_epoch().ok() == epoch
+                {
+                    panel.update(cx, |panel, cx| {
+                        panel.unmount_nodes(nodes.clone(), window, cx)
+                    });
+                }
+            });
+            AppDialog::new("canvas-unmount-selection")
+                .variant(DialogVariant::Destructive)
+                .size(DialogSize::Small)
+                .title(t!("canvas.semantic.unmount.title", count = count.clone()))
+                .actions(DialogActions::new().cancel(t!("shell.action.cancel")))
+                .child(
+                    v_flex()
+                        .max_h(cx.global::<AppTheme>().style.space.panel_padding * 8.)
+                        .overflow_y_scroll()
+                        .children(names.iter().cloned().map(|name| div().child(name))),
+                )
+                .child(hold)
+        });
+    }
+
+    fn unmount_nodes(&mut self, nodes: Vec<NodeId>, window: &mut Window, cx: &mut Context<Self>) {
         let actions = self.actions(cx);
-        cx.spawn(async move |this, cx| {
+        let count = nodes.len();
+        cx.spawn_in(window, async move |this, cx| {
             let result = actions.unmount(&nodes).await;
             if let Some(this) = this.upgrade() {
-                this.update(cx, |panel, cx| match result {
-                    Ok(()) => panel.reload(cx),
+                if let Err(error) = this.update_in(cx, |panel, window, cx| match result {
+                    Ok(()) => {
+                        panel.reload(cx);
+                        if count > 1 {
+                            let panel = cx.weak_entity();
+                            Toast::success(t!(
+                                "canvas.semantic.unmount.done",
+                                count = crate::format::integer(count as i64)
+                            ))
+                            .action(t!("shell.action.undo"), move |_, cx| {
+                                if let Some(panel) = panel.upgrade() {
+                                    panel.update(cx, |panel, cx| panel.undo(cx));
+                                }
+                            })
+                            .push(window, cx);
+                        }
+                    }
                     Err(error) => {
                         ErrorCenter::report("canvas.semantic.unmount", error, cx);
                     }
-                });
+                }) {
+                    logging::debug!(reason = ?error, "canvas window released before unmount completed");
+                }
             }
         })
         .detach();
@@ -3008,8 +3083,8 @@ impl SemanticCanvasPanel {
             .on_action(cx.listener(|this, _: &SemanticCanvasPaste, _, cx| {
                 this.paste(cx);
             }))
-            .on_action(cx.listener(|this, _: &SemanticCanvasDelete, _, cx| {
-                this.delete_selection(cx);
+            .on_action(cx.listener(|this, _: &SemanticCanvasDelete, window, cx| {
+                this.delete_selection(window, cx);
             }))
             .drag_over::<SemanticLibraryDrag>(|style, _, _, cx| drop_highlight(style, cx))
             .drag_over::<ExternalPaths>(|style, paths, _, cx| {
@@ -3624,9 +3699,9 @@ fn node_menu(
             );
     }
     menu = menu.item(
-        AppMenuItem::new(t!("canvas.semantic.node_menu.delete")).on_select(move |_, _, cx| {
+        AppMenuItem::new(t!("canvas.semantic.node_menu.delete")).on_select(move |_, window, cx| {
             if let Some(panel) = delete_panel.upgrade() {
-                panel.update(cx, |panel, cx| panel.delete_selection(cx));
+                panel.update(cx, |panel, cx| panel.delete_selection(window, cx));
             }
         }),
     );

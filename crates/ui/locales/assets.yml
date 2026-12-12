@@ -195,6 +195,9 @@ assets.delete.bulk_body:
 assets.delete.hold:
   en: 'Hold to delete %{count} assets'
   zh-CN: '按住以删除 %{count} 个素材'
+assets.delete.hold_one:
+  en: 'Hold to delete this asset'
+  zh-CN: '按住以删除此素材'
 assets.delete.success:
   en: 'Deleted %{count} assets'
   zh-CN: '已删除 %{count} 个素材'

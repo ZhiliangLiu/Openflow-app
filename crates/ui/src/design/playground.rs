@@ -660,6 +660,7 @@ struct PlaygroundProps {
     hold_with_icon: bool,
     search_clearable: bool,
     field_invalid: bool,
+    field_rejection_generation: u64,
     field_required: bool,
     field_description: bool,
     form_collapsible: bool,
@@ -752,6 +753,7 @@ impl Default for PlaygroundProps {
             hold_with_icon: true,
             search_clearable: true,
             field_invalid: false,
+            field_rejection_generation: 0,
             field_required: true,
             field_description: true,
             form_collapsible: false,
@@ -1631,7 +1633,9 @@ impl ComponentGalleryView {
                     .into_any_element()
             }
             StoryId::Forms => {
-                let mut field = Field::new("Workspace name");
+                let mut field = Field::new("Workspace name")
+                    .id("demo-rejection-field")
+                    .rejection_generation(p.field_rejection_generation);
                 if p.field_required {
                     field = field.required();
                 }
@@ -1683,7 +1687,13 @@ impl ComponentGalleryView {
                             .primary(
                                 action_button("demo-form-save", !p.disabled, cx)
                                     .primary()
-                                    .label("Save changes"),
+                                    .label("Save changes")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.props.field_invalid = true;
+                                        this.props.field_rejection_generation =
+                                            this.props.field_rejection_generation.saturating_add(1);
+                                        cx.notify();
+                                    })),
                             ),
                     )
                     .into_any_element()

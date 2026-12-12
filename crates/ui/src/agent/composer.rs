@@ -22,6 +22,7 @@ use crate::design::{
     typography,
 };
 use crate::format;
+use crate::motion::{self, MotionChannel, MotionDuration, MotionEasing};
 use crate::workspace::semantic_library::SemanticLibraryDrag;
 
 pub const COMPOSER_MIN_ROWS: usize = 1;
@@ -293,6 +294,7 @@ pub struct Composer {
     models: Vec<ComposerModel>,
     selected_model: Option<usize>,
     context_usage: Option<app::ContextUsage>,
+    input_height: Option<Pixels>,
     _input_subscription: Option<Subscription>,
 }
 
@@ -343,6 +345,7 @@ impl Composer {
             models: Vec::new(),
             selected_model: None,
             context_usage: None,
+            input_height: None,
             _input_subscription: input_subscription,
         }
     }
@@ -1171,6 +1174,22 @@ impl Render for Composer {
             .as_ref()
             .is_some_and(|input| input.read(cx).focus_handle(cx).is_focused(window));
         let empty = self.text(cx).is_empty();
+        let minimum_height = theme.style.size_metrics(Size::Medium).input_height;
+        let height = self.input_height.map(|measured| {
+            motion::transition(
+                ElementId::from(("agent-composer-height", cx.entity_id())),
+                measured,
+                if window.is_window_active() {
+                    MotionDuration::Emphasis
+                } else {
+                    MotionDuration::Instant
+                },
+                MotionEasing::Move,
+                MotionChannel::Spatial,
+                window,
+                cx,
+            )
+        });
         let composer_border = if focused {
             colors.border.focus
         } else {
@@ -1189,6 +1208,8 @@ impl Render for Composer {
             )
         });
         let pending_mentions = self.render_pending_mentions(cx);
+        let measured = self.input_height;
+        let composer = cx.weak_entity();
         v_flex()
             .id("agent-composer")
             .w_full()
@@ -1212,7 +1233,9 @@ impl Render for Composer {
                 v_flex()
                     .relative()
                     .w_full()
-                    .min_h(theme.style.size_metrics(Size::Medium).input_height)
+                    .min_h(minimum_height)
+                    .when_some(height, |frame, height| frame.h(height))
+                    .overflow_hidden()
                     .rounded(theme.style.radius.md)
                     .bg(colors.surface.sunken)
                     .border(theme.style.border.width)
@@ -1241,7 +1264,26 @@ impl Render for Composer {
                                 ),
                         )
                     })
-                    .when_some(self.input.clone(), |composer, input| composer.child(input)),
+                    .when_some(self.input.clone(), |frame, input| {
+                        frame.child(div().flex_shrink_0().child(input))
+                    })
+                    .on_children_prepainted(move |children, window, cx| {
+                        let Some(height) = children.last().map(|child| child.size.height) else {
+                            return;
+                        };
+                        if measured == Some(height) || height <= Pixels::ZERO {
+                            return;
+                        }
+                        let composer = composer.clone();
+                        window.defer(cx, move |_, cx| {
+                            if let Some(composer) = composer.upgrade() {
+                                composer.update(cx, |composer, cx| {
+                                    composer.input_height = Some(height);
+                                    cx.notify();
+                                });
+                            }
+                        });
+                    }),
             )
             .when_some(picker, |column, picker| column.child(picker))
             .child(

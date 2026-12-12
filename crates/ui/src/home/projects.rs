@@ -401,6 +401,10 @@ fn rename_save_enabled(name: &str, original: &str, submitting: bool) -> bool {
     !submitting && !trimmed.is_empty() && trimmed != original.trim()
 }
 
+fn rename_has_invalid_characters(name: &str) -> bool {
+    name.chars().any(char::is_control)
+}
+
 impl ProjectsView {
     pub fn new(
         app_state: Entity<AppState>,
@@ -938,6 +942,8 @@ impl ProjectsView {
         let rename = cx.new(|_| RenameState {
             input,
             error: None,
+            rejection_generation: 0,
+            invalid_name: false,
             submitting: false,
             _input_subscription: Some(input_subscription),
         });
@@ -986,7 +992,18 @@ impl ProjectsView {
                         if !allowed {
                             return false;
                         }
+                        if rename_has_invalid_characters(&name) {
+                            rename.update(cx, |state, cx| {
+                                state.invalid_name = true;
+                                state.error = None;
+                                state.rejection_generation =
+                                    state.rejection_generation.saturating_add(1);
+                                cx.notify();
+                            });
+                            return false;
+                        }
                         rename.update(cx, |state, cx| {
+                            state.invalid_name = false;
                             state.submitting = true;
                             window.refresh();
                             cx.notify();
@@ -1633,24 +1650,37 @@ struct RenameState {
     input: Entity<InputState>,
     error: Option<app::AppError>,
     submitting: bool,
+    invalid_name: bool,
+    rejection_generation: u64,
     _input_subscription: Option<Subscription>,
 }
 
 impl Render for RenameState {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.global::<AppTheme>();
         let size = theme.style.default_size;
         let error = self
             .error
             .as_ref()
             .map(|error| SharedString::from(crate::i18n::localize_error(error).message));
+        let invalid_name = t!("projects.rename.invalid_name").into_owned();
         v_flex()
             .w_full()
             .min_w_0()
             .gap(theme.style.space.control_gap)
             .child(
                 Field::new(t!("projects.rename.name"))
-                    .child(Input::new(&self.input).with_size(size)),
+                    .id("project-rename-name")
+                    .rejection_generation(self.rejection_generation)
+                    .error(self.invalid_name.then(|| invalid_name.clone().into()))
+                    .child(crate::design::input_style(
+                        Input::new(&self.input).aria_label(t!("projects.rename.name").into_owned()),
+                        size,
+                        !self.submitting,
+                        self.input.read(cx).focus_handle(cx).is_focused(window),
+                        self.invalid_name,
+                        cx,
+                    )),
             )
             .when_some(error, |body, error| {
                 body.child(InlineAlert::new("rename-error", error).tone(StatusTone::Danger))
@@ -2567,7 +2597,8 @@ mod tests {
     use super::{
         FeatureConditions, GridEntry, ProjectFilter, ProjectSort, ProjectsView, RenameState,
         arranged_project_indices, feature_active, feature_groups, grid_entries,
-        project_card_surface, rename_stem_selection, virtual_rows, visible_project_indices,
+        project_card_surface, rename_has_invalid_characters, rename_stem_selection, virtual_rows,
+        visible_project_indices,
     };
     use crate::design::action_button;
     use crate::design::menu_item;
@@ -2879,6 +2910,8 @@ mod tests {
                 input,
                 error: None,
                 submitting: false,
+                invalid_name: false,
+                rejection_generation: 0,
                 _input_subscription: None,
             }
         });
@@ -2894,6 +2927,13 @@ mod tests {
             assert!(state.error.is_some());
             assert!(window.try_find("rename-error").is_some());
         });
+    }
+
+    #[test]
+    fn rename_rejects_control_characters() {
+        assert!(!rename_has_invalid_characters("My project"));
+        assert!(rename_has_invalid_characters("My\nproject"));
+        assert!(rename_has_invalid_characters("My\u{7}project"));
     }
 
     #[test]

@@ -218,6 +218,9 @@ models.text.err_reasoning:
 models.text.err_id_empty:
   en: 'Provider ID and display name are required.'
   zh-CN: '供应商 ID 与显示名称不能为空。'
+models.text.api_key_invalid:
+  en: 'The API key contains characters that are invalid in an HTTP header.'
+  zh-CN: 'API 密钥包含 HTTP 标头不支持的字符。'
 models.text.api_key_keep:
   en: 'Leave empty to keep the stored key.'
   zh-CN: '留空则保留已保存的密钥。'
