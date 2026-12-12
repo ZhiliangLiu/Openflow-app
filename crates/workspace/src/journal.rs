@@ -687,6 +687,46 @@ impl Workspace {
         .await
     }
 
+    pub async fn pending_recovery(
+        &self,
+        cancel: &CancellationToken,
+    ) -> Result<bool, WorkspaceError> {
+        if cancel.is_cancelled() {
+            return Err(WorkspaceError::Cancelled);
+        }
+        let queue = journal_queue(self.root().identity());
+        let _queue = tokio::select! {
+            queue = queue.lock() => queue,
+            _ = cancel.cancelled() => return Err(WorkspaceError::Cancelled),
+        };
+        let workspace = self.clone();
+        let cancel = cancel.clone();
+        blocking("inspect project journal", move || {
+            if cancel.is_cancelled() {
+                return Err(WorkspaceError::Cancelled);
+            }
+            let journal = match workspace.resolve_directory(&journal_directory()?) {
+                Ok(journal) => journal,
+                Err(WorkspaceError::NotFound) => return Ok(false),
+                Err(error) => return Err(error),
+            };
+            has_committed_record(&journal)
+        })
+        .await
+    }
+
+    pub(crate) fn ensure_no_committed_record(&self) -> Result<(), WorkspaceError> {
+        let journal = match self.resolve_directory(&journal_directory()?) {
+            Ok(journal) => journal,
+            Err(WorkspaceError::NotFound) => return Ok(()),
+            Err(error) => return Err(error),
+        };
+        if has_committed_record(&journal)? {
+            return Err(WorkspaceError::RecoveryRequired);
+        }
+        Ok(())
+    }
+
     pub async fn recover_project(
         &self,
         cancel: &CancellationToken,
@@ -828,6 +868,14 @@ impl Workspace {
         path_refs.push(&journal_path);
         let _structural = self.lock_structure(&path_refs)?;
         let journal = self.resolve_directory(&journal_path)?;
+        if has_committed_record(&journal)? {
+            logging::warn!(
+                state = "degraded",
+                count = 1_u64,
+                "project batch publication blocked by unrecovered journal"
+            );
+            return Err(WorkspaceError::RecoveryRequired);
+        }
         let prepared = self.prepare_batch(&journal, &batch, fault, cancel)?;
         if cancel.is_cancelled() {
             remove_record(&journal, &prepared.intent.transaction_id);
@@ -838,9 +886,18 @@ impl Workspace {
         if fault == Some(JournalFault::Commit) {
             return Err(injected_fault());
         }
-        write_record_file(&record, "commit", COMMIT_MARKER)?;
-        record.sync()?;
-        journal.sync()?;
+        write_record_file(&record, "commit", COMMIT_MARKER).map_err(|error| {
+            if matches!(record_is_committed(&record), Ok(false)) {
+                return error;
+            }
+            journal_recovery_error(&error)
+        })?;
+        record
+            .sync()
+            .map_err(|error| journal_recovery_error(&error))?;
+        journal
+            .sync()
+            .map_err(|error| journal_recovery_error(&error))?;
         let parents = match self.apply_record(&record, &prepared.intent, fault) {
             Ok(parents) => parents,
             Err(ApplyFailure::Conflict(_)) => {
@@ -849,17 +906,21 @@ impl Workspace {
                     count = 1_u64,
                     "project batch publication needs journal recovery"
                 );
-                return Err(WorkspaceError::Conflict);
+                return Err(WorkspaceError::RecoveryRequired);
             }
-            Err(ApplyFailure::Failed(error)) => return Err(error),
+            Err(ApplyFailure::Failed(error)) => {
+                return Err(journal_recovery_error(&error));
+            }
         };
         if fault == Some(JournalFault::DirectorySync) {
-            return Err(injected_fault());
+            return Err(WorkspaceError::RecoveryRequired);
         }
-        sync_directories(&parents)?;
-        journal.sync()?;
+        sync_directories(&parents).map_err(|error| journal_recovery_error(&error))?;
+        journal
+            .sync()
+            .map_err(|error| journal_recovery_error(&error))?;
         if fault == Some(JournalFault::Cleanup) {
-            return Err(injected_fault());
+            return Err(WorkspaceError::RecoveryRequired);
         }
         remove_record(&journal, &prepared.intent.transaction_id);
         let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
@@ -1468,6 +1529,16 @@ fn injected_fault() -> WorkspaceError {
     )
 }
 
+fn journal_recovery_error(error: &WorkspaceError) -> WorkspaceError {
+    logging::warn!(
+        state = "degraded",
+        count = 1_u64,
+        "error.code" = %error.code(),
+        "project batch publication needs journal recovery"
+    );
+    WorkspaceError::RecoveryRequired
+}
+
 fn revision_conflict(transaction_id: &str, path: &WorkspacePath) -> ApplyFailure {
     ApplyFailure::Conflict(RecoveryConflict::Revision {
         transaction_id: transaction_id.to_owned(),
@@ -1502,6 +1573,36 @@ fn write_partial_file(
         .map_err(|error| WorkspaceError::io("write journal file", None, error));
     drop(file);
     written
+}
+
+fn has_committed_record(journal: &DirectoryHandle) -> Result<bool, WorkspaceError> {
+    for entry in journal.entries()? {
+        let entry = entry.map_err(|error| WorkspaceError::io("list journal", None, error))?;
+        let file_type = entry
+            .file_type()
+            .map_err(|error| WorkspaceError::io("read journal entry", None, error))?;
+        if !file_type.is_dir() {
+            continue;
+        }
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        if !is_record_name(&name) {
+            continue;
+        }
+        let record = match journal.open_dir(&name) {
+            Ok(record) => record,
+            Err(WorkspaceError::NotFound) => continue,
+            Err(error) => return Err(error),
+        };
+        match record_is_committed(&record) {
+            Ok(true) => return Ok(true),
+            Ok(false) => {}
+            Err(WorkspaceError::Symlink | WorkspaceError::UnsupportedEntry) => return Ok(true),
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(false)
 }
 
 fn record_is_committed(record: &DirectoryHandle) -> Result<bool, WorkspaceError> {

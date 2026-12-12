@@ -49,6 +49,12 @@ impl AppHandle {
         self.freeze_project();
         let previous_id = self.state().project.as_ref().map(|project| project.id);
         let runtime_id = self.state().id();
+        let weak = Arc::downgrade(&self.0);
+        let watcher = workspace.watch().await;
+        let watcher_failure = match &watcher {
+            Ok(_) => None,
+            Err(error) => Some(super::watcher::watcher_error(Some(error.code()))),
+        };
         let result: Result<(ProjectSummary, crate::semantic::SemanticOpen), AppError> = async {
             self.settle_project_operations().await?;
             if previous_id.is_some() {
@@ -78,18 +84,12 @@ impl AppHandle {
                 return Err(error);
             }
         };
-        if previous_id.is_some() {
-            self.close_history_hooks().await;
-        }
         if let Some(previous_id) = previous_id {
-            self.close_all_for_project(previous_id).await;
-            self.cancel_all_for_project(previous_id);
             self.invalidate_project_interactions(previous_id);
             self.0.agent.on_project_closed(previous_id).await;
             self.0.media.on_project_closed(previous_id).await;
         }
         let case_insensitive_root = super::project_checks::case_insensitive_root(root.path());
-        let watcher = workspace.watch().await;
         let warnings = semantic_open.warnings;
         let recovered_tasks = semantic_open.recovered_tasks;
         let semantic = semantic_open.project;
@@ -97,17 +97,6 @@ impl AppHandle {
             let mut state = self.state();
             state.clear_watcher_failure();
             let id = runtime_id;
-            let weak = Arc::downgrade(&self.0);
-            let (watcher, watcher_failure) = match watcher {
-                Ok(watcher) => (
-                    Some(
-                        tokio::spawn(super::watcher::watch_project(weak, id, watcher))
-                            .abort_handle(),
-                    ),
-                    None,
-                ),
-                Err(error) => (None, Some(super::watcher::watcher_error(Some(error)))),
-            };
             let previous = state.project.replace(Project {
                 id,
                 root,
@@ -116,7 +105,7 @@ impl AppHandle {
                 summary: summary.clone(),
                 documents: HashMap::new(),
                 semantic: semantic.clone(),
-                watcher,
+                watcher: None,
                 watch_revision: 0,
                 file_ops: Arc::new(Mutex::new(())),
                 _lease: lease,
@@ -167,6 +156,29 @@ impl AppHandle {
                 );
             }
             drop(previous);
+        }
+        if let Ok(mut watcher) = watcher {
+            let pending = watcher.drain_pending();
+            let handle = tokio::spawn(super::watcher::watch_project(weak, runtime_id, watcher))
+                .abort_handle();
+            {
+                let mut state = self.state();
+                if let Some(project) = state
+                    .project
+                    .as_mut()
+                    .filter(|project| project.id == runtime_id)
+                {
+                    project.watcher = Some(handle);
+                }
+            }
+            for change in pending {
+                if let Err(error) = self.semantic_watch(&change).await {
+                    logging::warn!(
+                        error.code = %error.code(),
+                        "initial semantic snapshot watch refresh failed"
+                    );
+                }
+            }
         }
         logging::info!("project opened");
         Ok(summary)

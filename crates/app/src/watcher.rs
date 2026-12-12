@@ -51,10 +51,10 @@ pub(super) async fn watch_project(
     }
 }
 
-pub(super) fn watcher_error(cause: Option<WorkspaceError>) -> AppError {
+pub(super) fn watcher_error(cause: Option<ErrorCode>) -> AppError {
     let mut error = AppError::builder(ErrorCode::from_static("app.workspace_watcher_unavailable"));
     if let Some(cause) = cause {
-        error = error.cause(cause.code());
+        error = error.cause(cause);
     }
     error.build()
 }

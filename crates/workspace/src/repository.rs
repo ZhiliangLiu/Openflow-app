@@ -70,6 +70,7 @@ const INITIAL_MESSAGE: &str = "Initialize project";
 const APPLICATION_AUTHOR_NAME: &str = "Openflow";
 const APPLICATION_AUTHOR_EMAIL: &str = "openflow@localhost";
 const MAX_TEXT_BYTES: usize = 2 * 1024 * 1024;
+const CHECKPOINT_MARKER_VERSION: u64 = 1;
 const HISTORY_DEFAULT_LIMIT: usize = 50;
 const HISTORY_MAX_LIMIT: usize = 200;
 const MANAGED_DIRECTORIES: [&str; 7] = [
@@ -801,7 +802,12 @@ impl Workspace {
             None => BTreeMap::new(),
         };
         validate_author(&author)?;
-        ensure_index_is_clean(&repository, self.root().path(), &previous_entries)?;
+        ensure_index_is_clean(
+            &repository,
+            self.root().path(),
+            &previous_entries,
+            previous_tree.as_ref(),
+        )?;
         let flat = write_blobs(&repository, &changes.files)?;
         let (tree, file_count) = write_tree(
             &repository,
@@ -812,7 +818,13 @@ impl Workspace {
         if previous_tree == Some(tree) {
             return Ok(None);
         }
-        mark_checkpoint(&repository)?;
+        let mut marker = CheckpointMarker {
+            head_before: current_head.as_ref().map(|head| head.0.clone()),
+            head_after: None,
+            tree: tree.to_string(),
+            index_before: index_digest(&repository)?,
+        };
+        mark_checkpoint(&repository, &marker)?;
         let commit = match commit_tree(&repository, tree, current_head.as_ref(), &message, &author)
         {
             Ok(commit) => commit,
@@ -827,6 +839,14 @@ impl Workspace {
                 return Err(error);
             }
         };
+        marker.head_after = Some(commit.0.clone());
+        if let Err(error) = mark_checkpoint(&repository, &marker) {
+            logging::warn!(
+                state = "degraded",
+                "error.code" = %error.code(),
+                "checkpoint marker update failed"
+            );
+        }
         update_index(&repository, self.root().path(), &flat, &changes.removed)?;
         if let Err(error) = clear_checkpoint(&repository) {
             logging::warn!(
@@ -1355,16 +1375,126 @@ fn checkpoint_marker(repository: &gix::Repository) -> std::path::PathBuf {
     repository.git_dir().join("openflow-checkpoint")
 }
 
-fn mark_checkpoint(repository: &gix::Repository) -> Result<(), WorkspaceError> {
+struct CheckpointMarker {
+    head_before: Option<String>,
+    head_after: Option<String>,
+    tree: String,
+    index_before: Option<String>,
+}
+
+enum CheckpointMarkerState {
+    Missing,
+    Valid(CheckpointMarker),
+    Invalid,
+}
+
+impl CheckpointMarker {
+    fn to_value(&self) -> serde_json::Value {
+        serde_json::json!({
+            "version": CHECKPOINT_MARKER_VERSION,
+            "head_before": self.head_before,
+            "head_after": self.head_after,
+            "tree": self.tree,
+            "index_before": self.index_before,
+        })
+    }
+
+    fn from_value(value: &serde_json::Value) -> Option<Self> {
+        let object = value.as_object()?;
+        if object.get("version").and_then(serde_json::Value::as_u64)
+            != Some(CHECKPOINT_MARKER_VERSION)
+        {
+            return None;
+        }
+        let optional_text = |key: &str| match object.get(key) {
+            Some(serde_json::Value::Null) => Some(None),
+            Some(serde_json::Value::String(text)) => Some(Some(text.clone())),
+            Some(_) => None,
+            None => Some(None),
+        };
+        Some(Self {
+            head_before: optional_text("head_before")?,
+            head_after: optional_text("head_after")?,
+            tree: object.get("tree")?.as_str()?.to_owned(),
+            index_before: optional_text("index_before")?,
+        })
+    }
+}
+
+fn read_checkpoint_marker(
+    repository: &gix::Repository,
+) -> Result<CheckpointMarkerState, WorkspaceError> {
     let path = checkpoint_marker(repository);
+    let bytes = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Ok(CheckpointMarkerState::Missing);
+        }
+        Err(error) => {
+            return Err(WorkspaceError::io(
+                "read checkpoint marker",
+                Some(path.as_path()),
+                error,
+            ));
+        }
+    };
+    Ok(match serde_json::from_slice(&bytes) {
+        Ok(value) => match CheckpointMarker::from_value(&value) {
+            Some(marker) => CheckpointMarkerState::Valid(marker),
+            None => CheckpointMarkerState::Invalid,
+        },
+        Err(_) => CheckpointMarkerState::Invalid,
+    })
+}
+
+fn mark_checkpoint(
+    repository: &gix::Repository,
+    marker: &CheckpointMarker,
+) -> Result<(), WorkspaceError> {
+    let path = checkpoint_marker(repository);
+    let bytes = serde_json::to_vec(&marker.to_value()).map_err(|_| {
+        WorkspaceError::io(
+            "serialize checkpoint marker",
+            Some(path.as_path()),
+            io::Error::other("checkpoint marker serialization failed"),
+        )
+    })?;
     let mut file = std::fs::File::create(&path).map_err(|error| {
         WorkspaceError::io("create checkpoint marker", Some(path.as_path()), error)
     })?;
-    file.write_all(b"pending").map_err(|error| {
+    file.write_all(&bytes).map_err(|error| {
         WorkspaceError::io("write checkpoint marker", Some(path.as_path()), error)
     })?;
     file.sync_all()
         .map_err(|error| WorkspaceError::io("sync checkpoint marker", Some(path.as_path()), error))
+}
+
+fn index_digest(repository: &gix::Repository) -> Result<Option<String>, WorkspaceError> {
+    let path = repository.index_path();
+    match std::fs::symlink_metadata(path.as_path()) {
+        Ok(metadata) if metadata.is_file() => {}
+        Ok(_) => return Err(WorkspaceError::UnsupportedEntry),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => {
+            return Err(WorkspaceError::io(
+                "read repository index",
+                Some(path.as_path()),
+                error,
+            ));
+        }
+    }
+    let index = repository.open_index().map_err(repository_error)?;
+    let state: &gix::index::State = &index;
+    let mut hasher = blake3::Hasher::new();
+    for entry in state.entries() {
+        let entry_path: &[u8] = entry.path(state).as_ref();
+        hasher.update(entry_path);
+        hasher.update([0]);
+        hasher.update(entry.mode.bits().to_le_bytes());
+        hasher.update(entry.id.as_slice());
+        hasher.update(entry.stage_raw().to_le_bytes());
+    }
+    Ok(Some(hasher.finalize().to_hex().to_string()))
 }
 
 fn clear_checkpoint(repository: &gix::Repository) -> Result<(), WorkspaceError> {
@@ -1384,6 +1514,7 @@ fn ensure_index_is_clean(
     repository: &gix::Repository,
     root: &Path,
     head: &BTreeMap<Vec<u8>, TreeEntryInfo>,
+    head_tree: Option<&gix::ObjectId>,
 ) -> Result<(), WorkspaceError> {
     let path = repository.index_path();
     let index = match std::fs::symlink_metadata(path.as_path()) {
@@ -1417,7 +1548,10 @@ fn ensure_index_is_clean(
             })
         });
     if stale {
-        if !checkpoint_marker(repository).exists() {
+        let CheckpointMarkerState::Valid(marker) = read_checkpoint_marker(repository)? else {
+            return Err(WorkspaceError::Conflict);
+        };
+        if !marker_describes_committed_head(repository, &marker, head_tree)? {
             return Err(WorkspaceError::Conflict);
         }
         restore_index(repository, root, head)?;
@@ -1426,6 +1560,30 @@ fn ensure_index_is_clean(
         clear_checkpoint(repository)?;
     }
     Ok(())
+}
+
+fn marker_describes_committed_head(
+    repository: &gix::Repository,
+    marker: &CheckpointMarker,
+    head_tree: Option<&gix::ObjectId>,
+) -> Result<bool, WorkspaceError> {
+    if index_digest(repository)? != marker.index_before {
+        return Ok(false);
+    }
+    let head = head_id(repository)?;
+    let head_text = head.as_ref().map(|head| head.0.as_str());
+    let committed = match (marker.head_after.as_deref(), head_text) {
+        (Some(after), Some(current)) => {
+            current == after && marker.head_before.as_deref() != Some(current)
+        }
+        (None, Some(current)) => marker.head_before.as_deref() != Some(current),
+        (Some(_), None) | (None, None) => false,
+    };
+    if !committed {
+        return Ok(false);
+    }
+    let tree = head_tree.map(|tree| tree.to_string());
+    Ok(tree.as_deref() == Some(marker.tree.as_str()))
 }
 
 fn update_index(

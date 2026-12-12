@@ -2126,6 +2126,7 @@ impl AppHandle {
         if semantic.identity_changed() {
             return Err(app_error("project_model.manifest.identity_changed"));
         }
+        self.ensure_writable(&workspace, &cancel).await?;
         semantic.history.note_activity();
         let record_history = edit.records_history();
         let transaction = TransactionId::new();
@@ -2186,6 +2187,9 @@ impl AppHandle {
             .ok_or_else(|| AgentEditError::Error(app_error("app.semantic_transaction_invalid")))?;
         let (project_id, workspace, semantic) = self
             .transaction_target(Some(&epoch))
+            .map_err(AgentEditError::Error)?;
+        self.ensure_writable(&workspace, &cancel)
+            .await
             .map_err(AgentEditError::Error)?;
         let transaction = TransactionId::new();
         let expected_manifest = semantic.manifest();
@@ -2330,6 +2334,9 @@ impl AppHandle {
         turn: Option<&AgentTurnKey>,
     ) -> Result<(TransactionReceipt, Arc<crate::semantic::SemanticSnapshot>), AgentEditError> {
         semantic.history.note_activity();
+        self.ensure_writable(workspace, cancel)
+            .await
+            .map_err(AgentEditError::Error)?;
         let transaction = TransactionId::new();
         let expected_manifest = semantic.manifest();
         let mut working = WorkingSet::new(workspace.clone());
@@ -2392,6 +2399,8 @@ impl AppHandle {
         if semantic.identity_changed() {
             return Err(app_error("project_model.manifest.identity_changed"));
         }
+        self.ensure_writable(&workspace, &CancellationToken::new())
+            .await?;
         semantic.history.note_activity();
         let step = if redo {
             semantic.redo_step()
@@ -2472,6 +2481,17 @@ impl AppHandle {
             can_undo: outcome.can_undo,
             can_redo: outcome.can_redo,
         }))
+    }
+
+    async fn ensure_writable(
+        &self,
+        workspace: &Workspace,
+        cancel: &CancellationToken,
+    ) -> Result<(), AppError> {
+        if workspace.pending_recovery(cancel).await? {
+            return Err(app_error("project_model.recovery_required"));
+        }
+        Ok(())
     }
 
     pub(crate) fn transaction_target(
@@ -2923,6 +2943,9 @@ async fn publish_failure(
     cancel: &CancellationToken,
 ) -> ApplyFailure {
     match error {
+        WorkspaceError::RecoveryRequired => {
+            ApplyFailure::Error(app_error("project_model.recovery_required"))
+        }
         WorkspaceError::Conflict | WorkspaceError::AlreadyExists => {
             for mutation in mutations {
                 match latest_mutation_conflict(working, mutation, cancel).await {

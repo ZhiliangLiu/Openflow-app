@@ -203,6 +203,71 @@ async fn restart_recovery_completes_or_discards_after_every_journal_step() {
 }
 
 #[tokio::test]
+async fn edits_after_a_partial_apply_are_blocked_until_recovery() {
+    let (directory, root, _workspace) = temporary_project().await;
+    write_disk(&directory, "a.md", b"a0");
+    let mut batch = ProjectWriteBatch::new();
+    batch.push(ProjectChange::write(
+        path("a.md"),
+        b"a1".to_vec(),
+        Some(revision_of(b"a0")),
+    ));
+    batch.push(ProjectChange::create(path("b.md"), b"b1".to_vec()));
+    let failing = Workspace::new(root).with_journal_fault(JournalFault::Apply { change: 1 });
+    let error = failing
+        .publish_batch(batch, &CancellationToken::new())
+        .await
+        .expect_err("partial apply aborts publication");
+    assert_eq!(error.code().as_str(), "workspace.recovery_required");
+    assert_eq!(disk(&directory, "a.md"), b"a1");
+    assert!(!directory.path().join("b.md").exists());
+    assert!(
+        failing
+            .pending_recovery(&CancellationToken::new())
+            .await
+            .expect("pending recovery")
+    );
+
+    write_disk(&directory, "c.md", b"c0");
+    let mut follow_up = ProjectWriteBatch::new();
+    follow_up.push(ProjectChange::write(
+        path("c.md"),
+        b"c1".to_vec(),
+        Some(revision_of(b"c0")),
+    ));
+    let error = failing
+        .publish_batch(follow_up.clone(), &CancellationToken::new())
+        .await
+        .expect_err("editing is blocked after the commit point");
+    assert_eq!(error.code().as_str(), "workspace.recovery_required");
+    assert_eq!(disk(&directory, "c.md"), b"c0");
+
+    let restarted_root = WorkspaceRoot::open(directory.path())
+        .await
+        .expect("reopen root");
+    let restarted = Workspace::new(restarted_root);
+    let report = restarted
+        .recover_project(&CancellationToken::new())
+        .await
+        .expect("recover");
+    assert!(report.is_clean(), "{report:?}");
+    assert_eq!(report.completed(), 1);
+    assert_eq!(disk(&directory, "b.md"), b"b1");
+    assert!(
+        !restarted
+            .pending_recovery(&CancellationToken::new())
+            .await
+            .expect("pending recovery")
+    );
+    restarted
+        .publish_batch(follow_up, &CancellationToken::new())
+        .await
+        .expect("writes resume after recovery");
+    assert_eq!(disk(&directory, "c.md"), b"c1");
+    assert_eq!(record_count(&directory), 0);
+}
+
+#[tokio::test]
 async fn recovery_reapplies_a_move_before_a_failed_change() {
     let (directory, root, _workspace) = temporary_project().await;
     write_disk(&directory, "docs/from.md", b"move me");

@@ -30,6 +30,8 @@ pub enum WorkspaceError {
     ProjectInUse,
     #[error("the file revision does not match")]
     Conflict,
+    #[error("the project journal needs recovery")]
+    RecoveryRequired,
     #[error("the file changed while it was being read")]
     FileChanged,
     #[error("the copy did not complete")]
@@ -86,6 +88,7 @@ impl WorkspaceError {
             Self::Busy => ErrorCode::from_static("workspace.busy"),
             Self::ProjectInUse => ErrorCode::from_static("workspace.project_in_use"),
             Self::Conflict => ErrorCode::from_static("workspace.revision_conflict"),
+            Self::RecoveryRequired => ErrorCode::from_static("workspace.recovery_required"),
             Self::FileChanged => ErrorCode::from_static("workspace.file_changed"),
             Self::CopyIncomplete { .. } => ErrorCode::from_static("workspace.copy_incomplete"),
             Self::Protected => ErrorCode::from_static("workspace.protected"),
@@ -155,6 +158,7 @@ mod tests {
             WorkspaceError::Busy,
             WorkspaceError::ProjectInUse,
             WorkspaceError::Conflict,
+            WorkspaceError::RecoveryRequired,
             WorkspaceError::FileChanged,
             WorkspaceError::Protected,
             WorkspaceError::SettingsCorrupt,
