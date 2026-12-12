@@ -34,6 +34,7 @@ use crate::platform::EntryInfo;
 use crate::platform::EntryKind;
 use crate::platform::WorkspaceEntryKey;
 use crate::platform::WorkspaceRoot;
+use crate::platform::entry_identity;
 use crate::private_temporary::PrivateTemporaryDirectory;
 use crate::private_temporary::PrivateTemporaryTarget;
 
@@ -861,8 +862,12 @@ impl Workspace {
     fn prepare_read(&self, path: &WorkspacePath) -> Result<PreparedRead, WorkspaceError> {
         let (parent, leaf, parent_path) = self.resolve_access_parent(path)?;
         let probe = parent.open_regular_file(&leaf)?;
-        let name = parent.actual_name(&leaf, &probe)?;
+        let probe_identity = entry_identity(&probe)?;
         drop(probe);
+        let name = parent.resolve_actual_name(&leaf, probe_identity, || {
+            let probe = parent.open_regular_file(&leaf)?;
+            entry_identity(&probe)
+        })?;
         let key = WorkspaceEntryKey::new(parent.identity(), name.clone());
         let canonical = parent_path.join(&name)?;
         Ok(PreparedRead {
@@ -920,7 +925,18 @@ impl Workspace {
                     ) if expected_entry.is_some() => return Err(WorkspaceError::Conflict),
                     Err(error) => return Err(error),
                 };
-                let name = parent.actual_name(&leaf, &file)?;
+                let file_identity = entry_identity(&file)?;
+                drop(file);
+                let name = match parent.resolve_actual_name(&leaf, file_identity, || {
+                    let file = parent.open_regular_file_for_write(&leaf)?;
+                    entry_identity(&file)
+                }) {
+                    Ok(name) => name,
+                    Err(WorkspaceError::NotFound) if expected_entry.is_some() => {
+                        return Err(WorkspaceError::Conflict);
+                    }
+                    Err(error) => return Err(error),
+                };
                 let key = WorkspaceEntryKey::new(parent.identity(), name.clone());
                 let canonical = parent_path.join(&name)?;
                 (key, canonical, name)
@@ -1240,7 +1256,19 @@ impl Workspace {
                         ) => return Err(WorkspaceError::Conflict),
                         result => result?,
                     };
-                    if parent.actual_name(&prepared.leaf, &file)? != prepared.key.name {
+                    let file_identity = entry_identity(&file)?;
+                    drop(file);
+                    let name =
+                        match parent.resolve_actual_name(&prepared.leaf, file_identity, || {
+                            let file = parent.open_regular_file(&prepared.leaf)?;
+                            entry_identity(&file)
+                        }) {
+                            Ok(name) => name,
+                            Err(WorkspaceError::NotFound) if expected.is_none() => return Ok(()),
+                            Err(WorkspaceError::NotFound) => return Err(WorkspaceError::Conflict),
+                            Err(error) => return Err(error),
+                        };
+                    if name != prepared.key.name {
                         return Err(WorkspaceError::Conflict);
                     }
                 }
@@ -1309,13 +1337,20 @@ impl Workspace {
                     match parent.inspect(segment)? {
                         Some(info) if info.kind == EntryKind::Directory => {
                             let child = parent.open_dir(segment)?;
-                            name = parent.actual_name_for_identity(segment, child.identity())?;
+                            name = parent.resolve_actual_name(segment, child.identity(), || {
+                                Ok(parent.open_dir(segment)?.identity())
+                            })?;
                             ancestor_key = WorkspaceEntryKey::new(parent.identity(), name.clone());
                             ancestor_path = canonical.join(&name)?;
                             directory = Some(child);
                         }
                         Some(info) if !require_directory && segments.peek().is_none() => {
-                            name = parent.actual_name_for_identity(segment, info.identity)?;
+                            name = parent.resolve_actual_name(segment, info.identity, || {
+                                Ok(parent
+                                    .inspect(segment)?
+                                    .ok_or(WorkspaceError::NotFound)?
+                                    .identity)
+                            })?;
                             let canonical = canonical.join(&name)?;
                             return Ok(ResolvedLock {
                                 directory: Some(parent),
