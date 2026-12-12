@@ -524,6 +524,7 @@ impl ConnectorsPage {
                                 page.fill_inputs(&snapshot, cx);
                             }
                             page.snapshot = Some(snapshot);
+                            page.prune_test_generations();
                         }
                         Err(error) => ErrorCenter::report("settings.connectors", error, cx),
                     }
@@ -595,6 +596,15 @@ impl ConnectorsPage {
         .detach();
     }
 
+    fn prune_test_generations(&mut self) {
+        let Some(snapshot) = self.snapshot.as_ref() else {
+            return;
+        };
+        let servers = &snapshot.view().mcp_servers;
+        self.test_generation
+            .retain(|host_id, _| servers.iter().any(|server| &server.id == host_id));
+    }
+
     fn apply(&mut self, command: app::ConnectorSettingsCommand, cx: &mut Context<Self>) {
         let Some(snapshot) = self.snapshot.as_ref() else {
             return;
@@ -613,6 +623,7 @@ impl ConnectorsPage {
                     match result {
                         Ok(snapshot) => {
                             page.snapshot = Some(snapshot);
+                            page.prune_test_generations();
                             page.notice = Some(t!("connectors.saved").into_owned());
                         }
                         Err(error) => {

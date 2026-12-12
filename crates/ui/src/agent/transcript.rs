@@ -557,7 +557,6 @@ impl TranscriptModel {
         self.thinking_text.clear();
         self.thinking_stream.reset();
         self.pending_thinking.clear();
-        self.stream_chunk_ix = 0;
     }
 
     fn install_prepared(
@@ -1032,6 +1031,27 @@ mod tests {
                 assert_eq!(entrances(model), first);
                 model.clear_entrances(cx);
                 assert!(entrances(model).iter().all(Option::is_none));
+            });
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_new_session_does_not_reuse_entrance_keys(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let model = cx.new(|cx| TranscriptModel::new(Arc::new(WorkloadCounters::new()), cx));
+            model.update(cx, |model, cx| {
+                model.append_active_text("before", cx);
+                model.reset_streaming_state();
+                model.append_active_text("after", cx);
+                let chunks = model
+                    .rows()
+                    .iter()
+                    .filter_map(|row| match row {
+                        TranscriptRow::AssistantChunk { chunk_ix, .. } => Some(*chunk_ix),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>();
+                assert_eq!(chunks, [0, 1]);
             });
         });
     }
