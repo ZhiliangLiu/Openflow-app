@@ -1043,12 +1043,11 @@ impl Localization {
         if let Some(value) = self.dictionary_value(locale, key) {
             return Some(value);
         }
-        if let Some(base) = locale.split(['-', '_']).next() {
-            if base != locale {
-                if let Some(value) = self.dictionary_value(base, key) {
-                    return Some(value);
-                }
-            }
+        if let Some(base) = locale.split(['-', '_']).next()
+            && base != locale
+            && let Some(value) = self.dictionary_value(base, key)
+        {
+            return Some(value);
         }
         self.dictionary_value("en", key)
     }
