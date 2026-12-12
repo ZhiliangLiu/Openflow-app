@@ -178,10 +178,12 @@ fn open_shell<'a>(
     cx: &'a mut TestAppContext,
     canvas: &WorkspacePath,
 ) -> (Entity<WorkspaceShell>, &'a mut gpui_kit::VisualTestContext) {
-    let mut local = handle.local_project_state().expect("local state");
-    local.set_last_canvas(Some(canvas.as_str()));
+    let canvas = canvas.clone();
     runtime
-        .block_on(handle.save_local_project_state(local))
+        .block_on(handle.update_local_project_state(move |local| {
+            local.set_last_canvas(Some(canvas.as_str()));
+            Ok(())
+        }))
         .expect("local state saved");
     let state = app_state(handle, cx);
     let prefs = cx.update(|cx| cx.new(|cx| UiPreferences::new(handle.clone(), None, cx)));
