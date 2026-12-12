@@ -3,8 +3,6 @@ wit_bindgen::generate!({
     world: "interactive-plugin",
 });
 
-use std::sync::{Mutex, MutexGuard, OnceLock};
-
 use exports::openflow::plugin::guest_lifecycle::Guest as LifecycleGuest;
 use exports::openflow::plugin::guest_node_actions::Guest as NodeActionsGuest;
 use exports::openflow::plugin::guest_ui::Guest as UiGuest;
@@ -13,24 +11,6 @@ use openflow::plugin::types::{ActionInput, Failure, HostEvent};
 
 const ACTION_ID: &str = "tag-image";
 const STATUS_WORKING: &str = "actions.working";
-const MAX_REMEMBERED_CANCELLATIONS: usize = 64;
-
-#[derive(Default)]
-struct State {
-    cancelled: Vec<String>,
-}
-
-fn state() -> &'static Mutex<State> {
-    static STATE: OnceLock<Mutex<State>> = OnceLock::new();
-    STATE.get_or_init(|| Mutex::new(State::default()))
-}
-
-fn lock_state() -> MutexGuard<'static, State> {
-    match state().lock() {
-        Ok(guard) => guard,
-        Err(poisoned) => poisoned.into_inner(),
-    }
-}
 
 fn failure(code: &str) -> Failure {
     Failure {
@@ -39,19 +19,11 @@ fn failure(code: &str) -> Failure {
     }
 }
 
-fn is_cancelled(token: &str) -> bool {
-    lock_state()
-        .cancelled
-        .iter()
-        .any(|cancelled| cancelled == token)
-}
-
-fn remember_cancel(token: String) {
-    let mut state = lock_state();
-    if state.cancelled.len() >= MAX_REMEMBERED_CANCELLATIONS {
-        state.cancelled.remove(0);
-    }
-    state.cancelled.push(token);
+fn is_cancellation(error: &Failure) -> bool {
+    matches!(
+        error.code.as_str(),
+        "plugins.cancelled" | "cancelled" | "plugins.stale_handle" | "stale_handle"
+    )
 }
 
 struct Plugin;
@@ -61,16 +33,9 @@ impl LifecycleGuest for Plugin {
         Ok(())
     }
 
-    fn deactivate() {
-        lock_state().cancelled.clear();
-    }
+    fn deactivate() {}
 
-    fn on_host_event(event: HostEvent) -> Result<(), Failure> {
-        match event {
-            HostEvent::NodeCancelled(lease) => remember_cancel(lease.token),
-            HostEvent::DownloadCompleted(_) => {}
-            HostEvent::BrowserClosed => {}
-        }
+    fn on_host_event(_event: HostEvent) -> Result<(), Failure> {
         Ok(())
     }
 }
@@ -91,17 +56,24 @@ impl NodeActionsGuest for Plugin {
             return Err(failure("plugins.permission_denied"));
         }
         let node = input.node;
-        let node_input = read_input(node.clone())?;
-        let reference_count = node_input.references.len();
-        if node_input.prompt.trim().is_empty() && reference_count == 0 {
+        let node_input = match read_input(&node) {
+            Ok(value) => value,
+            Err(error) if is_cancellation(&error) => return Ok(()),
+            Err(error) => return Err(error),
+        };
+        if node_input.prompt.trim().is_empty() && node_input.references.is_empty() {
             return Ok(());
         }
-        set_status(node.clone(), STATUS_WORKING.to_owned(), true)?;
-        if is_cancelled(&node.token) {
-            return Ok(());
+        match set_status(&node, STATUS_WORKING, true) {
+            Ok(()) => {}
+            Err(error) if is_cancellation(&error) => return Ok(()),
+            Err(error) => return Err(error),
         }
-        clear_status(node)?;
-        Ok(())
+        match clear_status(&node) {
+            Ok(()) => Ok(()),
+            Err(error) if is_cancellation(&error) => Ok(()),
+            Err(error) => Err(error),
+        }
     }
 }
 

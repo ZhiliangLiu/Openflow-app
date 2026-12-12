@@ -1,6 +1,6 @@
 # nodeAction example
 
-An `interactive-plugin` that contributes the image node action `tag-image`. The action reads the node prompt and references, shows a cancellable status while it runs, clears the status when it finishes, and records `node-cancelled` host events.
+An `interactive-plugin` that contributes the image node action `tag-image`. The action reads the node prompt and references, shows a cancellable status while it runs, clears the status when it finishes, and treats cancellation errors from host calls as a normal outcome.
 
 ## Files
 
@@ -23,7 +23,8 @@ Prerequisites: Rust 1.85 or newer with the `wasm32-unknown-unknown` target, `was
 rustup target add wasm32-unknown-unknown
 cargo generate-lockfile
 cargo build --locked --release --target wasm32-unknown-unknown
-wasm-tools component new target/wasm32-unknown-unknown/release/example_node_action.wasm -o plugin.wasm
+target_dir="${CARGO_TARGET_DIR:-target}"
+wasm-tools component new "$target_dir/wasm32-unknown-unknown/release/example_node_action.wasm" -o plugin.wasm
 wasm-tools validate plugin.wasm
 rm -rf dist
 mkdir dist
@@ -36,6 +37,8 @@ zip -X -D -9 -r ../example-node-action.ofplugin plugin.toml plugin.wasm i18n
 cd ..
 unzip -l example-node-action.ofplugin
 ```
+
+Cargo writes the component input to `${CARGO_TARGET_DIR:-target}/wasm32-unknown-unknown/release/<crate>.wasm`, where `CARGO_TARGET_DIR` defaults to `target/`. Cargo replaces each `-` in the crate name with `_`: this crate is `example-node-action`, so the file is `example_node_action.wasm`.
 
 The package is `example-node-action.ofplugin` in this directory. It contains exactly `plugin.toml`, `plugin.wasm`, `i18n/en.json`, and `i18n/zh-CN.json`.
 
@@ -66,6 +69,6 @@ The Python archive contains only the listed entries, has no directory entries, a
 4. Open a project, select a single image node, and open its context menu.
 5. Choose **Plugin actions**, then **Tag image**. The action runs directly because it declares no network origins.
 
-The action reads the node through `read-input` and calls `set-status` with `cancellable = true` before it does its work, then `clear-status`. While the status is set, the node card shows a status row with a cancel button. Cancelling stops the plugin generation and interrupts the call; the host then attempts to deliver a `node-cancelled` event for the lease. The plugin records such events and checks the record before clearing status, so it never touches a revoked lease.
+The action reads the node through `read-input` and calls `set-status` with `cancellable = true` before it does its work, then `clear-status`. While the status is set, the node card shows a status row with a cancel button. Cancelling revokes the host-side lease and cancels the running call. The generation is marked faulted and its store is destroyed, statics included; `deactivate` is not called on this path. The app then attempts to deliver `node-cancelled`; when cancellation interrupts the call, the generation is already faulted, so `on-host-event` does not run and the event is best-effort. Host calls attempted after cancellation return `plugins.cancelled` or `plugins.stale_handle`; the action treats both from `read-input`, `set-status`, and `clear-status` as a normal cancellation and returns without touching a revoked lease.
 
 This example exercises the read, status, and cancellation flow only. WIT 1.0.0 has no host call that writes node output or project content, so the action does not persist a result; a real action would send the prompt to an approved origin with `host-http` instead.

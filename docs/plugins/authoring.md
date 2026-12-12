@@ -8,13 +8,15 @@ This guide is self-contained. It defines the package format, every manifest fiel
 
 A package declares exactly one world. The world fixes the host interfaces the component may import and the interfaces the component must export. All exports listed for a world are mandatory, whether or not the manifest contributes that capability. The manifest controls visibility and grants only.
 
-| World | State in this release | Imports | Mandatory exports | Allowed contributions |
+| World | State in this release | Allowed imports | Mandatory exports | Allowed contributions |
 | --- | --- | --- | --- | --- |
 | `interactive-plugin` | Activatable | `host-core`, `host-node`, `host-http` | `guest-lifecycle`, `guest-ui`, `guest-node-actions` | `settings_page`, `node_actions` |
 | `media-provider-plugin` | Activatable | `host-core`, `host-http` | `guest-lifecycle`, `guest-media-provider` | `media_providers` (at least one) |
-| `browser-plugin` | Inspect-only | All `interactive-plugin` imports plus `host-browser` | `guest-lifecycle`, `guest-ui`, `guest-node-actions` | `settings_page`, `node_actions` |
+| `browser-plugin` | Inspect-only | All `interactive-plugin` allowed imports plus `host-browser` | `guest-lifecycle`, `guest-ui`, `guest-node-actions` | `settings_page`, `node_actions` |
 
 `browser-plugin` packages pass package and manifest validation, but Openflow does not load them in this release: loading returns `plugins.capability_unavailable`. Do not target that world.
+
+The `Allowed imports` column lists the interfaces a world allows, not a required import set. A component imports only the interfaces it calls: an `interactive-plugin` that never sends HTTP contains no `host-http` import and still passes ABI validation. The host requires every export, accepts any subset of the allowed imports, and rejects an import outside the allowed set, including WASI, with `plugins.incompatible_version`.
 
 Every world also imports the type-only `types` interface, which declares the shared records and has no functions. It does not appear in the table because authors never call it directly.
 
@@ -336,11 +338,11 @@ world browser-plugin {
 
 ### Worlds and Interfaces
 
-`interactive-plugin` must export every function in `guest-lifecycle`, `guest-ui`, and `guest-node-actions`. It may import `host-core`, `host-node`, and `host-http`.
+`interactive-plugin` must export every function in `guest-lifecycle`, `guest-ui`, and `guest-node-actions`. It may import any subset of `host-core`, `host-node`, and `host-http`.
 
-`media-provider-plugin` must export every function in `guest-lifecycle` and `guest-media-provider`. It may import `host-core` and `host-http`.
+`media-provider-plugin` must export every function in `guest-lifecycle` and `guest-media-provider`. It may import any subset of `host-core` and `host-http`.
 
-`browser-plugin` includes `interactive-plugin` and additionally imports `host-browser`. It has the same mandatory exports as `interactive-plugin`.
+`browser-plugin` includes `interactive-plugin` and additionally allows `host-browser`. It has the same mandatory exports as `interactive-plugin`. `wit_bindgen::generate!` emits an import only for an interface the guest actually calls, so the built component normally contains fewer imports than the world allows.
 
 The world passed to `wit_bindgen::generate!` must equal the `world` value in `plugin.toml`. The host type-checks the resulting component against the declared world, and a mismatch fails with `plugins.incompatible_version`.
 
@@ -350,7 +352,7 @@ The world passed to `wit_bindgen::generate!` must equal the `world` value in `pl
 | --- | --- |
 | `activate() -> result<_, failure>` | Called once when the generation starts, with a 5 second budget. It may read configuration but must not write configuration or send HTTP. A failure aborts activation and the package does not become active. |
 | `deactivate()` | Called when the plugin is disabled, uninstalled, or replaced by an upgrade, with a 500 millisecond budget. It takes no result. Keep it short and free of side effects. The host drops the store after the budget expires. |
-| `on-host-event(event) -> result<_, failure>` | Delivers `node-cancelled`, `download-completed`, and `browser-closed`. The call purpose is not a node action, so `read-input`, `set-status`, and `clear-status` are rejected inside it. A returned failure is logged and does not fault the generation. |
+| `on-host-event(event) -> result<_, failure>` | Receives `download-completed` and `browser-closed`. The host attempts to deliver `node-cancelled` after a node action is cancelled. When cancellation interrupts a running call, the generation is already faulted and its store is dropped, so the event does not run; treat it as best-effort and do not use it to observe cancellation. The call purpose is not a node action, so `read-input`, `set-status`, and `clear-status` are rejected inside it. A returned failure is logged and does not fault the generation. |
 
 Exports of one plugin run one at a time on the same store. State kept in a `static` persists across calls until the generation is dropped.
 
@@ -363,7 +365,7 @@ Exports of one plugin run one at a time on the same store. State kept in a `stat
 
 `render-settings` and `on-settings-event` are only called when `contributions.settings_page = true`. Calling them on a plugin without that contribution returns `plugins.capability_unavailable`.
 
-The event JSON has the form `{"revision":1,"id":"settings.save","kind":"click","value":null}`. `kind` is `click` for buttons and `commit` for switches and text inputs. `value` is `null` for a click, a boolean for a switch commit, and a string of at most 4096 characters for a text input commit. Events whose revision does not match the latest accepted tree, whose node does not accept that event kind, or whose value has the wrong type are rejected before the guest is called, with `plugins.stale_handle` or `plugins.invalid_ui`.
+The event JSON has the form `{"revision":1,"id":"settings.save","kind":"click","value":null}`. `kind` is `click` for buttons and `commit` for switches and text inputs. `value` is `null` for a click, a boolean for a switch commit, and a string of at most 4096 Unicode characters for a text input commit. The schema counts characters, but the settings renderer caps `textInput.value` at 4096 UTF-8 bytes, so guard with `value.len() > 4096` before storing or echoing a commit. Events whose revision does not match the latest accepted tree, whose node does not accept that event kind, or whose value has the wrong type are rejected before the guest is called, with `plugins.stale_handle` or `plugins.invalid_ui`.
 
 ### Node Actions
 
@@ -372,10 +374,12 @@ The event JSON has the form `{"revision":1,"id":"settings.save","kind":"click","
 | Host call | Requirement |
 | --- | --- |
 | `read-input(node)` | `permissions.node_read = true`; only during a node action |
-| `set-status(node, label-key, cancellable)` | `permissions.node_status = true`; only during a node action; `label-key` must exist in `i18n/en.json` |
+| `set-status(node, label-key, cancellable)` | `permissions.node_status = true`; only during a node action; `label-key` must be an exact key in `i18n/en.json` |
 | `clear-status(node)` | `permissions.node_status = true`; only during a node action |
 
-A status with `cancellable = true` shows a cancel button on the node card. Cancelling revokes the host-side lease and interrupts the running call; the host then attempts to deliver `node-cancelled` for the same lease. Cancellation is terminal for the running generation: the store is destroyed and the action is not replayed. Because the cancellation event arrives under a different call purpose, clear or change status only inside `invoke`, never inside `on-host-event`.
+`set-status` resolves `label-key` with an exact, case-sensitive lookup in `en.json`; it has no literal fallback. A value that is not a key in `en.json` returns `plugins.permission_denied` and no status is stored. Locale keys are limited to 128 Unicode characters, so a status key cannot exceed that; the runtime has no separate byte limit for this argument. The `label_key` field in `[[contributions.node_actions]]` is a different value and is limited to 1–128 ASCII bytes. Status text is localized at display time with the interface locale, then the base language, then `en`, so use fixed dictionary keys. Dynamic text such as a configuration value cannot be a status label.
+
+A status with `cancellable = true` shows a cancel button on the node card. Cancelling revokes the host-side lease and cancels the running call. The running generation is marked faulted and its store is destroyed, statics included; nothing in the store survives. Approved permissions and stored configuration are host-side and are not affected. The action is not replayed and `deactivate` is not called on this path. The app then attempts to deliver `node-cancelled` for the same lease. When cancellation interrupts the call, the generation is already faulted when delivery is attempted, so the event does not run and `on-host-event` cannot observe the cancellation. Treat the event as best-effort. Host calls attempted after cancellation return `plugins.cancelled` or `plugins.stale_handle`; treat both from `clear-status`, `read-input`, and `set-status` as a normal cancellation, return `Ok(())`, and do not issue another status call. Clear or change status only inside `invoke`, never inside `on-host-event`.
 
 ### Media Provider
 
@@ -526,10 +530,10 @@ Field names are camelCase. A field that is not listed for a component in this ta
 | `variant` | `primary`, `secondary`, `danger` | `secondary` |
 | `disabled` | boolean | `false` |
 | `switch.value` | boolean | `false` |
-| `textInput.value` | string, at most 4096 characters | empty string |
+| `textInput.value` | string, at most 4096 UTF-8 bytes (the schema accepts up to 4096 characters; the renderer enforces the byte cap) | empty string |
 | `progress.value` | `null` or a finite number in `0.0..=1.0` | `null` |
 
-`labelKey`, `a11yKey`, and `placeholderKey` are non-empty strings of at most 4096 characters. The host resolves each key against the package localization for the interface locale, then the base language, then `en`. An unresolved key is displayed as literal text only when it contains a space or starts with an uppercase letter; any other unresolved `labelKey` or `a11yKey` prevents the settings page from displaying, and the host accepts `placeholderKey` but does not display a placeholder in this release. Add every label and accessibility key to `i18n/en.json`. All text-bearing components (`heading`, `text`, `badge`, `callout`, `button`, `switch`, `textInput`) require `labelKey`. All interactive components (`button`, `switch`, `textInput`) require `a11yKey`. `column`, `row`, `divider`, and `progress` do not require either key.
+`labelKey`, `a11yKey`, and `placeholderKey` are non-empty strings of at most 4096 characters in the schema. `labelKey` and `a11yKey` must also stay within 4096 UTF-8 bytes because the renderer enforces that cap; `placeholderKey` is accepted but not displayed. The host resolves each key against the package localization for the interface locale, then the base language, then `en`. An unresolved key is displayed as literal text only when it contains a space or starts with an uppercase letter; any other unresolved `labelKey` or `a11yKey` prevents the settings page from displaying, and the host accepts `placeholderKey` but does not display a placeholder in this release. A literal fallback is not localized, as described in [Localization](#localization). Add every label and accessibility key to `i18n/en.json`. All text-bearing components (`heading`, `text`, `badge`, `callout`, `button`, `switch`, `textInput`) require `labelKey`. All interactive components (`button`, `switch`, `textInput`) require `a11yKey`. `column`, `row`, `divider`, and `progress` do not require either key.
 
 ### Tree Limits
 
@@ -539,12 +543,13 @@ Field names are camelCase. A field that is not listed for a component in this ta
 | Nodes per tree | 512 |
 | Depth | 16, with the root at depth 1 |
 | Node ids | 1–64 characters, unique within the tree |
-| Any label, accessibility, or placeholder string | 4096 characters |
+| Any label, accessibility, placeholder, or text-input value | 4096 characters in the schema |
+| `labelKey`, `a11yKey`, and `textInput.value` | 4096 UTF-8 bytes in the renderer |
 | Primary buttons | At most one per tree |
 
 An empty container is valid. A tree may use any node as its root; a root `column` is the usual choice.
 
-The settings page renderer measures `labelKey`, `a11yKey`, and `textInput.value` in bytes and rejects values longer than 4096 bytes, so multi-byte text reaches that limit before 4096 characters.
+The UI schema counts characters: `labelKey`, `a11yKey`, `placeholderKey`, and `textInput.value` may be up to 4096 Unicode characters. The settings renderer then measures `labelKey`, `a11yKey`, and `textInput.value` in UTF-8 bytes and rejects values longer than 4096 bytes, so multi-byte text reaches the renderer's limit before 4096 characters. Keep every label and text value within 4096 bytes; `placeholderKey` is not rendered in this release.
 
 ### Events and Revisions
 
@@ -574,11 +579,11 @@ This tree passes the schema checks and contains one primary button, one switch, 
 
 Every package contains `i18n/<locale>.json`, and `i18n/en.json` is mandatory. The locale part is 1–64 ASCII bytes, starts with a letter, and continues with letters, digits, `-`, or `_`; `en`, `zh-CN`, and `pt_BR` are valid names. A locale file is at most 256 KiB.
 
-A locale file is UTF-8 and a flat JSON object mapping string keys to string values. Nested objects, arrays, numbers, booleans, and null values are invalid. Duplicate keys are invalid. Keys are at most 128 characters and values at most 4096 characters.
+A locale file is UTF-8 and a flat JSON object mapping string keys to string values. Nested objects, arrays, numbers, booleans, and null values are invalid. Duplicate keys are invalid. Keys are at most 128 characters and values at most 4096 characters, both counted as Unicode scalar values.
 
-Lookups use the interface locale first, then its base language (the part before `-` or `_`), then `en`. There is no interpolation and no plural handling; a plugin that needs dynamic text puts the final string in a `labelKey` value that contains a space or starts with an uppercase letter, so the literal fallback displays it.
+Lookups use the interface locale first, then its base language (the part before `-` or `_`), then `en`. There is no interpolation and no plural handling. For UI labels, an unresolved `labelKey`, `a11yKey`, or `placeholderKey` is displayed as literal text only when it contains a space or starts with an uppercase letter; any other unresolved `labelKey` or `a11yKey` prevents the page from displaying. A literal fallback is not localized: it renders exactly as supplied in every locale, so dynamic text in a literal label cannot be translated. Use fixed dictionary keys for text that must be localized.
 
-`en.json` is validated at install time for every node action `label_key`. A missing key rejects the package with `plugins.invalid_package`. Node status labels are checked at runtime against the same dictionary, and a missing key returns `plugins.permission_denied`. UI labels are not checked at install time because the tree is dynamic, but every `labelKey` and `a11yKey` used by a UI tree must resolve at runtime, either from the dictionary or as a literal that follows the rule above.
+`en.json` is validated at install time for every node action `label_key`. A missing key rejects the package with `plugins.invalid_package`. A node status `label-key` must also be an exact key in `en.json`; `set-status` has no literal fallback and returns `plugins.permission_denied` when the key is missing. UI labels are not checked at install time because the tree is dynamic, but every `labelKey` and `a11yKey` used by a UI tree must resolve at runtime, either from the dictionary or as a literal that follows the rule above.
 
 ## Error Codes
 
@@ -589,7 +594,7 @@ All stable plugin codes start with `plugins.`. They are the only plugin error co
 | `plugins.invalid_package` | The archive, manifest, configuration JSON, or localization file violates a structural rule. Also returned for a manifest field with the wrong type or an unknown key, and for a config write with an undeclared key or wrong value type |
 | `plugins.incompatible_version` | `wit_version` is not `1.0.0`, or the component's imports and exports do not match the declared world. Unknown imports, missing exports, and mismatched signatures all fail ABI validation with this code |
 | `plugins.not_newer` | An install would replace an existing plugin id with a version whose precedence is not strictly greater, or with the same version and different package bytes |
-| `plugins.permission_denied` | A host call is outside the manifest declaration, the approved grants, or the current call purpose. Also returned for an undeclared provider id, a node action without the approved `node_read` grant, and a status label missing from `en.json` |
+| `plugins.permission_denied` | A host call is outside the manifest declaration, the approved grants, or the current call purpose. Also returned for an undeclared provider id, a node action without the approved `node_read` grant, and a status label that is not an exact key in `en.json` |
 | `plugins.capability_unavailable` | The capability does not exist for this plugin: a settings page that was not declared, provider calls on a non-provider world, a browser world load, multipart HTTP, a bound-auth HTTP request, or an absent host facility |
 | `plugins.resource_limit` | The guest exceeded 10,000,000 fuel units in one call, grew total linear memory beyond 64 MiB, exceeded the 10,000-element table limit or the 32-call queue, sent an HTTP request body larger than 2 MiB, or supplied a package file larger than 20 MiB |
 | `plugins.trap` | The guest trapped: a panic, an `unreachable`, an out-of-bounds access, or an integer division by zero. The generation is marked faulted and stops serving calls |
@@ -639,7 +644,8 @@ These commands use the settings page example; substitute the crate name and arch
 rustup target add wasm32-unknown-unknown
 cargo generate-lockfile
 cargo build --locked --release --target wasm32-unknown-unknown
-wasm-tools component new target/wasm32-unknown-unknown/release/example_settings_page.wasm -o plugin.wasm
+target_dir="${CARGO_TARGET_DIR:-target}"
+wasm-tools component new "$target_dir/wasm32-unknown-unknown/release/example_settings_page.wasm" -o plugin.wasm
 wasm-tools validate plugin.wasm
 rm -rf dist
 mkdir dist
@@ -652,6 +658,8 @@ zip -X -D -9 -r ../example-settings-page.ofplugin plugin.toml plugin.wasm i18n
 cd ..
 unzip -l example-settings-page.ofplugin
 ```
+
+Cargo writes the component input to `${CARGO_TARGET_DIR:-target}/wasm32-unknown-unknown/release/<crate>.wasm`, where `CARGO_TARGET_DIR` defaults to `target/`. Cargo replaces each `-` in the crate name with `_` in the file name: the `example-settings-page` crate produces `example_settings_page.wasm`, and `my-plugin` produces `my_plugin.wasm`.
 
 `cargo generate-lockfile` creates the `Cargo.lock` that `--locked` requires. Run it once before the first `--locked` build when the example has no lock file; `--locked` fails until the file exists. After that, `--locked` builds reproduce the resolved versions. `wasm-tools component new` wraps the core module into a component and embeds the component type generated by `wit-bindgen`; do not strip custom sections before this step. `wasm-tools validate` checks the resulting component.
 
@@ -739,7 +747,7 @@ During development, either bump the patch version for each package or uninstall 
 | `plugins.invalid_ui` | Two nodes share an id | Make ids unique within the tree |
 | `plugins.invalid_ui` | A component uses `text-input`, `text_input`, or an unsupported key such as `tooltip` | Use the exact camelCase type and only the fields listed for it |
 | `plugins.invalid_ui` | `progress.value` is outside `0.0..=1.0` | Use `null` or a value in range |
-| `plugins.permission_denied` | `set-status` uses a label key that is not in `en.json` | Add the key to `i18n/en.json` |
+| `plugins.permission_denied` | `set-status` uses a label key that is not an exact key in `en.json`, including a literal status string | Add the exact key to `i18n/en.json`; status labels are not literals |
 | `plugins.permission_denied` | `read-input` or status calls run without `node_read` or `node_status` | Declare the permission, reinstall, and re-approve |
 | `plugins.permission_denied` | A node host call runs from `on-host-event` or `render-settings`, or `set-config` runs from `activate` | Keep node calls in `invoke`; write configuration outside `activate` |
 | `plugins.config_conflict` | `set-config` sends an old revision | Always pass the revision from the latest `get-config` or `set-config` response |
@@ -1179,7 +1187,8 @@ Prerequisites: Rust 1.85 or newer with the `wasm32-unknown-unknown` target, `was
 rustup target add wasm32-unknown-unknown
 cargo generate-lockfile
 cargo build --locked --release --target wasm32-unknown-unknown
-wasm-tools component new target/wasm32-unknown-unknown/release/example_settings_page.wasm -o plugin.wasm
+target_dir="${CARGO_TARGET_DIR:-target}"
+wasm-tools component new "$target_dir/wasm32-unknown-unknown/release/example_settings_page.wasm" -o plugin.wasm
 wasm-tools validate plugin.wasm
 rm -rf dist
 mkdir dist
@@ -1192,6 +1201,8 @@ zip -X -D -9 -r ../example-settings-page.ofplugin plugin.toml plugin.wasm i18n
 cd ..
 unzip -l example-settings-page.ofplugin
 ```
+
+Cargo writes the component input to `${CARGO_TARGET_DIR:-target}/wasm32-unknown-unknown/release/<crate>.wasm`, where `CARGO_TARGET_DIR` defaults to `target/`. Cargo replaces each `-` in the crate name with `_`: this crate is `example-settings-page`, so the file is `example_settings_page.wasm`.
 
 The package is `example-settings-page.ofplugin` in this directory. It contains exactly `plugin.toml`, `plugin.wasm`, `i18n/en.json`, and `i18n/zh-CN.json`.
 
@@ -1226,7 +1237,7 @@ The settings page opens under **Settings > Plugins**. Toggle **Compact mode**, e
 
 ## Example: Node Action
 
-`examples/plugins/nodeAction` is an `interactive-plugin` with one image node action. It reads the selected node through `read-input`, sets a cancellable status before doing its work, clears the status on completion, and records `node-cancelled` events so it never clears a status for a lease the host already revoked. The world still requires a settings page export and a node action export; the settings export returns `plugins.capability_unavailable` because the manifest does not declare a settings page. The example does not persist output because WIT 1.0.0 has no host call that writes node output.
+`examples/plugins/nodeAction` is an `interactive-plugin` with one image node action. It reads the selected node through `read-input`, sets a cancellable status before doing its work, clears the status on completion, and treats `plugins.cancelled` and `plugins.stale_handle` from host calls as a normal cancellation outcome. The world still requires a settings page export and a node action export; the settings export returns `plugins.capability_unavailable` because the manifest does not declare a settings page. The example does not persist output because WIT 1.0.0 has no host call that writes node output.
 
 `wit/plugin.wit` is byte-for-byte the listing in [The WIT Contract](#the-wit-contract).
 
@@ -1305,8 +1316,6 @@ wit_bindgen::generate!({
     world: "interactive-plugin",
 });
 
-use std::sync::{Mutex, MutexGuard, OnceLock};
-
 use exports::openflow::plugin::guest_lifecycle::Guest as LifecycleGuest;
 use exports::openflow::plugin::guest_node_actions::Guest as NodeActionsGuest;
 use exports::openflow::plugin::guest_ui::Guest as UiGuest;
@@ -1315,24 +1324,6 @@ use openflow::plugin::types::{ActionInput, Failure, HostEvent};
 
 const ACTION_ID: &str = "tag-image";
 const STATUS_WORKING: &str = "actions.working";
-const MAX_REMEMBERED_CANCELLATIONS: usize = 64;
-
-#[derive(Default)]
-struct State {
-    cancelled: Vec<String>,
-}
-
-fn state() -> &'static Mutex<State> {
-    static STATE: OnceLock<Mutex<State>> = OnceLock::new();
-    STATE.get_or_init(|| Mutex::new(State::default()))
-}
-
-fn lock_state() -> MutexGuard<'static, State> {
-    match state().lock() {
-        Ok(guard) => guard,
-        Err(poisoned) => poisoned.into_inner(),
-    }
-}
 
 fn failure(code: &str) -> Failure {
     Failure {
@@ -1341,19 +1332,11 @@ fn failure(code: &str) -> Failure {
     }
 }
 
-fn is_cancelled(token: &str) -> bool {
-    lock_state()
-        .cancelled
-        .iter()
-        .any(|cancelled| cancelled == token)
-}
-
-fn remember_cancel(token: String) {
-    let mut state = lock_state();
-    if state.cancelled.len() >= MAX_REMEMBERED_CANCELLATIONS {
-        state.cancelled.remove(0);
-    }
-    state.cancelled.push(token);
+fn is_cancellation(error: &Failure) -> bool {
+    matches!(
+        error.code.as_str(),
+        "plugins.cancelled" | "cancelled" | "plugins.stale_handle" | "stale_handle"
+    )
 }
 
 struct Plugin;
@@ -1363,16 +1346,9 @@ impl LifecycleGuest for Plugin {
         Ok(())
     }
 
-    fn deactivate() {
-        lock_state().cancelled.clear();
-    }
+    fn deactivate() {}
 
-    fn on_host_event(event: HostEvent) -> Result<(), Failure> {
-        match event {
-            HostEvent::NodeCancelled(lease) => remember_cancel(lease.token),
-            HostEvent::DownloadCompleted(_) => {}
-            HostEvent::BrowserClosed => {}
-        }
+    fn on_host_event(_event: HostEvent) -> Result<(), Failure> {
         Ok(())
     }
 }
@@ -1393,17 +1369,24 @@ impl NodeActionsGuest for Plugin {
             return Err(failure("plugins.permission_denied"));
         }
         let node = input.node;
-        let node_input = read_input(node.clone())?;
-        let reference_count = node_input.references.len();
-        if node_input.prompt.trim().is_empty() && reference_count == 0 {
+        let node_input = match read_input(&node) {
+            Ok(value) => value,
+            Err(error) if is_cancellation(&error) => return Ok(()),
+            Err(error) => return Err(error),
+        };
+        if node_input.prompt.trim().is_empty() && node_input.references.is_empty() {
             return Ok(());
         }
-        set_status(node.clone(), STATUS_WORKING.to_owned(), true)?;
-        if is_cancelled(&node.token) {
-            return Ok(());
+        match set_status(&node, STATUS_WORKING, true) {
+            Ok(()) => {}
+            Err(error) if is_cancellation(&error) => return Ok(()),
+            Err(error) => return Err(error),
         }
-        clear_status(node)?;
-        Ok(())
+        match clear_status(&node) {
+            Ok(()) => Ok(()),
+            Err(error) if is_cancellation(&error) => Ok(()),
+            Err(error) => Err(error),
+        }
     }
 }
 
@@ -1415,7 +1398,7 @@ export!(Plugin);
 ````markdown
 # nodeAction example
 
-An `interactive-plugin` that contributes the image node action `tag-image`. The action reads the node prompt and references, shows a cancellable status while it runs, clears the status when it finishes, and records `node-cancelled` host events.
+An `interactive-plugin` that contributes the image node action `tag-image`. The action reads the node prompt and references, shows a cancellable status while it runs, clears the status when it finishes, and treats cancellation errors from host calls as a normal outcome.
 
 ## Files
 
@@ -1438,7 +1421,8 @@ Prerequisites: Rust 1.85 or newer with the `wasm32-unknown-unknown` target, `was
 rustup target add wasm32-unknown-unknown
 cargo generate-lockfile
 cargo build --locked --release --target wasm32-unknown-unknown
-wasm-tools component new target/wasm32-unknown-unknown/release/example_node_action.wasm -o plugin.wasm
+target_dir="${CARGO_TARGET_DIR:-target}"
+wasm-tools component new "$target_dir/wasm32-unknown-unknown/release/example_node_action.wasm" -o plugin.wasm
 wasm-tools validate plugin.wasm
 rm -rf dist
 mkdir dist
@@ -1451,6 +1435,8 @@ zip -X -D -9 -r ../example-node-action.ofplugin plugin.toml plugin.wasm i18n
 cd ..
 unzip -l example-node-action.ofplugin
 ```
+
+Cargo writes the component input to `${CARGO_TARGET_DIR:-target}/wasm32-unknown-unknown/release/<crate>.wasm`, where `CARGO_TARGET_DIR` defaults to `target/`. Cargo replaces each `-` in the crate name with `_`: this crate is `example-node-action`, so the file is `example_node_action.wasm`.
 
 The package is `example-node-action.ofplugin` in this directory. It contains exactly `plugin.toml`, `plugin.wasm`, `i18n/en.json`, and `i18n/zh-CN.json`.
 
@@ -1481,7 +1467,7 @@ The Python archive contains only the listed entries, has no directory entries, a
 4. Open a project, select a single image node, and open its context menu.
 5. Choose **Plugin actions**, then **Tag image**. The action runs directly because it declares no network origins.
 
-The action reads the node through `read-input` and calls `set-status` with `cancellable = true` before it does its work, then `clear-status`. While the status is set, the node card shows a status row with a cancel button. Cancelling stops the plugin generation and interrupts the call; the host then attempts to deliver a `node-cancelled` event for the lease. The plugin records such events and checks the record before clearing status, so it never touches a revoked lease.
+The action reads the node through `read-input` and calls `set-status` with `cancellable = true` before it does its work, then `clear-status`. While the status is set, the node card shows a status row with a cancel button. Cancelling revokes the host-side lease and cancels the running call. The generation is marked faulted and its store is destroyed, statics included; `deactivate` is not called on this path. The app then attempts to deliver `node-cancelled`; when cancellation interrupts the call, the generation is already faulted, so `on-host-event` does not run and the event is best-effort. Host calls attempted after cancellation return `plugins.cancelled` or `plugins.stale_handle`; the action treats both from `read-input`, `set-status`, and `clear-status` as a normal cancellation and returns without touching a revoked lease.
 
 This example exercises the read, status, and cancellation flow only. WIT 1.0.0 has no host call that writes node output or project content, so the action does not persist a result; a real action would send the prompt to an approved origin with `host-http` instead.
 ````
@@ -1750,7 +1736,8 @@ Prerequisites: Rust 1.85 or newer with the `wasm32-unknown-unknown` target, `was
 rustup target add wasm32-unknown-unknown
 cargo generate-lockfile
 cargo build --locked --release --target wasm32-unknown-unknown
-wasm-tools component new target/wasm32-unknown-unknown/release/example_media_provider.wasm -o plugin.wasm
+target_dir="${CARGO_TARGET_DIR:-target}"
+wasm-tools component new "$target_dir/wasm32-unknown-unknown/release/example_media_provider.wasm" -o plugin.wasm
 wasm-tools validate plugin.wasm
 rm -rf dist
 mkdir dist
@@ -1763,6 +1750,8 @@ zip -X -D -9 -r ../example-media-provider.ofplugin plugin.toml plugin.wasm i18n
 cd ..
 unzip -l example-media-provider.ofplugin
 ```
+
+Cargo writes the component input to `${CARGO_TARGET_DIR:-target}/wasm32-unknown-unknown/release/<crate>.wasm`, where `CARGO_TARGET_DIR` defaults to `target/`. Cargo replaces each `-` in the crate name with `_`: this crate is `example-media-provider`, so the file is `example_media_provider.wasm`.
 
 The package is `example-media-provider.ofplugin` in this directory. It contains exactly `plugin.toml`, `plugin.wasm`, `i18n/en.json`, and `i18n/zh-CN.json`.
 
