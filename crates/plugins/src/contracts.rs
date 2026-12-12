@@ -78,10 +78,7 @@ impl PackageDigest {
             return Err(invalid_package());
         }
         let mut bytes = [0_u8; 32];
-        for (index, chunk) in value.as_bytes().chunks_exact(2).enumerate() {
-            let [high, low] = chunk else {
-                return Err(invalid_package());
-            };
+        for (index, [high, low]) in value.as_bytes().as_chunks::<2>().0.iter().enumerate() {
             let Some(high) = hex_value(*high) else {
                 return Err(invalid_package());
             };
