@@ -1,1 +1,1784 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use std::future::Future;
+use std::pin::Pin;
+use std::time::{Duration, Instant};
 
+use sha2::{Digest, Sha256};
+use types::{AppError, CancellationToken, ErrorCode};
+
+const MIN_PLUGIN_ID_BYTES: usize = 3;
+const MAX_PLUGIN_ID_BYTES: usize = 96;
+const MAX_CONFIG_STRING_BYTES: usize = 4096;
+const HEX_DIGITS: [u8; 16] = *b"0123456789abcdef";
+
+pub type PluginFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, PluginError>> + Send + 'a>>;
+pub type HostFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, PluginError>> + Send + 'a>>;
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct PluginId(String);
+
+impl PluginId {
+    pub fn parse(value: &str) -> Result<Self, PluginError> {
+        if !(MIN_PLUGIN_ID_BYTES..=MAX_PLUGIN_ID_BYTES).contains(&value.len()) {
+            return Err(invalid_package());
+        }
+        let mut segments = value.split('.');
+        let Some(first) = segments.next() else {
+            return Err(invalid_package());
+        };
+        let Some(second) = segments.next() else {
+            return Err(invalid_package());
+        };
+        if !valid_plugin_id_segment(first) || !valid_plugin_id_segment(second) {
+            return Err(invalid_package());
+        }
+        for segment in segments {
+            if !valid_plugin_id_segment(segment) {
+                return Err(invalid_package());
+            }
+        }
+        Ok(Self(value.to_owned()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for PluginId {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct PluginGeneration(u64);
+
+impl PluginGeneration {
+    pub fn new(value: u64) -> Self {
+        Self(value)
+    }
+
+    pub fn get(self) -> u64 {
+        self.0
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct PackageDigest([u8; 32]);
+
+impl PackageDigest {
+    pub fn from_bytes(bytes: &[u8]) -> Self {
+        Self(Sha256::digest(bytes).into())
+    }
+
+    pub fn parse_hex(value: &str) -> Result<Self, PluginError> {
+        if value.len() != 64 {
+            return Err(invalid_package());
+        }
+        let mut bytes = [0_u8; 32];
+        for (index, chunk) in value.as_bytes().chunks_exact(2).enumerate() {
+            let [high, low] = chunk else {
+                return Err(invalid_package());
+            };
+            let Some(high) = hex_value(*high) else {
+                return Err(invalid_package());
+            };
+            let Some(low) = hex_value(*low) else {
+                return Err(invalid_package());
+            };
+            bytes[index] = (high << 4) | low;
+        }
+        Ok(Self(bytes))
+    }
+
+    pub fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
+
+    pub fn to_hex(&self) -> String {
+        let mut text = String::with_capacity(64);
+        for byte in self.0 {
+            text.push(HEX_DIGITS[usize::from(byte >> 4)] as char);
+            text.push(HEX_DIGITS[usize::from(byte & 0x0f)] as char);
+        }
+        text
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PluginWorld {
+    Interactive,
+    MediaProvider,
+    Browser,
+}
+
+impl PluginWorld {
+    pub fn parse(value: &str) -> Result<Self, PluginError> {
+        match value {
+            "interactive-plugin" => Ok(Self::Interactive),
+            "media-provider-plugin" => Ok(Self::MediaProvider),
+            "browser-plugin" => Ok(Self::Browser),
+            _ => Err(invalid_package()),
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Interactive => "interactive-plugin",
+            Self::MediaProvider => "media-provider-plugin",
+            Self::Browser => "browser-plugin",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum PluginMediaType {
+    Image,
+    Video,
+    Audio,
+}
+
+impl PluginMediaType {
+    pub fn parse(value: &str) -> Result<Self, PluginError> {
+        match value {
+            "image" => Ok(Self::Image),
+            "video" => Ok(Self::Video),
+            "audio" => Ok(Self::Audio),
+            _ => Err(invalid_package()),
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Image => "image",
+            Self::Video => "video",
+            Self::Audio => "audio",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PluginState {
+    Pending,
+    Active,
+    Draining,
+    Disabled,
+    Faulted,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PluginErrorCode {
+    InvalidPackage,
+    IncompatibleVersion,
+    NotNewer,
+    PermissionDenied,
+    CapabilityUnavailable,
+    ResourceLimit,
+    Trap,
+    Timeout,
+    Cancelled,
+    LegacyUnsupported,
+    InvalidUi,
+    StaleHandle,
+    ConfigConflict,
+}
+
+impl PluginErrorCode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::InvalidPackage => "plugins.invalid_package",
+            Self::IncompatibleVersion => "plugins.incompatible_version",
+            Self::NotNewer => "plugins.not_newer",
+            Self::PermissionDenied => "plugins.permission_denied",
+            Self::CapabilityUnavailable => "plugins.capability_unavailable",
+            Self::ResourceLimit => "plugins.resource_limit",
+            Self::Trap => "plugins.trap",
+            Self::Timeout => "plugins.timeout",
+            Self::Cancelled => "plugins.cancelled",
+            Self::LegacyUnsupported => "plugins.legacy_unsupported",
+            Self::InvalidUi => "plugins.invalid_ui",
+            Self::StaleHandle => "plugins.stale_handle",
+            Self::ConfigConflict => "plugins.config_conflict",
+        }
+    }
+
+    pub fn error_code(self) -> ErrorCode {
+        ErrorCode::from_static(self.as_str())
+    }
+
+    pub fn from_stable_str(value: &str) -> Option<Self> {
+        match value {
+            "plugins.invalid_package" => Some(Self::InvalidPackage),
+            "plugins.incompatible_version" => Some(Self::IncompatibleVersion),
+            "plugins.not_newer" => Some(Self::NotNewer),
+            "plugins.permission_denied" => Some(Self::PermissionDenied),
+            "plugins.capability_unavailable" => Some(Self::CapabilityUnavailable),
+            "plugins.resource_limit" => Some(Self::ResourceLimit),
+            "plugins.trap" => Some(Self::Trap),
+            "plugins.timeout" => Some(Self::Timeout),
+            "plugins.cancelled" => Some(Self::Cancelled),
+            "plugins.legacy_unsupported" => Some(Self::LegacyUnsupported),
+            "plugins.invalid_ui" => Some(Self::InvalidUi),
+            "plugins.stale_handle" => Some(Self::StaleHandle),
+            "plugins.config_conflict" => Some(Self::ConfigConflict),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PluginError {
+    code: PluginErrorCode,
+    retryable: bool,
+    detail_key: Option<String>,
+}
+
+impl PluginError {
+    pub fn new(code: PluginErrorCode) -> Self {
+        Self {
+            code,
+            retryable: false,
+            detail_key: None,
+        }
+    }
+
+    pub fn retryable(mut self, retryable: bool) -> Self {
+        self.retryable = retryable;
+        self
+    }
+
+    pub fn with_detail_key(mut self, key: impl Into<String>) -> Self {
+        self.detail_key = Some(key.into());
+        self
+    }
+
+    pub fn code(&self) -> PluginErrorCode {
+        self.code
+    }
+
+    pub fn is_retryable(&self) -> bool {
+        self.retryable
+    }
+
+    pub fn detail_key(&self) -> Option<&str> {
+        self.detail_key.as_deref()
+    }
+}
+
+impl fmt::Display for PluginError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.code.as_str())
+    }
+}
+
+impl std::error::Error for PluginError {}
+
+impl From<PluginError> for AppError {
+    fn from(error: PluginError) -> Self {
+        let code = error.code().error_code();
+        let retryable = error.is_retryable();
+        let detail_key = error.detail_key().map(ToOwned::to_owned);
+        let mut builder = AppError::builder(code).retryable(retryable);
+        if let Some(detail_key) = detail_key {
+            builder = builder.param("detail_key", detail_key);
+        }
+        builder.source(error).build()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConfigFieldType {
+    String,
+    Boolean,
+    Integer,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum ConfigValue {
+    String(String),
+    Boolean(bool),
+    Integer(i64),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ConfigField {
+    field_type: ConfigFieldType,
+    default: Option<ConfigValue>,
+    required: bool,
+}
+
+impl ConfigField {
+    pub fn new(field_type: ConfigFieldType) -> Self {
+        Self {
+            field_type,
+            default: None,
+            required: false,
+        }
+    }
+
+    pub fn with_default(mut self, value: ConfigValue) -> Self {
+        self.default = Some(value);
+        self
+    }
+
+    pub fn required(mut self, required: bool) -> Self {
+        self.required = required;
+        self
+    }
+
+    pub fn field_type(&self) -> ConfigFieldType {
+        self.field_type
+    }
+
+    pub fn default_value(&self) -> Option<&ConfigValue> {
+        self.default.as_ref()
+    }
+
+    pub fn is_required(&self) -> bool {
+        self.required
+    }
+
+    pub fn validate_value(&self, value: &ConfigValue) -> Result<(), PluginError> {
+        let valid = match (self.field_type, value) {
+            (ConfigFieldType::String, ConfigValue::String(text)) => {
+                text.len() <= MAX_CONFIG_STRING_BYTES
+            }
+            (ConfigFieldType::Boolean, ConfigValue::Boolean(_)) => true,
+            (ConfigFieldType::Integer, ConfigValue::Integer(_)) => true,
+            (ConfigFieldType::String, ConfigValue::Boolean(_) | ConfigValue::Integer(_))
+            | (ConfigFieldType::Boolean, ConfigValue::String(_) | ConfigValue::Integer(_))
+            | (ConfigFieldType::Integer, ConfigValue::String(_) | ConfigValue::Boolean(_)) => false,
+        };
+        if valid {
+            Ok(())
+        } else {
+            Err(invalid_package())
+        }
+    }
+
+    pub fn validate_default(&self) -> Result<(), PluginError> {
+        match &self.default {
+            Some(value) => self.validate_value(value),
+            None => Ok(()),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PermissionSet {
+    network_origins: BTreeSet<String>,
+    node_read: bool,
+    node_status: bool,
+    node_output: bool,
+    browser_control_origins: BTreeSet<String>,
+    browser_external_origins: BTreeSet<String>,
+    browser_signin_origins: BTreeSet<String>,
+    browser_attach: bool,
+    browser_capture: bool,
+}
+
+impl PermissionSet {
+    pub fn with_network_origins(mut self, origins: impl IntoIterator<Item = String>) -> Self {
+        self.network_origins = origins.into_iter().collect();
+        self
+    }
+
+    pub fn with_node_read(mut self, enabled: bool) -> Self {
+        self.node_read = enabled;
+        self
+    }
+
+    pub fn with_node_status(mut self, enabled: bool) -> Self {
+        self.node_status = enabled;
+        self
+    }
+
+    pub fn with_node_output(mut self, enabled: bool) -> Self {
+        self.node_output = enabled;
+        self
+    }
+
+    pub fn with_browser_control_origins(
+        mut self,
+        origins: impl IntoIterator<Item = String>,
+    ) -> Self {
+        self.browser_control_origins = origins.into_iter().collect();
+        self
+    }
+
+    pub fn with_browser_external_origins(
+        mut self,
+        origins: impl IntoIterator<Item = String>,
+    ) -> Self {
+        self.browser_external_origins = origins.into_iter().collect();
+        self
+    }
+
+    pub fn with_browser_signin_origins(
+        mut self,
+        origins: impl IntoIterator<Item = String>,
+    ) -> Self {
+        self.browser_signin_origins = origins.into_iter().collect();
+        self
+    }
+
+    pub fn with_browser_attach(mut self, enabled: bool) -> Self {
+        self.browser_attach = enabled;
+        self
+    }
+
+    pub fn with_browser_capture(mut self, enabled: bool) -> Self {
+        self.browser_capture = enabled;
+        self
+    }
+
+    pub fn network_origins(&self) -> &BTreeSet<String> {
+        &self.network_origins
+    }
+
+    pub fn node_read(&self) -> bool {
+        self.node_read
+    }
+
+    pub fn node_status(&self) -> bool {
+        self.node_status
+    }
+
+    pub fn node_output(&self) -> bool {
+        self.node_output
+    }
+
+    pub fn browser_control_origins(&self) -> &BTreeSet<String> {
+        &self.browser_control_origins
+    }
+
+    pub fn browser_external_origins(&self) -> &BTreeSet<String> {
+        &self.browser_external_origins
+    }
+
+    pub fn browser_signin_origins(&self) -> &BTreeSet<String> {
+        &self.browser_signin_origins
+    }
+
+    pub fn browser_attach(&self) -> bool {
+        self.browser_attach
+    }
+
+    pub fn browser_capture(&self) -> bool {
+        self.browser_capture
+    }
+
+    pub fn lines(&self) -> Vec<PermissionLine> {
+        let mut lines: Vec<PermissionLine> = self
+            .network_origins
+            .iter()
+            .cloned()
+            .map(PermissionLine::NetworkOrigin)
+            .collect();
+        if self.node_read {
+            lines.push(PermissionLine::NodeRead);
+        }
+        if self.node_status {
+            lines.push(PermissionLine::NodeStatus);
+        }
+        if self.node_output {
+            lines.push(PermissionLine::NodeOutput);
+        }
+        lines.extend(
+            self.browser_control_origins
+                .iter()
+                .cloned()
+                .map(PermissionLine::BrowserControlOrigin),
+        );
+        lines.extend(
+            self.browser_external_origins
+                .iter()
+                .cloned()
+                .map(PermissionLine::BrowserExternalOrigin),
+        );
+        lines.extend(
+            self.browser_signin_origins
+                .iter()
+                .cloned()
+                .map(PermissionLine::BrowserSigninOrigin),
+        );
+        if self.browser_attach {
+            lines.push(PermissionLine::BrowserAttach);
+        }
+        if self.browser_capture {
+            lines.push(PermissionLine::BrowserCapture);
+        }
+        lines
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.network_origins.is_empty()
+            && !self.node_read
+            && !self.node_status
+            && !self.node_output
+            && self.browser_control_origins.is_empty()
+            && self.browser_external_origins.is_empty()
+            && self.browser_signin_origins.is_empty()
+            && !self.browser_attach
+            && !self.browser_capture
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PermissionGrants {
+    network_origins: BTreeSet<String>,
+    node_read: bool,
+    node_status: bool,
+    node_output: bool,
+    browser_control_origins: BTreeSet<String>,
+    browser_external_origins: BTreeSet<String>,
+    browser_signin_origins: BTreeSet<String>,
+    browser_attach: bool,
+    browser_capture: bool,
+}
+
+impl PermissionGrants {
+    pub fn approve_all(declared: &PermissionSet) -> Self {
+        Self {
+            network_origins: declared.network_origins.clone(),
+            node_read: declared.node_read,
+            node_status: declared.node_status,
+            node_output: declared.node_output,
+            browser_control_origins: declared.browser_control_origins.clone(),
+            browser_external_origins: declared.browser_external_origins.clone(),
+            browser_signin_origins: declared.browser_signin_origins.clone(),
+            browser_attach: declared.browser_attach,
+            browser_capture: declared.browser_capture,
+        }
+    }
+
+    pub fn intersect(&self, declared: &PermissionSet) -> Self {
+        Self {
+            network_origins: self
+                .network_origins
+                .intersection(&declared.network_origins)
+                .cloned()
+                .collect(),
+            node_read: self.node_read && declared.node_read,
+            node_status: self.node_status && declared.node_status,
+            node_output: self.node_output && declared.node_output,
+            browser_control_origins: self
+                .browser_control_origins
+                .intersection(&declared.browser_control_origins)
+                .cloned()
+                .collect(),
+            browser_external_origins: self
+                .browser_external_origins
+                .intersection(&declared.browser_external_origins)
+                .cloned()
+                .collect(),
+            browser_signin_origins: self
+                .browser_signin_origins
+                .intersection(&declared.browser_signin_origins)
+                .cloned()
+                .collect(),
+            browser_attach: self.browser_attach && declared.browser_attach,
+            browser_capture: self.browser_capture && declared.browser_capture,
+        }
+    }
+
+    pub fn with_network_origins(mut self, origins: impl IntoIterator<Item = String>) -> Self {
+        self.network_origins = origins.into_iter().collect();
+        self
+    }
+
+    pub fn with_node_read(mut self, enabled: bool) -> Self {
+        self.node_read = enabled;
+        self
+    }
+
+    pub fn with_node_status(mut self, enabled: bool) -> Self {
+        self.node_status = enabled;
+        self
+    }
+
+    pub fn with_node_output(mut self, enabled: bool) -> Self {
+        self.node_output = enabled;
+        self
+    }
+
+    pub fn with_browser_control_origins(
+        mut self,
+        origins: impl IntoIterator<Item = String>,
+    ) -> Self {
+        self.browser_control_origins = origins.into_iter().collect();
+        self
+    }
+
+    pub fn with_browser_external_origins(
+        mut self,
+        origins: impl IntoIterator<Item = String>,
+    ) -> Self {
+        self.browser_external_origins = origins.into_iter().collect();
+        self
+    }
+
+    pub fn with_browser_signin_origins(
+        mut self,
+        origins: impl IntoIterator<Item = String>,
+    ) -> Self {
+        self.browser_signin_origins = origins.into_iter().collect();
+        self
+    }
+
+    pub fn with_browser_attach(mut self, enabled: bool) -> Self {
+        self.browser_attach = enabled;
+        self
+    }
+
+    pub fn with_browser_capture(mut self, enabled: bool) -> Self {
+        self.browser_capture = enabled;
+        self
+    }
+
+    pub fn permits_origin(&self, canonical_origin: &str) -> bool {
+        self.network_origins.contains(canonical_origin)
+    }
+
+    pub fn network_origins(&self) -> &BTreeSet<String> {
+        &self.network_origins
+    }
+
+    pub fn browser_control_origins(&self) -> &BTreeSet<String> {
+        &self.browser_control_origins
+    }
+
+    pub fn browser_external_origins(&self) -> &BTreeSet<String> {
+        &self.browser_external_origins
+    }
+
+    pub fn browser_signin_origins(&self) -> &BTreeSet<String> {
+        &self.browser_signin_origins
+    }
+
+    pub fn allows_node_read(&self, _media_type: PluginMediaType) -> bool {
+        self.node_read
+    }
+
+    pub fn allows_node_status(&self, _media_type: PluginMediaType) -> bool {
+        self.node_status
+    }
+
+    pub fn node_read(&self) -> bool {
+        self.node_read
+    }
+
+    pub fn node_status(&self) -> bool {
+        self.node_status
+    }
+
+    pub fn node_output(&self) -> bool {
+        self.node_output
+    }
+
+    pub fn browser_attach(&self) -> bool {
+        self.browser_attach
+    }
+
+    pub fn browser_capture(&self) -> bool {
+        self.browser_capture
+    }
+
+    pub fn lines(&self) -> Vec<PermissionLine> {
+        let mut lines: Vec<PermissionLine> = self
+            .network_origins
+            .iter()
+            .cloned()
+            .map(PermissionLine::NetworkOrigin)
+            .collect();
+        if self.node_read {
+            lines.push(PermissionLine::NodeRead);
+        }
+        if self.node_status {
+            lines.push(PermissionLine::NodeStatus);
+        }
+        if self.node_output {
+            lines.push(PermissionLine::NodeOutput);
+        }
+        lines.extend(
+            self.browser_control_origins
+                .iter()
+                .cloned()
+                .map(PermissionLine::BrowserControlOrigin),
+        );
+        lines.extend(
+            self.browser_external_origins
+                .iter()
+                .cloned()
+                .map(PermissionLine::BrowserExternalOrigin),
+        );
+        lines.extend(
+            self.browser_signin_origins
+                .iter()
+                .cloned()
+                .map(PermissionLine::BrowserSigninOrigin),
+        );
+        if self.browser_attach {
+            lines.push(PermissionLine::BrowserAttach);
+        }
+        if self.browser_capture {
+            lines.push(PermissionLine::BrowserCapture);
+        }
+        lines
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.network_origins.is_empty()
+            && !self.node_read
+            && !self.node_status
+            && !self.node_output
+            && self.browser_control_origins.is_empty()
+            && self.browser_external_origins.is_empty()
+            && self.browser_signin_origins.is_empty()
+            && !self.browser_attach
+            && !self.browser_capture
+    }
+
+    pub fn canonical_permissions(&self) -> Vec<String> {
+        self.lines()
+            .into_iter()
+            .map(|line| match line {
+                PermissionLine::NetworkOrigin(origin) => format!("network_origin:{origin}"),
+                PermissionLine::NodeRead => "node_read".to_owned(),
+                PermissionLine::NodeStatus => "node_status".to_owned(),
+                PermissionLine::NodeOutput => "node_output".to_owned(),
+                PermissionLine::BrowserControlOrigin(origin) => {
+                    format!("browser_control_origin:{origin}")
+                }
+                PermissionLine::BrowserExternalOrigin(origin) => {
+                    format!("browser_external_origin:{origin}")
+                }
+                PermissionLine::BrowserSigninOrigin(origin) => {
+                    format!("browser_signin_origin:{origin}")
+                }
+                PermissionLine::BrowserAttach => "browser_attach".to_owned(),
+                PermissionLine::BrowserCapture => "browser_capture".to_owned(),
+            })
+            .collect()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PermissionLine {
+    NetworkOrigin(String),
+    NodeRead,
+    NodeStatus,
+    NodeOutput,
+    BrowserControlOrigin(String),
+    BrowserExternalOrigin(String),
+    BrowserSigninOrigin(String),
+    BrowserAttach,
+    BrowserCapture,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Contributions {
+    settings_page: bool,
+    node_actions: Vec<NodeActionContribution>,
+    media_providers: Vec<MediaProviderContribution>,
+}
+
+impl Contributions {
+    pub fn with_settings_page(mut self, enabled: bool) -> Self {
+        self.settings_page = enabled;
+        self
+    }
+
+    pub fn with_node_actions(mut self, node_actions: Vec<NodeActionContribution>) -> Self {
+        self.node_actions = node_actions;
+        self
+    }
+
+    pub fn with_media_providers(mut self, media_providers: Vec<MediaProviderContribution>) -> Self {
+        self.media_providers = media_providers;
+        self
+    }
+
+    pub fn settings_page(&self) -> bool {
+        self.settings_page
+    }
+
+    pub fn node_actions(&self) -> &[NodeActionContribution] {
+        &self.node_actions
+    }
+
+    pub fn media_providers(&self) -> &[MediaProviderContribution] {
+        &self.media_providers
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct NodeActionContribution {
+    id: String,
+    label_key: String,
+    node_types: BTreeSet<PluginMediaType>,
+}
+
+impl NodeActionContribution {
+    pub fn new(
+        id: impl Into<String>,
+        label_key: impl Into<String>,
+        node_types: BTreeSet<PluginMediaType>,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            label_key: label_key.into(),
+            node_types,
+        }
+    }
+
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    pub fn label_key(&self) -> &str {
+        &self.label_key
+    }
+
+    pub fn node_types(&self) -> &BTreeSet<PluginMediaType> {
+        &self.node_types
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct MediaProviderContribution {
+    id: String,
+}
+
+impl MediaProviderContribution {
+    pub fn new(id: impl Into<String>) -> Self {
+        Self { id: id.into() }
+    }
+
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PluginManifest {
+    schema_version: u32,
+    id: PluginId,
+    name: String,
+    version: semver::Version,
+    world: PluginWorld,
+    wit_version: semver::Version,
+    permissions: PermissionSet,
+    contributions: Contributions,
+    config_fields: BTreeMap<String, ConfigField>,
+}
+
+impl PluginManifest {
+    pub fn builder(
+        schema_version: u32,
+        id: PluginId,
+        name: impl Into<String>,
+        version: semver::Version,
+        world: PluginWorld,
+        wit_version: semver::Version,
+    ) -> PluginManifestBuilder {
+        PluginManifestBuilder {
+            schema_version,
+            id,
+            name: name.into(),
+            version,
+            world,
+            wit_version,
+            permissions: PermissionSet::default(),
+            contributions: Contributions::default(),
+            config_fields: BTreeMap::new(),
+        }
+    }
+
+    pub fn schema_version(&self) -> u32 {
+        self.schema_version
+    }
+
+    pub fn id(&self) -> &PluginId {
+        &self.id
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn version(&self) -> &semver::Version {
+        &self.version
+    }
+
+    pub fn world(&self) -> PluginWorld {
+        self.world
+    }
+
+    pub fn wit_version(&self) -> &semver::Version {
+        &self.wit_version
+    }
+
+    pub fn permissions(&self) -> &PermissionSet {
+        &self.permissions
+    }
+
+    pub fn contributions(&self) -> &Contributions {
+        &self.contributions
+    }
+
+    pub fn config_fields(&self) -> &BTreeMap<String, ConfigField> {
+        &self.config_fields
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct PluginManifestBuilder {
+    schema_version: u32,
+    id: PluginId,
+    name: String,
+    version: semver::Version,
+    world: PluginWorld,
+    wit_version: semver::Version,
+    permissions: PermissionSet,
+    contributions: Contributions,
+    config_fields: BTreeMap<String, ConfigField>,
+}
+
+impl PluginManifestBuilder {
+    pub fn with_permissions(mut self, permissions: PermissionSet) -> Self {
+        self.permissions = permissions;
+        self
+    }
+
+    pub fn with_contributions(mut self, contributions: Contributions) -> Self {
+        self.contributions = contributions;
+        self
+    }
+
+    pub fn with_config_fields(mut self, config_fields: BTreeMap<String, ConfigField>) -> Self {
+        self.config_fields = config_fields;
+        self
+    }
+
+    pub fn build(self) -> PluginManifest {
+        PluginManifest {
+            schema_version: self.schema_version,
+            id: self.id,
+            name: self.name,
+            version: self.version,
+            world: self.world,
+            wit_version: self.wit_version,
+            permissions: self.permissions,
+            contributions: self.contributions,
+            config_fields: self.config_fields,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct InspectedPackage {
+    manifest: PluginManifest,
+    digest: PackageDigest,
+    archive_bytes: u64,
+    unpacked_bytes: u64,
+    entry_count: usize,
+    abi_checked: bool,
+}
+
+impl InspectedPackage {
+    pub fn new(
+        manifest: PluginManifest,
+        digest: PackageDigest,
+        archive_bytes: u64,
+        unpacked_bytes: u64,
+        entry_count: usize,
+        abi_checked: bool,
+    ) -> Self {
+        Self {
+            manifest,
+            digest,
+            archive_bytes,
+            unpacked_bytes,
+            entry_count,
+            abi_checked,
+        }
+    }
+
+    pub fn manifest(&self) -> &PluginManifest {
+        &self.manifest
+    }
+
+    pub fn digest(&self) -> &PackageDigest {
+        &self.digest
+    }
+
+    pub fn archive_bytes(&self) -> u64 {
+        self.archive_bytes
+    }
+
+    pub fn unpacked_bytes(&self) -> u64 {
+        self.unpacked_bytes
+    }
+
+    pub fn entry_count(&self) -> usize {
+        self.entry_count
+    }
+
+    pub fn abi_checked(&self) -> bool {
+        self.abi_checked
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Localization {
+    dictionaries: BTreeMap<String, BTreeMap<String, String>>,
+}
+
+impl Localization {
+    pub fn insert(&mut self, locale: impl Into<String>, entries: BTreeMap<String, String>) {
+        self.dictionaries.insert(locale.into(), entries);
+    }
+
+    pub fn translate(&self, locale: &str, key: &str) -> Option<&str> {
+        if let Some(value) = self.dictionary_value(locale, key) {
+            return Some(value);
+        }
+        if let Some(base) = locale.split(['-', '_']).next() {
+            if base != locale {
+                if let Some(value) = self.dictionary_value(base, key) {
+                    return Some(value);
+                }
+            }
+        }
+        self.dictionary_value("en", key)
+    }
+
+    pub fn contains_key(&self, locale: &str, key: &str) -> bool {
+        self.dictionaries
+            .get(locale)
+            .is_some_and(|entries| entries.contains_key(key))
+    }
+
+    fn dictionary_value(&self, locale: &str, key: &str) -> Option<&str> {
+        self.dictionaries
+            .get(locale)
+            .and_then(|entries| entries.get(key))
+            .map(String::as_str)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PluginSummary {
+    manifest: PluginManifest,
+    digest: PackageDigest,
+    generation: PluginGeneration,
+    state: PluginState,
+}
+
+impl PluginSummary {
+    pub fn new(
+        manifest: PluginManifest,
+        digest: PackageDigest,
+        generation: PluginGeneration,
+        state: PluginState,
+    ) -> Self {
+        Self {
+            manifest,
+            digest,
+            generation,
+            state,
+        }
+    }
+
+    pub fn manifest(&self) -> &PluginManifest {
+        &self.manifest
+    }
+
+    pub fn digest(&self) -> &PackageDigest {
+        &self.digest
+    }
+
+    pub fn generation(&self) -> PluginGeneration {
+        self.generation
+    }
+
+    pub fn state(&self) -> PluginState {
+        self.state
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProjectScope {
+    project_id: u64,
+    epoch: u64,
+    read_revision: u64,
+}
+
+impl ProjectScope {
+    pub fn new(project_id: u64, epoch: u64, read_revision: u64) -> Self {
+        Self {
+            project_id,
+            epoch,
+            read_revision,
+        }
+    }
+
+    pub fn project_id(self) -> u64 {
+        self.project_id
+    }
+
+    pub fn epoch(self) -> u64 {
+        self.epoch
+    }
+
+    pub fn read_revision(self) -> u64 {
+        self.read_revision
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NodeBinding {
+    project_id: u64,
+    epoch: u64,
+    read_revision: u64,
+    canvas_path: String,
+    canvas_revision: u64,
+    canvas_snapshot_version: u64,
+    symbol: String,
+    node_revision: String,
+    media_type: PluginMediaType,
+    action_id: Option<String>,
+}
+
+impl NodeBinding {
+    pub fn new(
+        project: ProjectScope,
+        canvas_path: impl Into<String>,
+        canvas_revision: u64,
+        canvas_snapshot_version: u64,
+        symbol: impl Into<String>,
+        node_revision: impl Into<String>,
+        media_type: PluginMediaType,
+    ) -> Self {
+        Self {
+            project_id: project.project_id(),
+            epoch: project.epoch(),
+            read_revision: project.read_revision(),
+            canvas_path: canvas_path.into(),
+            canvas_revision,
+            canvas_snapshot_version,
+            symbol: symbol.into(),
+            node_revision: node_revision.into(),
+            media_type,
+            action_id: None,
+        }
+    }
+
+    pub fn with_action(mut self, action_id: impl Into<String>) -> Self {
+        self.action_id = Some(action_id.into());
+        self
+    }
+
+    pub fn project_id(&self) -> u64 {
+        self.project_id
+    }
+
+    pub fn epoch(&self) -> u64 {
+        self.epoch
+    }
+
+    pub fn read_revision(&self) -> u64 {
+        self.read_revision
+    }
+
+    pub fn canvas_path(&self) -> &str {
+        &self.canvas_path
+    }
+
+    pub fn canvas_revision(&self) -> u64 {
+        self.canvas_revision
+    }
+
+    pub fn canvas_snapshot_version(&self) -> u64 {
+        self.canvas_snapshot_version
+    }
+
+    pub fn symbol(&self) -> &str {
+        &self.symbol
+    }
+
+    pub fn node_revision(&self) -> &str {
+        &self.node_revision
+    }
+
+    pub fn media_type(&self) -> PluginMediaType {
+        self.media_type
+    }
+
+    pub fn action_id(&self) -> Option<&str> {
+        self.action_id.as_deref()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MediaBinding {
+    id: String,
+    media_type: PluginMediaType,
+}
+
+impl MediaBinding {
+    pub fn new(id: impl Into<String>, media_type: PluginMediaType) -> Self {
+        Self {
+            id: id.into(),
+            media_type,
+        }
+    }
+
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    pub fn media_type(&self) -> PluginMediaType {
+        self.media_type
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct NodeReference {
+    role: String,
+    media: MediaBinding,
+    media_type: PluginMediaType,
+}
+
+impl NodeReference {
+    pub fn new(role: impl Into<String>, media: MediaBinding, media_type: PluginMediaType) -> Self {
+        Self {
+            role: role.into(),
+            media,
+            media_type,
+        }
+    }
+
+    pub fn role(&self) -> &str {
+        &self.role
+    }
+
+    pub fn media(&self) -> &MediaBinding {
+        &self.media
+    }
+
+    pub fn media_type(&self) -> PluginMediaType {
+        self.media_type
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct NodeInput {
+    prompt: String,
+    references: Vec<NodeReference>,
+}
+
+impl NodeInput {
+    pub fn new(prompt: impl Into<String>, references: Vec<NodeReference>) -> Self {
+        Self {
+            prompt: prompt.into(),
+            references,
+        }
+    }
+
+    pub fn prompt(&self) -> &str {
+        &self.prompt
+    }
+
+    pub fn references(&self) -> &[NodeReference] {
+        &self.references
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ConfigSnapshot {
+    revision: String,
+    json: String,
+}
+
+impl ConfigSnapshot {
+    pub fn new(revision: impl Into<String>, json: impl Into<String>) -> Self {
+        Self {
+            revision: revision.into(),
+            json: json.into(),
+        }
+    }
+
+    pub fn revision(&self) -> &str {
+        &self.revision
+    }
+
+    pub fn json(&self) -> &str {
+        &self.json
+    }
+}
+
+pub type ConfigDocument = ConfigSnapshot;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PluginHttpMethod {
+    Get,
+    Post,
+    Put,
+    Patch,
+    Delete,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PluginHttpRequest {
+    method: PluginHttpMethod,
+    url: String,
+    headers: Vec<(String, String)>,
+    body: Vec<u8>,
+    use_bound_auth: bool,
+}
+
+impl PluginHttpRequest {
+    pub fn new(method: PluginHttpMethod, url: impl Into<String>) -> Self {
+        Self {
+            method,
+            url: url.into(),
+            headers: Vec::new(),
+            body: Vec::new(),
+            use_bound_auth: false,
+        }
+    }
+
+    pub fn with_header(mut self, name: &str, value: &str) -> Result<Self, PluginError> {
+        if !valid_header_name(name) || !valid_header_value(value) {
+            return Err(PluginError::new(PluginErrorCode::PermissionDenied));
+        }
+        self.headers.push((name.to_owned(), value.to_owned()));
+        Ok(self)
+    }
+
+    pub fn with_body(mut self, body: Vec<u8>) -> Self {
+        self.body = body;
+        self
+    }
+
+    pub fn with_bound_auth(mut self, enabled: bool) -> Self {
+        self.use_bound_auth = enabled;
+        self
+    }
+
+    pub fn method(&self) -> PluginHttpMethod {
+        self.method
+    }
+
+    pub fn url(&self) -> &str {
+        &self.url
+    }
+
+    pub fn headers(&self) -> &[(String, String)] {
+        &self.headers
+    }
+
+    pub fn body(&self) -> &[u8] {
+        &self.body
+    }
+
+    pub fn uses_bound_auth(&self) -> bool {
+        self.use_bound_auth
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PluginHttpResponse {
+    status: u16,
+    headers: Vec<(String, String)>,
+    body: Vec<u8>,
+}
+
+impl PluginHttpResponse {
+    pub fn new(status: u16, headers: Vec<(String, String)>, body: Vec<u8>) -> Self {
+        Self {
+            status,
+            headers,
+            body,
+        }
+    }
+
+    pub fn status(&self) -> u16 {
+        self.status
+    }
+
+    pub fn headers(&self) -> &[(String, String)] {
+        &self.headers
+    }
+
+    pub fn body(&self) -> &[u8] {
+        &self.body
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CallPurpose {
+    Activate,
+    Deactivate,
+    RenderSettings,
+    SettingsEvent,
+    NodeAction,
+    ProviderBind,
+    ProviderGenerate,
+    ProviderResume,
+    ProviderCancel,
+    ProviderPrice,
+    ProviderBalance,
+}
+
+#[derive(Clone, Debug)]
+pub struct CallContext {
+    plugin: PluginId,
+    digest: PackageDigest,
+    generation: PluginGeneration,
+    purpose: CallPurpose,
+    deadline: Instant,
+    cancel: CancellationToken,
+}
+
+impl CallContext {
+    pub fn new(
+        plugin: PluginId,
+        digest: PackageDigest,
+        generation: PluginGeneration,
+        purpose: CallPurpose,
+        deadline: Instant,
+        cancel: CancellationToken,
+    ) -> Self {
+        Self {
+            plugin,
+            digest,
+            generation,
+            purpose,
+            deadline,
+            cancel,
+        }
+    }
+
+    pub fn plugin(&self) -> &PluginId {
+        &self.plugin
+    }
+
+    pub fn digest(&self) -> &PackageDigest {
+        &self.digest
+    }
+
+    pub fn generation(&self) -> PluginGeneration {
+        self.generation
+    }
+
+    pub fn purpose(&self) -> CallPurpose {
+        self.purpose
+    }
+
+    pub fn deadline(&self) -> Instant {
+        self.deadline
+    }
+
+    pub fn cancellation(&self) -> &CancellationToken {
+        &self.cancel
+    }
+
+    pub fn remaining(&self) -> Duration {
+        self.deadline.saturating_duration_since(Instant::now())
+    }
+
+    pub fn check(&self) -> Result<(), PluginError> {
+        if self.cancel.is_cancelled() {
+            return Err(PluginError::new(PluginErrorCode::Cancelled));
+        }
+        if Instant::now() >= self.deadline {
+            return Err(PluginError::new(PluginErrorCode::Timeout));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct NodeActionInput {
+    node: NodeLease,
+    media_type: PluginMediaType,
+}
+
+impl NodeActionInput {
+    pub fn new(node: NodeLease, media_type: PluginMediaType) -> Self {
+        Self { node, media_type }
+    }
+
+    pub fn node(&self) -> &NodeLease {
+        &self.node
+    }
+
+    pub fn media_type(&self) -> PluginMediaType {
+        self.media_type
+    }
+}
+
+macro_rules! opaque_token {
+    ($name:ident) => {
+        #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+        pub struct $name(String);
+
+        impl $name {
+            pub fn new(token: impl Into<String>) -> Self {
+                Self(token.into())
+            }
+
+            pub fn token(&self) -> &str {
+                &self.0
+            }
+        }
+    };
+}
+
+opaque_token!(NodeLease);
+opaque_token!(MediaHandle);
+opaque_token!(TabLease);
+opaque_token!(CaptureLease);
+opaque_token!(DownloadHandle);
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum HostEvent {
+    NodeCancelled(NodeLease),
+    DownloadCompleted(DownloadReady),
+    BrowserClosed,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct DownloadReady {
+    capture: CaptureLease,
+    download: DownloadHandle,
+    media_type: PluginMediaType,
+    size_bytes: u64,
+}
+
+impl DownloadReady {
+    pub fn new(
+        capture: CaptureLease,
+        download: DownloadHandle,
+        media_type: PluginMediaType,
+        size_bytes: u64,
+    ) -> Self {
+        Self {
+            capture,
+            download,
+            media_type,
+            size_bytes,
+        }
+    }
+
+    pub fn capture(&self) -> &CaptureLease {
+        &self.capture
+    }
+
+    pub fn download(&self) -> &DownloadHandle {
+        &self.download
+    }
+
+    pub fn media_type(&self) -> PluginMediaType {
+        self.media_type
+    }
+
+    pub fn size_bytes(&self) -> u64 {
+        self.size_bytes
+    }
+}
+
+pub trait HostServices: Send + Sync {
+    fn get_config(&self, call: &CallContext) -> HostFuture<'_, ConfigSnapshot>;
+    fn set_config(
+        &self,
+        call: &CallContext,
+        expected_revision: String,
+        json: String,
+    ) -> HostFuture<'_, ConfigSnapshot>;
+    fn read_node_input(&self, call: &CallContext, node: &NodeBinding) -> HostFuture<'_, NodeInput>;
+    fn set_node_status(
+        &self,
+        call: &CallContext,
+        node: &NodeBinding,
+        label_key: String,
+        cancellable: bool,
+    ) -> HostFuture<'_, ()>;
+    fn clear_node_status(&self, call: &CallContext, node: &NodeBinding) -> HostFuture<'_, ()>;
+    fn http_send(
+        &self,
+        call: &CallContext,
+        request: PluginHttpRequest,
+    ) -> HostFuture<'_, PluginHttpResponse>;
+}
+
+#[derive(Clone, Debug)]
+pub struct PluginRegistryBlob {
+    bytes: Vec<u8>,
+    revision: Option<String>,
+}
+
+impl PluginRegistryBlob {
+    pub fn new(bytes: Vec<u8>, revision: Option<String>) -> Self {
+        Self { bytes, revision }
+    }
+
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    pub fn revision(&self) -> Option<&str> {
+        self.revision.as_deref()
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct RetainedPluginData {
+    packages: Vec<PackageDigest>,
+    config: Option<ConfigDocument>,
+}
+
+impl RetainedPluginData {
+    pub fn new(packages: Vec<PackageDigest>, config: Option<ConfigDocument>) -> Self {
+        Self { packages, config }
+    }
+
+    pub fn packages(&self) -> &[PackageDigest] {
+        &self.packages
+    }
+
+    pub fn config(&self) -> Option<&ConfigDocument> {
+        self.config.as_ref()
+    }
+}
+
+pub trait PluginStorage: Send + Sync {
+    fn read_registry<'a>(
+        &'a self,
+        cancel: &'a CancellationToken,
+    ) -> PluginFuture<'a, Option<PluginRegistryBlob>>;
+
+    fn write_registry<'a>(
+        &'a self,
+        bytes: &'a [u8],
+        expected: Option<&'a str>,
+        cancel: &'a CancellationToken,
+    ) -> PluginFuture<'a, String>;
+
+    fn read_package<'a>(
+        &'a self,
+        plugin: &'a PluginId,
+        digest: &'a PackageDigest,
+        cancel: &'a CancellationToken,
+    ) -> PluginFuture<'a, Option<Vec<u8>>>;
+
+    fn create_package<'a>(
+        &'a self,
+        plugin: &'a PluginId,
+        digest: &'a PackageDigest,
+        bytes: &'a [u8],
+        cancel: &'a CancellationToken,
+    ) -> PluginFuture<'a, ()>;
+
+    fn delete_package<'a>(
+        &'a self,
+        plugin: &'a PluginId,
+        digest: &'a PackageDigest,
+        cancel: &'a CancellationToken,
+    ) -> PluginFuture<'a, ()>;
+
+    fn retained_data<'a>(
+        &'a self,
+        plugin: &'a PluginId,
+        cancel: &'a CancellationToken,
+    ) -> PluginFuture<'a, RetainedPluginData>;
+
+    fn read_config<'a>(
+        &'a self,
+        plugin: &'a PluginId,
+        digest: &'a PackageDigest,
+        cancel: &'a CancellationToken,
+    ) -> PluginFuture<'a, Option<ConfigDocument>>;
+
+    fn write_config<'a>(
+        &'a self,
+        plugin: &'a PluginId,
+        digest: &'a PackageDigest,
+        expected: Option<&'a str>,
+        json: &'a str,
+        cancel: &'a CancellationToken,
+    ) -> PluginFuture<'a, ConfigDocument>;
+
+    fn delete_config<'a>(
+        &'a self,
+        plugin: &'a PluginId,
+        digest: &'a PackageDigest,
+        cancel: &'a CancellationToken,
+    ) -> PluginFuture<'a, ()>;
+}
+
+fn invalid_package() -> PluginError {
+    PluginError::new(PluginErrorCode::InvalidPackage)
+}
+
+fn valid_plugin_id_segment(segment: &str) -> bool {
+    let mut bytes = segment.bytes();
+    let Some(first) = bytes.next() else {
+        return false;
+    };
+    if !first.is_ascii_lowercase() {
+        return false;
+    }
+    let mut previous = first;
+    for byte in bytes {
+        if !(byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-') {
+            return false;
+        }
+        previous = byte;
+    }
+    previous != b'-'
+}
+
+fn hex_value(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn valid_header_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric()
+                || matches!(
+                    byte,
+                    b'!' | b'#'
+                        | b'$'
+                        | b'%'
+                        | b'&'
+                        | b'\''
+                        | b'*'
+                        | b'+'
+                        | b'-'
+                        | b'.'
+                        | b'^'
+                        | b'_'
+                        | b'`'
+                        | b'|'
+                        | b'~'
+                )
+        })
+}
+
+fn valid_header_value(value: &str) -> bool {
+    !value
+        .bytes()
+        .any(|byte| matches!(byte, b'\r' | b'\n' | b'\0'))
+}
