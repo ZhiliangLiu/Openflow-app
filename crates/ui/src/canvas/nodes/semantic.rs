@@ -1909,16 +1909,8 @@ impl SemanticCanvasPanel {
             return;
         };
         let node_title = card.title().to_owned();
-        let plugin_name = self
-            .app_state
-            .read(cx)
-            .plugins()
-            .iter()
-            .find(|installed| installed.plugin() == action.plugin())
-            .map_or_else(
-                || SharedString::from(action.plugin().as_str().to_owned()),
-                |installed| SharedString::from(installed.name().to_owned()),
-            );
+        let plugin_name =
+            SharedString::from(self.app_state.read(cx).plugin_display_name(action.plugin()));
         let panel = cx.weak_entity();
         let restore = self.focus_handle.clone();
         let action_for_confirm = action.clone();

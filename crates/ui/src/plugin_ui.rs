@@ -491,7 +491,7 @@ pub fn permission_rows(permissions: &[String], cx: &App) -> Vec<AnyElement> {
         .collect()
 }
 
-fn permission_text(permission: &str) -> SharedString {
+pub fn permission_text(permission: &str) -> SharedString {
     if let Some(origin) = permission.strip_prefix("network_origin:") {
         return t!("plugins.permission.network", origin = origin)
             .into_owned()

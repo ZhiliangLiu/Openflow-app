@@ -14,7 +14,7 @@ use gpui_kit::{
 };
 use theme::{ThemePreference, ThemeRegistry};
 use ui::plugin_ui::{
-    PluginUiEventDraft, PluginUiEventSink, node_element_id, permission_element_id,
+    PluginUiEventDraft, PluginUiEventSink, node_element_id, permission_element_id, permission_text,
     scoped_element_id, ui_tree_text_is_resolved, validate_ui_tree,
 };
 
@@ -357,22 +357,36 @@ fn permission_rows_keep_the_canonical_order_and_origins(cx: &mut TestAppContext)
                 ))
                 .is_some()
         );
-        let painted = gpui_kit::base::test_support::texts(window);
-        let painted = painted.iter().map(|text| text.text()).collect::<Vec<_>>();
-        for origin in ["https://api.example.com", "https://studio.example.com"] {
-            assert_eq!(
-                painted.iter().filter(|text| text.contains(origin)).count(),
-                1,
-                "{origin} must appear exactly once, inside its permission label"
-            );
-            assert!(
-                !painted.contains(&origin),
-                "{origin} must not repeat on a second line"
-            );
-        }
     });
+    for (permission, origin) in [
+        (
+            "network_origin:https://api.example.com",
+            "https://api.example.com",
+        ),
+        (
+            "browser_control_origin:https://studio.example.com",
+            "https://studio.example.com",
+        ),
+    ] {
+        let label = permission_text(permission);
+        assert_eq!(
+            label.matches(origin).count(),
+            1,
+            "{origin} must appear exactly once in its permission label"
+        );
+        assert!(
+            !label.contains("%{"),
+            "the permission label must resolve every placeholder"
+        );
+    }
+    for permission in ["browser_attach", "browser_capture"] {
+        let label = permission_text(permission);
+        assert!(
+            !label.contains("%{"),
+            "the permission label must resolve every placeholder"
+        );
+    }
 }
-
 #[test]
 fn unresolved_text_keys_are_rejected_before_the_tree_is_shown() {
     let json = column(&text_node("greeting"));

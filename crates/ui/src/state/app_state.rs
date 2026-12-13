@@ -438,6 +438,16 @@ impl AppState {
         &self.installed_plugins
     }
 
+    pub fn plugin_display_name(&self, plugin: &app::PluginId) -> String {
+        self.installed_plugins
+            .iter()
+            .find(|installed| installed.plugin() == plugin)
+            .map_or_else(
+                || plugin.as_str().to_owned(),
+                |installed| installed.name().to_owned(),
+            )
+    }
+
     pub fn plugin_node_statuses(&self) -> &[app::PluginNodeStatus] {
         &self.plugin_statuses
     }

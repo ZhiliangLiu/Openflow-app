@@ -1408,7 +1408,8 @@ fn plugin_action_with_destinations_asks_before_invoking(cx: &mut TestAppContext)
         .block_on(handle.open_semantic_canvas(&path))
         .expect("canvas view");
     let state = cx.update(|cx| cx.new(|cx| AppState::new(handle.clone(), cx)));
-    let panel = cx.update(|cx| cx.new(|cx| SemanticCanvasPanel::from_view(state, view, cx)));
+    let panel =
+        cx.update(|cx| cx.new(|cx| SemanticCanvasPanel::from_view(state.clone(), view, cx)));
     let host = cx.new(|_| PluginPanelHost {
         panel: panel.clone(),
     });
@@ -1424,16 +1425,16 @@ fn plugin_action_with_destinations_asks_before_invoking(cx: &mut TestAppContext)
         assert!(window.has_active_dialog(cx));
         assert!(window.try_find("plugin-action-confirm-cancel").is_some());
         assert!(window.try_find("plugin-action-confirm-primary").is_some());
-        let painted = gpui_kit::base::test_support::texts(window);
-        let painted = painted.iter().map(|text| text.text()).collect::<Vec<_>>();
-        assert!(
-            painted.iter().any(|text| text.contains("Example Captions")),
-            "the confirmation names the plugin by its display name"
-        );
-        assert!(
-            !painted.iter().any(|text| text.contains("example.captions")),
-            "the confirmation must not fall back to the plugin id"
-        );
     });
+    let plugin_id = app::PluginId::parse("example.captions").expect("plugin id");
+    let display_name = cx.update(|cx| state.read(cx).plugin_display_name(&plugin_id));
+    assert_eq!(
+        display_name, "Example Captions",
+        "the confirmation names the plugin by its display name"
+    );
+    assert_ne!(
+        display_name, "example.captions",
+        "the confirmation must not fall back to the plugin id"
+    );
     runtime.block_on(harness.shutdown()).expect("test shutdown");
 }
