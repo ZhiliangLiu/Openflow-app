@@ -2421,6 +2421,8 @@ impl ConfigureEditor {
                         page.settings = Some(settings);
                         page.notice = Some(t!("models.media.saved").into_owned());
                         page.error = None;
+                        page.balance = None;
+                        page.balance_stale = false;
                         cx.notify();
                     });
                 }
@@ -2494,7 +2496,8 @@ struct AddProviderDialog {
     choices: Option<Vec<app::PluginMediaProviderChoice>>,
     selected: Option<usize>,
     loading: bool,
-    error: Option<app::AppError>,
+    load_error: Option<app::AppError>,
+    submit_error: Option<app::AppError>,
     local_error: Option<SharedString>,
     submitting: bool,
     window_handle: AnyWindowHandle,
@@ -2514,7 +2517,8 @@ impl AddProviderDialog {
             choices: None,
             selected: None,
             loading: false,
-            error: None,
+            load_error: None,
+            submit_error: None,
             local_error: None,
             submitting: false,
             window_handle: window.window_handle(),
@@ -2531,7 +2535,7 @@ impl AddProviderDialog {
     fn load(&mut self, cx: &mut Context<Self>) {
         let handle = self.app_state.read(cx).handle().clone();
         self.loading = true;
-        self.error = None;
+        self.load_error = None;
         cx.notify();
         let task = cx.spawn(async move |this, cx| {
             let result = handle.plugin_media_provider_choices().await;
@@ -2552,12 +2556,12 @@ impl AddProviderDialog {
             Ok(choices) => {
                 self.selected = (!choices.is_empty()).then_some(0);
                 self.choices = Some(choices);
-                self.error = None;
+                self.load_error = None;
             }
             Err(error) => {
                 self.choices = None;
                 self.selected = None;
-                self.error = Some(error);
+                self.load_error = Some(error);
             }
         }
         cx.notify();
@@ -2587,17 +2591,21 @@ impl AddProviderDialog {
             .find(|installed| installed.plugin() == &plugin)
             .map(|installed| installed.digest().to_hex());
         let Some(package_digest) = digest else {
-            self.error = Some(app::AppError::new(app::ErrorCode::from_static(
+            self.submit_error = Some(app::AppError::new(app::ErrorCode::from_static(
                 "providers.source_disabled",
             )));
             cx.notify();
             return false;
         };
         let Some(revision) = self.settings_revision(cx) else {
+            self.submit_error = Some(app::AppError::new(app::ErrorCode::from_static(
+                "app.settings_unavailable",
+            )));
+            cx.notify();
             return false;
         };
         self.local_error = None;
-        self.error = None;
+        self.submit_error = None;
         self.submitting = true;
         cx.notify();
         let handle = self.app_state.read(cx).handle().clone();
@@ -2666,7 +2674,7 @@ impl AddProviderDialog {
                 }
             }
             Err(error) => {
-                self.error = Some(error);
+                self.submit_error = Some(error);
                 cx.notify();
             }
         }
@@ -2684,7 +2692,7 @@ impl Render for AddProviderDialog {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.global::<AppTheme>().clone();
         let count = self.choices.as_ref().map(Vec::len).unwrap_or(0);
-        let body = add_provider_body(self.loading, self.error.is_some(), count);
+        let body = add_provider_body(self.loading, self.load_error.is_some(), count);
         let mut view = v_flex()
             .w_full()
             .min_w_0()
@@ -2694,10 +2702,11 @@ impl Render for AddProviderDialog {
                 view = view.child(caption(t!("models.media.add_provider_loading"), cx));
             }
             AddProviderBody::Error => {
-                if let Some(error) = self.error.as_ref() {
+                if let Some(error) = self.load_error.as_ref() {
                     let localized = crate::i18n::localize_error(error);
-                    let mut alert = InlineAlert::new("media-add-provider-error", localized.message)
-                        .tone(StatusTone::Danger);
+                    let mut alert =
+                        InlineAlert::new("media-add-provider-load-error", localized.message)
+                            .tone(StatusTone::Danger);
                     if let Some(detail) = localized.external_quote {
                         alert = alert.detail(detail);
                     }
@@ -2770,6 +2779,7 @@ impl Render for AddProviderDialog {
                                 move |this, _, _, cx| {
                                     this.selected = Some(index);
                                     this.local_error = None;
+                                    this.submit_error = None;
                                     cx.notify();
                                 },
                             )),
@@ -2778,6 +2788,15 @@ impl Render for AddProviderDialog {
                     view = view.child(rows);
                 }
             }
+        }
+        if let Some(error) = self.submit_error.as_ref() {
+            let localized = crate::i18n::localize_error(error);
+            let mut alert = InlineAlert::new("media-add-provider-error", localized.message)
+                .tone(StatusTone::Danger);
+            if let Some(detail) = localized.external_quote {
+                alert = alert.detail(detail);
+            }
+            view = view.child(alert);
         }
         if let Some(error) = self.local_error.clone() {
             view = view.child(
@@ -3369,6 +3388,8 @@ impl MediaModelsPage {
                             page.notice =
                                 Some(t!("models.media.clear_credential_done").into_owned());
                             page.error = None;
+                            page.balance = None;
+                            page.balance_stale = false;
                         }
                         Err(error) => page.error = Some(error),
                     }
