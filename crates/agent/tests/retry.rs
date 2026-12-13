@@ -904,6 +904,147 @@ async fn failed_fragment_is_persisted_and_suppressed_after_retry() {
 }
 
 #[tokio::test]
+async fn context_overflow_compacts_and_retries_without_a_duplicate_assistant() {
+    let (clock, _sleeps) = ImmediateClock::new();
+    let sessions = Arc::new(MemorySessions::new());
+    let model = Arc::new(ScriptedModel::new(vec![
+        vec![text("a1", "first"), stop()],
+        vec![text("a2", "second"), stop()],
+        vec![
+            text("b1", "partial"),
+            Step::Error(providers::ProviderError::request_too_large(
+                providers::RequestBudget::Upstream,
+                100_000,
+                None,
+                None,
+            )),
+        ],
+        vec![text("c1", "summary"), stop()],
+        vec![text("b2", "final"), stop()],
+    ]));
+    let runtime = AgentRuntime::new(dependencies(
+        model.clone(),
+        Arc::new(clock),
+        Vec::new(),
+        sessions.clone(),
+    ))
+    .unwrap();
+    let workspace = workspace();
+    let session = runtime.open_session(workspace.clone(), None).await.unwrap();
+    for content in ["first", "second"] {
+        let handle = prepared(&runtime, &session, content).await;
+        handle.start().unwrap();
+        assert!(matches!(completed(&handle).await, RunOutcome::Completed));
+    }
+    let handle = prepared(&runtime, &session, "third").await;
+    handle.start().unwrap();
+    assert!(matches!(completed(&handle).await, RunOutcome::Completed));
+    assert_eq!(model.calls(), 5);
+
+    let (snapshot, _) = runtime.subscribe(&session).await.unwrap();
+    assert_eq!(snapshot.messages.len(), 6);
+    assert_eq!(
+        snapshot
+            .messages
+            .last()
+            .map(|message| message.content.as_str()),
+        Some("final")
+    );
+    assert_eq!(
+        snapshot
+            .messages
+            .iter()
+            .filter(|message| message.content == "final")
+            .count(),
+        1
+    );
+    assert!(
+        !snapshot
+            .messages
+            .iter()
+            .any(|message| message.content.contains("partial"))
+    );
+
+    let entries = session_entries(&sessions.bytes(&workspace, session.file()));
+    assert_eq!(
+        entries
+            .iter()
+            .filter(|entry| entry.get("replacement").is_some_and(Value::is_array))
+            .count(),
+        1
+    );
+    assert_eq!(custom_entries(&entries, "openflowRetriedMessage").len(), 1);
+}
+
+#[tokio::test]
+async fn local_request_too_large_does_not_compact() {
+    let (clock, _sleeps) = ImmediateClock::new();
+    let model = Arc::new(ScriptedModel::new(vec![vec![Step::Error(
+        providers::ProviderError::request_too_large(
+            providers::RequestBudget::Request,
+            10,
+            Some(20),
+            None,
+        ),
+    )]]));
+    let runtime = AgentRuntime::new(dependencies(
+        model.clone(),
+        Arc::new(clock),
+        Vec::new(),
+        Arc::new(MemorySessions::new()),
+    ))
+    .unwrap();
+    let session = runtime.open_session(workspace(), None).await.unwrap();
+    let handle = prepared(&runtime, &session, "hi").await;
+    handle.start().unwrap();
+    assert!(matches!(
+        completed(&handle).await,
+        RunOutcome::Failed(error) if error.code() == "agent.provider_error"
+    ));
+    assert_eq!(model.calls(), 1);
+}
+
+#[tokio::test]
+async fn truncated_stream_retries_without_a_duplicate_assistant() {
+    let (clock, _sleeps) = ImmediateClock::new();
+    let sessions = Arc::new(MemorySessions::new());
+    let model = Arc::new(ScriptedModel::new(vec![
+        vec![
+            text("b1", "partial"),
+            Step::Error(providers::ProviderError::Network {
+                message: "stream ended before a finish reason".to_owned(),
+            }),
+        ],
+        vec![text("b2", "final"), stop()],
+    ]));
+    let runtime = AgentRuntime::new(dependencies(
+        model.clone(),
+        Arc::new(clock),
+        Vec::new(),
+        sessions.clone(),
+    ))
+    .unwrap();
+    let workspace = workspace();
+    let session = runtime.open_session(workspace.clone(), None).await.unwrap();
+    let handle = prepared(&runtime, &session, "hi").await;
+    handle.start().unwrap();
+    assert!(matches!(completed(&handle).await, RunOutcome::Completed));
+    assert_eq!(model.calls(), 2);
+
+    let (snapshot, _) = runtime.subscribe(&session).await.unwrap();
+    assert_eq!(snapshot.messages.len(), 2);
+    assert_eq!(snapshot.messages[1].content, "final");
+    assert!(
+        !snapshot
+            .messages
+            .iter()
+            .any(|message| message.content.contains("partial"))
+    );
+    let entries = session_entries(&sessions.bytes(&workspace, session.file()));
+    assert_eq!(custom_entries(&entries, "openflowRetriedMessage").len(), 1);
+}
+
+#[tokio::test]
 async fn first_event_failure_retries_without_a_suppression_marker() {
     let (clock, _sleeps) = ImmediateClock::new();
     let sessions = Arc::new(MemorySessions::new());
