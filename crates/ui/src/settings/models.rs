@@ -3685,6 +3685,60 @@ impl MediaModelsPage {
                 }));
             table = table.row(row);
         }
+        if self.media_type.is_none() {
+            for entry in self
+                .settings
+                .iter()
+                .flat_map(|settings| settings.providers())
+            {
+                let provider = entry.descriptor().id.clone();
+                if !entry.descriptor().models.is_empty()
+                    || self
+                        .selected_provider
+                        .as_deref()
+                        .is_some_and(|selected| selected != provider.as_str())
+                {
+                    continue;
+                }
+                let selected = self.selected_provider.as_deref() == Some(provider.as_str())
+                    && self.selected_model.is_none();
+                let availability = media_availability(
+                    entry.is_ready(),
+                    source_disabled(entry.source()),
+                    !entry.missing_fields().is_empty(),
+                );
+                let status = availability_badge(availability);
+                let missing = entry.missing_fields();
+                let mut status_cell = v_flex().min_w_0().gap_0p5();
+                status_cell = status_cell.child(StatusBadge::new(status.0, status.1));
+                if !missing.is_empty() {
+                    status_cell = status_cell.child(caption(
+                        t!("models.media.missing_fields", fields = missing.join(", ")),
+                        cx,
+                    ));
+                }
+                let row = TableRow::new(format!("media-provider-row-{provider}"))
+                    .cell(MISSING_VALUE)
+                    .cell(entry.descriptor().label.clone())
+                    .cell(MISSING_VALUE)
+                    .cell(status_cell)
+                    .selected(selected)
+                    .on_click(cx.listener({
+                        let provider = provider.clone();
+                        move |this, _, _, cx| {
+                            if this.selected_provider.as_deref() != Some(provider.as_str())
+                                || this.selected_model.is_some()
+                            {
+                                this.selected_provider = Some(provider.clone());
+                                this.selected_model = None;
+                                this.detail_transition = detail_transition(true, cx);
+                                cx.notify();
+                            }
+                        }
+                    }));
+                table = table.row(row);
+            }
+        }
         table
             .empty(
                 EmptyState::new(
