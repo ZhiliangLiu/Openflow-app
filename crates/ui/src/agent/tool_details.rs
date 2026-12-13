@@ -1,4 +1,4 @@
-use app::{ToolCallView, ToolStatus};
+use app::{SkillEntry, ToolCallView, ToolStatus};
 use rust_i18n::t;
 use serde_json::Value;
 
@@ -19,7 +19,6 @@ pub(crate) enum SectionLabel {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum CodeLanguage {
-    Markdown,
     Json,
     Text,
     Diff,
@@ -28,7 +27,6 @@ pub(crate) enum CodeLanguage {
 impl CodeLanguage {
     fn fence_tag(self) -> &'static str {
         match self {
-            Self::Markdown => "",
             Self::Json => "json",
             Self::Text => "text",
             Self::Diff => "diff",
@@ -55,8 +53,6 @@ pub(crate) struct PatchEntry {
 pub(crate) struct ToolSection {
     pub label: SectionLabel,
     pub language: CodeLanguage,
-    pub title: Option<String>,
-    pub subtitle: Option<String>,
     pub content: String,
     pub preview: String,
     pub truncated: bool,
@@ -68,25 +64,10 @@ impl ToolSection {
         Self {
             label,
             language,
-            title: None,
-            subtitle: None,
             content,
             preview,
             truncated,
         }
-    }
-
-    fn titled(
-        label: SectionLabel,
-        language: CodeLanguage,
-        title: String,
-        subtitle: Option<String>,
-        content: String,
-    ) -> Self {
-        let mut section = Self::new(label, language, content);
-        section.title = Some(title);
-        section.subtitle = subtitle;
-        section
     }
 
     fn text(&self, full: bool) -> &str {
@@ -98,13 +79,22 @@ impl ToolSection {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SkillRead {
+    pub name: String,
+    pub display_name: Option<String>,
+    pub description: Option<String>,
+    pub location: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ToolPresentation {
     pub target: Option<String>,
     pub files: Vec<PatchEntry>,
     pub exit_status: Option<String>,
-    pub missing: Vec<String>,
     pub sections: Vec<ToolSection>,
+    pub skills: Vec<SkillRead>,
+    pub skill_reference: Option<String>,
     pub error: Option<String>,
 }
 
@@ -114,8 +104,9 @@ impl ToolPresentation {
             target: None,
             files: Vec::new(),
             exit_status: None,
-            missing: Vec::new(),
             sections: Vec::new(),
+            skills: Vec::new(),
+            skill_reference: None,
             error: None,
         }
     }
@@ -153,41 +144,18 @@ impl ToolPresentation {
             markdown.push_str(&t!("agent.tool.exit_status", status = status.as_str()).to_string());
             markdown.push_str("\n\n");
         }
-        if !self.missing.is_empty() {
-            markdown.push_str(&format!(
-                "{}: {}\n\n",
-                t!("agent.tool.missing"),
-                self.missing.join(", ")
-            ));
-        }
         for section in &self.sections {
-            if let Some(title) = section.title.as_ref() {
-                markdown.push_str("### ");
-                markdown.push_str(title);
+            push_block(&mut markdown, &section_label(section.label));
+            markdown.push('\n');
+            let fence = fence_for(section.text(full));
+            markdown.push_str(&fence);
+            markdown.push_str(section.language.fence_tag());
+            markdown.push('\n');
+            markdown.push_str(section.text(full));
+            if !section.text(full).ends_with('\n') {
                 markdown.push('\n');
             }
-            if let Some(subtitle) = section.subtitle.as_ref() {
-                markdown.push_str("`");
-                markdown.push_str(subtitle);
-                markdown.push_str("`\n\n");
-            }
-            if section.title.is_none() {
-                push_block(&mut markdown, &section_label(section.label));
-                markdown.push('\n');
-            }
-            if section.language == CodeLanguage::Markdown {
-                markdown.push_str(section.text(full));
-            } else {
-                let fence = fence_for(section.text(full));
-                markdown.push_str(&fence);
-                markdown.push_str(section.language.fence_tag());
-                markdown.push('\n');
-                markdown.push_str(section.text(full));
-                if !section.text(full).ends_with('\n') {
-                    markdown.push('\n');
-                }
-                markdown.push_str(&fence);
-            }
+            markdown.push_str(&fence);
             markdown.push_str("\n\n");
         }
         markdown.trim_end().to_owned()
@@ -230,6 +198,48 @@ fn fence_for(content: &str) -> String {
     "`".repeat((longest + 1).max(3))
 }
 
+pub(crate) fn markdown_preview(text: &str) -> (String, bool) {
+    let (preview, truncated) = truncate_preview(text);
+    if truncated {
+        (close_open_fence(&preview), true)
+    } else {
+        (preview, false)
+    }
+}
+
+fn close_open_fence(preview: &str) -> String {
+    let mut open: Option<(char, usize)> = None;
+    for line in preview.lines() {
+        let trimmed = line.trim_start_matches(' ');
+        let Some(marker) = fence_marker(trimmed) else {
+            continue;
+        };
+        let run = trimmed.chars().take_while(|ch| *ch == marker).count();
+        open = match open {
+            Some((active, active_run)) if active == marker && run >= active_run => None,
+            other => other.or(Some((marker, run))),
+        };
+    }
+    let Some((marker, run)) = open else {
+        return preview.to_owned();
+    };
+    let mut closed = preview.to_owned();
+    if !closed.ends_with('\n') {
+        closed.push('\n');
+    }
+    closed.extend(std::iter::repeat_n(marker, run));
+    closed
+}
+
+fn fence_marker(line: &str) -> Option<char> {
+    let marker = line.chars().next()?;
+    if !matches!(marker, '`' | '~') {
+        return None;
+    }
+    let run = line.chars().take_while(|ch| *ch == marker).count();
+    (run >= 3).then_some(marker)
+}
+
 pub(crate) fn truncate_preview(text: &str) -> (String, bool) {
     if text.len() <= PREVIEW_MAX_BYTES && text.matches('\n').count() < PREVIEW_MAX_LINES {
         return (text.to_owned(), false);
@@ -251,9 +261,9 @@ pub(crate) fn truncate_preview(text: &str) -> (String, bool) {
     (text[..end].to_owned(), true)
 }
 
-pub(crate) fn format_tool(tool: &ToolCallView) -> ToolPresentation {
+pub(crate) fn format_tool(tool: &ToolCallView, skills: &[SkillEntry]) -> ToolPresentation {
     let mut presentation = match tool.name.as_str() {
-        "read_skill" => skill_presentation(tool),
+        "read_skill" => skill_presentation(tool, skills),
         "exec_command" | "write_stdin" | "ls" | "shell" => command_presentation(tool),
         "apply_patch" | "write" => patch_presentation(tool),
         _ => generic_presentation(tool),
@@ -269,7 +279,7 @@ pub(crate) fn format_tool(tool: &ToolCallView) -> ToolPresentation {
     presentation
 }
 
-fn skill_presentation(tool: &ToolCallView) -> ToolPresentation {
+fn skill_presentation(tool: &ToolCallView, skills: &[SkillEntry]) -> ToolPresentation {
     let mut presentation = ToolPresentation::empty();
     let names = tool
         .arguments
@@ -283,62 +293,25 @@ fn skill_presentation(tool: &ToolCallView) -> ToolPresentation {
                 .collect::<Vec<_>>()
         })
         .unwrap_or_default();
-    if !names.is_empty() {
-        presentation.target = Some(names.join(", "));
-    }
-    let reference = tool
+    presentation.skill_reference = tool
         .arguments
         .get("reference")
         .and_then(Value::as_str)
-        .filter(|value| !value.is_empty());
-    let Some(result) = tool.result.as_deref() else {
-        return presentation;
-    };
-    let Ok(payload) = serde_json::from_str::<Value>(result) else {
-        presentation.sections.push(ToolSection::new(
-            SectionLabel::Result,
-            CodeLanguage::Text,
-            result.to_owned(),
-        ));
-        return presentation;
-    };
-    if let Some(skills) = payload.get("skills").and_then(Value::as_array) {
-        for skill in skills {
-            let name = skill
-                .get("name")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_owned();
-            let location = skill
-                .get("location")
-                .and_then(Value::as_str)
-                .map(str::to_owned);
-            let content = skill
-                .get("content")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_owned();
-            let subtitle = match (location, reference) {
-                (Some(location), Some(reference)) => Some(format!("{location} · {reference}")),
-                (Some(location), None) => Some(location),
-                (None, Some(reference)) => Some(reference.to_owned()),
-                (None, None) => None,
-            };
-            presentation.sections.push(ToolSection::titled(
-                SectionLabel::Content,
-                CodeLanguage::Markdown,
-                name,
-                subtitle,
-                content,
-            ));
-        }
-    }
-    if let Some(missing) = payload.get("missing").and_then(Value::as_array) {
-        presentation.missing = missing
-            .iter()
-            .filter_map(Value::as_str)
-            .map(str::to_owned)
-            .collect();
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned);
+    for name in names {
+        let entry = skills.iter().find(|entry| entry.name == name);
+        presentation.skills.push(SkillRead {
+            name,
+            display_name: entry
+                .map(|entry| entry.display_name.trim().to_owned())
+                .filter(|display_name| !display_name.is_empty()),
+            description: entry
+                .map(|entry| entry.description.trim().to_owned())
+                .filter(|description| !description.is_empty()),
+            location: entry.map(|entry| entry.location.clone()),
+        });
     }
     presentation
 }
@@ -685,13 +658,32 @@ fn wrap_width(rest: &str) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use app::{ToolCallView, ToolStatus};
+    use app::{SkillEntry, ToolCallView, ToolStatus};
     use serde_json::json;
 
     use super::{
-        CodeLanguage, PatchChange, format_tool, json_display, parse_patch, split_command_result,
-        truncate_preview,
+        CodeLanguage, PatchChange, format_tool, json_display, markdown_preview, parse_patch,
+        split_command_result, truncate_preview,
     };
+
+    fn catalog() -> Vec<SkillEntry> {
+        vec![
+            SkillEntry {
+                name: "workflow".to_owned(),
+                display_name: "Video production workflow".to_owned(),
+                description: "From brief to delivery.".to_owned(),
+                location: "builtin://skills/workflow/SKILL.md".to_owned(),
+                disable_model_invocation: false,
+            },
+            SkillEntry {
+                name: "asset-design".to_owned(),
+                display_name: "Asset design".to_owned(),
+                description: "Reusable project entities.".to_owned(),
+                location: ".agents/skills/asset-design/SKILL.md".to_owned(),
+                disable_model_invocation: false,
+            },
+        ]
+    }
 
     fn tool(name: &str, arguments: serde_json::Value, result: Option<&str>) -> ToolCallView {
         ToolCallView {
@@ -756,40 +748,102 @@ mod tests {
     }
 
     #[test]
-    fn skill_results_list_each_skill_with_markdown_content() {
-        let result = json!({
-            "skills": [{
-                "name": "workflow",
-                "scope": "builtin",
-                "location": "builtin/workflow",
-                "content": "# Workflow\n\nStep one."
-            }],
-            "missing": ["nope"]
-        })
-        .to_string();
-        let presentation = format_tool(&tool(
-            "read_skill",
-            json!({"names": ["workflow"]}),
-            Some(&result),
-        ));
-        assert_eq!(presentation.sections.len(), 1);
-        assert_eq!(presentation.sections[0].language, CodeLanguage::Markdown);
-        assert!(presentation.sections[0].content.contains("# Workflow"));
-        assert_eq!(presentation.missing, vec!["nope".to_owned()]);
-        let markdown = presentation.body_markdown(false);
-        assert!(markdown.contains("### workflow"));
-        assert!(markdown.contains("# Workflow"));
-        assert!(!markdown.contains("```"));
+    fn skill_reads_resolve_names_and_descriptions_from_the_catalog() {
+        let skills = catalog();
+        let presentation = format_tool(
+            &tool(
+                "read_skill",
+                json!({"names": ["workflow", "asset-design"]}),
+                Some("{\"skills\":[],\"missing\":[]}"),
+            ),
+            &skills,
+        );
+        assert!(presentation.sections.is_empty());
+        assert_eq!(presentation.skills.len(), 2);
+        assert_eq!(presentation.skills[0].name, "workflow");
+        assert_eq!(
+            presentation.skills[0].display_name.as_deref(),
+            Some("Video production workflow")
+        );
+        assert_eq!(
+            presentation.skills[0].location.as_deref(),
+            Some("builtin://skills/workflow/SKILL.md")
+        );
+        assert_eq!(
+            presentation.skills[1].location.as_deref(),
+            Some(".agents/skills/asset-design/SKILL.md")
+        );
+        assert!(presentation.skill_reference.is_none());
+    }
+
+    #[test]
+    fn skill_reference_reads_keep_the_reference_path() {
+        let presentation = format_tool(
+            &tool(
+                "read_skill",
+                json!({"names": ["workflow"], "reference": "references/nodes.md"}),
+                None,
+            ),
+            &catalog(),
+        );
+        assert_eq!(presentation.skills.len(), 1);
+        assert_eq!(
+            presentation.skill_reference.as_deref(),
+            Some("references/nodes.md")
+        );
+    }
+
+    #[test]
+    fn unknown_skills_keep_the_raw_name_and_no_metadata() {
+        let presentation = format_tool(
+            &tool("read_skill", json!({"names": ["missing-skill"]}), None),
+            &catalog(),
+        );
+        assert_eq!(presentation.skills.len(), 1);
+        assert_eq!(presentation.skills[0].name, "missing-skill");
+        assert!(presentation.skills[0].display_name.is_none());
+        assert!(presentation.skills[0].location.is_none());
+    }
+
+    #[test]
+    fn malformed_skill_arguments_do_not_panic() {
+        let presentation = format_tool(
+            &tool("read_skill", json!({"names": "workflow"}), None),
+            &catalog(),
+        );
+        assert!(presentation.skills.is_empty());
+    }
+
+    #[test]
+    fn a_preview_that_cuts_a_code_fence_closes_it() {
+        let source = format!("```rust\n{}\n", "let value = 1;\n".repeat(2_000));
+        let (preview, truncated) = markdown_preview(&source);
+        assert!(truncated);
+        assert!(preview.ends_with("\n```"));
+        assert_eq!(preview.matches("```").count() % 2, 0);
+    }
+
+    #[test]
+    fn parses_malformed_patches_without_panicking() {
+        assert!(parse_patch("").is_empty());
+        assert!(parse_patch("just some text\n*** Not A Header: x").is_empty());
+        let files = parse_patch("*** Update File: a.md\n+one\nnot a diff line");
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].additions, 1);
+        assert_eq!(files[0].deletions, 0);
     }
 
     #[test]
     fn command_results_split_stdout_and_stderr() {
         let result = "exit_code: 2\nsandboxed: true\nstdout:\nhello\nstderr:\nboom";
-        let presentation = format_tool(&tool(
-            "exec_command",
-            json!({"cmd": "echo hello", "workdir": "docs"}),
-            Some(result),
-        ));
+        let presentation = format_tool(
+            &tool(
+                "exec_command",
+                json!({"cmd": "echo hello", "workdir": "docs"}),
+                Some(result),
+            ),
+            &[],
+        );
         assert_eq!(presentation.exit_status.as_deref(), Some("2"));
         assert_eq!(presentation.sections.len(), 2);
         assert_eq!(presentation.sections[0].label, super::SectionLabel::Stdout);
@@ -805,18 +859,21 @@ mod tests {
         assert_eq!(status, None);
         assert_eq!(stdout, "");
         assert_eq!(stderr, "");
-        let presentation = format_tool(&tool("ls", json!({"path": "docs"}), Some("one\ntwo")));
+        let presentation = format_tool(&tool("ls", json!({"path": "docs"}), Some("one\ntwo")), &[]);
         assert_eq!(presentation.target.as_deref(), Some("ls docs"));
         assert_eq!(presentation.sections[0].content, "one\ntwo");
     }
 
     #[test]
     fn unknown_tools_keep_arguments_and_result_separate() {
-        let presentation = format_tool(&tool(
-            "custom_tool",
-            json!({"path": "a.md"}),
-            Some("{\"ok\": true}"),
-        ));
+        let presentation = format_tool(
+            &tool(
+                "custom_tool",
+                json!({"path": "a.md"}),
+                Some("{\"ok\": true}"),
+            ),
+            &[],
+        );
         assert_eq!(presentation.sections.len(), 2);
         assert_eq!(
             presentation.sections[0].label,
@@ -833,7 +890,7 @@ mod tests {
             Some("app.file_too_large"),
         );
         call.status = ToolStatus::Error;
-        let presentation = format_tool(&call);
+        let presentation = format_tool(&call, &[]);
         assert_eq!(presentation.error.as_deref(), Some("app.file_too_large"));
         let markdown = presentation.body_markdown(false);
         assert!(markdown.starts_with("**Failed**") || markdown.starts_with("**失败**"));
@@ -842,7 +899,7 @@ mod tests {
     #[test]
     fn nested_backticks_use_a_longer_fence() {
         let content = "```rust\nlet value = 1;\n```";
-        let presentation = format_tool(&tool("custom_tool", json!({}), Some(content)));
+        let presentation = format_tool(&tool("custom_tool", json!({}), Some(content)), &[]);
         let markdown = presentation.body_markdown(false);
         assert!(markdown.contains("````text"));
         assert!(markdown.contains(content));

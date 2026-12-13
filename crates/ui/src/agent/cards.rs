@@ -12,8 +12,9 @@ use gpui_kit::*;
 use rust_i18n::t;
 use theme::{AppTheme, FocusRingPlacement, TypographyRole};
 
-use crate::agent::tool_details::ToolPresentation;
+use crate::agent::tool_details::{SkillRead, ToolPresentation};
 use crate::agent::transcript::{TranscriptModel, readable_references_text};
+use crate::builtin_names::{builtin_skill_description, builtin_skill_name};
 use crate::design::icon_button::{markdown_with_code_copy, markdown_with_code_copy_muted};
 use crate::design::icons::{Concept, concept, status};
 use crate::design::media::attachment::AttachmentChip;
@@ -34,6 +35,7 @@ pub const MESSAGE_IMAGE_MAX_HEIGHT: f32 = 240.;
 const MESSAGE_IMAGE_FALLBACK_ASPECT: f32 = 4. / 3.;
 
 type MentionSelectHandler = Rc<dyn Fn(app::AgentMention, &mut Window, &mut App)>;
+pub(crate) type SkillOpenHandler = Rc<dyn Fn(&str, &mut Window, &mut App)>;
 
 pub fn visible_tail<T>(lines: &[T], limit: usize) -> &[T] {
     let start = lines.len().saturating_sub(limit);
@@ -348,7 +350,7 @@ pub fn render_user_message_with_snapshot(
                 .children(mentions)
                 .child(
                     typography(
-                        div().w_full().min_w_0().whitespace_normal(),
+                        div().min_w_0().whitespace_normal(),
                         TypographyRole::Body,
                         theme.style.default_size,
                         cx,
@@ -474,44 +476,42 @@ pub(crate) fn render_thinking_row(
                     logging::warn!(reason = ?error, "transcript released before thinking toggle");
                 }
             })
-            .summary(summary)
-            .when(expanded, |disclosure| {
-                disclosure.child(
-                    v_flex()
-                        .w_full()
-                        .min_w_0()
-                        .gap_2()
-                        .pt(theme.style.space.control_gap)
-                        .when_some(detail.cloned(), |body, detail| {
-                            body.child(markdown_with_code_copy_muted(&detail, cx))
-                        })
-                        .when(truncated && !full, |body| {
-                            body.child(
-                                action_button(
-                                    ElementId::Name(
-                                        format!("agent-thinking-more-{entry_id}").into(),
-                                    ),
-                                    true,
-                                    cx,
-                                )
-                                .ghost()
-                                .xsmall()
-                                .label(t!("agent.tool.show_more").into_owned())
-                                .on_click(move |_, _, cx| {
-                                    if let Err(error) = more_transcript.update(cx, |model, cx| {
-                                        model.show_more_thinking(more_entry.as_ref(), cx);
-                                    }) {
-                                        logging::warn!(
-                                            reason = ?error,
-                                            "transcript released before thinking expand"
-                                        );
-                                    }
-                                }),
-                            )
-                        }),
-                )
-            }),
+            .summary(summary),
         )
+        .when(expanded, |column| {
+            column.child(
+                v_flex()
+                    .w_full()
+                    .min_w_0()
+                    .gap_2()
+                    .pt(theme.style.space.control_gap)
+                    .when_some(detail.cloned(), |body, detail| {
+                        body.child(markdown_with_code_copy_muted(&detail, cx))
+                    })
+                    .when(truncated && !full, |body| {
+                        body.child(
+                            action_button(
+                                ElementId::Name(format!("agent-thinking-more-{entry_id}").into()),
+                                true,
+                                cx,
+                            )
+                            .ghost()
+                            .xsmall()
+                            .label(t!("agent.tool.show_more").into_owned())
+                            .on_click(move |_, _, cx| {
+                                if let Err(error) = more_transcript.update(cx, |model, cx| {
+                                    model.show_more_thinking(more_entry.as_ref(), cx);
+                                }) {
+                                    logging::warn!(
+                                        reason = ?error,
+                                        "transcript released before thinking expand"
+                                    );
+                                }
+                            }),
+                        )
+                    }),
+            )
+        })
         .into_any_element()
 }
 
@@ -525,6 +525,145 @@ fn tool_display_name(name: &str) -> SharedString {
     }
 }
 
+fn skill_display_name(skill: &SkillRead) -> String {
+    let fallback = skill.display_name.as_deref().unwrap_or(&skill.name);
+    if skill
+        .location
+        .as_deref()
+        .is_some_and(|location| location.starts_with("builtin://"))
+    {
+        builtin_skill_name(&skill.name, fallback)
+    } else {
+        fallback.to_owned()
+    }
+}
+
+fn skill_description(skill: &SkillRead) -> Option<String> {
+    let description = skill.description.as_deref()?;
+    if skill
+        .location
+        .as_deref()
+        .is_some_and(|location| location.starts_with("builtin://"))
+    {
+        Some(builtin_skill_description(&skill.name, description))
+    } else {
+        Some(description.to_owned())
+    }
+}
+
+fn skill_summary(presentation: &ToolPresentation) -> SharedString {
+    let names = presentation
+        .skills
+        .iter()
+        .map(skill_display_name)
+        .collect::<Vec<_>>();
+    let text = match (names.as_slice(), presentation.skill_reference.as_deref()) {
+        ([name], Some(reference)) => format!(
+            "{} · {name} / {reference}",
+            t!("agent.tool.read_skill.reference")
+        ),
+        ([name], None) => format!("{} · {name}", t!("agent.tool.name.read_skill")),
+        (names, _) => {
+            let shown = names.iter().take(3).cloned().collect::<Vec<_>>().join(", ");
+            let hidden = names.len().saturating_sub(3);
+            let mut text = format!("{} · {shown}", t!("agent.tool.read_skill.many"));
+            if hidden > 0 {
+                text.push_str(&format!(" +{hidden}"));
+            }
+            text
+        }
+    };
+    SharedString::from(text)
+}
+
+fn render_skill_cards(
+    tool_id: &str,
+    presentation: &ToolPresentation,
+    on_open: Option<&SkillOpenHandler>,
+    cx: &App,
+) -> AnyElement {
+    let theme = cx.global::<AppTheme>();
+    let size = theme.style.default_size;
+    surface_inset(cx)
+        .gap(theme.style.space.control_gap)
+        .children(
+            presentation
+                .skills
+                .iter()
+                .enumerate()
+                .map(|(index, skill)| {
+                    let label = skill_display_name(skill);
+                    let description = skill_description(skill);
+                    let source = skill.location.as_ref().map(|location| {
+                        if location.starts_with("builtin://") {
+                            t!("agent.tool.read_skill.builtin").to_string()
+                        } else {
+                            location.clone()
+                        }
+                    });
+                    let open = on_open
+                        .filter(|_| {
+                            skill
+                                .location
+                                .as_deref()
+                                .is_some_and(|location| !location.starts_with("builtin://"))
+                        })
+                        .cloned()
+                        .zip(skill.location.clone());
+                    v_flex()
+                        .w_full()
+                        .min_w_0()
+                        .gap_1()
+                        .child(
+                            typography(div().min_w_0(), TypographyRole::Control, size, cx)
+                                .child(SharedString::from(label)),
+                        )
+                        .when_some(description, |row, description| {
+                            row.child(
+                                typography(div().min_w_0(), TypographyRole::Metadata, size, cx)
+                                    .text_color(theme.colors.text.secondary)
+                                    .child(SharedString::from(description)),
+                            )
+                        })
+                        .when_some(source, |row, source| {
+                            row.child(
+                                typography(div().min_w_0(), TypographyRole::Caption, size, cx)
+                                    .truncate()
+                                    .text_color(theme.colors.text.muted)
+                                    .child(SharedString::from(
+                                        t!(
+                                            "agent.tool.read_skill.source",
+                                            source = source.as_str()
+                                        )
+                                        .into_owned(),
+                                    )),
+                            )
+                        })
+                        .when_some(open, |row, (handler, location)| {
+                            row.child(
+                                action_button(
+                                    ElementId::Name(
+                                        format!("agent-skill-open-{tool_id}-{index}").into(),
+                                    ),
+                                    true,
+                                    cx,
+                                )
+                                .ghost()
+                                .xsmall()
+                                .label(t!("agent.tool.read_skill.open").into_owned())
+                                .on_click(move |_, window, cx| handler(&location, window, cx)),
+                            )
+                        })
+                        .into_any_element()
+                }),
+        )
+        .into_any_element()
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "The tool row threads its cached detail, transcript callback, open action and theme through one render."
+)]
 pub(crate) fn render_tool_call(
     tool: &app::ToolCallView,
     presentation: &ToolPresentation,
@@ -532,11 +671,13 @@ pub(crate) fn render_tool_call(
     detail: Option<&Entity<TextViewState>>,
     full: bool,
     transcript: &WeakEntity<TranscriptModel>,
+    on_open_skill: Option<SkillOpenHandler>,
     cx: &App,
 ) -> AnyElement {
     let theme = cx.global::<AppTheme>();
     let size = theme.style.default_size;
     let (tone, status_label) = tool_tone(tool.status);
+    let skill_read = !presentation.skills.is_empty();
     let toggle_id = SharedString::from(tool.id.clone());
     let toggle_transcript = transcript.clone();
     let summary = h_flex()
@@ -545,17 +686,27 @@ pub(crate) fn render_tool_call(
         .gap_2()
         .items_center()
         .child(StatusDot::new(tone))
-        .child(
-            typography(div().flex_shrink_0(), TypographyRole::Control, size, cx)
-                .child(tool_display_name(&tool.name)),
-        )
-        .when_some(presentation.target.clone(), |summary, target| {
+        .when(skill_read, |summary| {
             summary.child(
-                typography(div().flex_1().min_w_0(), TypographyRole::Metadata, size, cx)
+                typography(div().flex_1().min_w_0(), TypographyRole::Control, size, cx)
                     .truncate()
-                    .text_color(theme.colors.text.secondary)
-                    .child(SharedString::from(target)),
+                    .child(skill_summary(presentation)),
             )
+        })
+        .when(!skill_read, |summary| {
+            summary
+                .child(
+                    typography(div().flex_shrink_0(), TypographyRole::Control, size, cx)
+                        .child(tool_display_name(&tool.name)),
+                )
+                .when_some(presentation.target.clone(), |summary, target| {
+                    summary.child(
+                        typography(div().flex_1().min_w_0(), TypographyRole::Metadata, size, cx)
+                            .truncate()
+                            .text_color(theme.colors.text.secondary)
+                            .child(SharedString::from(target)),
+                    )
+                })
         })
         .child(
             typography(div().flex_shrink_0(), TypographyRole::Metadata, size, cx)
@@ -570,6 +721,8 @@ pub(crate) fn render_tool_call(
     } else {
         "agent.tool.error"
     };
+    let skill_cards =
+        skill_read.then(|| render_skill_cards(&tool.id, presentation, on_open_skill.as_ref(), cx));
     let body = v_flex()
         .w_full()
         .min_w_0()
@@ -585,6 +738,7 @@ pub(crate) fn render_tool_call(
                 .detail(SharedString::from(error)),
             )
         })
+        .when_some(skill_cards, |body, cards| body.child(cards))
         .when_some(detail.cloned(), |body, detail| {
             body.child(markdown_with_code_copy(&detail, cx))
         })
@@ -621,9 +775,9 @@ pub(crate) fn render_tool_call(
                         logging::warn!(reason = ?error, "transcript released before tool toggle");
                     }
                 })
-                .summary(summary)
-                .when(expanded, |disclosure| disclosure.child(body)),
+                .summary(summary),
         )
+        .when(expanded, |column| column.child(body))
         .into_any_element()
 }
 
@@ -884,8 +1038,51 @@ mod tests {
 
     use super::{
         COMMAND_OUTPUT_MAX_LINES, MESSAGE_IMAGE_MAX_HEIGHT, MESSAGE_IMAGE_MAX_WIDTH,
-        attachment_asset_type, fitted_frame, user_message_copy_payload, visible_tail,
+        attachment_asset_type, fitted_frame, skill_summary, user_message_copy_payload,
+        visible_tail,
     };
+    use crate::agent::tool_details::{SkillRead, ToolPresentation};
+
+    fn skill(name: &str, display_name: &str) -> SkillRead {
+        SkillRead {
+            name: name.to_owned(),
+            display_name: Some(display_name.to_owned()),
+            description: Some("description".to_owned()),
+            location: Some(".agents/skills/x/SKILL.md".to_owned()),
+        }
+    }
+
+    #[test]
+    fn skill_summaries_name_one_skill_or_count_the_overflow() {
+        let _guard = crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
+        let single = ToolPresentation {
+            target: None,
+            files: Vec::new(),
+            exit_status: None,
+            sections: Vec::new(),
+            skills: vec![skill("workflow", "Video production workflow")],
+            skill_reference: None,
+            error: None,
+        };
+        assert_eq!(
+            skill_summary(&single).as_ref(),
+            "Read skill · Video production workflow"
+        );
+        let mut reference = single.clone();
+        reference.skill_reference = Some("references/nodes.md".to_owned());
+        assert_eq!(
+            skill_summary(&reference).as_ref(),
+            "Read skill reference · Video production workflow / references/nodes.md"
+        );
+        let batched = ToolPresentation {
+            skills: ["a", "b", "c", "d", "e"]
+                .into_iter()
+                .map(|name| skill(name, name))
+                .collect(),
+            ..single
+        };
+        assert_eq!(skill_summary(&batched).as_ref(), "Read skills · a, b, c +2");
+    }
 
     #[test]
     fn user_message_copy_payload_keeps_the_raw_reference_syntax() {

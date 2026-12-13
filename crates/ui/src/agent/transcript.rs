@@ -24,7 +24,7 @@ pub const MARKDOWN_CHUNK_BYTES: usize = 8_192;
 const STREAM_FLUSH_INTERVAL: Duration = Duration::from_millis(16);
 const THINKING_TICK: Duration = Duration::from_secs(1);
 const INITIAL_SCREEN_ROWS: usize = 24;
-const LIVE_ENTRY_ID: &str = "live";
+pub(crate) const LIVE_ENTRY_ID: &str = "live";
 
 #[derive(Clone)]
 pub enum TranscriptRow {
@@ -557,6 +557,7 @@ fn prepare_rows(messages: Vec<SessionMessage>) -> Vec<PreparedRow> {
 fn build_prepared_row(
     row: PreparedRow,
     snapshot: Option<&SemanticSnapshot>,
+    skills: &[app::SkillEntry],
     cx: &mut Context<TranscriptModel>,
 ) -> TranscriptRow {
     match row.content {
@@ -582,7 +583,7 @@ fn build_prepared_row(
             }
         }
         PreparedContent::Thinking(content) => {
-            let (preview, truncated) = tool_details::truncate_preview(&content);
+            let (preview, truncated) = tool_details::markdown_preview(&content);
             TranscriptRow::ThinkingCard {
                 entry_id: row.entry_id,
                 elapsed_seconds: 0,
@@ -596,7 +597,7 @@ fn build_prepared_row(
             }
         }
         PreparedContent::Tool(call) => {
-            let presentation = tool_details::format_tool(&call);
+            let presentation = tool_details::format_tool(&call, skills);
             TranscriptRow::ToolCall {
                 entry_id: row.entry_id,
                 row: ToolRow {
@@ -640,6 +641,7 @@ pub struct TranscriptModel {
     pending_thinking: String,
     thinking_ticker: u64,
     deferred_rows: Vec<PreparedRow>,
+    skills: Vec<app::SkillEntry>,
     semantic_snapshot: Option<Arc<app::SemanticSnapshot>>,
     reply_diagnostics: HashMap<SharedString, Vec<app::SemanticAgentDiagnostic>>,
     _scroller_subscription: Subscription,
@@ -677,6 +679,7 @@ impl TranscriptModel {
             pending_thinking: String::new(),
             thinking_ticker: 0,
             deferred_rows: Vec::new(),
+            skills: Vec::new(),
             semantic_snapshot: None,
             reply_diagnostics: HashMap::new(),
             _scroller_subscription: subscription,
@@ -689,6 +692,28 @@ impl TranscriptModel {
         cx: &mut Context<Self>,
     ) {
         self.semantic_snapshot = snapshot;
+        cx.notify();
+    }
+
+    pub fn set_skills(&mut self, skills: Vec<app::SkillEntry>, cx: &mut Context<Self>) {
+        self.skills = skills;
+        let mut changed = Vec::new();
+        for (index, row) in self.rows.iter_mut().enumerate() {
+            if let TranscriptRow::ToolCall { row, .. } = row
+                && row.call.name == "read_skill"
+            {
+                let presentation = Arc::new(tool_details::format_tool(&row.call, &self.skills));
+                if presentation != row.presentation {
+                    row.presentation = presentation;
+                    changed.push(index);
+                }
+            }
+        }
+        for index in changed {
+            self.scroller.update(cx, |scroller, cx| {
+                scroller.remeasure_items(index..index + 1, cx);
+            });
+        }
         cx.notify();
     }
 
@@ -749,7 +774,7 @@ impl TranscriptModel {
                 if let TranscriptRow::ToolCall { row: tool_row, .. } = row
                     && tool_row.call.id.as_str() == tool_id.as_ref()
                 {
-                    if tool_row.detail.is_none() {
+                    if tool_row.detail.is_none() && tool_row.presentation.skills.is_empty() {
                         markdown = Some(tool_row.presentation.body_markdown(tool_row.full));
                     }
                     break;
@@ -886,7 +911,12 @@ impl TranscriptModel {
         let tail_rows = tail
             .into_iter()
             .map(|row| {
-                build_prepared_row(row, snapshot.as_deref().map(|snapshot| snapshot.core()), cx)
+                build_prepared_row(
+                    row,
+                    snapshot.as_deref().map(|snapshot| snapshot.core()),
+                    &self.skills,
+                    cx,
+                )
             })
             .collect::<Vec<_>>();
         self.rows.extend(tail_rows);
@@ -922,7 +952,12 @@ impl TranscriptModel {
         let built = deferred
             .into_iter()
             .map(|row| {
-                build_prepared_row(row, snapshot.as_deref().map(|snapshot| snapshot.core()), cx)
+                build_prepared_row(
+                    row,
+                    snapshot.as_deref().map(|snapshot| snapshot.core()),
+                    &self.skills,
+                    cx,
+                )
             })
             .collect::<Vec<_>>();
         self.rows.splice(0..0, built);
@@ -949,6 +984,7 @@ impl TranscriptModel {
                 done,
             } => self.apply_thinking(block_id, delta, content, done, cx),
             AgentEvent::Tool { call, .. } => self.apply_tool(call, cx),
+            AgentEvent::UserMessage(view) => self.apply_user_message(view, cx),
             _ => return,
         }
         self.schedule_flush(cx);
@@ -1020,6 +1056,72 @@ impl TranscriptModel {
         }
     }
 
+    fn apply_user_message(&mut self, view: app::UserMessageView, cx: &mut Context<Self>) {
+        self.flush_frame(cx);
+        self.seal_active_text(cx);
+        self.finish_thinking(cx);
+        if self.rows.iter().any(|row| {
+            matches!(
+                row,
+                TranscriptRow::UserMessage { view: existing, .. } if existing.id == view.id
+            )
+        }) {
+            return;
+        }
+        let entry_id = SharedString::from(view.id.clone());
+        let from_automation = view.automation.is_some();
+        self.note_new_row(cx);
+        self.rows.push(TranscriptRow::UserMessage {
+            entry_id,
+            view,
+            steered: false,
+            from_automation,
+        });
+        let index = self.rows.len().saturating_sub(1);
+        self.scroller.update(cx, |scroller, cx| {
+            scroller.append(1, cx);
+            scroller.remeasure_items(index..index + 1, cx);
+        });
+        cx.notify();
+    }
+
+    pub fn rebind_fork_entry_ids(&mut self, snapshot: &SessionSnapshot, cx: &mut Context<Self>) {
+        let replies = snapshot
+            .messages
+            .iter()
+            .filter(|message| message.role == SessionMessageRole::Assistant)
+            .filter_map(|message| {
+                message
+                    .reply_to
+                    .as_ref()
+                    .map(|reply_to| (reply_to.as_str(), message.entry_id.as_str()))
+            })
+            .collect::<HashMap<_, _>>();
+        let mut current_user = None;
+        let mut changed = false;
+        for row in &mut self.rows {
+            match row {
+                TranscriptRow::UserMessage { entry_id, .. } => {
+                    current_user = Some(entry_id.to_string());
+                }
+                TranscriptRow::AssistantChunk { entry_id, .. }
+                    if entry_id.as_ref() == LIVE_ENTRY_ID =>
+                {
+                    if let Some(user) = current_user.as_deref()
+                        && let Some(reply) = replies.get(user)
+                    {
+                        *entry_id = SharedString::from((*reply).to_owned());
+                        changed = true;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if changed {
+            cx.notify();
+        }
+    }
+
     fn apply_tool(&mut self, call: app::ToolCallView, cx: &mut Context<Self>) {
         self.flush_frame(cx);
         self.seal_active_text(cx);
@@ -1035,7 +1137,7 @@ impl TranscriptModel {
             if unchanged {
                 return;
             }
-            let presentation = Arc::new(tool_details::format_tool(&call));
+            let presentation = Arc::new(tool_details::format_tool(&call, &self.skills));
             if let Some(TranscriptRow::ToolCall { row, .. }) = self.rows.get_mut(index) {
                 row.call = call;
                 row.presentation = presentation;
@@ -1050,7 +1152,7 @@ impl TranscriptModel {
             cx.notify();
             return;
         }
-        let presentation = Arc::new(tool_details::format_tool(&call));
+        let presentation = Arc::new(tool_details::format_tool(&call, &self.skills));
         self.note_new_row(cx);
         self.rows.push(TranscriptRow::ToolCall {
             entry_id: SharedString::from(LIVE_ENTRY_ID),
@@ -1333,7 +1435,7 @@ impl TranscriptModel {
         let elapsed_seconds = self.thinking_elapsed_seconds(cx.background_executor().now());
         self.thinking_started = None;
         let text = std::mem::take(&mut self.thinking_text);
-        let (preview, truncated) = tool_details::truncate_preview(&text);
+        let (preview, truncated) = tool_details::markdown_preview(&text);
         let full_text = Arc::<str>::from(text.as_str());
         let preview = Arc::<str>::from(preview);
         if let Some(TranscriptRow::ThinkingCard {
@@ -1367,7 +1469,13 @@ impl TranscriptModel {
         cx.notify();
     }
 
-    fn note_new_row(&mut self, cx: &Context<Self>) {
+    fn note_new_row(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.rows.first(), Some(TranscriptRow::Welcome)) {
+            self.rows.remove(0);
+            self.scroller.update(cx, |scroller, cx| {
+                scroller.splice(0..1, 0, cx);
+            });
+        }
         if self.scroller.read(cx).is_scrolled_up() {
             self.unread = self.unread.saturating_add(1);
         }
@@ -1383,7 +1491,7 @@ impl TranscriptModel {
         });
         let active = row_index
             .filter(|index| self.active_thinking_row == Some(*index))
-            .map(|_| tool_details::truncate_preview(&self.thinking_text).0);
+            .map(|_| tool_details::markdown_preview(&self.thinking_text).0);
         let mut source = None;
         if let Some(index) = row_index
             && let Some(TranscriptRow::ThinkingCard {
@@ -1630,6 +1738,7 @@ mod tests {
                         content: PreparedContent::Text(raw.to_owned()),
                     },
                     Some(&snapshot),
+                    &[],
                     cx,
                 );
                 match row {
@@ -1870,8 +1979,37 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(tools.len(), 1);
         assert_eq!(tools[0].0.status, app::ToolStatus::Success);
-        assert_eq!(tools[0].1.sections.len(), 1);
-        assert!(!tools[0].1.sections[0].content.is_empty());
+        assert_eq!(tools[0].1.skills.len(), 1);
+        assert!(tools[0].1.sections.is_empty());
+        assert_eq!(tools[0].1.skills[0].name, "workflow");
+    }
+
+    #[gpui_kit::test]
+    fn a_streamed_user_message_appears_with_its_entry_id(cx: &mut TestAppContext) {
+        let model = cx
+            .update(|cx| cx.new(|cx| TranscriptModel::new(Arc::new(WorkloadCounters::new()), cx)));
+        cx.update(|cx| {
+            model.update(cx, |model, cx| {
+                model.push_stream_event(
+                    AgentEvent::UserMessage(app::UserMessageView {
+                        id: "user-9".to_owned(),
+                        queue_id: None,
+                        content: "hello".to_owned(),
+                        attachments: Vec::new(),
+                        mentions: Vec::new(),
+                        delivery: None,
+                        automation: None,
+                    }),
+                    cx,
+                );
+            });
+        });
+        let rows = cx.update(|cx| model.read(cx).rows().to_vec());
+        assert!(rows.iter().any(|row| matches!(
+            row,
+            TranscriptRow::UserMessage { entry_id, view, .. }
+                if entry_id.as_ref() == "user-9" && view.id == "user-9"
+        )));
     }
 
     #[gpui_kit::test]
@@ -1920,11 +2058,7 @@ mod tests {
     #[gpui_kit::test]
     fn show_more_reveals_the_full_tool_body(cx: &mut TestAppContext) {
         let content = "line\n".repeat(400);
-        let result = serde_json::json!({
-            "skills": [{"name": "workflow", "location": "builtin", "content": content}],
-            "missing": []
-        })
-        .to_string();
+        let result = format!("exit_code: 0\nsandboxed: true\nstdout:\n{content}");
         let model = cx
             .update(|cx| cx.new(|cx| TranscriptModel::new(Arc::new(WorkloadCounters::new()), cx)));
         cx.update(|cx| {
@@ -1934,7 +2068,7 @@ mod tests {
                         block_id: "call-1".to_owned(),
                         call: tool_call(
                             "call-1",
-                            "read_skill",
+                            "exec_command",
                             app::ToolStatus::Success,
                             Some(&result),
                         ),

@@ -227,15 +227,27 @@ agent.tool.stderr:
 agent.tool.diff:
   en: 'Diff'
   zh-CN: '差异'
-agent.tool.missing:
-  en: 'Missing'
-  zh-CN: '缺失'
 agent.tool.exit_status:
   en: 'Exit status: %{status}'
   zh-CN: '退出状态：%{status}'
 agent.tool.name.read_skill:
   en: 'Read skill'
   zh-CN: '读取技能'
+agent.tool.read_skill.many:
+  en: 'Read skills'
+  zh-CN: '读取技能'
+agent.tool.read_skill.reference:
+  en: 'Read skill reference'
+  zh-CN: '读取技能资料'
+agent.tool.read_skill.builtin:
+  en: 'Built-in'
+  zh-CN: '内置'
+agent.tool.read_skill.source:
+  en: 'Source: %{source}'
+  zh-CN: '来源：%{source}'
+agent.tool.read_skill.open:
+  en: 'Open'
+  zh-CN: '打开'
 agent.tool.name.exec_command:
   en: 'Run command'
   zh-CN: '运行命令'

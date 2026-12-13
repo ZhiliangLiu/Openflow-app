@@ -17,7 +17,7 @@ use theme::{AppTheme, ResolvedMode, TypographyRole};
 
 use crate::agent::cards;
 use crate::agent::composer::{Composer, ComposerEvent, ComposerModel, PendingMention};
-use crate::agent::transcript::{TranscriptModel, TranscriptRow};
+use crate::agent::transcript::{LIVE_ENTRY_ID, TranscriptModel, TranscriptRow};
 use crate::assets::{EmptyArtScene, empty_art_path};
 use crate::design::brand::BrandBackdrop;
 use crate::design::generative_art::art_fallback;
@@ -74,8 +74,20 @@ fn draft_mentions(mentions: &[app::AgentMention]) -> Vec<PendingMention> {
             reference: None,
             template_kind: None,
             default_source: None,
+            restored: Some(mention.clone()),
         })
         .collect()
+}
+
+fn pending_from_fork(draft: &app::UserMessageDraft) -> PendingDraft {
+    logging::debug!(
+        attachments = draft.attachments.len(),
+        "forked draft attachments are not restored in the composer"
+    );
+    PendingDraft {
+        text: draft.text.clone(),
+        mentions: draft_mentions(&draft.mentions),
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -99,6 +111,17 @@ impl LocateReference {
 }
 
 impl EventEmitter<LocateReference> for AgentPanel {}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpenSkill(String);
+
+impl OpenSkill {
+    pub fn path(&self) -> &str {
+        &self.0
+    }
+}
+
+impl EventEmitter<OpenSkill> for AgentPanel {}
 
 enum SessionTarget {
     Current,
@@ -137,6 +160,7 @@ pub struct AgentPanel {
     last_message: Option<LastMessage>,
     pending_prompts: VecDeque<LastMessage>,
     deferred_prompts: VecDeque<LastMessage>,
+    session_running: bool,
     window_handle: AnyWindowHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -179,6 +203,7 @@ impl AgentPanel {
             last_message: None,
             pending_prompts: VecDeque::new(),
             deferred_prompts: VecDeque::new(),
+            session_running: false,
             window_handle,
             _subscriptions: Vec::new(),
         };
@@ -192,6 +217,7 @@ impl AgentPanel {
                         this.current_file = None;
                         this.run = None;
                         this.opening = false;
+                        this.session_running = false;
                         this.deferred_prompts.append(&mut this.pending_prompts);
                         this.last_message = None;
                         this.error = None;
@@ -203,10 +229,12 @@ impl AgentPanel {
                         });
                         this.open_session(cx);
                         this.load_templates(cx);
+                        this.load_skills(cx);
                     }
                     AppStateEvent::SnapshotReplaced => {
                         this.open_session(cx);
                         this.load_templates(cx);
+                        this.load_skills(cx);
                     }
                     AppStateEvent::PendingInteractionsUpdated => {
                         this.approvals = this.app_state.read(cx).approvals().to_vec();
@@ -318,6 +346,7 @@ impl AgentPanel {
         panel.open_session(cx);
         panel.load_models(cx);
         panel.load_templates(cx);
+        panel.load_skills(cx);
         panel
     }
 
@@ -360,17 +389,25 @@ impl AgentPanel {
     }
 
     fn fork_from(&mut self, entry_id: String, point: app::ForkPoint, cx: &mut Context<Self>) {
-        if self.run.is_some() {
+        if self.opening || self.run.is_some() || self.session_running || entry_id == LIVE_ENTRY_ID {
             return;
         }
         let Some(session) = self.session.clone() else {
             return;
         };
         let handle = self.app_state.read(cx).handle().clone();
+        let generation = self.generation;
+        let project_generation = self.project_generation;
+        self.opening = true;
         cx.spawn(async move |this, cx| {
             match handle.fork_agent_session(&session, &entry_id, point).await {
                 Ok(forked) => {
                     let opened = this.update(cx, |panel, cx| {
+                        if panel.generation != generation
+                            || panel.project_generation != project_generation
+                        {
+                            return;
+                        }
                         panel.open_target(
                             SessionTarget::Forked {
                                 session: forked.session,
@@ -384,8 +421,14 @@ impl AgentPanel {
                     }
                 }
                 Err(error) => {
-                    if let Err(update) = this.update(cx, |panel, cx| panel.report_error(error, cx))
-                    {
+                    if let Err(update) = this.update(cx, |panel, cx| {
+                        if panel.generation == generation
+                            && panel.project_generation == project_generation
+                        {
+                            panel.opening = false;
+                            panel.report_error(error, cx);
+                        }
+                    }) {
                         logging::warn!(reason = ?update, "agent panel released before fork error");
                     }
                 }
@@ -418,9 +461,12 @@ impl AgentPanel {
         if let SessionTarget::Forked { draft, .. } = &mut target {
             forked_draft = draft.take();
         }
+        let forked_composer = matches!(&target, SessionTarget::Forked { .. })
+            .then(|| (self.window_handle, self.composer.clone()));
         self.generation = self.generation.wrapping_add(1);
         self.session = None;
         self.run = None;
+        self.session_running = false;
         self.opening = true;
         let generation = self.generation;
         let project_generation = self.project_generation;
@@ -446,6 +492,7 @@ impl AgentPanel {
                         panel.report_error(error, cx);
                         panel
                             .take_pending_drafts()
+                            .or_else(|| forked_draft.as_ref().map(pending_from_fork))
                             .map(|draft| (panel.window_handle, panel.composer.clone(), draft))
                     });
                     match restored {
@@ -471,6 +518,7 @@ impl AgentPanel {
                         panel.report_error(error, cx);
                         panel
                             .take_pending_drafts()
+                            .or_else(|| forked_draft.as_ref().map(pending_from_fork))
                             .map(|draft| (panel.window_handle, panel.composer.clone(), draft))
                     });
                     match restored {
@@ -498,6 +546,7 @@ impl AgentPanel {
                 panel.session = Some(session.clone());
                 panel.current_file = Some(session.file().clone());
                 let running = snapshot.running;
+                panel.session_running = running;
                 let context_usage = snapshot.context_usage.clone();
                 let semantic = panel.app_state.read(cx).semantic_snapshot().cloned();
                 panel.composer.update(cx, |composer, cx| {
@@ -522,18 +571,7 @@ impl AgentPanel {
                         panel.opening = false;
                         let draft = panel
                             .take_deferred_drafts()
-                            .or_else(|| {
-                                forked_draft.as_ref().map(|draft| {
-                                    logging::debug!(
-                                        attachments = draft.attachments.len(),
-                                        "forked draft attachments are not restored in the composer"
-                                    );
-                                    PendingDraft {
-                                        text: draft.text.clone(),
-                                        mentions: draft_mentions(&draft.mentions),
-                                    }
-                                })
-                            })
+                            .or_else(|| forked_draft.as_ref().map(pending_from_fork))
                             .map(|draft| (panel.window_handle, panel.composer.clone(), draft));
                         panel.dispatch_pending_prompt(cx);
                         draft
@@ -542,7 +580,11 @@ impl AgentPanel {
                         Ok(Some((window_handle, composer, draft))) => {
                             restore_draft(window_handle, &composer, draft, cx);
                         }
-                        Ok(None) => {}
+                        Ok(None) => {
+                            if let Some((window_handle, composer)) = forked_composer.as_ref() {
+                                focus_composer(*window_handle, composer, cx);
+                            }
+                        }
                         Err(error) => {
                             logging::warn!(
                                 reason = ?error,
@@ -586,6 +628,7 @@ impl AgentPanel {
             while let Some(delivery) = events.next().await {
                 match delivery {
                     app::SessionDelivery::Event { event, .. } => {
+                        let done = matches!(&event, app::AgentEvent::Done { .. });
                         let outcome = match &event {
                             app::AgentEvent::Done { outcome, .. } => Some(outcome.clone()),
                             _ => None,
@@ -622,6 +665,31 @@ impl AgentPanel {
                                 return;
                             }
                         }
+                        if done {
+                            match handle.subscribe_agent_session(&session).await {
+                                Ok((snapshot, _stream)) => {
+                                    if let Err(error) = this.update(cx, |panel, cx| {
+                                        if !panel
+                                            .is_current_generation(generation, project_generation)
+                                        {
+                                            return;
+                                        }
+                                        panel.transcript.update(cx, |model, cx| {
+                                            model.rebind_fork_entry_ids(&snapshot, cx)
+                                        });
+                                    }) {
+                                        logging::warn!(
+                                            reason = ?error,
+                                            "agent panel released before fork ids rebind"
+                                        );
+                                    }
+                                }
+                                Err(error) => logging::warn!(
+                                    code = error.code().as_str(),
+                                    "session snapshot unavailable after run"
+                                ),
+                            }
+                        }
                     }
                     app::SessionDelivery::ResyncRequired => {
                         if let Err(error) = this.update(cx, |panel, cx| panel.open_session(cx)) {
@@ -656,6 +724,7 @@ impl AgentPanel {
 
     fn finish_run(&mut self, outcome: app::RunOutcome, cx: &mut Context<Self>) {
         self.run = None;
+        self.session_running = false;
         self.composer
             .update(cx, |composer, cx| composer.set_running(false, cx));
         if let app::RunOutcome::Failed(error) = outcome {
@@ -777,6 +846,27 @@ impl AgentPanel {
                 }
             }) {
                 logging::warn!(reason = ?error, "agent panel template attach dropped");
+            }
+        })
+        .detach();
+    }
+
+    fn load_skills(&mut self, cx: &mut Context<Self>) {
+        let handle = self.app_state.read(cx).handle().clone();
+        cx.spawn(async move |this, cx| {
+            let result = handle.list_skills().await;
+            if let Err(error) = this.update(cx, |panel, cx| match result {
+                Ok(skills) => {
+                    panel
+                        .transcript
+                        .update(cx, |model, cx| model.set_skills(skills, cx));
+                }
+                Err(error) => logging::warn!(
+                    code = error.code().as_str(),
+                    "skill catalog unavailable for tool rows"
+                ),
+            }) {
+                logging::warn!(reason = ?error, "agent panel released before skills loaded");
             }
         })
         .detach();
@@ -1050,11 +1140,16 @@ impl AgentPanel {
             mentions: message.mentions.clone(),
             selection: selection.clone(),
         });
+        self.session_running = true;
         self.composer
             .update(cx, |composer, cx| composer.set_running(true, cx));
         cx.spawn(async move |this, cx| {
             let mut resolved = Vec::with_capacity(message.mentions.len());
             for item in &message.mentions {
+                if let Some(mention) = item.restored.clone() {
+                    resolved.push(mention);
+                    continue;
+                }
                 let Some(reference) = item.reference.clone() else {
                     continue;
                 };
@@ -1131,6 +1226,7 @@ impl AgentPanel {
         if let Some(run) = self.run.take() {
             run.cancel();
         }
+        self.session_running = false;
         self.composer
             .update(cx, |composer, cx| composer.set_running(false, cx));
         cx.notify();
@@ -1251,6 +1347,15 @@ fn restore_draft(
     }
 }
 
+fn focus_composer(window_handle: AnyWindowHandle, composer: &Entity<Composer>, cx: &mut AsyncApp) {
+    let composer = composer.clone();
+    if let Err(error) = window_handle.update(cx, move |_, window, cx| {
+        composer.update(cx, |composer, cx| composer.focus(window, cx));
+    }) {
+        logging::warn!(reason = ?error, "agent panel released before composer focus");
+    }
+}
+
 fn release_failed_prompt(
     this: WeakEntity<AgentPanel>,
     message: &LastMessage,
@@ -1262,6 +1367,7 @@ fn release_failed_prompt(
     let restored = this.update(cx, |panel, cx| {
         if panel.is_current_generation(generation, project_generation) {
             panel.last_message = None;
+            panel.session_running = false;
             panel
                 .composer
                 .update(cx, |composer, cx| composer.set_running(false, cx));
@@ -1370,6 +1476,7 @@ fn render_message_actions(
     let height = theme.style.size_metrics(Size::XSmall).button_height;
     let fork_label = SharedString::from(t!("agent.message.fork").into_owned());
     let fork_panel = (*panel).clone();
+    let fork_ready = entry_id.as_ref() != LIVE_ENTRY_ID;
     let mut copy = cards::copy_action(copy_id, copy_text);
     if !always {
         copy = copy.reveal_on_hover(group.clone());
@@ -1380,7 +1487,7 @@ fn render_message_actions(
         fork_label,
     )
     .with_size(Size::XSmall)
-    .disabled(streaming)
+    .disabled(streaming || !fork_ready)
     .on_click(move |_, _, cx| {
         if let Some(panel) = fork_panel.upgrade() {
             panel.update(cx, |panel, cx| {
@@ -1831,6 +1938,13 @@ fn render_row(row: &TranscriptRow, context: &RowRenderContext<'_>, cx: &App) -> 
             let call = row.call();
             let expanded = transcript.read(cx).tool_expanded(&call.id);
             let weak = transcript.downgrade();
+            let open_panel = (*panel).clone();
+            let open_skill: Rc<dyn Fn(&str, &mut Window, &mut App)> =
+                Rc::new(move |path, _, cx| {
+                    if let Some(panel) = open_panel.upgrade() {
+                        panel.update(cx, |_, cx| cx.emit(OpenSkill(path.to_owned())));
+                    }
+                });
             cards::render_tool_call(
                 call,
                 row.presentation(),
@@ -1838,6 +1952,7 @@ fn render_row(row: &TranscriptRow, context: &RowRenderContext<'_>, cx: &App) -> 
                 row.detail(),
                 row.full(),
                 &weak,
+                Some(open_skill),
                 cx,
             )
         }
@@ -1967,7 +2082,7 @@ impl Render for AgentPanel {
         let model = self.transcript.read(cx);
         let show_header = header_title(model.session_name()).is_some()
             || !matches!(model.rows(), [] | [TranscriptRow::Welcome]);
-        let running = self.run.is_some();
+        let running = self.run.is_some() || self.session_running;
         let jump_label = if unread > 0 {
             SharedString::from(t!("agent.transcript.new_content", count = unread))
         } else {
@@ -1995,11 +2110,13 @@ impl Render for AgentPanel {
                                 entry_id: row_entry,
                                 sealed: true,
                                 ..
-                            } => !matches!(
-                                rows.get(index + 1),
-                                Some(TranscriptRow::AssistantChunk { entry_id, .. })
-                                    if entry_id == row_entry
-                            ),
+                            } => !rows[index.saturating_add(1)..].iter().any(|row| {
+                                matches!(
+                                    row,
+                                    TranscriptRow::AssistantChunk { entry_id, .. }
+                                        if entry_id == row_entry
+                                )
+                            }),
                             TranscriptRow::AssistantChunk { .. }
                             | TranscriptRow::Welcome
                             | TranscriptRow::AssistantReferences { .. }
@@ -2496,6 +2613,7 @@ mod tests {
             }),
             template_kind: None,
             default_source: None,
+            restored: None,
         };
         window.update(|_, cx| {
             panel.update(cx, |panel, cx| {
@@ -2618,6 +2736,13 @@ mod tests {
         assert_eq!(mentions[0].key, "linxiao");
         assert_eq!(mentions[0].label, "林霄");
         assert!(mentions[0].reference.is_none());
+        assert_eq!(
+            mentions[0]
+                .restored
+                .as_ref()
+                .map(|mention| mention.id.as_str()),
+            Some("linxiao")
+        );
     }
 
     #[test]

@@ -9,6 +9,7 @@ use gpui_kit::base::v_flex;
 use gpui_kit::component::message_scroller::MessageScroller;
 use gpui_kit::component::text::TextView;
 use gpui_kit::component::{Sizable as _, Size};
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use ui::agent::{TranscriptModel, TranscriptRow};
 use ui::design::Disclosure;
@@ -24,7 +25,7 @@ const STREAM_FADE: Duration = Duration::from_millis(280);
 const STREAM_FADE_STAGGER: Duration = Duration::from_millis(10);
 const EXPAND_TURNS: usize = 50;
 const THINKING_BYTES: usize = 20 * 1_024;
-const SKILL_BYTES: usize = 60 * 1_024;
+const TOOL_OUTPUT_BYTES: usize = 60 * 1_024;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Scenario {
@@ -132,20 +133,16 @@ impl BenchView {
                 cx,
             );
         });
-        let content = "skill line\n".repeat(SKILL_BYTES / 11);
-        let result = serde_json::json!({
-            "skills": [{"name": "workflow", "location": "builtin", "content": content}],
-            "missing": []
-        })
-        .to_string();
+        let output = "command output line\n".repeat(TOOL_OUTPUT_BYTES / 20);
+        let result = format!("exit_code: 0\nsandboxed: true\nstdout:\n{output}");
         self.transcript.update(cx, |model, cx| {
             model.push_stream_event(
                 AgentEvent::Tool {
                     block_id: "bench-tool".to_owned(),
                     call: app::ToolCallView {
                         id: "bench-tool".to_owned(),
-                        name: "read_skill".to_owned(),
-                        arguments: serde_json::json!({"names": ["workflow"]}),
+                        name: "exec_command".to_owned(),
+                        arguments: serde_json::json!({"cmd": "bench --expand"}),
                         status: app::ToolStatus::Success,
                         result: Some(result),
                         question: None,
@@ -189,6 +186,7 @@ impl Render for BenchView {
                     .into_any_element()
             },
         )
+        .with_row_style(StyleRefinement::default().pb(px(0.)))
         .scrollbar(true)
         .flex_1()
         .min_h_0();
@@ -229,15 +227,17 @@ fn transcript_row(
             let summary = div().child(SharedString::from(format!(
                 "Thought for {elapsed_seconds} s"
             )));
-            let mut disclosure =
+            let disclosure =
                 Disclosure::new(ElementId::Name(format!("bench-thinking-{entry_id}").into()))
                     .with_size(Size::Small)
                     .expanded(*expanded)
                     .summary(summary);
-            if let Some(detail) = detail {
-                disclosure = disclosure.child(TextView::new(detail));
-            }
-            disclosure.into_any_element()
+            v_flex()
+                .child(disclosure)
+                .when_some(detail.as_ref().filter(|_| *expanded), |column, detail| {
+                    column.child(TextView::new(detail))
+                })
+                .into_any_element()
         }
         TranscriptRow::ToolCall { row, .. } => {
             let call = row.call();
@@ -247,15 +247,18 @@ fn transcript_row(
                 call.name,
                 if expanded { "open" } else { "closed" }
             )));
-            let mut disclosure =
+            let disclosure =
                 Disclosure::new(ElementId::Name(format!("bench-tool-{}", call.id).into()))
                     .with_size(Size::Small)
                     .expanded(expanded)
                     .summary(summary);
-            if let Some(detail) = row.detail() {
-                disclosure = disclosure.child(TextView::new(detail));
-            }
-            disclosure.into_any_element()
+            v_flex()
+                .child(disclosure)
+                .when_some(
+                    expanded.then(|| row.detail()).flatten(),
+                    |column, detail| column.child(TextView::new(detail)),
+                )
+                .into_any_element()
         }
         TranscriptRow::Welcome
         | TranscriptRow::UserMessage { .. }
@@ -281,6 +284,7 @@ struct BenchState {
     check: bool,
     last_step: u8,
     expand_samples: Vec<f64>,
+    scenario: Scenario,
 }
 
 fn schedule_frame(
@@ -296,7 +300,7 @@ fn schedule_frame(
             .upgrade()
             .map(|view| view.read(cx).expansion_step)
             .unwrap_or(0);
-        let finished = {
+        let (finished, should_advance) = {
             let mut state = state.borrow_mut();
             let delta = now.duration_since(state.last).as_secs_f64() * 1000.0;
             state.last = now;
@@ -304,7 +308,7 @@ fn schedule_frame(
                 state.expand_samples.push(delta);
                 state.last_step = step;
             }
-            if state.first_frame_ms.is_none() {
+            let finished = if state.first_frame_ms.is_none() {
                 state.first_frame_ms = Some(state.started.elapsed().as_secs_f64() * 1000.0);
                 None
             } else if state.warmup > 0 {
@@ -322,12 +326,17 @@ fn schedule_frame(
                         state.expand_samples.clone(),
                     )
                 })
-            }
+            };
+            let should_advance = state.scenario == Scenario::Stream || state.warmup == 0;
+            (finished, should_advance)
         };
         if let Some((recorded, first_frame_ms, percentiles, check, expand_samples)) = finished {
             let budget =
                 BudgetResult::check(percentiles, FRAME_P95_BUDGET_MS, FRAME_P99_BUDGET_MS);
-            let success = budget.passed && first_frame_ms <= FIRST_FRAME_BUDGET_MS;
+            let expand_ok = expand_samples
+                .iter()
+                .all(|sample| *sample <= FRAME_P95_BUDGET_MS);
+            let success = budget.passed && expand_ok && first_frame_ms <= FIRST_FRAME_BUDGET_MS;
             let rows = view
                 .upgrade()
                 .map(|view| view.read(cx).transcript.read(cx).rows().len())
@@ -351,7 +360,9 @@ fn schedule_frame(
         let Some(upgraded) = view.upgrade() else {
             std::process::exit(1);
         };
-        upgraded.update(cx, |view, cx| view.advance(cx));
+        if should_advance {
+            upgraded.update(cx, |view, cx| view.advance(cx));
+        }
         schedule_frame(window, cx, state, view, counters);
     });
 }
@@ -470,6 +481,7 @@ fn main() {
                 check,
                 last_step: 0,
                 expand_samples: Vec::new(),
+                scenario,
             }));
             let weak = view.downgrade();
             if let Err(error) = handle.update(cx, |_, window, cx| {

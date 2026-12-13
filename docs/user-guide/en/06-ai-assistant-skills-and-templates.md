@@ -34,12 +34,13 @@ Thinking and tool-use rows form one compact list in the transcript and update wh
 
 | Tool | Expanded content |
 | :--- | :--- |
-| `Read skill` | Each skill name and location, then its Markdown content |
-| `Run command`, `List folder` | The command line, working directory, standard output, error output, and exit status |
-| `Apply patch`, `Write file` | Changed files with `Added` / `Changed` / `Deleted` and line counts, then the annotated diff |
+| `Read skill` | One card per skill with its localized name, description, and source (`Built-in` or the project-relative `SKILL.md` path), plus `Open` for project skills |
+| `Run command`, `List folder` | The command line, standard output, error output, and exit status |
+| `Apply patch` | Changed files with `Added` / `Changed` / `Deleted` and line counts, then the annotated diff |
+| `Write file` | The target path and the file content |
 | Other tools | Arguments and result in separate labeled sections, with string values shown as readable text |
 
-A failed tool shows the failure reason first, followed by its details. Long results render the first part only and offer `Show more`.
+A batched skill read shows `Read skills` with up to three names and a `+N` count for the rest; a single skill with a relative reference shows `Read skill reference` and the reference path. Skill rows never show the skill body. A failed tool shows the failure reason first, followed by its details. Long command, patch, and JSON results render the first part only and offer `Show more`.
 
 
 ### Composer: `@` Mentions, `/` Skills, Context Chips, and Attachments
