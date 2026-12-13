@@ -12,8 +12,8 @@ use theme::StyleTokens;
 use theme::ThemePreference;
 use theme::ThemeRegistry;
 
-const FIXTURE_JSON: &str = include_str!("fixtures/palette.json");
-const FIXTURE_TOML: &str = include_str!("fixtures/palette.toml");
+const FIXTURE_JSON: &str = include_str!("../fixtures/palette.json");
+const FIXTURE_TOML: &str = include_str!("../fixtures/palette.toml");
 
 fn json_with(mutation: impl FnOnce(&mut Value)) -> String {
     let mut value: Value = serde_json::from_str(FIXTURE_JSON).unwrap();
