@@ -14,7 +14,15 @@ Openflow 的`文档`编辑器专为剧本、分镜表、世界观设定与制作
 
 > **说明：** 如果某个外部 Markdown 文件包含当前富文本引擎尚不支持的特殊语法结构，编辑器会提示「此文档暂不支持富文本编辑，请使用原文视图。」，此时可以继续在`原文`模式下完整编辑并保存。
 
-![文档编辑器主视图](../assets/screenshots/zh-CN/document-editor.png)
+![文档编辑器富文本模式主视图](../assets/screenshots/zh-CN/document-editor.png)
+
+需要直接编辑 YAML Front Matter、显式 `{#anchor}` 标题锚点或原始 `@{...}` 语义引用时，可切换到`原文`模式：
+
+![文档编辑器原文模式](../assets/screenshots/zh-CN/document-source-mode.png)
+
+需要以无干扰的成稿排版通读剧本、分镜表与解析后的引用内容时，可切换到只读的`预览`模式：
+
+![文档编辑器预览模式](../assets/screenshots/zh-CN/document-preview-mode.png)
 
 ## 4 种文档类型与 YAML Front Matter
 

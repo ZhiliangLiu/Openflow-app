@@ -42,7 +42,7 @@ Use `Preferences` for language, appearance, notifications and asset folders. The
 
 ## Text Models and Media Models
 
-**Settings > Text models** and **Settings > Media models** manage all AI model providers, local credentials, model discovery, balance checks, and cost reminders. See [Chapter 10: Models, Connectors, and Plugins](10-models-connectors-and-plugins.md) for complete setup instructions.
+**Settings > Text models** and **Settings > Media models** manage all AI model providers, OS keyring credentials, model discovery, balance checks, and cost reminders. See [Chapter 10: Models, Connectors, and Plugins](10-models-connectors-and-plugins.md) for complete setup instructions.
 
 ---
 
@@ -122,6 +122,8 @@ Once unlocked, you can customize the **Assistant system prompt** (leave empty or
   - `{{environment}}`
 - Openflow validates the prompt on save and rejects overrides that omit any placeholder (`Must keep {{tools}}, {{guidelines}}, and {{environment}} placeholders.`).
 
+![Unlocked Developer settings page with Assistant system prompt override](../assets/screenshots/en/settings-developer-unlocked.png)
+
 ---
 
 ## Logs & Diagnostics
@@ -142,7 +144,7 @@ Once unlocked, you can customize the **Assistant system prompt** (leave empty or
 Canvas performance records use the `canvas.perf` event family.
 
 - **Detailed canvas performance logs**: off by default. Turn it on to record per-frame canvas timing, graph counts, card layout tiers, text-layout cache hits, thumbnail loads, hit testing, projection and spatial-index rebuilds, the wgpu/CPU render backend and frame-cache hits, R-tree query counts and cost, and minimap render cost at **Debug**/**Trace**; choose `All levels` (which includes `Trace`) or `Debug` in the level filter to see the detail records.
-- Gesture summaries, the 60-frame canvas frame summary (frame-time p50/p95/max, visible and culled node counts, the wgpu/CPU/GPUI render backend mix, frame-cache hit rate, R-tree query count, and node layout/measure time), canvas open and save timings, undo/redo and paste/import timings, click-to-inspector and double-click-to-preview latency, and slow-frame or slow-operation warnings are always recorded. A diagnostics export from a normal session therefore still shows what was slow even with the detailed switch off.
+- Gesture summaries, canvas open and save timings, undo/redo and paste/import timings, click-to-inspector and double-click-to-preview latency, and slow-frame or slow-operation warnings are always recorded. A diagnostics export from a normal session therefore still shows what was slow.
 - Enter `canvas.perf` in **Search logs** to list only canvas performance records.
 
 ### Exporting a Diagnostics Bundle
@@ -151,6 +153,8 @@ Canvas performance records use the `canvas.perf` event family.
 2. Choose **Scope** (**All records** or **Current run**) and **Time range**.
 3. Click **Export**. Openflow writes a compressed diagnostics bundle into the `exports` folder inside the Openflow log directory and displays the filename and included record count (`{count} log records included`).
 4. Click **Show in Finder** (or **Show in File Explorer** / **Show in file manager**) to locate the bundle.
+
+![Export diagnostics dialog in Settings Logs and diagnostics](../assets/screenshots/en/settings-logs-export.png)
 
 All exported diagnostics bundles pass through **automatic secret redaction**, stripping API keys, authorization headers, and credential values before the archive is written to disk.
 
