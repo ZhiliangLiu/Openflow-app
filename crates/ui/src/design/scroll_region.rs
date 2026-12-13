@@ -1,13 +1,13 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 
-use gpui_kit::base::v_flex;
+use gpui_kit::base::{Scrollbar, ScrollbarMode, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, App, Bounds, Element, ElementId, GlobalElementId, Hsla, InspectorElementId,
     InteractiveElement as _, IntoElement, LayoutId, ParentElement, Pixels, Position, RenderOnce,
-    ScrollHandle, SharedString, StatefulInteractiveElement as _, Style, Styled, Window, div, fill,
-    px, relative,
+    ScrollHandle, SharedString, StatefulInteractiveElement as _, Style, Styled,
+    TestSupportExt as _, Window, div, fill, px, relative,
 };
 use theme::AppTheme;
 
@@ -36,6 +36,7 @@ pub struct ScrollRegion {
     restore_key: Option<SharedString>,
     header_edge: bool,
     footer_edge: bool,
+    scrollbar: bool,
     children: Vec<AnyElement>,
 }
 
@@ -46,6 +47,7 @@ impl ScrollRegion {
             restore_key: None,
             header_edge: false,
             footer_edge: false,
+            scrollbar: false,
             children: Vec::new(),
         }
     }
@@ -62,6 +64,11 @@ impl ScrollRegion {
 
     pub fn footer_edge(mut self, footer_edge: bool) -> Self {
         self.footer_edge = footer_edge;
+        self
+    }
+
+    pub fn scrollbar(mut self, scrollbar: bool) -> Self {
+        self.scrollbar = scrollbar;
         self
     }
 
@@ -89,6 +96,7 @@ impl RenderOnce for ScrollRegion {
         let edge_id = self
             .header_edge
             .then(|| ElementId::from(format!("{id}-header-edge")));
+        let scrollbar_id = self.scrollbar.then(|| ElementId::from(format!("{id}-bar")));
         let hairline = theme.style.border.width;
         v_flex()
             .relative()
@@ -96,13 +104,27 @@ impl RenderOnce for ScrollRegion {
             .min_h_0()
             .child(
                 div()
-                    .id(id)
+                    .relative()
                     .flex_1()
                     .min_h_0()
                     .w_full()
-                    .overflow_y_scroll()
-                    .track_scroll(&handle)
-                    .child(v_flex().w_full().min_w_0().children(self.children)),
+                    .child(
+                        div()
+                            .id(id)
+                            .test_support()
+                            .size_full()
+                            .w_full()
+                            .overflow_y_scroll()
+                            .track_scroll(&handle)
+                            .child(v_flex().w_full().min_w_0().children(self.children)),
+                    )
+                    .when_some(scrollbar_id, |viewport, scrollbar_id| {
+                        viewport.child(
+                            Scrollbar::vertical(&handle)
+                                .id(scrollbar_id)
+                                .mode(ScrollbarMode::Hover),
+                        )
+                    }),
             )
             .when(self.footer_edge, |region| {
                 region.child(
