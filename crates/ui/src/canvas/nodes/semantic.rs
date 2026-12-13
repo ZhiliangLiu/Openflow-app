@@ -4227,20 +4227,6 @@ impl SemanticCanvasPanel {
             let Some((card, generating, plan, metrics, inner_width)) = layout else {
                 return div().into_any_element();
             };
-            if detail == node_graph::DetailLevel::Simplified {
-                let theme = cx.global::<AppTheme>().clone();
-                return v_flex()
-                    .w(rems(16.0))
-                    .gap(theme.style.space.control_gap)
-                    .child(
-                        Label::new(card.title().clone())
-                            .truncate()
-                            .text_sm()
-                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                            .text_color(theme.colors.text.primary),
-                    )
-                    .into_any_element();
-            }
             let thumbnail = if plan.shows_thumbnail() {
                 semantic_card_thumbnail(
                     &card,

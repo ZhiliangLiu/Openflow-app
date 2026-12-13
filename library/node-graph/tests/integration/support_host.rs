@@ -54,6 +54,7 @@ pub struct Host {
     pub apply_events: bool,
     pub accept_connections: bool,
     pub detail_threshold: f32,
+    pub measure_full_detail_only: bool,
     pub node_rem_width: Option<f32>,
     pub node_rem_height: f32,
     pub controller: Option<GraphController>,
@@ -82,6 +83,7 @@ impl Host {
             apply_events: true,
             accept_connections: true,
             detail_threshold: 0.5,
+            measure_full_detail_only: false,
             node_rem_width: None,
             node_rem_height: 4.0,
             controller: None,
@@ -140,6 +142,7 @@ impl Render for Host {
         let rem_width = self.node_rem_width;
         let rem_height = self.node_rem_height;
         let threshold = self.detail_threshold;
+        let measure_full_detail_only = self.measure_full_detail_only;
         let mut graph = NodeGraph::new("node-graph", self.graph.clone())
             .selection(&self.selection)
             .viewport(self.viewport)
@@ -163,6 +166,7 @@ impl Render for Host {
                     DetailLevel::Full
                 }
             })
+            .measure_full_detail_only(measure_full_detail_only)
             .node_renderer(move |id, level, _zoom, _hovered, _selected, _window, _cx| {
                 rendered.borrow_mut().push(id.clone());
                 levels.borrow_mut().push((id.clone(), level));

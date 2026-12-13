@@ -1201,8 +1201,9 @@ impl GraphCanvas {
                     (last.width - measured.width).abs() > PADDING_TOLERANCE
                         || (last.height - measured.height).abs() > PADDING_TOLERANCE
                 });
-                let detail_allows = !self.measure_full_detail_only || level == DetailLevel::Full;
                 let provisional = node.size_is_provisional;
+                let detail_allows =
+                    !self.measure_full_detail_only || level == DetailLevel::Full || provisional;
                 let wants_measure = detail_allows
                     && !preview_resized
                     && !node.fixed_size()

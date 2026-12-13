@@ -366,7 +366,9 @@ impl FrameWindow {
         self.prepaint_us = self.prepaint_us.max(sample.prepaint_us());
         self.paint_us = self.paint_us.max(sample.paint_us());
         self.render_us = self.render_us.max(sample.render_us());
-        self.rtree_queries = self.rtree_queries.saturating_add(u64::from(sample.rtree_queries()));
+        self.rtree_queries = self
+            .rtree_queries
+            .saturating_add(u64::from(sample.rtree_queries()));
         self.rtree_us = self.rtree_us.max(sample.rtree_us());
         match sample.render_backend() {
             node_graph::RenderBackend::Cached => {
@@ -381,6 +383,7 @@ impl FrameWindow {
             node_graph::RenderBackend::Gpui => {
                 self.frames_gpui = self.frames_gpui.saturating_add(1);
             }
+            _ => {}
         }
         self.nodes = sample.nodes() as u64;
         self.edges = sample.edges() as u64;
