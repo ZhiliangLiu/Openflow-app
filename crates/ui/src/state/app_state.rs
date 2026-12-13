@@ -270,14 +270,12 @@ impl AppState {
                 snapshot, paths, ..
             } => {
                 self.semantic_snapshot = Some(snapshot);
+                let open_documents = self.handle.open_document_paths();
                 for path in paths {
-                    let open_document = self
-                        .document_saves
-                        .values()
-                        .any(|save| save.path() == &path);
-                    if !open_document && is_template_path(&path) {
-                        cx.emit(AppStateEvent::ExternalChange { path, change: None });
+                    if !is_template_path(&path) || open_documents.contains(&path) {
+                        continue;
                     }
+                    cx.emit(AppStateEvent::ExternalChange { path, change: None });
                 }
                 true
             }
@@ -586,7 +584,7 @@ impl AppState {
 
 const FINISHED_TASKS_KEPT: usize = 20;
 
-fn is_template_path(path: &WorkspacePath) -> bool {
+pub(crate) fn is_template_path(path: &WorkspacePath) -> bool {
     path.as_str().starts_with(".agents/templates/")
         || path.as_str().starts_with(".openflow/templates/")
 }

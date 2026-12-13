@@ -20,7 +20,7 @@ Write every template the user asks for into the current project at:
 - Project scope only. Never write to `.openflow/templates` or to the global `templates` directory.
 - Use lowercase kebab-case for the category and the slug, with letters, digits and hyphens.
 - Prefer a built-in category when it fits: `character`, `doc`, `framing`, `lighting`, `location`, `portrait`, `prop`, `sheet`, `style`, `voice`. Use a new short category otherwise.
-- Create missing folders first with `exec_command` (`mkdir -p .agents/templates/<category>`), then add the file with `apply_patch`.
+- Add the file with `apply_patch`; it creates any missing folders.
 - The template id is the path under the template root without the extension: `character/profile.md` is `character/profile`.
 
 ## Format
@@ -50,7 +50,7 @@ Write the body in the user's language unless they ask otherwise. Use the built-i
 ## Process
 
 1. Ask when the request is vague: purpose, kind, output language and the fields the template should have. Do not guess.
-2. Look first. List `.agents/templates` and read related built-in templates with `read_template` (`character/profile`, `portrait/front-closeup`, `doc/storyboard-table` and so on). Reuse their structure and avoid duplicates.
+2. Look first. List `.agents/templates` (it may not exist yet) and read related built-in templates with `read_template` (`character/profile`, `portrait/front-closeup`, `doc/storyboard-table` and so on). Reuse their structure and avoid duplicates.
 3. Never overwrite an existing template without the user's confirmation.
 4. Write the file with `apply_patch`; no special tool is required.
 5. Report the saved path and how to use it: `@template:<category>/<slug>` in the composer, or the Templates tab in the Workspace left panel.
