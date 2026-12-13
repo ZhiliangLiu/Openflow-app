@@ -309,15 +309,20 @@ impl AppHandle {
                     }
                 }
                 let mut staged = Vec::new();
-                if let Some(PendingCredentialOp::Set(key, secret)) = pending_credential.take() {
-                    match self.stage_credential(&key, &secret) {
-                        Ok(credential) => staged.push(credential),
-                        Err(error) => {
-                            self.rollback_credentials(staged);
-                            return Err(error);
+                let delete_after_write = match pending_credential.take() {
+                    Some(PendingCredentialOp::Set(key, secret)) => {
+                        match self.stage_credential(&key, &secret) {
+                            Ok(credential) => staged.push(credential),
+                            Err(error) => {
+                                self.rollback_credentials(staged);
+                                return Err(error);
+                            }
                         }
+                        None
                     }
-                }
+                    Some(PendingCredentialOp::Delete(key)) => Some(key),
+                    None => None,
+                };
                 if let Err(error) = store
                     .set_if(
                         &expected,
@@ -330,7 +335,7 @@ impl AppHandle {
                     self.rollback_credentials(staged);
                     return Err(error);
                 }
-                if let Some(PendingCredentialOp::Delete(key)) = pending_credential {
+                if let Some(key) = delete_after_write {
                     self.apply_credential_deletes(std::iter::once(&key));
                 }
                 logging::info!(provider = %provider, "provider settings updated");
@@ -1561,6 +1566,36 @@ mod app_tests {
             .expect("settings file");
         assert!(!stored.contains("sk-test-secret"));
         assert!(stored.contains("apiKeyRef"));
+        assert_eq!(
+            harness.credentials().value("media-provider:scripted-media"),
+            Some("sk-test-secret".to_owned())
+        );
+
+        let current = handle.media_provider_settings().await.expect("settings");
+        let cleared = handle
+            .apply_media_provider_settings(
+                current.revision().clone(),
+                configure_change(Map::new(), Some(String::new())),
+            )
+            .await
+            .expect("clear secret");
+        let entry = cleared
+            .providers()
+            .iter()
+            .find(|entry| entry.descriptor().id == "scripted-media")
+            .expect("configured provider");
+        assert!(!entry.has_api_key());
+        assert!(!entry.is_ready());
+        assert!(entry.missing_fields().iter().any(|field| field == "apiKey"));
+        assert!(
+            harness
+                .credentials()
+                .value("media-provider:scripted-media")
+                .is_none()
+        );
+        let cleared = std::fs::read_to_string(handle.storage_paths().data().join("settings.json"))
+            .expect("settings file");
+        assert!(!cleared.contains("sk-test-secret"));
     }
 
     #[tokio::test]

@@ -2913,16 +2913,6 @@ pub enum MediaProviderSource {
     },
 }
 
-impl MediaProviderSource {
-    pub fn is_builtin(&self) -> bool {
-        matches!(self, Self::Builtin)
-    }
-
-    pub fn is_plugin(&self) -> bool {
-        matches!(self, Self::Plugin { .. })
-    }
-}
-
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct PluginMediaProviderChoice {
