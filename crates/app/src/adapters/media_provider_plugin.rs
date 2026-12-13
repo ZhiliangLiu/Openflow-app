@@ -498,7 +498,7 @@ async fn build_media_snapshot(
             Err(error) => {
                 logging::warn!(
                     provider_id = %provider_id,
-                    error.code = error.code(),
+                    error.code = %error.code(),
                     "app.media_plugin_registration_skipped"
                 );
                 failures.insert(provider_id, AppError::from(error));
@@ -555,7 +555,7 @@ async fn build_media_snapshot(
                     let error = AppError::from(error);
                     logging::warn!(
                         provider_id = %provider_id,
-                        error.code = error.code(),
+                        error.code = %error.code(),
                         "app.media_template_provider_registration_skipped"
                     );
                     failures.insert(provider_id.clone(), error);
@@ -585,7 +585,7 @@ async fn build_media_snapshot(
                 let error = AppError::from(error);
                 logging::debug!(
                     provider_id = %provider_id,
-                    error.code = error.code(),
+                    error.code = %error.code(),
                     "app.media_builtin_provider_registration_skipped"
                 );
                 sources.insert(
@@ -3620,10 +3620,7 @@ mod app_tests {
             .await
             .expect("plugin");
         let before_disable = handle.media_snapshot().await.expect("snapshot");
-        let generation = handle
-            .plugin_inventory()
-            .expect("inventory")
-            .generation();
+        let generation = handle.plugin_inventory().expect("inventory").generation();
         handle
             .set_plugin_enabled(crate::PluginEnableRequest::new(
                 installed.plugin().clone(),
