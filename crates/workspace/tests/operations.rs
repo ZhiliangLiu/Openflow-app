@@ -433,6 +433,52 @@ async fn import_rejects_oversize_source() {
 }
 
 #[tokio::test]
+async fn trusted_import_limit_accepts_larger_sources_and_caps_itself() {
+    let (_directory, workspace) = temporary_workspace().await;
+    workspace
+        .create_directory(&path("assets"))
+        .await
+        .expect("assets");
+    let source_directory = tempfile::tempdir().expect("source");
+    let source = source_directory.path().join("large.bin");
+    let file = std::fs::File::create(&source).expect("create");
+    file.set_len(100 * 1024 * 1024 + 1).expect("size");
+    drop(file);
+    let imported = workspace
+        .import_external_with_limit(
+            &source,
+            &path("assets/large.bin"),
+            workspace::MAX_TRUSTED_IMPORT_BYTES,
+            &CancellationToken::new(),
+        )
+        .await
+        .expect("trusted import");
+    assert_eq!(imported.info().size(), 100 * 1024 * 1024 + 1);
+    assert!(matches!(
+        workspace
+            .import_external_with_limit(
+                &source,
+                &path("assets/over-cap.bin"),
+                workspace::MAX_TRUSTED_IMPORT_BYTES + 1,
+                &CancellationToken::new()
+            )
+            .await,
+        Err(WorkspaceError::FileTooLarge)
+    ));
+    assert!(matches!(
+        workspace
+            .import_external_with_limit(
+                &source,
+                &path("assets/zero-cap.bin"),
+                0,
+                &CancellationToken::new()
+            )
+            .await,
+        Err(WorkspaceError::FileTooLarge)
+    ));
+}
+
+#[tokio::test]
 async fn create_directory_creates_missing_parents() {
     let (directory, workspace) = temporary_workspace().await;
     workspace

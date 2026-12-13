@@ -39,6 +39,7 @@ pub use crate::lease::ProjectEditLease;
 pub use crate::operations::DeletionApproval;
 pub use crate::operations::DeletionTarget;
 pub use crate::operations::ImportedFile;
+pub use crate::operations::MAX_TRUSTED_IMPORT_BYTES;
 pub use crate::path::WorkspacePath;
 pub use crate::platform::WorkspaceEntryKey;
 pub use crate::platform::WorkspaceRoot;
