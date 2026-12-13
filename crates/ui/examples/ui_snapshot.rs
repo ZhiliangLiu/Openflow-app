@@ -671,6 +671,13 @@ const SEMANTIC_ROUTE_SPECS: &[RouteSpec] = &[
     },
     RouteSpec {
         route: Route::Workspace,
+        slug: "semantic-canvas-200",
+        aliases: &[],
+        fixture: FixtureState::SemanticCanvas,
+        window_height: None,
+    },
+    RouteSpec {
+        route: Route::Workspace,
         slug: "semantic-canvas-50",
         aliases: &[],
         fixture: FixtureState::SemanticCanvas,
@@ -1832,6 +1839,7 @@ fn open_snapshot_canvas(
 
 fn semantic_canvas_zoom(slug: &str) -> Option<f32> {
     match slug {
+        "semantic-canvas-200" => Some(2.0),
         "semantic-canvas-50" => Some(0.5),
         "semantic-canvas-25" => Some(0.25),
         _ => None,
