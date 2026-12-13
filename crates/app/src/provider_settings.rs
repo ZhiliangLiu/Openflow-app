@@ -1621,6 +1621,54 @@ mod app_tests {
     }
 
     #[tokio::test]
+    async fn selecting_a_plugin_source_checks_the_contribution_digest_and_revision() {
+        let harness = TestAppHarness::start().await.expect("harness");
+        let installed = harness
+            .install_plugin_fixture("example.media")
+            .await
+            .expect("plugin");
+        let handle = harness.handle();
+        let media = handle.media_provider_settings().await.expect("settings");
+        for (provider, digest) in [
+            ("not-a-contribution".to_owned(), installed.digest().to_hex()),
+            ("example-media".to_owned(), "0".repeat(64)),
+        ] {
+            let error = handle
+                .apply_media_provider_settings(
+                    media.revision().clone(),
+                    MediaProviderChange::SelectPlugin {
+                        provider,
+                        plugin: installed.plugin().clone(),
+                        package_digest: digest,
+                    },
+                )
+                .await
+                .expect_err("invalid contribution or digest");
+            assert_eq!(error.code().as_str(), "providers.invalid_config");
+        }
+        let settings = handle.settings().await.expect("settings");
+        handle
+            .update_settings(
+                settings.revision().clone(),
+                SettingsPatch::new(Map::new()).with_value("selectionProbe", json!(true)),
+            )
+            .await
+            .expect("settings write");
+        let error = handle
+            .apply_media_provider_settings(
+                media.revision().clone(),
+                MediaProviderChange::SelectPlugin {
+                    provider: "example-media".to_owned(),
+                    plugin: installed.plugin().clone(),
+                    package_digest: installed.digest().to_hex(),
+                },
+            )
+            .await
+            .expect_err("stale revision");
+        assert_eq!(error.code().as_str(), "app.conflict");
+    }
+
+    #[tokio::test]
     async fn a_missing_plugin_source_stays_visible_and_keeps_its_configuration() {
         let harness = TestAppHarness::start().await.expect("harness");
         let handle = harness.handle();
