@@ -1476,3 +1476,158 @@ mod tests {
         );
     }
 }
+
+#[cfg(all(test, feature = "test-support"))]
+mod app_tests {
+    use std::sync::Arc;
+
+    use serde_json::{Map, Value, json};
+
+    use super::*;
+    use crate::test_support::{ScriptedMediaProvider, TestAppHarness};
+
+    fn scripted_descriptor() -> ProviderDescriptor {
+        let mut descriptor = ProviderDescriptor::new("scripted-media", "Scripted Media", "1.0.0");
+        descriptor.rules = vec![json!({
+            "field": "baseUrl",
+            "type": "input",
+            "label": "Base URL"
+        })];
+        descriptor
+    }
+
+    async fn harness_with_media_provider() -> TestAppHarness {
+        let harness = TestAppHarness::start().await.expect("harness");
+        harness.install_media_provider(Arc::new(ScriptedMediaProvider::new(scripted_descriptor())));
+        harness
+    }
+
+    fn configure_change(
+        settings: Map<String, Value>,
+        api_key: Option<String>,
+    ) -> MediaProviderChange {
+        MediaProviderChange::Configure {
+            provider: "scripted-media".to_owned(),
+            settings,
+            api_key,
+        }
+    }
+
+    #[tokio::test]
+    async fn configure_rejects_non_rule_fields_and_keeps_the_secret_out_of_settings() {
+        let harness = harness_with_media_provider().await;
+        let handle = harness.handle();
+        let media = handle.media_provider_settings().await.expect("settings");
+        let revision = media.revision().clone();
+        let mut unknown = Map::new();
+        unknown.insert("unknown".to_owned(), json!(true));
+        let error = handle
+            .apply_media_provider_settings(revision.clone(), configure_change(unknown, None))
+            .await
+            .expect_err("unknown field");
+        assert_eq!(error.code().as_str(), "providers.invalid_config");
+        let mut plaintext = Map::new();
+        plaintext.insert("apiKey".to_owned(), json!("sk-plaintext"));
+        let error = handle
+            .apply_media_provider_settings(revision.clone(), configure_change(plaintext, None))
+            .await
+            .expect_err("plaintext secret");
+        assert_eq!(error.code().as_str(), "providers.invalid_config");
+        let mut valid = Map::new();
+        valid.insert("baseUrl".to_owned(), json!("https://media.example.com"));
+        let applied = handle
+            .apply_media_provider_settings(
+                revision,
+                configure_change(valid, Some("sk-test-secret".to_owned())),
+            )
+            .await
+            .expect("configure");
+        let entry = applied
+            .providers()
+            .iter()
+            .find(|entry| entry.descriptor().id == "scripted-media")
+            .expect("configured provider");
+        assert!(entry.is_ready());
+        assert!(entry.has_api_key());
+        assert!(entry.settings().get("apiKey").is_none());
+        assert!(
+            entry
+                .settings()
+                .values()
+                .all(|value| value.as_str() != Some("sk-test-secret"))
+        );
+        let stored = std::fs::read_to_string(handle.storage_paths().data().join("settings.json"))
+            .expect("settings file");
+        assert!(!stored.contains("sk-test-secret"));
+        assert!(stored.contains("apiKeyRef"));
+    }
+
+    #[tokio::test]
+    async fn selecting_an_unknown_plugin_source_is_rejected() {
+        let harness = TestAppHarness::start().await.expect("harness");
+        let handle = harness.handle();
+        let media = handle.media_provider_settings().await.expect("settings");
+        let error = handle
+            .apply_media_provider_settings(
+                media.revision().clone(),
+                MediaProviderChange::SelectPlugin {
+                    provider: "ghost".to_owned(),
+                    plugin: plugins::PluginId::parse("example.ghost").expect("plugin id"),
+                    package_digest: "0".repeat(64),
+                },
+            )
+            .await
+            .expect_err("unknown plugin");
+        assert_eq!(error.code().as_str(), "providers.invalid_config");
+        let after = handle.media_provider_settings().await.expect("settings");
+        assert_eq!(after.revision(), media.revision());
+        assert!(after.providers().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_missing_plugin_source_stays_visible_and_keeps_its_configuration() {
+        let harness = TestAppHarness::start().await.expect("harness");
+        let handle = harness.handle();
+        let settings = handle.settings().await.expect("settings");
+        let patch = SettingsPatch::new(Map::new()).with_path(
+            vec![
+                "settings".to_owned(),
+                "mediaProviderConfigs".to_owned(),
+                "ghost".to_owned(),
+            ],
+            json!({
+                "source": {
+                    "kind": "plugin",
+                    "plugin": "example.ghost",
+                    "provider": "ghost",
+                    "digest": "0".repeat(64),
+                },
+                "region": "global",
+            }),
+        );
+        handle
+            .update_settings(settings.revision().clone(), patch)
+            .await
+            .expect("settings");
+        let media = handle
+            .media_provider_settings()
+            .await
+            .expect("media settings");
+        let entry = media
+            .providers()
+            .iter()
+            .find(|entry| entry.descriptor().id == "ghost")
+            .expect("disabled source entry");
+        match entry.source() {
+            MediaProviderSource::Unavailable { reason } => {
+                assert_eq!(reason.code().as_str(), "providers.source_disabled");
+            }
+            other => panic!("unexpected source: {other:?}"),
+        }
+        assert!(!entry.is_ready());
+        assert_eq!(
+            entry.settings().get("region").and_then(Value::as_str),
+            Some("global")
+        );
+    }
+}

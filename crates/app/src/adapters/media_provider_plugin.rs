@@ -478,18 +478,17 @@ async fn build_media_snapshot(
             .cloned()
             .unwrap_or_else(|| config_map.clone());
         let secret = extract_secret(&hydrated_map);
-        let non_secret = strip_secret_fields(&config_map);
         let connection_revision = compute_connection_revision(
             &key,
             &provider_id,
             "plugin",
-            &non_secret,
+            &config_map,
             &secret,
             Some(plugin.adapter_identity()),
         );
         let media_config =
             MediaProviderConfig::new(provider_id.clone(), connection_revision.clone())
-                .with_settings(non_secret);
+                .with_settings(config_map.clone());
         match registry.register_plugin(media_config, Arc::clone(&plugin)) {
             Ok(()) => {
                 sources.insert(provider_id.clone(), MediaProviderSource::Builtin);
@@ -525,7 +524,6 @@ async fn build_media_snapshot(
             .cloned()
             .unwrap_or_else(|| config_map.clone());
         let secret = extract_secret(&hydrated_map);
-        let non_secret = strip_secret_fields(config_map);
         if let Some(template_bytes) =
             load_template_bytes(&data_workspace, provider_id, config_map).await
         {
@@ -535,13 +533,13 @@ async fn build_media_snapshot(
                 &key,
                 provider_id,
                 "template",
-                &non_secret,
+                config_map,
                 &secret,
                 Some(&template_digest),
             );
             let media_config =
                 MediaProviderConfig::new(provider_id.clone(), connection_revision.clone())
-                    .with_settings(non_secret.clone());
+                    .with_settings(config_map.clone());
             match registry.register_template(media_config, &template_bytes, Secret::new(secret)) {
                 Ok(()) => {
                     sources.insert(
@@ -573,10 +571,10 @@ async fn build_media_snapshot(
         }
 
         let connection_revision =
-            compute_connection_revision(&key, provider_id, "builtin", &non_secret, &secret, None);
+            compute_connection_revision(&key, provider_id, "builtin", config_map, &secret, None);
         let media_config =
             MediaProviderConfig::new(provider_id.clone(), connection_revision.clone())
-                .with_settings(non_secret.clone());
+                .with_settings(config_map.clone());
         match registry.register_builtin(media_config, Secret::new(secret)) {
             Ok(()) => {
                 sources.insert(provider_id.clone(), MediaProviderSource::Builtin);
@@ -1920,6 +1918,15 @@ impl WasmMediaProvider {
                     "media reference does not match its role",
                 ));
             }
+            if parse_reference_role(role)
+                .ok()
+                .and_then(providers::ReferenceRole::expected_media_type)
+                .is_some_and(|expected| expected != *media_type)
+            {
+                return Err(ProviderError::invalid_config(
+                    "media reference does not match its role",
+                ));
+            }
             let existing = unique
                 .iter()
                 .position(|(candidate, _, _, _)| *candidate == *input);
@@ -1936,7 +1943,7 @@ impl WasmMediaProvider {
                             None,
                         ));
                     }
-                    unique.push((input, role.clone(), *media_type, bytes));
+                    unique.push((*input, role.clone(), *media_type, bytes));
                     unique.len() - 1
                 }
             };
@@ -1951,6 +1958,7 @@ impl WasmMediaProvider {
             let limit = match media_type {
                 MediaType::Image => self.limits.image_reference_bytes,
                 MediaType::Video | MediaType::Audio => self.limits.reference_bytes,
+                _ => self.limits.reference_bytes,
             };
             if bytes.len() as u64 > limit {
                 return Err(ProviderError::request_too_large(
@@ -1995,7 +2003,7 @@ impl WasmMediaProvider {
                 .clone()
                 .or_else(|| audio.prompt.clone())
                 .unwrap_or_default(),
-            MediaRequest::Image(_) | MediaRequest::Video(_) => request.prompt().to_owned(),
+            _ => request.prompt().to_owned(),
         };
         let mut plugin_request = ProviderGenerateRequest::new(
             request.selection().model.clone(),
@@ -2274,6 +2282,7 @@ fn collect_references(request: &MediaRequest) -> Vec<(&MediaInput, String, Media
                             ));
                         }
                     }
+                    _ => {}
                 }
             }
             for (index, input) in image.images.iter().enumerate() {
@@ -2346,6 +2355,7 @@ fn collect_references(request: &MediaRequest) -> Vec<(&MediaInput, String, Media
                             Some(role.as_str()),
                         );
                     }
+                    _ => {}
                 }
             }
             if video.reference_order.is_empty() {
@@ -2416,9 +2426,9 @@ fn collect_references(request: &MediaRequest) -> Vec<(&MediaInput, String, Media
                                 ));
                             }
                         }
-                        MediaType::Video => {}
+                        _ => {}
                     },
-                    providers::InputSlot::Mask => {}
+                    _ => {}
                 }
             }
             for (index, reference) in audio.audios.iter().enumerate() {
@@ -2440,6 +2450,7 @@ fn collect_references(request: &MediaRequest) -> Vec<(&MediaInput, String, Media
                 }
             }
         }
+        _ => {}
     }
     references
 }
@@ -2465,6 +2476,7 @@ fn push_video_reference<'a>(
         MediaType::Image => images.get(index),
         MediaType::Video => videos.get(index),
         MediaType::Audio => audios.get(index),
+        _ => None,
     };
     let Some(input) = input else {
         return;
@@ -2473,6 +2485,7 @@ fn push_video_reference<'a>(
         MediaType::Image => providers::ReferenceRole::ReferenceImage,
         MediaType::Video => providers::ReferenceRole::ReferenceVideo,
         MediaType::Audio => providers::ReferenceRole::AudioReference,
+        _ => providers::ReferenceRole::Attachment,
     };
     references.push((
         input,
@@ -2489,6 +2502,7 @@ async fn load_reference_bytes(
     let max = match media_type {
         MediaType::Image => MAX_IMAGE_REFERENCE_BYTES,
         MediaType::Video | MediaType::Audio => MAX_REFERENCE_BYTES,
+        _ => MAX_REFERENCE_BYTES,
     };
     match &input.source {
         MediaInputSource::Bytes(bytes) => {
@@ -2532,6 +2546,9 @@ async fn load_reference_bytes(
             }
             download_reference(url, max, cancel).await
         }
+        _ => Err(ProviderError::unsupported(
+            "media reference source is unsupported",
+        )),
     }
 }
 
@@ -2686,6 +2703,7 @@ fn default_mime(media_type: MediaType) -> &'static str {
         MediaType::Image => "image/png",
         MediaType::Video => "video/mp4",
         MediaType::Audio => "audio/wav",
+        _ => "application/octet-stream",
     }
 }
 
@@ -2709,6 +2727,7 @@ fn plugin_media_type(media_type: MediaType) -> PluginMediaType {
         MediaType::Image => PluginMediaType::Image,
         MediaType::Video => PluginMediaType::Video,
         MediaType::Audio => PluginMediaType::Audio,
+        _ => PluginMediaType::Image,
     }
 }
 
@@ -2779,7 +2798,7 @@ fn generate_parameters(request: &MediaRequest) -> Result<(String, String), Provi
                         counts(MediaType::Audio)
                     )
                 }
-                None => String::new(),
+                Some(_) | None => String::new(),
             }
         }
         MediaRequest::Audio(audio) => {
@@ -2818,6 +2837,7 @@ fn generate_parameters(request: &MediaRequest) -> Result<(String, String), Provi
             );
             String::new()
         }
+        _ => String::new(),
     };
     let encoded = serde_json::to_string(&Value::Object(values))
         .map_err(|_| ProviderError::invalid_config("media parameters are invalid"))?;
@@ -3532,5 +3552,50 @@ mod tests {
         let first = first.await.expect("first task").expect("first key");
         let second = second.await.expect("second task").expect("second key");
         assert_eq!(first, second);
+    }
+}
+
+#[cfg(all(test, feature = "test-support"))]
+mod app_tests {
+    use std::sync::Arc;
+
+    use serde_json::{Map, Value};
+
+    use super::*;
+    use crate::test_support::TestAppHarness;
+
+    #[tokio::test]
+    async fn media_snapshot_cache_follows_settings_and_plugin_generation() {
+        let harness = TestAppHarness::start().await.expect("harness");
+        let handle = harness.handle();
+        let first = handle.media_snapshot().await.expect("snapshot");
+        let second = handle.media_snapshot().await.expect("snapshot");
+        assert!(Arc::ptr_eq(&first, &second));
+
+        let settings = handle.settings().await.expect("settings");
+        let patch = crate::SettingsPatch::new(Map::new())
+            .with_value("snapshotCacheProbe", Value::Bool(true));
+        handle
+            .update_settings(settings.revision().clone(), patch)
+            .await
+            .expect("settings write");
+        let third = handle.media_snapshot().await.expect("snapshot");
+        assert!(!Arc::ptr_eq(&first, &third));
+
+        let installed = harness
+            .install_plugin_fixture("example.media")
+            .await
+            .expect("plugin");
+        let before_disable = handle.media_snapshot().await.expect("snapshot");
+        handle
+            .set_plugin_enabled(crate::PluginEnableRequest::new(
+                installed.plugin().clone(),
+                installed.generation(),
+                false,
+            ))
+            .await
+            .expect("disable plugin");
+        let after_disable = handle.media_snapshot().await.expect("snapshot");
+        assert!(!Arc::ptr_eq(&before_disable, &after_disable));
     }
 }
