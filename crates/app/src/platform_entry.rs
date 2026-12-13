@@ -1930,18 +1930,7 @@ impl AppHandle {
                 selection.connection_revision.clone(),
             );
             (provider_schema, identity)
-        } else {
-            let Some(plugin) = self.0.ports.semantic_media_provider().cloned() else {
-                let diagnostic = Diagnostic::new(
-                    DiagnosticCode::MODEL_UNAVAILABLE,
-                    Severity::Error,
-                    row.definition().clone(),
-                    row.revision().to_owned(),
-                )
-                .with_field("provider")
-                .with_expected("an installed media provider");
-                return Ok(Err(vec![diagnostic]));
-            };
+        } else if let Some(plugin) = self.0.ports.semantic_media_provider().cloned() {
             let descriptor = plugin.descriptor();
             if descriptor.id != provider {
                 let diagnostic = Diagnostic::new(
@@ -1981,6 +1970,80 @@ impl AppHandle {
                 provider.clone(),
                 plugin.adapter_identity().to_owned(),
                 connection_revision,
+            );
+            (provider_schema, identity)
+        } else {
+            let snapshot = self.media_snapshot().await?;
+            let Some(descriptor) = snapshot.descriptor(&provider) else {
+                let diagnostic = Diagnostic::new(
+                    DiagnosticCode::MODEL_UNAVAILABLE,
+                    Severity::Error,
+                    row.definition().clone(),
+                    row.revision().to_owned(),
+                )
+                .with_field("provider")
+                .with_expected("an installed media provider");
+                return Ok(Err(vec![diagnostic]));
+            };
+            if descriptor.id != provider {
+                let diagnostic = Diagnostic::new(
+                    DiagnosticCode::MODEL_UNAVAILABLE,
+                    Severity::Error,
+                    row.definition().clone(),
+                    row.revision().to_owned(),
+                )
+                .with_field("provider")
+                .with_expected("a provider with the declared id");
+                return Ok(Err(vec![diagnostic]));
+            }
+            if !descriptor.models.iter().any(|entry| entry.id == model) {
+                let diagnostic = Diagnostic::new(
+                    DiagnosticCode::MODEL_UNAVAILABLE,
+                    Severity::Error,
+                    row.definition().clone(),
+                    row.revision().to_owned(),
+                )
+                .with_field("model")
+                .with_expected("a model declared by the provider");
+                return Ok(Err(vec![diagnostic]));
+            }
+            if snapshot.pending.contains_key(&provider) {
+                let diagnostic = Diagnostic::new(
+                    DiagnosticCode::MODEL_UNAVAILABLE,
+                    Severity::Error,
+                    row.definition().clone(),
+                    row.revision().to_owned(),
+                )
+                .with_field("provider")
+                .with_expected("a configured media provider connection");
+                return Ok(Err(vec![diagnostic]));
+            }
+            let Some(provider_schema) = snapshot.schema(&provider, &model) else {
+                let diagnostic = Diagnostic::new(
+                    DiagnosticCode::MODEL_UNAVAILABLE,
+                    Severity::Error,
+                    row.definition().clone(),
+                    row.revision().to_owned(),
+                )
+                .with_field("model")
+                .with_expected("an explicit semantic parameter schema");
+                return Ok(Err(vec![diagnostic]));
+            };
+            let Some(resolved) = snapshot.identities.get(&provider) else {
+                let diagnostic = Diagnostic::new(
+                    DiagnosticCode::MODEL_UNAVAILABLE,
+                    Severity::Error,
+                    row.definition().clone(),
+                    row.revision().to_owned(),
+                )
+                .with_field("provider")
+                .with_expected("an available media provider connection");
+                return Ok(Err(vec![diagnostic]));
+            };
+            let identity = SemanticProviderIdentity::new(
+                provider.clone(),
+                resolved.adapter_identity.clone(),
+                resolved.connection_revision.clone(),
             );
             (provider_schema, identity)
         };
@@ -2238,21 +2301,35 @@ impl AppHandle {
         self.ensure_semantic_scope_current(scope)?;
         let plan = ready.plan();
         let provider = ready.provider();
-        let Some(plugin) = self.0.ports.semantic_media_provider().cloned() else {
-            return self
-                .materialize_semantic_text_request(plan, ready, cancel)
-                .await;
-        };
-        let descriptor = plugin.descriptor();
-        if descriptor.id != provider.provider_id() {
-            return self
-                .materialize_semantic_text_request(plan, ready, cancel)
-                .await;
-        }
-        let Some(provider_schema) =
-            plugin.parameter_schema(plan.params().get("model").unwrap_or_default())
-        else {
-            return Err(app_error("model_unavailable"));
+        let model = plan.params().get("model").unwrap_or_default();
+        let provider_schema = if let Some(plugin) = self.0.ports.semantic_media_provider().cloned()
+        {
+            let descriptor = plugin.descriptor();
+            if descriptor.id != provider.provider_id() {
+                return self
+                    .materialize_semantic_text_request(plan, ready, cancel)
+                    .await;
+            }
+            let Some(provider_schema) = plugin.parameter_schema(model) else {
+                return Err(app_error("model_unavailable"));
+            };
+            provider_schema
+        } else {
+            let snapshot = self.media_snapshot().await?;
+            let Some(descriptor) = snapshot.descriptor(provider.provider_id()) else {
+                return self
+                    .materialize_semantic_text_request(plan, ready, cancel)
+                    .await;
+            };
+            if descriptor.id != provider.provider_id() {
+                return self
+                    .materialize_semantic_text_request(plan, ready, cancel)
+                    .await;
+            }
+            let Some(provider_schema) = snapshot.schema(provider.provider_id(), model) else {
+                return Err(app_error("model_unavailable"));
+            };
+            provider_schema
         };
         if provider_schema.media_type.is_none() {
             return self

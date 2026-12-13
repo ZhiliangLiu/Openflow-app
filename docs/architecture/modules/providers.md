@@ -201,7 +201,7 @@ Artifact addresses returned by adapters are downloaded uniformly by `MediaClient
    | After acceptance (`Accepted`) | Keep the remote ID in memory for this run, continue polling and downloading, and do not attempt remote cancellation; expose the persistence failure to the host through the progress code `providers.checkpoint_unsaved`, and still emit terminal events as usual |
    | Result list (`ResultsAvailable`) | Return `ResultUnknown` with the remote ID, and stop downloading |
 
-    When the asset list contains both URLs and bytes, write `assets` to the checkpoint only if all entries are URLs; when it contains bytes, write only `asset_count`, and download the byte results directly or hand them to the host for publication without putting them in the checkpoint. A `MediaClient` created with `with_inline_asset_delivery` calls `InlineAssetDelivery::stage` for every result that carries bytes before the stream reports a terminal success. If staging fails, the task ends as `ResultUnknown` with the saved remote handle when one exists, and the request is never replayed to recover missing bytes. When the result-list checkpoint cannot be saved, the task ends as `ResultUnknown` with the saved remote handle when one exists; inline results are first staged through the hook when configured, so their bytes stay recoverable without replaying the request.
+    When the asset list contains both URLs and bytes, write `assets` to the checkpoint only if all entries are URLs; when any entry carries inline bytes, write no URL asset for that result set and download the byte results directly or hand them to the host for publication without putting them in the checkpoint. Staged results are written to `files` with their workspace-relative path, BLAKE3 hash and size before delivery. A `MediaClient` created with `with_inline_asset_delivery` calls `InlineAssetDelivery::stage` for every result that carries bytes or a staged file before the stream reports a terminal success. If staging fails, the task ends as `ResultUnknown` with the saved remote handle when one exists, and the request is never replayed to recover missing bytes. When the result-list checkpoint cannot be saved, the task ends as `ResultUnknown` with the saved remote handle when one exists; results are first staged through the hook when configured, so their bytes stay recoverable without replaying the request.
 
     Checkpoint fields are maintained by both sides, with the merge rules below:
 
@@ -209,7 +209,7 @@ Artifact addresses returned by adapters are downloaded uniformly by `MediaClient
    |---|---|---|
    | `version`, `provider_id`, `adapter_identity`, `connection_revision` | Written by `MediaClient` on first save | The host saves them as is, without rewriting |
    | `stage`, `provider_data`, `assets`, `asset_count` | `MediaClient` | `TaskCheckpointSink::save` replaces them wholesale with the passed values |
-   | `files` | The host, after artifacts are published and hashes verified | When saving `MediaClient`'s checkpoint, the existing `files` are preserved and must not be overwritten or cleared |
+   | `files` | `MediaClient`, before delivery | A result snapshot (stage `ResultsAvailable` or a non-empty asset/file list) replaces the previous list wholesale, so stale staged entries cannot survive a refresh; an earlier `Prepared` or `Accepted` snapshot preserves the list |
    | `extra` | Both sides have their own keys | Merged by key; unknown keys are preserved
 3. `app` verifies task ownership and the file identity, relative paths, sizes and hashes of published artifacts through the workspace. When the expected count is known and fully covers its indices, `app` reuses the artifacts directly. On partial success it passes verified indices, and `providers` returns only the missing items, preserving the original indices starting at 0. If the recovered result list changes count, has duplicate or out-of-range indices, it aborts, preserving all published files. When re-querying or refreshing download addresses, the adapter must preserve the artifact order of the same task.
 4. Recovery checks `provider_id` first. When `adapter_identity` or `connection_revision` differs from the current values, recovery is still allowed: prefer the saved assets of the same task, then query or refresh assets with the known remote ID; an identity change only prohibits re-submission. A legacy checkpoint without `adapter_identity` is read as an empty value, and an empty value skips the identity comparison. When the remote ID is known but the query fails, expires or is rejected, that evidence is still preserved. When the stage is `Prepared` and no remote ID was ever obtained, the submission is not replayed; `resume` returns `ResultUnknown`, and the host can only guide the user to start a new operation; the remote identifier of a `ResultUnknown` is always preserved in the task record.
@@ -312,7 +312,11 @@ pub struct GeneratedMedia {
     pub mime_type: String,
     pub expires_at: Option<i64>,
 }
-pub enum MediaSource { Url(Url), Bytes(Vec<u8>) }
+pub enum MediaSource {
+    Url(Url),
+    Bytes(Vec<u8>),
+    Staged { path: String, hash: String, size: u64 },
+}
 
 pub struct MediaSelection {
     pub provider_id: String,
@@ -492,6 +496,7 @@ pub struct ProviderDescriptor {
     pub rules: Vec<Value>,
     pub supports_price: bool,
     pub supports_balance: bool,
+    pub requires_secret: bool,
     pub timeouts: MediaTimeouts,
 }
 
@@ -722,7 +727,7 @@ pub trait TaskCheckpointSink: Send + Sync {
 - `TaskCheckpointSink` is implemented by `app`, writes through `workspace` and merges artifact records serially per task; for merge rules see [Recovery](#recovery). The three handling paths for save failures are in the same section's table: before sending return `NotSubmitted`; after acceptance keep the remote ID in memory and continue; a result-list save failure returns `ResultUnknown`.
 - `ProviderRegistry` validates registrations by ID; a conflict returns `InvalidConfig`. An ID absent from the built-in list returns `Unsupported`. After registration, `MediaClient` holds an immutable registry; a settings change constructs a new client, and in-flight tasks keep their original adapter identity.
 - `resume` uses only the remote ID in the checkpoint, re-downloadable artifact addresses or verified indices, and does not replay the submission. `verified_indices` comes from the host's current verification results; when the set is non-empty, validate the count and index bounds, and do not return indices that already passed. When it is empty, recovering a task that has not yet obtained a result list is allowed.
-- The checkpoint `files` are updated and verified by the host; this module only uses the explicitly passed `verified_indices` to skip verified items. All adapters provide only remote URLs or bytes.
+- The checkpoint `files` are written by `MediaClient` from staged adapter results and verified again by the host when it copies them; this module only uses the explicitly passed `verified_indices` to skip verified items. Adapters provide remote URLs, inline bytes or host-staged files.
 - `TaskEvent::Started` means the local flow has begun; submission, polling and download report progress with `providers.submitting`, `providers.polling` and `providers.downloading` respectively, and a checkpoint save failure after acceptance is reported with `providers.checkpoint_unsaved`. Each call emits only one terminal state. When the remote side has not confirmed termination, use `ResultUnknown`.
 - The `reference_order` of a video request is passed only to adapters that declare support for reference order in their descriptor; when passed, validate that each slot points to an existing asset and that every `{{ref N}}` in the prompt has a corresponding slot (`reference_order[0]` corresponds to `{{ref 1}}`). Request limits: 100 000 characters of prompt, 64 images, videos and audios each, duration at most 3600 seconds, `reference_order` at most 256 entries, `ReferenceMode.count` from 1 to 256, provider ID matching `^[a-z][a-zA-Z0-9]{0,95}$`, and model ID at most 256 characters.
 - Default text request budgets: 20 MiB of images per request and 32 MiB request body, overridable by the two limits in `ProviderConfig`. `FileCache` is implemented by `app` and persisted to the application data directory; `TextClient` can still upload when no cache is set, it just does not reuse. The scope, limits and retries of DeepSeek file uploads are described in [master reference](#master-reference); the call order is: check the cache, upload, replace file references in the request; when the provider states the file is invalid, remove the cache entry, upload again and retry once, and return the provider error if it still fails.

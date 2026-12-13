@@ -334,13 +334,16 @@ fn merge_checkpoint(
         if merged.provider_data.is_none() {
             merged.provider_data = previous.provider_data.clone();
         }
-        if merged.assets.is_empty() && !previous.assets.is_empty() {
+        let result_snapshot = incoming.stage == Some(SubmissionStage::ResultsAvailable)
+            || !incoming.assets.is_empty()
+            || !incoming.files.is_empty();
+        if merged.assets.is_empty() && !previous.assets.is_empty() && !result_snapshot {
             merged.assets = previous.assets.clone();
         }
         if merged.asset_count.is_none() {
             merged.asset_count = previous.asset_count;
         }
-        if merged.files.is_empty() && !previous.files.is_empty() {
+        if merged.files.is_empty() && !previous.files.is_empty() && !result_snapshot {
             merged.files = previous.files.clone();
         }
         let mut extra = previous.extra.clone();
@@ -348,6 +351,107 @@ fn merge_checkpoint(
         merged.extra = extra;
     }
     merged
+}
+
+async fn read_staged_asset(
+    workspace: &Workspace,
+    path: &str,
+    hash: &str,
+    size: u64,
+    cancel: &CancellationToken,
+) -> Result<Vec<u8>, ProviderError> {
+    if size == 0 || size > MAX_STAGED_MEDIA_BYTES || !path.starts_with(STAGING_PREFIX) {
+        return Err(ProviderError::bad_response(
+            "staged media result has an invalid identity",
+        ));
+    }
+    let parsed = WorkspacePath::parse(path)
+        .map_err(|_| ProviderError::bad_response("staged media result path is invalid"))?;
+    let content = workspace
+        .read_limited(&parsed, size, cancel)
+        .await
+        .map_err(|_| ProviderError::bad_response("staged media result is unavailable"))?;
+    let (bytes, _) = content.into_parts();
+    if bytes.len() as u64 != size {
+        return Err(ProviderError::bad_response(
+            "staged media result size does not match",
+        ));
+    }
+    let digest = workspace
+        .digest_file(&parsed, cancel)
+        .await
+        .map_err(|_| ProviderError::bad_response("staged media result is unavailable"))?;
+    if digest.blake3() != hash {
+        return Err(ProviderError::bad_response(
+            "staged media result hash does not match",
+        ));
+    }
+    Ok(bytes)
+}
+
+async fn remove_workspace_entry(
+    workspace: &Workspace,
+    path: &WorkspacePath,
+    recursive: bool,
+    cancel: &CancellationToken,
+) -> Result<(), AppError> {
+    let target = match workspace.prepare_deletion(path, recursive).await {
+        Ok(target) => target,
+        Err(WorkspaceError::NotFound) => return Ok(()),
+        Err(error) => return Err(error.into()),
+    };
+    if cancel.is_cancelled() {
+        return Ok(());
+    }
+    match workspace.remove(target.confirmed_by_user()).await {
+        Ok(()) | Err(WorkspaceError::NotFound) => Ok(()),
+        Err(error) => Err(error.into()),
+    }
+}
+
+async fn sweep_staging(workspace: &Workspace, cancel: &CancellationToken) {
+    let Ok(root) = WorkspacePath::parse(STAGING_DIRECTORY) else {
+        return;
+    };
+    let entries = match workspace.list(&root).await {
+        Ok(entries) => entries,
+        Err(WorkspaceError::NotFound) => return,
+        Err(error) => {
+            logging::warn!(
+                error.code = %AppError::from(error).code(),
+                "media staging sweep list failed"
+            );
+            return;
+        }
+    };
+    let now = SystemTime::now();
+    for entry in entries {
+        if cancel.is_cancelled() {
+            return;
+        }
+        let modified = match workspace.stat(entry.path()).await {
+            Ok(Some(info)) => info.modified(),
+            Ok(None) => continue,
+            Err(error) => {
+                logging::warn!(
+                    error.code = %AppError::from(error).code(),
+                    "media staging sweep stat failed"
+                );
+                continue;
+            }
+        };
+        if now.duration_since(modified).unwrap_or_default() < STAGING_MAX_AGE {
+            continue;
+        }
+        let recursive = entry.entry_type() == EntryType::Directory;
+        if let Err(error) = remove_workspace_entry(workspace, entry.path(), recursive, cancel).await
+        {
+            logging::warn!(
+                error.code = %error.code(),
+                "media staging sweep removal failed"
+            );
+        }
+    }
 }
 
 fn checkpoint_has_acceptance(checkpoint: MediaCheckpoint) -> bool {
@@ -419,6 +523,10 @@ fn now_microseconds() -> i64 {
 }
 
 const SEMANTIC_TASKS_DIRECTORY: &str = ".openflow/tasks";
+const STAGING_DIRECTORY: &str = ".openflow/tasks/staging";
+const STAGING_PREFIX: &str = ".openflow/tasks/staging/";
+const MAX_STAGED_MEDIA_BYTES: u64 = 100 * 1024 * 1024;
+const STAGING_MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 const SEMANTIC_CANDIDATES_DIRECTORY: &str = ".openflow/tasks/candidates";
 const SEMANTIC_OUTPUTS_DIRECTORY: &str = "media/outputs";
 const SEMANTIC_AUXILIARY_FILE_LIMIT: u64 = 2 * 1024 * 1024;
@@ -1329,8 +1437,20 @@ impl SemanticTaskStore {
             let extension = extension_for_mime(&asset.mime_type);
             let path = semantic_candidate_path(&node, &self.task_id, index, extension)
                 .map_err(|_| ProviderError::bad_response("asset path"))?;
-            match &asset.source {
-                MediaSource::Bytes(bytes) => {
+            let payload = match &asset.source {
+                MediaSource::Bytes(bytes) => Some(bytes.clone()),
+                MediaSource::Staged { path, hash, size } => {
+                    Some(read_staged_asset(&self.workspace, path, hash, *size, cancel).await?)
+                }
+                MediaSource::Url(_) => None,
+                _ => {
+                    return Err(ProviderError::bad_response(
+                        "candidate source is not supported",
+                    ));
+                }
+            };
+            match payload {
+                Some(bytes) => {
                     if let Some(existing) = &existing {
                         let content = self
                             .workspace
@@ -1338,7 +1458,7 @@ impl SemanticTaskStore {
                             .await
                             .map_err(|_| checkpoint_write_failed())?;
                         let (stored, _) = content.into_parts();
-                        if stored.len() as u64 == existing.size && stored == *bytes {
+                        if stored.len() as u64 == existing.size && stored == bytes {
                             continue;
                         }
                         return Err(ProviderError::bad_response(
@@ -1353,7 +1473,7 @@ impl SemanticTaskStore {
                     match write_semantic_file(
                         &self.workspace,
                         &path,
-                        bytes,
+                        &bytes,
                         WriteMode::CreateNew,
                         WriteOptions::default().owner_only(),
                     )
@@ -1367,7 +1487,7 @@ impl SemanticTaskStore {
                                 .await
                                 .map_err(|_| checkpoint_write_failed())?;
                             let (stored, _) = content.into_parts();
-                            if stored != *bytes {
+                            if stored != bytes {
                                 return Err(ProviderError::bad_response(
                                     "candidate path already holds different content",
                                 ));
@@ -1396,17 +1516,12 @@ impl SemanticTaskStore {
                         text_excerpt: None,
                     });
                 }
-                MediaSource::Url(_) => {
+                None => {
                     if existing.is_none() {
                         return Err(ProviderError::bad_response(
                             "a remote candidate was not downloaded before delivery",
                         ));
                     }
-                }
-                _ => {
-                    return Err(ProviderError::bad_response(
-                        "candidate source is not supported",
-                    ));
                 }
             }
         }
@@ -1500,6 +1615,7 @@ impl SemanticTaskStore {
             state.record.error_code = None;
             self.persist_locked(&mut state, cancel).await?;
         }
+        self.remove_delivered_staging_files(cancel).await;
         if let Err(error) = self.trash_ready_candidates(handle, cancel).await {
             logging::warn!(
                 error.code = %error.code(),
@@ -1528,6 +1644,37 @@ impl SemanticTaskStore {
             });
         }
         Ok(takes)
+    }
+
+    async fn remove_delivered_staging_files(&self, cancel: &CancellationToken) {
+        let paths = {
+            let state = self.inner.lock().await;
+            state
+                .record
+                .checkpoint
+                .as_ref()
+                .map(|checkpoint| {
+                    checkpoint
+                        .files
+                        .iter()
+                        .filter(|file| file.path.starts_with(STAGING_PREFIX))
+                        .map(|file| file.path.clone())
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default()
+        };
+        for path in paths {
+            let Ok(path) = WorkspacePath::parse(&path) else {
+                continue;
+            };
+            if let Err(error) = remove_workspace_entry(&self.workspace, &path, false, cancel).await
+            {
+                logging::warn!(
+                    error.code = %error.code(),
+                    "media staging cleanup failed"
+                );
+            }
+        }
     }
 
     async fn trash_ready_candidates(
@@ -2161,63 +2308,83 @@ impl AppHandle {
         }
     }
 
-    fn live_semantic_media_identity(
+    async fn live_semantic_media_identity(
         &self,
+        provider_id: &str,
         model_id: &str,
     ) -> Result<SemanticProviderIdentity, AppError> {
-        let provider = self
-            .0
-            .ports
-            .semantic_media_provider()
-            .cloned()
-            .ok_or_else(|| app_error("providers.model_unavailable"))?;
-        let descriptor = provider.descriptor();
-        let connection_revision = match provider.parameter_schema(model_id) {
-            Some(schema) => {
-                crate::platform_entry::provider_connection_revision(&descriptor, &schema)
+        if let Some(provider) = self.0.ports.semantic_media_provider().cloned() {
+            let descriptor = provider.descriptor();
+            if descriptor.id != provider_id {
+                return Err(app_error("providers.model_unavailable"));
             }
-            None => format!("test-{}", provider.adapter_identity()),
-        };
+            let connection_revision = match provider.parameter_schema(model_id) {
+                Some(schema) => {
+                    crate::platform_entry::provider_connection_revision(&descriptor, &schema)
+                }
+                None => format!("test-{}", provider.adapter_identity()),
+            };
+            return Ok(SemanticProviderIdentity::new(
+                descriptor.id,
+                provider.adapter_identity().to_owned(),
+                connection_revision,
+            ));
+        }
+        let snapshot = self.media_snapshot().await?;
+        let identity = snapshot
+            .identities
+            .get(provider_id)
+            .ok_or_else(|| app_error("providers.model_unavailable"))?;
+        if snapshot.schema(provider_id, model_id).is_none() {
+            return Err(app_error("providers.model_unavailable"));
+        }
         Ok(SemanticProviderIdentity::new(
-            descriptor.id,
-            provider.adapter_identity().to_owned(),
-            connection_revision,
+            provider_id,
+            identity.adapter_identity.clone(),
+            identity.connection_revision.clone(),
         ))
     }
 
-    fn semantic_media_registry(
+    async fn semantic_media_registry(
         &self,
         identity: &SemanticProviderIdentity,
-    ) -> Result<ProviderRegistry, AppError> {
-        let provider = self
-            .0
-            .ports
-            .semantic_media_provider()
-            .cloned()
+    ) -> Result<Arc<ProviderRegistry>, AppError> {
+        if let Some(provider) = self.0.ports.semantic_media_provider().cloned() {
+            if provider.descriptor().id != identity.provider_id()
+                || provider.adapter_identity() != identity.adapter_identity()
+            {
+                return Err(app_error("providers.model_unavailable"));
+            }
+            let mut registry = ProviderRegistry::new();
+            let config =
+                MediaProviderConfig::new(identity.provider_id(), identity.connection_revision());
+            registry
+                .register_plugin(config, provider)
+                .map_err(AppError::from)?;
+            return Ok(Arc::new(registry));
+        }
+        let snapshot = self.media_snapshot().await?;
+        let resolved = snapshot
+            .identities
+            .get(identity.provider_id())
             .ok_or_else(|| app_error("providers.model_unavailable"))?;
-        if provider.descriptor().id != identity.provider_id()
-            || provider.adapter_identity() != identity.adapter_identity()
+        if resolved.adapter_identity != identity.adapter_identity()
+            || resolved.connection_revision != identity.connection_revision()
         {
             return Err(app_error("providers.model_unavailable"));
         }
-        let mut registry = ProviderRegistry::new();
-        let config =
-            MediaProviderConfig::new(identity.provider_id(), identity.connection_revision());
-        registry
-            .register_plugin(config, provider)
-            .map_err(AppError::from)?;
-        Ok(registry)
+        Ok(Arc::clone(&snapshot.registry))
     }
 
     fn semantic_media_client_from_registry(
         &self,
-        registry: ProviderRegistry,
+        registry: Arc<ProviderRegistry>,
         store: &Arc<SemanticTaskStore>,
     ) -> Result<MediaClient, AppError> {
         let sink: Arc<dyn TaskCheckpointSink> = Arc::clone(store) as Arc<dyn TaskCheckpointSink>;
         let delivery: Arc<dyn InlineAssetDelivery> =
             Arc::clone(store) as Arc<dyn InlineAssetDelivery>;
-        let client = MediaClient::new(registry, sink).map_err(AppError::from)?;
+        let client = MediaClient::from_registry(registry, sink).map_err(AppError::from)?;
         Ok(self
             .apply_media_download_policy(client)
             .with_inline_asset_delivery(delivery))
@@ -2228,7 +2395,7 @@ impl AppHandle {
         identity: &SemanticProviderIdentity,
         store: &Arc<SemanticTaskStore>,
     ) -> Result<MediaClient, AppError> {
-        let registry = self.semantic_media_registry(identity)?;
+        let registry = self.semantic_media_registry(identity).await?;
         self.semantic_media_client_from_registry(registry, store)
     }
 
@@ -2362,7 +2529,8 @@ impl AppHandle {
         identity: SemanticProviderIdentity,
         cancel: CancellationToken,
     ) -> Result<Vec<CandidateTake>, AppError> {
-        let registry = self.semantic_media_registry(&identity)?;
+        sweep_staging(scope.workspace(), &cancel).await;
+        let registry = self.semantic_media_registry(&identity).await?;
         let record = semantic_record(
             scope,
             attempt,
@@ -2404,6 +2572,7 @@ impl AppHandle {
         loaded: LoadedSemanticRecord,
         cancel: CancellationToken,
     ) -> Result<Vec<CandidateTake>, AppError> {
+        sweep_staging(scope.workspace(), &cancel).await;
         let store = SemanticTaskStore::restore(
             scope.workspace().clone(),
             scope.runtime_id(),
@@ -2419,7 +2588,9 @@ impl AppHandle {
         }
         let checkpoint = store.checkpoint().await;
         let accepted = checkpoint.as_ref().is_some_and(|checkpoint| {
-            checkpoint_has_acceptance(checkpoint.clone()) || !checkpoint.assets.is_empty()
+            checkpoint_has_acceptance(checkpoint.clone())
+                || !checkpoint.assets.is_empty()
+                || !checkpoint.files.is_empty()
         });
         if !accepted {
             let unknown: AppError = ProviderError::ResultUnknown { remote_id: None }.into();
@@ -2445,19 +2616,24 @@ impl AppHandle {
             let guard = store.inner.lock().await;
             (guard.record.provider.clone(), guard.record.model.clone())
         };
-        let verified_identity = self
-            .live_semantic_media_identity(&model_id)
-            .and_then(|identity| {
+        let verified_identity = match self
+            .live_semantic_media_identity(&stored_provider.provider_id, &model_id)
+            .await
+        {
+            Ok(identity) => {
                 let revision_matches = !checkpoint.connection_revision.is_empty()
                     && checkpoint.connection_revision == identity.connection_revision()
                     && stored_provider.matches(&identity);
                 let adapter_matches = !checkpoint.adapter_identity.is_empty()
                     && checkpoint.adapter_identity == identity.adapter_identity();
                 if !revision_matches || !adapter_matches {
-                    return Err(app_error("providers.model_unavailable"));
+                    Err(app_error("providers.model_unavailable"))
+                } else {
+                    Ok(identity)
                 }
-                Ok(identity)
-            });
+            }
+            Err(error) => Err(error),
+        };
         let client = match verified_identity {
             Ok(identity) => self.semantic_media_client(&identity, &store).await,
             Err(error) => Err(error),
@@ -3775,7 +3951,12 @@ impl AppHandle {
         attempt_id: TaskId,
         request: MediaRequest,
     ) -> Result<Vec<CandidateTake>, AppError> {
-        let identity = self.live_semantic_media_identity(&request.selection().model)?;
+        let identity = self
+            .live_semantic_media_identity(
+                &request.selection().provider_id,
+                &request.selection().model,
+            )
+            .await?;
         let (scope, attempt) = self.semantic_test_run(&node, attempt_id).await?;
         self.execute_semantic_generation(
             &scope,
@@ -3924,5 +4105,138 @@ mod provenance_tests {
         .expect("record");
         let parsed: ParsedRecord = serde_json::from_slice(&bytes).expect("record");
         assert_eq!(parsed.provenance, Some(expected));
+    }
+}
+
+#[cfg(test)]
+mod staging_tests {
+    use super::*;
+    use providers::CheckpointFile;
+
+    fn checkpoint_with_files(paths: &[&str]) -> MediaCheckpoint {
+        let mut checkpoint = MediaCheckpoint::prepared("google", "plugin", "revision");
+        checkpoint.stage = Some(SubmissionStage::ResultsAvailable);
+        checkpoint.files = paths
+            .iter()
+            .enumerate()
+            .map(|(index, path)| {
+                CheckpointFile::new(index, *path, 3, "hash", "image/png", Some(MediaType::Image))
+            })
+            .collect();
+        checkpoint
+    }
+
+    #[test]
+    fn result_snapshots_replace_stale_checkpoint_files() {
+        let previous = checkpoint_with_files(&[".openflow/tasks/staging/old/0.png"]);
+        let mut incoming = MediaCheckpoint::prepared("google", "plugin", "revision");
+        incoming.stage = Some(SubmissionStage::ResultsAvailable);
+        let merged = merge_checkpoint(Some(&previous), &incoming);
+        assert!(merged.files.is_empty());
+        assert!(merged.assets.is_empty());
+
+        let mut accepted = MediaCheckpoint::prepared("google", "plugin", "revision");
+        accepted.stage = Some(SubmissionStage::Accepted);
+        let merged = merge_checkpoint(Some(&previous), &accepted);
+        assert_eq!(merged.files.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn staged_assets_are_verified_against_their_hash_and_size() {
+        let temp = tempfile::tempdir().expect("temp");
+        let root = WorkspaceRoot::open_or_create(temp.path())
+            .await
+            .expect("root");
+        let workspace = Workspace::new(root);
+        let directory = WorkspacePath::parse(".openflow/tasks/staging/task").expect("directory");
+        workspace
+            .create_directory(&directory)
+            .await
+            .expect("staging directory");
+        let path =
+            WorkspacePath::parse(".openflow/tasks/staging/task/0.png").expect("staging path");
+        let bytes = b"staged media".to_vec();
+        workspace
+            .write_with_options(
+                &path,
+                &bytes,
+                WriteMode::CreateNew,
+                WriteOptions::default().owner_only(),
+            )
+            .await
+            .expect("staged write");
+        let digest = workspace
+            .digest_file(&path, &CancellationToken::new())
+            .await
+            .expect("digest");
+        let read = read_staged_asset(
+            &workspace,
+            path.as_str(),
+            digest.blake3(),
+            bytes.len() as u64,
+            &CancellationToken::new(),
+        )
+        .await
+        .expect("verified staged asset");
+        assert_eq!(read, bytes);
+        let mismatched = read_staged_asset(
+            &workspace,
+            path.as_str(),
+            "not-the-hash",
+            bytes.len() as u64,
+            &CancellationToken::new(),
+        )
+        .await;
+        assert!(mismatched.is_err());
+        let wrong_size = read_staged_asset(
+            &workspace,
+            path.as_str(),
+            digest.blake3(),
+            bytes.len() as u64 + 1,
+            &CancellationToken::new(),
+        )
+        .await;
+        assert!(wrong_size.is_err());
+        let outside = read_staged_asset(
+            &workspace,
+            "media/outputs/0.png",
+            digest.blake3(),
+            bytes.len() as u64,
+            &CancellationToken::new(),
+        )
+        .await;
+        assert!(outside.is_err());
+    }
+
+    #[tokio::test]
+    async fn staging_sweep_removes_only_entries_older_than_a_day() {
+        let temp = tempfile::tempdir().expect("temp");
+        let root = WorkspaceRoot::open_or_create(temp.path())
+            .await
+            .expect("root");
+        let workspace = Workspace::new(root.clone());
+        let old = WorkspacePath::parse(".openflow/tasks/staging/old").expect("old directory");
+        let fresh = WorkspacePath::parse(".openflow/tasks/staging/fresh").expect("new directory");
+        workspace.create_directory(&old).await.expect("old");
+        workspace.create_directory(&fresh).await.expect("fresh");
+        let old_file = WorkspacePath::parse(".openflow/tasks/staging/old/0.png").expect("old file");
+        workspace
+            .write_with_options(
+                &old_file,
+                b"orphan",
+                WriteMode::CreateNew,
+                WriteOptions::default().owner_only(),
+            )
+            .await
+            .expect("orphan write");
+        let old_path = root.path().join(".openflow/tasks/staging/old");
+        let old_time = SystemTime::now() - Duration::from_secs(25 * 60 * 60);
+        std::fs::File::open(&old_path)
+            .expect("old directory")
+            .set_times(std::fs::FileTimes::new().set_modified(old_time))
+            .expect("old timestamp");
+        sweep_staging(&workspace, &CancellationToken::new()).await;
+        assert!(workspace.stat(&old).await.expect("stat").is_none());
+        assert!(workspace.stat(&fresh).await.expect("stat").is_some());
     }
 }

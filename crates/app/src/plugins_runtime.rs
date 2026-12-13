@@ -93,6 +93,17 @@ struct PendingCaptureAdoption {
     expected_media_type: plugins::PluginMediaType,
 }
 
+#[derive(Clone)]
+pub(crate) struct MediaProviderInstance {
+    pub(crate) handle: plugins::PluginHandle,
+    pub(crate) name: String,
+    pub(crate) version: semver::Version,
+    pub(crate) digest: plugins::PackageDigest,
+    pub(crate) generation: PluginGeneration,
+    pub(crate) provider_ids: Vec<String>,
+    pub(crate) grants: plugins::PermissionGrants,
+}
+
 struct PluginState {
     generation: PluginGeneration,
     plugins: BTreeMap<plugins::PluginId, InstalledRecord>,
@@ -621,6 +632,51 @@ impl PluginCoordinator {
             .collect();
         plugins.sort_by(|left, right| left.plugin().cmp(right.plugin()));
         Ok(PluginInventory::new(state.generation, plugins))
+    }
+
+    pub(crate) fn media_provider_instances(&self) -> Vec<MediaProviderInstance> {
+        let state = self.state();
+        let mut instances = Vec::new();
+        for record in state.plugins.values() {
+            if !record.enabled {
+                continue;
+            }
+            let Some(handle) = &record.handle else {
+                continue;
+            };
+            if handle.state() != plugins::PluginState::Active
+                || handle.manifest().world() != plugins::PluginWorld::MediaProvider
+            {
+                continue;
+            }
+            let Some(binding) = &record.binding else {
+                continue;
+            };
+            if binding.status.load(Ordering::SeqCst) != BINDING_PUBLISHED {
+                continue;
+            }
+            let provider_ids: Vec<String> = handle
+                .manifest()
+                .contributions()
+                .media_providers()
+                .iter()
+                .map(|provider| provider.id().to_owned())
+                .collect();
+            if provider_ids.is_empty() {
+                continue;
+            }
+            instances.push(MediaProviderInstance {
+                handle: handle.clone(),
+                name: record.name.clone(),
+                version: record.version.clone(),
+                digest: record.digest.clone(),
+                generation: record.generation,
+                provider_ids,
+                grants: binding.effective_grants(),
+            });
+        }
+        instances.sort_by(|left, right| left.handle.id().cmp(right.handle.id()));
+        instances
     }
 
     fn plugin_call_error(
