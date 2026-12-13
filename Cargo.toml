@@ -68,3 +68,6 @@ wasmtime = { version = "=51.0.1", default-features = false, features = ["async",
 wat = "=1.264.0"
 wit-component = "=0.264.0"
 wit-parser = "=0.264.0"
+
+[profile.dev.package."*"]
+debug = "line-tables-only"
