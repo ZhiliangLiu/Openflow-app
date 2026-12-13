@@ -1,0 +1,120 @@
+name: Apply Agent Patch
+
+on:
+  push:
+    branches-ignore:
+      - rust
+      - main
+      - master
+    paths:
+      - ".agent-patches/*.patch"
+      - ".agent-patches/.ready"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: apply-agent-patch-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  apply-patch:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Reject protected branches
+        run: |
+          BRANCH="${GITHUB_REF_NAME}"
+          if [ "${BRANCH}" = "rust" ] || [ "${BRANCH}" = "main" ] || [ "${BRANCH}" = "master" ]; then
+            echo "Refusing to auto-apply patches on protected branch: ${BRANCH}"
+            exit 1
+          fi
+
+      - name: Checkout branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref_name }}
+          fetch-depth: 0
+
+      - name: Validate and apply patches (supports text, binary, and chunked patches)
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+
+          TMP_DIR="$(mktemp -d)"
+          trap 'rm -rf "${TMP_DIR}"' EXIT
+
+          declare -a APPLIED_NAMES=()
+
+          # 1. Reassemble chunked patches (.agent-patches/<name>.patch.part-*) once .ready is present or manually dispatched
+          if [ -f ".agent-patches/.ready" ] || [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
+            declare -A CHUNK_BASES=()
+            for part in .agent-patches/*.patch.part-*; do
+              base="${part%.part-*}"
+              CHUNK_BASES["${base}"]=1
+            done
+
+            if [ ${#CHUNK_BASES[@]} -gt 0 ]; then
+              IFS=$'\n' SORTED_BASES=($(printf '%s\n' "${!CHUNK_BASES[@]}" | LC_ALL=C sort))
+              unset IFS
+
+              for base in "${SORTED_BASES[@]}"; do
+                name="$(basename "${base}")"
+                assembled="${TMP_DIR}/${name}"
+                IFS=$'\n' PARTS=($(printf '%s\n' "${base}".part-* | LC_ALL=C sort))
+                unset IFS
+
+                echo "Assembling ${#PARTS[@]} chunks for ${name}..."
+                cat "${PARTS[@]}" > "${assembled}"
+                echo "Checking ${name}..."
+                git apply --check "${assembled}"
+                echo "Applying ${name}..."
+                git apply "${assembled}"
+                git rm -f "${PARTS[@]}"
+                APPLIED_NAMES+=("${name}")
+              done
+            fi
+
+            if [ -f ".agent-patches/.ready" ]; then
+              git rm -f ".agent-patches/.ready"
+            fi
+          fi
+
+          # 2. Apply standalone patches (.agent-patches/*.patch)
+          PATCHES=(.agent-patches/*.patch)
+          if [ ${#PATCHES[@]} -gt 0 ]; then
+            IFS=$'\n' SORTED_PATCHES=($(printf '%s\n' "${PATCHES[@]}" | LC_ALL=C sort))
+            unset IFS
+
+            for patch in "${SORTED_PATCHES[@]}"; do
+              name="$(basename "${patch}")"
+              echo "Checking ${patch}..."
+              git apply --check "${patch}"
+              echo "Applying ${patch}..."
+              git apply "${patch}"
+              git rm -f "${patch}"
+              APPLIED_NAMES+=("${name}")
+            done
+          fi
+
+          if [ ${#APPLIED_NAMES[@]} -eq 0 ]; then
+            echo "No ready patch files found in .agent-patches/, nothing to do."
+            exit 0
+          fi
+
+          if [ -d ".agent-patches" ] && [ -z "$(ls -A .agent-patches)" ]; then
+            rmdir .agent-patches
+          fi
+
+          git add -A
+          if git diff --cached --quiet; then
+            echo "No staged changes after applying patches."
+            exit 0
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          SUMMARY=$(IFS=", "; echo "${APPLIED_NAMES[*]}")
+          git commit -m "chore(patch): apply ${SUMMARY}"
+          git push origin "HEAD:${GITHUB_REF_NAME}"
