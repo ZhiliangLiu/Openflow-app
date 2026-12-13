@@ -777,12 +777,14 @@ impl CanvasPerf {
         if matches!(state, MediaState::Loading) {
             let mut thumbnails = self.state.thumbnails.borrow_mut();
             thumbnails.failed.remove(id);
-            thumbnails
-                .active
-                .entry(id.clone())
-                .or_insert_with(|| ThumbnailRun {
-                    started: Instant::now(),
-                });
+            if !thumbnails.active.contains_key(id) {
+                thumbnails.active.insert(
+                    id.clone(),
+                    ThumbnailRun {
+                        started: Instant::now(),
+                    },
+                );
+            }
             return;
         }
         let mut thumbnails = self.state.thumbnails.borrow_mut();
