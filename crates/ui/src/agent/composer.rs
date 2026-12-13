@@ -1,7 +1,7 @@
 use std::ops::Range;
 use std::sync::Arc;
 
-use gpui_kit::base::{h_flex, v_flex};
+use gpui_kit::base::{Scrollbar, ScrollbarMode, h_flex, v_flex};
 use gpui_kit::component::button::{ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::menu::DropdownMenu;
 use gpui_kit::component::progress::ProgressCircle;
@@ -365,17 +365,20 @@ pub struct Composer {
     selected_model: Option<usize>,
     context_usage: Option<app::ContextUsage>,
     input_height: Option<Pixels>,
+    input_scroll: ScrollHandle,
     _input_subscription: Option<Subscription>,
     _input_observation: Option<Subscription>,
 }
 
 impl Composer {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let input_scroll = ScrollHandle::new();
         let input = match RichTextEditor::open("", window, cx) {
             Ok(editor) => {
                 editor.update(cx, |editor, cx| {
                     editor.set_content_sized(true, cx);
                     editor.set_paragraph_gap(rems(0.), cx);
+                    editor.set_caret_scroll_handle(input_scroll.clone());
                 });
                 Some(editor)
             }
@@ -442,6 +445,7 @@ impl Composer {
             selected_model: None,
             context_usage: None,
             input_height: None,
+            input_scroll,
             _input_subscription: input_subscription,
             _input_observation: input_observation,
         }
@@ -1443,10 +1447,11 @@ impl Render for Composer {
         let vertical_padding =
             ((minimum_height - line_height) / 2. - theme.style.border.width).max(Pixels::ZERO);
         let frame_chrome = vertical_padding * 2. + theme.style.border.width * 2.;
+        let max_height = line_height * COMPOSER_MAX_ROWS as f32 + frame_chrome;
         let height = self.input_height.map(|measured| {
             motion::transition(
                 ElementId::from(("agent-composer-height", cx.entity_id())),
-                measured,
+                measured.min(max_height),
                 if window.is_window_active() {
                     MotionDuration::Emphasis
                 } else {
@@ -1458,6 +1463,7 @@ impl Render for Composer {
                 cx,
             )
         });
+        let viewport_height = height.map(|height| (height - frame_chrome).max(Pixels::ZERO));
         let composer_border = if focused {
             colors.border.focus
         } else {
@@ -1477,6 +1483,8 @@ impl Render for Composer {
         });
         let pending_mentions = self.render_pending_mentions(cx);
         let measured = self.input_height;
+        let overflowing = self.input_height.is_some_and(|measured| measured > max_height);
+        let scroll = self.input_scroll.clone();
         let composer = cx.weak_entity();
         let frame = v_flex()
             .relative()
@@ -1496,11 +1504,54 @@ impl Render for Composer {
             .when_some(self.input.clone(), |frame, input| {
                 frame.child(
                     div()
+                        .relative()
                         .w_full()
-                        .flex_shrink_0()
-                        .text_size(text_metrics.size * scale)
-                        .line_height(line_height)
-                        .child(input),
+                        .min_h_0()
+                        .child(
+                            div()
+                                .id("agent-composer-scroll")
+                                .w_full()
+                                .when_some(viewport_height, |scroll, height| scroll.h(height))
+                                .overflow_y_scroll()
+                                .track_scroll(&scroll)
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .flex_shrink_0()
+                                        .text_size(text_metrics.size * scale)
+                                        .line_height(line_height)
+                                        .on_children_prepainted(move |children, window, cx| {
+                                            let Some(content_height) =
+                                                children.first().map(|child| child.size.height)
+                                            else {
+                                                return;
+                                            };
+                                            let height = content_height + frame_chrome;
+                                            if measured == Some(height)
+                                                || content_height <= Pixels::ZERO
+                                            {
+                                                return;
+                                            }
+                                            let composer = composer.clone();
+                                            window.defer(cx, move |_, cx| {
+                                                if let Some(composer) = composer.upgrade() {
+                                                    composer.update(cx, |composer, cx| {
+                                                        composer.input_height = Some(height);
+                                                        cx.notify();
+                                                    });
+                                                }
+                                            });
+                                        })
+                                        .child(input),
+                                ),
+                        )
+                        .when(overflowing, |container| {
+                            container.child(
+                                Scrollbar::vertical(&scroll)
+                                    .id("agent-composer-scrollbar")
+                                    .mode(ScrollbarMode::Always),
+                            )
+                        }),
                 )
             })
             .when(empty, |composer| {
@@ -1527,24 +1578,6 @@ impl Render for Composer {
                             .child(t!("agent.composer.placeholder").into_owned()),
                         ),
                 )
-            })
-            .on_children_prepainted(move |children, window, cx| {
-                let Some(content_height) = children.first().map(|child| child.size.height) else {
-                    return;
-                };
-                let height = content_height + frame_chrome;
-                if measured == Some(height) || content_height <= Pixels::ZERO {
-                    return;
-                }
-                let composer = composer.clone();
-                window.defer(cx, move |_, cx| {
-                    if let Some(composer) = composer.upgrade() {
-                        composer.update(cx, |composer, cx| {
-                            composer.input_height = Some(height);
-                            cx.notify();
-                        });
-                    }
-                });
             })
             .id("agent-composer-frame")
             .test_support();
@@ -1626,8 +1659,8 @@ mod tests {
     use gpui_kit::test::{TestInput, TestWindowExt as _};
     use gpui_kit::{
         AppContext, Bounds, ClipboardItem, Context, ElementInputHandler, Entity, IntoElement,
-        ParentElement as _, Pixels, Render, Styled as _, Subscription, TestAppContext,
-        VisualTestContext, Window, div, px,
+        ParentElement as _, Pixels, Render, ScrollDelta, ScrollEvent, Styled as _,
+        Subscription, TestAppContext, VisualTestContext, Window, div, point, px,
     };
 
     use theme::{AppTheme, ThemePreference, ThemeRegistry, TypographyRole};
@@ -1635,10 +1668,11 @@ mod tests {
     use crate::design::{MENTION_WINDOW, MentionCandidate, MentionCandidateKind, MentionState};
 
     use super::{
-        AtTrigger, AtTriggerKind, Composer, ComposerEvent, ComposerModel, EnterAction,
-        MentionContext, PendingMention, RemoteMentionRequest, SendButtonStyle, context_warning,
-        enter_action, has_real_input, outgoing_text, parse_at_trigger, push_pending_mention,
-        refinement_acceptance, refinement_marker, send_button_style, unified_candidates,
+        AtTrigger, AtTriggerKind, COMPOSER_MAX_ROWS, Composer, ComposerEvent, ComposerModel,
+        EnterAction, MentionContext, PendingMention, RemoteMentionRequest, SendButtonStyle,
+        context_warning, enter_action, has_real_input, outgoing_text, parse_at_trigger,
+        push_pending_mention, refinement_acceptance, refinement_marker, send_button_style,
+        unified_candidates,
     };
 
     #[test]
@@ -2462,6 +2496,106 @@ mod tests {
         assert!(
             readout.left() <= send.left(),
             "the context readout clears the send button: {readout:?} vs {send:?}"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn composer_frame_stops_at_the_row_cap_and_shrinks_when_cleared(cx: &mut TestAppContext) {
+        let (composer, window) = assistant_width_composer(cx);
+        settle(window);
+        let metrics = composer_line_metrics(window);
+        let cap = metrics.line_height * COMPOSER_MAX_ROWS as f32
+            + metrics.border * 2.
+            + metrics.vertical_padding * 2.;
+
+        let long_text = "paragraph\n\n".repeat(24);
+        composer.update_in(window, |composer, window, cx| {
+            composer.set_value(long_text.clone(), window, cx);
+        });
+        settle(window);
+        let capped_frame = height_of(window, "agent-composer-frame");
+        let capped_measured = measured_input_height(&composer, window);
+        let capped_editor = height_of(window, "rich-text-editor");
+        assert!(
+            capped_measured > cap,
+            "long content measures past the eight-row cap: {capped_measured:?} vs {cap:?}"
+        );
+        assert!(
+            (capped_frame - cap).abs() <= px(1.),
+            "the composer frame stops at the eight-row cap: {capped_frame:?} vs {cap:?}"
+        );
+        assert!(
+            capped_editor > capped_frame,
+            "content taller than the frame scrolls inside it: {capped_editor:?} vs {capped_frame:?}"
+        );
+
+        let viewport = composer.read_with(window, |composer, _| composer.input_scroll.bounds());
+        let editor_top = window.update(|window, _| window.find("rich-text-editor").bounds().top());
+        window.simulate_event(ScrollEvent {
+            position: viewport.center(),
+            delta: ScrollDelta::Pixels(point(px(0.), -metrics.line_height * 2.)),
+            ..Default::default()
+        });
+        draw(window);
+        let scrolled_top = window.update(|window, _| window.find("rich-text-editor").bounds().top());
+        assert!(
+            scrolled_top < editor_top,
+            "the capped composer scrolls its content: {scrolled_top:?} vs {editor_top:?}"
+        );
+        assert!(
+            (height_of(window, "agent-composer-frame") - cap).abs() <= px(1.),
+            "scrolling inside the capped composer keeps the frame at the cap"
+        );
+
+        composer.update_in(window, |composer, window, cx| {
+            composer.set_value("", window, cx);
+        });
+        settle(window);
+        let cleared_frame = height_of(window, "agent-composer-frame");
+        let cleared_measured = measured_input_height(&composer, window);
+        assert_eq!(
+            composer.read_with(window, |composer, _| composer.input_scroll.offset().y),
+            Pixels::ZERO,
+            "clearing the text drops the stale scroll offset"
+        );
+        assert!(
+            (cleared_frame - metrics.input_height).abs() <= px(1.),
+            "clearing the content returns the frame to one row: {cleared_frame:?} vs {:?}",
+            metrics.input_height
+        );
+        assert!(
+            (cleared_measured - metrics.input_height).abs() <= px(1.),
+            "the cleared measurement returns to one row: {cleared_measured:?} vs {:?}",
+            metrics.input_height
+        );
+    }
+
+    #[gpui_kit::test]
+    fn composer_reveals_the_caret_moved_below_the_capped_rows(cx: &mut TestAppContext) {
+        let (composer, window) = assistant_width_composer(cx);
+        settle(window);
+        let long_text = (0..24)
+            .map(|index| format!("line {index}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        composer.update_in(window, |composer, window, cx| {
+            composer.set_value(long_text, window, cx);
+            composer.focus(window, cx);
+        });
+        settle(window);
+
+        let downs = (0..COMPOSER_MAX_ROWS + 1)
+            .map(|_| "down")
+            .collect::<Vec<_>>()
+            .join(" ");
+        window.simulate_keystrokes(&downs);
+        settle(window);
+
+        let viewport = composer.read_with(window, |composer, _| composer.input_scroll.bounds());
+        let caret = composer_caret_bounds(&composer, window).expect("the moved caret");
+        assert!(
+            caret.top() >= viewport.top() - px(1.) && caret.bottom() <= viewport.bottom() + px(1.),
+            "the caret below the visible rows scrolls back into view: {caret:?} inside {viewport:?}"
         );
     }
 }
