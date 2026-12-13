@@ -618,7 +618,7 @@ async fn select_plugin_provider(
         || !instance
             .provider_ids
             .iter()
-            .any(|candidate| candidate == provider)
+            .any(|candidate| candidate.as_str() == provider)
     {
         return Err(provider_error("providers.invalid_config"));
     }
@@ -1485,6 +1485,7 @@ mod app_tests {
 
     use super::*;
     use crate::test_support::{ScriptedMediaProvider, TestAppHarness};
+    use crate::{MediaProviderChange, MediaProviderSource, ProviderDescriptor, SettingsPatch};
 
     fn scripted_descriptor() -> ProviderDescriptor {
         let mut descriptor = ProviderDescriptor::new("scripted-media", "Scripted Media", "1.0.0");

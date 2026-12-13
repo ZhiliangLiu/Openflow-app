@@ -695,7 +695,7 @@ async fn register_wasm_provider(
     if !instance
         .provider_ids
         .iter()
-        .any(|contribution| contribution == provider_id)
+        .any(|contribution| contribution.as_str() == provider_id)
     {
         return Err(provider_error("providers.source_disabled"));
     }
@@ -1849,13 +1849,13 @@ impl WasmMediaProvider {
                 ProviderArtifact::Inline { bytes, .. } => {
                     let size = bytes.len() as u64;
                     if size == 0 || size > self.limits.inline_bytes {
-                        return Err(ProviderError::bad_response(
+                        return Err(ProviderError::invalid_config(
                             "inline media result exceeds the host limit",
                         ));
                     }
                     inline_total = inline_total.saturating_add(size);
                     if inline_total > self.limits.inline_bytes {
-                        return Err(ProviderError::bad_response(
+                        return Err(ProviderError::invalid_config(
                             "inline media results exceed the host limit",
                         ));
                     }
