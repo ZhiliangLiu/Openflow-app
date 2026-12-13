@@ -17,7 +17,7 @@ use gpui_kit::component::Selectable as _;
 use gpui_kit::component::input::{Redo, Undo};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::menu::PopupMenu;
-use gpui_kit::component::{Icon, Sizable, WindowExt as _};
+use gpui_kit::component::{Icon, Sizable, Size, WindowExt as _};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use node_graph::{
@@ -3749,11 +3749,14 @@ impl SemanticCanvasPanel {
                     .w(rems(16.0))
                     .gap(theme.style.space.control_gap)
                     .child(
-                        Label::new(card.title().clone())
-                            .truncate()
-                            .text_sm()
-                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                            .text_color(theme.colors.text.primary),
+                        typography(
+                            Label::new(card.title().clone()).truncate(),
+                            TypographyRole::Body,
+                            Size::Small,
+                            cx,
+                        )
+                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                        .text_color(theme.colors.text.primary),
                     )
                     .into_any_element();
             }
@@ -3914,9 +3917,13 @@ impl SemanticCanvasPanel {
                                             .min_w(px(40.0))
                                             .px(theme.style.space.control_gap)
                                             .child(
-                                                Label::new(label.clone())
-                                                    .text_xs()
-                                                    .text_color(theme.colors.text.muted),
+                                                typography(
+                                                    Label::new(label.clone()),
+                                                    TypographyRole::Caption,
+                                                    Size::XSmall,
+                                                    cx,
+                                                )
+                                                .text_color(theme.colors.text.muted),
                                             ),
                                     )
                                     .child(
