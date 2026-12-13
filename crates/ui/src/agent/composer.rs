@@ -354,6 +354,7 @@ pub struct Composer {
     context_usage: Option<app::ContextUsage>,
     input_height: Option<Pixels>,
     _input_subscription: Option<Subscription>,
+    _input_observation: Option<Subscription>,
 }
 
 impl Composer {
@@ -396,6 +397,9 @@ impl Composer {
                 _ => {}
             })
         });
+        let input_observation = input
+            .as_ref()
+            .map(|input| cx.observe(input, |_, _, cx| cx.notify()));
         Self {
             input,
             mention: MentionState::default(),
@@ -412,6 +416,7 @@ impl Composer {
             context_usage: None,
             input_height: None,
             _input_subscription: input_subscription,
+            _input_observation: input_observation,
         }
     }
 
@@ -1375,7 +1380,10 @@ impl Render for Composer {
             .input
             .as_ref()
             .is_some_and(|input| input.read(cx).focus_handle(cx).is_focused(window));
-        let empty = self.text(cx).trim().is_empty();
+        let empty = self
+            .input
+            .as_ref()
+            .is_none_or(|input| input.read(cx).is_empty_including_composition());
         let metrics = theme.style.size_metrics(Size::Small);
         let text_metrics = theme.style.typography(TypographyRole::Control, size);
         let scale = text_scale(cx);
@@ -1557,10 +1565,11 @@ mod tests {
     use std::time::Duration;
 
     use gpui_kit::component::Size;
-    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::test::{TestInput, TestWindowExt as _};
     use gpui_kit::{
-        AppContext, Bounds, Context, Entity, IntoElement, ParentElement as _, Pixels, Render,
-        Styled as _, Subscription, TestAppContext, VisualTestContext, Window, div, px,
+        AppContext, Bounds, Context, ElementInputHandler, Entity, IntoElement, ParentElement as _,
+        Pixels, Render, Styled as _, Subscription, TestAppContext, VisualTestContext, Window, div,
+        px,
     };
 
     use theme::{AppTheme, ThemePreference, ThemeRegistry, TypographyRole};
@@ -1658,6 +1667,38 @@ mod tests {
             composer.set_value("hello", window, cx);
             assert!(composer.has_text(cx));
         });
+    }
+
+    #[gpui_kit::test]
+    fn composing_marked_text_removes_the_placeholder_until_cancel(cx: &mut TestAppContext) {
+        let (composer, window) = test_composer(cx);
+        settle(window);
+        assert!(
+            window.update(|window, _| window.try_find("agent-composer-placeholder").is_some()),
+            "the empty composer shows its placeholder"
+        );
+        window.update(|window, cx| {
+            let editor = composer.read(cx).input().expect("composer input").clone();
+            let bounds = window.find("rich-text-editor").bounds();
+            let mut input = TestInput::new(ElementInputHandler::new(bounds, editor), window);
+            input.compose_text(None, "n", Some(1..1), cx);
+        });
+        settle(window);
+        assert!(
+            window.update(|window, _| window.try_find("agent-composer-placeholder").is_none()),
+            "marked text hides the placeholder"
+        );
+        window.update(|window, cx| {
+            let editor = composer.read(cx).input().expect("composer input").clone();
+            let bounds = window.find("rich-text-editor").bounds();
+            let mut input = TestInput::new(ElementInputHandler::new(bounds, editor), window);
+            input.compose_text(None, "", None, cx);
+        });
+        settle(window);
+        assert!(
+            window.update(|window, _| window.try_find("agent-composer-placeholder").is_some()),
+            "cancelling the composition brings the placeholder back"
+        );
     }
 
     struct Host {
