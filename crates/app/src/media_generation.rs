@@ -4233,7 +4233,7 @@ mod staging_tests {
         let old_time = SystemTime::now() - Duration::from_secs(25 * 60 * 60);
         std::fs::File::open(&old_path)
             .expect("old directory")
-            .set_modified(old_time)
+            .set_times(std::fs::FileTimes::new().set_modified(old_time))
             .expect("old timestamp");
         sweep_staging(&workspace, &CancellationToken::new()).await;
         assert!(workspace.stat(&old).await.expect("stat").is_none());

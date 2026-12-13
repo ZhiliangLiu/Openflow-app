@@ -2,7 +2,6 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use base64::Engine as _;
 use connectors::{FetchOptions, HttpPolicy, HttpRequest, RequestContext, SearchOptions, WebClient};
 use futures::future::BoxFuture;
 use logging::Secret;
@@ -1473,7 +1472,7 @@ pub(crate) fn parse_provider_rules(rules: &[Value]) -> Result<Vec<ProviderRule>,
                     options: parsed_options,
                 }
             }
-            Some("input" | "number" | "boolean" | "select") | Some(_) | None => {
+            Some(_) | None => {
                 return Err(provider_error("providers.invalid_config"));
             }
         };
@@ -2512,11 +2511,9 @@ async fn load_reference_bytes(
                     None,
                 ));
             }
-            let bytes = base64::engine::general_purpose::STANDARD
-                .decode(encoded.trim())
-                .map_err(|_| {
-                    ProviderError::invalid_config("media reference is not valid base64")
-                })?;
+            let bytes = decode_base64(encoded.trim()).ok_or_else(|| {
+                ProviderError::invalid_config("media reference is not valid base64")
+            })?;
             if bytes.is_empty() || bytes.len() as u64 > max {
                 return Err(ProviderError::request_too_large(
                     RequestBudget::Images,
@@ -2536,6 +2533,39 @@ async fn load_reference_bytes(
             download_reference(url, max, cancel).await
         }
     }
+}
+
+fn decode_base64(encoded: &str) -> Option<Vec<u8>> {
+    let mut output = Vec::with_capacity(encoded.len() * 3 / 4);
+    let mut buffer = 0u32;
+    let mut bits = 0u32;
+    let mut padding = false;
+    for byte in encoded.bytes() {
+        let value = match byte {
+            b'A'..=b'Z' => byte - b'A',
+            b'a'..=b'z' => byte - b'a' + 26,
+            b'0'..=b'9' => byte - b'0' + 52,
+            b'+' | b'-' => 62,
+            b'/' | b'_' => 63,
+            b'=' => {
+                padding = true;
+                continue;
+            }
+            b' ' | b'\n' | b'\r' | b'\t' => continue,
+            _ => return None,
+        };
+        if padding {
+            return None;
+        }
+        buffer = (buffer << 6) | u32::from(value);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            output.push((buffer >> bits) as u8);
+            buffer &= (1 << bits) - 1;
+        }
+    }
+    Some(output)
 }
 
 async fn download_reference(
@@ -3062,7 +3092,7 @@ fn domain_error(code: &str) -> Option<ProviderError> {
 mod tests {
     use super::{
         CONNECTION_KEY_PATH, LEGACY_CONNECTION_KEY_PATH, WasmLimits, canonical_auth_origin,
-        classify_call_error, extract_provider_configs, hmac_sha256_hex,
+        classify_call_error, decode_base64, extract_provider_configs, hmac_sha256_hex,
         load_or_create_connection_key, load_template_bytes, parse_balance, parse_price,
         parse_provider_catalog, parse_provider_rules, validate_provider_settings,
         validate_staging_file,
@@ -3352,6 +3382,17 @@ mod tests {
             "image/png",
         );
         assert!(validate_staging_file(&empty, providers::MediaType::Image, &limits).is_err());
+    }
+
+    #[test]
+    fn base64_references_decode_strictly() {
+        assert_eq!(decode_base64("aGVsbG8=").expect("base64"), b"hello");
+        assert_eq!(
+            decode_base64("aGVsbG8").expect("base64 without padding"),
+            b"hello"
+        );
+        assert!(decode_base64("not base64!").is_none());
+        assert!(decode_base64("aGVsbG8=garbage").is_none());
     }
 
     #[test]
