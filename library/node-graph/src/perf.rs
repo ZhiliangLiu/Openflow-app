@@ -13,11 +13,25 @@ pub enum GraphGesture {
 }
 
 #[non_exhaustive]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RenderBackend {
+    #[default]
+    Cached,
+    Hardware,
+    Software,
+    Gpui,
+}
+
+#[non_exhaustive]
 #[derive(Clone, Copy, Debug, Default)]
 pub struct FrameSample {
     pub(crate) layout_us: u64,
     pub(crate) prepaint_us: u64,
     pub(crate) paint_us: u64,
+    pub(crate) render_us: u64,
+    pub(crate) render_backend: RenderBackend,
+    pub(crate) rtree_queries: u32,
+    pub(crate) rtree_us: u64,
     pub(crate) nodes: usize,
     pub(crate) edges: usize,
     pub(crate) visible_nodes: usize,
@@ -38,6 +52,10 @@ impl FrameSample {
         layout_us: u64,
         prepaint_us: u64,
         paint_us: u64,
+        render_us: u64,
+        render_backend: RenderBackend,
+        rtree_queries: u32,
+        rtree_us: u64,
         nodes: usize,
         edges: usize,
         visible_nodes: usize,
@@ -52,6 +70,10 @@ impl FrameSample {
             layout_us,
             prepaint_us,
             paint_us,
+            render_us,
+            render_backend,
+            rtree_queries,
+            rtree_us,
             nodes,
             edges,
             visible_nodes,
@@ -102,6 +124,22 @@ impl FrameSample {
 
     pub fn hit_us(&self) -> u64 {
         self.hit_us
+    }
+
+    pub fn render_us(&self) -> u64 {
+        self.render_us
+    }
+
+    pub fn render_backend(&self) -> RenderBackend {
+        self.render_backend
+    }
+
+    pub fn rtree_queries(&self) -> u32 {
+        self.rtree_queries
+    }
+
+    pub fn rtree_us(&self) -> u64 {
+        self.rtree_us
     }
 
     pub fn zoom(&self) -> f32 {

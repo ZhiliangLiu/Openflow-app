@@ -2,7 +2,7 @@ use std::collections::HashSet;
 use std::time::Duration;
 
 use logging::LogConfig;
-use node_graph::{FrameSample, GraphGesture, GraphPerfSink};
+use node_graph::{FrameSample, GraphGesture, GraphPerfSink, RenderBackend};
 use ui::canvas::perf::{
     CanvasPerf, HistoryKind, InteractionKind, LOG_EVENTS, PerfOperation, set_detailed,
 };
@@ -23,7 +23,22 @@ fn canvas_perf_events_survive_the_log_vocabulary() {
     let quiet = CanvasPerf::new();
     for _ in 0..60 {
         quiet.frame(FrameSample::new(
-            1_000, 8_000, 4_000, 12, 30, 8, 14, 3, 2, 120, 1.0, None,
+            1_000,
+            8_000,
+            4_000,
+            0,
+            RenderBackend::Cached,
+            2,
+            40,
+            12,
+            30,
+            8,
+            14,
+            3,
+            2,
+            120,
+            1.0,
+            None,
         ));
     }
     let mut quiet_messages = HashSet::new();
@@ -49,6 +64,10 @@ fn canvas_perf_events_survive_the_log_vocabulary() {
             1_000,
             40_000,
             20_000,
+            4_000,
+            RenderBackend::Software,
+            2,
+            320,
             12,
             30,
             8,
@@ -108,6 +127,10 @@ fn canvas_perf_events_survive_the_log_vocabulary() {
         500,
         8_000,
         4_000,
+        0,
+        RenderBackend::Cached,
+        2,
+        30,
         12,
         30,
         8,

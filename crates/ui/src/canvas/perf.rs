@@ -39,6 +39,13 @@ pub const LOG_EVENTS: LogEvents = LogEvents::new(&[
     "layout_us",
     "prepaint_us",
     "paint_us",
+    "render_us",
+    "rtree_queries",
+    "rtree_us",
+    "frames_cached",
+    "frames_hardware",
+    "frames_software",
+    "frames_gpui",
     "nodes",
     "edges",
     "visible_nodes",
@@ -336,6 +343,13 @@ struct FrameWindow {
     layout_us: u64,
     prepaint_us: u64,
     paint_us: u64,
+    render_us: u64,
+    rtree_queries: u64,
+    rtree_us: u64,
+    frames_cached: u64,
+    frames_hardware: u64,
+    frames_software: u64,
+    frames_gpui: u64,
     nodes: u64,
     edges: u64,
     visible_nodes: u64,
@@ -351,6 +365,23 @@ impl FrameWindow {
         self.layout_us = self.layout_us.max(sample.layout_us());
         self.prepaint_us = self.prepaint_us.max(sample.prepaint_us());
         self.paint_us = self.paint_us.max(sample.paint_us());
+        self.render_us = self.render_us.max(sample.render_us());
+        self.rtree_queries = self.rtree_queries.saturating_add(u64::from(sample.rtree_queries()));
+        self.rtree_us = self.rtree_us.max(sample.rtree_us());
+        match sample.render_backend() {
+            node_graph::RenderBackend::Cached => {
+                self.frames_cached = self.frames_cached.saturating_add(1);
+            }
+            node_graph::RenderBackend::Hardware => {
+                self.frames_hardware = self.frames_hardware.saturating_add(1);
+            }
+            node_graph::RenderBackend::Software => {
+                self.frames_software = self.frames_software.saturating_add(1);
+            }
+            node_graph::RenderBackend::Gpui => {
+                self.frames_gpui = self.frames_gpui.saturating_add(1);
+            }
+        }
         self.nodes = sample.nodes() as u64;
         self.edges = sample.edges() as u64;
         self.visible_nodes = sample.visible_nodes() as u64;
@@ -966,6 +997,13 @@ impl GraphPerfSink for CanvasPerf {
                     layout_us = window.layout_us,
                     prepaint_us = window.prepaint_us,
                     paint_us = window.paint_us,
+                    render_us = window.render_us,
+                    rtree_queries = window.rtree_queries,
+                    rtree_us = window.rtree_us,
+                    frames_cached = window.frames_cached,
+                    frames_hardware = window.frames_hardware,
+                    frames_software = window.frames_software,
+                    frames_gpui = window.frames_gpui,
                     nodes = window.nodes,
                     edges = window.edges,
                     visible_nodes = window.visible_nodes,
@@ -1127,6 +1165,59 @@ mod tests {
     }
 
     #[test]
+    fn frame_window_attributes_render_backend_and_spatial_queries() {
+        let mut window = FrameWindow::default();
+        let counters = FrameCounters::default();
+        window.record(
+            &node_graph::FrameSample::new(
+                0,
+                0,
+                0,
+                2_500,
+                node_graph::RenderBackend::Software,
+                2,
+                300,
+                10,
+                20,
+                6,
+                8,
+                0,
+                0,
+                0,
+                1.0,
+                None,
+            ),
+            &counters,
+        );
+        window.record(
+            &node_graph::FrameSample::new(
+                0,
+                0,
+                0,
+                0,
+                node_graph::RenderBackend::Cached,
+                2,
+                250,
+                10,
+                20,
+                6,
+                8,
+                0,
+                0,
+                0,
+                1.0,
+                None,
+            ),
+            &counters,
+        );
+        assert_eq!(window.render_us, 2_500);
+        assert_eq!(window.rtree_queries, 4);
+        assert_eq!(window.rtree_us, 300);
+        assert_eq!(window.frames_software, 1);
+        assert_eq!(window.frames_cached, 1);
+    }
+
+    #[test]
     fn empty_series_has_zero_percentiles() {
         assert_eq!(percentiles(&[]), Percentiles::default());
     }
@@ -1154,6 +1245,10 @@ mod tests {
             layout_us,
             prepaint_us,
             paint_us,
+            0,
+            node_graph::RenderBackend::Cached,
+            0,
+            0,
             nodes,
             edges,
             visible_nodes,
