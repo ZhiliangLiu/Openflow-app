@@ -54,6 +54,21 @@ network_origins = ["https://media.example.com"]
 id = "example-media"
 "#;
 
+pub const MEDIA_V1_1_MANIFEST: &str = r#"schema_version = 1
+id = "example.media-v11"
+name = "Example Media 1.1"
+version = "1.1.0"
+world = "media-provider-plugin"
+wit_version = "1.1.0"
+
+[permissions]
+network_origins = ["https://media.example.com"]
+
+[contributions]
+[[contributions.media_providers]]
+id = "example-media-v11"
+"#;
+
 pub const SETTINGS_LOCALE_EN: &str =
     r#"{"actions.caption":"Caption image","example.running":"Running"}"#;
 pub const NODE_ACTION_LOCALE_EN: &str =
@@ -89,6 +104,22 @@ const MEDIA_EXTRA: &str = "{}";
 const MEDIA_BYTES: &str = "fixture-bytes";
 const MEDIA_PRICE: &str = r#"{"amount":"1.00","currency":"USD"}"#;
 const MEDIA_BALANCE: &str = r#"{"amount":"10.00","currency":"USD"}"#;
+
+const MEDIA_V1_1_STAGED_BYTES: &str = "fixture-v11-bytes";
+const MEDIA_V1_1_MIME: &str = "image/png";
+const MEDIA_V1_1_URL: &str = "https://media.example.com/fixture";
+const MEDIA_V1_1_BAD_RESPONSE: &str = "providers.bad_response";
+const MEDIA_V1_1_UNKNOWN_STAGING: &str = "bogus-staging";
+const MEDIA_V1_1_CONFIG_REVISION: &str = "config-1";
+const MEDIA_V1_1_CONFIG_JSON: &str = "{}";
+
+const MEDIA_V1_1_IMPORTS: &str = r#"  (import "openflow:plugin/host-core@1.1.0" "set-config" (func $set-config (param i32 i32 i32 i32 i32)))
+  (import "openflow:plugin/host-http@1.1.0" "send" (func $http-send (param i32 i32 i32 i32 i32 i32 i32 i32 i32 i32)))
+  (import "openflow:plugin/host-http@1.1.0" "send-staged" (func $http-send-staged (param i32 i32 i32 i32 i32 i32 i32 i32 i32 i32)))
+  (import "openflow:plugin/host-media@1.1.0" "info" (func $media-info (param i32 i32 i32)))
+  (import "openflow:plugin/host-media@1.1.0" "read" (func $media-read (param i32 i32 i64 i32 i32)))
+  (import "openflow:plugin/host-media@1.1.0" "stage" (func $media-stage (param i32 i32 i32 i32 i32 i32)))
+"#;
 
 const REALLOC: &str = r#"  (func (export "cabi_realloc") (param $old_pointer i32) (param $old_size i32) (param $align i32) (param $new_size i32) (result i32)
     (local $pointer i32)
@@ -141,15 +172,51 @@ const STRLEN_AND_CONTAINS: &str = r#"  (func $contains (param $haystack i32) (pa
 "#;
 
 pub fn interactive_minimal() -> Vec<u8> {
-    build_component("interactive-plugin", &interactive_minimal_wat())
+    build_component("interactive-plugin", "wit", &interactive_minimal_wat())
 }
 
 pub fn interactive_limits() -> Vec<u8> {
-    build_component("interactive-plugin", &interactive_limits_wat())
+    build_component("interactive-plugin", "wit", &interactive_limits_wat())
 }
 
 pub fn media_minimal() -> Vec<u8> {
-    build_component("media-provider-plugin", &media_minimal_wat())
+    build_component("media-provider-plugin", "wit", &media_minimal_wat())
+}
+
+pub fn media_v1_1_minimal() -> Vec<u8> {
+    build_media_v1_1(MediaV1_1Behavior::Minimal)
+}
+
+pub fn media_v1_1_bounds() -> Vec<u8> {
+    build_media_v1_1(MediaV1_1Behavior::Bounds)
+}
+
+pub fn media_v1_1_bind_purity() -> Vec<u8> {
+    build_media_v1_1(MediaV1_1Behavior::BindPurity)
+}
+
+pub fn media_v1_1_media_body() -> Vec<u8> {
+    build_media_v1_1(MediaV1_1Behavior::MediaBody)
+}
+
+pub fn media_v1_1_send_staged() -> Vec<u8> {
+    build_media_v1_1(MediaV1_1Behavior::SendStaged)
+}
+
+pub fn media_v1_1_unknown_staged() -> Vec<u8> {
+    build_media_v1_1(MediaV1_1Behavior::UnknownStaged)
+}
+
+pub fn media_v1_1_failure(code: &str) -> Vec<u8> {
+    build_media_v1_1(MediaV1_1Behavior::Failure(code.to_owned()))
+}
+
+fn build_media_v1_1(behavior: MediaV1_1Behavior) -> Vec<u8> {
+    build_component(
+        "media-provider-plugin",
+        "wit/v1_1",
+        &media_v1_1_wat(&behavior),
+    )
 }
 
 pub fn package(manifest_toml: &str, component: &[u8], locales: &[(&str, &str)]) -> Vec<u8> {
@@ -196,8 +263,8 @@ fn try_package(
     Ok(cursor.into_inner())
 }
 
-fn build_component(world: &str, wat: &str) -> Vec<u8> {
-    match try_build_component(world, wat) {
+fn build_component(world: &str, wit_dir: &str, wat: &str) -> Vec<u8> {
+    match try_build_component(world, wit_dir, wat) {
         Ok(bytes) => bytes,
         Err(error) => {
             logging::error!(error = %error, "failed to build plugin component fixture");
@@ -206,9 +273,9 @@ fn build_component(world: &str, wat: &str) -> Vec<u8> {
     }
 }
 
-fn try_build_component(world: &str, wat: &str) -> Result<Vec<u8>, String> {
+fn try_build_component(world: &str, wit_dir: &str, wat: &str) -> Result<Vec<u8>, String> {
     let mut resolve = wit_parser::Resolve::default();
-    let wit_path = format!("{}/wit", env!("CARGO_MANIFEST_DIR"));
+    let wit_path = format!("{}/{wit_dir}", env!("CARGO_MANIFEST_DIR"));
     let (package, _sources) = resolve
         .push_path(wit_path)
         .map_err(|error| error.to_string())?;
@@ -543,6 +610,314 @@ fn media_minimal_wat() -> String {
         balance_length = balance.length,
     );
     assemble(imports, layout, &functions)
+}
+
+enum MediaV1_1Behavior {
+    Minimal,
+    Bounds,
+    BindPurity,
+    MediaBody,
+    SendStaged,
+    UnknownStaged,
+    Failure(String),
+}
+
+const MEDIA_V1_1_CATALOG_BIND: &str = r#"    (i32.store8 (global.get $result) (i32.const 0))
+    (i32.store offset=4 (global.get $result) (global.get $descriptor))
+    (i32.store offset=8 (global.get $result) (global.get $descriptor_length))
+    (i32.store offset=12 (global.get $result) (global.get $schemas))
+    (i32.store offset=16 (global.get $result) (global.get $schemas_length))
+    (i32.store offset=20 (global.get $result) (i32.const 0))
+    (i32.store offset=24 (global.get $result) (i32.const 0))
+    (global.get $result)"#;
+
+const MEDIA_V1_1_PENDING_GENERATE: &str = r#"    (i32.store8 (global.get $result) (i32.const 0))
+    (i32.store8 offset=4 (global.get $result) (i32.const 0))
+    (i32.store8 offset=8 (global.get $result) (i32.const 1))
+    (i32.store offset=12 (global.get $result) (global.get $remote))
+    (i32.store offset=16 (global.get $result) (global.get $remote_length))
+    (i32.store offset=20 (global.get $result) (global.get $extra))
+    (i32.store offset=24 (global.get $result) (global.get $extra_length))
+    (global.get $result)"#;
+
+const MEDIA_V1_1_FAILURE_GENERATE: &str =
+    r#"    (return (call $fail (global.get $failure_code) (global.get $failure_code_length)))"#;
+
+const MEDIA_V1_1_BIND_PURITY: &str = r#"    (call $http-send
+      (i32.const 0)
+      (global.get $url) (global.get $url_length)
+      (i32.const 0) (i32.const 0)
+      (i32.const 0) (i32.const 0) (i32.const 0)
+      (i32.const 0)
+      (global.get $scratch))
+    (if (i32.eqz (i32.load8_u (global.get $scratch)))
+      (then (return (call $fail (global.get $bad) (global.get $bad_length)))))
+    (call $media-stage
+      (i32.const 0)
+      (global.get $mime) (global.get $mime_length)
+      (global.get $bytes) (global.get $bytes_length)
+      (global.get $scratch))
+    (if (i32.eqz (i32.load8_u (global.get $scratch)))
+      (then (return (call $fail (global.get $bad) (global.get $bad_length)))))
+    (call $set-config
+      (global.get $revision) (global.get $revision_length)
+      (global.get $config) (global.get $config_length)
+      (global.get $scratch))
+    (if (i32.eqz (i32.load8_u (global.get $scratch)))
+      (then (return (call $fail (global.get $bad) (global.get $bad_length)))))
+"#;
+
+const MEDIA_V1_1_BOUNDS_GENERATE: &str = r#"    (local $token_pointer i32)
+    (local $token_length i32)
+    (local.set $token_pointer (i32.load offset=8 (local.get 12)))
+    (local.set $token_length (i32.load offset=12 (local.get 12)))
+    (call $media-info
+      (local.get $token_pointer) (local.get $token_length)
+      (global.get $scratch))
+    (if (i32.ne (i32.load8_u (global.get $scratch)) (i32.const 0))
+      (then (return (call $fail (global.get $bad) (global.get $bad_length)))))
+    (call $media-read
+      (local.get $token_pointer) (local.get $token_length)
+      (i64.const 0) (i32.const 5242880)
+      (global.get $scratch))
+    (if (i32.ne (i32.load8_u (global.get $scratch)) (i32.const 0))
+      (then (return (call $fail (global.get $bad) (global.get $bad_length)))))
+    (if (i32.ne (i32.load offset=8 (global.get $scratch)) (i32.const 4194304))
+      (then (return (call $fail (global.get $bad) (global.get $bad_length)))))
+    (call $media-read
+      (local.get $token_pointer) (local.get $token_length)
+      (i64.const 5242879) (i32.const 2)
+      (global.get $scratch))
+    (if (i32.eqz (i32.load8_u (global.get $scratch)))
+      (then (return (call $fail (global.get $bad) (global.get $bad_length)))))
+"#;
+
+const MEDIA_V1_1_BODY_GENERATE: &str = r#"    (local $token_pointer i32)
+    (local $token_length i32)
+    (local.set $token_pointer (i32.load offset=8 (local.get 12)))
+    (local.set $token_length (i32.load offset=12 (local.get 12)))
+    (call $http-send
+      (i32.const 0)
+      (global.get $url) (global.get $url_length)
+      (i32.const 0) (i32.const 0)
+      (i32.const 3)
+      (local.get $token_pointer) (local.get $token_length)
+      (i32.const 0)
+      (global.get $scratch))
+    (if (i32.ne (i32.load8_u (global.get $scratch)) (i32.const 0))
+      (then (return (call $fail (global.get $bad) (global.get $bad_length)))))
+"#;
+
+const MEDIA_V1_1_WAITING_RESUME: &str = r#"    (if (i32.eqz (global.get $resume_count))
+      (then
+        (global.set $resume_count (i32.const 1))
+        (i32.store8 (global.get $result) (i32.const 0))
+        (i32.store8 offset=4 (global.get $result) (i32.const 0))
+        (i32.store8 offset=8 (global.get $result) (i32.const 0))
+        (i32.store offset=12 (global.get $result) (i32.const 0))
+        (return (global.get $result))))
+"#;
+
+const MEDIA_V1_1_STAGED_RESUME: &str = r#"    (call $media-stage
+      (i32.const 0)
+      (global.get $mime) (global.get $mime_length)
+      (global.get $bytes) (global.get $bytes_length)
+      (global.get $scratch))
+    (if (i32.ne (i32.load8_u (global.get $scratch)) (i32.const 0))
+      (then (return (call $fail (global.get $bad) (global.get $bad_length)))))
+    (i32.store8 (global.get $artifact) (i32.const 2))
+    (i32.store offset=8 (global.get $artifact) (i32.load offset=4 (global.get $scratch)))
+    (i32.store offset=12 (global.get $artifact) (i32.load offset=8 (global.get $scratch)))
+"#;
+
+const MEDIA_V1_1_SEND_STAGED_RESUME: &str = r#"    (call $http-send-staged
+      (i32.const 0)
+      (global.get $url) (global.get $url_length)
+      (i32.const 0) (i32.const 0)
+      (i32.const 0) (i32.const 0) (i32.const 0)
+      (i32.const 0)
+      (global.get $scratch))
+    (if (i32.ne (i32.load8_u (global.get $scratch)) (i32.const 0))
+      (then (return (call $fail (global.get $bad) (global.get $bad_length)))))
+    (i32.store8 (global.get $artifact) (i32.const 2))
+    (i32.store offset=8 (global.get $artifact) (i32.load offset=20 (global.get $scratch)))
+    (i32.store offset=12 (global.get $artifact) (i32.load offset=24 (global.get $scratch)))
+"#;
+
+const MEDIA_V1_1_UNKNOWN_RESUME: &str = r#"    (i32.store8 (global.get $artifact) (i32.const 2))
+    (i32.store offset=8 (global.get $artifact) (global.get $unknown))
+    (i32.store offset=12 (global.get $artifact) (global.get $unknown_length))
+"#;
+
+const MEDIA_V1_1_COMPLETED_RESUME: &str = r#"    (i32.store8 (global.get $result) (i32.const 0))
+    (i32.store8 offset=4 (global.get $result) (i32.const 1))
+    (i32.store offset=8 (global.get $result) (global.get $artifact))
+    (i32.store offset=12 (global.get $result) (i32.const 1))
+    (global.get $result)"#;
+
+fn media_v1_1_wat(behavior: &MediaV1_1Behavior) -> String {
+    let mut layout = DataLayout::new();
+    let descriptor = layout.add(MEDIA_DESCRIPTOR);
+    let schemas = layout.add(MEDIA_SCHEMAS);
+    let remote = layout.add(MEDIA_REMOTE_ID);
+    let extra = layout.add(MEDIA_EXTRA);
+    let bytes = layout.add(MEDIA_V1_1_STAGED_BYTES);
+    let price = layout.add(MEDIA_PRICE);
+    let balance = layout.add(MEDIA_BALANCE);
+    let mime = layout.add(MEDIA_V1_1_MIME);
+    let url = layout.add(MEDIA_V1_1_URL);
+    let bad = layout.add(MEDIA_V1_1_BAD_RESPONSE);
+    let unknown = layout.add(MEDIA_V1_1_UNKNOWN_STAGING);
+    let revision = layout.add(MEDIA_V1_1_CONFIG_REVISION);
+    let config = layout.add(MEDIA_V1_1_CONFIG_JSON);
+    let failure = match behavior {
+        MediaV1_1Behavior::Failure(code) => layout.add(code),
+        _ => layout.add(MEDIA_V1_1_BAD_RESPONSE),
+    };
+    let bind_prefix = match behavior {
+        MediaV1_1Behavior::BindPurity => MEDIA_V1_1_BIND_PURITY,
+        _ => "",
+    };
+    let generate_body = match behavior {
+        MediaV1_1Behavior::Bounds => {
+            format!("{MEDIA_V1_1_BOUNDS_GENERATE}{MEDIA_V1_1_PENDING_GENERATE}")
+        }
+        MediaV1_1Behavior::MediaBody => {
+            format!("{MEDIA_V1_1_BODY_GENERATE}{MEDIA_V1_1_PENDING_GENERATE}")
+        }
+        MediaV1_1Behavior::Failure(_) => MEDIA_V1_1_FAILURE_GENERATE.to_owned(),
+        MediaV1_1Behavior::Minimal
+        | MediaV1_1Behavior::BindPurity
+        | MediaV1_1Behavior::SendStaged
+        | MediaV1_1Behavior::UnknownStaged => MEDIA_V1_1_PENDING_GENERATE.to_owned(),
+    };
+    let resume_body = match behavior {
+        MediaV1_1Behavior::Minimal | MediaV1_1Behavior::Bounds | MediaV1_1Behavior::MediaBody => {
+            MEDIA_V1_1_STAGED_RESUME
+        }
+        MediaV1_1Behavior::BindPurity => MEDIA_V1_1_STAGED_RESUME,
+        MediaV1_1Behavior::SendStaged => MEDIA_V1_1_SEND_STAGED_RESUME,
+        MediaV1_1Behavior::UnknownStaged | MediaV1_1Behavior::Failure(_) => {
+            MEDIA_V1_1_UNKNOWN_RESUME
+        }
+    };
+    let (data, heap) = layout.finish();
+    let pages = ((heap as usize) / 65536 + 2).max(4);
+    let globals = format!(
+        r#"  (global $result i32 (i32.const {result}))
+  (global $scratch i32 (i32.const {scratch}))
+  (global $artifact i32 (i32.const {artifact}))
+  (global $resume_count (mut i32) (i32.const 0))
+  (global $descriptor i32 (i32.const {descriptor}))
+  (global $descriptor_length i32 (i32.const {descriptor_length}))
+  (global $schemas i32 (i32.const {schemas}))
+  (global $schemas_length i32 (i32.const {schemas_length}))
+  (global $remote i32 (i32.const {remote}))
+  (global $remote_length i32 (i32.const {remote_length}))
+  (global $extra i32 (i32.const {extra}))
+  (global $extra_length i32 (i32.const {extra_length}))
+  (global $bytes i32 (i32.const {bytes}))
+  (global $bytes_length i32 (i32.const {bytes_length}))
+  (global $price i32 (i32.const {price}))
+  (global $price_length i32 (i32.const {price_length}))
+  (global $balance i32 (i32.const {balance}))
+  (global $balance_length i32 (i32.const {balance_length}))
+  (global $mime i32 (i32.const {mime}))
+  (global $mime_length i32 (i32.const {mime_length}))
+  (global $url i32 (i32.const {url}))
+  (global $url_length i32 (i32.const {url_length}))
+  (global $bad i32 (i32.const {bad}))
+  (global $bad_length i32 (i32.const {bad_length}))
+  (global $unknown i32 (i32.const {unknown}))
+  (global $unknown_length i32 (i32.const {unknown_length}))
+  (global $revision i32 (i32.const {revision}))
+  (global $revision_length i32 (i32.const {revision_length}))
+  (global $config i32 (i32.const {config}))
+  (global $config_length i32 (i32.const {config_length}))
+  (global $failure_code i32 (i32.const {failure}))
+  (global $failure_code_length i32 (i32.const {failure_length}))
+"#,
+        result = RESULT,
+        scratch = SCRATCH,
+        artifact = ARTIFACT,
+        descriptor = descriptor.pointer,
+        descriptor_length = descriptor.length,
+        schemas = schemas.pointer,
+        schemas_length = schemas.length,
+        remote = remote.pointer,
+        remote_length = remote.length,
+        extra = extra.pointer,
+        extra_length = extra.length,
+        bytes = bytes.pointer,
+        bytes_length = bytes.length,
+        price = price.pointer,
+        price_length = price.length,
+        balance = balance.pointer,
+        balance_length = balance.length,
+        mime = mime.pointer,
+        mime_length = mime.length,
+        url = url.pointer,
+        url_length = url.length,
+        bad = bad.pointer,
+        bad_length = bad.length,
+        unknown = unknown.pointer,
+        unknown_length = unknown.length,
+        revision = revision.pointer,
+        revision_length = revision.length,
+        config = config.pointer,
+        config_length = config.length,
+        failure = failure.pointer,
+        failure_length = failure.length,
+    );
+    let functions = format!(
+        r#"{globals}  (func $fail (param $code_pointer i32) (param $code_length i32) (result i32)
+    (i32.store8 (global.get $result) (i32.const 1))
+    (i32.store offset=4 (global.get $result) (local.get $code_pointer))
+    (i32.store offset=8 (global.get $result) (local.get $code_length))
+    (i32.store8 offset=12 (global.get $result) (i32.const 0))
+    (global.get $result))
+  (func (export "openflow:plugin/guest-lifecycle@1.1.0#activate") (result i32)
+    (i32.store8 (global.get $result) (i32.const 0))
+    (global.get $result))
+  (func (export "openflow:plugin/guest-lifecycle@1.1.0#deactivate"))
+  (func (export "openflow:plugin/guest-lifecycle@1.1.0#on-host-event") (param i32 i32 i32 i32 i32 i32 i64) (result i32)
+    (i32.store8 (global.get $result) (i32.const 0))
+    (global.get $result))
+  (func (export "openflow:plugin/guest-media-provider@1.1.0#bind")
+    (param i32 i32 i32 i32) (result i32)
+{bind_prefix}{catalog})
+  (func (export "openflow:plugin/guest-media-provider@1.1.0#generate")
+    (param i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32) (result i32)
+{generate_body})
+  (func (export "openflow:plugin/guest-media-provider@1.1.0#resume")
+    (param i32 i32 i32 i32 i32) (result i32)
+{waiting}{resume_body}{completed})
+  (func (export "openflow:plugin/guest-media-provider@1.1.0#cancel")
+    (param i32 i32 i32 i32 i32) (result i32)
+    (i32.store8 (global.get $result) (i32.const 0))
+    (i32.store8 offset=4 (global.get $result) (i32.const 0))
+    (global.get $result))
+  (func (export "openflow:plugin/guest-media-provider@1.1.0#price")
+    (param i32 i32 i32 i32 i32 i32 i32 i32) (result i32)
+    (i32.store8 (global.get $result) (i32.const 0))
+    (i32.store8 offset=4 (global.get $result) (i32.const 1))
+    (i32.store offset=8 (global.get $result) (global.get $price))
+    (i32.store offset=12 (global.get $result) (global.get $price_length))
+    (global.get $result))
+  (func (export "openflow:plugin/guest-media-provider@1.1.0#balance") (result i32)
+    (i32.store8 (global.get $result) (i32.const 0))
+    (i32.store8 offset=4 (global.get $result) (i32.const 1))
+    (i32.store offset=8 (global.get $result) (global.get $balance))
+    (i32.store offset=12 (global.get $result) (global.get $balance_length))
+    (global.get $result))
+"#,
+        catalog = MEDIA_V1_1_CATALOG_BIND,
+        waiting = MEDIA_V1_1_WAITING_RESUME,
+        completed = MEDIA_V1_1_COMPLETED_RESUME,
+    );
+    format!(
+        "(module\n{MEDIA_V1_1_IMPORTS}  (memory (export \"memory\") {pages})\n  (global $heap (mut i32) (i32.const {heap}))\n{REALLOC}{data}{functions})\n"
+    )
 }
 
 fn assemble(imports: &str, layout: DataLayout, functions: &str) -> String {

@@ -6,8 +6,8 @@ use uuid::Uuid;
 
 use crate::contracts::{
     CaptureBinding, CaptureLease, DownloadBinding, DownloadHandle, MediaBinding, MediaHandle,
-    NodeBinding, NodeLease, PackageDigest, PermissionGrants, PluginError, PluginErrorCode,
-    PluginGeneration, PluginId, ProjectScope, TabBinding, TabLease,
+    MediaLease, NodeBinding, NodeLease, PackageDigest, PermissionGrants, PluginError,
+    PluginErrorCode, PluginGeneration, PluginId, ProjectScope, TabBinding, TabLease,
 };
 
 pub const MAX_SCOPE_ENTRIES: usize = 4096;
@@ -16,6 +16,8 @@ pub const MEDIA_HANDLE_TTL: Duration = Duration::from_secs(1800);
 pub const TAB_LEASE_TTL: Duration = Duration::from_secs(3600);
 pub const CAPTURE_LEASE_TTL: Duration = Duration::from_secs(1800);
 pub const DOWNLOAD_HANDLE_TTL: Duration = Duration::from_secs(1800);
+pub const MAX_MEDIA_LEASE_BYTES: u64 = 100 * 1024 * 1024;
+pub const MAX_LEASED_MEDIA_BYTES: u64 = 512 * 1024 * 1024;
 
 #[derive(Clone)]
 pub struct PluginScope {
@@ -35,6 +37,7 @@ struct ScopeState {
     project: Option<ProjectScope>,
     nodes: HashMap<String, NodeEntry>,
     media: HashMap<String, MediaEntry>,
+    leased: HashMap<String, LeaseEntry>,
     tabs: HashMap<String, TabEntry>,
     captures: HashMap<String, CaptureEntry>,
     downloads: HashMap<String, DownloadEntry>,
@@ -54,6 +57,14 @@ struct MediaEntry {
     generation: PluginGeneration,
     expires_at: Instant,
     binding: MediaBinding,
+}
+
+struct LeaseEntry {
+    plugin: PluginId,
+    digest: PackageDigest,
+    generation: PluginGeneration,
+    expires_at: Instant,
+    lease: MediaLease,
 }
 
 struct TabEntry {
@@ -128,6 +139,7 @@ impl PluginScope {
         state.project = project;
         if project_changed {
             state.media.clear();
+            state.leased.clear();
             state.tabs.clear();
             state.downloads.clear();
         }
@@ -238,6 +250,66 @@ impl PluginScope {
     pub fn revoke_node(&self, lease: &NodeLease) {
         let mut state = self.lock_state();
         state.nodes.remove(lease.token());
+    }
+
+    pub fn lease_media(&self, leases: Vec<MediaLease>) -> Result<MediaLeaseGuard, PluginError> {
+        let mut state = self.lock_state();
+        let now = Instant::now();
+        purge_expired(&mut state, now);
+        if total_entries(&state).saturating_add(leases.len()) > MAX_SCOPE_ENTRIES {
+            return Err(PluginError::new(PluginErrorCode::ResourceLimit));
+        }
+        let mut leased_bytes = state.lease_bytes();
+        for lease in &leases {
+            let bytes = lease.bytes().len() as u64;
+            if bytes > MAX_MEDIA_LEASE_BYTES {
+                return Err(PluginError::new(PluginErrorCode::ResourceLimit));
+            }
+            leased_bytes = leased_bytes.saturating_add(bytes);
+        }
+        if leased_bytes > MAX_LEASED_MEDIA_BYTES {
+            return Err(PluginError::new(PluginErrorCode::ResourceLimit));
+        }
+        let mut handles = Vec::with_capacity(leases.len());
+        for lease in leases {
+            let token = new_token();
+            handles.push(MediaHandle::new(token.clone()));
+            state.leased.insert(
+                token,
+                LeaseEntry {
+                    plugin: self.inner.plugin.clone(),
+                    digest: self.inner.digest.clone(),
+                    generation: self.inner.generation,
+                    expires_at: now + MEDIA_HANDLE_TTL,
+                    lease,
+                },
+            );
+        }
+        Ok(MediaLeaseGuard {
+            scope: self.clone(),
+            handles,
+        })
+    }
+
+    pub fn resolve_leased_media(&self, handle: &MediaHandle) -> Result<MediaLease, PluginError> {
+        let mut state = self.lock_state();
+        let now = Instant::now();
+        purge_expired(&mut state, now);
+        let Some(entry) = state.leased.get(handle.token()) else {
+            return Err(stale_handle());
+        };
+        if entry.plugin != self.inner.plugin
+            || entry.digest != self.inner.digest
+            || entry.generation != self.inner.generation
+        {
+            return Err(stale_handle());
+        }
+        Ok(entry.lease.clone())
+    }
+
+    pub fn revoke_leased_media(&self, handle: &MediaHandle) {
+        let mut state = self.lock_state();
+        state.leased.remove(handle.token());
     }
 
     pub fn issue_tab(&self, binding: TabBinding) -> Result<TabLease, PluginError> {
@@ -395,6 +467,7 @@ impl PluginScope {
         let mut state = self.lock_state();
         state.nodes.clear();
         state.media.clear();
+        state.leased.clear();
         state.tabs.clear();
         state.captures.clear();
         state.downloads.clear();
@@ -422,9 +495,18 @@ fn new_token() -> String {
     Uuid::new_v4().as_simple().to_string()
 }
 
+impl ScopeState {
+    fn lease_bytes(&self) -> u64 {
+        self.leased.values().fold(0_u64, |total, entry| {
+            total.saturating_add(entry.lease.bytes().len() as u64)
+        })
+    }
+}
+
 fn total_entries(state: &ScopeState) -> usize {
     state.nodes.len()
         + state.media.len()
+        + state.leased.len()
         + state.tabs.len()
         + state.captures.len()
         + state.downloads.len()
@@ -433,9 +515,31 @@ fn total_entries(state: &ScopeState) -> usize {
 fn purge_expired(state: &mut ScopeState, now: Instant) {
     state.nodes.retain(|_, entry| entry.expires_at > now);
     state.media.retain(|_, entry| entry.expires_at > now);
+    state.leased.retain(|_, entry| entry.expires_at > now);
     state.tabs.retain(|_, entry| entry.expires_at > now);
     state.captures.retain(|_, entry| entry.expires_at > now);
     state.downloads.retain(|_, entry| entry.expires_at > now);
+}
+
+pub struct MediaLeaseGuard {
+    scope: PluginScope,
+    handles: Vec<MediaHandle>,
+}
+
+impl std::ops::Deref for MediaLeaseGuard {
+    type Target = [MediaHandle];
+
+    fn deref(&self) -> &[MediaHandle] {
+        &self.handles
+    }
+}
+
+impl Drop for MediaLeaseGuard {
+    fn drop(&mut self) {
+        for handle in &self.handles {
+            self.scope.revoke_leased_media(handle);
+        }
+    }
 }
 
 fn stale_handle() -> PluginError {

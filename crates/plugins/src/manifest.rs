@@ -13,7 +13,6 @@ use crate::contracts::{
 };
 
 pub const MANIFEST_SCHEMA_VERSION: u32 = 1;
-pub const SUPPORTED_WIT_VERSION: &str = "1.0.0";
 pub const MAX_MANIFEST_BYTES: u64 = 64 * 1024;
 pub const MAX_CONFIG_OBJECT_BYTES: usize = 64 * 1024;
 pub const MAX_CONFIG_STRING_BYTES: usize = 4096;
@@ -39,10 +38,10 @@ pub fn parse_manifest(toml: &str) -> Result<PluginManifest, PluginError> {
     validate_name(&document.name)?;
     let version = Version::parse(&document.version).map_err(|_| invalid_package())?;
     let wit_version = Version::parse(&document.wit_version).map_err(|_| incompatible_version())?;
-    if wit_version != Version::new(1, 0, 0) {
+    let world = PluginWorld::parse(&document.world)?;
+    if !supports_wit_version(world, &wit_version) {
         return Err(incompatible_version());
     }
-    let world = PluginWorld::parse(&document.world)?;
     let permissions = document.permissions.build()?;
     let contributions = document.contributions.build(world)?;
     let config_fields = build_config_fields(document.config.fields)?;
@@ -58,6 +57,15 @@ pub fn parse_manifest(toml: &str) -> Result<PluginManifest, PluginError> {
     .with_contributions(contributions)
     .with_config_fields(config_fields)
     .build())
+}
+
+pub fn supports_wit_version(world: PluginWorld, version: &Version) -> bool {
+    match world {
+        PluginWorld::Interactive | PluginWorld::Browser => *version == Version::new(1, 0, 0),
+        PluginWorld::MediaProvider => {
+            *version == Version::new(1, 0, 0) || *version == Version::new(1, 1, 0)
+        }
+    }
 }
 
 pub fn require_newer_version(current: &str, incoming: &str) -> Result<(), PluginError> {

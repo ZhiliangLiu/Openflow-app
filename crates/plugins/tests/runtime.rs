@@ -7,14 +7,19 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use plugins::test_support::{
-    MEDIA_LOCALE_EN, MEDIA_MANIFEST, NODE_ACTION_LOCALE_EN, NODE_ACTION_MANIFEST,
-    SETTINGS_LOCALE_EN, SETTINGS_MANIFEST, interactive_limits, interactive_minimal, media_minimal,
-    package,
+    MEDIA_LOCALE_EN, MEDIA_MANIFEST, MEDIA_V1_1_MANIFEST, NODE_ACTION_LOCALE_EN,
+    NODE_ACTION_MANIFEST, SETTINGS_LOCALE_EN, SETTINGS_MANIFEST, interactive_limits,
+    interactive_minimal, media_minimal, media_v1_1_bind_purity, media_v1_1_bounds,
+    media_v1_1_failure, media_v1_1_media_body, media_v1_1_minimal, media_v1_1_send_staged,
+    media_v1_1_unknown_staged, package,
 };
 use plugins::*;
+use semver::Version;
 use support_runtime::fake_host::{FakeHost, HttpOutcome};
 use support_runtime::wat;
 use types::CancellationToken;
+
+const MEDIA_DESCRIPTOR_JSON: &str = r#"{"provider":"example","models":[{"id":"example-image","mediaType":"image"},{"id":"example-video","mediaType":"video"}]}"#;
 
 const BROWSER_MANIFEST: &str = r#"schema_version = 1
 id = "example.browser"
@@ -1066,5 +1071,458 @@ async fn invalid_settings_tree_returns_invalid_ui() -> Result<(), Box<dyn Error>
         error_code(handle.render_settings(CancellationToken::new()).await),
         PluginErrorCode::InvalidUi
     );
+    Ok(())
+}
+
+struct MediaTestHost {
+    config: Mutex<ConfigSnapshot>,
+    requests: Mutex<Vec<PluginHttpRequest>>,
+    staged: Mutex<Vec<(PluginMediaType, String, Vec<u8>)>>,
+    staging: StagingFile,
+}
+
+impl MediaTestHost {
+    fn new() -> Self {
+        Self {
+            config: Mutex::new(ConfigSnapshot::new("config-1", "{}")),
+            requests: Mutex::new(Vec::new()),
+            staged: Mutex::new(Vec::new()),
+            staging: StagingFile::new(
+                "staging-token",
+                ".openflow/tasks/staging/fixture/0.png",
+                "staging-hash",
+                18,
+                PluginMediaType::Image,
+                "image/png",
+            ),
+        }
+    }
+}
+
+impl Default for MediaTestHost {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl HostServices for MediaTestHost {
+    fn get_config(&self, _call: &CallContext) -> HostFuture<'_, ConfigSnapshot> {
+        let snapshot = lock(&self.config).clone();
+        Box::pin(async move { Ok(snapshot) })
+    }
+
+    fn set_config(
+        &self,
+        _call: &CallContext,
+        _expected_revision: String,
+        json: String,
+    ) -> HostFuture<'_, ConfigSnapshot> {
+        let snapshot = ConfigSnapshot::new("config-2", json);
+        *lock(&self.config) = snapshot.clone();
+        Box::pin(async move { Ok(snapshot) })
+    }
+
+    fn read_node_input(
+        &self,
+        _call: &CallContext,
+        _node: &NodeBinding,
+    ) -> HostFuture<'_, NodeInput> {
+        Box::pin(async { Ok(NodeInput::new(String::new(), Vec::new())) })
+    }
+
+    fn set_node_status(
+        &self,
+        _call: &CallContext,
+        _node: &NodeBinding,
+        _label_key: String,
+        _cancellable: bool,
+    ) -> HostFuture<'_, ()> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn clear_node_status(&self, _call: &CallContext, _node: &NodeBinding) -> HostFuture<'_, ()> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn http_send(
+        &self,
+        _call: &CallContext,
+        request: PluginHttpRequest,
+    ) -> HostFuture<'_, PluginHttpResponse> {
+        lock(&self.requests).push(request);
+        Box::pin(async { Ok(PluginHttpResponse::new(200, Vec::new(), Vec::new())) })
+    }
+
+    fn http_send_staged(
+        &self,
+        _call: &CallContext,
+        request: PluginHttpRequest,
+    ) -> HostFuture<'_, PluginStagedResponse> {
+        lock(&self.requests).push(request);
+        let staging = self.staging.clone();
+        Box::pin(async move { Ok(PluginStagedResponse::new(200, Vec::new(), staging)) })
+    }
+
+    fn stage_media(
+        &self,
+        _call: &CallContext,
+        media_type: PluginMediaType,
+        mime_type: String,
+        bytes: Vec<u8>,
+    ) -> HostFuture<'_, StagingFile> {
+        lock(&self.staged).push((media_type, mime_type, bytes));
+        let staging = self.staging.clone();
+        Box::pin(async move { Ok(staging) })
+    }
+}
+
+fn media_v1_1_package(component: Vec<u8>) -> Vec<u8> {
+    package(MEDIA_V1_1_MANIFEST, &component, &[("en", MEDIA_LOCALE_EN)])
+}
+
+fn media_generate_request(reference: Option<MediaHandle>) -> ProviderGenerateRequest {
+    let request = ProviderGenerateRequest::new(
+        "example-image",
+        PluginMediaType::Image,
+        "fixture prompt",
+        "standard",
+        "{}",
+    );
+    match reference {
+        Some(media) => request.with_references(vec![ProviderReference::new(
+            "reference-image",
+            media,
+            PluginMediaType::Image,
+        )]),
+        None => request,
+    }
+}
+
+fn media_lease(media: MediaBinding, bytes: Vec<u8>) -> MediaLease {
+    MediaLease::new(media, "image/png", bytes)
+}
+
+#[test]
+fn media_wit_1_1_is_accepted_only_for_the_media_world() {
+    let media = parse_manifest(MEDIA_V1_1_MANIFEST).expect("media 1.1 manifest");
+    assert_eq!(media.wit_version(), &Version::new(1, 1, 0));
+    assert_eq!(media.world(), PluginWorld::MediaProvider);
+    for world in ["interactive-plugin", "browser-plugin"] {
+        let text = MEDIA_V1_1_MANIFEST.replace("media-provider-plugin", world);
+        let error = parse_manifest(&text).unwrap_err();
+        assert_eq!(error.code(), PluginErrorCode::IncompatibleVersion);
+    }
+    let unsupported =
+        MEDIA_V1_1_MANIFEST.replace("wit_version = \"1.1.0\"", "wit_version = \"1.2.0\"");
+    let error = parse_manifest(&unsupported).unwrap_err();
+    assert_eq!(error.code(), PluginErrorCode::IncompatibleVersion);
+    let legacy = parse_manifest(MEDIA_MANIFEST).expect("media 1.0 manifest");
+    assert_eq!(legacy.wit_version(), &Version::new(1, 0, 0));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn media_component_and_manifest_versions_must_match() -> Result<(), Box<dyn Error>> {
+    let host = PluginHost::new(HostConfig::new(tokio::runtime::Handle::current()))?;
+    let matching = media_v1_1_package(media_v1_1_minimal());
+    assert!(host.inspect(&matching)?.abi_checked());
+    let legacy_component = media_v1_1_package(media_minimal());
+    assert_eq!(
+        error_code(host.inspect(&legacy_component)),
+        PluginErrorCode::IncompatibleVersion
+    );
+    let new_component = package(
+        MEDIA_MANIFEST,
+        &media_v1_1_minimal(),
+        &[("en", MEDIA_LOCALE_EN)],
+    );
+    assert_eq!(
+        error_code(host.inspect(&new_component)),
+        PluginErrorCode::IncompatibleVersion
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn media_v1_1_provider_round_trip_uses_leases_and_staging() -> Result<(), Box<dyn Error>> {
+    let host = PluginHost::new(HostConfig::new(tokio::runtime::Handle::current()))?;
+    let services = Arc::new(MediaTestHost::new());
+    let package = media_v1_1_package(media_v1_1_minimal());
+    let inspected = host.inspect(&package)?;
+    let grants = PermissionGrants::approve_all(inspected.manifest().permissions());
+    let handle = host.load(package, grants, services.clone()).await?;
+    let provider = handle.provider("example-media-v11")?;
+    let catalog = provider
+        .bind(
+            ProviderBinding::new("example-media-v11", "{}"),
+            CancellationToken::new(),
+        )
+        .await?;
+    assert_eq!(catalog.descriptor_json(), MEDIA_DESCRIPTOR_JSON);
+
+    let guard = provider.lease_media(vec![media_lease(
+        MediaBinding::new("media-1", PluginMediaType::Image),
+        b"reference-bytes".to_vec(),
+    )])?;
+    let reference = guard.first().expect("lease").clone();
+    assert_eq!(
+        handle.scope().resolve_leased_media(&reference)?.bytes(),
+        b"reference-bytes"
+    );
+
+    let submission = provider
+        .generate(
+            media_generate_request(Some(reference.clone())),
+            CancellationToken::new(),
+        )
+        .await?;
+    let task = match submission {
+        ProviderSubmission::Pending(task) => task,
+        ProviderSubmission::Completed(_) => {
+            return Err(std::io::Error::other("expected pending submission").into());
+        }
+    };
+    assert_eq!(task.remote_id(), Some("task-1"));
+
+    let waiting = provider
+        .resume(task.clone(), CancellationToken::new())
+        .await?;
+    assert_eq!(waiting, ProviderPoll::Waiting(None));
+    let completed = provider
+        .resume(task.clone(), CancellationToken::new())
+        .await?;
+    let expected_staging = StagingFile::new(
+        "staging-token",
+        ".openflow/tasks/staging/fixture/0.png",
+        "staging-hash",
+        18,
+        PluginMediaType::Image,
+        "image/png",
+    );
+    match completed {
+        ProviderPoll::Completed(artifacts) => {
+            assert_eq!(
+                artifacts.first(),
+                Some(&ProviderArtifact::Staged {
+                    staging: expected_staging,
+                })
+            );
+        }
+        other => {
+            return Err(
+                std::io::Error::other(format!("expected completed poll, got {other:?}")).into(),
+            );
+        }
+    }
+    assert_eq!(
+        lock(&services.staged)
+            .first()
+            .map(|(_, _, bytes)| bytes.as_slice()),
+        Some(b"fixture-v11-bytes".as_slice())
+    );
+
+    assert_eq!(
+        provider.cancel(task, CancellationToken::new()).await?,
+        ProviderCancelOutcome::Cancelled
+    );
+    assert_eq!(
+        provider
+            .price(
+                ProviderPriceRequest::new("example-image", "{}", "{}"),
+                CancellationToken::new(),
+            )
+            .await?
+            .as_deref(),
+        Some(r#"{"amount":"1.00","currency":"USD"}"#)
+    );
+    assert_eq!(
+        provider.balance(CancellationToken::new()).await?.as_deref(),
+        Some(r#"{"amount":"10.00","currency":"USD"}"#)
+    );
+
+    drop(guard);
+    assert_eq!(
+        error_code(handle.scope().resolve_leased_media(&reference)),
+        PluginErrorCode::StaleHandle
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn media_v1_1_guest_failures_preserve_domain_codes() -> Result<(), Box<dyn Error>> {
+    let host = PluginHost::new(HostConfig::new(tokio::runtime::Handle::current()))?;
+    for (code, expected_code, expected_domain) in [
+        (
+            "providers.rate_limited",
+            PluginErrorCode::Trap,
+            Some("providers.rate_limited"),
+        ),
+        ("rate_limited", PluginErrorCode::Trap, None),
+        ("nonsense", PluginErrorCode::Trap, None),
+        (
+            "plugins.permission_denied",
+            PluginErrorCode::PermissionDenied,
+            None,
+        ),
+    ] {
+        let package = media_v1_1_package(media_v1_1_failure(code));
+        let inspected = host.inspect(&package)?;
+        let grants = PermissionGrants::approve_all(inspected.manifest().permissions());
+        let handle = host
+            .load(package, grants, Arc::new(MediaTestHost::new()))
+            .await?;
+        let provider = handle.provider("example-media-v11")?;
+        let error = provider
+            .generate(media_generate_request(None), CancellationToken::new())
+            .await
+            .unwrap_err();
+        assert_eq!(error.code(), expected_code);
+        assert_eq!(error.domain_code(), expected_domain);
+        host.unload(handle.id()).await?;
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn host_media_read_clamps_and_rejects_out_of_bounds() -> Result<(), Box<dyn Error>> {
+    let host = PluginHost::new(HostConfig::new(tokio::runtime::Handle::current()))?;
+    let package = media_v1_1_package(media_v1_1_bounds());
+    let inspected = host.inspect(&package)?;
+    let grants = PermissionGrants::approve_all(inspected.manifest().permissions());
+    let handle = host
+        .load(package, grants, Arc::new(MediaTestHost::new()))
+        .await?;
+    let provider = handle.provider("example-media-v11")?;
+    let guard = provider.lease_media(vec![media_lease(
+        MediaBinding::new("media-bounds", PluginMediaType::Image),
+        vec![7_u8; 5 * 1024 * 1024],
+    )])?;
+    let submission = provider
+        .generate(
+            media_generate_request(Some(guard.first().expect("lease").clone())),
+            CancellationToken::new(),
+        )
+        .await?;
+    assert!(matches!(submission, ProviderSubmission::Pending(_)));
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bind_is_pure_and_rejects_host_side_effects() -> Result<(), Box<dyn Error>> {
+    let host = PluginHost::new(HostConfig::new(tokio::runtime::Handle::current()))?;
+    let services = Arc::new(MediaTestHost::new());
+    let package = media_v1_1_package(media_v1_1_bind_purity());
+    let inspected = host.inspect(&package)?;
+    let grants = PermissionGrants::approve_all(inspected.manifest().permissions());
+    let handle = host.load(package, grants, services.clone()).await?;
+    let provider = handle.provider("example-media-v11")?;
+    provider
+        .bind(
+            ProviderBinding::new("example-media-v11", "{}"),
+            CancellationToken::new(),
+        )
+        .await?;
+    assert!(lock(&services.requests).is_empty());
+    assert!(lock(&services.staged).is_empty());
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn body_media_carries_the_leased_bytes() -> Result<(), Box<dyn Error>> {
+    let host = PluginHost::new(HostConfig::new(tokio::runtime::Handle::current()))?;
+    let services = Arc::new(MediaTestHost::new());
+    let package = media_v1_1_package(media_v1_1_media_body());
+    let inspected = host.inspect(&package)?;
+    let grants = PermissionGrants::approve_all(inspected.manifest().permissions());
+    let handle = host.load(package, grants, services.clone()).await?;
+    let provider = handle.provider("example-media-v11")?;
+    let bytes = vec![3_u8, 1, 4, 1, 5];
+    let guard = provider.lease_media(vec![media_lease(
+        MediaBinding::new("media-body", PluginMediaType::Image),
+        bytes.clone(),
+    )])?;
+    let submission = provider
+        .generate(
+            media_generate_request(Some(guard.first().expect("lease").clone())),
+            CancellationToken::new(),
+        )
+        .await?;
+    assert!(matches!(submission, ProviderSubmission::Pending(_)));
+    let requests = lock(&services.requests);
+    let request = requests.first().expect("http request");
+    let media_body = request.media_body().expect("media body");
+    assert_eq!(media_body.bytes().as_ref(), bytes.as_slice());
+    assert_eq!(media_body.mime_type(), "image/png");
+    assert!(request.body().is_empty());
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn send_staged_stage_and_unknown_tokens_resolve() -> Result<(), Box<dyn Error>> {
+    let host = PluginHost::new(HostConfig::new(tokio::runtime::Handle::current()))?;
+
+    let staged_host = Arc::new(MediaTestHost::new());
+    let package = media_v1_1_package(media_v1_1_send_staged());
+    let inspected = host.inspect(&package)?;
+    let grants = PermissionGrants::approve_all(inspected.manifest().permissions());
+    let handle = host.load(package, grants, staged_host.clone()).await?;
+    let provider = handle.provider("example-media-v11")?;
+    let task = ProviderTaskData::new(Some("task-1".to_owned()), "{}");
+    let waiting = provider
+        .resume(task.clone(), CancellationToken::new())
+        .await?;
+    assert_eq!(waiting, ProviderPoll::Waiting(None));
+    let completed = provider.resume(task, CancellationToken::new()).await?;
+    match completed {
+        ProviderPoll::Completed(artifacts) => match artifacts.first() {
+            Some(ProviderArtifact::Staged { staging }) => {
+                assert_eq!(staging.token(), "staging-token");
+            }
+            other => {
+                return Err(std::io::Error::other(format!(
+                    "expected staged artifact, got {other:?}"
+                ))
+                .into());
+            }
+        },
+        other => {
+            return Err(
+                std::io::Error::other(format!("expected completed poll, got {other:?}")).into(),
+            );
+        }
+    }
+    assert_eq!(lock(&staged_host.requests).len(), 1);
+    host.unload(handle.id()).await?;
+
+    let package = media_v1_1_package(media_v1_1_unknown_staged());
+    let inspected = host.inspect(&package)?;
+    let grants = PermissionGrants::approve_all(inspected.manifest().permissions());
+    let handle = host
+        .load(package, grants, Arc::new(MediaTestHost::new()))
+        .await?;
+    let provider = handle.provider("example-media-v11")?;
+    let task = ProviderTaskData::new(Some("task-1".to_owned()), "{}");
+    provider
+        .resume(task.clone(), CancellationToken::new())
+        .await?;
+    assert_eq!(
+        error_code(provider.resume(task, CancellationToken::new()).await),
+        PluginErrorCode::StaleHandle
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn oversized_media_leases_are_rejected() -> Result<(), Box<dyn Error>> {
+    let host = PluginHost::new(HostConfig::new(tokio::runtime::Handle::current()))?;
+    let handle = load_package(&host, media_package(), Arc::new(MediaTestHost::new())).await?;
+    let oversized = vec![0_u8; MAX_MEDIA_LEASE_BYTES as usize + 1];
+    let error = handle
+        .provider("example-media")?
+        .lease_media(vec![media_lease(
+            MediaBinding::new("media-oversized", PluginMediaType::Image),
+            oversized,
+        )])
+        .unwrap_err();
+    assert_eq!(error.code(), PluginErrorCode::ResourceLimit);
     Ok(())
 }

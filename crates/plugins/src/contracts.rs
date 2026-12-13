@@ -2,8 +2,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+use logging::Secret;
 use sha2::{Digest, Sha256};
 use types::{AppError, CancellationToken, ErrorCode};
 
@@ -230,6 +233,7 @@ pub struct PluginError {
     code: PluginErrorCode,
     retryable: bool,
     detail_key: Option<String>,
+    domain_code: Option<String>,
 }
 
 impl PluginError {
@@ -238,6 +242,7 @@ impl PluginError {
             code,
             retryable: false,
             detail_key: None,
+            domain_code: None,
         }
     }
 
@@ -251,6 +256,11 @@ impl PluginError {
         self
     }
 
+    pub fn with_domain_code(mut self, code: impl Into<String>) -> Self {
+        self.domain_code = Some(code.into());
+        self
+    }
+
     pub fn code(&self) -> PluginErrorCode {
         self.code
     }
@@ -261,6 +271,10 @@ impl PluginError {
 
     pub fn detail_key(&self) -> Option<&str> {
         self.detail_key.as_deref()
+    }
+
+    pub fn domain_code(&self) -> Option<&str> {
+        self.domain_code.as_deref()
     }
 }
 
@@ -277,9 +291,13 @@ impl From<PluginError> for AppError {
         let code = error.code().error_code();
         let retryable = error.is_retryable();
         let detail_key = error.detail_key().map(ToOwned::to_owned);
+        let domain_code = error.domain_code().map(ToOwned::to_owned);
         let mut builder = AppError::builder(code).retryable(retryable);
         if let Some(detail_key) = detail_key {
             builder = builder.param("detail_key", detail_key);
+        }
+        if let Some(domain_code) = domain_code {
+            builder = builder.param("domain_code", domain_code);
         }
         builder.source(error).build()
     }
@@ -1242,6 +1260,242 @@ impl MediaBinding {
     }
 }
 
+#[derive(Debug)]
+pub struct ProviderAuth {
+    origin: String,
+    path_prefixes: Vec<String>,
+    header: String,
+    secret: Secret<String>,
+}
+
+impl Clone for ProviderAuth {
+    fn clone(&self) -> Self {
+        Self {
+            origin: self.origin.clone(),
+            path_prefixes: self.path_prefixes.clone(),
+            header: self.header.clone(),
+            secret: Secret::new(self.secret.expose().clone()),
+        }
+    }
+}
+
+impl ProviderAuth {
+    pub fn new(
+        origin: impl Into<String>,
+        path_prefixes: Vec<String>,
+        header: impl Into<String>,
+        secret: Secret<String>,
+    ) -> Self {
+        Self {
+            origin: origin.into(),
+            path_prefixes,
+            header: header.into(),
+            secret,
+        }
+    }
+
+    pub fn origin(&self) -> &str {
+        &self.origin
+    }
+
+    pub fn path_prefixes(&self) -> &[String] {
+        &self.path_prefixes
+    }
+
+    pub fn header(&self) -> &str {
+        &self.header
+    }
+
+    pub fn secret(&self) -> &Secret<String> {
+        &self.secret
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct ProviderDispatch {
+    started: Arc<AtomicU64>,
+}
+
+impl ProviderDispatch {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn begin(&self) {
+        self.started.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn started(&self) -> u64 {
+        self.started.load(Ordering::Relaxed)
+    }
+}
+
+#[derive(Clone)]
+pub struct MediaLease {
+    binding: MediaBinding,
+    mime_type: String,
+    bytes: Arc<[u8]>,
+}
+
+impl MediaLease {
+    pub fn new(
+        binding: MediaBinding,
+        mime_type: impl Into<String>,
+        bytes: impl Into<Arc<[u8]>>,
+    ) -> Self {
+        Self {
+            binding,
+            mime_type: mime_type.into(),
+            bytes: bytes.into(),
+        }
+    }
+
+    pub fn binding(&self) -> &MediaBinding {
+        &self.binding
+    }
+
+    pub fn mime_type(&self) -> &str {
+        &self.mime_type
+    }
+
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    pub fn bytes_shared(&self) -> Arc<[u8]> {
+        Arc::clone(&self.bytes)
+    }
+}
+
+impl fmt::Debug for MediaLease {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("MediaLease")
+            .field("binding", &self.binding)
+            .field("mime_type", &self.mime_type)
+            .field("bytes", &self.bytes.len())
+            .finish()
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct MediaLeaseBody {
+    mime_type: String,
+    bytes: Arc<[u8]>,
+}
+
+impl MediaLeaseBody {
+    pub fn new(mime_type: impl Into<String>, bytes: impl Into<Arc<[u8]>>) -> Self {
+        Self {
+            mime_type: mime_type.into(),
+            bytes: bytes.into(),
+        }
+    }
+
+    pub fn mime_type(&self) -> &str {
+        &self.mime_type
+    }
+
+    pub fn bytes(&self) -> &Arc<[u8]> {
+        &self.bytes
+    }
+}
+
+impl fmt::Debug for MediaLeaseBody {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("MediaLeaseBody")
+            .field("mime_type", &self.mime_type)
+            .field("bytes", &self.bytes.len())
+            .finish()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct StagingFile {
+    token: String,
+    path: String,
+    hash: String,
+    bytes: u64,
+    media_type: PluginMediaType,
+    mime_type: String,
+}
+
+impl StagingFile {
+    pub fn new(
+        token: impl Into<String>,
+        path: impl Into<String>,
+        hash: impl Into<String>,
+        bytes: u64,
+        media_type: PluginMediaType,
+        mime_type: impl Into<String>,
+    ) -> Self {
+        Self {
+            token: token.into(),
+            path: path.into(),
+            hash: hash.into(),
+            bytes,
+            media_type,
+            mime_type: mime_type.into(),
+        }
+    }
+
+    pub fn token(&self) -> &str {
+        &self.token
+    }
+
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+
+    pub fn hash(&self) -> &str {
+        &self.hash
+    }
+
+    pub fn bytes(&self) -> u64 {
+        self.bytes
+    }
+
+    pub fn media_type(&self) -> PluginMediaType {
+        self.media_type
+    }
+
+    pub fn mime_type(&self) -> &str {
+        &self.mime_type
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct PluginStagedResponse {
+    status: u16,
+    headers: Vec<(String, String)>,
+    staging: StagingFile,
+}
+
+impl PluginStagedResponse {
+    pub fn new(status: u16, headers: Vec<(String, String)>, staging: StagingFile) -> Self {
+        Self {
+            status,
+            headers,
+            staging,
+        }
+    }
+
+    pub fn status(&self) -> u16 {
+        self.status
+    }
+
+    pub fn headers(&self) -> &[(String, String)] {
+        &self.headers
+    }
+
+    pub fn staging(&self) -> &StagingFile {
+        &self.staging
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct NodeReference {
     role: String,
@@ -1334,6 +1588,7 @@ pub struct PluginHttpRequest {
     url: String,
     headers: Vec<(String, String)>,
     body: Vec<u8>,
+    media_body: Option<MediaLeaseBody>,
     use_bound_auth: bool,
 }
 
@@ -1344,6 +1599,7 @@ impl PluginHttpRequest {
             url: url.into(),
             headers: Vec::new(),
             body: Vec::new(),
+            media_body: None,
             use_bound_auth: false,
         }
     }
@@ -1358,6 +1614,11 @@ impl PluginHttpRequest {
 
     pub fn with_body(mut self, body: Vec<u8>) -> Self {
         self.body = body;
+        self
+    }
+
+    pub fn with_media_body(mut self, body: MediaLeaseBody) -> Self {
+        self.media_body = Some(body);
         self
     }
 
@@ -1380,6 +1641,10 @@ impl PluginHttpRequest {
 
     pub fn body(&self) -> &[u8] {
         &self.body
+    }
+
+    pub fn media_body(&self) -> Option<&MediaLeaseBody> {
+        self.media_body.as_ref()
     }
 
     pub fn uses_bound_auth(&self) -> bool {
@@ -1440,6 +1705,8 @@ pub struct CallContext {
     purpose: CallPurpose,
     deadline: Instant,
     cancel: CancellationToken,
+    provider_auth: Option<Arc<ProviderAuth>>,
+    dispatch: Option<ProviderDispatch>,
 }
 
 impl CallContext {
@@ -1458,7 +1725,27 @@ impl CallContext {
             purpose,
             deadline,
             cancel,
+            provider_auth: None,
+            dispatch: None,
         }
+    }
+
+    pub(crate) fn with_provider_context(
+        mut self,
+        provider_auth: Option<Arc<ProviderAuth>>,
+        dispatch: Option<ProviderDispatch>,
+    ) -> Self {
+        self.provider_auth = provider_auth;
+        self.dispatch = dispatch;
+        self
+    }
+
+    pub fn provider_auth(&self) -> Option<&Arc<ProviderAuth>> {
+        self.provider_auth.as_ref()
+    }
+
+    pub fn dispatch(&self) -> Option<&ProviderDispatch> {
+        self.dispatch.as_ref()
     }
 
     pub fn plugin(&self) -> &PluginId {
@@ -1722,6 +2009,24 @@ pub trait HostServices: Send + Sync {
         call: &CallContext,
         request: PluginHttpRequest,
     ) -> HostFuture<'_, PluginHttpResponse>;
+
+    fn http_send_staged(
+        &self,
+        _call: &CallContext,
+        _request: PluginHttpRequest,
+    ) -> HostFuture<'_, PluginStagedResponse> {
+        Box::pin(async { Err(PluginError::new(PluginErrorCode::CapabilityUnavailable)) })
+    }
+
+    fn stage_media(
+        &self,
+        _call: &CallContext,
+        _media_type: PluginMediaType,
+        _mime_type: String,
+        _bytes: Vec<u8>,
+    ) -> HostFuture<'_, StagingFile> {
+        Box::pin(async { Err(PluginError::new(PluginErrorCode::CapabilityUnavailable)) })
+    }
 
     fn browser_open_tab(&self, _call: &CallContext, _url: String) -> HostFuture<'_, TabBinding> {
         Box::pin(async { Err(PluginError::new(PluginErrorCode::CapabilityUnavailable)) })
