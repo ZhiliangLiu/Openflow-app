@@ -350,7 +350,7 @@ impl WorkspaceShell {
         let mini_player = cx.new(MiniPlayer::new);
         let history = cx.new(|cx| ProjectHistoryPanel::new(app_state.clone(), window, cx));
         let trash = cx.new(|cx| ProjectTrashPanel::new(app_state.clone(), window, cx));
-        let creative_studio = cx.new(|cx| CreativeStudioPanel::new(window, cx));
+        let creative_studio = cx.new(|cx| CreativeStudioPanel::new(app_state.clone(), window, cx));
         let template_preview = cx.new(|cx| TemplatePreviewPanel::new(app_state.clone(), cx));
         let search_for_subscription = search.clone();
         let mut shell = Self {
@@ -580,9 +580,14 @@ impl WorkspaceShell {
             },
         );
         shell._subscriptions.push(studio_subscription);
-        shell
-            ._subscriptions
-            .push(cx.observe(&shell.creative_studio, |_, _, cx| cx.notify()));
+        shell._subscriptions.push(cx.observe_in(
+            &shell.creative_studio,
+            window,
+            |_, studio, window, cx| {
+                studio.update(cx, |panel, cx| panel.sync_panel_state(window, cx));
+                cx.notify();
+            },
+        ));
         shell
             ._subscriptions
             .push(cx.observe_window_bounds(window, |this, window, cx| {
@@ -1366,7 +1371,7 @@ impl WorkspaceShell {
                 overlays.insert(
                     "shot01".to_owned(),
                     ShotMediaOverlay {
-                        visual_path: Some("media/imports/animatic-02.png".to_owned()),
+                        visual_path: Some("media/imports/take-2.png".to_owned()),
                         is_video: false,
                         scratch_audio_path: None,
                         duration_ms: Some(3_600),
@@ -2942,16 +2947,17 @@ impl WorkspaceShell {
                 self.agent.clone().cached(full_size()).into_any_element()
             }
         };
-        let padding = cx.global::<AppTheme>().style.space.panel_padding;
+        let theme = cx.global::<AppTheme>();
         v_flex()
             .id("workspace-right")
+            .bg(theme.colors.surface.panel)
             .size_full()
             .min_h_0()
             .track_focus(&self.right_focus)
             .test_support()
             .child(
                 TabBar::new("workspace-right-tabs")
-                    .p(padding)
+                    .px(theme.style.space.control_gap)
                     .with_size(ControlSize::XSmall)
                     .selected_index(index)
                     .children(tabs.iter().map(|tab| {
@@ -4342,6 +4348,7 @@ impl WorkspaceShell {
         let width = cx.global::<AppTheme>().style.layout.creative_studio_width;
         OverlayPanel::new("creative-studio-overlay", Side::Right)
             .header(OverlayHeader::None)
+            .elevated(true)
             .width(width)
             .restore_focus(self.main_focus.clone())
             .on_dismiss(move |_, cx| {
@@ -4362,6 +4369,7 @@ impl WorkspaceShell {
         let focus = self.history.read(cx).focus_handle();
         OverlayPanel::new("project-history-overlay", Side::Right)
             .header(OverlayHeader::Title(title.into()))
+            .elevated(true)
             .width(px(HISTORY_PANEL_WIDTH))
             .focus_handle(focus)
             .restore_focus(self.main_focus.clone())
@@ -4385,6 +4393,7 @@ impl WorkspaceShell {
         let focus = self.trash.read(cx).focus_handle();
         OverlayPanel::new("project-trash-overlay", Side::Right)
             .header(OverlayHeader::Title(title.into()))
+            .elevated(true)
             .width(px(TRASH_PANEL_WIDTH))
             .focus_handle(focus)
             .restore_focus(self.main_focus.clone())
@@ -4407,7 +4416,7 @@ impl WorkspaceShell {
         let title = t!("file_tree.template.preview_title").into_owned();
         let width = cx.global::<AppTheme>().style.layout.template_preview_width;
         let focus = self.template_preview.read(cx).focus_handle();
-        OverlayPanel::new("template-preview-overlay", Side::Left)
+        OverlayPanel::new("template-preview-overlay", Side::Right)
             .header(OverlayHeader::Title(title.into()))
             .elevated(true)
             .width(width)
@@ -4776,6 +4785,11 @@ impl Render for WorkspaceShell {
         let has_document_type = document_type.is_some();
         let theme = cx.global::<AppTheme>().clone();
         let run_active = self.run_active(cx);
+        let drawer_primary = self.history_open
+            || self.trash_open
+            || self.template_preview_open
+            || self.creative_studio.read(cx).is_drawer_open()
+            || self.creative_studio.read(cx).is_inline_prompt_open();
         let run_button = if run_active {
             action_button("workspace-run", true, cx)
                 .danger()
@@ -4790,7 +4804,12 @@ impl Render for WorkspaceShell {
                 self.mode == CenterMode::Canvas && self.semantic_canvas.is_some(),
                 cx,
             )
-            .primary()
+            .when(drawer_primary, |button| button.outline())
+            .when(!drawer_primary, |button| button.primary())
+            .when(
+                self.mode != CenterMode::Canvas || self.semantic_canvas.is_none(),
+                |button| button.tooltip(t!("workspace.titlebar.run_requires_canvas").to_string()),
+            )
             .with_size(size)
             .icon(concept(Concept::Run))
             .label(t!("workspace.titlebar.run"))

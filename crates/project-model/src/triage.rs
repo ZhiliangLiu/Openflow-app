@@ -61,6 +61,35 @@ pub struct MatrixShootPlan {
     pub total_estimated_cost_cents: u64,
 }
 
+impl MatrixCell {
+    pub fn prompt_suffix(&self, spec: &MatrixShootSpec) -> String {
+        let mut index = self.index;
+        let mut suffixes = Vec::new();
+        for axis in spec.axes.iter().rev() {
+            let count = match axis {
+                MatrixAxis::Model { candidates, .. } => candidates.len(),
+                MatrixAxis::PromptSuffix { variants, .. } => {
+                    if let Some(slot) = index.checked_rem(variants.len()) {
+                        let suffix = variants[slot].trim();
+                        if !suffix.is_empty() {
+                            suffixes.push(suffix);
+                        }
+                    }
+                    variants.len()
+                }
+                MatrixAxis::Seed { seeds, .. } => seeds.len(),
+                MatrixAxis::Parameter { values, .. } => values.len(),
+            };
+            let Some(parent) = index.checked_div(count) else {
+                return String::new();
+            };
+            index = parent;
+        }
+        suffixes.reverse();
+        suffixes.join(" · ")
+    }
+}
+
 impl MatrixShootSpec {
     pub fn expand(&self) -> Result<MatrixShootPlan, Diagnostic> {
         SymbolId::parse(&self.target_node)?;
@@ -513,7 +542,25 @@ mod tests {
         assert_eq!(plan.cells.len(), 4);
         assert_eq!(plan.total_estimated_cost_cents, 30 * 2 + 50 * 2);
         assert!(plan.cells[0].prompt.contains("slow push-in"));
+        assert_eq!(plan.cells[0].prompt_suffix(&spec), "slow push-in");
+        assert_eq!(plan.cells[3].prompt_suffix(&spec), "low-angle tracking");
         assert_eq!(plan.cells[3].model.as_deref(), Some("h3"));
+
+        let mut layered = spec;
+        layered.axes.push(MatrixAxis::Seed {
+            label: "Seed".into(),
+            seeds: vec![1, 2],
+        });
+        layered.axes.push(MatrixAxis::PromptSuffix {
+            label: "Light".into(),
+            variants: vec!["  ".into(), " side light ".into()],
+        });
+        let plan = layered.expand().expect("layered matrix");
+        assert_eq!(plan.cells[4].prompt_suffix(&layered), "low-angle tracking");
+        assert_eq!(
+            plan.cells[7].prompt_suffix(&layered),
+            "low-angle tracking · side light"
+        );
     }
 
     #[test]
