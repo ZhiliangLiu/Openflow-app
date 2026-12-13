@@ -11,7 +11,8 @@
 locales = ["en", "zh-CN"]
 mode = "light"
 # Routes with their own window height (settings-appearance-full,
-# creative-studio-lightbox, pose-studio-inspector) override the height.
+# assistant-thinking-tools, creative-studio-lightbox, pose-studio-inspector)
+# override the height.
 size = "1280x800"
 
 [[screenshot]]
@@ -27,10 +28,28 @@ chapter = "01-getting-started.md"
 shows = "Home 页：左侧栏（搜索触发框、页脚分隔线）、中央 composer（项目/文本模型选择器）、四张 Quick start 卡片、Continue creating、Get started checklist、任务队列、Assistant activity。"
 
 [[screenshot]]
+id = "home-activity"
+route = "home-activity"
+chapter = "01-getting-started.md"
+shows = "Home 页运行中活动视图：任务队列中的进行中与近期完成任务、实时进度条以及 Assistant activity 动态。"
+
+[[screenshot]]
 id = "projects-directory"
 route = "projects"
 chapter = "02-projects-and-workspace.md"
 shows = "Projects 目录：搜索、All / Current project 过滤、Last opened / Name 排序、Grid/List 切换、统一响应式项目网格、header 计数 pill、只拼接可用字段的元数据、锚定的卡片操作。"
+
+[[screenshot]]
+id = "projects-rename"
+overlay = "projects-rename"
+chapter = "02-projects-and-workspace.md"
+shows = "Projects 目录的重命名项目对话框：项目名称输入框、校验状态与确认/取消操作。"
+
+[[screenshot]]
+id = "projects-delete"
+overlay = "projects-delete"
+chapter = "02-projects-and-workspace.md"
+shows = "Projects 目录的删除/移出项目确认对话框：说明移出与磁盘清理后果以及危险确认按钮。"
 
 [[screenshot]]
 id = "new-project-dialog"
@@ -45,10 +64,58 @@ chapter = "02-projects-and-workspace.md"
 shows = "Legacy project migration 对话框：旧画布数量、源目录只读保留说明、Migrate with AI。"
 
 [[screenshot]]
+id = "legacy-migration-result"
+overlay = "legacy-migration-result"
+chapter = "02-projects-and-workspace.md"
+shows = "Legacy project migration 结果摘要对话框：迁移成功状态、目标语义项目路径、采用统计与打开新项目动作。"
+
+[[screenshot]]
 id = "workspace-overview"
 route = "workspace"
 chapter = "02-projects-and-workspace.md"
 shows = "Workspace 主视图：Titlebar（搜索、无边框保存徽章、Share、Run、`More` 菜单；Version history / Trash / Creative Studio 收在 `More` 内，不再有单独 History 按钮）、Canvas/Document/Split 分段控件、Tab bar、左面板、中央画布/文档、右面板（Inspector/Assistant）、状态栏。"
+
+[[screenshot]]
+id = "workspace-split-view"
+route = "workspace-split-view"
+chapter = "02-projects-and-workspace.md"
+shows = "Workspace 分栏（Split）模式：中央画布与文档编辑器并排显示，可边写剧本边对照与操作画布节点。"
+
+[[screenshot]]
+id = "workspace-search"
+route = "workspace-search"
+chapter = "02-projects-and-workspace.md"
+shows = "Workspace 全局搜索与替换面板：搜索框、区分大小写开关、替换框、按文件分组的匹配结果及勾选替换操作。"
+
+[[screenshot]]
+id = "workspace-left-assets"
+route = "workspace-left-assets"
+chapter = "02-projects-and-workspace.md"
+shows = "Workspace 左侧栏 Assets 标签页：展示项目内素材入口状态，引导用户在顶层 Assets 页面管理媒体文件。"
+
+[[screenshot]]
+id = "workspace-file-tree-context-menu"
+overlay = "workspace-file-tree-context-menu"
+chapter = "02-projects-and-workspace.md"
+shows = "Workspace 左侧文件树右键菜单：新建文件/文件夹、重命名、复制路径与移入回收站等快捷操作。"
+
+[[screenshot]]
+id = "workspace-file-rename"
+overlay = "workspace-file-rename"
+chapter = "02-projects-and-workspace.md"
+shows = "Workspace 文件重命名对话框：输入新文件名并校验冲突后更新项目文件。"
+
+[[screenshot]]
+id = "workspace-file-delete-confirm"
+overlay = "workspace-file-delete-confirm"
+chapter = "02-projects-and-workspace.md"
+shows = "Workspace 文件删除确认对话框：说明将文件移入项目 Trash 并可恢复，提供危险确认动作。"
+
+[[screenshot]]
+id = "workspace-tab-context-menu"
+overlay = "workspace-tab-context-menu"
+chapter = "02-projects-and-workspace.md"
+shows = "Workspace 标签栏右键菜单：关闭当前标签、关闭其他标签、全部关闭及重新打开已关闭标签。"
 
 [[screenshot]]
 id = "workspace-version-history"
@@ -75,6 +142,18 @@ chapter = "03-semantic-library-and-entities.md"
 shows = "Workspace 右面板 Inspector：surface.panel、项目 ID 折叠 Disclosure、分区/类目 Tag、provider/model 子标签、按类型的参数控件、提示词 focus ring、仅生成节点显示的 Locate on canvas。"
 
 [[screenshot]]
+id = "semantic-media-inspector"
+route = "semantic-media-inspector"
+chapter = "03-semantic-library-and-entities.md"
+shows = "Workspace 右面板 Inspector（媒体/实体参考视图）：展示导入的媒体参考图、元信息与绑定详情。"
+
+[[screenshot]]
+id = "semantic-scene-inspector"
+route = "semantic-scene-inspector"
+chapter = "03-semantic-library-and-entities.md"
+shows = "Workspace 右面板 Inspector（场景检查器视图）：展示场景属性、关联实体与分镜元数据。"
+
+[[screenshot]]
 id = "semantic-canvas"
 route = "semantic-canvas"
 chapter = "04-canvas-and-generation.md"
@@ -99,10 +178,34 @@ chapter = "04-canvas-and-generation.md"
 shows = "画布右键菜单：内容自适应；Copy address / Arrange / Group 等安全动作在前，Remove 使用 danger 并在最后；无悬挂分隔线。"
 
 [[screenshot]]
+id = "canvas-node-context-menu"
+overlay = "canvas-node-context-menu"
+chapter = "04-canvas-and-generation.md"
+shows = "画布节点右键菜单：针对单个节点的检查、复制引用地址、编组、复制/粘贴与移除等快捷操作。"
+
+[[screenshot]]
+id = "canvas-plugin-node-menu"
+overlay = "canvas-plugin-node-menu"
+chapter = "04-canvas-and-generation.md"
+shows = "画布插件节点右键菜单：展示已启用插件向画布节点注入的扩展动作入口。"
+
+[[screenshot]]
 id = "document-editor"
 route = "document"
 chapter = "05-documents-and-scripts.md"
 shows = "文档编辑器 Rich text 模式：紧凑工具栏（模式在左、动作在右，不再重复文件名；Save 仅 dirty 时出现）、写作面上下 `editor_padding_y`、600 标题、行内引用 pills、storyboard 表格、左侧 Outline。"
+
+[[screenshot]]
+id = "document-source-mode"
+route = "document-source-mode"
+chapter = "05-documents-and-scripts.md"
+shows = "文档编辑器 Source 原文模式：直接展示与编辑原始 Markdown 与 `@{...}` 引用语法，适合精确校对与批量替换。"
+
+[[screenshot]]
+id = "document-preview-mode"
+route = "document-preview-mode"
+chapter = "05-documents-and-scripts.md"
+shows = "文档编辑器 Preview 预览模式：只读排版预览视图，用于审阅最终剧本文本与结构。"
 
 [[screenshot]]
 id = "document-reference-picker"
@@ -121,6 +224,30 @@ id = "assistant-panel"
 route = "assistant-panel"
 chapter = "06-ai-assistant-skills-and-templates.md"
 shows = "Workspace 右面板 Assistant：真实对话轮次；`@{}` 引用显示为可读名称（代码跨度保留原文）；默认上下文提及在 pending 托盘、不占用输入缓冲；消息下方 Copy / Fork from here 操作行；紧凑的思考与工具行；Outline/Primary 发送态；header 菜单。"
+
+[[screenshot]]
+id = "assistant-thinking-tools"
+route = "assistant-thinking-tools"
+chapter = "06-ai-assistant-skills-and-templates.md"
+shows = "AI Assistant 思考链与工具调用展开视图：可展开的思考链（ThinkingCard）、展开的 `read_file` 工具调用参数与 JSON 结果、命令执行输出卡片、多步执行计划进度条（PlanChecklist）以及子代理状态行。"
+
+[[screenshot]]
+id = "assistant-approval-question"
+route = "assistant-approval-question"
+chapter = "06-ai-assistant-skills-and-templates.md"
+shows = "AI Assistant 审批与交互确认视图：运行中工具调用、交互确认提示行、文件补丁审批卡（含变更文件与增删行数统计）与命令执行审批卡（含工作目录、原因与拒绝/中止/批准按钮）。"
+
+[[screenshot]]
+id = "assistant-history"
+route = "assistant-history"
+chapter = "06-ai-assistant-skills-and-templates.md"
+shows = "AI Assistant 会话历史抽屉：按时间列出项目内的历史对话、消息条数、搜索与新建/切换会话入口。"
+
+[[screenshot]]
+id = "skills-tab"
+route = "skills-tab"
+chapter = "06-ai-assistant-skills-and-templates.md"
+shows = "Workspace 左侧栏 Skills 标签页：列出内置与项目级可复用技能（视频制作工作流、资产设计、分镜与镜头设计等），点击即可打开或供助手按需调用。"
 
 [[screenshot]]
 id = "templates-tab-preview"
@@ -151,6 +278,30 @@ id = "creative-studio-audio-first"
 route = "creative-studio-audio-first"
 chapter = "07-creative-studio-workflows.md"
 shows = "Audio-First Timing & SRT：按镜头分组的对白行、Measured/Estimated 徽章、Entity Voice Binding、Generate Scratch WAVs、Export SRT、SRT 预览。"
+
+[[screenshot]]
+id = "creative-studio-contact-sheet"
+route = "creative-studio-contact-sheet"
+chapter = "07-creative-studio-workflows.md"
+shows = "Creative Studio 实体视觉圣经（Entity Contact Sheet）抽屉：汇总单个实体在全项目各镜头中的采用帧、声线绑定入口与一键定位节点。"
+
+[[screenshot]]
+id = "creative-studio-staleness"
+route = "creative-studio-staleness"
+chapter = "07-creative-studio-workflows.md"
+shows = "Creative Studio 过时检查与级联重跑（Staleness Inspector）抽屉：列出过期生成节点、上游变更原因计数、定位节点与一键重跑未锁定过时节点动作。"
+
+[[screenshot]]
+id = "creative-studio-recipes"
+route = "creative-studio-recipes"
+chapter = "07-creative-studio-workflows.md"
+shows = "Creative Studio 子图配方库（Recipe Library）抽屉：列出可复用多节点子图配方、必填参数列表与原子实例化到画布动作。"
+
+[[screenshot]]
+id = "creative-studio-script-sync"
+route = "creative-studio-script-sync"
+chapter = "07-creative-studio-workflows.md"
+shows = "Creative Studio 剧本-画布双向联动（Script-Canvas Sync）抽屉：按剧本章节点列出绑定的画布节点与实体标签，支持双向定位。"
 
 [[screenshot]]
 id = "previz-view"
@@ -189,6 +340,18 @@ chapter = "10-models-connectors-and-plugins.md"
 shows = "Settings > Text models：provider 条、flush 表格（header/内边距/等宽列）、详情卡、三个 footer 动作；没有重复的 header Configure。"
 
 [[screenshot]]
+id = "settings-text-provider-editor"
+overlay = "settings-text-provider-editor"
+chapter = "10-models-connectors-and-plugins.md"
+shows = "文本模型供应商编辑对话框：配置供应商名称、协议类型、Base URL、API Key 与默认请求参数。"
+
+[[screenshot]]
+id = "settings-text-model-editor"
+overlay = "settings-text-model-editor"
+chapter = "10-models-connectors-and-plugins.md"
+shows = "文本模型编辑对话框：配置模型 ID、显示名称、上下文窗口、推理能力与视觉支持开关。"
+
+[[screenshot]]
 id = "settings-media-models"
 route = "settings-media-models"
 chapter = "10-models-connectors-and-plugins.md"
@@ -205,6 +368,12 @@ id = "settings-media-configure"
 overlay = "settings-media-configure"
 chapter = "10-models-connectors-and-plugins.md"
 shows = "Configure provider 对话框：标题包含供应商名；input、带范围的 number、boolean 开关、select 四类规则控件；必填标记；仅需密钥时显示的 API key 字段与“Leave empty to keep the stored key.”说明。"
+
+[[screenshot]]
+id = "settings-media-cost-reminder"
+overlay = "settings-media-cost-reminder"
+chapter = "10-models-connectors-and-plugins.md"
+shows = "媒体模型费用提醒对话框：在触发收费媒体生成前提示预估计费与确认继续操作。"
 
 [[screenshot]]
 id = "settings-connectors"
@@ -225,6 +394,36 @@ chapter = "10-models-connectors-and-plugins.md"
 shows = "Plugins 路由：示例插件卡片、状态徽章、启用开关与更多操作菜单。"
 
 [[screenshot]]
+id = "settings-plugins-installed"
+route = "settings-plugins-installed"
+chapter = "10-models-connectors-and-plugins.md"
+shows = "Settings > Plugins 页面：查看已安装插件列表、版本与权限摘要、启用状态开关与插件管理动作。"
+
+[[screenshot]]
+id = "plugin-permission"
+overlay = "plugin-permission"
+chapter = "10-models-connectors-and-plugins.md"
+shows = "插件安装/启用权限审批对话框：列出插件请求的权限范围与风险说明，等待用户授权或拒绝。"
+
+[[screenshot]]
+id = "plugin-action-permission"
+overlay = "plugin-action-permission"
+chapter = "10-models-connectors-and-plugins.md"
+shows = "插件动作运行时权限确认对话框：在画布或工作区触发插件敏感动作前展示具体作用域并请求确认。"
+
+[[screenshot]]
+id = "plugin-uninstall"
+overlay = "plugin-uninstall"
+chapter = "10-models-connectors-and-plugins.md"
+shows = "卸载插件确认对话框：说明停用与移除插件包的影响，并提供确认卸载操作。"
+
+[[screenshot]]
+id = "plugin-delete-data"
+overlay = "plugin-delete-data"
+chapter = "10-models-connectors-and-plugins.md"
+shows = "清除插件本地数据确认对话框：说明永久删除插件配置与本地缓存数据的风险。"
+
+[[screenshot]]
 id = "settings-general"
 route = "settings-general"
 chapter = "11-settings-and-customization.md"
@@ -243,10 +442,22 @@ chapter = "11-settings-and-customization.md"
 shows = "Settings > Personalization：AGENTS.md 指令编辑器与字符计数、Local memory 开关/编辑器、Save memory、Danger zone 删除本地记忆。"
 
 [[screenshot]]
+id = "settings-developer-unlocked"
+route = "settings-developer-unlocked"
+chapter = "11-settings-and-customization.md"
+shows = "Settings > Developer（解锁态）：展示实验性开关、诊断与开发调试选项。"
+
+[[screenshot]]
 id = "settings-logs"
 route = "settings-logs-seeded"
 chapter = "11-settings-and-customization.md"
 shows = "Settings > Logs & diagnostics：时间范围、级别筛选、搜索、Export diagnostics、Time/Level/Source/Event 日志表（seeded fixture）。"
+
+[[screenshot]]
+id = "settings-logs-export"
+overlay = "settings-logs-export"
+chapter = "11-settings-and-customization.md"
+shows = "诊断包导出对话框：选择脱敏选项与导出内容，生成用于排查问题的诊断归档。"
 
 [[screenshot]]
 id = "settings-about"
@@ -258,10 +469,10 @@ shows = "Settings > About：Openflow Desktop、版本、Apache-2.0、GitHub 链�
 id = "command-palette"
 overlay = "command-palette"
 chapter = "12-shortcuts-and-troubleshooting.md"
-shows = "Command Palette：圆角 overlay 正确裁切（依赖 Surface inner-clip）；右侧 token Kbd 键帽；footer 分组 `↑↓ / ↵ / Esc`；占位符 `Search projects and commands…` / `搜索项目和命令…`（U+2026）；default-size 行、组间距与底部缓冲。"
+shows = "Command palette：过滤输入、全局命令列表与右侧快捷键提示。"
 
 [[screenshot]]
 id = "quick-open"
 overlay = "quick-open"
 chapter = "12-shortcuts-and-troubleshooting.md"
-shows = "Quick Open 的 `@` 项目文件模式：画布、Markdown 脚本、项目内资源；Kbd 提示与内容自适应宽度。"
+shows = "Quick open：跨项目文件/实体快速搜索与路径提示。"
