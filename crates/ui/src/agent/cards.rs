@@ -878,7 +878,11 @@ pub fn render_approval(
                             .child(SharedString::from(reason)),
                     )
                 })
-                .child(directory_row(directory, cx))
+                .child(directory_row(
+                    format!("agent-approval-directory-{approval_id}"),
+                    directory,
+                    cx,
+                ))
                 .into_any_element();
             (
                 Concept::Terminal,
@@ -1172,10 +1176,11 @@ fn shortened_path(path: &str) -> String {
     format!("{head}…{tail}")
 }
 
-fn directory_row(path: String, cx: &App) -> AnyElement {
+fn directory_row(id: impl Into<ElementId>, path: String, cx: &App) -> AnyElement {
     let theme = cx.global::<AppTheme>();
     let size = theme.style.default_size;
     h_flex()
+        .id(id)
         .gap_1()
         .items_center()
         .min_w_0()
