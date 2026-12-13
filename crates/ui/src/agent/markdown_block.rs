@@ -75,6 +75,7 @@ pub enum MarkdownBlock {
     HorizontalRule,
     Table {
         headers: Vec<Vec<InlineSpan>>,
+        alignments: Vec<TextAlign>,
         rows: Vec<Vec<Vec<InlineSpan>>>,
     },
 }
@@ -157,12 +158,14 @@ pub fn parse_markdown_blocks(source: &str) -> Vec<MarkdownBlock> {
             continue;
         }
 
-        if let Some(fence_lang) = parse_fence_start(trimmed) {
+        if let Some((marker, fence_lang)) = parse_fence_start(trimmed) {
             index += 1;
             let mut code_lines = Vec::new();
             while index < lines.len() {
                 let candidate = lines[index];
-                if is_fence_end(candidate.trim()) {
+                if candidate.trim().strip_prefix(marker).is_some_and(|tail| {
+                    tail.chars().all(|ch| marker.starts_with(ch))
+                }) {
                     index += 1;
                     break;
                 }
@@ -170,7 +173,7 @@ pub fn parse_markdown_blocks(source: &str) -> Vec<MarkdownBlock> {
                 index += 1;
             }
             blocks.push(MarkdownBlock::CodeBlock {
-                lang: fence_lang.map(SharedString::from),
+                lang: fence_lang.map(|lang| SharedString::from(lang.to_owned())),
                 code: SharedString::from(code_lines.join("\n")),
             });
             continue;
@@ -211,21 +214,34 @@ pub fn parse_markdown_blocks(source: &str) -> Vec<MarkdownBlock> {
             && looks_like_table_row(trimmed)
             && is_table_separator(lines[index + 1].trim())
         {
-            let headers = split_table_cells(trimmed)
+            let alignments = split_table_cells(lines[index + 1].trim())
                 .into_iter()
-                .map(|cell| parse_inline_spans(&cell))
+                .map(|cell| match (cell.starts_with(':'), cell.ends_with(':')) {
+                    (true, true) => TextAlign::Center,
+                    (false, true) => TextAlign::Right,
+                    _ => TextAlign::Left,
+                })
+                .collect();
+            let headers: Vec<_> = split_table_cells(trimmed)
+                .into_iter()
+                .map(parse_inline_spans)
                 .collect();
             index += 2;
             let mut rows = Vec::new();
             while index < lines.len() && looks_like_table_row(lines[index].trim()) {
-                let row = split_table_cells(lines[index].trim())
+                let mut row: Vec<_> = split_table_cells(lines[index].trim())
                     .into_iter()
-                    .map(|cell| parse_inline_spans(&cell))
+                    .map(parse_inline_spans)
                     .collect();
+                row.resize_with(headers.len(), Vec::new);
                 rows.push(row);
                 index += 1;
             }
-            blocks.push(MarkdownBlock::Table { headers, rows });
+            blocks.push(MarkdownBlock::Table {
+                headers,
+                alignments,
+                rows,
+            });
             continue;
         }
 
@@ -278,21 +294,17 @@ pub fn parse_markdown_blocks(source: &str) -> Vec<MarkdownBlock> {
     blocks
 }
 
-fn parse_fence_start(trimmed: &str) -> Option<Option<String>> {
-    if !trimmed.starts_with("```") {
+fn parse_fence_start(trimmed: &str) -> Option<(&str, Option<&str>)> {
+    let marker = trimmed.chars().next()?;
+    if !matches!(marker, '`' | '~') {
         return None;
     }
-    let rest = trimmed.trim_start_matches('`').trim();
-    if rest.is_empty() {
-        Some(None)
-    } else {
-        let lang = rest.split_whitespace().next().unwrap_or(rest);
-        Some(Some(lang.to_owned()))
+    let info = trimmed.trim_start_matches(marker);
+    let count = trimmed.len() - info.len();
+    if count < 3 || (marker == '`' && info.contains('`')) {
+        return None;
     }
-}
-
-fn is_fence_end(trimmed: &str) -> bool {
-    trimmed.starts_with("```") && trimmed.trim_matches('`').trim().is_empty()
+    Some((&trimmed[..count], info.split_whitespace().next()))
 }
 
 fn is_horizontal_rule(trimmed: &str) -> bool {
@@ -360,26 +372,40 @@ fn is_table_separator(trimmed: &str) -> bool {
         .all(|ch| matches!(ch, '|' | '-' | ':' | ' ' | '\t'))
 }
 
-fn split_table_cells(trimmed: &str) -> Vec<String> {
-    let stripped = trimmed
-        .strip_prefix('|')
-        .unwrap_or(trimmed)
-        .strip_suffix('|')
-        .unwrap_or(trimmed.strip_prefix('|').unwrap_or(trimmed));
-    stripped
-        .split('|')
-        .map(|cell| cell.trim().to_owned())
-        .collect()
+fn split_table_cells(trimmed: &str) -> Vec<&str> {
+    let source = trimmed.strip_prefix('|').unwrap_or(trimmed);
+    let mut cells = Vec::new();
+    let mut start = 0;
+    let mut escaped = false;
+    for (index, ch) in source.char_indices() {
+        if ch == '|' && !escaped {
+            cells.push(source[start..index].trim());
+            start = index + 1;
+        }
+        escaped = ch == '\\' && !escaped;
+    }
+    if start < source.len() {
+        cells.push(source[start..].trim());
+    }
+    cells
 }
 
 pub fn parse_inline_spans(input: &str) -> Vec<InlineSpan> {
     let mut spans = Vec::new();
     let mut plain = String::new();
+    let mut links_possible = true;
     let bytes = input.as_bytes();
     let mut index = 0usize;
 
     while index < bytes.len() {
         let rest = &input[index..];
+        if let Some(escaped) = rest.strip_prefix('\\').and_then(|tail| tail.chars().next())
+            && escaped.is_ascii_punctuation()
+        {
+            plain.push(escaped);
+            index += 2;
+            continue;
+        }
 
         if rest.starts_with('`')
             && let Some(end_offset) = rest[1..].find('`')
@@ -455,10 +481,15 @@ pub fn parse_inline_spans(input: &str) -> Vec<InlineSpan> {
             continue;
         }
 
-        if rest.starts_with('[')
-            && let Some(close_bracket) = rest[1..].find("](")
-            && let Some(close_paren) = rest[1 + close_bracket + 2..].find(')')
-        {
+        if links_possible && rest.starts_with('[') {
+            let Some(close_bracket) = rest[1..].find("](") else {
+                links_possible = false;
+                continue;
+            };
+            let Some(close_paren) = rest[1 + close_bracket + 2..].find(')') else {
+                links_possible = false;
+                continue;
+            };
             let label = &rest[1..1 + close_bracket];
             let url = &rest[1 + close_bracket + 2..1 + close_bracket + 2 + close_paren];
             if !label.is_empty() && !url.is_empty() {
@@ -503,14 +534,15 @@ struct StyledBlockKey {
     text_hash: u64,
     text_len: usize,
     runs_hash: u64,
-    width_bucket_px: u32,
+    width_bits: u32,
+    scale_factor_bits: u32,
     font_size_bits: u32,
     line_height_bits: u32,
 }
 
 #[derive(Clone)]
 struct CachedStyledLines {
-    lines: Arc<Vec<Arc<WrappedLine>>>,
+    lines: Arc<Vec<WrappedLine>>,
     total_height: Pixels,
     last_used_tick: u64,
 }
@@ -531,7 +563,7 @@ impl ShapedStyledCache {
         }
     }
 
-    fn get(&mut self, key: StyledBlockKey) -> Option<(Arc<Vec<Arc<WrappedLine>>>, Pixels)> {
+    fn get(&mut self, key: StyledBlockKey) -> Option<(Arc<Vec<WrappedLine>>, Pixels)> {
         self.tick = self.tick.wrapping_add(1);
         let tick = self.tick;
         let entry = self.entries.get_mut(&key)?;
@@ -542,7 +574,7 @@ impl ShapedStyledCache {
     fn insert(
         &mut self,
         key: StyledBlockKey,
-        lines: Arc<Vec<Arc<WrappedLine>>>,
+        lines: Arc<Vec<WrappedLine>>,
         total_height: Pixels,
     ) {
         self.tick = self.tick.wrapping_add(1);
@@ -578,54 +610,22 @@ fn hash_str(value: &str) -> u64 {
     hasher.finish()
 }
 
-fn hash_color(color: Hsla, hasher: &mut DefaultHasher) {
-    color.h.to_bits().hash(hasher);
-    color.s.to_bits().hash(hasher);
-    color.l.to_bits().hash(hasher);
-    color.a.to_bits().hash(hasher);
-}
-
 fn hash_runs(runs: &[TextRun]) -> u64 {
     let mut hasher = DefaultHasher::new();
-    runs.len().hash(&mut hasher);
     for run in runs {
         run.len.hash(&mut hasher);
-        run.font.family.hash(&mut hasher);
-        run.font.weight.0.to_bits().hash(&mut hasher);
-        (run.font.style as u8).hash(&mut hasher);
-        hash_color(run.color, &mut hasher);
-        run.background_color.is_some().hash(&mut hasher);
-        if let Some(background) = run.background_color {
-            hash_color(background, &mut hasher);
-        }
-        run.underline.is_some().hash(&mut hasher);
-        run.strikethrough.is_some().hash(&mut hasher);
+        run.font.hash(&mut hasher);
+        run.color.hash(&mut hasher);
+        run.background_color.hash(&mut hasher);
+        run.underline.hash(&mut hasher);
+        run.strikethrough.hash(&mut hasher);
     }
     hasher.finish()
 }
 
-fn slice_runs_for_range(runs: &[TextRun], start: usize, end: usize) -> Vec<TextRun> {
-    let mut sliced = Vec::new();
-    let mut offset = 0usize;
-    for run in runs {
-        let run_end = offset.saturating_add(run.len);
-        let overlap_start = offset.max(start);
-        let overlap_end = run_end.min(end);
-        if overlap_end > overlap_start {
-            let mut piece = run.clone();
-            piece.len = overlap_end - overlap_start;
-            sliced.push(piece);
-        }
-        offset = run_end;
-        if offset >= end {
-            break;
-        }
-    }
-    sliced
-}
-
 pub struct CachedStyledText {
     id: ElementId,
+    align: TextAlign,
     text: SharedString,
     runs: Arc<Vec<TextRun>>,
     runs_hash: u64,
@@ -644,6 +644,7 @@ impl CachedStyledText {
         let runs_hash = hash_runs(&runs);
         Self {
             id,
+            align: TextAlign::Left,
             text,
             runs: Arc::new(runs),
             runs_hash,
@@ -654,7 +655,7 @@ impl CachedStyledText {
 }
 
 pub struct CachedStyledLayoutState {
-    lines: Rc<RefCell<Arc<Vec<Arc<WrappedLine>>>>>,
+    lines: Rc<RefCell<Arc<Vec<WrappedLine>>>>,
     line_height: Pixels,
 }
 
@@ -695,7 +696,7 @@ impl Element for CachedStyledText {
         let font_size_bits = f32::from(font_size).to_bits();
         let line_height_bits = f32::from(line_height).to_bits();
 
-        let shared_lines: Rc<RefCell<Arc<Vec<Arc<WrappedLine>>>>> =
+        let shared_lines: Rc<RefCell<Arc<Vec<WrappedLine>>>> =
             Rc::new(RefCell::new(Arc::new(Vec::new())));
         let layout_id = window.request_measured_layout(Style::default(), {
             let shared_lines = shared_lines.clone();
@@ -707,13 +708,13 @@ impl Element for CachedStyledText {
                         AvailableSpace::MinContent | AvailableSpace::MaxContent => None,
                     })
                     .unwrap_or_else(|| px(640.0))
-                    .max(px(80.0));
-                let width_bucket_px = (f32::from(wrap_width).round() as u32).max(1);
+                    .max(px(1.0));
                 let cache_key = StyledBlockKey {
                     text_hash,
                     text_len,
                     runs_hash,
-                    width_bucket_px,
+                    width_bits: f32::from(wrap_width).to_bits(),
+                    scale_factor_bits: window.scale_factor().to_bits(),
                     font_size_bits,
                     line_height_bits,
                 };
@@ -724,48 +725,27 @@ impl Element for CachedStyledText {
                     return size(wrap_width, cached_height);
                 }
 
-                let mut shaped = Vec::new();
-                let mut total_height = Pixels::ZERO;
-                let text_system = window.text_system();
-                let fallback_run = runs.first().cloned().unwrap_or_default();
-                let mut byte_offset = 0usize;
-                for segment in text.split('\n') {
-                    let seg_len = segment.len();
-                    let seg_end = byte_offset.saturating_add(seg_len);
-                    let (line_text, line_runs) = if seg_len == 0 {
-                        let mut blank_run = fallback_run.clone();
-                        blank_run.len = 1;
-                        (SharedString::from(" "), vec![blank_run])
-                    } else {
-                        let sliced = slice_runs_for_range(&runs, byte_offset, seg_end);
-                        let checked_runs = if sliced.is_empty() {
-                            let mut single = fallback_run.clone();
-                            single.len = seg_len;
-                            vec![single]
-                        } else {
-                            sliced
-                        };
-                        (SharedString::from(segment.to_owned()), checked_runs)
-                    };
-                    if let Ok(wrapped) = text_system.shape_text(
-                        line_text,
-                        font_size,
-                        &line_runs,
-                        Some(wrap_width),
-                        None,
-                    ) {
-                        for wrapped_line in wrapped {
-                            let line_rows = wrapped_line.wrap_boundaries.len().saturating_add(1);
-                            total_height += line_height * (line_rows as f32);
-                            shaped.push(Arc::new(wrapped_line));
-                        }
-                    } else {
-                        total_height += line_height;
+                let wrapped = match window.text_system().shape_text(
+                    text.clone(),
+                    font_size,
+                    &runs,
+                    Some(wrap_width),
+                    None,
+                ) {
+                    Ok(lines) => lines,
+                    Err(error) => {
+                        logging::warn!(reason = ?error, "failed to lay out Markdown");
+                        *shared_lines.borrow_mut() = Arc::new(Vec::new());
+                        return size(wrap_width, line_height);
                     }
-                    byte_offset = seg_end.saturating_add(1);
-                }
-                let final_height = total_height.max(line_height);
-                let lines_arc = Arc::new(shaped);
+                };
+                let final_height = wrapped
+                    .iter()
+                    .fold(Pixels::ZERO, |height, line| {
+                        height + line.size(line_height).height
+                    })
+                    .max(line_height);
+                let lines_arc = Arc::new(wrapped.into_vec());
                 SHAPED_STYLED_CACHE.with(|cache| {
                     cache
                         .borrow_mut()
@@ -809,19 +789,28 @@ impl Element for CachedStyledText {
         let line_height = request_layout.line_height;
         let lines = request_layout.lines.borrow().clone();
         for wrapped_line in lines.iter() {
-            let line_rows = wrapped_line.wrap_boundaries.len().saturating_add(1);
             let origin = point(bounds.origin.x, cursor_y);
+            if let Err(error) = wrapped_line.paint_background(
+                origin,
+                line_height,
+                self.align,
+                Some(bounds),
+                window,
+                cx,
+            ) {
+                logging::trace!(reason = ?error, "cached styled text background skipped");
+            }
             if let Err(error) = wrapped_line.paint(
                 origin,
                 line_height,
-                TextAlign::Left,
+                self.align,
                 Some(bounds),
                 window,
                 cx,
             ) {
                 logging::trace!(reason = ?error, "cached styled text paint skipped");
             }
-            cursor_y += line_height * (line_rows as f32);
+            cursor_y += wrapped_line.size(line_height).height;
         }
     }
 }
@@ -956,8 +945,7 @@ pub fn render_markdown_block(
         match block {
             MarkdownBlock::Heading { level, spans } => {
                 let role = match level {
-                    1 => TypographyRole::PageTitle,
-                    2 => TypographyRole::SectionTitle,
+                    1 | 2 => TypographyRole::SectionTitle,
                     3 => TypographyRole::PanelTitle,
                     _ => TypographyRole::Body,
                 };
@@ -1122,7 +1110,11 @@ pub fn render_markdown_block(
                         .child(div().w_full().min_w_0().child(code_element)),
                 );
             }
-            MarkdownBlock::Table { headers, rows } => {
+            MarkdownBlock::Table {
+                headers,
+                alignments,
+                rows,
+            } => {
                 let mut table_box = v_flex()
                     .w_full()
                     .min_w_0()
@@ -1130,50 +1122,29 @@ pub fn render_markdown_block(
                     .border_1()
                     .border_color(border_subtle)
                     .overflow_hidden();
-                let mut header_row = h_flex()
-                    .w_full()
-                    .bg(surface_sunken)
-                    .px(padding_x)
-                    .py(gap / 2.0)
-                    .gap(gap);
-                for (column_index, cell_spans) in headers.iter().enumerate() {
-                    let cell_id = ElementId::Name(SharedString::from(format!(
-                        "md-th-{source_hash:x}-{block_index}-{column_index}"
-                    )));
-                    header_row =
-                        header_row.child(div().flex_1().min_w_0().child(styled_text_for_spans(
-                            cell_id,
-                            cell_spans,
-                            TypographyRole::Metadata,
-                            text_primary,
-                            true,
-                            cx,
-                        )));
-                }
-                table_box = table_box.child(header_row);
-                for (row_index, row_cells) in rows.iter().enumerate() {
-                    let mut body_row = h_flex()
+                for (row_index, cells) in std::iter::once(headers).chain(rows).enumerate() {
+                    let header = row_index == 0;
+                    let (role, color) = if header {
+                        (TypographyRole::Metadata, text_primary)
+                    } else {
+                        (TypographyRole::Body, base_color)
+                    };
+                    let mut row = h_flex()
                         .w_full()
-                        .border_t_1()
-                        .border_color(border_subtle)
+                        .when(header, |row| row.bg(surface_sunken))
+                        .when(!header, |row| row.border_t_1().border_color(border_subtle))
                         .px(padding_x)
                         .py(gap / 2.0)
                         .gap(gap);
-                    for (column_index, cell_spans) in row_cells.iter().enumerate() {
+                    for (column_index, spans) in cells.iter().enumerate() {
                         let cell_id = ElementId::Name(SharedString::from(format!(
-                            "md-td-{source_hash:x}-{block_index}-{row_index}-{column_index}"
+                            "md-cell-{source_hash:x}-{block_index}-{row_index}-{column_index}"
                         )));
-                        body_row =
-                            body_row.child(div().flex_1().min_w_0().child(styled_text_for_spans(
-                                cell_id,
-                                cell_spans,
-                                TypographyRole::Body,
-                                base_color,
-                                false,
-                                cx,
-                            )));
+                        let mut text = styled_text_for_spans(cell_id, spans, role, color, header, cx);
+                        text.align = alignments.get(column_index).copied().unwrap_or_default();
+                        row = row.child(div().flex_1().min_w_0().overflow_hidden().child(text));
                     }
-                    table_box = table_box.child(body_row);
+                    table_box = table_box.child(row);
                 }
                 container = container.child(table_box);
             }
@@ -1200,7 +1171,7 @@ mod tests {
             Some(MarkdownBlock::Heading { level: 1, .. })
         ));
         assert!(blocks.iter().any(|block| matches!(block, MarkdownBlock::CodeBlock { lang: Some(lang), .. } if lang.as_ref() == "rust")));
-        assert!(blocks.iter().any(|block| matches!(block, MarkdownBlock::Table { headers, rows } if headers.len() == 2 && rows.len() == 1)));
+        assert!(blocks.iter().any(|block| matches!(block, MarkdownBlock::Table { headers, rows, .. } if headers.len() == 2 && rows.len() == 1)));
         assert!(
             blocks
                 .iter()
@@ -1231,6 +1202,53 @@ mod tests {
                 .iter()
                 .any(|span| !span.italic && span.text.contains('*'))
         );
+    }
+
+    #[test]
+    fn cached_runs_distinguish_decoration_changes() {
+        let mut run = super::TextRun {
+            len: 1,
+            underline: Some(super::UnderlineStyle::default()),
+            ..Default::default()
+        };
+        let key = super::hash_runs(std::slice::from_ref(&run));
+        run.underline = Some(super::UnderlineStyle {
+            wavy: true,
+            ..Default::default()
+        });
+        assert_ne!(key, super::hash_runs(&[run]));
+    }
+
+    #[test]
+    fn table_uses_header_columns_and_preserves_escaped_pipes() {
+        let blocks = parse_markdown_blocks("| A | B |\n| :---: | ---: |\n| x\\|y |\n");
+        assert!(matches!(
+            blocks.as_slice(),
+            [MarkdownBlock::Table { alignments, rows, .. }]
+                if alignments.as_slice() == [super::TextAlign::Center, super::TextAlign::Right]
+                    && rows[0].len() == 2
+                    && rows[0][0][0].text.as_ref() == "x|y"
+                    && rows[0][1].is_empty()
+        ));
+    }
+
+    #[test]
+    fn renders_escaped_reference_names_without_formatting() {
+        let spans = parse_inline_spans(r"A\<主角\> \& B\-\*test\*");
+        assert_eq!(spans.len(), 1);
+        assert_eq!(spans[0].text.as_ref(), "A<主角> & B-*test*");
+    }
+
+    #[test]
+    fn fences_require_the_opening_character_and_length() {
+        for marker in ["````", "~~~"] {
+            let blocks = parse_markdown_blocks(&format!("{marker}md\n```\nabc\n{marker}\nnext"));
+            assert!(matches!(
+                blocks.as_slice(),
+                [MarkdownBlock::CodeBlock { code, .. }, MarkdownBlock::Paragraph { .. }]
+                    if code.as_ref() == "```\nabc"
+            ));
+        }
     }
 
     #[test]

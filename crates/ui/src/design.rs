@@ -524,7 +524,7 @@ pub(crate) fn text_scale(cx: &App) -> f32 {
     Theme::global(cx).font_size / base_size
 }
 
-fn scaled(length: Pixels, cx: &App) -> Pixels {
+pub(crate) fn scaled(length: Pixels, cx: &App) -> Pixels {
     length * text_scale(cx)
 }
 
