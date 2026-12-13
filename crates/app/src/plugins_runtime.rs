@@ -54,7 +54,9 @@ pub(crate) struct PluginCoordinator {
 
 struct PluginBrowserSessionState {
     session: Arc<connectors::ManagedBrowserSession>,
+    staging_root: PathBuf,
     staging_uploads_dir: PathBuf,
+    staged_uploads: StateMutex<Vec<PathBuf>>,
     staged_downloads: StateMutex<HashMap<String, connectors::ManagedDownloadRecord>>,
     listener: StateMutex<Option<tokio::task::JoinHandle<()>>>,
 }
@@ -70,17 +72,29 @@ fn abort_session_listener(state: &PluginBrowserSessionState) {
     }
 }
 
-fn discard_session_downloads(state: &PluginBrowserSessionState) {
-    let mut downloads = state
+fn discard_session_files(state: &PluginBrowserSessionState) {
+    let upload_paths: Vec<PathBuf> = state
+        .staged_uploads
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .drain(..)
+        .collect();
+    discard_staged_captures(&upload_paths);
+    let download_paths: Vec<PathBuf> = state
         .staged_downloads
         .lock()
-        .unwrap_or_else(|error| error.into_inner());
-    let paths: Vec<PathBuf> = downloads
+        .unwrap_or_else(|error| error.into_inner())
         .drain()
         .map(|(_, record)| record.staged_path().to_path_buf())
         .collect();
-    drop(downloads);
-    discard_staged_captures(&paths);
+    discard_staged_captures(&download_paths);
+    remove_staging_dir(&state.staging_root);
+}
+
+fn remove_staging_dir(path: &std::path::Path) {
+    if path.exists() && std::fs::remove_dir_all(path).is_err() {
+        logging::debug!("failed to remove browser plugin staging directory");
+    }
 }
 
 #[derive(Clone)]
@@ -1252,17 +1266,38 @@ impl PluginCoordinator {
             snapshots.push(snapshot_path);
         }
         let context = connectors::RequestContext::new(call.deadline(), cancel);
-        let snapshots = StagedUploads(snapshots);
+        let mut uploads = PendingUploads {
+            paths: snapshots,
+            committed: false,
+        };
+        if session_state.session.is_closed() {
+            return Err(plugins::PluginError::new(
+                plugins::PluginErrorCode::CapabilityUnavailable,
+            ));
+        }
         session_state
             .session
             .attach_files(
                 &connectors::ManagedTabId::new(tab.tab_id()),
                 selector,
-                &snapshots.0,
+                &uploads.paths,
                 &context,
             )
             .await
-            .map_err(map_connector_error)
+            .map_err(map_connector_error)?;
+        let mut staged_uploads = session_state
+            .staged_uploads
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if session_state.session.is_closed() {
+            drop(staged_uploads);
+            return Err(plugins::PluginError::new(
+                plugins::PluginErrorCode::CapabilityUnavailable,
+            ));
+        }
+        uploads.committed = true;
+        staged_uploads.extend(std::mem::take(&mut uploads.paths));
+        Ok(())
     }
 
     pub(crate) async fn browser_arm_capture(
@@ -1614,11 +1649,39 @@ impl PluginCoordinator {
         Ok(())
     }
 
+    fn take_pending_captures(
+        &self,
+        plugin: Option<&plugins::PluginId>,
+    ) -> (Vec<PathBuf>, Vec<ProjectEpoch>) {
+        let mut pending = self
+            .pending_captures
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let mut paths = Vec::new();
+        let mut projects = Vec::new();
+        pending.retain(|_, entry| {
+            let remove = plugin.is_none_or(|plugin| entry.confirmation.plugin() == plugin);
+            if remove {
+                paths.push(entry.staged_path.clone());
+                let project = entry.confirmation.project().clone();
+                if !projects.contains(&project) {
+                    projects.push(project);
+                }
+            }
+            !remove
+        });
+        (paths, projects)
+    }
+
     async fn close_browser_session(
         &self,
         plugin: &plugins::PluginId,
         generation: plugins::PluginGeneration,
     ) {
+        let (discarded, affected_projects) = self.take_pending_captures(Some(plugin));
+        for path in discarded {
+            discard_staged_capture(&path);
+        }
         let removed = {
             let mut sessions = self.browser_sessions.lock().await;
             sessions.remove(&(plugin.clone(), generation))
@@ -1626,30 +1689,24 @@ impl PluginCoordinator {
         if let Some(state) = removed {
             abort_session_listener(&state);
             state.session.close().await;
-            discard_session_downloads(&state);
+            discard_session_files(&state);
         }
-        let discarded: Vec<PathBuf> = {
-            let mut pending = self
-                .pending_captures
-                .lock()
-                .unwrap_or_else(|error| error.into_inner());
-            let mut paths = Vec::new();
-            pending.retain(|_, entry| {
-                if entry.confirmation.plugin() == plugin {
-                    paths.push(entry.staged_path.clone());
-                    false
-                } else {
-                    true
-                }
-            });
-            paths
-        };
-        for path in discarded {
-            discard_staged_capture(&path);
+        if !affected_projects.is_empty()
+            && let Ok(handle) = self.handle()
+        {
+            for project in affected_projects {
+                handle
+                    .state()
+                    .emit(AppEvent::PluginCaptureConfirmationChanged { project });
+            }
         }
     }
 
     async fn close_all_browser_sessions(&self) {
+        let (discarded, affected_projects) = self.take_pending_captures(None);
+        for path in discarded {
+            discard_staged_capture(&path);
+        }
         let sessions: Vec<Arc<PluginBrowserSessionState>> = {
             let mut map = self.browser_sessions.lock().await;
             map.drain().map(|(_, state)| state).collect()
@@ -1657,20 +1714,16 @@ impl PluginCoordinator {
         for state in sessions {
             abort_session_listener(&state);
             state.session.close().await;
-            discard_session_downloads(&state);
+            discard_session_files(&state);
         }
-        let discarded: Vec<PathBuf> = {
-            let mut pending = self
-                .pending_captures
-                .lock()
-                .unwrap_or_else(|error| error.into_inner());
-            pending
-                .drain()
-                .map(|(_, entry)| entry.staged_path)
-                .collect()
-        };
-        for path in discarded {
-            discard_staged_capture(&path);
+        if !affected_projects.is_empty()
+            && let Ok(handle) = self.handle()
+        {
+            for project in affected_projects {
+                handle
+                    .state()
+                    .emit(AppEvent::PluginCaptureConfirmationChanged { project });
+            }
         }
     }
 
@@ -1723,23 +1776,28 @@ impl PluginCoordinator {
             policy,
         );
         let context = connectors::RequestContext::new(call.deadline(), call.cancellation().clone());
-        let session = Arc::new(
-            connectors::ManagedBrowserSession::launch(config, &context)
-                .await
-                .map_err(map_connector_error)?,
-        );
+        let session = match connectors::ManagedBrowserSession::launch(config, &context).await {
+            Ok(session) => Arc::new(session),
+            Err(error) => {
+                remove_staging_dir(&staging_root);
+                return Err(map_connector_error(error));
+            }
+        };
         if self.shutting_down.load(Ordering::SeqCst) {
             session.close().await;
+            remove_staging_dir(&staging_root);
             return Err(plugins::PluginError::new(
                 plugins::PluginErrorCode::Cancelled,
             ));
         }
         if let Err(error) = call.check() {
             session.close().await;
+            remove_staging_dir(&staging_root);
             return Err(error);
         }
         if let Err(error) = self.binding_for_call(call) {
             session.close().await;
+            remove_staging_dir(&staging_root);
             return Err(error);
         }
         let Some(plugin_handle) = self
@@ -1749,20 +1807,29 @@ impl PluginCoordinator {
             .and_then(|record| record.handle.clone())
         else {
             session.close().await;
+            remove_staging_dir(&staging_root);
             return Err(stale_error());
         };
         let Some(scope_project) = plugin_handle.scope().project() else {
             session.close().await;
+            remove_staging_dir(&staging_root);
             return Err(stale_error());
         };
-        let current_epoch = handle.project_epoch().map_err(|_| stale_error())?;
+        let Ok(current_epoch) = handle.project_epoch() else {
+            session.close().await;
+            remove_staging_dir(&staging_root);
+            return Err(stale_error());
+        };
         if scope_project.epoch() != current_epoch.session() {
             session.close().await;
+            remove_staging_dir(&staging_root);
             return Err(stale_error());
         }
         let state = Arc::new(PluginBrowserSessionState {
             session: Arc::clone(&session),
+            staging_root: staging_root.clone(),
             staging_uploads_dir: staging_uploads,
+            staged_uploads: StateMutex::new(Vec::new()),
             staged_downloads: StateMutex::new(HashMap::new()),
             listener: StateMutex::new(None),
         });
@@ -1867,6 +1934,7 @@ impl PluginCoordinator {
                     listener.abort();
                 }
                 session.close().await;
+                discard_session_files(&state);
                 return Ok(existing);
             }
             sessions.insert(key, Arc::clone(&state))
@@ -1874,7 +1942,20 @@ impl PluginCoordinator {
         if let Some(previous) = previous {
             abort_session_listener(&previous);
             previous.session.close().await;
-            discard_session_downloads(&previous);
+            let (discarded, affected_projects) = self.take_pending_captures(Some(call.plugin()));
+            for path in discarded {
+                discard_staged_capture(&path);
+            }
+            discard_session_files(&previous);
+            if !affected_projects.is_empty()
+                && let Ok(handle) = self.handle()
+            {
+                for project in affected_projects {
+                    handle
+                        .state()
+                        .emit(AppEvent::PluginCaptureConfirmationChanged { project });
+                }
+            }
         }
         Ok(state)
     }
@@ -4315,11 +4396,16 @@ fn discard_staged_captures(paths: &[PathBuf]) {
     }
 }
 
-struct StagedUploads(Vec<PathBuf>);
+struct PendingUploads {
+    paths: Vec<PathBuf>,
+    committed: bool,
+}
 
-impl Drop for StagedUploads {
+impl Drop for PendingUploads {
     fn drop(&mut self) {
-        discard_staged_captures(&self.0);
+        if !self.committed {
+            discard_staged_captures(&self.paths);
+        }
     }
 }
 
@@ -4426,6 +4512,30 @@ mod tests {
         let rejected = merge_config_json(&manifest, Some(r#"{"compact":true}"#), r#"{"nope":1}"#)
             .expect_err("undeclared");
         assert_eq!(rejected.code(), plugins::PluginErrorCode::InvalidPackage);
+    }
+
+    #[test]
+    fn pending_uploads_delete_files_only_until_committed() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let discarded = directory.path().join("discarded.bin");
+        let kept = directory.path().join("kept.bin");
+        std::fs::write(&discarded, b"discard").expect("discarded");
+        std::fs::write(&kept, b"keep").expect("kept");
+        {
+            let _uploads = PendingUploads {
+                paths: vec![discarded.clone()],
+                committed: false,
+            };
+        }
+        assert!(!discarded.exists());
+        {
+            let mut uploads = PendingUploads {
+                paths: vec![kept.clone()],
+                committed: false,
+            };
+            uploads.committed = true;
+        }
+        assert!(kept.exists());
     }
 
     #[cfg(unix)]

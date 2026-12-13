@@ -181,7 +181,7 @@ Press `Cmd+P` (macOS) or `Ctrl+P` (Windows/Linux) to launch the palette pre-scop
 
 - **Symptoms**: The app exits unexpectedly, a background service reports `The background service is unavailable. Restart Openflow and try again.`, or an error banner shows `Error ID {id}`.
 - **Resolution**:
-  1. Restart Openflow and note the `Error ID` if one was displayed.
+  1. Restart Openflow. If an error dialog or notification appears, click the copy button next to the `Error ID` to copy the message, raw error code, and ID for your report.
   2. Open **Settings > Logs & diagnostics**, select an appropriate time range (for example, **Last 1 hour** or **Last 24 hours**), and filter by **Error** or **Warn** to inspect recent events.
   3. Click **Export diagnostics…**, select **All records** (or **Current run**), and click **Export**.
   4. Attach the exported archive (automatically redacted of secrets and API keys) when filing an issue on the Openflow GitHub repository.

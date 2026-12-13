@@ -125,6 +125,9 @@ error.app.project_is_home_directory:
 error.app.project_is_open:
   en: 'Close the current project before deleting it.'
   zh-CN: '请先关闭当前项目再删除。'
+error.app.project_not_empty:
+  en: 'The selected folder is not empty. Choose an empty folder.'
+  zh-CN: '所选文件夹不是空的，请选择一个空文件夹。'
 error.app.project_not_openflow:
   en: 'This folder is not an Openflow project. Nothing was deleted.'
   zh-CN: '该文件夹不是 Openflow 项目，未执行任何删除。'

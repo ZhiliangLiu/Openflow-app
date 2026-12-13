@@ -25,8 +25,8 @@ use crate::design::dialog::AppDialogWindowExt;
 use crate::design::icons::{Concept, concept};
 use crate::design::{
     AppDialog, AppMenu, AppMenuItem, DialogActions, DialogSize, DialogVariant, EmptyState,
-    EmptyStateVariant, InlineAlert, Row, ScrollRegion, SearchField, SectionHeader, StatusTone,
-    action_button, icon_button, input_style, tab_style, typography,
+    EmptyStateVariant, InlineAlert, Row, ScrollRegion, SearchField, SegmentedControl,
+    SegmentedItem, StatusTone, action_button, icon_button, input_style, tab_style, typography,
 };
 use crate::i18n::localize_error;
 use crate::motion::{self, MotionChannel, MotionDuration, MotionEasing};
@@ -519,51 +519,34 @@ impl LeftSidebarPanel {
                     this.load_templates(cx);
                 })),
             );
-        let kind_buttons = h_flex()
-            .w_full()
-            .items_center()
-            .gap_1()
-            .child(
-                action_button("template-filter-all", true, cx)
-                    .xsmall()
-                    .when(kind_filter.is_none(), |btn| btn.outline())
-                    .when(kind_filter.is_some(), |btn| btn.ghost())
-                    .label(t!("file_tree.template.filter.all"))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.template_kind = None;
-                        cx.notify();
-                    })),
+        let kind_buttons = SegmentedControl::new("file-tree-template-kind", kind_filter)
+            .with_size(Size::XSmall)
+            .full_width(true)
+            .item(
+                SegmentedItem::text(None, t!("file_tree.template.filter.all"))
+                    .id("template-filter-all"),
             )
-            .child(
-                action_button("template-filter-drafting", true, cx)
-                    .xsmall()
-                    .when(kind_filter == Some(app::TemplateKind::Drafting), |btn| {
-                        btn.outline()
-                    })
-                    .when(kind_filter != Some(app::TemplateKind::Drafting), |btn| {
-                        btn.ghost()
-                    })
-                    .label(t!("file_tree.template.kind.drafting"))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.template_kind = Some(app::TemplateKind::Drafting);
-                        cx.notify();
-                    })),
+            .item(
+                SegmentedItem::text(
+                    Some(app::TemplateKind::Drafting),
+                    t!("file_tree.template.kind.drafting"),
+                )
+                .id("template-filter-drafting"),
             )
-            .child(
-                action_button("template-filter-fragment", true, cx)
-                    .xsmall()
-                    .when(kind_filter == Some(app::TemplateKind::Fragment), |btn| {
-                        btn.outline()
-                    })
-                    .when(kind_filter != Some(app::TemplateKind::Fragment), |btn| {
-                        btn.ghost()
-                    })
-                    .label(t!("file_tree.template.kind.fragment"))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.template_kind = Some(app::TemplateKind::Fragment);
-                        cx.notify();
-                    })),
+            .item(
+                SegmentedItem::text(
+                    Some(app::TemplateKind::Fragment),
+                    t!("file_tree.template.kind.fragment"),
+                )
+                .id("template-filter-fragment"),
+            )
+            .on_change(
+                cx.listener(|this, selected: &Option<app::TemplateKind>, _, cx| {
+                    this.template_kind = *selected;
+                    cx.notify();
+                }),
             );
+        let row_size = Size::Small;
         let body: AnyElement = if self.templates_loading && self.templates.is_empty() {
             typography(div().p_2(), TypographyRole::Caption, size, cx)
                 .text_color(muted)
@@ -591,7 +574,8 @@ impl LeftSidebarPanel {
             .variant(EmptyStateVariant::Compact)
             .into_any_element()
         } else {
-            let mut list = v_flex().w_full().gap_1();
+            let mut list = v_flex().w_full().gap_0p5();
+            let mut first_group = true;
             let groups = [
                 (
                     app::TemplateKind::Drafting,
@@ -611,7 +595,8 @@ impl LeftSidebarPanel {
                 if items.is_empty() {
                     continue;
                 }
-                list = list.child(SectionHeader::new(heading));
+                list = list.child(sidebar_section_heading(heading, first_group, cx));
+                first_group = false;
                 for entry in items {
                     let id = entry.id().to_owned();
                     let display_name = if entry.scope() == app::TemplateScope::Builtin {
@@ -627,17 +612,7 @@ impl LeftSidebarPanel {
                     let preview_id = id.clone();
                     let insert_id = id.clone();
                     let edit_id = id.clone();
-                    let scope_label = match entry.scope() {
-                        app::TemplateScope::Builtin => {
-                            t!("file_tree.template.scope.builtin").into_owned()
-                        }
-                        app::TemplateScope::Global => {
-                            t!("file_tree.template.scope.global").into_owned()
-                        }
-                        app::TemplateScope::Project => {
-                            t!("file_tree.template.scope.project").into_owned()
-                        }
-                    };
+                    let scope_tag = template_scope_tag(entry.scope());
                     let edit_tooltip = if entry.scope() == app::TemplateScope::Builtin {
                         t!("file_tree.template.action.copy_and_edit").into_owned()
                     } else {
@@ -645,9 +620,11 @@ impl LeftSidebarPanel {
                     };
                     list = list.child(
                         Row::new(ElementId::Name(format!("template-row-{id}").into()))
+                            .with_size(row_size)
+                            .multiline()
                             .leading(
-                                Icon::new(concept(Concept::Document))
-                                    .xsmall()
+                                Icon::new(concept(template_icon(&id, entry.kind())))
+                                    .small()
                                     .text_color(muted),
                             )
                             .label(display_name.clone())
@@ -656,21 +633,23 @@ impl LeftSidebarPanel {
                                 v_flex()
                                     .flex_1()
                                     .min_w_0()
+                                    .gap_0p5()
                                     .child(
                                         typography(
                                             div().min_w_0().truncate(),
-                                            TypographyRole::Control,
-                                            size,
+                                            TypographyRole::Navigation,
+                                            row_size,
                                             cx,
                                         )
+                                        .text_color(theme.colors.text.primary)
                                         .child(SharedString::from(display_name)),
                                     )
                                     .when(!description.is_empty(), |col| {
                                         col.child(
                                             typography(
                                                 div().min_w_0().truncate(),
-                                                TypographyRole::Metadata,
-                                                size,
+                                                TypographyRole::Caption,
+                                                row_size,
                                                 cx,
                                             )
                                             .text_color(muted)
@@ -678,12 +657,7 @@ impl LeftSidebarPanel {
                                         )
                                     }),
                             )
-                            .trailing(
-                                Tag::new()
-                                    .outline()
-                                    .with_size(Size::XSmall)
-                                    .child(SharedString::from(scope_label)),
-                            )
+                            .when_some(scope_tag, |row, tag| row.trailing(tag))
                             .trailing_actions(
                                 h_flex()
                                     .items_center()
@@ -735,12 +709,18 @@ impl LeftSidebarPanel {
                 .child(list)
                 .into_any_element()
         };
+        let toolbar = v_flex()
+            .w_full()
+            .gap_1()
+            .child(filter_row)
+            .child(kind_buttons)
+            .pb(theme.style.space.control_gap)
+            .border_b(theme.style.border.divider_width)
+            .border_color(theme.border_hairline());
         v_flex()
             .flex_1()
             .min_h_0()
-            .gap_2()
-            .child(filter_row)
-            .child(kind_buttons)
+            .child(toolbar)
             .child(v_flex().flex_1().min_h_0().child(body))
             .into_any_element()
     }
@@ -1262,7 +1242,11 @@ impl Render for LeftSidebarPanel {
                     .flex_1()
                     .min_h_0()
                     .gap_2()
-                    .child(SectionHeader::new(t!("file_tree.outline.title")))
+                    .child(sidebar_section_heading(
+                        t!("file_tree.outline.title"),
+                        true,
+                        cx,
+                    ))
                     .child(
                         typography(
                             Label::new(t!("file_tree.outline.empty")),
@@ -1288,7 +1272,7 @@ impl Render for LeftSidebarPanel {
             LeftTab::Library => self.library.clone().cached(full_size()).into_any_element(),
             LeftTab::Templates => self.templates_tab(cx),
             LeftTab::Skills => {
-                let mut list = v_flex().flex_1().min_h_0().gap_1();
+                let mut list = v_flex().w_full().gap_1();
                 for skill in &self.skills {
                     if skill.name.starts_with("protocol/") {
                         continue;
@@ -1322,7 +1306,9 @@ impl Render for LeftSidebarPanel {
                             })),
                     );
                 }
-                list.into_any_element()
+                ScrollRegion::new("file-tree-skills-scroll")
+                    .child(list)
+                    .into_any_element()
             }
         };
         let theme = cx.global::<AppTheme>().clone();
@@ -1342,7 +1328,6 @@ impl Render for LeftSidebarPanel {
                     .underline()
                     .with_size(Size::XSmall)
                     .menu(true)
-                    .px(theme.style.space.control_gap)
                     .selected_index(index)
                     .children(tabs.iter().map(|(_, key)| {
                         tab_style(Tab::new(), Size::XSmall, true, cx).label(t!(*key))
@@ -1357,6 +1342,59 @@ impl Render for LeftSidebarPanel {
             )
             .child(content)
     }
+}
+
+fn sidebar_section_heading(title: impl Into<SharedString>, first: bool, cx: &App) -> AnyElement {
+    let theme = cx.global::<AppTheme>();
+    let top_padding = if first {
+        theme.style.space.control_gap
+    } else {
+        theme.style.space.section_gap
+    };
+    typography(
+        div()
+            .w_full()
+            .px(theme.style.space.control_padding_x)
+            .pt(top_padding)
+            .pb(theme.style.space.control_gap),
+        TypographyRole::Eyebrow,
+        theme.style.default_size,
+        cx,
+    )
+    .text_color(theme.colors.text.muted)
+    .child(title.into())
+    .into_any_element()
+}
+
+fn template_icon(id: &str, kind: app::TemplateKind) -> Concept {
+    let prefix = id.split('/').next().unwrap_or_default();
+    match prefix {
+        "character" => Concept::Personalization,
+        "location" | "prop" => Concept::Scene,
+        "style" => Concept::Appearance,
+        "voice" => Concept::Audio,
+        "doc" => Concept::Document,
+        "portrait" | "framing" | "lighting" => Concept::Image,
+        "sheet" => Concept::Group,
+        _ => match kind {
+            app::TemplateKind::Drafting => Concept::Document,
+            app::TemplateKind::Fragment => Concept::Image,
+        },
+    }
+}
+
+fn template_scope_tag(scope: app::TemplateScope) -> Option<Tag> {
+    let label = match scope {
+        app::TemplateScope::Builtin => return None,
+        app::TemplateScope::Global => t!("file_tree.template.scope.global"),
+        app::TemplateScope::Project => t!("file_tree.template.scope.project"),
+    };
+    Some(
+        Tag::new()
+            .outline()
+            .with_size(Size::XSmall)
+            .child(SharedString::from(label.into_owned())),
+    )
 }
 
 fn chevron_angle(path: &str, expanded: bool, window: &mut Window, cx: &mut App) -> f32 {
@@ -1767,20 +1805,24 @@ mod tests {
     use std::f32::consts::FRAC_PI_2;
     use std::rc::Rc;
 
+    use gpui_kit::base::v_flex;
     use gpui_kit::component::Root;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
-        App, AppContext as _, Context, IntoElement, Render, Styled as _, TestAppContext, Window,
-        div,
+        App, AppContext as _, Context, IntoElement, ParentElement as _, Render, Styled as _,
+        TestAppContext, Window, div,
     };
     use theme::{AppTheme, ThemePreference, ThemeRegistry};
 
     use super::{
         TreeEntry, chevron_angle, flatten_visible_rows, is_canvas_path, is_hidden_path,
-        replace_path_prefix, sort_entries, unique_name, visible_rows,
+        replace_path_prefix, sort_entries, template_icon, template_scope_tag, unique_name,
+        visible_rows,
     };
     use crate::design::dialog::AppDialogWindowExt;
-    use crate::design::{AppDialog, DialogActions, DialogVariant};
+    use crate::design::icons::Concept;
+    use crate::design::{AppDialog, DialogActions, DialogVariant, SegmentedControl, SegmentedItem};
+    use gpui_kit::component::{Sizable as _, Size};
 
     fn cache(
         root: Vec<(&str, bool)>,
@@ -2002,6 +2044,117 @@ mod tests {
             replace_path_prefix("other/a.md", "docs", "notes"),
             "other/a.md"
         );
+    }
+
+    #[test]
+    fn template_icons_follow_the_template_family() {
+        assert_eq!(
+            template_icon("character/profile", app::TemplateKind::Drafting),
+            Concept::Personalization
+        );
+        assert_eq!(
+            template_icon("location/scene-design", app::TemplateKind::Drafting),
+            Concept::Scene
+        );
+        assert_eq!(
+            template_icon("prop/design", app::TemplateKind::Drafting),
+            Concept::Scene
+        );
+        assert_eq!(
+            template_icon("style/art-direction", app::TemplateKind::Drafting),
+            Concept::Appearance
+        );
+        assert_eq!(
+            template_icon("voice/profile", app::TemplateKind::Drafting),
+            Concept::Audio
+        );
+        assert_eq!(
+            template_icon("doc/script-scene", app::TemplateKind::Drafting),
+            Concept::Document
+        );
+        assert_eq!(
+            template_icon("portrait/front-closeup", app::TemplateKind::Fragment),
+            Concept::Image
+        );
+        assert_eq!(
+            template_icon("framing/location-establishing", app::TemplateKind::Fragment),
+            Concept::Image
+        );
+        assert_eq!(
+            template_icon("lighting/studio-neutral", app::TemplateKind::Fragment),
+            Concept::Image
+        );
+        assert_eq!(
+            template_icon("sheet/prop-2x2", app::TemplateKind::Fragment),
+            Concept::Group
+        );
+        assert_eq!(
+            template_icon("custom/draft", app::TemplateKind::Drafting),
+            Concept::Document
+        );
+        assert_eq!(
+            template_icon("custom/fragment", app::TemplateKind::Fragment),
+            Concept::Image
+        );
+    }
+
+    #[test]
+    fn only_non_default_template_scopes_show_a_source_tag() {
+        assert!(template_scope_tag(app::TemplateScope::Builtin).is_none());
+        assert!(template_scope_tag(app::TemplateScope::Global).is_some());
+        assert!(template_scope_tag(app::TemplateScope::Project).is_some());
+    }
+
+    struct TemplateFilterHost {
+        selected: Rc<Cell<Option<app::TemplateKind>>>,
+    }
+
+    impl Render for TemplateFilterHost {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let selected = self.selected.clone();
+            v_flex().size_full().child(
+                SegmentedControl::new("file-tree-template-kind", self.selected.get())
+                    .with_size(Size::XSmall)
+                    .full_width(true)
+                    .item(SegmentedItem::text(None, "All").id("template-filter-all"))
+                    .item(
+                        SegmentedItem::text(Some(app::TemplateKind::Drafting), "Drafting")
+                            .id("template-filter-drafting"),
+                    )
+                    .item(
+                        SegmentedItem::text(Some(app::TemplateKind::Fragment), "Fragment")
+                            .id("template-filter-fragment"),
+                    )
+                    .on_change(
+                        cx.listener(move |_, value: &Option<app::TemplateKind>, _, cx| {
+                            selected.set(*value);
+                            cx.notify();
+                        }),
+                    ),
+            )
+        }
+    }
+
+    #[gpui_kit::test]
+    fn template_kind_segments_update_the_active_filter(cx: &mut TestAppContext) {
+        cx.update(install_theme);
+        let selected = Rc::new(Cell::new(None));
+        let (_, window) = cx.add_window_view(|_, _| TemplateFilterHost {
+            selected: selected.clone(),
+        });
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            window.click("template-filter-drafting", cx);
+        });
+        assert_eq!(selected.get(), Some(app::TemplateKind::Drafting));
+        window.update(|window, cx| {
+            window.click("template-filter-fragment", cx);
+        });
+        assert_eq!(selected.get(), Some(app::TemplateKind::Fragment));
+        window.update(|window, cx| {
+            window.click("template-filter-all", cx);
+        });
+        assert_eq!(selected.get(), None);
     }
 
     struct DialogHost;

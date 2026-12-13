@@ -248,6 +248,18 @@ workspace.inspector.media:
 workspace.inspector.no_media:
   en: 'No media yet'
   zh-CN: '还没有媒体'
+workspace.inspector.add_media:
+  en: 'Add image'
+  zh-CN: '添加图片'
+workspace.inspector.media_formats:
+  en: 'PNG, JPEG, WebP, AVIF or GIF.'
+  zh-CN: 'PNG、JPEG、WebP、AVIF 或 GIF。'
+workspace.inspector.add_media_invalid:
+  en: 'Cannot add %{name}. Use PNG, JPEG, WebP, AVIF or GIF.'
+  zh-CN: '无法添加“%{name}”。请使用 PNG、JPEG、WebP、AVIF 或 GIF。'
+workspace.inspector.media_insert_unavailable:
+  en: 'The media list could not be located.'
+  zh-CN: '找不到媒体列表。'
 workspace.inspector.diagnostics:
   en: 'Problems'
   zh-CN: '问题'
@@ -338,6 +350,15 @@ workspace.inspector.variant_name:
 workspace.inspector.variant_name_hint:
   en: 'The base variant stays first and cannot be deleted.'
   zh-CN: '基础变体固定在最前，且不能删除。'
+workspace.inspector.add_variant:
+  en: 'Add variant'
+  zh-CN: '添加变体'
+workspace.inspector.variant_name_required:
+  en: 'Enter a variant name.'
+  zh-CN: '请输入变体名称。'
+workspace.inspector.variant_name_duplicate:
+  en: 'A variant with this name already exists.'
+  zh-CN: '已存在同名变体。'
 workspace.inspector.variant_id:
   en: 'ID %{id}'
   zh-CN: 'ID %{id}'

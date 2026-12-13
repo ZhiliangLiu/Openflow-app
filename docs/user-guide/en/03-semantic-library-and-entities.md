@@ -54,6 +54,7 @@ Entities support multiple **variants** so a single character or location can car
 
 - Every entity has a **base variant** (`default`) that stays first and cannot be deleted (`The base variant stays first and cannot be deleted.`).
 - Additional variants have their own `Variant name`, variant ID, `Description`, and media list, and can be deleted via `Delete variant`.
+- Click `Add variant` beside the variant tabs, enter a `Variant name`, and click `Add variant`. Openflow adds the variant before `</entity>` with a unique ID and an empty `<desc />` element, then selects it. The dialog stays open with an error when the name is empty, already used, or contains control characters, so you can correct it and retry.
 - References can target either the entity as a whole (`@{lin}`) or a specific variant (`@{lin/raincoat}`).
 
 ### Primary and Ordered Media Bindings
@@ -61,6 +62,8 @@ Entities support multiple **variants** so a single character or location can car
 Each variant holds an ordered list of bound media files (such as portraits, turnaround sheets, establishing shots, or voice clips):
 
 - The primary image is marked `Primary` and is used when a reference resolves `#image` without naming a specific media item.
+- Single-click a media thumbnail to open a preview showing the image at its natural size, scaled down only when it exceeds the window; `Cmd/Ctrl`-click or `Shift`-click selects items for ordering without opening the preview.
+- Click `Add image` in the `Media` section and choose one or more `PNG`, `JPEG`, `WebP`, `AVIF`, or `GIF` files. Openflow copies them into `media/imports/` and binds them to the selected variant in one undoable edit; the first image becomes `Primary` when the variant had no media. If any selected file uses another format, the whole selection is rejected with an error that names the file.
 - Select one or more items in the `Media` section to open `Media actions`: `Set as primary image`, `Move up`, `Move down`, `Replace`, `Copy path`, or `Deselect`.
 - If a bound media file is missing on disk (`The media file is missing.`), the Inspector offers `Restore from trash` (if still within the 7-day Trash window) or `Replace` to bind a new file.
 

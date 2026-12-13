@@ -732,6 +732,8 @@ struct PlaygroundProps {
     row_depth: usize,
     row_leading: bool,
     row_trailing: bool,
+    row_actions: bool,
+    row_reserve_actions: bool,
     row_instant: bool,
     table_flush: bool,
     table_empty: bool,
@@ -842,6 +844,8 @@ impl Default for PlaygroundProps {
             row_depth: 0,
             row_leading: true,
             row_trailing: true,
+            row_actions: true,
+            row_reserve_actions: false,
             row_instant: false,
             table_flush: true,
             table_empty: false,
@@ -2372,6 +2376,20 @@ impl ComponentGalleryView {
                 if p.row_trailing {
                     row = row.trailing(caption("2.4 KB", cx));
                 }
+                if p.row_actions {
+                    row = row.trailing_actions(
+                        action_button("demo-row-action", true, cx)
+                            .xsmall()
+                            .label("Act")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.props.last_event = SharedString::from("Row action clicked");
+                                cx.notify();
+                            })),
+                    );
+                }
+                if p.row_reserve_actions {
+                    row = row.reserve_trailing_actions();
+                }
                 if p.row_instant {
                     row = row.instant_selection();
                 }
@@ -3545,6 +3563,24 @@ impl ComponentGalleryView {
                     cx,
                     |p, v| {
                         p.row_trailing = v;
+                    },
+                ),
+                self.bool_control_row(
+                    "Trailing actions",
+                    "prop-row-actions",
+                    p.row_actions,
+                    cx,
+                    |p, v| {
+                        p.row_actions = v;
+                    },
+                ),
+                self.bool_control_row(
+                    "Reserve action width",
+                    "prop-row-reserve",
+                    p.row_reserve_actions,
+                    cx,
+                    |p, v| {
+                        p.row_reserve_actions = v;
                     },
                 ),
                 self.bool_control_row("Selected", "prop-row-sel", p.selected, cx, |p, v| {
