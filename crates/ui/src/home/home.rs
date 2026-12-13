@@ -234,7 +234,8 @@ impl HomeView {
                 | AppStateEvent::PluginsChanged
                 | AppStateEvent::PluginSettingsChanged { .. }
                 | AppStateEvent::PluginNodeStatusChanged { .. }
-                | AppStateEvent::UpdateChanged => {}
+                | AppStateEvent::UpdateChanged
+                | AppStateEvent::SessionOpenRequested => {}
             },
         )];
         subscriptions.push(cx.on_focus(&composer_focus, window, |_, _, cx| cx.notify()));

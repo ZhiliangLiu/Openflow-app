@@ -365,7 +365,8 @@ impl SemanticInspector {
                 | crate::state::AppStateEvent::PluginsChanged
                 | crate::state::AppStateEvent::PluginSettingsChanged { .. }
                 | crate::state::AppStateEvent::PluginNodeStatusChanged { .. }
-                | crate::state::AppStateEvent::UpdateChanged => {}
+                | crate::state::AppStateEvent::UpdateChanged
+                | crate::state::AppStateEvent::SessionOpenRequested => {}
             },
         );
         let observed = cx.observe_in(&app_state, window, |this, _, window, cx| {
