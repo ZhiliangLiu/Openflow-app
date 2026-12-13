@@ -464,9 +464,9 @@ workspace.inspector.relink_group_nodes:
 workspace.inspector.relink_group_docs:
   en: 'Docs'
   zh-CN: '文档'
-workspace.inspector.copy_path:
-  en: 'Copy path'
-  zh-CN: '复制路径'
+workspace.inspector.copy_id:
+  en: 'Copy ID'
+  zh-CN: '复制 ID'
 workspace.inspector.unsaved:
   en: 'Unsaved changes'
   zh-CN: '未保存'

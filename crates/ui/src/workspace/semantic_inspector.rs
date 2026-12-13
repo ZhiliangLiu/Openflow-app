@@ -2897,16 +2897,16 @@ impl Render for SemanticInspector {
                 )
                 .child(
                     IconButton::new(
-                        format!("semantic-inspector-copy-path-{}", row.file()),
+                        format!("semantic-inspector-copy-id-{}", row.root().as_str()),
                         concept(Concept::Copy),
-                        t!("workspace.inspector.copy_path"),
+                        t!("workspace.inspector.copy_id"),
                     )
                     .xsmall()
                     .confirming(concept(Concept::Copied))
                     .on_click({
-                        let path = row.file().to_owned();
+                        let id = row.root().as_str().to_owned();
                         move |_, _, cx| {
-                            cx.write_to_clipboard(ClipboardItem::new_string(path.clone()));
+                            cx.write_to_clipboard(ClipboardItem::new_string(id.clone()));
                         }
                     }),
                 )
@@ -3159,12 +3159,14 @@ impl Render for SemanticInspector {
                     let studio = self.pose_studio.clone().filter(|_| open);
                     panel.child(
                         Field::new(t!("pose.studio.title"))
-                            .description(t!("pose.studio.section_description"))
+                            .when(!open, |field| {
+                                field.description(t!("pose.studio.section_description"))
+                            })
                             .child(
                                 v_flex()
                                     .w_full()
                                     .min_w_0()
-                                    .gap_2()
+                                    .gap(theme.style.space.control_gap)
                                     .child(
                                         action_button("semantic-inspector-pose-studio", true, cx)
                                             .xsmall()

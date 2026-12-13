@@ -453,6 +453,7 @@ pub fn render_user_message_with_snapshot(
         .justify_end()
         .child(
             v_flex()
+                .relative()
                 .group(copy_group.clone())
                 .max_w(relative(0.85))
                 .min_w_0()
@@ -472,7 +473,7 @@ pub fn render_user_message_with_snapshot(
                 )
                 .children(attachments)
                 .child(
-                    h_flex().justify_end().child(
+                    div().absolute().top_0().right_0().child(
                         copy_action(format!("agent-copy-{}", view.id), copy_payload)
                             .reveal_on_hover(copy_group),
                     ),
