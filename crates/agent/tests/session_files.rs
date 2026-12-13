@@ -1112,6 +1112,44 @@ async fn fork_through_keeps_tool_pairs_and_before_returns_the_composer_draft() {
 }
 
 #[tokio::test]
+async fn fork_at_end_stops_before_a_trailing_user_message() {
+    let workspace = WorkspaceId::parse("/tmp/agent-fork-at-end-test").unwrap();
+    let sessions = Arc::new(FakeSessions::new(Arc::new(Counters::default())));
+    sessions.insert(
+        &workspace,
+        "source.jsonl",
+        session_bytes(&[
+            header(
+                "55555555-5555-4555-8555-555555555555",
+                workspace.as_str(),
+                None,
+            ),
+            item("user-a", "user", "first"),
+            item("asst-a", "assistant", "done"),
+            item("user-b", "user", "second"),
+        ]),
+        1,
+    );
+    let runtime = runtime(sessions.clone());
+    let session = runtime
+        .open_session(
+            workspace.clone(),
+            Some(SessionFile::parse("source.jsonl").unwrap()),
+        )
+        .await
+        .unwrap();
+
+    let forked = runtime.fork_session_at_end(&session).await.unwrap();
+    let forked_bytes = sessions.bytes(&workspace, forked.session.file().as_str());
+    let forked_records = records(&forked_bytes);
+    assert_eq!(item_ids(&forked_records), vec!["user-a", "asst-a"]);
+    let forks = custom_records(&forked_records, "forked_from");
+    assert_eq!(forks.len(), 1);
+    assert_eq!(forks[0]["data"]["entryId"], json!("asst-a"));
+    assert_eq!(forks[0]["data"]["point"], json!("through"));
+}
+
+#[tokio::test]
 async fn fork_refuses_a_source_with_an_active_run() {
     let workspace = WorkspaceId::parse("/tmp/agent-fork-active-run-test").unwrap();
     let sessions = Arc::new(FakeSessions::new(Arc::new(Counters::default())));

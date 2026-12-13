@@ -32,6 +32,7 @@ In the tables below, `Cmd/Ctrl` means `Cmd` on macOS and `Ctrl` on Windows and L
 | `Cmd/Ctrl+Shift+S` | Toggle **Creative Studio** dock |
 | `Cmd/Ctrl+Shift+H` | Open **Version history** panel |
 | `Cmd/Ctrl+Shift+R` | Open **Trash** panel |
+| `Cmd/Ctrl+Shift+N` | Start a new conversation in the **Assistant** panel and focus the composer |
 | `Cmd/Ctrl+W` | Close active workspace tab |
 | `Cmd/Ctrl+Shift+T` | Reopen last closed workspace tab |
 | `F2` | Rename selected file tree entry |

@@ -155,6 +155,7 @@ The wizard keeps three steps: Skip advances to the next step and finishes from t
 | Goal | Component / token |
 | --- | --- |
 | Empty conversation uses brand atmosphere + title + 3 suggestion cards (click to fill the Composer) | BrandBackdrop, Surface Interactive |
+| The header stays visible on an empty conversation and carries `New chat` (`Cmd/Ctrl+Shift+N`) and `Conversation history` icon buttons | IconButton, Tooltip |
 | Keep automatic context in the pending tray. With defaults alone Send stays disabled and Outline. Real input makes it Primary. Show Stop during a run. | `agent/composer.rs` · `send_button_style` |
 | Theme Markdown and display resolved `@{…}` references as names. Preserve literal addresses in code spans and blocks. Reveal Copy on hover. | `agent/transcript.rs` · `readable_references`, IconButton |
 | Run stages use segmented progress; tool call cards expand; copying messages and code blocks uses icon confirmation | StageProgress, Disclosure, IconButton `.confirming()` |

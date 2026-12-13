@@ -552,6 +552,7 @@ impl AppHandle {
     pub async fn send_agent_message(&self, request: AgentMessage) -> Result<TaskHandle<AgentOutput>, AppError>;
     pub async fn apply_agent_command(&self, session: &SessionHandle, command: AgentCommand) -> Result<AgentCommandResult, AppError>;
     pub async fn fork_agent_session(&self, source: &SessionHandle, entry_id: &str, point: ForkPoint) -> Result<ForkedSession, AppError>;
+    pub async fn fork_agent_session_at_end(&self, file: &SessionFile) -> Result<ForkedSession, AppError>;
     pub fn task(&self, task: &TaskId) -> Option<TaskSnapshot>;
     pub fn retry(&self, task: &TaskId) -> Result<TaskId, AppError>;
     pub fn open_result(&self, task: &TaskId) -> Result<Option<TaskResult>, AppError>;

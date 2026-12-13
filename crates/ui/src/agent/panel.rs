@@ -37,6 +37,8 @@ use crate::shell::root::control_size;
 use crate::state::errors::ErrorClass;
 use crate::state::{AppState, AppStateEvent, ErrorCenter, UiPreferences};
 
+actions!(openflow_agent, [NewChat]);
+
 const MESSAGE_IMAGE_CACHE_BYTES: usize = 16_777_216;
 const RETRY_TICK: Duration = Duration::from_secs(1);
 const AGENT_BANNER_ART_SEED: u64 = 0x0f10_2029;
@@ -194,6 +196,20 @@ impl AgentPanel {
         let window_handle = window.window_handle();
         let history_panel = cx.weak_entity();
         let history = cx.new(|cx| HistoryView::new(app_state.clone(), history_panel, window, cx));
+        let panel_context = Rc::new(KeyBindingContextPredicate::Identifier("AgentPanel".into()));
+        match KeyBinding::load(
+            "secondary-shift-n",
+            Box::new(NewChat),
+            Some(panel_context),
+            false,
+            None,
+            cx,
+        ) {
+            Ok(binding) => cx.bind_keys([binding]),
+            Err(error) => {
+                logging::warn!(reason = ?error, "agent panel key binding rejected");
+            }
+        }
         let mut panel = Self {
             app_state: app_state.clone(),
             transcript,
@@ -456,11 +472,20 @@ impl AgentPanel {
         self.open_new_session(cx);
     }
 
+    pub(crate) fn new_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.history_open = false;
+        self.open_new_session(cx);
+        self.composer
+            .update(cx, |composer, cx| composer.focus(window, cx));
+        cx.notify();
+    }
+
     pub(crate) fn snapshot_show_history(&mut self, cx: &mut Context<Self>) {
         self.history_open = true;
-        let current = self.current_file.clone();
+        let current = self.current_file.clone().unwrap_or_default();
+        self.current_file = Some(current.clone());
         self.history
-            .update(cx, |history, cx| history.snapshot_seed(current, cx));
+            .update(cx, |history, cx| history.snapshot_seed(Some(current), cx));
         cx.notify();
     }
 
@@ -473,6 +498,7 @@ impl AgentPanel {
     }
 
     fn open_target(&mut self, target: SessionTarget, cx: &mut Context<Self>) {
+        let fallback_file = self.current_file.clone();
         let target = match target {
             SessionTarget::Existing(file) => {
                 self.current_file = Some(file);
@@ -488,12 +514,12 @@ impl AgentPanel {
         }
         let handle = self.app_state.read(cx).handle().clone();
         let fallback_file = match target {
-            SessionTarget::Current => self.current_file.clone(),
+            SessionTarget::Current => fallback_file,
             SessionTarget::New => {
                 self.current_file = None;
                 None
             }
-            SessionTarget::Existing(_) => None,
+            SessionTarget::Existing(_) => fallback_file,
         };
         let current_file = match target {
             SessionTarget::Current => self.current_file.clone(),
@@ -1263,6 +1289,16 @@ impl AgentPanel {
                     .gap_1()
                     .child(
                         icon_button(
+                            "agent-new-chat",
+                            concept(Concept::Add),
+                            t!("agent.new_chat"),
+                            true,
+                            cx,
+                        )
+                        .on_click(cx.listener(|panel, _, window, cx| panel.new_chat(window, cx))),
+                    )
+                    .child(
+                        icon_button(
                             "agent-history-button",
                             concept(Concept::History),
                             t!("agent.history"),
@@ -1285,9 +1321,9 @@ impl AgentPanel {
                             let panel = panel.clone();
                             AppMenu::new()
                                 .item(AppMenuItem::new(new_chat_label.clone()).on_select(
-                                    move |_, _, cx| {
+                                    move |_, window, cx| {
                                         if let Err(error) = panel.update(cx, |panel, cx| {
-                                            panel.open_new_session(cx);
+                                            panel.new_chat(window, cx);
                                         }) {
                                             logging::warn!(
                                                 reason = ?error,
@@ -2060,9 +2096,6 @@ impl Render for AgentPanel {
                 .into_any_element();
         }
         let padding = theme.style.space.panel_padding;
-        let model = self.transcript.read(cx);
-        let show_header = header_title(model.session_name()).is_some()
-            || !matches!(model.rows(), [] | [TranscriptRow::Welcome]);
         let jump_label = if unread > 0 {
             SharedString::from(t!("agent.transcript.new_content", count = unread))
         } else {
@@ -2129,6 +2162,8 @@ impl Render for AgentPanel {
             .min_h_0()
             .min_w_0()
             .bg(surface)
+            .key_context("AgentPanel")
+            .on_action(cx.listener(|panel, _: &NewChat, window, cx| panel.new_chat(window, cx)))
             .on_children_prepainted(move |_, window, cx| {
                 let requests = image_requests(interest_transcript.read(cx), window.scale_factor());
                 let cache = interest_cache.clone();
@@ -2138,7 +2173,7 @@ impl Render for AgentPanel {
                     });
                 });
             })
-            .when(show_header, |view| view.child(self.render_header(cx)))
+            .child(self.render_header(cx))
             .child(rows)
             .when(!self.approvals.is_empty(), |view| {
                 view.child(self.render_approvals(cx))
@@ -2869,6 +2904,107 @@ mod tests {
         assert_eq!(sessions, 1);
         assert_eq!(current, Some(before));
         window.update(|_, cx| panel.update(cx, |panel, cx| panel.stop(cx)));
+        runtime.block_on(harness.shutdown()).expect("shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn header_and_shortcut_start_empty_conversations(cx: &mut TestAppContext) {
+        let (environment, _directory) = panel_environment();
+        let PanelEnvironment {
+            runtime, harness, ..
+        } = environment;
+        let handle = harness.handle();
+        let (panel, window) = start_panel(cx, &handle);
+        wait_for_current_session(&runtime, window, &panel);
+        let first = current_session_file(window, &panel);
+
+        window.update(|window, cx| window.render_frame(cx));
+        let bounds = window
+            .debug_bounds("agent-new-chat")
+            .expect("the header New chat button");
+        window.simulate_click(bounds.center(), gpui_kit::Modifiers::default());
+        wait_until(&runtime, window, "a new chat from the header", |window| {
+            window.update(|_, cx| {
+                let panel = panel.read(cx);
+                !panel.opening
+                    && panel
+                        .session
+                        .as_ref()
+                        .is_some_and(|session| session.file() != &first)
+                    && matches!(panel.transcript.read(cx).rows(), [TranscriptRow::Welcome])
+            })
+        });
+        let second = current_session_file(window, &panel);
+
+        window.update(|window, cx| {
+            panel.update(cx, |panel, cx| {
+                panel
+                    .composer
+                    .update(cx, |composer, cx| composer.focus(window, cx));
+            });
+        });
+        let shortcut = if cfg!(target_os = "macos") {
+            "cmd-shift-n"
+        } else {
+            "ctrl-shift-n"
+        };
+        window.simulate_keystrokes(shortcut);
+        wait_until(&runtime, window, "a new chat from the shortcut", |window| {
+            window.update(|_, cx| {
+                let panel = panel.read(cx);
+                !panel.opening
+                    && panel
+                        .session
+                        .as_ref()
+                        .is_some_and(|session| session.file() != &second)
+                    && matches!(panel.transcript.read(cx).rows(), [TranscriptRow::Welcome])
+            })
+        });
+        runtime.block_on(harness.shutdown()).expect("shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn a_new_chat_leaves_a_running_conversation_running(cx: &mut TestAppContext) {
+        let (environment, directory) = panel_environment();
+        let PanelEnvironment {
+            runtime, harness, ..
+        } = environment;
+        let handle = harness.handle();
+        harness.install_text_provider(patch_approval_provider());
+        let (panel, window) = start_panel(cx, &handle);
+        let approval = wait_for_patch_approval(&runtime, window, &panel, &directory);
+        let running_file = current_session_file(window, &panel);
+
+        window.update(|window, cx| {
+            panel.update(cx, |panel, cx| panel.new_chat(window, cx));
+        });
+        wait_until(&runtime, window, "the new empty chat", |window| {
+            window.update(|_, cx| {
+                let panel = panel.read(cx);
+                !panel.opening
+                    && panel
+                        .session
+                        .as_ref()
+                        .is_some_and(|session| session.file() != &running_file)
+                    && matches!(panel.transcript.read(cx).rows(), [TranscriptRow::Welcome])
+            })
+        });
+        let sessions = runtime
+            .block_on(handle.list_agent_sessions())
+            .expect("listed sessions");
+        let running = sessions
+            .iter()
+            .find(|session| session.file == running_file)
+            .expect("the running session");
+        assert!(running.running, "the previous conversation keeps running");
+
+        window.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.answer(approval, app::ApprovalDecision::Deny, cx);
+            });
+        });
+        pump(&runtime);
+        window.run_until_parked();
         runtime.block_on(harness.shutdown()).expect("shutdown");
     }
 

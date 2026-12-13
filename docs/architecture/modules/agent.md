@@ -294,6 +294,7 @@ impl AgentRuntime {
     pub async fn open_session(&self, workspace: WorkspaceId, file: Option<SessionFile>) -> Result<SessionHandle, AgentError>;
     pub async fn create_session(&self, workspace: WorkspaceId) -> Result<SessionHandle, AgentError>;
     pub async fn fork_session(&self, source: &SessionHandle, entry_id: &str, point: ForkPoint) -> Result<ForkedSession, AgentError>;
+    pub async fn fork_session_at_end(&self, source: &SessionHandle) -> Result<ForkedSession, AgentError>;
     pub async fn list_sessions(&self, workspace: &WorkspaceId) -> Result<Vec<SessionSummary>, AgentError>;
     pub async fn send(&self, session: &SessionHandle, message: UserMessage, options: RunOptions) -> Result<SendOutcome, AgentError>;
     pub async fn stop(&self, run: &RunId) -> Result<(), AgentError>;

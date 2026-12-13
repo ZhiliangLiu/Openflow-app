@@ -29,6 +29,7 @@
 | `Cmd/Ctrl+Shift+S` | 展开 / 收起创意工作室抽屉 |
 | `Cmd/Ctrl+Shift+H` | 打开项目版本历史面板 |
 | `Cmd/Ctrl+Shift+R` | 打开项目回收站面板 |
+| `Cmd/Ctrl+Shift+N` | 在 AI 助手中新建对话并聚焦输入框 |
 | `Cmd/Ctrl+W` | 关闭当前工作区标签页 |
 | `Cmd/Ctrl+Shift+T` | 重新打开最近关闭的工作区标签页 |
 | `F2` | 重命名当前选中的文件或目录项 |

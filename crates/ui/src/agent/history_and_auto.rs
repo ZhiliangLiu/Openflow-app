@@ -14,7 +14,7 @@ use gpui_kit::*;
 use rust_i18n::t;
 use theme::{AppTheme, TypographyRole};
 
-use crate::agent::panel::AgentPanel;
+use crate::agent::panel::{AgentPanel, NewChat};
 use crate::design::dialog::{
     AppDialog, AppDialogWindowExt, DialogActions, DialogSize, DialogVariant,
 };
@@ -164,7 +164,12 @@ impl HistoryView {
         cx.notify();
     }
 
-    pub(crate) fn snapshot_seed(&mut self, current: Option<SessionFile>, cx: &mut Context<Self>) {
+    pub(crate) fn snapshot_seed(
+        &mut self,
+        current: Option<SessionFile>,
+        cx: &mut Context<Self>,
+    ) -> SessionFile {
+        let current = current.unwrap_or_default();
         let now = crate::snapshot::snapshot_now_millis() as i64;
         let day = 86_400_000;
         let summary = |file: Option<SessionFile>,
@@ -192,7 +197,7 @@ impl HistoryView {
         self.highlighted = None;
         self.sessions = vec![
             summary(
-                current,
+                Some(current.clone()),
                 "雨夜推门的三个分镜",
                 now - 4 * 60_000,
                 6,
@@ -211,6 +216,7 @@ impl HistoryView {
             summary(None, "开场镜头备选", now - 10 * day, 3, false, false),
         ];
         cx.notify();
+        current
     }
 
     pub(crate) fn set_search(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -320,6 +326,15 @@ impl HistoryView {
         };
         if let Err(error) = panel.update(cx, |panel, cx| panel.close_history(window, cx)) {
             logging::warn!(reason = ?error, "agent panel released before closing history");
+        }
+    }
+
+    fn new_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(panel) = self.panel.upgrade() else {
+            return;
+        };
+        if let Err(error) = panel.update(cx, |panel, cx| panel.new_chat(window, cx)) {
+            logging::warn!(reason = ?error, "agent panel released before starting a new chat");
         }
     }
 
@@ -746,6 +761,8 @@ impl Render for HistoryView {
             .min_h_0()
             .min_w_0()
             .bg(theme.colors.surface.sunken)
+            .key_context("AgentPanel")
+            .on_action(cx.listener(|view, _: &NewChat, window, cx| view.new_chat(window, cx)))
             .track_focus(&self.focus)
             .capture_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
                 if event.keystroke.key.as_str() == "escape" {
@@ -785,6 +802,14 @@ impl Render for HistoryView {
                     .child(
                         typography(div(), TypographyRole::PanelTitle, size, cx)
                             .child(SharedString::from(t!("agent.history").into_owned())),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        action_button("agent-history-new-chat", true, cx)
+                            .outline()
+                            .icon(Icon::new(concept(Concept::Add)))
+                            .label(t!("agent.new_chat"))
+                            .on_click(cx.listener(|view, _, window, cx| view.new_chat(window, cx))),
                     ),
             )
             .child(
@@ -905,7 +930,7 @@ fn group_for(modified_ms: i64, now_ms: i64) -> HistoryGroup {
     match days {
         i64::MIN..=0 => HistoryGroup::Today,
         1 => HistoryGroup::Yesterday,
-        2..=6 => HistoryGroup::LastSevenDays,
+        2..=7 => HistoryGroup::LastSevenDays,
         _ => HistoryGroup::Older,
     }
 }
@@ -942,6 +967,10 @@ mod tests {
         assert_eq!(group_for(now - 86_400_000, now), HistoryGroup::Yesterday);
         assert_eq!(
             group_for(now - 3 * 86_400_000, now),
+            HistoryGroup::LastSevenDays
+        );
+        assert_eq!(
+            group_for(now - 7 * 86_400_000, now),
             HistoryGroup::LastSevenDays
         );
         assert_eq!(group_for(now - 8 * 86_400_000, now), HistoryGroup::Older);
