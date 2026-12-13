@@ -22,8 +22,8 @@ use gpui_kit::{
     Focusable, GlobalElementId, Hsla, Image, ImageSource, InspectorElementId,
     InteractiveElement as _, IntoElement, KeyDownEvent, LayoutId, ListAlignment, ListState,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Point,
-    Rems, Render, Role, StatefulInteractiveElement as _, Styled as _, Subscription, Toggled,
-    Window, div, fill, list, point, px, size,
+    Rems, Render, Role, ScrollHandle, StatefulInteractiveElement as _, Styled as _, Subscription,
+    Toggled, Window, div, fill, list, point, px, size,
 };
 use theme::{AppTheme, ResolvedMode, ThemePreference, ThemeRegistry};
 
@@ -86,6 +86,8 @@ pub struct RichTextEditor {
     list_state: ListState,
     rendered: Rc<Vec<RenderedBlock>>,
     content_sized: bool,
+    caret_scroll: Option<ScrollHandle>,
+    caret_scroll_pending: bool,
     paragraph_gap: Option<Rems>,
     geometry: HashMap<u64, LeafGeometry>,
     dragging: bool,
@@ -263,6 +265,8 @@ impl RichTextEditor {
                 list_state,
                 rendered: Rc::new(rendered),
                 content_sized: false,
+                caret_scroll: None,
+                caret_scroll_pending: false,
                 paragraph_gap: None,
                 geometry: HashMap::new(),
                 dragging: false,
@@ -299,6 +303,10 @@ impl RichTextEditor {
         }
         self.content_sized = content_sized;
         cx.notify();
+    }
+
+    pub fn set_caret_scroll_handle(&mut self, handle: ScrollHandle) {
+        self.caret_scroll = Some(handle);
     }
 
     pub fn set_paragraph_gap(&mut self, gap: Rems, cx: &mut Context<Self>) {
@@ -1548,13 +1556,48 @@ impl RichTextEditor {
         sources
     }
 
-    fn scroll_to_caret(&self) {
+    fn scroll_to_caret(&mut self) {
         if let Some(index) = self
             .session
             .document()
             .index_of(self.session.selection().head.block)
         {
             self.list_state.scroll_to_reveal_item(index);
+        }
+        self.caret_scroll_pending = self.caret_scroll.is_some();
+    }
+
+    fn reveal_caret_in_scroll(&mut self, cx: &mut Context<Self>) {
+        if !self.caret_scroll_pending {
+            return;
+        }
+        let Some(handle) = self.caret_scroll.clone() else {
+            self.caret_scroll_pending = false;
+            return;
+        };
+        let Some(caret) = self.caret_rect() else {
+            return;
+        };
+        let viewport = handle.bounds();
+        if viewport.size.height <= Pixels::ZERO {
+            return;
+        }
+        self.caret_scroll_pending = false;
+        let offset = handle.offset();
+        let painted_top = caret.top() - viewport.top();
+        let painted_bottom = caret.bottom() - viewport.top();
+        let target = if painted_top < Pixels::ZERO {
+            offset.y - painted_top
+        } else if painted_bottom > viewport.size.height {
+            offset.y + viewport.size.height - painted_bottom
+        } else {
+            return;
+        };
+        let max_offset = handle.max_offset().y;
+        let target = point(offset.x, target.min(Pixels::ZERO).max(-max_offset));
+        if target != offset {
+            handle.set_offset(target);
+            cx.notify();
         }
     }
 
@@ -2596,6 +2639,7 @@ impl Element for EditorElement {
             editor.geometry = geometry;
             editor.update_caret_bounds(clip, cx);
             editor.update_tracked_reference_bounds(clip, cx);
+            editor.reveal_caret_in_scroll(cx);
         });
     }
 
