@@ -838,7 +838,11 @@ fn content_hash(entry: &SessionEntry) -> String {
         .map(|message| Value::Object(message.clone()))
         .unwrap_or(Value::Null);
     hasher.update(serde_json::to_vec(&value).unwrap_or_default());
-    format!("{:x}", hasher.finalize())
+    hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 const DEFAULT_SYSTEM_PROMPT: &str = r##"你是 Openflow 的 AI 创作搭档，帮助用户把故事、剧本、分镜与素材做成作品。与用户共用当前项目，通过本轮可用工具操作文档、画布及图片、视频、音频；也可以直接回答问题。

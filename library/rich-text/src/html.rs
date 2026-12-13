@@ -1,5 +1,5 @@
 use html5ever::tendril::TendrilSink;
-use html5ever::{ParseOpts, QualName, local_name, namespace_url, ns, parse_fragment};
+use html5ever::{ParseOpts, QualName, local_name, ns, parse_fragment};
 use markup5ever_rcdom::{Handle, NodeData, RcDom};
 
 use crate::contracts::EditError;
@@ -27,6 +27,7 @@ pub(crate) fn parse_fragment_nodes(raw: &str) -> Result<Vec<Handle>, EditError> 
         ParseOpts::default(),
         QualName::new(None, ns!(html), local_name!("body")),
         Vec::new(),
+        true,
     )
     .one(raw);
     let document = dom.document;
@@ -66,7 +67,7 @@ fn element_child(node: &Handle, tag: &str) -> Option<Handle> {
         .borrow()
         .iter()
         .find_map(|child| match &child.data {
-            NodeData::Element { name, .. } if name.local.as_ref() == tag => Some(child.clone()),
+            NodeData::Element { name, .. } if name.local.as_str() == tag => Some(child.clone()),
             _ => None,
         })
 }
@@ -83,10 +84,10 @@ fn block_from_node(node: &Handle) -> Option<BlockContent> {
         return None;
     };
     let attrs = attrs.borrow();
-    match name.local.as_ref() {
+    match name.local.as_str() {
         "p" => Some(BlockContent::Paragraph(paragraph_leaf(node, &attrs)?)),
         "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
-            let level = name.local.as_ref()[1..].parse::<u8>().ok()?;
+            let level = name.local.as_str()[1..].parse::<u8>().ok()?;
             Some(BlockContent::Heading {
                 level,
                 text: paragraph_leaf(node, &attrs)?,
@@ -142,7 +143,7 @@ fn block_or_paragraph(node: &Handle) -> Option<BlockContent> {
         return None;
     };
     if matches!(
-        name.local.as_ref(),
+        name.local.as_str(),
         "p" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "blockquote" | "ul" | "ol" | "pre" | "hr"
     ) {
         block_from_node(node)
@@ -160,7 +161,7 @@ fn list_from_element(
     let mut task_list = false;
     let mut start = 1;
     for attribute in attrs {
-        match attribute.name.local.as_ref() {
+        match attribute.name.local.as_str() {
             "data-type" if !ordered && attribute.value.as_ref() == "taskList" => task_list = true,
             "start" if ordered => start = attribute.value.as_ref().parse::<u32>().ok()?,
             _ => return None,
@@ -175,7 +176,7 @@ fn list_from_element(
         let NodeData::Element { name, attrs, .. } = &child.data else {
             return None;
         };
-        if name.local.as_ref() != "li" {
+        if name.local.as_str() != "li" {
             return None;
         }
         let attrs = attrs.borrow();
@@ -205,7 +206,7 @@ fn task_item(node: &Handle, attrs: &[html5ever::interface::Attribute]) -> Option
     let mut checked = None;
     let mut is_task = false;
     for attribute in attrs {
-        match attribute.name.local.as_ref() {
+        match attribute.name.local.as_str() {
             "data-type" if attribute.value.as_ref() == "taskItem" => is_task = true,
             "data-checked" => {
                 checked = Some(match attribute.value.as_ref() {
@@ -229,7 +230,7 @@ fn task_item(node: &Handle, attrs: &[html5ever::interface::Attribute]) -> Option
         let NodeData::Element { name, attrs, .. } = &child.data else {
             return None;
         };
-        match name.local.as_ref() {
+        match name.local.as_str() {
             "label" => {
                 if checked.is_none() {
                     checked = label_checked(&child)?;
@@ -259,13 +260,13 @@ fn label_checked(label: &Handle) -> Option<Option<bool>> {
         let NodeData::Element { name, attrs, .. } = &child.data else {
             return None;
         };
-        match name.local.as_ref() {
+        match name.local.as_str() {
             "input" => {
                 let attrs = attrs.borrow();
                 let mut kind = None;
                 let mut checked = false;
                 for attribute in attrs.iter() {
-                    match attribute.name.local.as_ref() {
+                    match attribute.name.local.as_str() {
                         "type" if attribute.value.as_ref() == "checkbox" => kind = Some(()),
                         "checked" => checked = true,
                         _ => return None,
@@ -320,12 +321,12 @@ fn code_block_from_element(
         let NodeData::Element { name, attrs, .. } = &child.data else {
             return None;
         };
-        if name.local.as_ref() != "code" || code.is_some() {
+        if name.local.as_str() != "code" || code.is_some() {
             return None;
         }
         let mut info = String::new();
         for attribute in attrs.borrow().iter() {
-            match attribute.name.local.as_ref() {
+            match attribute.name.local.as_str() {
                 "class" => {
                     let class = attribute.value.as_ref();
                     info = class.strip_prefix("language-")?.to_string();
@@ -374,7 +375,7 @@ fn append_inline(node: &Handle, leaf: &mut Leaf) -> Option<()> {
         NodeData::Comment { .. } => Some(()),
         NodeData::Element { name, attrs, .. } => {
             let attrs = attrs.borrow();
-            match name.local.as_ref() {
+            match name.local.as_str() {
                 "strong" | "b" => append_mark(node, leaf, &attrs, Mark::Bold),
                 "em" | "i" => append_mark(node, leaf, &attrs, Mark::Italic),
                 "s" | "del" | "strike" => append_mark(node, leaf, &attrs, Mark::Strike),
@@ -387,7 +388,7 @@ fn append_inline(node: &Handle, leaf: &mut Leaf) -> Option<()> {
                     let mut href = None;
                     let mut title = None;
                     for attribute in attrs.iter() {
-                        match attribute.name.local.as_ref() {
+                        match attribute.name.local.as_str() {
                             "href" => href = Some(attribute.value.to_string()),
                             "title" => title = Some(attribute.value.to_string()),
                             "target" | "rel" => {}
@@ -411,7 +412,7 @@ fn append_inline(node: &Handle, leaf: &mut Leaf) -> Option<()> {
                     let mut width = None;
                     let mut height = None;
                     for attribute in attrs.iter() {
-                        match attribute.name.local.as_ref() {
+                        match attribute.name.local.as_str() {
                             "src" => src = attribute.value.to_string(),
                             "alt" => alt = attribute.value.to_string(),
                             "title" => title = Some(attribute.value.to_string()),
@@ -478,13 +479,13 @@ fn has_element_children(node: &Handle) -> bool {
 fn attributes_allowed(attrs: &[html5ever::interface::Attribute], allowed: &[&str]) -> bool {
     attrs
         .iter()
-        .all(|attribute| allowed.contains(&attribute.name.local.as_ref()))
+        .all(|attribute| allowed.contains(&attribute.name.local.as_str()))
 }
 
 fn attributes_align(attrs: &[html5ever::interface::Attribute]) -> Option<Option<Align>> {
     let mut align = None;
     for attribute in attrs {
-        if attribute.name.local.as_ref() != "style" {
+        if attribute.name.local.as_str() != "style" {
             return None;
         }
         for declaration in attribute.value.as_ref().split(';') {

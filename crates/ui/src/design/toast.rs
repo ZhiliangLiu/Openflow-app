@@ -542,14 +542,14 @@ mod tests {
     }
 
     fn open_window(cx: &mut TestAppContext) -> (AnyWindowHandle, FocusHandle) {
-        cx.update(|cx| {
+        let opened = cx.update(|cx| {
             gpui_kit::init(cx);
             theme::install(
                 ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None),
                 cx,
             );
             ToastLayer::register(cx);
-            let (window, view) = gpui_kit::open_window(
+            gpui_kit::open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(Bounds::new(
                         Default::default(),
@@ -560,9 +560,13 @@ mod tests {
                 cx,
                 |_, cx| cx.new(|cx| Trigger(cx.focus_handle())),
             )
+        });
+        let (window, view) = cx
+            .foreground_executor
+            .block_on(opened)
             .expect("open toast test window");
-            (window, view.read(cx).0.clone())
-        })
+        let trigger = cx.update(|cx| view.read(cx).0.clone());
+        (window, trigger)
     }
 
     fn elapse(cx: &mut TestAppContext, duration: Duration) {

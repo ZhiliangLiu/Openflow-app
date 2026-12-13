@@ -25,7 +25,7 @@ use std::sync::Arc;
 
 use app::{App, AppConfig, LogConfig, StoragePaths};
 use cli::CliArgs;
-use gpui_kit::{AppContext, SharedString, TitlebarOptions, WindowOptions, px, size};
+use gpui_kit::{AppContext, SharedString, TaskExt as _, TitlebarOptions, WindowOptions, px, size};
 
 rust_i18n::i18n!("locales", fallback = "en");
 
@@ -133,7 +133,7 @@ pub fn run(args: CliArgs) -> ExitCode {
                 icon: assets::window_icon(),
                 ..WindowOptions::default()
             };
-            if gpui_kit::open_window(options, cx, move |window, cx| {
+            gpui_kit::open_window(options, cx, move |window, cx| {
                 cx.new(|cx| {
                     shell::root::AppShell::new(
                         app_state_for_shell,
@@ -146,10 +146,7 @@ pub fn run(args: CliArgs) -> ExitCode {
                     )
                 })
             })
-            .is_err()
-            {
-                logging::error!("failed to open main window");
-            }
+            .detach_and_log_err(cx);
         });
     match runtime.block_on(app.shutdown()) {
         Ok(_) => ExitCode::SUCCESS,

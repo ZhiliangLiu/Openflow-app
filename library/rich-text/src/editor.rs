@@ -2847,6 +2847,8 @@ fn kit_block(
         BlockContent::Opaque(opaque) => match parse_markdown(&opaque.raw, Arc::default()) {
             Ok(children) => BlockNode::Root {
                 children,
+                align: None,
+                indent: false,
                 span: None,
             },
             Err(_) => {
