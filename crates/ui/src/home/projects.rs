@@ -2410,9 +2410,8 @@ mod tests {
     use gpui_kit::component::{Icon, Root, WindowExt as _};
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
-        AnyElement, AppContext as _, Context, ElementId, IntoElement, Modifiers,
-        ParentElement as _, Render, ScrollStrategy, Styled as _, TestAppContext, Window, div,
-        point, px, size,
+        AnyElement, AppContext as _, Context, ElementId, IntoElement, ParentElement as _, Render,
+        ScrollStrategy, Styled as _, TestAppContext, Window, div, point, px, size,
     };
     use theme::{ThemePreference, ThemeRegistry};
 
@@ -2731,8 +2730,7 @@ mod tests {
         window.update(|window, cx| {
             window.draw(cx).clear(cx);
             assert!(!options.read(cx).move_to_trash);
-            let bounds = window.find("projects-delete-trash").bounds();
-            window.simulate_click(bounds.center(), Modifiers::default());
+            window.click("projects-delete-trash", cx);
         });
         window.run_until_parked();
         window.update(|window, cx| {

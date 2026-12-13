@@ -563,7 +563,7 @@ mod tests {
         });
         let (window, view) = cx
             .foreground_executor
-            .block_on(opened)
+            .block_test(opened)
             .expect("open toast test window");
         let trigger = cx.update(|cx| view.read(cx).0.clone());
         (window, trigger)

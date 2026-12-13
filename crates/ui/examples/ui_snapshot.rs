@@ -2517,7 +2517,7 @@ fn open_snapshot_window(
     });
     let (window_handle, shell) = cx
         .foreground_executor
-        .block_on(opened)
+        .block_test(opened)
         .map_err(|error| format!("failed to open snapshot window: {error}"))?;
     cx.update(|cx| {
         window_handle
@@ -2571,7 +2571,7 @@ fn open_gallery_window(
     });
     let (window_handle, view) = cx
         .foreground_executor
-        .block_on(opened)
+        .block_test(opened)
         .map_err(|error| format!("failed to open gallery window: {error}"))?;
     cx.update(|cx| {
         window_handle
