@@ -211,6 +211,10 @@ fn close_open_fence(preview: &str) -> String {
     let mut open: Option<(char, usize)> = None;
     for line in preview.lines() {
         let trimmed = line.trim_start_matches(' ');
+        let indent = line.len().saturating_sub(trimmed.len());
+        if indent >= 4 {
+            continue;
+        }
         let Some(marker) = fence_marker(trimmed) else {
             continue;
         };
