@@ -192,22 +192,45 @@ impl DirectoryTree {
         self.loading.remove(directory);
         match listing {
             DirectoryListing::Entries(entries) => {
+                let vanished = {
+                    let present = entries
+                        .iter()
+                        .filter(|entry| entry.is_directory)
+                        .map(|entry| entry.path.as_str())
+                        .collect::<HashSet<_>>();
+                    self.children
+                        .keys()
+                        .filter(|cached| {
+                            cached.as_str() != directory
+                                && directory_of(cached.as_str(), false) == directory
+                                && !present.contains(cached.as_str())
+                        })
+                        .cloned()
+                        .collect::<Vec<_>>()
+                };
+                for cached in vanished {
+                    self.prune_directory(&cached);
+                }
                 self.children.insert(directory.to_owned(), entries);
             }
-            DirectoryListing::Missing => {
-                self.children.remove(directory);
-                self.expanded.remove(directory);
-                if self
-                    .selected
-                    .as_deref()
-                    .is_some_and(|selected| is_under(selected, directory))
-                {
-                    self.selected = None;
-                }
-            }
+            DirectoryListing::Missing => self.prune_directory(directory),
             DirectoryListing::Failed => {}
         }
         LoadOutcome::Applied
+    }
+
+    fn prune_directory(&mut self, directory: &str) {
+        self.children
+            .retain(|cached, _| !is_under(cached, directory));
+        self.expanded
+            .retain(|expanded| !is_under(expanded, directory));
+        if self
+            .selected
+            .as_deref()
+            .is_some_and(|selected| is_under(selected, directory))
+        {
+            self.selected = None;
+        }
     }
 
     fn refreshing(&self) -> bool {
@@ -1214,9 +1237,9 @@ impl LeftSidebarPanel {
         let new_file_label = t!("file_tree.action.new_file");
         let new_folder_label = t!("file_tree.action.new_folder");
         let refresh_label = if refreshing {
-            t!("file_tree.action.refreshing").into_owned()
+            t!("file_tree.action.refreshing")
         } else {
-            t!("file_tree.action.refresh").into_owned()
+            t!("file_tree.action.refresh")
         };
         let theme = cx.global::<AppTheme>().clone();
         v_flex()
@@ -1943,7 +1966,8 @@ fn replace_path_prefix(path: &str, from: &str, to: &str) -> String {
 }
 
 fn is_under(path: &str, ancestor: &str) -> bool {
-    path == ancestor
+    ancestor.is_empty()
+        || path == ancestor
         || path
             .strip_prefix(ancestor)
             .is_some_and(|rest| rest.starts_with('/'))
@@ -2091,11 +2115,7 @@ mod tests {
     fn refresh_prunes_directories_that_no_longer_exist() {
         let mut tree = DirectoryTree::default();
         let generation = tree.begin_load("", false).expect("root load");
-        tree.finish_load(
-            "",
-            generation,
-            listing(&[("folder", true), ("keep.md", false)]),
-        );
+        tree.finish_load("", generation, listing(&[("folder", true), ("keep.md", false)]));
         tree.expanded.insert("folder".to_owned());
         tree.selected = Some("folder/gone.md".to_owned());
         let generation = tree.begin_load("folder", false).expect("folder load");
@@ -2111,6 +2131,58 @@ mod tests {
         assert!(!tree.expanded.contains("folder"));
         assert!(!tree.children.contains_key("folder"));
         assert_eq!(tree.selected, None);
+    }
+
+    #[test]
+    fn replacing_a_listing_prunes_cached_children_that_disappeared() {
+        let mut tree = DirectoryTree::default();
+        let generation = tree.begin_load("", false).expect("root load");
+        tree.finish_load("", generation, listing(&[("gone", true), ("keep", true)]));
+        let generation = tree.begin_load("gone", false).expect("gone load");
+        tree.finish_load("gone", generation, listing(&[("gone/file.md", false)]));
+        let generation = tree.begin_load("gone/nested", false).expect("nested load");
+        tree.finish_load(
+            "gone/nested",
+            generation,
+            listing(&[("gone/nested/deep.md", false)]),
+        );
+        let generation = tree.begin_load("keep", false).expect("keep load");
+        tree.finish_load("keep", generation, listing(&[("keep/file.md", false)]));
+        tree.expanded.insert("gone".to_owned());
+        tree.expanded.insert("gone/nested".to_owned());
+        tree.selected = Some("gone/nested/deep.md".to_owned());
+
+        let generation = tree.begin_load("", true).expect("root reload");
+        tree.finish_load("", generation, listing(&[("keep", true)]));
+
+        assert!(!tree.children.contains_key("gone"));
+        assert!(!tree.children.contains_key("gone/nested"));
+        assert!(tree.children.contains_key("keep"));
+        assert!(tree.expanded.is_empty());
+        assert_eq!(tree.selected, None);
+        assert!(tree.visible_rows("deep", false).is_empty());
+    }
+
+    #[test]
+    fn missing_root_prunes_every_cached_directory_and_selection() {
+        let mut tree = DirectoryTree::default();
+        let generation = tree.begin_load("", false).expect("root load");
+        tree.finish_load("", generation, listing(&[("folder", true), ("keep.md", false)]));
+        tree.expanded.insert("folder".to_owned());
+        let generation = tree.begin_load("folder", false).expect("folder load");
+        tree.finish_load("folder", generation, listing(&[("folder/file.md", false)]));
+        tree.selected = Some("folder/file.md".to_owned());
+
+        let generation = tree.begin_load("", true).expect("root reload");
+        assert_eq!(
+            tree.finish_load("", generation, DirectoryListing::Missing),
+            LoadOutcome::Applied
+        );
+
+        assert!(tree.children.is_empty());
+        assert!(tree.expanded.is_empty());
+        assert_eq!(tree.selected, None);
+        assert!(tree.visible_rows("file", false).is_empty());
     }
 
     #[test]
