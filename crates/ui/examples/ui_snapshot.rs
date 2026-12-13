@@ -1396,14 +1396,7 @@ fn media_fixture_selected(options: &SnapshotOptions) -> bool {
     })
 }
 
-async fn seed_sample_media_settings(
-    harness: &TestAppHarness,
-    handle: &AppHandle,
-) -> Result<(), String> {
-    let installed = harness
-        .install_plugin_fixture("example.media")
-        .await
-        .map_err(|error| format!("failed to install example.media: {error:?}"))?;
+async fn seed_sample_media_settings(handle: &AppHandle) -> Result<(), String> {
     let settings = handle
         .media_provider_settings()
         .await
@@ -1417,7 +1410,7 @@ async fn seed_sample_media_settings(
     let Some(sample_values) = sample_values.as_object().cloned() else {
         return Err("invalid sample media settings".to_owned());
     };
-    let settings = handle
+    handle
         .apply_media_provider_settings(
             settings.revision().clone(),
             MediaProviderChange::Configure {
@@ -1428,6 +1421,27 @@ async fn seed_sample_media_settings(
         )
         .await
         .map_err(|error| format!("failed to configure the sample media provider: {error:?}"))?;
+    Ok(())
+}
+
+fn media_plugin_source_selected(options: &SnapshotOptions) -> bool {
+    options.routes.iter().any(|route| {
+        route.slug == "settings-media-models" || route.fixture == FixtureState::MediaAddProvider
+    })
+}
+
+async fn seed_sample_plugin_media_source(
+    harness: &TestAppHarness,
+    handle: &AppHandle,
+) -> Result<(), String> {
+    let installed = harness
+        .install_plugin_fixture("example.media")
+        .await
+        .map_err(|error| format!("failed to install example.media: {error:?}"))?;
+    let settings = handle
+        .media_provider_settings()
+        .await
+        .map_err(|error| format!("media provider settings unavailable: {error:?}"))?;
     let choices = handle
         .plugin_media_provider_choices()
         .await
@@ -3214,8 +3228,13 @@ fn run_snapshot(options: SnapshotOptions) -> Result<(), String> {
     }
     if media_fixture_selected(&options) {
         runtime
-            .block_on(seed_sample_media_settings(&harness, &handle))
+            .block_on(seed_sample_media_settings(&handle))
             .map_err(|error| format!("failed to seed sample media settings: {error}"))?;
+    }
+    if media_plugin_source_selected(&options) {
+        runtime
+            .block_on(seed_sample_plugin_media_source(&harness, &handle))
+            .map_err(|error| format!("failed to seed the sample plugin media source: {error}"))?;
     }
     let project_directory = harness.data_directory().join(SAMPLE_PROJECT_DIRECTORY);
     std::fs::create_dir_all(&project_directory).map_err(|error| {
