@@ -5525,7 +5525,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn clicking_a_card_opens_the_inspector_and_image_activation_previews_in_a_dialog(
+    fn clicking_a_reference_card_opens_the_inspector_and_image_activation_previews_in_a_dialog(
         cx: &mut TestAppContext,
     ) {
         let runtime = tokio::runtime::Builder::new_current_thread()
