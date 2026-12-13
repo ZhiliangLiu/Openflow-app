@@ -58,7 +58,7 @@ As soon as any stubbed or restricted feature ships, remove the limitation note a
 
 Every screenshot is listed once in [screenshots.toml](screenshots.toml) and rendered headlessly by `ui_snapshot` through `scripts/user-guide-screenshots.py`; [SCREENSHOT_CHECKLIST.md](SCREENSHOT_CHECKLIST.md) describes the fields and the workflow. Never keep a second list of screenshots anywhere else.
 
-- After a UI change, run `python3 scripts/user-guide-screenshots.py` (or `--only <id>,<id>`) once the final build/test pass is green, then review the changed PNGs.
+- After a UI change, run `python3 scripts/user-guide-screenshots.py` (or `--only <id>,<id>`) once the final build succeeds, then review the changed PNGs.
 - Before committing any change under `docs/user-guide/`, run `python3 scripts/user-guide-screenshots.py --check`; it needs no build and must pass.
 - To add a screenshot, add a `[[screenshot]]` entry, link it from the same chapter in both `en/` and `zh-CN/` with identical `<id>` values, and generate it with `--only <id>`. Screenshots that `ui_snapshot` cannot reach get a new route or overlay in `crates/ui/examples/ui_snapshot.rs`; hand-captured PNGs are not committed.
 

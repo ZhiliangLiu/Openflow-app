@@ -12,4 +12,5 @@ This directory holds the product user guide, crate architecture contracts, deskt
 | Proposals & RFCs | [Proposals Index](proposals/README.md) | Active architecture and feature proposals, including the plugin system and custom media providers |
 | Plugin Authoring | [Plugin Authoring Guide](plugins/authoring.md) | Manifest, WIT, declarative UI, packaging, install and upgrade rules for third-party plugin authors, with standalone examples under `examples/plugins/` |
 | TS-to-Rust Migration & Execution | [Migration Plan](migration/MIGRATION_PLAN.md) | Rewrite scope, dependency selection, compatibility rules, [work orders](migration/tasks/README.md), [design work plan](migration/design-work-plan.md), [design snapshot gallery](migration/design-snapshot-gallery.md), and migration rules in [migration/AGENTS.md](migration/AGENTS.md) |
+| Development Build Cache | [Build Cache](development/build-cache.md) | sccache defaults, cache location and size, overrides, and statistics for builds started through `scripts/build.sh` |
 | Documentation Rules | [docs/AGENTS.md](AGENTS.md) | Repository-wide standards for writing and maintaining documentation under `docs/` |

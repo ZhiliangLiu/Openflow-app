@@ -27,7 +27,7 @@ Write for all three. Anything left to "judgment" is a documentation defect.
 4. **Final file tree**: one line per file, stating what it is responsible for.
 5. **Data flow or architecture sketch**: so the implementer sees how the pieces connect before writing any of them.
 6. **Tasks**: numbered, each with the fields below.
-7. **Final acceptance**: exact commands, expected output, and the dependency graph check (`cargo metadata`).
+7. **Final acceptance**: the commands from the completion conditions, expected output, and the dependency graph rules above.
 8. **Open questions** (optional): only undecided design questions; omit when there are none. Work orders do not record defects; known gaps go into `issues/` uniformly, and an issue's "Related" links back to this work order and the module specification.
 
 ## Required fields for each task
@@ -42,7 +42,7 @@ Each task is self-contained and states these fields; only the **code sketch** is
 * **Code sketch (optional)**: when a signature or data shape is better shown than described, give a short, comment-free fragment. The complete implementation is written and verified in the implementation phase; complete files or functions are not required. Any fragment follows the repository rules, including the absence of any comments.
 * **Cautions and traps**: where a weaker model may go wrong here (API quirks, ordering requirements, panics, blocking calls, lock order, encoding, platform differences), and what to do instead.
 * **Tests**: which tests to add or run, in which file, what each asserts, and which fixture it uses. Name a test after the scenario it protects.
-* **Completion conditions**: commands with expected results (for example "`cargo test -p logging database` reports 15 passed"). A task without a runnable check is not finished.
+* **Completion conditions**: commands with expected results (for example "`./scripts/build.sh` succeeds"). A task without a runnable check is not finished.
 
 ## Interfaces and contracts
 
