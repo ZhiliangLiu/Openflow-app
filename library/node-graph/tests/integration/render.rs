@@ -170,7 +170,7 @@ fn provisional_node_measures_once_when_full_detail_is_required(cx: &mut TestAppC
             .update(cx, |graph, _| graph.replace(nodes, Vec::new()));
         cx.notify();
     });
-    cx.run_until_parked();
+    frame(cx);
     host.read_with(cx, |host, _| {
         let simplified = host
             .levels
