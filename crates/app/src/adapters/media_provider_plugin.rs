@@ -3620,10 +3620,14 @@ mod app_tests {
             .await
             .expect("plugin");
         let before_disable = handle.media_snapshot().await.expect("snapshot");
+        let generation = handle
+            .plugin_inventory()
+            .expect("inventory")
+            .generation();
         handle
             .set_plugin_enabled(crate::PluginEnableRequest::new(
                 installed.plugin().clone(),
-                installed.generation(),
+                generation,
                 false,
             ))
             .await
