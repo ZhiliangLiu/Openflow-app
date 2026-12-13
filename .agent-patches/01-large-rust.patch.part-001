@@ -1,0 +1,1027 @@
+diff --git a/crates/app/src/contracts.rs b/crates/app/src/contracts.rs
+index 964c9f9..c9a1997 100644
+--- a/crates/app/src/contracts.rs
++++ b/crates/app/src/contracts.rs
+@@ -1054,6 +1054,17 @@ impl PendingApproval {
+     pub fn session(&self) -> Option<&SessionHandle> {
+         self.session.as_ref()
+     }
++
++    #[doc(hidden)]
++    pub fn for_snapshot(id: ApprovalId, request: ApprovalRequest) -> Self {
++        Self {
++            id,
++            project: None,
++            task: None,
++            session: None,
++            request,
++        }
++    }
+ }
+ 
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+diff --git a/crates/ui/examples/ui_snapshot.rs b/crates/ui/examples/ui_snapshot.rs
+index 46113be..3862b60 100644
+--- a/crates/ui/examples/ui_snapshot.rs
++++ b/crates/ui/examples/ui_snapshot.rs
+@@ -404,11 +404,23 @@ enum FixtureState {
+     SemanticGeneration,
+     AssistantPanel,
+     AssistantHistory,
++    AssistantThinkingTools,
++    AssistantApprovalQuestion,
+     TemplatesPreview,
++    WorkspaceSplitView,
++    WorkspaceSearch,
++    WorkspaceLeftAssets,
++    DocumentSourceMode,
++    DocumentPreviewMode,
++    SkillsTab,
+     CreativeStudioRoughCut,
+     CreativeStudioLightbox,
+     CreativeStudioMatrixShoot,
+     CreativeStudioAudioFirst,
++    CreativeStudioContactSheet,
++    CreativeStudioStaleness,
++    CreativeStudioRecipes,
++    CreativeStudioScriptSync,
+     PoseStudioInspector,
+     PluginsInstalled,
+     MediaAddProvider,
+@@ -445,15 +457,33 @@ fn is_semantic_fixture(fixture: FixtureState) -> bool {
+     )
+ }
+ 
++fn is_reference_fixture(fixture: FixtureState) -> bool {
++    fixture == FixtureState::ReferenceDocument
++}
++
+ fn workspace_fixture(fixture: FixtureState) -> Option<SnapshotFixture> {
+     match fixture {
+         FixtureState::AssistantPanel => Some(SnapshotFixture::AssistantPanel),
+         FixtureState::AssistantHistory => Some(SnapshotFixture::AssistantHistory),
++        FixtureState::AssistantThinkingTools => Some(SnapshotFixture::AssistantThinkingTools),
++        FixtureState::AssistantApprovalQuestion => Some(SnapshotFixture::AssistantApprovalQuestion),
+         FixtureState::TemplatesPreview => Some(SnapshotFixture::TemplatesPreview),
++        FixtureState::WorkspaceSplitView => Some(SnapshotFixture::WorkspaceSplitView),
++        FixtureState::WorkspaceSearch => Some(SnapshotFixture::WorkspaceSearch),
++        FixtureState::WorkspaceLeftAssets => Some(SnapshotFixture::WorkspaceLeftAssets),
++        FixtureState::DocumentSourceMode => Some(SnapshotFixture::DocumentSourceMode),
++        FixtureState::DocumentPreviewMode => Some(SnapshotFixture::DocumentPreviewMode),
++        FixtureState::SkillsTab => Some(SnapshotFixture::SkillsTab),
+         FixtureState::CreativeStudioRoughCut => Some(SnapshotFixture::CreativeStudioRoughCut),
+         FixtureState::CreativeStudioLightbox => Some(SnapshotFixture::CreativeStudioLightbox),
+         FixtureState::CreativeStudioMatrixShoot => Some(SnapshotFixture::CreativeStudioMatrixShoot),
+         FixtureState::CreativeStudioAudioFirst => Some(SnapshotFixture::CreativeStudioAudioFirst),
++        FixtureState::CreativeStudioContactSheet => {
++            Some(SnapshotFixture::CreativeStudioContactSheet)
++        }
++        FixtureState::CreativeStudioStaleness => Some(SnapshotFixture::CreativeStudioStaleness),
++        FixtureState::CreativeStudioRecipes => Some(SnapshotFixture::CreativeStudioRecipes),
++        FixtureState::CreativeStudioScriptSync => Some(SnapshotFixture::CreativeStudioScriptSync),
+         FixtureState::PoseStudioInspector => Some(SnapshotFixture::PoseStudioInspector),
+         FixtureState::Plain
+         | FixtureState::DeveloperUnlocked
+@@ -743,6 +773,62 @@ const SEMANTIC_ROUTE_SPECS: &[RouteSpec] = &[
+         fixture: FixtureState::AssistantHistory,
+         window_height: None,
+     },
++    RouteSpec {
++        route: Route::Workspace,
++        slug: "assistant-thinking-tools",
++        aliases: &[],
++        fixture: FixtureState::AssistantThinkingTools,
++        window_height: Some(1150),
++    },
++    RouteSpec {
++        route: Route::Workspace,
++        slug: "assistant-approval-question",
++        aliases: &[],
++        fixture: FixtureState::AssistantApprovalQuestion,
++        window_height: None,
++    },
++    RouteSpec {
++        route: Route::Workspace,
++        slug: "workspace-split-view",
++        aliases: &[],
++        fixture: FixtureState::WorkspaceSplitView,
++        window_height: None,
++    },
++    RouteSpec {
++        route: Route::Workspace,
++        slug: "workspace-search",
++        aliases: &[],
++        fixture: FixtureState::WorkspaceSearch,
++        window_height: None,
++    },
++    RouteSpec {
++        route: Route::Workspace,
++        slug: "workspace-left-assets",
++        aliases: &[],
++        fixture: FixtureState::WorkspaceLeftAssets,
++        window_height: None,
++    },
++    RouteSpec {
++        route: Route::Workspace,
++        slug: "document-source-mode",
++        aliases: &[],
++        fixture: FixtureState::DocumentSourceMode,
++        window_height: None,
++    },
++    RouteSpec {
++        route: Route::Workspace,
++        slug: "document-preview-mode",
++        aliases: &[],
++        fixture: FixtureState::DocumentPreviewMode,
++        window_height: None,
++    },
++    RouteSpec {
++        route: Route::Workspace,
++        slug: "skills-tab",
++        aliases: &[],
++        fixture: FixtureState::SkillsTab,
++        window_height: None,
++    },
+     RouteSpec {
+         route: Route::Workspace,
+         slug: "templates-tab-preview",
+@@ -778,6 +864,34 @@ const SEMANTIC_ROUTE_SPECS: &[RouteSpec] = &[
+         fixture: FixtureState::CreativeStudioAudioFirst,
+         window_height: None,
+     },
++    RouteSpec {
++        route: Route::Workspace,
++        slug: "creative-studio-contact-sheet",
++        aliases: &[],
++        fixture: FixtureState::CreativeStudioContactSheet,
++        window_height: None,
++    },
++    RouteSpec {
++        route: Route::Workspace,
++        slug: "creative-studio-staleness",
++        aliases: &[],
++        fixture: FixtureState::CreativeStudioStaleness,
++        window_height: None,
++    },
++    RouteSpec {
++        route: Route::Workspace,
++        slug: "creative-studio-recipes",
++        aliases: &[],
++        fixture: FixtureState::CreativeStudioRecipes,
++        window_height: None,
++    },
++    RouteSpec {
++        route: Route::Workspace,
++        slug: "creative-studio-script-sync",
++        aliases: &[],
++        fixture: FixtureState::CreativeStudioScriptSync,
++        window_height: None,
++    },
+     RouteSpec {
+         route: Route::Workspace,
+         slug: "pose-studio-inspector",
+@@ -1300,6 +1414,13 @@ async fn prepare_semantic_sample(handle: &AppHandle, directory: &Path) -> Result
+             None,
+         )
+         .await?;
++    handle
++        .write_project_file(
++            &WorkspacePath::parse(REFERENCE_DOCUMENT_FILE)?,
++            REFERENCE_DOCUMENT_CONTENT,
++            None,
++        )
++        .await?;
+     std::fs::create_dir_all(directory.join("media/imports")).map_err(|error| {
+         AppError::builder(app::ErrorCode::from_static("app.io"))
+             .source(error)
+@@ -2034,7 +2155,7 @@ fn capture_route(
+     spec: RouteSpec,
+     cx: &mut HeadlessAppContext,
+ ) -> Result<(), String> {
+-    let reference = spec.fixture == FixtureState::ReferenceDocument;
++    let reference = is_reference_fixture(spec.fixture);
+     let home_activity = spec.fixture == FixtureState::HomeActivity;
+     let autosave = cx.update(|cx| environment.preferences.read(cx).autosave());
+     if home_activity {
+@@ -2278,11 +2399,23 @@ fn capture_route_inner(
+                     | FixtureState::ReferenceDocument
+                     | FixtureState::AssistantPanel
+                     | FixtureState::AssistantHistory
++                    | FixtureState::AssistantThinkingTools
++                    | FixtureState::AssistantApprovalQuestion
+                     | FixtureState::TemplatesPreview
++                    | FixtureState::WorkspaceSplitView
++                    | FixtureState::WorkspaceSearch
++                    | FixtureState::WorkspaceLeftAssets
++                    | FixtureState::DocumentSourceMode
++                    | FixtureState::DocumentPreviewMode
++                    | FixtureState::SkillsTab
+                     | FixtureState::CreativeStudioRoughCut
+                     | FixtureState::CreativeStudioLightbox
+                     | FixtureState::CreativeStudioMatrixShoot
+                     | FixtureState::CreativeStudioAudioFirst
++                    | FixtureState::CreativeStudioContactSheet
++                    | FixtureState::CreativeStudioStaleness
++                    | FixtureState::CreativeStudioRecipes
++                    | FixtureState::CreativeStudioScriptSync
+                     | FixtureState::PoseStudioInspector
+                     | FixtureState::MediaAddProvider => {}
+                 }
+@@ -2716,7 +2849,7 @@ fn captures_in_panel_window(overlay: SnapshotOverlay) -> bool {
+ }
+ 
+ fn is_deferred_route(spec: RouteSpec) -> bool {
+-    spec.fixture == FixtureState::ReferenceDocument
++    is_reference_fixture(spec.fixture)
+ }
+ 
+ fn open_snapshot_window(
+diff --git a/crates/ui/src/agent/panel.rs b/crates/ui/src/agent/panel.rs
+index 1c6d3ad..50f0bf5 100644
+--- a/crates/ui/src/agent/panel.rs
++++ b/crates/ui/src/agent/panel.rs
+@@ -987,6 +987,8 @@ impl AgentPanel {
+         window: &mut Window,
+         cx: &mut Context<Self>,
+     ) {
++        self.history_open = false;
++        self.approvals.clear();
+         let semantic = self.app_state.read(cx).semantic_snapshot().cloned();
+         let default_label = semantic
+             .as_ref()
+@@ -1017,6 +1019,120 @@ impl AgentPanel {
+         cx.notify();
+     }
+ 
++    pub(crate) fn snapshot_seed_thinking_and_tools(
++        &mut self,
++        window: &mut Window,
++        cx: &mut Context<Self>,
++    ) {
++        self.history_open = false;
++        self.approvals.clear();
++        let semantic = self.app_state.read(cx).semantic_snapshot().cloned();
++        let default_label = semantic
++            .as_ref()
++            .and_then(|snapshot| reference_display_name(snapshot.core(), "@{linxiao}"))
++            .unwrap_or_else(|| "linxiao".to_owned());
++        self.transcript.update(cx, |transcript, cx| {
++            transcript.set_semantic_snapshot(semantic.clone(), cx);
++            transcript.snapshot_show_thinking_and_tools(cx);
++        });
++        self.composer.update(cx, |composer, cx| {
++            composer.set_semantic_snapshot(semantic, cx);
++            composer.set_value("", window, cx);
++            composer.seed_default_mention("@{linxiao}", default_label, cx);
++            composer.set_context_usage(
++                Some(ContextUsage {
++                    tokens: 24_680,
++                    context_window: 200_000,
++                    percent: 12.34,
++                }),
++                cx,
++            );
++            composer.set_running(false, cx);
++        });
++        cx.notify();
++    }
++
++    pub(crate) fn snapshot_seed_approval_and_question(
++        &mut self,
++        window: &mut Window,
++        cx: &mut Context<Self>,
++    ) {
++        let zh = rust_i18n::locale().starts_with("zh");
++        self.history_open = false;
++        let semantic = self.app_state.read(cx).semantic_snapshot().cloned();
++        let default_label = semantic
++            .as_ref()
++            .and_then(|snapshot| reference_display_name(snapshot.core(), "@{linxiao}"))
++            .unwrap_or_else(|| "linxiao".to_owned());
++        self.transcript.update(cx, |transcript, cx| {
++            transcript.set_semantic_snapshot(semantic.clone(), cx);
++            transcript.snapshot_show_approval_and_question(cx);
++        });
++        let patch_approval = app::PatchApproval::new(
++            "snapshot-call-patch",
++            vec![
++                app::PatchFileView {
++                    path: "nodes/shot.xml".to_owned(),
++                    additions: 12,
++                    deletions: 3,
++                },
++                app::PatchFileView {
++                    path: "docs/script.md".to_owned(),
++                    additions: 8,
++                    deletions: 2,
++                },
++            ],
++        )
++        .with_reason(if zh {
++            "更新雨夜分镜提示词并同步脚本文本"
++        } else {
++            "Update rainy night shot prompt and sync script text"
++        });
++        let command_approval = app::CommandApproval::new(
++            "snapshot-call-cmd",
++            vec![
++                "openflow-export".to_owned(),
++                "--check".to_owned(),
++                "nodes/shot.xml".to_owned(),
++            ],
++            "openflow-semantic-sample",
++        )
++        .with_reason(if zh {
++            "执行镜头导出完整性校验"
++        } else {
++            "Run shot export integrity check"
++        });
++        self.approvals = vec![
++            app::PendingApproval::for_snapshot(
++                app::ApprovalId::from_host("snapshot-approval-patch"),
++                app::ApprovalRequest::AgentPatch {
++                    approval: patch_approval,
++                },
++            ),
++            app::PendingApproval::for_snapshot(
++                app::ApprovalId::from_host("snapshot-approval-cmd"),
++                app::ApprovalRequest::AgentCommand {
++                    approval: command_approval,
++                },
++            ),
++        ];
++        self.composer.update(cx, |composer, cx| {
++            composer.set_semantic_snapshot(semantic, cx);
++            composer.set_value("", window, cx);
++            composer.seed_default_mention("@{linxiao}", default_label, cx);
++            composer.set_context_usage(
++                Some(ContextUsage {
++                    tokens: 21_400,
++                    context_window: 200_000,
++                    percent: 10.7,
++                }),
++                cx,
++            );
++            composer.set_running(true, cx);
++        });
++        cx.notify();
++    }
++
+     pub(crate) fn snapshot_conversation_ready(&self, cx: &App) -> bool {
+         self.transcript.read(cx).rows().len() > 1
+     }
+diff --git a/crates/ui/src/agent/transcript.rs b/crates/ui/src/agent/transcript.rs
+index 899b4d2..6e0a7f6 100644
+--- a/crates/ui/src/agent/transcript.rs
++++ b/crates/ui/src/agent/transcript.rs
+@@ -843,6 +843,239 @@ impl TranscriptModel {
+         self.install_prepared(prepared, generation, cx);
+     }
+ 
++    pub(crate) fn snapshot_show_thinking_and_tools(&mut self, cx: &mut Context<Self>) {
++        let zh = rust_i18n::locale().starts_with("zh");
++        self.load_generation = self.load_generation.saturating_add(1);
++        let generation = self.load_generation;
++        self.deferred_rows.clear();
++        self.expanded_tools.clear();
++        self.reply_diagnostics.clear();
++        self.reset_streaming_state();
++        self.session_name = Some(SharedString::from(if zh {
++            "雨夜分镜与工具调用"
++        } else {
++            "Rainy Night Storyboard & Tools"
++        }));
++        let user_text = if zh {
++            "检查 @{linxiao} 和 @{inn} 的设定，更新 `nodes/shot.xml` 并验证镜头连贯性。"
++        } else {
++            "Inspect @{linxiao} and @{inn}, update `nodes/shot.xml`, and verify shot continuity."
++        };
++        let thinking_text = if zh {
++            "1. 先读取 `entities/linxiao.xml` 确认主角外貌约束（左眉尾浅疤、青色布衣）。
++2. 对照 `nodes/shot.xml` 中的提示词与输入绑定，补全雨夜灯笼侧光细节。
++3. 派发连贯性子代理复核分镜节奏并输出验证结果。"
++        } else {
++            "1. Read `entities/linxiao.xml` to confirm character continuity traits (left eyebrow scar, cyan linen robe).
++2. Compare `nodes/shot.xml` prompt and input bindings, adding rainy lantern sidelight details.
++3. Dispatch a continuity sub-agent to verify shot pacing and report checks."
++        };
++        let tool_result = if zh {
++            r#"{"id":"linxiao","kind":"character","variant":"default","traits":["左眉尾浅疤","青色布衣","黑发微乱"]}"#
++        } else {
++            r#"{"id":"linxiao","kind":"character","variant":"default","traits":["left eyebrow scar","cyan linen robe","windswept dark hair"]}"#
++        };
++        let assistant_text = if zh {
++            "已完成设定核对与提示词补全。`nodes/shot.xml` 已引用 @{linxiao} 与 @{inn}，连贯性检查全部通过。"
++        } else {
++            "Completed entity verification and prompt refinement. `nodes/shot.xml` references @{linxiao} and @{inn}, and continuity checks passed."
++        };
++        let view = UserMessageView {
++            id: "snapshot-think-user".to_owned(),
++            queue_id: None,
++            content: user_text.to_owned(),
++            attachments: Vec::new(),
++            mentions: Vec::new(),
++            delivery: None,
++            automation: None,
++        };
++        let prepared = vec![
++            PreparedRow {
++                entry_id: SharedString::from("snapshot-think-user"),
++                chunk_ix: 0,
++                content: PreparedContent::User {
++                    view,
++                    from_automation: false,
++                },
++            },
++            PreparedRow {
++                entry_id: SharedString::from("snapshot-think-1"),
++                chunk_ix: 0,
++                content: PreparedContent::Thinking(thinking_text.to_owned()),
++            },
++            PreparedRow {
++                entry_id: SharedString::from("snapshot-tool-row-1"),
++                chunk_ix: 0,
++                content: PreparedContent::Tool(app::ToolCallView {
++                    id: "snapshot-tool-1".to_owned(),
++                    name: "read_file".to_owned(),
++                    arguments: serde_json::json!({
++                        "path": "entities/linxiao.xml"
++                    }),
++                    status: app::ToolStatus::Success,
++                    result: Some(tool_result.to_owned()),
++                    question: None,
++                }),
++            },
++            PreparedRow {
++                entry_id: SharedString::from("snapshot-think-reply"),
++                chunk_ix: 0,
++                content: PreparedContent::Text(assistant_text.to_owned()),
++            },
++        ];
++        self.install_prepared(prepared, generation, cx);
++        let mut checklist = app::Checklist::default();
++        checklist.explanation = Some(if zh {
++            "雨夜推门分镜核查计划".to_owned()
++        } else {
++            "Rainy night shot verification plan".to_owned()
++        });
++        checklist.items = vec![
++            app::ChecklistItem::new(
++                if zh {
++                    "读取角色与场景设定"
++                } else {
++                    "Read character and location definitions"
++                },
++                app::ChecklistStatus::Completed,
++            ),
++            app::ChecklistItem::new(
++                if zh {
++                    "校对 nodes/shot.xml 提示词绑定"
++                } else {
++                    "Verify nodes/shot.xml prompt bindings"
++                },
++                app::ChecklistStatus::InProgress,
++            ),
++            app::ChecklistItem::new(
++                if zh {
++                    "生成候选镜头并导入看片灯箱"
++                } else {
++                    "Generate candidate takes for Lightbox triage"
++                },
++                app::ChecklistStatus::Pending,
++            ),
++        ];
++        let sub_agent = app::SubAgentView {
++            file: app::SessionFile::default(),
++            run_id: None,
++            parent_file: app::SessionFile::default(),
++            name: if zh {
++                "子代理 · 镜头连贯性审查".to_owned()
++            } else {
++                "Sub-Agent · Shot Continuity Reviewer".to_owned()
++            },
++            task: if zh {
++                "校验角色外观与光线连贯性".to_owned()
++            } else {
++                "Verify character appearance and lighting continuity".to_owned()
++            },
++            status: app::SubAgentStatus::Completed,
++            result: None,
++            provider_id: None,
++            model_id: None,
++            thinking_level: None,
++        };
++        let insert_at = self.rows.len().saturating_sub(1);
++        self.rows.insert(
++            insert_at,
++            TranscriptRow::CommandCall {
++                entry_id: SharedString::from("snapshot-cmd-1"),
++                command: SharedString::from("openflow-validate --shots nodes/shot.xml"),
++                cwd: SharedString::from("openflow-semantic-sample"),
++                unsandboxed: false,
++                tail_lines: vec![
++                    SharedString::from("OK entities/linxiao.xml (2 media refs)"),
++                    SharedString::from("OK nodes/shot.xml (all @refs resolved)"),
++                ],
++                total_lines: 2,
++            },
++        );
++        self.rows
++            .insert(insert_at + 1, TranscriptRow::PlanChecklist { checklist });
++        self.rows
++            .insert(insert_at + 2, TranscriptRow::SubAgent { view: sub_agent });
++        let count = self.rows.len();
++        self.scroller.update(cx, |scroller, cx| {
++            scroller.reset(count, cx);
++        });
++        self.toggle_thinking("snapshot-think-1", cx);
++        self.toggle_tool("snapshot-tool-1", cx);
++        self.scroller.update(cx, |scroller, cx| {
++            if !scroller.scroll_to_item(1, cx) {
++                scroller.scroll_to_end(cx);
++            }
++        });
++        cx.notify();
++    }
++
++    pub(crate) fn snapshot_show_approval_and_question(&mut self, cx: &mut Context<Self>) {
++        let zh = rust_i18n::locale().starts_with("zh");
++        self.load_generation = self.load_generation.saturating_add(1);
++        let generation = self.load_generation;
++        self.deferred_rows.clear();
++        self.expanded_tools.clear();
++        self.reply_diagnostics.clear();
++        self.reset_streaming_state();
++        self.session_name = Some(SharedString::from(if zh {
++            "审批与交互确认"
++        } else {
++            "Approvals & Confirmation"
++        }));
++        let user_text = if zh {
++            "把 @{linxiao} 的雨夜分镜改动写回 `nodes/shot.xml` 和 `docs/script.md`，并运行导出校验脚本。"
++        } else {
++            "Apply the rainy night storyboard updates to `nodes/shot.xml` and `docs/script.md`, then run the export validation script."
++        };
++        let view = UserMessageView {
++            id: "snapshot-approval-user".to_owned(),
++            queue_id: None,
++            content: user_text.to_owned(),
++            attachments: Vec::new(),
++            mentions: Vec::new(),
++            delivery: None,
++            automation: None,
++        };
++        let prepared = vec![
++            PreparedRow {
++                entry_id: SharedString::from("snapshot-approval-user"),
++                chunk_ix: 0,
++                content: PreparedContent::User {
++                    view,
++                    from_automation: false,
++                },
++            },
++            PreparedRow {
++                entry_id: SharedString::from("snapshot-approval-tool"),
++                chunk_ix: 0,
++                content: PreparedContent::Tool(app::ToolCallView {
++                    id: "snapshot-approval-call-1".to_owned(),
++                    name: "apply_patch".to_owned(),
++                    arguments: serde_json::json!({
++                        "files": ["nodes/shot.xml", "docs/script.md"]
++                    }),
++                    status: app::ToolStatus::Running,
++                    result: None,
++                    question: None,
++                }),
++            },
++        ];
++        self.install_prepared(prepared, generation, cx);
++        self.rows.push(TranscriptRow::Approval {
++            id: app::ApprovalId::from_host("snapshot-approval-patch"),
++            expired: false,
++        });
++        self.rows.push(TranscriptRow::Question {
++            id: app::QuestionId::from_host("snapshot-question-1"),
++        });
++        let count = self.rows.len();
++        self.scroller.update(cx, |scroller, cx| {
++            scroller.reset(count, cx);
++            scroller.scroll_to_end(cx);
++        });
++        cx.notify();
++    }
++
+     pub fn load_snapshot(&mut self, snapshot: SessionSnapshot, cx: &mut Context<Self>) -> Task<()> {
+         self.load_generation = self.load_generation.saturating_add(1);
+         let generation = self.load_generation;
+diff --git a/crates/ui/src/workspace/workspace.rs b/crates/ui/src/workspace/workspace.rs
+index b8804a9..b60423e 100644
+--- a/crates/ui/src/workspace/workspace.rs
++++ b/crates/ui/src/workspace/workspace.rs
+@@ -17,8 +17,10 @@ use gpui_kit::component::{Disableable, Icon, Selectable, Sizable};
+ use gpui_kit::prelude::FluentBuilder;
+ use gpui_kit::*;
+ use project_model::{
+-    BudgetPolicy, ContinuityReport, LightboxTake, MatrixAxis, MatrixModelOption, MatrixShootSpec,
+-    ProjectBudgetLedger, ShotMediaOverlay, SymbolId, TakeDecision,
++    AdoptedDigestRecord, BudgetPolicy, ContinuityReport, LightboxTake, MatrixAxis,
++    MatrixModelOption, MatrixShootSpec, ProjectBudgetLedger, RecipeEdgeTemplate,
++    RecipeNodeTemplate, RecipeParamKind, RecipeParamSpec, ScriptCanvasLinkIndex, ShotMediaOverlay,
++    SubgraphRecipe, SymbolId, TakeDecision,
+ };
+ use rust_i18n::t;
+ use theme::{AppTheme, TypographyRole};
+@@ -40,7 +42,9 @@ use crate::design::{
+     StatusTone, TaskCenterPopover, TextStateSwap, action_button, icon_button, tab_style,
+     typography,
+ };
+-use crate::document::panel::{DocumentDirtyChanged, DocumentPanel, DocumentReferenceJump};
++use crate::document::panel::{
++    DocumentDirtyChanged, DocumentPanel, DocumentReferenceJump, DocumentViewMode,
++};
+ use crate::home::asset_viewer::open_image_viewer;
+ use crate::i18n::localize_count;
+ use crate::layout::WindowClass;
+@@ -1362,6 +1366,38 @@ impl WorkspaceShell {
+         window: &mut Window,
+         cx: &mut Context<Self>,
+     ) -> Result<bool, String> {
++        self.show_search = false;
++        self.creative_studio.update(cx, |panel, cx| {
++            panel.state_mut().active_drawer = CreativeStudioDrawer::Closed;
++            cx.notify();
++        });
++        if !matches!(
++            fixture,
++            SnapshotFixture::AssistantPanel
++                | SnapshotFixture::AssistantHistory
++                | SnapshotFixture::AssistantThinkingTools
++                | SnapshotFixture::AssistantApprovalQuestion
++                | SnapshotFixture::PoseStudioInspector
++        ) {
++            self.layout.right_collapsed = true;
++        }
++        if !matches!(
++            fixture,
++            SnapshotFixture::WorkspaceSplitView
++                | SnapshotFixture::DocumentSourceMode
++                | SnapshotFixture::DocumentPreviewMode
++        ) {
++            self.mode = CenterMode::Canvas;
++        }
++        if !matches!(
++            fixture,
++            SnapshotFixture::WorkspaceLeftAssets
++                | SnapshotFixture::SkillsTab
++                | SnapshotFixture::TemplatesPreview
++        ) {
++            self.left
++                .update(cx, |left, cx| left.set_tab_key("files", cx));
++        }
+         match fixture {
+             SnapshotFixture::AssistantPanel => {
+                 self.right_tab = WorkspaceRightTab::Assistant;
+@@ -1379,6 +1415,83 @@ impl WorkspaceShell {
+                 cx.notify();
+                 Ok(true)
+             }
++            SnapshotFixture::AssistantThinkingTools => {
++                self.right_tab = WorkspaceRightTab::Assistant;
++                self.layout.right_collapsed = false;
++                self.agent.update(cx, |agent, cx| {
++                    agent.snapshot_seed_thinking_and_tools(window, cx)
++                });
++                cx.notify();
++                Ok(true)
++            }
++            SnapshotFixture::AssistantApprovalQuestion => {
++                self.right_tab = WorkspaceRightTab::Assistant;
++                self.layout.right_collapsed = false;
++                self.agent.update(cx, |agent, cx| {
++                    agent.snapshot_seed_approval_and_question(window, cx)
++                });
++                cx.notify();
++                Ok(true)
++            }
++            SnapshotFixture::WorkspaceSplitView => {
++                let canvas_path = app::WorkspacePath::parse("canvases/main.json")
++                    .map_err(|error| format!("invalid snapshot canvas path: {error:?}"))?;
++                let doc_path = app::WorkspacePath::parse("docs/script.md")
++                    .map_err(|error| format!("invalid snapshot document path: {error:?}"))?;
++                self.open_target(WorkspaceTabTarget::Canvas(canvas_path), true, window, cx);
++                self.open_document(doc_path, window, cx);
++                self.set_mode(CenterMode::Split, cx);
++                cx.notify();
++                Ok(true)
++            }
++            SnapshotFixture::WorkspaceSearch => {
++                self.show_search = true;
++                self.search.update(cx, |search, cx| {
++                    search.snapshot_seed_search("linxiao", "linxiao_v2", window, cx)
++                });
++                cx.notify();
++                Ok(true)
++            }
++            SnapshotFixture::WorkspaceLeftAssets => {
++                self.layout.left_collapsed = false;
++                self.left
++                    .update(cx, |left, cx| left.set_tab_key("assets", cx));
++                cx.notify();
++                Ok(true)
++            }
++            SnapshotFixture::DocumentSourceMode => {
++                let doc_path = app::WorkspacePath::parse("docs/script.md")
++                    .map_err(|error| format!("invalid snapshot document path: {error:?}"))?;
++                self.open_target(WorkspaceTabTarget::Document(doc_path), true, window, cx);
++                let Some(document) = self.document.clone() else {
++                    return Ok(false);
++                };
++                document.update(cx, |doc, cx| {
++                    doc.set_mode(DocumentViewMode::Source, window, cx)
++                });
++                cx.notify();
++                Ok(true)
++            }
++            SnapshotFixture::DocumentPreviewMode => {
++                let doc_path = app::WorkspacePath::parse("docs/script.md")
++                    .map_err(|error| format!("invalid snapshot document path: {error:?}"))?;
++                self.open_target(WorkspaceTabTarget::Document(doc_path), true, window, cx);
++                let Some(document) = self.document.clone() else {
++                    return Ok(false);
++                };
++                document.update(cx, |doc, cx| {
++                    doc.set_mode(DocumentViewMode::Preview, window, cx)
++                });
++                cx.notify();
++                Ok(true)
++            }
++            SnapshotFixture::SkillsTab => {
++                self.layout.left_collapsed = false;
++                self.left
++                    .update(cx, |left, cx| left.set_tab_key("skills", cx));
++                cx.notify();
++                Ok(true)
++            }
+             SnapshotFixture::TemplatesPreview => {
+                 let id = self
+                     .left
+@@ -1560,6 +1673,220 @@ impl WorkspaceShell {
+                 cx.notify();
+                 Ok(true)
+             }
++            SnapshotFixture::CreativeStudioContactSheet => {
++                let snapshot = self.snapshot_semantic_source(cx)?;
++                let entity_id = parse_snapshot_symbol("linxiao")?;
++                let adopted = BTreeMap::from([
++                    ("shot".to_owned(), "media/imports/take-1.png".to_owned()),
++                    ("shot01".to_owned(), "media/imports/take-2.png".to_owned()),
++                ]);
++                self.creative_studio.update(cx, |panel, cx| {
++                    panel
++                        .state_mut()
++                        .open_contact_sheet(snapshot.core(), &entity_id, &adopted);
++                    cx.notify();
++                });
++                cx.notify();
++                Ok(true)
++            }
++            SnapshotFixture::CreativeStudioStaleness => {
++                let snapshot = self.snapshot_semantic_source(cx)?;
++                let adopted_digests = BTreeMap::from([(
++                    "shot".to_owned(),
++                    AdoptedDigestRecord {
++                        prompt_digest: Some("snapshot-previous-prompt-digest".to_owned()),
++                        params_digest: Some("snapshot-previous-params-digest".to_owned()),
++                        upstream_revisions: BTreeMap::from([(
++                            "linxiao".to_owned(),
++                            "snapshot-rev-001".to_owned(),
++                        )]),
++                        media_digests: BTreeMap::new(),
++                    },
++                )]);
++                self.creative_studio.update(cx, |panel, cx| {
++                    panel
++                        .state_mut()
++                        .refresh_staleness_from_snapshot(snapshot.core(), &adopted_digests);
++                    panel.state_mut().active_drawer = CreativeStudioDrawer::StalenessInspector;
++                    cx.notify();
++                });
++                cx.notify();
++                Ok(true)
++            }
++            SnapshotFixture::CreativeStudioRecipes => {
++                let zh = rust_i18n::locale().starts_with("zh");
++                let dialogue_recipe = SubgraphRecipe {
++                    id: "dialogue_shot_pair".to_owned(),
++                    name: if zh {
++                        "双人对话正反打".to_owned()
++                    } else {
++                        "Shot / Reverse-Shot Dialogue".to_owned()
++                    },
++                    description: if zh {
++                        "快速创建过肩镜头与反打特写节点组，自动继承角色和场景引用。".to_owned()
++                    } else {
++                        "Create paired over-the-shoulder and close-up nodes with shared character and location refs.".to_owned()
++                    },
++                    params: vec![
++                        RecipeParamSpec {
++                            key: "lead".to_owned(),
++                            label: if zh {
++                                "主角实体".to_owned()
++                            } else {
++                                "Lead Entity".to_owned()
++                            },
++                            kind: RecipeParamKind::EntityRef,
++                            required: true,
++                            default_value: Some("linxiao".to_owned()),
++                            choices: Vec::new(),
++                        },
++                        RecipeParamSpec {
++                            key: "lighting".to_owned(),
++                            label: if zh {
++                                "布光风格".to_owned()
++                            } else {
++                                "Lighting".to_owned()
++                            },
++                            kind: RecipeParamKind::Choice,
++                            required: true,
++                            default_value: Some(if zh {
++                                "灯笼侧光".to_owned()
++                            } else {
++                                "Lantern Sidelight".to_owned()
++                            }),
++                            choices: if zh {
++                                vec![
++                                    "灯笼侧光".to_owned(),
++                                    "冷色雨幕".to_owned(),
++                                    "室内暖光".to_owned(),
++                                ]
++                            } else {
++                                vec![
++                                    "Lantern Sidelight".to_owned(),
++                                    "Cool Rain".to_owned(),
++                                    "Warm Interior".to_owned(),
++                                ]
++                            },
++                        },
++                    ],
++                    nodes: vec![
++                        RecipeNodeTemplate {
++                            slot_id: "shot_a".to_owned(),
++                            display_name: if zh {
++                                "A 机过肩中景".to_owned()
++                            } else {
++                                "Camera A · OTS Medium".to_owned()
++                            },
++                            kind: "image-gen".to_owned(),
++                            provider: Some("studio".to_owned()),
++                            model: Some("image-preview".to_owned()),
++                            prompt_template:
++                                "@{{{lead}}} in {{lighting}}, medium over-the-shoulder shot"
++                                    .to_owned(),
++                            params: BTreeMap::new(),
++                            offset_x: 0.0,
++                            offset_y: 0.0,
++                        },
++                        RecipeNodeTemplate {
++                            slot_id: "shot_b".to_owned(),
++                            display_name: if zh {
++                                "B 机反打特写".to_owned()
++                            } else {
++                                "Camera B · Reverse Close-up".to_owned()
++                            },
++                            kind: "image-gen".to_owned(),
++                            provider: Some("studio".to_owned()),
++                            model: Some("image-preview".to_owned()),
++                            prompt_template: "@{{{lead}}} close-up reaction, {{lighting}}"
++                                .to_owned(),
++                            params: BTreeMap::new(),
++                            offset_x: 320.0,
++                            offset_y: 0.0,
++                        },
++                    ],
++                    edges: vec![RecipeEdgeTemplate {
++                        from_slot: "shot_a".to_owned(),
++                        from_selector: None,
++                        to_slot: "shot_b".to_owned(),
++                        role: "style-reference".to_owned(),
++                    }],
++                };
++                let establish_recipe = SubgraphRecipe {
++                    id: "rainy_establishing".to_owned(),
++                    name: if zh {
++                        "雨夜建置三连镜".to_owned()
++                    } else {
++                        "Rainy Establishing Trio".to_owned()
++                    },
++                    description: if zh {
++                        "生成全景环境、人物入画与细节特写三个串联镜头。".to_owned()
++                    } else {
++                        "Generate wide establishing, character entrance, and detail insert shots in sequence.".to_owned()
++                    },
++                    params: Vec::new(),
++                    nodes: vec![RecipeNodeTemplate {
++                        slot_id: "wide".to_owned(),
++                        display_name: if zh {
++                            "环境大全景".to_owned()
++                        } else {
++                            "Wide Establishing".to_owned()
++                        },
++                        kind: "image-gen".to_owned(),
++                        provider: Some("studio".to_owned()),
++                        model: Some("image-preview".to_owned()),
++                        prompt_template: "@{inn} rainy exterior wide shot".to_owned(),
++                        params: BTreeMap::new(),
++                        offset_x: 0.0,
++                        offset_y: 0.0,
++                    }],
++                    edges: Vec::new(),
++                };
++                self.creative_studio.update(cx, |panel, cx| {
++                    panel.state_mut().subgraph_recipes =
++                        vec![dialogue_recipe.clone(), establish_recipe];
++                    panel.state_mut().select_recipe(&dialogue_recipe);
++                    panel.state_mut().active_drawer = CreativeStudioDrawer::RecipeLibrary;
++                    cx.notify();
++                });
++                cx.notify();
++                Ok(true)
++            }
++            SnapshotFixture::CreativeStudioScriptSync => {
++                let zh = rust_i18n::locale().starts_with("zh");
++                let script = if zh {
++                    "# 第一幕 · 雨夜推门
++@{linxiao} 停在 @{inn} 门口，参考 @{shot} 与 @{shot01}。
++
++# 第二幕 · 门轴轻响
++镜头切近 @{linxiao} 推门的动作，衔接 @{shot}。
++"
++                } else {
++                    "# Act 1 · Rainy Doorway
++@{linxiao} pauses outside @{inn}, linked to @{shot} and @{shot01}.
++
++# Act 2 · Door Creaks Open
++Cut closer on @{linxiao} pushing the wooden door, continuing @{shot}.
++"
++                };
++                let documents = BTreeMap::from([("docs/script.md".to_owned(), script.to_owned())]);
++                let known_nodes = BTreeSet::from([
++                    "shot".to_owned(),
++                    "shot01".to_owned(),
++                    "linxiao".to_owned(),
++                    "inn".to_owned(),
++                ]);
++                let index = ScriptCanvasLinkIndex::build(&documents, &known_nodes);
++                self.creative_studio.update(cx, |panel, cx| {
++                    panel.state_mut().script_canvas_index = index;
++                    panel
++                        .state_mut()
++                        .sync_from_script_cursor("docs/script.md", 16);
++                    panel.state_mut().active_drawer = CreativeStudioDrawer::ScriptCanvasSync;
++                    cx.notify();
++                });
++                cx.notify();
++                Ok(true)
++            }
+             SnapshotFixture::PoseStudioInspector => {
+                 self.open_inspector("shot", window, cx);
+                 let opened = self.inspector.update(cx, |inspector, cx| {
+@@ -1572,13 +1899,36 @@ impl WorkspaceShell {
+ 
+     pub fn snapshot_fixture_ready(&self, fixture: SnapshotFixture, cx: &App) -> bool {
+         match fixture {
+-            SnapshotFixture::AssistantPanel => self.agent.read(cx).snapshot_conversation_ready(cx),
++            SnapshotFixture::AssistantPanel
++            | SnapshotFixture::AssistantThinkingTools
++            | SnapshotFixture::AssistantApprovalQuestion => {
++                self.agent.read(cx).snapshot_conversation_ready(cx)
++            }
+             SnapshotFixture::AssistantHistory => self.agent.read(cx).snapshot_history_ready(),
+             SnapshotFixture::TemplatesPreview => self.template_preview.read(cx).snapshot_ready(),
++            SnapshotFixture::WorkspaceSplitView => {
++                self.mode == CenterMode::Split
++                    && self
++                        .document
++                        .as_ref()
++                        .is_some_and(|document| document.read(cx).is_loaded())
++            }
++            SnapshotFixture::WorkspaceSearch => {
++                self.show_search && self.search.read(cx).snapshot_search_ready()
++            }
++            SnapshotFixture::WorkspaceLeftAssets | SnapshotFixture::SkillsTab => true,
++            SnapshotFixture::DocumentSourceMode | SnapshotFixture::DocumentPreviewMode => self
++                .document
++                .as_ref()
++                .is_some_and(|document| document.read(cx).is_loaded()),
+             SnapshotFixture::CreativeStudioRoughCut
+             | SnapshotFixture::CreativeStudioLightbox
+             | SnapshotFixture::CreativeStudioMatrixShoot
+-            | SnapshotFixture::CreativeStudioAudioFirst => {
++            | SnapshotFixture::CreativeStudioAudioFirst
++            | SnapshotFixture::CreativeStudioContactSheet
++            | SnapshotFixture::CreativeStudioStaleness
++            | SnapshotFixture::CreativeStudioRecipes
++            | SnapshotFixture::CreativeStudioScriptSync => {
+                 self.creative_studio.read(cx).is_drawer_open()
+             }
+             SnapshotFixture::PoseStudioInspector => {
