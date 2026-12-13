@@ -42,17 +42,17 @@ PY
 }
 
 cargo build --locked --release --target wasm32-unknown-unknown
-"$WASM_TOOLS" component new target/wasm32-unknown-unknown/release/example_media_provider_v11.wasm -o plugin.wasm
+"$WASM_TOOLS" component new target/wasm32-unknown-unknown/release/example_media_provider_v12.wasm -o plugin.wasm
 "$WASM_TOOLS" validate plugin.wasm
 package example-media-provider-1.2.ofplugin
 
 cargo build --locked --release --target wasm32-unknown-unknown --features failure-malformed-catalog
-"$WASM_TOOLS" component new target/wasm32-unknown-unknown/release/example_media_provider_v11.wasm -o plugin.wasm
+"$WASM_TOOLS" component new target/wasm32-unknown-unknown/release/example_media_provider_v12.wasm -o plugin.wasm
 "$WASM_TOOLS" validate plugin.wasm
 package example-media-provider-1.2-malformed.ofplugin
 
 cargo build --locked --release --target wasm32-unknown-unknown --features failure-unknown-staging
-"$WASM_TOOLS" component new target/wasm32-unknown-unknown/release/example_media_provider_v11.wasm -o plugin.wasm
+"$WASM_TOOLS" component new target/wasm32-unknown-unknown/release/example_media_provider_v12.wasm -o plugin.wasm
 "$WASM_TOOLS" validate plugin.wasm
 package example-media-provider-1.2-unknown-staging.ofplugin
 
