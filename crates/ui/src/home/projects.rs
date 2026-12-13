@@ -921,9 +921,7 @@ impl ProjectsView {
                     let move_to_trash = options.read(cx).move_to_trash;
                     if let Some(view) = view.upgrade() {
                         view.update(cx, |view, cx| {
-                            if !view.is_current(&project, cx) {
-                                view.delete_project(project.clone(), move_to_trash, cx);
-                            }
+                            view.delete_project(project.clone(), move_to_trash, cx);
                         });
                     }
                     true

@@ -371,6 +371,7 @@ impl AppHandle {
             Err(error) => return Err(error.into()),
         };
         crate::project_checks::check_project_location(&self.0, &root)?;
+        crate::project_checks::check_project_deletion_location(&root)?;
         let workspace = Workspace::new(root.clone());
         let manifest = WorkspacePath::parse(crate::semantic::MANIFEST_PATH_TEXT)?;
         match workspace.stat(&manifest).await {
