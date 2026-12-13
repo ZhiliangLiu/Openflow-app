@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Weak};
 
 use agent::{
@@ -38,6 +39,8 @@ const MAX_DIAGNOSTICS: usize = 20;
 const MAX_CONFLICT_FRAGMENT_BYTES: usize = 4_000;
 const PRIVATE_SEGMENTS: [&str; 3] = [".agent", ".git", ".openflow"];
 const RESERVED_WRITE_SEGMENTS: [&str; 4] = [".git", ".agent", ".openflow", "results"];
+pub(crate) const AGENT_PATH_HINT: &str = "path: use a path relative to the project root (e.g. \"scripts/ep1.md\"); \".\" or \"\" is the project root; \"..\" and paths outside the project are not allowed";
+const PATH_DESCRIPTION: &str = "Path relative to the project root. Use \".\" or \"\" for the root.";
 
 #[derive(Clone)]
 struct ObservedBase {
@@ -175,6 +178,32 @@ impl SemanticToolRun {
             .semantic_workspace()
             .map_err(|error| ToolError::Failed(error.code().as_str().to_owned()))?;
         Ok(workspace)
+    }
+
+    fn project_root(&self) -> Result<PathBuf, ToolError> {
+        let handle = self.app_handle()?;
+        let state = handle.state();
+        state
+            .project
+            .as_ref()
+            .map(|project| project.root.path().to_path_buf())
+            .ok_or_else(|| ToolError::Failed("app.no_project".to_owned()))
+    }
+
+    fn parse_path(&self, arguments: &Value) -> Result<WorkspacePath, ToolError> {
+        let text = arguments
+            .get("path")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        normalize_agent_path(text, &self.project_root()?).map_err(|_| agent_path_error())
+    }
+
+    fn required_path(&self, arguments: &Value) -> Result<WorkspacePath, ToolError> {
+        let text = arguments
+            .get("path")
+            .and_then(Value::as_str)
+            .ok_or_else(agent_path_error)?;
+        normalize_agent_path(text, &self.project_root()?).map_err(|_| agent_path_error())
     }
 
     async fn observe(
@@ -342,7 +371,7 @@ impl Tool for SemanticReadTool {
             json!({
                 "type": "object",
                 "properties": {
-                    "path": { "type": "string" },
+                    "path": { "type": "string", "description": PATH_DESCRIPTION },
                     "offset": { "type": "integer", "minimum": 1 },
                     "limit": { "type": "integer", "minimum": 1 }
                 },
@@ -360,7 +389,7 @@ impl Tool for SemanticReadTool {
     ) -> PortFuture<'_, Result<ToolOutput, ToolError>> {
         Box::pin(async move {
             self.run.verify_active(&context, false)?;
-            let path = required_path(&call.arguments)?;
+            let path = self.run.required_path(&call.arguments)?;
             deny_private_read(&path)?;
             let (workspace, read_path, is_source) = self.run.resolve_read(&path)?;
             let (bytes, revision) = if is_source {
@@ -423,7 +452,7 @@ impl Tool for SemanticListTool {
             "List entries in a workspace directory.",
             json!({
                 "type": "object",
-                "properties": { "path": { "type": "string" } }
+                "properties": { "path": { "type": "string", "description": PATH_DESCRIPTION } }
             }),
         )
         .with_access(ToolAccess::ReadOnly)
@@ -437,12 +466,7 @@ impl Tool for SemanticListTool {
     ) -> PortFuture<'_, Result<ToolOutput, ToolError>> {
         Box::pin(async move {
             self.run.verify_active(&context, false)?;
-            let path = parse_tool_path(
-                call.arguments
-                    .get("path")
-                    .and_then(Value::as_str)
-                    .unwrap_or(""),
-            )?;
+            let path = self.run.parse_path(&call.arguments)?;
             deny_private_read(&path)?;
             let (workspace, list_path, is_source) = self.run.resolve_read(&path)?;
             let entries = workspace
@@ -491,8 +515,8 @@ impl Tool for SemanticFindTool {
             json!({
                 "type": "object",
                 "properties": {
-                    "path": { "type": "string" },
-                    "pattern": { "type": "string" }
+                    "path": { "type": "string", "description": PATH_DESCRIPTION },
+                    "pattern": { "type": "string", "description": "Case-insensitive file path substring; \"*\" matches every file." }
                 }
             }),
         )
@@ -507,12 +531,7 @@ impl Tool for SemanticFindTool {
     ) -> PortFuture<'_, Result<ToolOutput, ToolError>> {
         Box::pin(async move {
             self.run.verify_active(&context, false)?;
-            let root = parse_tool_path(
-                call.arguments
-                    .get("path")
-                    .and_then(Value::as_str)
-                    .unwrap_or(""),
-            )?;
+            let root = self.run.parse_path(&call.arguments)?;
             deny_private_read(&root)?;
             let pattern = call
                 .arguments
@@ -539,7 +558,9 @@ impl Tool for SemanticFindTool {
                     }
                     if entry.entry_type() == EntryType::Directory {
                         queue.push(entry.path().clone());
-                    } else if pattern.is_empty() || relative.to_ascii_lowercase().contains(&pattern)
+                    } else if pattern.is_empty()
+                        || pattern == "*"
+                        || relative.to_ascii_lowercase().contains(&pattern)
                     {
                         let shown = if is_source {
                             migration_display(entry.path())
@@ -582,7 +603,7 @@ impl Tool for SemanticGrepTool {
                 "type": "object",
                 "properties": {
                     "pattern": { "type": "string" },
-                    "path": { "type": "string" },
+                    "path": { "type": "string", "description": PATH_DESCRIPTION },
                     "ignoreCase": { "type": "boolean" }
                 },
                 "required": ["pattern"]
@@ -615,12 +636,7 @@ impl Tool for SemanticGrepTool {
             } else {
                 pattern.to_owned()
             };
-            let root = parse_tool_path(
-                call.arguments
-                    .get("path")
-                    .and_then(Value::as_str)
-                    .unwrap_or(""),
-            )?;
+            let root = self.run.parse_path(&call.arguments)?;
             deny_private_read(&root)?;
             let (workspace, root, is_source) = self.run.resolve_read(&root)?;
             let mut queue = vec![root];
@@ -708,7 +724,7 @@ impl Tool for SemanticWriteTool {
             json!({
                 "type": "object",
                 "properties": {
-                    "path": { "type": "string" },
+                    "path": { "type": "string", "description": PATH_DESCRIPTION },
                     "content": { "type": "string" },
                     "sourcePath": { "type": "string" },
                     "expectedRevision": { "type": ["string", "null"] }
@@ -730,7 +746,7 @@ impl Tool for SemanticWriteTool {
             if let Some(cached) = self.run.check_deduplicated(&call)? {
                 return Ok(cached);
             }
-            let path = required_path(&call.arguments)?;
+            let path = self.run.required_path(&call.arguments)?;
             deny_reserved_write(&path)?;
             self.run.deny_migration_path(&path)?;
             let source_path = call
@@ -741,9 +757,12 @@ impl Tool for SemanticWriteTool {
             let bytes = match source_path {
                 Some(source_text) => {
                     if !path.as_str().starts_with("media/imports/") {
-                        return Err(ToolError::InvalidArguments("path".to_owned()));
+                        return Err(ToolError::InvalidArguments(
+                            "path: sourcePath requires the path to be under media/imports/"
+                                .to_owned(),
+                        ));
                     }
-                    let source_path = WorkspacePath::parse(source_text)
+                    let source_path = normalize_agent_path(source_text, &self.run.project_root()?)
                         .map_err(|_| ToolError::InvalidArguments("sourcePath".to_owned()))?;
                     let relative = migration_relative(&source_path)?
                         .ok_or_else(|| ToolError::InvalidArguments("sourcePath".to_owned()))?;
@@ -861,7 +880,7 @@ impl Tool for SemanticEditTool {
             json!({
                 "type": "object",
                 "properties": {
-                    "path": { "type": "string" },
+                    "path": { "type": "string", "description": PATH_DESCRIPTION },
                     "oldText": { "type": "string" },
                     "newText": { "type": "string" },
                     "expectedRevision": { "type": "string" }
@@ -883,7 +902,7 @@ impl Tool for SemanticEditTool {
             if let Some(cached) = self.run.check_deduplicated(&call)? {
                 return Ok(cached);
             }
-            let path = required_path(&call.arguments)?;
+            let path = self.run.required_path(&call.arguments)?;
             deny_reserved_write(&path)?;
             self.run.deny_migration_path(&path)?;
             let old_text = call
@@ -975,7 +994,7 @@ impl Tool for SemanticRenameTool {
                     "repairLast": {
                         "type": "object",
                         "properties": {
-                            "path": { "type": "string" },
+                            "path": { "type": "string", "description": PATH_DESCRIPTION },
                             "revision": { "type": "string" }
                         },
                         "required": ["path", "revision"]
@@ -1100,7 +1119,7 @@ fn parse_rename_request(
                 .get("path")
                 .and_then(Value::as_str)
                 .ok_or_else(|| ToolError::InvalidArguments("repairLast.path".to_owned()))?;
-            let path = WorkspacePath::parse(path)
+            let path = normalize_agent_path(path, &run.project_root()?)
                 .map_err(|_| ToolError::InvalidArguments("repairLast.path".to_owned()))?;
             let provided = repair
                 .get("revision")
@@ -2456,24 +2475,115 @@ fn overlapping_match_count(text: &str, needle: &str) -> usize {
     count
 }
 
-fn required_path(arguments: &Value) -> Result<WorkspacePath, ToolError> {
-    let text = arguments
-        .get("path")
-        .and_then(Value::as_str)
-        .ok_or_else(|| ToolError::InvalidArguments("path".to_owned()))?;
-    parse_tool_path(text)
+fn agent_path_error() -> ToolError {
+    ToolError::InvalidArguments(AGENT_PATH_HINT.to_owned())
 }
 
-fn parse_tool_path(text: &str) -> Result<WorkspacePath, ToolError> {
-    WorkspacePath::parse(text.trim_end_matches('/'))
-        .map_err(|_| ToolError::InvalidArguments("path".to_owned()))
+pub(crate) fn normalize_agent_path(
+    text: &str,
+    project_root: &Path,
+) -> Result<WorkspacePath, WorkspaceError> {
+    let trimmed = text.trim();
+    let segments = if Path::new(trimmed).is_absolute() {
+        project_relative_segments(Path::new(trimmed), project_root)?
+    } else {
+        let mut segments = Vec::new();
+        for segment in trimmed.split('/') {
+            if segment.is_empty() || segment == "." {
+                continue;
+            }
+            if segment == ".." {
+                return Err(WorkspaceError::InvalidPath);
+            }
+            segments.push(segment.to_owned());
+        }
+        segments
+    };
+    WorkspacePath::parse(&segments.join("/"))
+}
+
+fn project_relative_segments(
+    path: &Path,
+    project_root: &Path,
+) -> Result<Vec<String>, WorkspaceError> {
+    if path
+        .components()
+        .any(|component| matches!(component, Component::ParentDir))
+    {
+        return Err(WorkspaceError::InvalidPath);
+    }
+    let root =
+        std::fs::canonicalize(project_root).unwrap_or_else(|_| project_root.to_path_buf());
+    let canonical = canonicalize_existing_prefix(path);
+    let rest = strip_project_root(&canonical, &root).ok_or(WorkspaceError::InvalidPath)?;
+    let mut segments = Vec::new();
+    for component in rest.components() {
+        match component {
+            Component::Normal(part) => {
+                segments.push(part.to_str().ok_or(WorkspaceError::InvalidPath)?.to_owned());
+            }
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                return Err(WorkspaceError::InvalidPath);
+            }
+        }
+    }
+    Ok(segments)
+}
+
+fn canonicalize_existing_prefix(path: &Path) -> PathBuf {
+    let mut missing = Vec::new();
+    let mut candidate = path.to_path_buf();
+    loop {
+        if let Ok(canonical) = std::fs::canonicalize(&candidate) {
+            let mut resolved = canonical;
+            for name in missing.iter().rev() {
+                resolved.push(name);
+            }
+            return resolved;
+        }
+        let parent = candidate.parent().map(Path::to_path_buf);
+        let name = candidate.file_name().map(|name| name.to_owned());
+        match (parent, name) {
+            (Some(parent), Some(name)) => {
+                missing.push(name);
+                candidate = parent;
+            }
+            _ => return path.to_path_buf(),
+        }
+    }
+}
+
+fn strip_project_root(path: &Path, root: &Path) -> Option<PathBuf> {
+    if let Ok(rest) = path.strip_prefix(root) {
+        return Some(rest.to_path_buf());
+    }
+    let mut path_components = path.components();
+    for root_component in root.components() {
+        let path_component = path_components.next()?;
+        if !components_match(path_component, root_component) {
+            return None;
+        }
+    }
+    Some(path_components.as_path().to_path_buf())
+}
+
+fn components_match(left: Component<'_>, right: Component<'_>) -> bool {
+    match (left, right) {
+        (Component::Normal(left), Component::Normal(right)) => {
+            match (left.to_str(), right.to_str()) {
+                (Some(left), Some(right)) => left.eq_ignore_ascii_case(right),
+                _ => left == right,
+            }
+        }
+        (left, right) => left == right,
+    }
 }
 
 fn migration_relative(path: &WorkspacePath) -> Result<Option<WorkspacePath>, ToolError> {
     let text = path.as_str();
     if text == LEGACY_MOUNT {
-        let root =
-            WorkspacePath::parse("").map_err(|_| ToolError::InvalidArguments("path".to_owned()))?;
+        let root = WorkspacePath::parse("").map_err(|_| agent_path_error())?;
         return Ok(Some(root));
     }
     let Some(rest) = text.strip_prefix("legacy/") else {
@@ -2481,7 +2591,7 @@ fn migration_relative(path: &WorkspacePath) -> Result<Option<WorkspacePath>, Too
     };
     WorkspacePath::parse(rest)
         .map(Some)
-        .map_err(|_| ToolError::InvalidArguments("path".to_owned()))
+        .map_err(|_| agent_path_error())
 }
 
 fn migration_display(path: &WorkspacePath) -> String {
@@ -2510,7 +2620,9 @@ fn deny_private_read(path: &WorkspacePath) -> Result<(), ToolError> {
 fn deny_reserved_write(path: &WorkspacePath) -> Result<(), ToolError> {
     let text = path.as_str();
     if text.is_empty() {
-        return Err(ToolError::InvalidArguments("path".to_owned()));
+        return Err(ToolError::InvalidArguments(
+            "path: the project root cannot be written".to_owned(),
+        ));
     }
     let segments = text.split('/').collect::<Vec<_>>();
     let root_reserved = segments.first().is_some_and(|segment| {
@@ -2737,5 +2849,78 @@ mod tests {
                 .expect("scene name"),
         );
         assert_eq!(data, expected);
+    }
+
+    #[test]
+    fn agent_paths_normalize_dot_forms_and_project_absolute_paths() {
+        let temp = tempfile::tempdir().expect("temp");
+        let project = temp.path().join("project");
+        std::fs::create_dir_all(project.join("a")).expect("project directory");
+        let project = std::fs::canonicalize(&project).expect("canonical project");
+        for (text, expected) in [
+            ("", ""),
+            (".", ""),
+            ("./", ""),
+            ("  ./  ", ""),
+            ("./a", "a"),
+            ("a/./b", "a/b"),
+            ("a//b/", "a/b"),
+        ] {
+            let normalized = normalize_agent_path(text, &project).expect(text);
+            assert_eq!(normalized.as_str(), expected, "{text}");
+        }
+        let existing = project.join("a");
+        assert_eq!(
+            normalize_agent_path(existing.to_str().expect("path"), &project)
+                .expect("existing absolute path")
+                .as_str(),
+            "a"
+        );
+        let missing = project.join("new").join("ep1.md");
+        assert_eq!(
+            normalize_agent_path(missing.to_str().expect("path"), &project)
+                .expect("missing absolute path below the root")
+                .as_str(),
+            "new/ep1.md"
+        );
+        assert_eq!(
+            normalize_agent_path(project.to_str().expect("path"), &project)
+                .expect("project root")
+                .as_str(),
+            ""
+        );
+        let outside = temp.path().join("elsewhere").join("a");
+        assert!(normalize_agent_path(outside.to_str().expect("path"), &project).is_err());
+        let sibling = format!("{}-other/a", project.display());
+        assert!(normalize_agent_path(&sibling, &project).is_err());
+        assert!(normalize_agent_path("../a", &project).is_err());
+        assert!(normalize_agent_path("a/../b", &project).is_err());
+        assert!(
+            normalize_agent_path(&format!("{}/../a", project.display()), &project).is_err()
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn agent_paths_match_a_symlinked_project_root_and_reject_escapes() {
+        let temp = tempfile::tempdir().expect("temp");
+        let real = temp.path().join("real");
+        std::fs::create_dir_all(real.join("scenes")).expect("project directory");
+        let link = temp.path().join("link");
+        std::os::unix::fs::symlink(&real, &link).expect("root link");
+        let inside = real.join("scenes").join("ep1.md");
+        std::fs::write(&inside, "scene").expect("scene file");
+        assert_eq!(
+            normalize_agent_path(inside.to_str().expect("path"), &link)
+                .expect("absolute path below the symlinked root")
+                .as_str(),
+            "scenes/ep1.md"
+        );
+        let outside = temp.path().join("outside");
+        std::fs::create_dir_all(&outside).expect("outside directory");
+        std::os::unix::fs::symlink(&outside, real.join("escape")).expect("escape link");
+        let escaped = real.join("escape").join("secret.md");
+        std::fs::write(&escaped, "secret").expect("secret file");
+        assert!(normalize_agent_path(escaped.to_str().expect("path"), &link).is_err());
     }
 }

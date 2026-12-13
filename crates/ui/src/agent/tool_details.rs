@@ -117,12 +117,6 @@ impl ToolPresentation {
 
     pub fn body_markdown(&self, full: bool) -> String {
         let mut markdown = String::new();
-        if let Some(error) = self.error.as_ref() {
-            push_block(&mut markdown, t!("agent.tool.error").as_ref());
-            markdown.push('\n');
-            markdown.push_str(error.trim());
-            markdown.push_str("\n\n");
-        }
         if !self.files.is_empty() {
             push_block(&mut markdown, t!("agent.tool.files").as_ref());
             markdown.push('\n');
@@ -280,6 +274,12 @@ pub(crate) fn format_tool(tool: &ToolCallView, skills: &[SkillEntry]) -> ToolPre
             .map(str::trim)
             .filter(|result| !result.is_empty())
             .map(str::to_owned);
+    }
+    if let Some(error) = presentation.error.as_deref() {
+        presentation.sections.retain(|section| {
+            !matches!(section.label, SectionLabel::Output | SectionLabel::Result)
+                || section.content.trim() != error
+        });
     }
     presentation
 }
@@ -886,17 +886,44 @@ mod tests {
     }
 
     #[test]
-    fn failed_tools_surface_the_error_first() {
-        let mut call = tool(
-            "write",
-            json!({"path": "a.md", "expectedRevision": "rev"}),
-            Some("app.file_too_large"),
+    fn failed_tool_cards_show_the_error_once_and_keep_distinct_output() {
+        let mut duplicate = tool(
+            "read",
+            json!({"path": "scripts/ep1.md"}),
+            Some("tool arguments are invalid: path"),
         );
-        call.status = ToolStatus::Error;
-        let presentation = format_tool(&call, &[]);
-        assert_eq!(presentation.error.as_deref(), Some("app.file_too_large"));
+        duplicate.status = ToolStatus::Error;
+        let presentation = format_tool(&duplicate, &[]);
+        assert_eq!(
+            presentation.error.as_deref(),
+            Some("tool arguments are invalid: path")
+        );
+        assert_eq!(presentation.sections.len(), 1);
+        assert_eq!(
+            presentation.sections[0].label,
+            super::SectionLabel::Arguments
+        );
         let markdown = presentation.body_markdown(false);
-        assert!(markdown.starts_with("**Failed**") || markdown.starts_with("**失败**"));
+        let card_text = format!(
+            "{} {markdown}",
+            presentation.error.as_deref().unwrap_or_default()
+        );
+        assert_eq!(card_text.matches("tool arguments are invalid: path").count(), 1);
+
+        let mut distinct = tool(
+            "exec_command",
+            json!({"cmd": "echo hello"}),
+            Some("exit_code: 2\nstdout:\nhello\nstderr:\nboom"),
+        );
+        distinct.status = ToolStatus::Error;
+        let presentation = format_tool(&distinct, &[]);
+        assert!(
+            presentation
+                .sections
+                .iter()
+                .any(|section| section.content == "hello")
+        );
+        assert!(presentation.body_markdown(false).contains("hello"));
     }
 
     #[test]

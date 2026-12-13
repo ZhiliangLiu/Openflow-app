@@ -655,6 +655,28 @@ async fn semantic_patch_preserves_bytes_and_rejects_mixed_patches_atomically() {
 }
 
 #[tokio::test]
+async fn list_and_find_accept_dot_as_the_project_root() {
+    let temp = tempfile::tempdir().expect("temp");
+    let (mut app, handle) = common::start_app(&temp).await;
+    create_semantic_project(&handle, &temp, "root-paths").await;
+    let server = FakeProviderServer::start(vec![
+        sse_tool_call_response("call-ls", "ls", json!({"path": "."})),
+        sse_tool_call_response("call-find", "find", json!({"path": ".", "pattern": "*"})),
+        sse_text_response("done"),
+    ]);
+    let selection = configure_provider(&handle, &server.base_url).await;
+    run_agent(&handle, selection).await;
+    let recorded = server.recorded_requests();
+    assert!(recorded[1].contains("canvases/"));
+    assert!(recorded[1].contains("openflow.toml"));
+    assert!(!recorded[1].contains("tool arguments are invalid"));
+    assert!(recorded[2].contains("canvases/main.json"));
+    assert!(recorded[2].contains("openflow.toml"));
+    assert!(!recorded[2].contains("tool arguments are invalid"));
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
 async fn file_tools_protect_paths_and_manifest_fields() {
     let temp = tempfile::tempdir().expect("temp");
     let (mut app, handle) = common::start_app(&temp).await;
