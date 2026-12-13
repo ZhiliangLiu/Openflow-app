@@ -19,9 +19,11 @@ use theme::{AppTheme, Elevation, FocusRingPlacement, TypographyRole};
 use app::{escape_xml_attribute, escape_xml_text};
 
 use crate::canvas::nodes::semantic::SemanticCardStatus;
+use crate::design::dialog::{AppDialog, AppDialogWindowExt, DialogActions};
 use crate::design::icons::{Concept, concept};
 use crate::design::media::cache::{DecodeTier, ThumbnailCache, ThumbnailRequest};
 use crate::design::media::frame::{MediaFit, MediaFrame, MediaItem, MediaSource, MediaState};
+use crate::design::media::preview::{MediaPreview, preview_dialog_size, preview_display_size};
 use crate::design::toast::Toast;
 use crate::design::{
     Disclosure, EmptyState, EmptyStateVariant, Field, HoldToConfirmButton, IconButton, InlineAlert,
@@ -160,6 +162,7 @@ pub struct SemanticInspector {
     generation_error: Option<SharedString>,
     incompatible_params: BTreeSet<String>,
     thumbnails: Entity<ThumbnailCache>,
+    media_preview_request: Option<ThumbnailRequest>,
     last_saved_name: String,
     last_saved_aliases: Vec<String>,
     last_saved_description: String,
@@ -407,6 +410,7 @@ impl SemanticInspector {
             generation_error: None,
             incompatible_params: BTreeSet::new(),
             thumbnails,
+            media_preview_request: None,
             last_saved_name: String::new(),
             last_saved_aliases: Vec::new(),
             last_saved_description: String::new(),
@@ -546,6 +550,7 @@ impl SemanticInspector {
     }
 
     fn reset_thumbnails(&mut self, cx: &mut Context<Self>) {
+        self.media_preview_request = None;
         self.thumbnails.update(cx, |cache, cx| cache.clear(cx));
     }
 
@@ -2925,6 +2930,7 @@ impl Render for SemanticInspector {
         let media_interests = media
             .iter()
             .filter_map(|media| self.media_request(media, window))
+            .chain(self.media_preview_request.iter().cloned())
             .collect::<Vec<_>>();
         let interest_cache = self.thumbnails.clone();
         let inspector_weak = cx.weak_entity();
@@ -4906,6 +4912,22 @@ impl SemanticInspector {
             .map(|presentation| presentation.state() == &MediaState::Missing)
             .unwrap_or(false);
         let selected = selected_media.contains(&media.id);
+        let preview = presentation.as_ref().and_then(|presentation| {
+            let metadata = presentation.image_metadata()?;
+            let natural = metadata.oriented_size()?;
+            let display = preview_display_size(natural, window.viewport_size(), &theme);
+            let mut request = request.as_ref()?.clone();
+            request.frame = display;
+            request.fit = MediaFit::Contain;
+            request.tier = DecodeTier::Viewer;
+            Some(MediaPreviewOpen {
+                id: SharedString::from(media.id.clone()),
+                name: SharedString::from(media.name.clone()),
+                request,
+                display,
+                dimensions: metadata.dimensions(),
+            })
+        });
         let media_id = media.id.clone();
         let panel = cx.entity();
         let menu_panel = panel.downgrade();
@@ -4973,7 +4995,7 @@ impl SemanticInspector {
             }
             menu
         });
-        let preview = match source {
+        let thumbnail = match source {
             Some(path) => MediaFrame::new(
                 SharedString::from(format!("semantic-inspector-frame-{identity}")),
                 MediaSource::ProjectFile(path),
@@ -5044,7 +5066,7 @@ impl SemanticInspector {
             .selected(selected)
             .min_w_0()
             .gap_1()
-            .child(preview)
+            .child(thumbnail)
             .child(
                 h_flex()
                     .w_full()
@@ -5092,9 +5114,13 @@ impl SemanticInspector {
                         .when_some(replace, |row, replace| row.child(replace)),
                 )
             })
-            .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 let extend = event.modifiers().secondary(cx) || event.modifiers().shift;
-                this.select_media(&card_id, extend, cx);
+                if !extend && let Some(preview) = preview.clone() {
+                    this.open_media_preview(preview, window, cx);
+                } else {
+                    this.select_media(&card_id, extend, cx);
+                }
             }));
         let drag_entry_panel = card_panel.clone();
         let drag_target = media.id.clone();
@@ -5121,6 +5147,66 @@ impl SemanticInspector {
             })
             .into_any_element()
     }
+
+    fn open_media_preview(
+        &mut self,
+        preview: MediaPreviewOpen,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let theme = cx.global::<AppTheme>().clone();
+        let MediaPreviewOpen {
+            id,
+            name,
+            request,
+            display,
+            dimensions,
+        } = preview;
+        let title = SharedString::from(format!(
+            "{} · {}",
+            name,
+            crate::format::dimensions(dimensions.0, dimensions.1)
+        ));
+        let dialog_size = preview_dialog_size(display, window.viewport_size(), &theme);
+        let max_height = dialog_size.height;
+        let thumbnails = self.thumbnails.clone();
+        let preview_view = cx.new(|cx| MediaPreview::new(thumbnails, request.clone(), display, cx));
+        let panel = cx.weak_entity();
+        self.media_preview_request = Some(request);
+        let dialog_id = SharedString::from(format!("semantic-media-preview-{id}"));
+        window.open_app_dialog(cx, move |_, _| {
+            AppDialog::new(dialog_id.clone())
+                .title(title.clone())
+                .width(dialog_size.width)
+                .max_h(max_height)
+                .actions(
+                    DialogActions::new()
+                        .cancel(SharedString::from(t!("shell.action.close").into_owned())),
+                )
+                .child(preview_view.clone())
+                .on_cancel({
+                    let panel = panel.clone();
+                    move |_, _, cx| {
+                        if let Some(panel) = panel.upgrade() {
+                            panel.update(cx, |inspector, cx| {
+                                inspector.media_preview_request = None;
+                                cx.notify();
+                            });
+                        }
+                    }
+                })
+        });
+        cx.notify();
+    }
+}
+
+#[derive(Clone)]
+struct MediaPreviewOpen {
+    id: SharedString,
+    name: SharedString,
+    request: ThumbnailRequest,
+    display: gpui_kit::Size<Pixels>,
+    dimensions: (u32, u32),
 }
 
 struct MediaDrag {
