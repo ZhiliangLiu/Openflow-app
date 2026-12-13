@@ -230,7 +230,10 @@ impl LeftSidebarPanel {
                     this.load_skills(cx);
                     this.load_templates(cx);
                 }
-                AppStateEvent::ExternalChange { path, .. } => this.invalidate_external(path, cx),
+                AppStateEvent::ExternalChange { path, .. } => {
+                    this.invalidate_external(path, cx);
+                    this.load_templates(cx);
+                }
                 AppStateEvent::ProjectsListChanged
                 | AppStateEvent::DocumentChanged
                 | AppStateEvent::TasksUpdated

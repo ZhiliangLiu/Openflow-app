@@ -136,6 +136,10 @@ fn builtin_skill_keys(name: &str) -> Option<(&'static str, &'static str)> {
             "file_tree.skill.project_migration",
             "file_tree.skill.project_migration.description",
         )),
+        "template-authoring" => Some((
+            "file_tree.skill.template_authoring",
+            "file_tree.skill.template_authoring.description",
+        )),
         _ => None,
     }
 }
@@ -277,6 +281,11 @@ mod tests {
             "Project migration guide",
             "Migrate a legacy Openflow project into a new semantic project during a supervised migration turn.",
         ),
+        (
+            "template-authoring",
+            "Create template",
+            "Turn a repeated writing or prompting pattern into a reusable project template saved under .agents/templates.",
+        ),
     ];
 
     #[test]
@@ -312,7 +321,7 @@ mod tests {
 
     #[test]
     fn every_built_in_skill_has_a_localized_name_and_description() {
-        assert_eq!(BUILTIN_SKILLS.len(), 11);
+        assert_eq!(BUILTIN_SKILLS.len(), 12);
         let _locale_guard = scope_locale(LocalePreference::En, None);
         for &(name, display_name, description) in BUILTIN_SKILLS {
             assert_eq!(builtin_skill_name(name, ""), display_name);
@@ -342,5 +351,6 @@ mod tests {
         }
         assert_eq!(builtin_skill_name("workflow", ""), "视频制作工作流");
         assert_eq!(builtin_skill_name("project-migration", ""), "项目迁移指南");
+        assert_eq!(builtin_skill_name("template-authoring", ""), "创建模板");
     }
 }
