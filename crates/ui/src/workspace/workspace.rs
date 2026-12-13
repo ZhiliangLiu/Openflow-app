@@ -17,8 +17,10 @@ use gpui_kit::component::{Disableable, Icon, Selectable, Sizable};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use project_model::{
-    BudgetPolicy, ContinuityReport, LightboxTake, MatrixAxis, MatrixModelOption, MatrixShootSpec,
-    ProjectBudgetLedger, ShotMediaOverlay, SymbolId, TakeDecision,
+    AdoptedDigestRecord, BudgetPolicy, ContinuityReport, LightboxTake, MatrixAxis,
+    MatrixModelOption, MatrixShootSpec, ProjectBudgetLedger, RecipeEdgeTemplate,
+    RecipeNodeTemplate, RecipeParamKind, RecipeParamSpec, ScriptCanvasLinkIndex, ShotMediaOverlay,
+    SubgraphRecipe, SymbolId, TakeDecision,
 };
 use rust_i18n::t;
 use theme::{AppTheme, TypographyRole};
@@ -40,7 +42,9 @@ use crate::design::{
     StatusTone, TaskCenterPopover, TextStateSwap, action_button, icon_button, tab_style,
     typography,
 };
-use crate::document::panel::{DocumentDirtyChanged, DocumentPanel, DocumentReferenceJump};
+use crate::document::panel::{
+    DocumentDirtyChanged, DocumentPanel, DocumentReferenceJump, DocumentViewMode,
+};
 use crate::home::asset_viewer::open_image_viewer;
 use crate::i18n::localize_count;
 use crate::layout::WindowClass;
@@ -1362,6 +1366,38 @@ impl WorkspaceShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<bool, String> {
+        self.show_search = false;
+        self.creative_studio.update(cx, |panel, cx| {
+            panel.state_mut().active_drawer = CreativeStudioDrawer::Closed;
+            cx.notify();
+        });
+        if !matches!(
+            fixture,
+            SnapshotFixture::AssistantPanel
+                | SnapshotFixture::AssistantHistory
+                | SnapshotFixture::AssistantThinkingTools
+                | SnapshotFixture::AssistantApprovalQuestion
+                | SnapshotFixture::PoseStudioInspector
+        ) {
+            self.layout.right_collapsed = true;
+        }
+        if !matches!(
+            fixture,
+            SnapshotFixture::WorkspaceSplitView
+                | SnapshotFixture::DocumentSourceMode
+                | SnapshotFixture::DocumentPreviewMode
+        ) {
+            self.mode = CenterMode::Canvas;
+        }
+        if !matches!(
+            fixture,
+            SnapshotFixture::WorkspaceLeftAssets
+                | SnapshotFixture::SkillsTab
+                | SnapshotFixture::TemplatesPreview
+        ) {
+            self.left
+                .update(cx, |left, cx| left.set_tab_key("files", cx));
+        }
         match fixture {
             SnapshotFixture::AssistantPanel => {
                 self.right_tab = WorkspaceRightTab::Assistant;
@@ -1376,6 +1412,83 @@ impl WorkspaceShell {
                 self.layout.right_collapsed = false;
                 self.agent
                     .update(cx, |agent, cx| agent.snapshot_show_history(cx));
+                cx.notify();
+                Ok(true)
+            }
+            SnapshotFixture::AssistantThinkingTools => {
+                self.right_tab = WorkspaceRightTab::Assistant;
+                self.layout.right_collapsed = false;
+                self.agent.update(cx, |agent, cx| {
+                    agent.snapshot_seed_thinking_and_tools(window, cx)
+                });
+                cx.notify();
+                Ok(true)
+            }
+            SnapshotFixture::AssistantApprovalQuestion => {
+                self.right_tab = WorkspaceRightTab::Assistant;
+                self.layout.right_collapsed = false;
+                self.agent.update(cx, |agent, cx| {
+                    agent.snapshot_seed_approval_and_question(window, cx)
+                });
+                cx.notify();
+                Ok(true)
+            }
+            SnapshotFixture::WorkspaceSplitView => {
+                let canvas_path = app::WorkspacePath::parse("canvases/main.json")
+                    .map_err(|error| format!("invalid snapshot canvas path: {error:?}"))?;
+                let doc_path = app::WorkspacePath::parse("docs/script.md")
+                    .map_err(|error| format!("invalid snapshot document path: {error:?}"))?;
+                self.open_target(WorkspaceTabTarget::Canvas(canvas_path), true, window, cx);
+                self.open_document(doc_path, window, cx);
+                self.set_mode(CenterMode::Split, cx);
+                cx.notify();
+                Ok(true)
+            }
+            SnapshotFixture::WorkspaceSearch => {
+                self.show_search = true;
+                self.search.update(cx, |search, cx| {
+                    search.snapshot_seed_search("linxiao", "linxiao_v2", window, cx)
+                });
+                cx.notify();
+                Ok(true)
+            }
+            SnapshotFixture::WorkspaceLeftAssets => {
+                self.layout.left_collapsed = false;
+                self.left
+                    .update(cx, |left, cx| left.set_tab_key("assets", cx));
+                cx.notify();
+                Ok(true)
+            }
+            SnapshotFixture::DocumentSourceMode => {
+                let doc_path = app::WorkspacePath::parse("docs/script.md")
+                    .map_err(|error| format!("invalid snapshot document path: {error:?}"))?;
+                self.open_target(WorkspaceTabTarget::Document(doc_path), true, window, cx);
+                let Some(document) = self.document.clone() else {
+                    return Ok(false);
+                };
+                document.update(cx, |doc, cx| {
+                    doc.set_mode(DocumentViewMode::Source, window, cx)
+                });
+                cx.notify();
+                Ok(true)
+            }
+            SnapshotFixture::DocumentPreviewMode => {
+                let doc_path = app::WorkspacePath::parse("docs/script.md")
+                    .map_err(|error| format!("invalid snapshot document path: {error:?}"))?;
+                self.open_target(WorkspaceTabTarget::Document(doc_path), true, window, cx);
+                let Some(document) = self.document.clone() else {
+                    return Ok(false);
+                };
+                document.update(cx, |doc, cx| {
+                    doc.set_mode(DocumentViewMode::Preview, window, cx)
+                });
+                cx.notify();
+                Ok(true)
+            }
+            SnapshotFixture::SkillsTab => {
+                self.layout.left_collapsed = false;
+                self.left
+                    .update(cx, |left, cx| left.set_tab_key("skills", cx));
                 cx.notify();
                 Ok(true)
             }
@@ -1560,6 +1673,220 @@ impl WorkspaceShell {
                 cx.notify();
                 Ok(true)
             }
+            SnapshotFixture::CreativeStudioContactSheet => {
+                let snapshot = self.snapshot_semantic_source(cx)?;
+                let entity_id = parse_snapshot_symbol("linxiao")?;
+                let adopted = BTreeMap::from([
+                    ("shot".to_owned(), "media/imports/take-1.png".to_owned()),
+                    ("shot01".to_owned(), "media/imports/take-2.png".to_owned()),
+                ]);
+                self.creative_studio.update(cx, |panel, cx| {
+                    panel
+                        .state_mut()
+                        .open_contact_sheet(snapshot.core(), &entity_id, &adopted);
+                    cx.notify();
+                });
+                cx.notify();
+                Ok(true)
+            }
+            SnapshotFixture::CreativeStudioStaleness => {
+                let snapshot = self.snapshot_semantic_source(cx)?;
+                let adopted_digests = BTreeMap::from([(
+                    "shot".to_owned(),
+                    AdoptedDigestRecord {
+                        prompt_digest: Some("snapshot-previous-prompt-digest".to_owned()),
+                        params_digest: Some("snapshot-previous-params-digest".to_owned()),
+                        upstream_revisions: BTreeMap::from([(
+                            "linxiao".to_owned(),
+                            "snapshot-rev-001".to_owned(),
+                        )]),
+                        media_digests: BTreeMap::new(),
+                    },
+                )]);
+                self.creative_studio.update(cx, |panel, cx| {
+                    panel
+                        .state_mut()
+                        .refresh_staleness_from_snapshot(snapshot.core(), &adopted_digests);
+                    panel.state_mut().active_drawer = CreativeStudioDrawer::StalenessInspector;
+                    cx.notify();
+                });
+                cx.notify();
+                Ok(true)
+            }
+            SnapshotFixture::CreativeStudioRecipes => {
+                let zh = rust_i18n::locale().starts_with("zh");
+                let dialogue_recipe = SubgraphRecipe {
+                    id: "dialogue_shot_pair".to_owned(),
+                    name: if zh {
+                        "双人对话正反打".to_owned()
+                    } else {
+                        "Shot / Reverse-Shot Dialogue".to_owned()
+                    },
+                    description: if zh {
+                        "快速创建过肩镜头与反打特写节点组，自动继承角色和场景引用。".to_owned()
+                    } else {
+                        "Create paired over-the-shoulder and close-up nodes with shared character and location refs.".to_owned()
+                    },
+                    params: vec![
+                        RecipeParamSpec {
+                            key: "lead".to_owned(),
+                            label: if zh {
+                                "主角实体".to_owned()
+                            } else {
+                                "Lead Entity".to_owned()
+                            },
+                            kind: RecipeParamKind::EntityRef,
+                            required: true,
+                            default_value: Some("linxiao".to_owned()),
+                            choices: Vec::new(),
+                        },
+                        RecipeParamSpec {
+                            key: "lighting".to_owned(),
+                            label: if zh {
+                                "布光风格".to_owned()
+                            } else {
+                                "Lighting".to_owned()
+                            },
+                            kind: RecipeParamKind::Choice,
+                            required: true,
+                            default_value: Some(if zh {
+                                "灯笼侧光".to_owned()
+                            } else {
+                                "Lantern Sidelight".to_owned()
+                            }),
+                            choices: if zh {
+                                vec![
+                                    "灯笼侧光".to_owned(),
+                                    "冷色雨幕".to_owned(),
+                                    "室内暖光".to_owned(),
+                                ]
+                            } else {
+                                vec![
+                                    "Lantern Sidelight".to_owned(),
+                                    "Cool Rain".to_owned(),
+                                    "Warm Interior".to_owned(),
+                                ]
+                            },
+                        },
+                    ],
+                    nodes: vec![
+                        RecipeNodeTemplate {
+                            slot_id: "shot_a".to_owned(),
+                            display_name: if zh {
+                                "A 机过肩中景".to_owned()
+                            } else {
+                                "Camera A · OTS Medium".to_owned()
+                            },
+                            kind: "image-gen".to_owned(),
+                            provider: Some("studio".to_owned()),
+                            model: Some("image-preview".to_owned()),
+                            prompt_template:
+                                "@{{{lead}}} in {{lighting}}, medium over-the-shoulder shot"
+                                    .to_owned(),
+                            params: BTreeMap::new(),
+                            offset_x: 0.0,
+                            offset_y: 0.0,
+                        },
+                        RecipeNodeTemplate {
+                            slot_id: "shot_b".to_owned(),
+                            display_name: if zh {
+                                "B 机反打特写".to_owned()
+                            } else {
+                                "Camera B · Reverse Close-up".to_owned()
+                            },
+                            kind: "image-gen".to_owned(),
+                            provider: Some("studio".to_owned()),
+                            model: Some("image-preview".to_owned()),
+                            prompt_template: "@{{{lead}}} close-up reaction, {{lighting}}"
+                                .to_owned(),
+                            params: BTreeMap::new(),
+                            offset_x: 320.0,
+                            offset_y: 0.0,
+                        },
+                    ],
+                    edges: vec![RecipeEdgeTemplate {
+                        from_slot: "shot_a".to_owned(),
+                        from_selector: None,
+                        to_slot: "shot_b".to_owned(),
+                        role: "style-reference".to_owned(),
+                    }],
+                };
+                let establish_recipe = SubgraphRecipe {
+                    id: "rainy_establishing".to_owned(),
+                    name: if zh {
+                        "雨夜建置三连镜".to_owned()
+                    } else {
+                        "Rainy Establishing Trio".to_owned()
+                    },
+                    description: if zh {
+                        "生成全景环境、人物入画与细节特写三个串联镜头。".to_owned()
+                    } else {
+                        "Generate wide establishing, character entrance, and detail insert shots in sequence.".to_owned()
+                    },
+                    params: Vec::new(),
+                    nodes: vec![RecipeNodeTemplate {
+                        slot_id: "wide".to_owned(),
+                        display_name: if zh {
+                            "环境大全景".to_owned()
+                        } else {
+                            "Wide Establishing".to_owned()
+                        },
+                        kind: "image-gen".to_owned(),
+                        provider: Some("studio".to_owned()),
+                        model: Some("image-preview".to_owned()),
+                        prompt_template: "@{inn} rainy exterior wide shot".to_owned(),
+                        params: BTreeMap::new(),
+                        offset_x: 0.0,
+                        offset_y: 0.0,
+                    }],
+                    edges: Vec::new(),
+                };
+                self.creative_studio.update(cx, |panel, cx| {
+                    panel.state_mut().subgraph_recipes =
+                        vec![dialogue_recipe.clone(), establish_recipe];
+                    panel.state_mut().select_recipe(&dialogue_recipe);
+                    panel.state_mut().active_drawer = CreativeStudioDrawer::RecipeLibrary;
+                    cx.notify();
+                });
+                cx.notify();
+                Ok(true)
+            }
+            SnapshotFixture::CreativeStudioScriptSync => {
+                let zh = rust_i18n::locale().starts_with("zh");
+                let script = if zh {
+                    "# 第一幕 · 雨夜推门
+@{linxiao} 停在 @{inn} 门口，参考 @{shot} 与 @{shot01}。
+
+# 第二幕 · 门轴轻响
+镜头切近 @{linxiao} 推门的动作，衔接 @{shot}。
+"
+                } else {
+                    "# Act 1 · Rainy Doorway
+@{linxiao} pauses outside @{inn}, linked to @{shot} and @{shot01}.
+
+# Act 2 · Door Creaks Open
+Cut closer on @{linxiao} pushing the wooden door, continuing @{shot}.
+"
+                };
+                let documents = BTreeMap::from([("docs/script.md".to_owned(), script.to_owned())]);
+                let known_nodes = BTreeSet::from([
+                    "shot".to_owned(),
+                    "shot01".to_owned(),
+                    "linxiao".to_owned(),
+                    "inn".to_owned(),
+                ]);
+                let index = ScriptCanvasLinkIndex::build(&documents, &known_nodes);
+                self.creative_studio.update(cx, |panel, cx| {
+                    panel.state_mut().script_canvas_index = index;
+                    panel
+                        .state_mut()
+                        .sync_from_script_cursor("docs/script.md", 16);
+                    panel.state_mut().active_drawer = CreativeStudioDrawer::ScriptCanvasSync;
+                    cx.notify();
+                });
+                cx.notify();
+                Ok(true)
+            }
             SnapshotFixture::PoseStudioInspector => {
                 self.open_inspector("shot", window, cx);
                 let opened = self.inspector.update(cx, |inspector, cx| {
@@ -1572,13 +1899,36 @@ impl WorkspaceShell {
 
     pub fn snapshot_fixture_ready(&self, fixture: SnapshotFixture, cx: &App) -> bool {
         match fixture {
-            SnapshotFixture::AssistantPanel => self.agent.read(cx).snapshot_conversation_ready(cx),
+            SnapshotFixture::AssistantPanel
+            | SnapshotFixture::AssistantThinkingTools
+            | SnapshotFixture::AssistantApprovalQuestion => {
+                self.agent.read(cx).snapshot_conversation_ready(cx)
+            }
             SnapshotFixture::AssistantHistory => self.agent.read(cx).snapshot_history_ready(),
             SnapshotFixture::TemplatesPreview => self.template_preview.read(cx).snapshot_ready(),
+            SnapshotFixture::WorkspaceSplitView => {
+                self.mode == CenterMode::Split
+                    && self
+                        .document
+                        .as_ref()
+                        .is_some_and(|document| document.read(cx).is_loaded())
+            }
+            SnapshotFixture::WorkspaceSearch => {
+                self.show_search && self.search.read(cx).snapshot_search_ready()
+            }
+            SnapshotFixture::WorkspaceLeftAssets | SnapshotFixture::SkillsTab => true,
+            SnapshotFixture::DocumentSourceMode | SnapshotFixture::DocumentPreviewMode => self
+                .document
+                .as_ref()
+                .is_some_and(|document| document.read(cx).is_loaded()),
             SnapshotFixture::CreativeStudioRoughCut
             | SnapshotFixture::CreativeStudioLightbox
             | SnapshotFixture::CreativeStudioMatrixShoot
-            | SnapshotFixture::CreativeStudioAudioFirst => {
+            | SnapshotFixture::CreativeStudioAudioFirst
+            | SnapshotFixture::CreativeStudioContactSheet
+            | SnapshotFixture::CreativeStudioStaleness
+            | SnapshotFixture::CreativeStudioRecipes
+            | SnapshotFixture::CreativeStudioScriptSync => {
                 self.creative_studio.read(cx).is_drawer_open()
             }
             SnapshotFixture::PoseStudioInspector => {

@@ -42,6 +42,9 @@ Thinking and tool-use rows form one compact list in the transcript and update wh
 
 A batched skill read shows `Read skills` with up to three names and a `+N` count for the rest; a single skill with a relative reference shows `Read skill reference` and the reference path. Skill rows never show the skill body. A failed tool shows the failure reason once, followed by its details. Long command, patch, and JSON results render the first part only and offer `Show more`.
 
+In addition to thinking and tool rows, multi-step turns render inline **Plan checklists** (tracking completed, in-progress, and pending steps) and **Sub-agent** delegation cards directly inside the transcript stream:
+
+![Assistant Transcript with Expanded Chain of Thought, Tool Calls, Command Output, Plan Checklist, and Sub-Agent](../assets/screenshots/en/assistant-thinking-tools.png)
 
 ### Composer: `@` Mentions, `/` Skills, Context Chips, and Attachments
 
@@ -58,6 +61,8 @@ The composer (`Continue… @ to mention nodes or files, / for skills`) supports 
 - **Conversation controls**: Use the header `New chat` button (`Cmd/Ctrl+Shift+N`), the `New chat` button at the top of the history view, or the ⋯ menu to start an empty conversation with the composer focused; a previous reply keeps running in the background. Open `Conversation history` from the header to browse every conversation in the project, newest first, grouped by `Today`, `Yesterday`, `Last 7 days` and `Older`. Use `Search conversations` to filter by title; each row shows its conversation title on the first line (hover for the full title) and its relative time, message count and any `Running`, `Readonly` or `Current` state on the second line. Open a conversation, `Rename` it from the ⋯ menu or press `F2` on the highlighted row to edit its title in place, `Fork` it into a new copy, or `Delete` it after confirmation; `Enter` or leaving the field saves a rename, while `Escape` cancels it; running or read-only conversations cannot be forked or renamed, and running conversations cannot be deleted. Use the back arrow or Escape to return to the chat. You can also copy messages (`Copy`), resend or delete messages, or click `Branch conversation` to fork the conversation from the current point and explore an alternate creative direction.
 - **Fork from here**: Hover any message and click `Fork from here`. Forking an assistant reply starts a new session that keeps every turn up to and including that reply. Forking your own message starts a new session before that message and puts the original text back in the composer for editing and resending. The action is disabled while a reply is still streaming. The new session becomes the current conversation.
 - **Session compaction (`Compact context`)**: Summarizes older turns into a compact checkpoint when approaching the model's context limit while preserving essential project decisions.
+
+![Assistant Conversation History Drawer](../assets/screenshots/en/assistant-history.png)
 
 ## Plan Mode and Goal Mode
 
@@ -84,6 +89,8 @@ When you answer a card, it disappears from the conversation immediately. A card 
 
 When the Assistant needs a creative decision or clarification, it displays **The Assistant needs your input** with structured options or free-text fields and `Submit answer` / `Skip` actions.
 
+![Assistant Patch Approval, Command Approval, and Interactive Question Cards](../assets/screenshots/en/assistant-approval-question.png)
+
 ## Subagents and Teams (`storyboardTeam`)
 
 The Assistant can delegate specialized work to isolated **subagents**—when inspecting a subagent transcript, click `Back to parent Assistant` to return to the main thread.
@@ -99,6 +106,8 @@ Openflow ships with the built-in **`storyboardTeam` (`Storyboard Team`)** multi-
 ## Skills Tab
 
 Open the `Skills` tab in the Workspace left panel to inspect the skills available to the Assistant:
+
+![Workspace Left Panel Skills Tab](../assets/screenshots/en/skills-tab.png)
 
 | Skill Display Name | Skill ID | Purpose |
 | :--- | :--- | :--- |

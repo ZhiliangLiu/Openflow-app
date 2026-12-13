@@ -163,14 +163,15 @@ def staged_path(locale: str, mode: str, shot: Shot) -> Path:
     return STAGING / locale / mode / f"{name}.png"
 
 
-def generate(capture: CaptureConfig, shots: Sequence[Shot]) -> None:
+def generate(capture: CaptureConfig, shots: Sequence[Shot], binary: str | None = None) -> None:
     routes = list(dict.fromkeys(shot.slug for shot in shots if shot.kind == "route"))
     overlays = list(dict.fromkeys(shot.slug for shot in shots if shot.kind == "overlay"))
     if STAGING.exists():
         shutil.rmtree(STAGING)
     for index, locale in enumerate(capture.locales):
+        launcher = [binary] if binary else ["cargo", "run", "--quiet", "-p", "ui", "--example", "ui_snapshot", "--"]
         command = [
-            "cargo", "run", "--quiet", "-p", "ui", "--example", "ui_snapshot", "--",
+            *launcher,
             "--out", str(STAGING),
             "--routes", ",".join(routes) or "none",
             "--overlays", ",".join(overlays) or "none",
@@ -178,7 +179,7 @@ def generate(capture: CaptureConfig, shots: Sequence[Shot]) -> None:
             "--locale", locale,
             "--size", capture.size,
         ]
-        note = " (the first run also builds ui_snapshot)" if index == 0 else ""
+        note = " (the first run also builds ui_snapshot)" if index == 0 and not binary else ""
         print(f"Rendering {len(shots)} screenshot(s) for {locale}{note}…", flush=True)
         if subprocess.run(command, cwd=REPO, stdout=subprocess.DEVNULL).returncode != 0:
             sys.exit(f"ui_snapshot failed for {locale}")
@@ -209,6 +210,7 @@ def main() -> int:
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--check", action="store_true", help="only verify manifest, chapters and PNG files")
     group.add_argument("--only", metavar="IDS", help="comma-separated screenshot ids to regenerate")
+    parser.add_argument("--bin", metavar="PATH", help="run a prebuilt ui_snapshot binary instead of cargo run")
     args = parser.parse_args()
 
     capture, shots = load_manifest()
@@ -222,7 +224,7 @@ def main() -> int:
             if unknown:
                 sys.exit(f"unknown screenshot id(s): {', '.join(unknown)}")
             selected = [shot for shot in shots if shot.id in wanted]
-        generate(capture, selected)
+        generate(capture, selected, binary=args.bin)
 
     errors = check(capture, shots)
     if errors:

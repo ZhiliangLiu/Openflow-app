@@ -30,12 +30,16 @@ Openflow 不会把 API 密钥以明文写入项目文件或日志。供应商密
 
 该文件在 macOS 与 Linux 上以 `0600` 权限创建，仅当前用户可读，每次保存都会原子替换。文件内容为明文：以同一用户身份运行的其他进程，以及主目录或应用数据目录的备份，都能读取其中的密钥，请像保护密码一样保护该文件。Openflow 会在首次读取时自动把旧版系统钥匙串中的条目迁移到该文件，并在复制成功后删除旧条目。编辑已有供应商时，密钥框留空即可保留已保存的密钥。
 
+![添加与编辑文字模型供应商对话框](../assets/screenshots/zh-CN/settings-text-provider-editor.png)
+
 ### 自动拉取模型与参数配置
 
 1. **自动拉取模型**：点击`获取模型列表`，Openflow 会向所配端点请求可用模型清单，显示`找到 N 个可用模型`，勾选所需条目并点击`添加选中模型（N）`即可批量导入；请求耗时较长时可随时点击`停止`或`重试获取`。你也可以点击`添加模型`手动填入`模型 ID` 与`模型名称`。
 2. **上下文、最大输出与思考深度**：点击任意模型可点击`编辑模型…`覆写其技术参数：
    - **`上下文`**与**`最大输出`**：填写正整数 token 上限，留空则`继承`内置模型目录中的默认值。
    - **`推理`**（思考深度）：支持`继承模型目录`、`已禁用`或`自定义档位`。选择自定义档位时，除 `off` 外的每个启用档位都需填写对应的接口值（`接口值` / Wire value），以便在不同模型间精确控制思考开销。
+
+![文字模型参数与思考深度编辑对话框](../assets/screenshots/zh-CN/settings-text-model-editor.png)
 
 删除供应商时，确认弹窗会提示该操作将一并移除其下全部模型。
 
@@ -64,12 +68,7 @@ Openflow 不会把 API 密钥以明文写入项目文件或日志。供应商密
 
 详情面板中的`来源`徽章为只读，显示`内置`、`模板 · {digest}`、`插件 · {name} {version}`、`来源已停用`；因其他原因不可用时显示`不可调用`。插件来源还会显示已配置的`插件 ID`。本页不提供在来源之间切换。
 
-> **[Screenshot Placeholder: `settings-media-add-provider`]**
->
-> - **Target path:** `docs/user-guide/assets/screenshots/zh-CN/settings-media-add-provider.png`
-> - **Capture method:** `Add to docs/user-guide/screenshots.toml, then run python3 scripts/user-guide-screenshots.py --only settings-media-add-provider`
-> - **What to show:** 设置 > 媒体模型上方的添加供应商对话框，列出已安装插件提供的媒体供应商及其插件名称、版本、模型数量与已配置徽章；添加是唯一的 Primary 操作。
-> - **Replace this block with:** `![列出插件媒体供应商的添加供应商对话框](../assets/screenshots/zh-CN/settings-media-add-provider.png)`
+![列出插件媒体供应商的添加供应商对话框](../assets/screenshots/zh-CN/settings-media-add-provider.png)
 
 ### 配置供应商
 
@@ -82,14 +81,9 @@ Openflow 不会把 API 密钥以明文写入项目文件或日志。供应商密
 
 必填字段带有标记。提交时会校验全部字段，标出每个无效字段并保持对话框打开；被拒绝的保存会显示本地化错误，且不会回显字段值。清空可选字段并保存会删除其已存储的值。
 
-仅当供应商需要由宿主注入密钥时才显示`API 密钥`字段。密钥保存在操作系统钥匙串中，不会写入项目文件或设置 JSON。已经保存密钥时，该字段为空并显示`留空则保留已保存的密钥。`；不填写密钥直接保存会保留原密钥。
+仅当供应商需要由宿主注入密钥时才显示`API 密钥`字段。密钥保存在上文的本地 Openflow 凭据文件中，不会写入项目文件或设置 JSON。已经保存密钥时，该字段为空并显示`留空则保留已保存的密钥。`；不填写密钥直接保存会保留原密钥。
 
-> **[Screenshot Placeholder: `settings-media-configure`]**
->
-> - **Target path:** `docs/user-guide/assets/screenshots/zh-CN/settings-media-configure.png`
-> - **Capture method:** `Add to docs/user-guide/screenshots.toml, then run python3 scripts/user-guide-screenshots.py --only settings-media-configure`
-> - **What to show:** 配置供应商对话框，包含文本字段、带范围的数字字段、开关、选择字段，以及说明留空则保留已保存密钥的 API 密钥字段。
-> - **Replace this block with:** `![包含规则字段与密钥字段的媒体供应商配置对话框](../assets/screenshots/zh-CN/settings-media-configure.png)`
+![包含规则字段与密钥字段的媒体供应商配置对话框](../assets/screenshots/zh-CN/settings-media-configure.png)
 
 要删除已保存的密钥，选中模型后在详情面板点击`清除密钥`并确认。在保存新密钥之前，该供应商的生成保持不可用；供应商的规则值会保留。
 
@@ -111,6 +105,9 @@ Openflow 不会把 API 密钥以明文写入项目文件或日志。供应商密
 
 - **刷新余额**：对于支持查询账户额度的供应商，点击`刷新余额`即可在设置页直接查看当前可用`余额`。供应商未声明余额接口时按钮不可用，详情面板显示`此供应商没有余额接口。`。刷新失败会保留上次成功查询的数值，并标注`余额为上次成功查询的数值`。
 - **费用提醒阈值**：点击`费用提醒…`打开`费用提醒`设置，勾选`超过此金额时显示提醒`并输入阈值`金额`。当单次或批量生成任务预估费用超出该金额时，系统会在扣费前弹出明确授权确认（`批准此生成费用`）。供应商无法报价时，对话框显示`价格未知`，该次运行无法比较阈值。
+
+![媒体模型费用提醒阈值设置对话框](../assets/screenshots/zh-CN/settings-media-cost-reminder.png)
+
 - **断点续传与防重复扣费**：媒体生成任务会持久化记录远端任务 ID。如果应用在生成中途意外关闭，重启后对应节点不会盲目重新提交请求造成二次扣费，而是标注`应用在生成时关闭`或`未收到结果，供应商可能仍在生成`，并提供`查询结果`按钮直接向供应商拉取已完成的结果。
 
 ### 音频输出
@@ -175,6 +172,10 @@ Openflow 支持通过 Model Context Protocol（MCP）接入本地进程或远端
 
 ![插件页面中的已安装插件卡片](../assets/screenshots/zh-CN/plugins-installed.png)
 
+同样的已安装插件列表也可在`设置` → `插件`中管理，并在此承载各个插件的声明式配置页：
+
+![设置中的插件管理页面](../assets/screenshots/zh-CN/settings-plugins-installed.png)
+
 #### 安装插件
 
 1. 点击`安装插件…`并选择 `.ofplugin` 安装包。
@@ -182,15 +183,23 @@ Openflow 支持通过 Model Context Protocol（MCP）接入本地进程或远端
 3. 点击`安装`完成批准。取消对话框不会安装任何内容，需要重新选择安装包。
 4. 如果新安装包会替换已安装版本，对话框会提示需要重新批准新安装包；安装包内容与已安装版本不同时，请重新检查所有权限。
 
+![插件安装权限审查对话框](../assets/screenshots/zh-CN/plugin-permission.png)
+
 #### 启用、配置与移除
 
 - 使用卡片上的开关停用或启用插件。停用的插件会保留已批准的权限，再次启用时无需重新确认。
 - 点击`配置…`会在`设置` → `插件`中打开该插件自己的设置页。页面来自插件的声明式树，只包含由宿主渲染的标题、文本、提示、徽章、按钮、开关、输入框与进度条。点击`全部插件`返回已安装列表。
 - 打开卡片右上角的更多操作菜单并选择`卸载…`，可停止插件并撤销权限。配置、凭据和项目内容会保留。卸载对话框同时提供`删除本地数据…`，它会打开第二次确认，再删除已安装的安装包副本、配置和凭据。两个对话框都不会删除项目内容或已发布的媒体。
 
+![插件卸载确认对话框](../assets/screenshots/zh-CN/plugin-uninstall.png)
+
+![插件删除本地数据二次确认对话框](../assets/screenshots/zh-CN/plugin-delete-data.png)
+
 #### 插件操作与状态
 
 声明了节点操作的插件，会在语义节点右键菜单中为匹配媒体类型的单个选中节点添加`插件操作`子菜单。如果操作需要访问网络来源，Openflow 会先列出目标地址并请求确认；不需要目标地址的操作会直接运行。操作运行期间，节点卡片会显示只读状态行，包含插件标签，并在插件允许取消时显示取消按钮。
+
+![插件节点操作网络来源确认对话框](../assets/screenshots/zh-CN/plugin-action-permission.png)
 
 #### 浏览器桥接插件与下载捕获
 

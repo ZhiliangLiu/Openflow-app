@@ -1043,6 +1043,8 @@ impl AgentPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.history_open = false;
+        self.approvals.clear();
         let semantic = self.app_state.read(cx).semantic_snapshot().cloned();
         let default_label = semantic
             .as_ref()
@@ -1069,6 +1071,120 @@ impl AgentPanel {
                 cx,
             );
             composer.set_running(false, cx);
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn snapshot_seed_thinking_and_tools(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.history_open = false;
+        self.approvals.clear();
+        let semantic = self.app_state.read(cx).semantic_snapshot().cloned();
+        let default_label = semantic
+            .as_ref()
+            .and_then(|snapshot| reference_display_name(snapshot.core(), "@{linxiao}"))
+            .unwrap_or_else(|| "linxiao".to_owned());
+        self.transcript.update(cx, |transcript, cx| {
+            transcript.set_semantic_snapshot(semantic.clone(), cx);
+            transcript.snapshot_show_thinking_and_tools(cx);
+        });
+        self.composer.update(cx, |composer, cx| {
+            composer.set_semantic_snapshot(semantic, cx);
+            composer.set_value("", window, cx);
+            composer.seed_default_mention("@{linxiao}", default_label, cx);
+            composer.set_context_usage(
+                Some(ContextUsage {
+                    tokens: 24_680,
+                    context_window: 200_000,
+                    percent: 12.34,
+                }),
+                cx,
+            );
+            composer.set_running(false, cx);
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn snapshot_seed_approval_and_question(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let zh = rust_i18n::locale().starts_with("zh");
+        self.history_open = false;
+        let semantic = self.app_state.read(cx).semantic_snapshot().cloned();
+        let default_label = semantic
+            .as_ref()
+            .and_then(|snapshot| reference_display_name(snapshot.core(), "@{linxiao}"))
+            .unwrap_or_else(|| "linxiao".to_owned());
+        self.transcript.update(cx, |transcript, cx| {
+            transcript.set_semantic_snapshot(semantic.clone(), cx);
+            transcript.snapshot_show_approval_and_question(cx);
+        });
+        let patch_approval = app::PatchApproval::new(
+            "snapshot-call-patch",
+            vec![
+                app::PatchFileView {
+                    path: "nodes/shot.xml".to_owned(),
+                    additions: 12,
+                    deletions: 3,
+                },
+                app::PatchFileView {
+                    path: "docs/script.md".to_owned(),
+                    additions: 8,
+                    deletions: 2,
+                },
+            ],
+        )
+        .with_reason(if zh {
+            "更新雨夜分镜提示词并同步脚本文本"
+        } else {
+            "Update rainy night shot prompt and sync script text"
+        });
+        let command_approval = app::CommandApproval::new(
+            "snapshot-call-cmd",
+            vec![
+                "openflow-export".to_owned(),
+                "--check".to_owned(),
+                "nodes/shot.xml".to_owned(),
+            ],
+            "openflow-semantic-sample",
+        )
+        .with_reason(if zh {
+            "执行镜头导出完整性校验"
+        } else {
+            "Run shot export integrity check"
+        });
+        self.approvals = vec![
+            app::PendingApproval::for_snapshot(
+                app::ApprovalId::from_host("snapshot-approval-patch"),
+                app::ApprovalRequest::AgentPatch {
+                    approval: patch_approval,
+                },
+            ),
+            app::PendingApproval::for_snapshot(
+                app::ApprovalId::from_host("snapshot-approval-cmd"),
+                app::ApprovalRequest::AgentCommand {
+                    approval: command_approval,
+                },
+            ),
+        ];
+        self.composer.update(cx, |composer, cx| {
+            composer.set_semantic_snapshot(semantic, cx);
+            composer.set_value("", window, cx);
+            composer.seed_default_mention("@{linxiao}", default_label, cx);
+            composer.set_context_usage(
+                Some(ContextUsage {
+                    tokens: 21_400,
+                    context_window: 200_000,
+                    percent: 10.7,
+                }),
+                cx,
+            );
+            composer.set_running(true, cx);
         });
         cx.notify();
     }

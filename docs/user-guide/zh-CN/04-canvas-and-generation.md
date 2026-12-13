@@ -169,9 +169,17 @@ Openflow 的`画布`是可视化编排镜头、组织资产参考与驱动多模
 
 ## 右键菜单、剪贴板与画布内联 AI 提示
 
-在画布节点或空白处点击右键可打开上下文菜单，快速执行高频操作：
+在画布空白处点击右键，可打开画布级上下文菜单，快速添加节点、粘贴或执行视口与排版操作：
 
-![画布右键菜单](../assets/screenshots/zh-CN/canvas-context-menu.png)
+![画布空白处右键菜单](../assets/screenshots/zh-CN/canvas-context-menu.png)
+
+在单个节点或多选节点上点击右键，则会打开**节点上下文菜单**，提供`复制地址`、`在画布上排列`、`组合`以及`从画布移除`等操作：
+
+![画布节点右键菜单](../assets/screenshots/zh-CN/canvas-node-context-menu.png)
+
+当已安装的插件为当前选中节点的媒体类型声明了节点操作时，节点右键菜单还会出现**`插件操作`**子菜单，支持直接从卡片触发插件工作流（若操作会访问外部网络来源，Openflow 会先弹出明确确认框，详见[第 10 章](10-models-connectors-and-plugins.md#插件操作与状态)）：
+
+![画布节点右键菜单中的插件操作子菜单](../assets/screenshots/zh-CN/canvas-plugin-node-menu.png)
 
 ### 剪贴板复制与粘贴
 
