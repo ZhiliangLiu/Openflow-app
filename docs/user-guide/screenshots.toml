@@ -126,7 +126,7 @@ shows = "Workspace 右面板 Assistant：真实对话轮次；`@{}` 引用显示
 id = "templates-tab-preview"
 route = "templates-tab-preview"
 chapter = "06-ai-assistant-skills-and-templates.md"
-shows = "左面板 Templates：筛选条、All/Drafting/Fragment、分组与 scope 徽章；Template preview 抽屉只有一层 overlay 标题，内置模板隐藏刷新与 `builtin://` URI，标题本地化。"
+shows = "左面板 Templates：筛选条、All/Drafting/Fragment、分组与 scope 徽章；Template preview 抽屉只有一层 overlay 标题，内置模板隐藏刷新与 `builtin://` URI，名称与说明随应用语言本地化。"
 
 [[screenshot]]
 id = "creative-studio-rough-cut"

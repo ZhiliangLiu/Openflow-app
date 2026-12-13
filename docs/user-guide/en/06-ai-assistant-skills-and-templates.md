@@ -46,7 +46,7 @@ A failed tool shows the failure reason first, followed by its details. Long resu
 
 The composer (`Continue… @ to mention nodes or files, / for skills`) supports rich structured context:
 
-- **`@` mentions (`Insert mention`)**: Reference `Project references` (entities, variants, documents, generation nodes) or `Browse context` across `Templates`, `Canvases` (`Current canvas`, `Other canvases`), and `Assets` (`Global assets`). Selected mentions appear as removable chips (`Remove <label>`).
+- **`@` mentions (`Insert mention`)**: Reference `Project references` (entities, variants, documents, generation nodes) or `Browse context` across `Templates`, `Canvases` (`Current canvas`, `Other canvases`), and `Assets` (`Global assets`). Selected mentions appear as removable chips (`Remove <label>`). Pressing `↑`/`↓` moves the highlight immediately, and built-in template names and descriptions follow the app language.
 - **`/` skills**: Type `/` to invoke any built-in or project skill directly in the turn.
 - **Attachments**: Attach up to **20** files per message.
 - **Context gauge**: Displays current token usage (`Context N% of used/limit tokens`). Click `Jump to latest` to scroll back to the bottom of a long stream, or `Stop` to interrupt an active run.
@@ -105,11 +105,11 @@ Open the `Skills` tab in the Workspace left panel to inspect the skills availabl
 | `Video prompt syntax` | `video-prompting` | Applies model-specific video prompt structure and optical/physics constraints (including Seedance and MiniMax H3 formats) |
 | `Project migration guide` | `project-migration` | Guides supervised migration from a read-only legacy V1 project into a validated V2 semantic project |
 
-Openflow also supports **Protocol skills**—standardized skill packages stored in your workspace or global configuration that extend the Assistant with custom workflows and references.
+Openflow also supports **Protocol skills**—standardized skill packages stored in your workspace or global configuration that extend the Assistant with custom workflows and references. Built-in skill names follow the app language; hover a skill to read its localized description. Custom skills always show their own name and description.
 
 ## Templates Tab
 
-Open the `Templates` tab in the Workspace left panel to browse reusable writing and prompt templates, filtered by kind (`All`, `Drafting`, `Fragment`) and search text (`Filter templates`).
+Open the `Templates` tab in the Workspace left panel to browse reusable writing and prompt templates, filtered by kind (`All`, `Drafting`, `Fragment`) and search text (`Filter templates`). Built-in template names and descriptions follow the app language, and search matches both languages; custom templates always show their own name and description.
 
 ![Templates Tab and Template Preview Panel](../assets/screenshots/en/templates-tab-preview.png)
 
@@ -122,7 +122,7 @@ Open the `Templates` tab in the Workspace left panel to browse reusable writing 
 
 ### Template Preview Panel (`TemplatePreviewPanel`)
 
-Select a template to see its content under the `Template` heading. Built-in templates use localized names where available and omit the file location and refresh control. Available actions depend on the source.
+Select a template to see its content under the `Template` heading. Built-in template names follow the app language and omit the file location and refresh control. Custom templates always show their own name. Available actions depend on the source.
 
 - `Attach to chat`: Inserts the template into the Assistant composer as a context reference.
 - `Edit in editor`: Opens a writable `Global` or `Project` template in your local text editor.
