@@ -1,4 +1,6 @@
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use app::{AssetType, NleExportFormat, WorkspacePath};
@@ -21,7 +23,10 @@ use rust_i18n::t;
 use theme::{AppTheme, TypographyRole};
 
 use crate::design::icons::{Concept, concept};
-use crate::design::media::frame::{MediaFit, MediaFrame, MediaSource, MediaState};
+use crate::design::media::cache::{DecodeTier, ThumbnailCache, ThumbnailRequest};
+use crate::design::media::card::frame_presentation;
+use crate::design::media::extract::ExtractionService;
+use crate::design::media::frame::{MediaFit, MediaFrame, MediaItem, MediaSource, MediaState};
 use crate::design::{
     ColumnAlign, ColumnWidth, EmptyState, EmptyStateVariant, InlineAlert, ScrollRegion,
     SimpleTable, StatusBadge, StatusTone, Surface, SurfaceVariant, TableColumn, TableRow,
@@ -29,6 +34,7 @@ use crate::design::{
     typography,
 };
 use crate::format;
+use crate::state::AppState;
 use crate::workspace::creative_studio::{
     CreativeStudioDrawer, CreativeStudioState, media_asset_type,
 };
@@ -190,7 +196,151 @@ pub enum CreativeStudioEvent {
     },
 }
 
+#[derive(Default)]
+struct StudioInterest {
+    visible: Vec<ThumbnailRequest>,
+    prefetch: Vec<ThumbnailRequest>,
+}
+
+#[derive(Clone)]
+struct StudioPosters {
+    service: Entity<ExtractionService>,
+    active: Rc<Cell<bool>>,
+}
+
+impl StudioPosters {
+    fn replace(&self, videos: &[MediaItem], cx: &mut App) {
+        let was_active = self.active.replace(!videos.is_empty());
+        if was_active || !videos.is_empty() {
+            self.service.update(cx, |service, cx| {
+                service.set_active(videos.iter().map(|item| item.id().clone()).collect(), cx);
+                service.request_items(videos, cx);
+            });
+        }
+    }
+}
+
+struct StudioFrames {
+    project: Option<String>,
+    revision: u64,
+    cache: Entity<ThumbnailCache>,
+    posters: StudioPosters,
+    interest: Rc<RefCell<StudioInterest>>,
+    scale: f32,
+}
+
+impl StudioFrames {
+    fn frame(
+        &self,
+        id: SharedString,
+        source: MediaSource,
+        kind: AssetType,
+        fit: MediaFit,
+        width: Pixels,
+        cx: &App,
+    ) -> impl IntoElement + use<> {
+        let size = Size {
+            width,
+            height: width / LIGHTBOX_MEDIA_ASPECT,
+        };
+        let source = match source {
+            MediaSource::ProjectFile(_) if self.project.is_none() => {
+                MediaSource::Placeholder(MediaState::Missing)
+            }
+            source => source,
+        };
+        let key = match &source {
+            MediaSource::ProjectFile(path) => SharedString::from(format!(
+                "studio-file-{}-{}",
+                self.project.as_deref().unwrap_or_default(),
+                path.as_str()
+            )),
+            _ => id.clone(),
+        };
+        let item = MediaItem::new(key, id.clone(), kind, source.clone()).revision(self.revision);
+        let request = ThumbnailRequest::new(item, size, self.scale, fit, DecodeTier::Thumbnail);
+        let presentation = self
+            .posters
+            .service
+            .read(cx)
+            .poster(&request.item)
+            .as_ref()
+            .map(frame_presentation)
+            .unwrap_or_else(|| self.cache.read(cx).presentation(&request));
+        let interest = self.interest.clone();
+        div()
+            .relative()
+            .w_full()
+            .child(
+                MediaFrame::new(id, source)
+                    .asset_type(kind)
+                    .presentation(presentation)
+                    .fit(fit)
+                    .aspect(Some(LIGHTBOX_MEDIA_ASPECT))
+                    .paint_size((width == ROUGH_CUT_THUMBNAIL_WIDTH).then_some(size))
+                    .filmstrip(width == ROUGH_CUT_THUMBNAIL_WIDTH),
+            )
+            .child(
+                canvas(
+                    move |bounds, window, _| {
+                        let mut viewport = window.content_mask().bounds;
+                        let mut request = request;
+                        request.frame = bounds.size;
+                        request.scale = window.scale_factor();
+                        if bounds.intersects(&viewport) {
+                            interest.borrow_mut().visible.push(request);
+                        } else {
+                            viewport.origin.y -= bounds.size.height;
+                            viewport.size.height += bounds.size.height * 2.;
+                            if bounds.intersects(&viewport) {
+                                interest.borrow_mut().prefetch.push(request);
+                            }
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .inset_0(),
+            )
+    }
+
+    fn commit(self) -> impl IntoElement {
+        canvas(
+            move |_, window, cx| {
+                let Self {
+                    cache,
+                    posters,
+                    interest,
+                    ..
+                } = self;
+                window.defer(cx, move |window, cx| {
+                    let StudioInterest { visible, prefetch } = interest.take();
+                    let videos: Vec<_> = visible
+                        .iter()
+                        .chain(&prefetch)
+                        .filter(|r| {
+                            r.item.asset_type() == AssetType::Video
+                                && matches!(r.item.source(), MediaSource::ProjectFile(_))
+                        })
+                        .map(|r| r.item.clone())
+                        .collect();
+                    cache.update(cx, |cache, cx| {
+                        cache.replace_interest(visible, prefetch, window, cx)
+                    });
+                    posters.replace(&videos, cx);
+                });
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_full()
+    }
+}
+
 pub struct CreativeStudioPanel {
+    app_state: Entity<AppState>,
+    cache: Entity<ThumbnailCache>,
+    posters: StudioPosters,
     state: CreativeStudioState,
     inline_prompt_input: Entity<InputState>,
     pin_to_fix_input: Entity<InputState>,
@@ -203,13 +353,19 @@ pub struct CreativeStudioPanel {
 }
 
 impl CreativeStudioPanel {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(app_state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let inline_prompt_input = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder(t!("studio.inline_prompt.placeholder").to_string())
         });
         let input = inline_prompt_input.clone();
-        let mut subscriptions = Vec::new();
+        let handle = app_state.read(cx).handle().clone();
+        let cache = cx.new(|cx| ThumbnailCache::new(handle.clone(), 64 * 1024 * 1024, cx));
+        let extractor = ExtractionService::ensure(cx, Some(handle));
+        let mut subscriptions = vec![
+            cx.observe(&cache, |_, _, cx| cx.notify()),
+            cx.observe(&extractor, |_, _, cx| cx.notify()),
+        ];
         subscriptions.push(cx.subscribe_in(
             &inline_prompt_input,
             window,
@@ -243,6 +399,12 @@ impl CreativeStudioPanel {
             },
         ));
         Self {
+            app_state,
+            cache,
+            posters: StudioPosters {
+                service: extractor,
+                active: Rc::default(),
+            },
             state: CreativeStudioState::new(),
             inline_prompt_input,
             pin_to_fix_input,
@@ -287,11 +449,28 @@ impl CreativeStudioPanel {
         self.focus_handle.focus(window, cx);
     }
 
+    pub fn sync_panel_state(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.reset_inputs {
+            self.reset_inputs = false;
+            self.inline_prompt_input
+                .update(cx, |input, cx| input.set_value("", window, cx));
+            self.pin_to_fix_input
+                .update(cx, |input, cx| input.set_value("", window, cx));
+        }
+        if !self.is_drawer_open() {
+            self.posters.replace(&[], cx);
+            self.cache.update(cx, |cache, cx| {
+                cache.replace_interest(Vec::new(), Vec::new(), window, cx)
+            });
+        }
+    }
+
     pub fn reset_project_state(&mut self, cx: &mut Context<Self>) {
         self.state = CreativeStudioState::new();
         self.recipe_inputs.clear();
         self.recipe_subscriptions.clear();
         self.inline_prompt_snapshot = None;
+        self.cache.update(cx, |cache, cx| cache.clear(cx));
         self.reset_inputs = true;
         cx.notify();
     }
@@ -528,7 +707,8 @@ impl CreativeStudioPanel {
                     .child(
                         action_button("studio-inline-submit", can_submit, cx)
                             .label(t!("agent.composer.send").to_string())
-                            .primary()
+                            .when(self.is_drawer_open(), |button| button.outline())
+                            .when(!self.is_drawer_open(), |button| button.primary())
                             .with_size(ControlSize::Small)
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.submit_inline_prompt(window, cx);
@@ -586,12 +766,12 @@ impl CreativeStudioPanel {
             .justify_between()
             .gap(space.control_gap)
             .py(space.control_gap)
-            .border_b_1()
+            .border_b(theme.style.border.width)
             .border_color(border_subtle)
             .child(div().flex_1().min_w_0().child(typography(
                 div().truncate().child(title),
-                TypographyRole::SectionTitle,
-                ControlSize::Medium,
+                TypographyRole::PanelTitle,
+                theme.style.default_size,
                 cx,
             )))
             .child(
@@ -614,7 +794,6 @@ impl CreativeStudioPanel {
     fn render_drawer_nav(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.global::<AppTheme>();
         let space = theme.style.space.clone();
-        let metrics = theme.style.size_metrics(ControlSize::Small);
         let mut row = h_flex()
             .w_full()
             .flex_shrink_0()
@@ -627,45 +806,28 @@ impl CreativeStudioPanel {
             }
             for entry in group.iter().copied() {
                 let selected = self.state.active_drawer == entry.drawer;
-                let underline = div()
-                    .h(theme.style.border.width * 2.)
-                    .w(metrics.icon)
-                    .rounded(theme.style.radius.full)
-                    .bg(if selected {
-                        theme.colors.accent.default
-                    } else {
-                        theme.colors.accent.default.alpha(0.)
-                    });
                 row = row.child(
-                    v_flex()
-                        .items_center()
-                        .gap(theme.style.space.control_gap * 0.5)
-                        .child(
-                            icon_button(
-                                entry.id,
-                                concept(entry.icon),
-                                t!(entry.label).to_string(),
-                                true,
-                                cx,
-                            )
-                            .selected(selected)
-                            .toggled(selected)
-                            .with_size(ControlSize::Small)
-                            .on_click(cx.listener(
-                                move |this, _, window, cx| {
-                                    this.request_drawer(entry.drawer, cx);
-                                    this.focus(window, cx);
-                                },
-                            )),
-                        )
-                        .child(underline),
+                    icon_button(
+                        entry.id,
+                        concept(entry.icon),
+                        t!(entry.label).to_string(),
+                        true,
+                        cx,
+                    )
+                    .selected(selected)
+                    .toggled(selected)
+                    .with_size(ControlSize::Small)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.request_drawer(entry.drawer, cx);
+                        this.focus(window, cx);
+                    })),
                 );
             }
         }
         row.into_any_element()
     }
 
-    fn render_rough_cut(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_rough_cut(&self, frames: &StudioFrames, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.global::<AppTheme>();
         let space = theme.style.space.clone();
         let Some(tl) = self.state.rough_cut.as_ref() else {
@@ -736,83 +898,90 @@ impl CreativeStudioPanel {
                 shot.duration_ms as f32 / max_shot_duration as f32
             };
             let card_id = SharedString::from(format!("rough-cut-shot-{}", shot.node_id));
-            list =
-                list.child(
-                    div().id(card_id).test_support().child(
-                        Surface::new()
-                            .variant(SurfaceVariant::Card)
-                            .padding(space.control_gap)
-                            .child(
-                                h_flex()
-                                    .w_full()
-                                    .items_center()
-                                    .gap(space.control_gap)
-                                    .child(
-                                        div().w(ROUGH_CUT_THUMBNAIL_WIDTH).flex_shrink_0().child(
-                                            MediaFrame::new(media_id, media_source)
-                                                .asset_type(media_asset_type(
-                                                    shot.visual_path.as_deref().unwrap_or_default(),
-                                                ))
-                                                .state(MediaState::PosterUnavailable)
-                                                .fit(MediaFit::Cover)
-                                                .aspect(Some(LIGHTBOX_MEDIA_ASPECT)),
+            list = list.child(
+                div().id(card_id).test_support().child(
+                    Surface::new()
+                        .variant(SurfaceVariant::Card)
+                        .padding(space.control_gap)
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .items_center()
+                                .gap(space.control_gap)
+                                .child(div().w(ROUGH_CUT_THUMBNAIL_WIDTH).flex_shrink_0().child(
+                                    frames.frame(
+                                        media_id,
+                                        media_source,
+                                        media_asset_type(
+                                            shot.visual_path.as_deref().unwrap_or_default(),
                                         ),
-                                    )
-                                    .child(
-                                        v_flex()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .gap(space.control_gap)
-                                            .child(typography(
-                                                div().truncate().child(shot_heading(shot)),
-                                                TypographyRole::Body,
-                                                ControlSize::Medium,
+                                        MediaFit::Cover,
+                                        ROUGH_CUT_THUMBNAIL_WIDTH,
+                                        cx,
+                                    ),
+                                ))
+                                .child(
+                                    v_flex()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .gap(space.control_gap)
+                                        .child(typography(
+                                            div().truncate().child(shot_heading(shot)),
+                                            TypographyRole::Body,
+                                            ControlSize::Medium,
+                                            cx,
+                                        ))
+                                        .child(typography(
+                                            div().truncate().child(shot_meta(shot)),
+                                            TypographyRole::Caption,
+                                            ControlSize::Small,
+                                            cx,
+                                        ))
+                                        .child(
+                                            div()
+                                                .w_full()
+                                                .h(theme.style.border.width * 2.)
+                                                .bg(theme.colors.surface.sunken)
+                                                .child(
+                                                    div()
+                                                        .h_full()
+                                                        .w(relative(
+                                                            duration_fraction.clamp(0., 1.),
+                                                        ))
+                                                        .bg(theme.colors.text.muted),
+                                                ),
+                                        ),
+                                )
+                                .child(
+                                    h_flex()
+                                        .flex_shrink_0()
+                                        .items_center()
+                                        .gap(space.control_gap)
+                                        .child(StatusBadge::new(tone, badge_text))
+                                        .child(
+                                            action_button(
+                                                SharedString::from(format!(
+                                                    "rough-cut-focus-{node_id}"
+                                                )),
+                                                true,
                                                 cx,
-                                            ))
-                                            .child(typography(
-                                                div().truncate().child(shot_meta(shot)),
-                                                TypographyRole::Caption,
-                                                ControlSize::Small,
-                                                cx,
-                                            ))
-                                            .child(
-                                                Progress::new(SharedString::from(format!(
-                                                    "rough-cut-duration-{}",
-                                                    shot.node_id
-                                                )))
-                                                .small()
-                                                .value((duration_fraction * 100.).clamp(0., 100.))
-                                                .accessibility_label(shot_meta(shot)),
-                                            ),
-                                    )
-                                    .child(
-                                        h_flex()
-                                            .flex_shrink_0()
-                                            .items_center()
-                                            .gap(space.control_gap)
-                                            .child(StatusBadge::new(tone, badge_text))
-                                            .child(
-                                                action_button(
-                                                    SharedString::from(format!(
-                                                        "rough-cut-focus-{node_id}"
-                                                    )),
-                                                    true,
-                                                    cx,
-                                                )
-                                                .label(t!("studio.rough_cut.focus").to_string())
-                                                .icon(concept(Concept::Focus))
-                                                .ghost()
-                                                .with_size(ControlSize::XSmall)
-                                                .on_click(cx.listener(move |_this, _, _, cx| {
+                                            )
+                                            .label(t!("studio.rough_cut.focus").to_string())
+                                            .icon(concept(Concept::Focus))
+                                            .ghost()
+                                            .with_size(ControlSize::XSmall)
+                                            .on_click(
+                                                cx.listener(move |_this, _, _, cx| {
                                                     cx.emit(CreativeStudioEvent::SelectCanvasNode(
                                                         node_id.clone(),
                                                     ));
-                                                })),
+                                                }),
                                             ),
-                                    ),
-                            ),
-                    ),
-                );
+                                        ),
+                                ),
+                        ),
+                ),
+            );
         }
 
         let selected_cut = self
@@ -834,7 +1003,7 @@ impl CreativeStudioPanel {
                                 ControlSize::Small,
                                 cx,
                             ))
-                            .child(cut_side_row(tl, cut, cx))
+                            .child(cut_side_row(tl, cut, frames, cx))
                             .when_some(cut_time_label(cut), |el, label| {
                                 el.child(typography(
                                     div().child(label),
@@ -976,7 +1145,12 @@ impl CreativeStudioPanel {
             .into_any_element()
     }
 
-    fn render_lightbox(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_lightbox(
+        &self,
+        frames: &StudioFrames,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let theme = cx.global::<AppTheme>().clone();
         let space = theme.style.space.clone();
         if self.state.lightbox.is_none() && self.state.lightbox_loading {
@@ -1017,7 +1191,7 @@ impl CreativeStudioPanel {
                     t!("studio.lightbox.status.adopted").to_string(),
                 ),
                 TakeDecision::Shortlisted => (
-                    StatusTone::Running,
+                    StatusTone::Info,
                     t!("studio.lightbox.status.shortlisted").to_string(),
                 ),
                 TakeDecision::Rejected => (
@@ -1056,17 +1230,30 @@ impl CreativeStudioPanel {
                         Surface::new()
                             .variant(take_card_variant(take.decision, is_active))
                             .padding(space.control_gap)
+                            .interactive(SharedString::from(format!(
+                                "lightbox-card-{}",
+                                take.take_id
+                            )))
+                            .selected(is_active)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                if let Some(session) = this.state.lightbox.as_mut() {
+                                    session.apply(project_model::TriageCommand::FocusSlot(idx));
+                                }
+                                this.focus(window, cx);
+                                cx.notify();
+                            }))
                             .child(
                                 v_flex()
                                     .w_full()
                                     .gap(space.control_gap)
-                                    .child(
-                                        MediaFrame::new(media_id, media_source)
-                                            .asset_type(asset_type)
-                                            .state(MediaState::PosterUnavailable)
-                                            .fit(MediaFit::Cover)
-                                            .aspect(Some(LIGHTBOX_MEDIA_ASPECT)),
-                                    )
+                                    .child(frames.frame(
+                                        media_id,
+                                        media_source,
+                                        asset_type,
+                                        MediaFit::Contain,
+                                        LIGHTBOX_CARD_MIN_WIDTH,
+                                        cx,
+                                    ))
                                     .child(
                                         h_flex()
                                             .w_full()
@@ -1222,6 +1409,13 @@ impl CreativeStudioPanel {
                     .accessibility_label(region_label.clone())
                     .tooltip(region_label)
                     .outline()
+                    .when(selected, |button| {
+                        button
+                            .bg(theme.colors.text.primary)
+                            .text_color(theme.colors.surface.panel)
+                            .border_color(theme.colors.text.primary)
+                    })
+                    .toggled(selected)
                     .selected(selected)
                     .with_size(ControlSize::XSmall)
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -1332,7 +1526,18 @@ impl CreativeStudioPanel {
                             ),
                     )
                     .child(grid)
-                    .child(Input::new(&self.pin_to_fix_input).small())
+                    .child(input_style(
+                        Input::new(&self.pin_to_fix_input)
+                            .aria_label(t!("studio.lightbox.pin_to_fix.placeholder").to_string()),
+                        ControlSize::Small,
+                        true,
+                        self.pin_to_fix_input
+                            .read(cx)
+                            .focus_handle(cx)
+                            .is_focused(window),
+                        false,
+                        cx,
+                    ))
                     .child(
                         h_flex()
                             .w_full()
@@ -1467,7 +1672,7 @@ impl CreativeStudioPanel {
             .flex_wrap()
             .items_center()
             .gap(space.section_gap)
-            .border_t_1()
+            .border_t(theme.style.border.width)
             .border_color(theme.colors.border.subtle)
             .pt(space.control_gap)
             .child(typography(
@@ -1552,7 +1757,7 @@ impl CreativeStudioPanel {
             .into_any_element()
     }
 
-    fn render_matrix_shoot(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_matrix_shoot(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.global::<AppTheme>();
         let space = theme.style.space.clone();
         let Some(planned) = self.state.matrix_plan.as_ref() else {
@@ -1604,15 +1809,7 @@ impl CreativeStudioPanel {
                     .flex_wrap()
                     .gap(space.control_gap)
                     .child(typography(
-                        div().child(t!(
-                            "studio.matrix.summary",
-                            cells = total_cells,
-                            amount = format::cost(
-                                (planned.plan.total_estimated_cost_cents as f64) / 100.0,
-                                "$",
-                                false
-                            )
-                        )),
+                        div().child(t!("studio.matrix.summary", cells = total_cells)),
                         TypographyRole::SectionTitle,
                         ControlSize::Small,
                         cx,
@@ -1652,20 +1849,12 @@ impl CreativeStudioPanel {
                                 ControlSize::Small,
                                 cx,
                             )),
-                    )
-                    .child(typography(
-                        div().child(t!(
-                            "studio.matrix.selection",
-                            selected = selected_count,
-                            total = total_cells
-                        )),
-                        TypographyRole::Caption,
-                        ControlSize::Small,
-                        cx,
-                    )),
+                    ),
             );
 
         let mut table = SimpleTable::new("matrix-cells-table")
+            .with_size(ControlSize::Large)
+            .region_focused(self.focus_handle.contains_focused(window, cx))
             .column(
                 TableColumn::new("matrix-column-selection", "")
                     .width(ColumnWidth::Fixed(MATRIX_SELECTION_COLUMN_WIDTH)),
@@ -1689,19 +1878,38 @@ impl CreativeStudioPanel {
         for cell in &planned.plan.cells {
             let selected = self.state.matrix_selected_cells.contains(&cell.index);
             let model_label = matrix_cell_model_label(cell);
-            let badges = matrix_badges(cell);
+            let suffix = self
+                .state
+                .active_matrix_spec
+                .as_ref()
+                .map(|spec| cell.prompt_suffix(spec))
+                .unwrap_or_default();
+            let mut badges = matrix_badges(cell);
+            if !suffix.is_empty() && badges.first() == Some(&cell.label) {
+                badges.clear();
+            }
+            let label = if suffix.is_empty() {
+                model_label.clone()
+            } else {
+                format!("{model_label} · {suffix}")
+            };
             let cell_index = cell.index;
             table = table.row(
                 TableRow::new(SharedString::from(format!("matrix-cell-{cell_index}")))
                     .selected(selected)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.state.toggle_matrix_cell(cell_index);
+                        cx.notify();
+                    }))
                     .cell(
                         Checkbox::new(SharedString::from(format!(
                             "matrix-cell-check-{cell_index}"
                         )))
                         .checked(selected)
-                        .accessibility_label(model_label.clone())
+                        .accessibility_label(label)
                         .on_click(cx.listener(
                             move |this, checked, _, cx| {
+                                cx.stop_propagation();
                                 this.state.set_matrix_cell_selected(cell_index, *checked);
                                 cx.notify();
                             },
@@ -1713,12 +1921,25 @@ impl CreativeStudioPanel {
                             .min_w_0()
                             .items_center()
                             .gap(space.control_gap)
-                            .child(typography(
-                                div().flex_1().min_w_0().truncate().child(model_label),
-                                TypographyRole::Body,
-                                ControlSize::Small,
-                                cx,
-                            ))
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(typography(
+                                        div().truncate().child(model_label),
+                                        TypographyRole::Body,
+                                        ControlSize::Small,
+                                        cx,
+                                    ))
+                                    .when(!suffix.is_empty(), |col| {
+                                        col.child(typography(
+                                            div().truncate().child(suffix),
+                                            TypographyRole::Caption,
+                                            ControlSize::Small,
+                                            cx,
+                                        ))
+                                    }),
+                            )
                             .when(!badges.is_empty(), |el| {
                                 el.child(typography(
                                     div().truncate().child(badges.join(" · ")),
@@ -1750,7 +1971,7 @@ impl CreativeStudioPanel {
             .justify_between()
             .flex_wrap()
             .gap(space.control_gap)
-            .border_t_1()
+            .border_t(theme.style.border.width)
             .border_color(theme.colors.border.subtle)
             .pt(space.control_gap)
             .child(
@@ -2035,7 +2256,15 @@ impl CreativeStudioPanel {
                                         true,
                                         cx,
                                     )
-                                    .label(speaker.clone())
+                                    .label(
+                                        self.app_state
+                                            .read(cx)
+                                            .semantic_snapshot()
+                                            .and_then(|snapshot| snapshot.row(speaker.as_str()))
+                                            .map(|row| row.display_name().to_owned())
+                                            .filter(|name| !name.trim().is_empty())
+                                            .unwrap_or_else(|| humanize_identifier(speaker)),
+                                    )
                                     .outline()
                                     .with_size(ControlSize::XSmall)
                                     .tooltip(t!("studio.contact_sheet.bind_voice").to_string())
@@ -2295,7 +2524,7 @@ impl CreativeStudioPanel {
                                             cx,
                                         )
                                         .label(t!("studio.recipes.instantiate").to_string())
-                                        .primary()
+                                        .outline()
                                         .with_size(ControlSize::XSmall)
                                         .when(!can_instantiate, |button| {
                                             button.tooltip(
@@ -2544,6 +2773,7 @@ fn cut_side(
 fn cut_side_row(
     timeline: &RoughCutTimeline,
     cut: &CutPointPair,
+    frames: &StudioFrames,
     cx: &mut Context<CreativeStudioPanel>,
 ) -> AnyElement {
     let theme = cx.global::<AppTheme>().clone();
@@ -2570,6 +2800,7 @@ fn cut_side_row(
             "rough-cut-tail",
             t!("studio.rough_cut.cut.tail").to_string(),
             &tail,
+            frames,
             cx,
         ))
         .child(
@@ -2582,6 +2813,7 @@ fn cut_side_row(
             "rough-cut-head",
             t!("studio.rough_cut.cut.head").to_string(),
             &head,
+            frames,
             cx,
         ))
         .into_any_element()
@@ -2591,6 +2823,7 @@ fn cut_side_block(
     id_prefix: &str,
     label: String,
     side: &CutSide,
+    frames: &StudioFrames,
     cx: &mut Context<CreativeStudioPanel>,
 ) -> AnyElement {
     let theme = cx.global::<AppTheme>();
@@ -2606,15 +2839,14 @@ fn cut_side_block(
         .flex_1()
         .min_w_0()
         .gap(space.control_gap)
-        .child(
-            div().w_full().child(
-                MediaFrame::new(SharedString::from(id_prefix), media_source)
-                    .asset_type(asset_type)
-                    .state(MediaState::PosterUnavailable)
-                    .fit(MediaFit::Cover)
-                    .aspect(Some(LIGHTBOX_MEDIA_ASPECT)),
-            ),
-        )
+        .child(div().w_full().child(frames.frame(
+            SharedString::from(format!("{id_prefix}-{}", side.node_id)),
+            media_source,
+            asset_type,
+            MediaFit::Cover,
+            LIGHTBOX_CARD_MIN_WIDTH,
+            cx,
+        )))
         .child(typography(
             div().child(label),
             TypographyRole::Eyebrow,
@@ -2798,6 +3030,9 @@ fn matrix_badges(cell: &MatrixCell) -> Vec<String> {
     if hidden > 0 {
         badges.push(t!("studio.matrix.badge.more", count = hidden).to_string());
     }
+    if badges.is_empty() && !cell.label.trim().is_empty() {
+        badges.push(cell.label.clone());
+    }
     badges
 }
 
@@ -2808,30 +3043,22 @@ fn matrix_cost(cents: u64) -> String {
 fn matrix_budget_alert(status: &BudgetStatus) -> Option<InlineAlert> {
     match status {
         BudgetStatus::WithinBudget => None,
-        BudgetStatus::ApproachingCap {
-            projected_total_cents,
-            cap_cents,
-        } => Some(
+        BudgetStatus::ApproachingCap { cap_cents, .. } => Some(
             InlineAlert::new(
                 "studio-matrix-budget",
                 t!(
                     "studio.matrix.budget.approaching",
-                    estimated = matrix_cost(*projected_total_cents),
                     cap = matrix_cost(*cap_cents)
                 )
                 .to_string(),
             )
             .tone(StatusTone::Warning),
         ),
-        BudgetStatus::ExceedsPerRunCap {
-            run_cost_cents,
-            cap_cents,
-        } => Some(
+        BudgetStatus::ExceedsPerRunCap { cap_cents, .. } => Some(
             InlineAlert::new(
                 "studio-matrix-budget",
                 t!(
                     "studio.matrix.budget.exceeded_run",
-                    estimated = matrix_cost(*run_cost_cents),
                     cap = matrix_cost(*cap_cents)
                 )
                 .to_string(),
@@ -3061,26 +3288,35 @@ impl CreativeStudioPanel {
 
 impl Render for CreativeStudioPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.reset_inputs {
-            self.reset_inputs = false;
-            self.inline_prompt_input
-                .update(cx, |input, cx| input.set_value("", window, cx));
-            self.pin_to_fix_input
-                .update(cx, |input, cx| input.set_value("", window, cx));
-        }
+        let frames = StudioFrames {
+            cache: self.cache.clone(),
+            posters: self.posters.clone(),
+            project: self
+                .app_state
+                .read(cx)
+                .project()
+                .map(|p| p.directory().to_string_lossy().into_owned()),
+            revision: self
+                .app_state
+                .read(cx)
+                .semantic_snapshot_version()
+                .unwrap_or_default(),
+            interest: Rc::default(),
+            scale: window.scale_factor(),
+        };
         let (title, body) = match self.state.active_drawer {
             CreativeStudioDrawer::Closed => return div().into_any_element(),
             CreativeStudioDrawer::RoughCutStrip => (
                 t!("studio.rough_cut.title").to_string(),
-                self.render_rough_cut(cx),
+                self.render_rough_cut(&frames, cx),
             ),
             CreativeStudioDrawer::LightboxTriage => (
                 t!("studio.lightbox.title").to_string(),
-                self.render_lightbox(cx),
+                self.render_lightbox(&frames, window, cx),
             ),
             CreativeStudioDrawer::MatrixShoot => (
                 t!("studio.matrix.title").to_string(),
-                self.render_matrix_shoot(cx),
+                self.render_matrix_shoot(window, cx),
             ),
             CreativeStudioDrawer::EntityContactSheet => (
                 t!("studio.contact_sheet.title").to_string(),
@@ -3123,6 +3359,7 @@ impl Render for CreativeStudioPanel {
             .min_h_0()
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(|this, event, _, cx| this.handle_studio_key(event, cx)))
+            .child(frames.commit())
             .child(self.render_drawer_header(title, cx))
             .child(self.render_drawer_nav(cx))
             .when_some(
