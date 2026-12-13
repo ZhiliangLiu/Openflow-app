@@ -1099,6 +1099,189 @@ async fn macos_command_external_change_and_cancel_invalidates_approval() {
     app.shutdown().await.expect("shutdown");
 }
 
+#[tokio::test]
+async fn fork_agent_session_copies_conversation_and_returns_the_user_draft() {
+    let temp = TempDir::new().expect("temp dir");
+    let project_dir = temp.path().join("project-fork");
+    let (mut app, handle) = start_app(&temp).await;
+    create_semantic_project_at(&handle, &project_dir, "project-fork").await;
+    let server = FakeProviderServer::start(vec![sse_text_response(None, "First reply")]);
+    let selection = configure_provider(&handle, &server.base_url).await;
+    handle
+        .open_semantic_project(ProjectLocation::new(project_dir.clone()))
+        .await
+        .expect("open project");
+    std::fs::write(project_dir.join("note.bin"), b"attachment bytes").expect("write attachment");
+    let session = handle.open_agent_session(None).await.expect("open session");
+    let task = handle
+        .send_agent_message(AgentMessage::new(
+            session.clone(),
+            UserMessage::new("first question").with_attachments(vec![Attachment {
+                name: "note.bin".to_owned(),
+                path: "note.bin".to_owned(),
+                mime_type: "application/octet-stream".to_owned(),
+            }]),
+            RunOptions::new(selection),
+        ))
+        .await
+        .expect("send message");
+    task.result().await.expect("task result");
+    let source_path = project_dir
+        .join(".openflow/sessions")
+        .join(session.file().as_str());
+    let source_bytes = std::fs::read(&source_path).expect("source bytes");
+    let (snapshot, _) = handle
+        .subscribe_agent_session(&session)
+        .await
+        .expect("subscribe source");
+    let user_entry = snapshot
+        .messages
+        .iter()
+        .find(|message| message.role == SessionMessageRole::User)
+        .expect("user message")
+        .entry_id
+        .clone();
+    let assistant_entry = snapshot
+        .messages
+        .iter()
+        .find(|message| message.role == SessionMessageRole::Assistant)
+        .expect("assistant message")
+        .entry_id
+        .clone();
+
+    let before = handle
+        .fork_agent_session(&session, &user_entry, ForkPoint::Before)
+        .await
+        .expect("fork before user message");
+    assert_ne!(before.session.file(), session.file());
+    let draft = before.draft.expect("draft for before fork");
+    assert_eq!(draft.text, "first question");
+    let (before_snapshot, _) = handle
+        .subscribe_agent_session(&before.session)
+        .await
+        .expect("subscribe before fork");
+    assert!(before_snapshot.messages.is_empty());
+    let listed = handle.list_agent_sessions().await.expect("list sessions");
+    assert!(
+        listed
+            .iter()
+            .any(|summary| &summary.file == before.session.file())
+    );
+
+    let through = handle
+        .fork_agent_session(&session, &assistant_entry, ForkPoint::Through)
+        .await
+        .expect("fork through assistant reply");
+    assert!(through.draft.is_none());
+    let (through_snapshot, _) = handle
+        .subscribe_agent_session(&through.session)
+        .await
+        .expect("subscribe through fork");
+    assert_eq!(through_snapshot.messages.len(), snapshot.messages.len());
+    assert_eq!(through_snapshot.messages[0].content, "first question");
+    assert_eq!(through_snapshot.messages[1].content, "First reply");
+    let attachment = through_snapshot.messages[0]
+        .attachments
+        .first()
+        .expect("forked attachment reference");
+    assert_eq!(attachment.path(), "note.bin");
+
+    let unknown = handle
+        .fork_agent_session(&session, "missing-entry", ForkPoint::Through)
+        .await
+        .expect_err("unknown entry refused");
+    assert_eq!(unknown.code().as_str(), "agent.fork_point_invalid");
+
+    let (source_after, _) = handle
+        .subscribe_agent_session(&session)
+        .await
+        .expect("resubscribe source");
+    assert_eq!(source_after.messages.len(), snapshot.messages.len());
+    assert_eq!(
+        std::fs::read(&source_path).expect("source bytes after fork"),
+        source_bytes
+    );
+
+    handle
+        .delete_agent_session(session.file())
+        .await
+        .expect("delete source session");
+    let (fork_after, _) = handle
+        .subscribe_agent_session(&through.session)
+        .await
+        .expect("fork after source deletion");
+    assert_eq!(
+        fork_after.messages[0]
+            .attachments
+            .first()
+            .expect("attachment after source deletion")
+            .path(),
+        "note.bin"
+    );
+    assert_eq!(
+        std::fs::read(project_dir.join("note.bin")).expect("attachment bytes"),
+        b"attachment bytes"
+    );
+
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn fork_agent_session_at_end_uses_the_last_assistant_reply_and_rejects_empty_sessions() {
+    let temp = TempDir::new().expect("temp dir");
+    let project_dir = temp.path().join("project-fork-end");
+    let (mut app, handle) = start_app(&temp).await;
+    create_semantic_project_at(&handle, &project_dir, "project-fork-end").await;
+    let server = FakeProviderServer::start(vec![
+        sse_text_response(None, "First reply"),
+        sse_text_response(None, "Second reply"),
+    ]);
+    let selection = configure_provider(&handle, &server.base_url).await;
+    handle
+        .open_semantic_project(ProjectLocation::new(project_dir.clone()))
+        .await
+        .expect("open project");
+    let session = handle.open_agent_session(None).await.expect("open session");
+    for prompt in ["first question", "second question"] {
+        let task = handle
+            .send_agent_message(AgentMessage::new(
+                session.clone(),
+                UserMessage::new(prompt),
+                RunOptions::new(selection.clone()),
+            ))
+            .await
+            .expect("send message");
+        task.result().await.expect("task result");
+    }
+    let (source, _) = handle
+        .subscribe_agent_session(&session)
+        .await
+        .expect("subscribe source");
+    assert_eq!(source.messages.len(), 4);
+
+    let forked = handle
+        .fork_agent_session_at_end(session.file())
+        .await
+        .expect("fork at the end");
+    assert!(forked.draft.is_none());
+    let (snapshot, _) = handle
+        .subscribe_agent_session(&forked.session)
+        .await
+        .expect("subscribe fork");
+    assert_eq!(snapshot.messages.len(), source.messages.len());
+    assert_eq!(snapshot.messages[2].content, "second question");
+    assert_eq!(snapshot.messages[3].content, "Second reply");
+
+    let empty = handle.create_agent_session().await.expect("empty session");
+    let error = handle
+        .fork_agent_session_at_end(empty.file())
+        .await
+        .expect_err("empty conversation cannot fork");
+    assert_eq!(error.code().as_str(), "agent.fork_point_invalid");
+
+    app.shutdown().await.expect("shutdown");
+}
+
 async fn wait_for_approval(handle: &AppHandle) -> ApprovalId {
     let mut found = None;
     for _ in 0..80 {

@@ -82,6 +82,7 @@ pub struct PendingMention {
     pub reference: Option<app::MentionCandidateRef>,
     pub template_kind: Option<app::TemplateKind>,
     pub default_source: Option<String>,
+    pub restored: Option<app::AgentMention>,
 }
 
 impl PendingMention {
@@ -498,6 +499,7 @@ impl Composer {
                 }),
                 template_kind: Some(entry.kind()),
                 default_source: None,
+                restored: None,
             },
         );
         self.focus(window, cx);
@@ -569,6 +571,7 @@ impl Composer {
                 reference: None,
                 template_kind: None,
                 default_source: Some(source),
+                restored: None,
             },
         );
         cx.notify();
@@ -848,6 +851,7 @@ impl Composer {
                         reference: Some(app::MentionCandidateRef::Template { id, kind, scope }),
                         template_kind: Some(kind),
                         default_source: None,
+                        restored: None,
                     },
                 );
                 self.dismiss_mention();
@@ -868,6 +872,7 @@ impl Composer {
                         reference: Some(reference),
                         template_kind: None,
                         default_source: None,
+                        restored: None,
                     },
                 );
                 self.dismiss_mention();
@@ -1108,7 +1113,14 @@ impl Composer {
                             concept(Concept::AssetLibrary)
                         }
                         Some(_) => concept(Concept::Document),
-                        None => concept(Concept::Personalization),
+                        None => match item.restored.as_ref().map(|mention| &mention.source) {
+                            Some(app::MentionSource::Canvas { .. }) => concept(Concept::Canvas),
+                            Some(app::MentionSource::Asset { .. }) => {
+                                concept(Concept::AssetLibrary)
+                            }
+                            Some(app::MentionSource::Template { .. }) => concept(Concept::Document),
+                            None => concept(Concept::Personalization),
+                        },
                     };
                     let kind_badge = item.template_kind.map(|kind| match kind {
                         app::TemplateKind::Drafting => {
@@ -1763,6 +1775,7 @@ mod tests {
             }),
             template_kind: Some(app::TemplateKind::Drafting),
             default_source: None,
+            restored: None,
         }
     }
 
@@ -1773,6 +1786,7 @@ mod tests {
             reference: None,
             template_kind: None,
             default_source: Some(source.to_owned()),
+            restored: None,
         }
     }
 
