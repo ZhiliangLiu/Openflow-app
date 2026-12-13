@@ -12,7 +12,7 @@ Because `canvases/*.json` stores only visual layout, card placement, notes, grou
 
 | Interaction | Behavior |
 | :--- | :--- |
-| Select / Marquee | Click a card to select it; when it maps to an entity, document, node, or media file, its details appear in the `Inspector` (a closed right panel opens). Drag across empty canvas space to marquee-select multiple cards (`N selected`). |
+| Select / Marquee | Click a card to select it; a `Reference` card also shows its entity, document, or node in the `Inspector` (a closed right panel opens). Drag across empty canvas space to marquee-select multiple cards (`N selected`). |
 | Open a card preview | Double-click a card with a previewable image, video, or audio file to open the preview dialog over the canvas. |
 | Pan | Hold `Space` and drag, or use middle-mouse / trackpad pan to move across the infinite canvas. |
 | Zoom (`0.2x`–`8.0x`) | Scroll or pinch to zoom continuously from **0.2x** (macro overview) to **8.0x** (close inspection). |

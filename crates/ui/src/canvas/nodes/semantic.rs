@@ -3646,6 +3646,9 @@ impl SemanticCanvasPanel {
                 let Some(card) = self.projection.card(&node_id) else {
                     return;
                 };
+                if card.card_type() != SemanticCardType::Reference {
+                    return;
+                }
                 if let Some(address) = card.address() {
                     cx.emit(SemanticCanvasEvent::OpenInspector(address.to_owned()));
                 }
@@ -3671,12 +3674,12 @@ impl SemanticCanvasPanel {
                         self.notice = Some(t!("canvas.semantic.scene_unavailable").into());
                         cx.notify();
                     }
-                    SemanticCardType::Reference | SemanticCardType::Media => {
+                    SemanticCardType::Reference => {
                         if let Some(address) = card.address() {
                             cx.emit(SemanticCanvasEvent::OpenInspector(address.to_owned()));
                         }
                     }
-                    SemanticCardType::Note | SemanticCardType::Group => {}
+                    SemanticCardType::Media | SemanticCardType::Note | SemanticCardType::Group => {}
                 }
             }
             GraphEvent::NodeMeasured(id, size) => {
@@ -5664,6 +5667,24 @@ mod tests {
             )));
         });
         events.borrow_mut().clear();
+        window.update(|window, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.handle_event(
+                    &node_graph::GraphEvent::SelectionChanged(Selection::new(
+                        vec![node_graph::NodeId::new("media-card")],
+                        Vec::new(),
+                    )),
+                    window,
+                    cx,
+                );
+                panel.handle_event(
+                    &node_graph::GraphEvent::NodeClicked(node_graph::NodeId::new("media-card")),
+                    window,
+                    cx,
+                );
+            });
+        });
+        assert!(events.borrow().is_empty());
         window.update(|window, cx| {
             assert!(!window.has_active_dialog(cx));
             panel.update(cx, |panel, cx| {
