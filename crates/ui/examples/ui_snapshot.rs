@@ -1436,7 +1436,10 @@ async fn seed_sample_media_settings(
         .iter()
         .find(|choice| choice.plugin() == installed.plugin())
     else {
-        return Ok(());
+        return Err(format!(
+            "{} exposes no selectable media provider; its catalog provider id must match its contribution id",
+            installed.plugin().as_str()
+        ));
     };
     handle
         .apply_media_provider_settings(
@@ -3209,10 +3212,10 @@ fn run_snapshot(options: SnapshotOptions) -> Result<(), String> {
             .map_err(|error| format!("failed to install example.captions: {error:?}"))?;
         plugin_install_path = Some(installed_package_path(&harness, &captions));
     }
-    if media_fixture_selected(&options)
-        && let Err(error) = runtime.block_on(seed_sample_media_settings(&harness, &handle))
-    {
-        eprintln!("sample media provider unavailable: {error}");
+    if media_fixture_selected(&options) {
+        runtime
+            .block_on(seed_sample_media_settings(&harness, &handle))
+            .map_err(|error| format!("failed to seed sample media settings: {error}"))?;
     }
     let project_directory = harness.data_directory().join(SAMPLE_PROJECT_DIRECTORY);
     std::fs::create_dir_all(&project_directory).map_err(|error| {
