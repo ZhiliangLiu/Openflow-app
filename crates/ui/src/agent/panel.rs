@@ -87,10 +87,11 @@ impl LocateReference {
 
 impl EventEmitter<LocateReference> for AgentPanel {}
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum SessionTarget {
     Current,
     New,
+    File(app::SessionFile),
 }
 
 struct ChatError {
@@ -173,7 +174,10 @@ impl AgentPanel {
                     AppStateEvent::ProjectChanged => {
                         this.project_generation = this.project_generation.wrapping_add(1);
                         this.session = None;
-                        this.current_file = None;
+                        this.current_file = this
+                            .app_state
+                            .update(cx, |state, _| state.take_pending_agent_session())
+                            .or_else(|| migration_session_file(&this.app_state, cx));
                         this.run = None;
                         this.opening = false;
                         this.deferred_prompts.append(&mut this.pending_prompts);
@@ -191,6 +195,18 @@ impl AgentPanel {
                     AppStateEvent::SnapshotReplaced => {
                         this.open_session(cx);
                         this.load_templates(cx);
+                    }
+                    AppStateEvent::SessionOpenRequested => {
+                        if this.app_state.read(cx).project().is_none() {
+                            return;
+                        }
+                        let file = this
+                            .app_state
+                            .update(cx, |state, _| state.take_pending_agent_session());
+                        if let Some(file) = file {
+                            this.current_file = Some(file.clone());
+                            this.open_target(SessionTarget::File(file), cx);
+                        }
                     }
                     AppStateEvent::PendingInteractionsUpdated => {
                         this.approvals = this.app_state.read(cx).approvals().to_vec();
@@ -297,6 +313,10 @@ impl AgentPanel {
             cx.notify();
         });
         panel._subscriptions.push(activation_subscription);
+        let current_file = app_state
+            .update(cx, |state, _| state.take_pending_agent_session())
+            .or_else(|| migration_session_file(&app_state, cx));
+        panel.current_file = current_file;
         panel.open_session(cx);
         panel.load_models(cx);
         panel.load_templates(cx);
@@ -346,19 +366,23 @@ impl AgentPanel {
     }
 
     fn open_target(&mut self, target: SessionTarget, cx: &mut Context<Self>) {
-        match target {
+        match &target {
             SessionTarget::Current if self.opening => return,
-            SessionTarget::Current | SessionTarget::New => {}
+            SessionTarget::Current | SessionTarget::New | SessionTarget::File(_) => {}
         }
         if self.app_state.read(cx).project().is_none() {
             return;
         }
         let handle = self.app_state.read(cx).handle().clone();
-        let current_file = match target {
+        let current_file = match &target {
             SessionTarget::Current => self.current_file.clone(),
             SessionTarget::New => {
                 self.current_file = None;
                 None
+            }
+            SessionTarget::File(file) => {
+                self.current_file = Some(file.clone());
+                Some(file.clone())
             }
         };
         self.generation = self.generation.wrapping_add(1);
@@ -375,6 +399,7 @@ impl AgentPanel {
                     None => handle.open_agent_session(None).await,
                 },
                 SessionTarget::New => handle.create_agent_session().await,
+                SessionTarget::File(file) => handle.open_agent_session(Some(file)).await,
             };
             let session = match opened {
                 Ok(session) => session,
@@ -1958,6 +1983,18 @@ fn skill_command_text(skill_name: &str) -> String {
     format!("/skill:{skill_name} ")
 }
 
+fn migration_session_file(app_state: &Entity<AppState>, cx: &App) -> Option<app::SessionFile> {
+    let state = app_state.read(cx).local_project_state()?;
+    let session = state.migration_session()?;
+    match app::SessionFile::parse(session) {
+        Ok(file) => Some(file),
+        Err(error) => {
+            logging::debug!(error.code = %error.code(), "migration session file invalid");
+            None
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -2108,6 +2145,15 @@ mod tests {
     ) -> (gpui_kit::Entity<AgentPanel>, &'test mut VisualTestContext) {
         install_test_theme(cx);
         let app_state = cx.update(|cx| cx.new(|cx| AppState::new(handle.clone(), cx)));
+        start_panel_with_state(cx, handle, app_state)
+    }
+
+    fn start_panel_with_state<'test>(
+        cx: &'test mut TestAppContext,
+        handle: &AppHandle,
+        app_state: gpui_kit::Entity<AppState>,
+    ) -> (gpui_kit::Entity<AgentPanel>, &'test mut VisualTestContext) {
+        install_test_theme(cx);
         let prefs = cx.update(|cx| cx.new(|cx| UiPreferences::new(handle.clone(), None, cx)));
         let counters = Arc::new(WorkloadCounters::new());
         cx.add_window_view(|window, cx| AgentPanel::new(app_state, prefs, counters, window, cx))
@@ -2296,6 +2342,142 @@ mod tests {
             message.role == app::SessionMessageRole::User
                 && message.content.contains("after switch")
         }));
+        runtime.block_on(harness.shutdown()).expect("shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn a_session_requested_before_the_panel_opens_becomes_current(cx: &mut TestAppContext) {
+        let (environment, _directory) = panel_environment();
+        let PanelEnvironment {
+            runtime, harness, ..
+        } = environment;
+        let handle = harness.handle();
+        let requested = runtime
+            .block_on(handle.create_agent_session())
+            .expect("requested session");
+        let requested_file = requested.file().clone();
+        let app_state = cx.update(|cx| cx.new(|cx| AppState::new(handle.clone(), cx)));
+        cx.update(|cx| {
+            app_state.update(cx, |state, cx| {
+                state.open_agent_session(requested_file.clone(), cx);
+            });
+        });
+        let (panel, window) = start_panel_with_state(cx, &handle, app_state);
+        wait_until(&runtime, window, "the requested session", |window| {
+            window.update(|_, cx| {
+                let panel = panel.read(cx);
+                panel.session.is_some() && panel.current_file.as_ref() == Some(&requested_file)
+            })
+        });
+        let session = window
+            .update(|_, cx| panel.read(cx).session.clone())
+            .expect("the requested session opened");
+        assert_eq!(session.file(), &requested_file);
+        runtime.block_on(harness.shutdown()).expect("shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn a_session_requested_while_a_panel_open_is_in_flight_becomes_current(
+        cx: &mut TestAppContext,
+    ) {
+        let (environment, _directory) = panel_environment();
+        let PanelEnvironment {
+            runtime, harness, ..
+        } = environment;
+        let handle = harness.handle();
+        let (panel, window) = start_panel(cx, &handle);
+        let requested = runtime
+            .block_on(handle.create_agent_session())
+            .expect("requested session");
+        let requested_file = requested.file().clone();
+        let app_state = window.update(|_, cx| panel.read(cx).app_state.clone());
+        window.update(|_, cx| {
+            panel.update(cx, |panel, cx| panel.open_session(cx));
+            app_state.update(cx, |state, cx| {
+                state.open_agent_session(requested_file.clone(), cx);
+            });
+        });
+        wait_until(&runtime, window, "the requested session", |window| {
+            window.update(|_, cx| {
+                let panel = panel.read(cx);
+                !panel.opening
+                    && panel.session.is_some()
+                    && panel.current_file.as_ref() == Some(&requested_file)
+            })
+        });
+        let session = window
+            .update(|_, cx| panel.read(cx).session.clone())
+            .expect("the requested session opened");
+        assert_eq!(session.file(), &requested_file);
+        runtime.block_on(harness.shutdown()).expect("shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn an_interrupted_migration_session_reopens_when_its_project_opens(cx: &mut TestAppContext) {
+        let (environment, directory) = panel_environment();
+        let PanelEnvironment {
+            runtime, harness, ..
+        } = environment;
+        let handle = harness.handle();
+        let migration = runtime
+            .block_on(handle.create_agent_session())
+            .expect("migration session");
+        let migration_file = migration.file().clone();
+        let recorded_file = migration_file.clone();
+        runtime
+            .block_on(handle.update_local_project_state(move |state| {
+                state.set_migration(Some("/legacy/source"), Some(recorded_file.as_str()));
+                Ok(())
+            }))
+            .expect("migration recorded");
+        let (panel, window) = start_panel(cx, &handle);
+        wait_until(
+            &runtime,
+            window,
+            "the recorded migration session",
+            |window| {
+                window.update(|_, cx| {
+                    let panel = panel.read(cx);
+                    panel.session.is_some() && panel.current_file.as_ref() == Some(&migration_file)
+                })
+            },
+        );
+        let next = create_project(&handle, &runtime, "Next Project");
+        let next_directory = std::fs::canonicalize(next.path()).expect("next project path");
+        runtime
+            .block_on(handle.open_semantic_project(ProjectLocation::new(next_directory)))
+            .expect("next project opened");
+        wait_until(
+            &runtime,
+            window,
+            "a fresh session for the normal project",
+            |window| {
+                window.update(|_, cx| {
+                    let panel = panel.read(cx);
+                    panel.session.is_some()
+                        && panel
+                            .current_file
+                            .as_ref()
+                            .is_some_and(|file| file != &migration_file)
+                })
+            },
+        );
+        let migration_directory =
+            std::fs::canonicalize(directory.path()).expect("migration project path");
+        runtime
+            .block_on(handle.open_semantic_project(ProjectLocation::new(migration_directory)))
+            .expect("migration project reopened");
+        wait_until(
+            &runtime,
+            window,
+            "the recorded migration session reopened",
+            |window| {
+                window.update(|_, cx| {
+                    let panel = panel.read(cx);
+                    panel.session.is_some() && panel.current_file.as_ref() == Some(&migration_file)
+                })
+            },
+        );
         runtime.block_on(harness.shutdown()).expect("shutdown");
     }
 

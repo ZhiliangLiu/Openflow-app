@@ -234,7 +234,8 @@ impl WelcomeView {
                 | AppStateEvent::PluginsChanged
                 | AppStateEvent::PluginSettingsChanged { .. }
                 | AppStateEvent::PluginNodeStatusChanged { .. }
-                | AppStateEvent::UpdateChanged => {}
+                | AppStateEvent::UpdateChanged
+                | AppStateEvent::SessionOpenRequested => {}
             },
         );
         let activation = cx.observe_window_activation(window, |_, _, cx| cx.notify());

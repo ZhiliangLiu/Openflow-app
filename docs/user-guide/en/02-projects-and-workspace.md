@@ -79,10 +79,12 @@ The supervised migration workflow keeps your original project untouched:
 
 1. Click `Migrate with AI…` and choose an empty target folder for the new V2 project.
 2. Openflow initializes the new V2 workspace and mounts the original folder **read-only** at `legacy/`.
-3. The AI Assistant launches a supervised migration session guided by the built-in `project-migration` skill (`Project migration guide`), mapping legacy canvases, entities, prompts, and media into the new V2 structure and recording `Adopted outputs`.
+3. The new project opens with the migration session focused in the **Assistant** panel, showing the live checklist, tool calls, and transcript while it works. The AI Assistant follows the built-in `project-migration` skill (`Project migration guide`), mapping legacy canvases, entities, prompts, and media into the new V2 structure and recording `Adopted outputs`.
 4. Review the **Migration result** dialog:
    - If blocking diagnostics or unresolved media references remain, click `Keep editing` to resolve them with the Assistant or in the Inspector.
    - Once there are zero blocking diagnostics and every media reference resolves, click `Finish migration` to create an initial checkpoint and detach the legacy mount.
+
+An unfinished migration stays tied to its project: after closing the result dialog or restarting Openflow, reopening the project focuses that same migration session with its saved transcript, so you can continue where it stopped.
 
 ## Workspace Shell Layout
 
