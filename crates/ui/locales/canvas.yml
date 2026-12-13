@@ -107,6 +107,9 @@ canvas.semantic.status.invalid:
 canvas.semantic.status.locked:
   en: 'Locked'
   zh-CN: '已锁定'
+canvas.semantic.tags.more:
+  en: '+%{count}'
+  zh-CN: '+%{count}'
 canvas.semantic.projection.input:
   en: 'Input'
   zh-CN: '输入'

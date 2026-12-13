@@ -124,6 +124,9 @@ impl App {
             quote_cache: StateMutex::new(Default::default()),
             media_loopback_downloads: config.media_loopback_downloads,
             #[cfg(feature = "test-support")]
+            plugin_loopback_http: config.plugin_loopback_http,
+            media_registry: crate::adapters::media_provider_plugin::MediaRegistryService::new(),
+            #[cfg(feature = "test-support")]
             scripted_text: StateMutex::new(None),
             state: StateMutex::new(State {
                 project: None,

@@ -21,7 +21,7 @@ use crate::design::{
     DialogVariant, EmptyState, EmptyStateVariant, Field, FieldRow, FormActions, InlineAlert,
     MultiStateButton, Row, SectionHeader, SegmentedControl, SegmentedItem, SimpleTable,
     StatusBadge, StatusTone, Surface, TableColumn, TableRow, action_button, select_style,
-    typography,
+    selection_switch, typography,
 };
 use crate::format;
 use crate::i18n::localize_count;
@@ -38,7 +38,7 @@ const TEXT_MAX_OUTPUT_COLUMN: Pixels = px(84.);
 const TEXT_REASONING_COLUMN: Pixels = px(136.);
 const MEDIA_PROVIDER_COLUMN: Pixels = px(160.);
 const MEDIA_TYPE_COLUMN: Pixels = px(100.);
-const MEDIA_STATUS_COLUMN: Pixels = px(110.);
+const MEDIA_STATUS_COLUMN: Pixels = px(176.);
 const MISSING_VALUE: &str = "\u{2014}";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -161,6 +161,9 @@ fn media_type_label(media_type: app::MediaType) -> String {
 }
 
 fn rule_label(rule: &serde_json::Value, field: &str) -> String {
+    if let Some(label) = rule.get("label").and_then(serde_json::Value::as_str) {
+        return label.to_owned();
+    }
     let translated = rule
         .get("titleKey")
         .and_then(serde_json::Value::as_str)
@@ -168,6 +171,250 @@ fn rule_label(rule: &serde_json::Value, field: &str) -> String {
     match translated {
         Some(label) if !label.contains("translation missing") => label,
         _ => field.to_owned(),
+    }
+}
+
+fn rule_field_name(rule: &serde_json::Value) -> Option<&str> {
+    rule.get("field").and_then(serde_json::Value::as_str)
+}
+
+fn rule_rule_type(rule: &serde_json::Value) -> Option<&str> {
+    rule.get("type").and_then(serde_json::Value::as_str)
+}
+
+fn rule_required(rule: &serde_json::Value) -> bool {
+    rule.get("required")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false)
+}
+
+fn rule_number_text(value: f64) -> String {
+    if value.fract() == 0.0 {
+        format::integer(value as i64)
+    } else {
+        value.to_string()
+    }
+}
+
+fn short_digest(digest: &str) -> String {
+    digest.chars().take(12).collect()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MediaAvailability {
+    Ready,
+    NeedsConfiguration,
+    SourceDisabled,
+    SchemaUnavailable,
+    Unavailable,
+}
+
+fn media_availability(
+    is_ready: bool,
+    source_disabled: bool,
+    missing_fields: bool,
+) -> MediaAvailability {
+    if source_disabled {
+        MediaAvailability::SourceDisabled
+    } else if is_ready {
+        MediaAvailability::Ready
+    } else if missing_fields {
+        MediaAvailability::NeedsConfiguration
+    } else {
+        MediaAvailability::Unavailable
+    }
+}
+
+fn model_availability(
+    entry_state: MediaAvailability,
+    media_type: Option<app::MediaType>,
+) -> MediaAvailability {
+    if entry_state == MediaAvailability::SourceDisabled {
+        return MediaAvailability::SourceDisabled;
+    }
+    if media_type.is_none() {
+        return MediaAvailability::SchemaUnavailable;
+    }
+    entry_state
+}
+
+fn availability_badge(state: MediaAvailability) -> (StatusTone, String) {
+    match state {
+        MediaAvailability::Ready => (
+            StatusTone::Success,
+            t!("models.media.status_ready").into_owned(),
+        ),
+        MediaAvailability::NeedsConfiguration => (
+            StatusTone::Neutral,
+            t!("models.media.status_unconfigured").into_owned(),
+        ),
+        MediaAvailability::SourceDisabled => (
+            StatusTone::Danger,
+            t!("models.media.source_disabled").into_owned(),
+        ),
+        MediaAvailability::SchemaUnavailable => (
+            StatusTone::Warning,
+            t!("models.media.schema_unavailable").into_owned(),
+        ),
+        MediaAvailability::Unavailable => (
+            StatusTone::Neutral,
+            t!("models.media.not_callable").into_owned(),
+        ),
+    }
+}
+
+fn source_badge(source: &app::MediaProviderSource) -> (StatusTone, String) {
+    if let app::MediaProviderSource::Unavailable { reason } = source {
+        if reason.code().as_str() == "providers.source_disabled" {
+            (
+                StatusTone::Danger,
+                t!("models.media.source_disabled").into_owned(),
+            )
+        } else {
+            (
+                StatusTone::Warning,
+                t!("models.media.not_callable").into_owned(),
+            )
+        }
+    } else if let app::MediaProviderSource::Plugin { name, version, .. } = source {
+        (
+            StatusTone::Info,
+            t!(
+                "models.media.source_plugin",
+                name = name.clone(),
+                version = version.to_string()
+            )
+            .into_owned(),
+        )
+    } else if let app::MediaProviderSource::Template { digest } = source {
+        (
+            StatusTone::Neutral,
+            t!(
+                "models.media.source_template",
+                digest = short_digest(digest)
+            )
+            .into_owned(),
+        )
+    } else if let app::MediaProviderSource::Builtin = source {
+        (
+            StatusTone::Neutral,
+            t!("models.media.source_builtin").into_owned(),
+        )
+    } else {
+        (
+            StatusTone::Neutral,
+            t!("models.media.not_callable").into_owned(),
+        )
+    }
+}
+
+fn source_reason(source: &app::MediaProviderSource) -> Option<&app::AppError> {
+    if let app::MediaProviderSource::Unavailable { reason } = source {
+        Some(reason)
+    } else {
+        None
+    }
+}
+
+fn source_disabled(source: &app::MediaProviderSource) -> bool {
+    matches!(
+        source,
+        app::MediaProviderSource::Unavailable { reason }
+            if reason.code().as_str() == "providers.source_disabled"
+    )
+}
+
+fn source_plugin_id(settings: &serde_json::Map<String, serde_json::Value>) -> Option<&str> {
+    settings
+        .get("source")
+        .and_then(serde_json::Value::as_object)
+        .and_then(|source| source.get("plugin"))
+        .and_then(serde_json::Value::as_str)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AddProviderBody {
+    Loading,
+    Error,
+    Empty,
+    Choices,
+}
+
+fn add_provider_body(loading: bool, has_error: bool, choice_count: usize) -> AddProviderBody {
+    if loading {
+        AddProviderBody::Loading
+    } else if has_error {
+        AddProviderBody::Error
+    } else if choice_count == 0 {
+        AddProviderBody::Empty
+    } else {
+        AddProviderBody::Choices
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum RuleNumberError {
+    Required,
+    NotANumber,
+    BelowMinimum(f64),
+    AboveMaximum(f64),
+    OutsideRange(f64, f64),
+}
+
+fn parse_rule_number(
+    text: &str,
+    required: bool,
+    minimum: Option<f64>,
+    maximum: Option<f64>,
+) -> Result<Option<f64>, RuleNumberError> {
+    let text = text.trim();
+    if text.is_empty() {
+        return if required {
+            Err(RuleNumberError::Required)
+        } else {
+            Ok(None)
+        };
+    }
+    let Ok(value) = text.parse::<f64>() else {
+        return Err(RuleNumberError::NotANumber);
+    };
+    if !value.is_finite() {
+        return Err(RuleNumberError::NotANumber);
+    }
+    match (minimum, maximum) {
+        (Some(minimum), Some(maximum)) => {
+            if (minimum..=maximum).contains(&value) {
+                Ok(Some(value))
+            } else {
+                Err(RuleNumberError::OutsideRange(minimum, maximum))
+            }
+        }
+        (Some(minimum), None) if value < minimum => Err(RuleNumberError::BelowMinimum(minimum)),
+        (None, Some(maximum)) if value > maximum => Err(RuleNumberError::AboveMaximum(maximum)),
+        _ => Ok(Some(value)),
+    }
+}
+
+fn rule_number_error_message(error: RuleNumberError) -> String {
+    match error {
+        RuleNumberError::Required => t!("models.media.field_required").into_owned(),
+        RuleNumberError::NotANumber => t!("models.media.number_invalid").into_owned(),
+        RuleNumberError::BelowMinimum(minimum) => t!(
+            "models.media.number_min",
+            minimum = rule_number_text(minimum)
+        )
+        .into_owned(),
+        RuleNumberError::AboveMaximum(maximum) => t!(
+            "models.media.number_max",
+            maximum = rule_number_text(maximum)
+        )
+        .into_owned(),
+        RuleNumberError::OutsideRange(minimum, maximum) => t!(
+            "models.media.number_range",
+            minimum = rule_number_text(minimum),
+            maximum = rule_number_text(maximum)
+        )
+        .into_owned(),
     }
 }
 
@@ -1825,6 +2072,829 @@ impl Render for TextModelsPage {
     }
 }
 
+enum RuleField {
+    Input {
+        field: String,
+        label: String,
+        required: bool,
+        input: Entity<InputState>,
+        error: Option<SharedString>,
+    },
+    Number {
+        field: String,
+        label: String,
+        required: bool,
+        minimum: Option<f64>,
+        maximum: Option<f64>,
+        input: Entity<InputState>,
+        error: Option<SharedString>,
+    },
+    Boolean {
+        field: String,
+        label: String,
+        value: bool,
+    },
+    Select {
+        field: String,
+        label: String,
+        required: bool,
+        select: Entity<SelectState<Vec<SettingsChoice<String>>>>,
+    },
+}
+
+impl RuleField {
+    fn field(&self) -> &str {
+        match self {
+            RuleField::Input { field, .. }
+            | RuleField::Number { field, .. }
+            | RuleField::Boolean { field, .. }
+            | RuleField::Select { field, .. } => field,
+        }
+    }
+
+    fn set_error(&mut self, message: Option<SharedString>) {
+        match self {
+            RuleField::Input { error, .. } | RuleField::Number { error, .. } => *error = message,
+            RuleField::Boolean { .. } | RuleField::Select { .. } => {}
+        }
+    }
+
+    fn value(&self, cx: &App) -> Result<Option<serde_json::Value>, SharedString> {
+        match self {
+            RuleField::Input {
+                required, input, ..
+            } => {
+                let text = input.read(cx).value().trim().to_owned();
+                if text.is_empty() {
+                    return if *required {
+                        Err(t!("models.media.field_required").into_owned().into())
+                    } else {
+                        Ok(None)
+                    };
+                }
+                Ok(Some(serde_json::Value::String(text)))
+            }
+            RuleField::Number {
+                required,
+                minimum,
+                maximum,
+                input,
+                ..
+            } => {
+                let text = input.read(cx).value().to_string();
+                match parse_rule_number(&text, *required, *minimum, *maximum) {
+                    Ok(None) => Ok(None),
+                    Ok(Some(value)) => serde_json::Number::from_f64(value)
+                        .map(serde_json::Value::Number)
+                        .map(Some)
+                        .ok_or_else(|| {
+                            SharedString::from(t!("models.media.number_invalid").into_owned())
+                        }),
+                    Err(error) => Err(SharedString::from(rule_number_error_message(error))),
+                }
+            }
+            RuleField::Boolean { value, .. } => Ok(Some(serde_json::Value::Bool(*value))),
+            RuleField::Select {
+                required, select, ..
+            } => match select.read(cx).selected_value().cloned() {
+                Some(value) => Ok(Some(serde_json::Value::String(value))),
+                None if *required => Err(t!("models.media.field_required").into_owned().into()),
+                None => Ok(None),
+            },
+        }
+    }
+
+    fn render(
+        &self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<ConfigureEditor>,
+    ) -> AnyElement {
+        let theme = cx.global::<AppTheme>().clone();
+        let size = theme.style.default_size;
+        match self {
+            RuleField::Input {
+                label,
+                required,
+                input,
+                error,
+                ..
+            } => {
+                let mut field_view = Field::new(label.clone()).error(error.clone());
+                if *required {
+                    field_view = field_view.required();
+                }
+                field_view
+                    .child(
+                        input_field(input, true, error.is_some(), window, cx)
+                            .aria_label(SharedString::from(label.clone())),
+                    )
+                    .into_any_element()
+            }
+            RuleField::Number {
+                label,
+                required,
+                minimum,
+                maximum,
+                input,
+                error,
+                ..
+            } => {
+                let mut field_view = Field::new(label.clone()).error(error.clone());
+                if *required {
+                    field_view = field_view.required();
+                }
+                if let (Some(minimum), Some(maximum)) = (minimum, maximum) {
+                    field_view = field_view.description(t!(
+                        "models.media.number_range",
+                        minimum = rule_number_text(*minimum),
+                        maximum = rule_number_text(*maximum)
+                    ));
+                }
+                field_view
+                    .child(
+                        input_field(input, true, error.is_some(), window, cx)
+                            .aria_label(SharedString::from(label.clone()))
+                            .flex_none()
+                            .w(theme.style.layout.reading_width * 0.2),
+                    )
+                    .into_any_element()
+            }
+            RuleField::Boolean {
+                field,
+                label,
+                value,
+            } => Field::new(label.clone())
+                .child(
+                    selection_switch(
+                        format!("media-rule-{field}"),
+                        label.clone(),
+                        size,
+                        true,
+                        *value,
+                        cx,
+                    )
+                    .on_change({
+                        let editor = cx.weak_entity();
+                        move |checked, _, _, cx| {
+                            let Some(editor) = editor.upgrade() else {
+                                return;
+                            };
+                            editor.update(cx, |editor, cx| {
+                                if let Some(RuleField::Boolean { value, .. }) =
+                                    editor.fields.get_mut(index)
+                                    && *value != checked
+                                {
+                                    *value = checked;
+                                    cx.notify();
+                                }
+                            });
+                        }
+                    }),
+                )
+                .into_any_element(),
+            RuleField::Select { label, select, .. } => Field::new(label.clone())
+                .child(select_style(
+                    Select::new(select)
+                        .w_full()
+                        .accessibility_label(SharedString::from(label.clone())),
+                    size,
+                    true,
+                    cx,
+                ))
+                .into_any_element(),
+        }
+    }
+}
+
+struct ConfigureEditor {
+    app_state: Entity<AppState>,
+    page: WeakEntity<MediaModelsPage>,
+    provider: String,
+    label: String,
+    revision: app::SettingsRevision,
+    requires_secret: bool,
+    has_api_key: bool,
+    fields: Vec<RuleField>,
+    key: Entity<InputState>,
+    error: Option<app::AppError>,
+    submitting: bool,
+    dismissed: bool,
+    window_handle: AnyWindowHandle,
+}
+
+impl ConfigureEditor {
+    fn new(
+        entry: app::MediaProviderEntry,
+        revision: app::SettingsRevision,
+        app_state: Entity<AppState>,
+        page: WeakEntity<MediaModelsPage>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut fields = Vec::new();
+        for rule in entry.descriptor().rules.iter() {
+            let Some(field) = rule_field_name(rule) else {
+                continue;
+            };
+            if reserved_rule_field(field) {
+                continue;
+            }
+            let Some(rule_type) = rule_rule_type(rule) else {
+                continue;
+            };
+            let label = rule_label(rule, field);
+            let required = rule_required(rule);
+            match rule_type {
+                "input" => {
+                    let current = entry
+                        .settings()
+                        .get(field)
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::to_owned)
+                        .or_else(|| {
+                            rule.get("value")
+                                .and_then(serde_json::Value::as_str)
+                                .map(str::to_owned)
+                        })
+                        .unwrap_or_default();
+                    let input = cx.new(|cx| InputState::new(window, cx).default_value(current));
+                    fields.push(RuleField::Input {
+                        field: field.to_owned(),
+                        label,
+                        required,
+                        input,
+                        error: None,
+                    });
+                }
+                "number" => {
+                    let current = entry
+                        .settings()
+                        .get(field)
+                        .and_then(serde_json::Value::as_f64)
+                        .or_else(|| rule.get("value").and_then(serde_json::Value::as_f64));
+                    let minimum = rule.get("minimum").and_then(serde_json::Value::as_f64);
+                    let maximum = rule.get("maximum").and_then(serde_json::Value::as_f64);
+                    let text = current.map(rule_number_text).unwrap_or_default();
+                    let input = cx.new(|cx| InputState::new(window, cx).default_value(text));
+                    fields.push(RuleField::Number {
+                        field: field.to_owned(),
+                        label,
+                        required,
+                        minimum,
+                        maximum,
+                        input,
+                        error: None,
+                    });
+                }
+                "boolean" => {
+                    let value = entry
+                        .settings()
+                        .get(field)
+                        .and_then(serde_json::Value::as_bool)
+                        .or_else(|| rule.get("value").and_then(serde_json::Value::as_bool))
+                        .unwrap_or(false);
+                    fields.push(RuleField::Boolean {
+                        field: field.to_owned(),
+                        label,
+                        value,
+                    });
+                }
+                "select" => {
+                    let mut choices = Vec::new();
+                    let mut values = Vec::new();
+                    for option in rule
+                        .get("options")
+                        .and_then(serde_json::Value::as_array)
+                        .into_iter()
+                        .flatten()
+                    {
+                        let Some(value) = option.get("value").and_then(serde_json::Value::as_str)
+                        else {
+                            continue;
+                        };
+                        let option_label = option
+                            .get("label")
+                            .and_then(serde_json::Value::as_str)
+                            .unwrap_or(value);
+                        choices.push(SettingsChoice::new(
+                            option_label.to_owned(),
+                            value.to_owned(),
+                        ));
+                        values.push(value.to_owned());
+                    }
+                    let current = entry
+                        .settings()
+                        .get(field)
+                        .and_then(serde_json::Value::as_str)
+                        .or_else(|| rule.get("value").and_then(serde_json::Value::as_str));
+                    let selected = current
+                        .and_then(|current| values.iter().position(|value| value == current))
+                        .or_else(|| (!choices.is_empty()).then_some(0));
+                    let select = choice_select(choices, selected, window, cx);
+                    fields.push(RuleField::Select {
+                        field: field.to_owned(),
+                        label,
+                        required,
+                        select,
+                    });
+                }
+                _ => {}
+            }
+        }
+        let key = cx.new(|cx| InputState::new(window, cx).masked(true));
+        Self {
+            app_state,
+            page,
+            provider: entry.descriptor().id.clone(),
+            label: entry.descriptor().label.clone(),
+            revision,
+            requires_secret: entry.descriptor().requires_secret,
+            has_api_key: entry.has_api_key(),
+            fields,
+            key,
+            error: None,
+            submitting: false,
+            dismissed: false,
+            window_handle: window.window_handle(),
+        }
+    }
+
+    fn collect(&mut self, cx: &App) -> Option<serde_json::Map<String, serde_json::Value>> {
+        let mut values = serde_json::Map::new();
+        let mut valid = true;
+        for field in self.fields.iter_mut() {
+            let name = field.field().to_owned();
+            match field.value(cx) {
+                Ok(Some(value)) => {
+                    field.set_error(None);
+                    values.insert(name, value);
+                }
+                Ok(None) => field.set_error(None),
+                Err(message) => {
+                    field.set_error(Some(message));
+                    valid = false;
+                }
+            }
+        }
+        valid.then_some(values)
+    }
+
+    fn submit(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.submitting {
+            return false;
+        }
+        let Some(values) = self.collect(cx) else {
+            cx.notify();
+            return false;
+        };
+        let api_key = if self.requires_secret {
+            let key = self.key.read(cx).value().trim().to_owned();
+            (!key.is_empty()).then_some(key)
+        } else {
+            None
+        };
+        self.error = None;
+        self.submitting = true;
+        cx.notify();
+        let handle = self.app_state.read(cx).handle().clone();
+        let revision = self.revision.clone();
+        let change = app::MediaProviderChange::Configure {
+            provider: self.provider.clone(),
+            settings: values,
+            api_key,
+        };
+        let window_handle = self.window_handle;
+        cx.spawn(async move |this, cx| {
+            let result = handle.apply_media_provider_settings(revision, change).await;
+            let Some(this) = this.upgrade() else {
+                return;
+            };
+            if let Err(error) = cx.update_window(window_handle, move |_, window, cx| {
+                this.update(cx, |editor, cx| editor.finish(result, window, cx));
+            }) {
+                logging::warn!(reason = ?error, "media provider configure window unavailable");
+            }
+        })
+        .detach();
+        false
+    }
+
+    fn finish(
+        &mut self,
+        result: Result<app::MediaProviderSettings, app::AppError>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.submitting = false;
+        match result {
+            Ok(settings) => {
+                if let Some(page) = self.page.upgrade() {
+                    page.update(cx, |page, cx| {
+                        page.settings = Some(settings);
+                        page.notice = Some(t!("models.media.saved").into_owned());
+                        page.error = None;
+                        page.balance = None;
+                        page.balance_stale = false;
+                        cx.notify();
+                    });
+                }
+                if !self.dismissed {
+                    window.close_dialog(cx);
+                }
+            }
+            Err(error) => {
+                self.error = Some(error.clone());
+                ErrorCenter::report("settings.models", error, cx);
+                cx.notify();
+            }
+        }
+    }
+}
+
+fn reserved_rule_field(field: &str) -> bool {
+    let field = field.to_ascii_lowercase();
+    matches!(
+        field.as_str(),
+        "apikey"
+            | "api_key"
+            | "secret"
+            | "token"
+            | "authorization"
+            | "apikeyref"
+            | "source"
+            | "headers"
+    ) || field.contains("password")
+        || field.contains("credential")
+}
+
+impl Render for ConfigureEditor {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.global::<AppTheme>().clone();
+        let mut view = v_flex()
+            .w_full()
+            .min_w_0()
+            .gap(theme.style.space.section_gap);
+        for (index, field) in self.fields.iter().enumerate() {
+            view = view.child(field.render(index, window, cx));
+        }
+        if self.requires_secret {
+            let description = if self.has_api_key {
+                t!("models.media.secret_keep").into_owned()
+            } else {
+                t!("models.media.api_key_hint", provider = self.label.clone()).into_owned()
+            };
+            view = view.child(
+                Field::new(t!("models.text.api_key"))
+                    .description(description)
+                    .child(
+                        input_field(&self.key, true, false, window, cx)
+                            .mask_toggle()
+                            .aria_label(t!("models.text.api_key").into_owned()),
+                    ),
+            );
+        }
+        if let Some(error) = self.error.as_ref() {
+            let localized = crate::i18n::localize_error(error);
+            let mut alert = InlineAlert::new("media-configure-error", localized.message)
+                .tone(StatusTone::Danger);
+            if let Some(detail) = localized.external_quote {
+                alert = alert.detail(detail);
+            }
+            view = view.child(alert);
+        }
+        if self.submitting {
+            view = view.child(caption(t!("settings.editor.saving"), cx));
+        }
+        view
+    }
+}
+
+struct AddProviderDialog {
+    app_state: Entity<AppState>,
+    page: WeakEntity<MediaModelsPage>,
+    choices: Option<Vec<app::PluginMediaProviderChoice>>,
+    selected: Option<usize>,
+    loading: bool,
+    load_error: Option<app::AppError>,
+    submit_error: Option<app::AppError>,
+    local_error: Option<SharedString>,
+    submitting: bool,
+    dismissed: bool,
+    window_handle: AnyWindowHandle,
+    _task: Option<Task<()>>,
+}
+
+impl AddProviderDialog {
+    fn new(
+        app_state: Entity<AppState>,
+        page: WeakEntity<MediaModelsPage>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut dialog = Self {
+            app_state,
+            page,
+            choices: None,
+            selected: None,
+            loading: false,
+            load_error: None,
+            submit_error: None,
+            local_error: None,
+            submitting: false,
+            dismissed: false,
+            window_handle: window.window_handle(),
+            _task: None,
+        };
+        dialog.load(cx);
+        dialog
+    }
+
+    fn loaded(&self) -> bool {
+        !self.loading
+    }
+
+    fn load(&mut self, cx: &mut Context<Self>) {
+        let handle = self.app_state.read(cx).handle().clone();
+        self.loading = true;
+        self.load_error = None;
+        cx.notify();
+        let task = cx.spawn(async move |this, cx| {
+            let result = handle.plugin_media_provider_choices().await;
+            if let Some(this) = this.upgrade() {
+                this.update(cx, |dialog, cx| dialog.finish_load(result, cx));
+            }
+        });
+        self._task = Some(task);
+    }
+
+    fn finish_load(
+        &mut self,
+        result: Result<Vec<app::PluginMediaProviderChoice>, app::AppError>,
+        cx: &mut Context<Self>,
+    ) {
+        self.loading = false;
+        match result {
+            Ok(choices) => {
+                self.selected = (!choices.is_empty()).then_some(0);
+                self.choices = Some(choices);
+                self.load_error = None;
+            }
+            Err(error) => {
+                self.choices = None;
+                self.selected = None;
+                self.load_error = Some(error);
+            }
+        }
+        cx.notify();
+    }
+
+    fn selected_choice(&self) -> Option<&app::PluginMediaProviderChoice> {
+        let index = self.selected?;
+        self.choices.as_ref()?.get(index)
+    }
+
+    fn submit(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.submitting {
+            return false;
+        }
+        let Some(choice) = self.selected_choice() else {
+            self.local_error = Some(t!("models.media.add_provider_select").into_owned().into());
+            cx.notify();
+            return false;
+        };
+        let provider = choice.provider_id().to_owned();
+        let plugin = choice.plugin().clone();
+        let digest = self
+            .app_state
+            .read(cx)
+            .plugins()
+            .iter()
+            .find(|installed| installed.plugin() == &plugin)
+            .map(|installed| installed.digest().to_hex());
+        let Some(package_digest) = digest else {
+            self.submit_error = Some(app::AppError::new(app::ErrorCode::from_static(
+                "providers.source_disabled",
+            )));
+            cx.notify();
+            return false;
+        };
+        let Some(revision) = self.settings_revision(cx) else {
+            self.submit_error = Some(app::AppError::new(app::ErrorCode::from_static(
+                "app.settings_unavailable",
+            )));
+            cx.notify();
+            return false;
+        };
+        self.local_error = None;
+        self.submit_error = None;
+        self.submitting = true;
+        cx.notify();
+        let handle = self.app_state.read(cx).handle().clone();
+        let window_handle = self.window_handle;
+        let change = app::MediaProviderChange::SelectPlugin {
+            provider: provider.clone(),
+            plugin,
+            package_digest,
+        };
+        cx.spawn(async move |this, cx| {
+            let result = handle.apply_media_provider_settings(revision, change).await;
+            let Some(this) = this.upgrade() else {
+                return;
+            };
+            if let Err(error) = cx.update_window(window_handle, move |_, window, cx| {
+                this.update(cx, |dialog, cx| {
+                    dialog.finish(result, provider.clone(), window, cx)
+                });
+            }) {
+                logging::warn!(reason = ?error, "media provider selection window unavailable");
+            }
+        })
+        .detach();
+        false
+    }
+
+    fn settings_revision(&self, cx: &App) -> Option<app::SettingsRevision> {
+        self.page
+            .upgrade()?
+            .read(cx)
+            .settings
+            .as_ref()
+            .map(|settings| settings.revision().clone())
+    }
+
+    fn finish(
+        &mut self,
+        result: Result<app::MediaProviderSettings, app::AppError>,
+        provider: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.submitting = false;
+        match result {
+            Ok(settings) => {
+                if let Some(page) = self.page.upgrade() {
+                    let page_handle = page.downgrade();
+                    page.update(cx, |page, cx| {
+                        page.settings = Some(settings);
+                        page.notice = Some(t!("models.media.saved").into_owned());
+                        page.error = None;
+                        page.selected_provider = Some(provider.clone());
+                        page.sync_selection();
+                        cx.notify();
+                    });
+                    if !self.dismissed {
+                        window.close_dialog(cx);
+                        window.defer(cx, move |window, cx| {
+                            if let Some(page) = page_handle.upgrade() {
+                                page.update(cx, |page, cx| {
+                                    page.open_configure_dialog(provider.clone(), window, cx)
+                                });
+                            }
+                        });
+                    }
+                } else if !self.dismissed {
+                    window.close_dialog(cx);
+                }
+            }
+            Err(error) => {
+                self.submit_error = Some(error);
+                cx.notify();
+            }
+        }
+    }
+
+    fn open_plugin_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        window.close_dialog(cx);
+        if let Some(page) = self.page.upgrade() {
+            page.update(cx, |_, cx| cx.emit(MediaModelsEvent::OpenPluginSettings));
+        }
+    }
+}
+
+impl Render for AddProviderDialog {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.global::<AppTheme>().clone();
+        let count = self.choices.as_ref().map(Vec::len).unwrap_or(0);
+        let body = add_provider_body(self.loading, self.load_error.is_some(), count);
+        let mut view = v_flex()
+            .w_full()
+            .min_w_0()
+            .gap(theme.style.space.section_gap);
+        match body {
+            AddProviderBody::Loading => {
+                view = view.child(caption(t!("models.media.add_provider_loading"), cx));
+            }
+            AddProviderBody::Error => {
+                if let Some(error) = self.load_error.as_ref() {
+                    let localized = crate::i18n::localize_error(error);
+                    let mut alert =
+                        InlineAlert::new("media-add-provider-load-error", localized.message)
+                            .tone(StatusTone::Danger);
+                    if let Some(detail) = localized.external_quote {
+                        alert = alert.detail(detail);
+                    }
+                    view = view.child(alert);
+                }
+                view = view.child(
+                    action_button("media-add-provider-retry", true, cx)
+                        .outline()
+                        .label(t!("models.media.add_provider_retry"))
+                        .on_click(cx.listener(|this, _, _, cx| this.load(cx))),
+                );
+            }
+            AddProviderBody::Empty => {
+                view = view.child(
+                    EmptyState::new(
+                        "media-add-provider-empty",
+                        Icon::new(concept(Concept::Plugins)),
+                        t!("models.media.add_provider_empty"),
+                    )
+                    .variant(EmptyStateVariant::Inline)
+                    .action(
+                        action_button("media-add-provider-open-plugins", true, cx)
+                            .outline()
+                            .label(t!("models.media.open_plugin_settings"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_plugin_settings(window, cx)
+                            })),
+                    ),
+                );
+            }
+            AddProviderBody::Choices => {
+                if let Some(choices) = self.choices.as_ref() {
+                    let mut rows = v_flex().w_full().min_w_0();
+                    for (index, choice) in choices.iter().enumerate() {
+                        let label = choice.label().to_owned();
+                        let plugin = format!("{} · {}", choice.plugin_name(), choice.version());
+                        let configured = choice.configured();
+                        let models = crate::i18n::localize_count(
+                            "models.media.add_provider_models",
+                            choice.models().len(),
+                        );
+                        let selected = self.selected == Some(index);
+                        rows = rows.child(
+                            Row::new(format!(
+                                "media-add-provider-choice-{}-{}",
+                                choice.plugin().as_str(),
+                                choice.provider_id()
+                            ))
+                            .multiline()
+                            .selected(selected)
+                            .child(
+                                v_flex()
+                                    .min_w_0()
+                                    .gap_0p5()
+                                    .child(label)
+                                    .child(caption(plugin, cx)),
+                            )
+                            .trailing(
+                                h_flex()
+                                    .items_center()
+                                    .gap(theme.style.space.control_gap)
+                                    .when(configured, |row| {
+                                        row.child(StatusBadge::new(
+                                            StatusTone::Success,
+                                            t!("models.media.add_provider_configured"),
+                                        ))
+                                    })
+                                    .child(caption(models, cx)),
+                            )
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    this.selected = Some(index);
+                                    this.local_error = None;
+                                    this.submit_error = None;
+                                    cx.notify();
+                                },
+                            )),
+                        );
+                    }
+                    view = view.child(rows);
+                }
+            }
+        }
+        if let Some(error) = self.submit_error.as_ref() {
+            let localized = crate::i18n::localize_error(error);
+            let mut alert = InlineAlert::new("media-add-provider-error", localized.message)
+                .tone(StatusTone::Danger);
+            if let Some(detail) = localized.external_quote {
+                alert = alert.detail(detail);
+            }
+            view = view.child(alert);
+        }
+        if let Some(error) = self.local_error.clone() {
+            view = view.child(
+                InlineAlert::new("media-add-provider-local-error", error).tone(StatusTone::Warning),
+            );
+        }
+        if self.submitting {
+            view = view.child(caption(t!("settings.editor.saving"), cx));
+        }
+        view
+    }
+}
+
 pub struct MediaModelsPage {
     app_state: Entity<AppState>,
     settings: Option<app::MediaProviderSettings>,
@@ -1833,13 +2903,22 @@ pub struct MediaModelsPage {
     selected_model: Option<(String, String)>,
     detail_transition: DetailTransition,
     balance: Option<(String, app::ProviderBalance)>,
-    key: Entity<InputState>,
+    balance_stale: bool,
     provider_select: Entity<SelectState<Vec<SettingsChoice<Option<String>>>>>,
     notice: Option<String>,
     error: Option<app::AppError>,
     reload_generation: u64,
+    add_provider_dialog: Option<Entity<AddProviderDialog>>,
     _provider_subscription: Subscription,
+    _app_subscription: Subscription,
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MediaModelsEvent {
+    OpenPluginSettings,
+}
+
+impl gpui_kit::EventEmitter<MediaModelsEvent> for MediaModelsPage {}
 
 struct LegacyDeleteEditor {
     file_name: String,
@@ -1917,6 +2996,7 @@ impl Render for LegacyDeleteEditor {
 
 struct CostReminderEditor {
     provider: String,
+    supports_price: bool,
     enabled: bool,
     amount: Entity<InputState>,
     page: WeakEntity<MediaModelsPage>,
@@ -1925,6 +3005,7 @@ struct CostReminderEditor {
 impl CostReminderEditor {
     fn new(
         provider: String,
+        supports_price: bool,
         reminder: app::CostReminder,
         page: WeakEntity<MediaModelsPage>,
         window: &mut Window,
@@ -1935,6 +3016,7 @@ impl CostReminderEditor {
         });
         Self {
             provider,
+            supports_price,
             enabled: reminder.enabled,
             amount,
             page,
@@ -1961,6 +3043,9 @@ impl Render for CostReminderEditor {
             .w_full()
             .min_w_0()
             .gap(theme.style.space.section_gap)
+            .when(!self.supports_price, |view| {
+                view.child(caption(t!("models.media.price_unknown"), cx))
+            })
             .child(
                 Field::new(t!("models.media.reminder_enabled")).child(
                     Checkbox::new("media-reminder-enabled")
@@ -1995,7 +3080,6 @@ impl Render for CostReminderEditor {
 
 impl MediaModelsPage {
     pub fn new(app_state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let key = cx.new(|cx| InputState::new(window, cx).masked(true));
         let provider_select = choice_select(
             vec![SettingsChoice::new(
                 t!("models.media.filter.all_providers"),
@@ -2020,6 +3104,11 @@ impl MediaModelsPage {
                 }
             },
         );
+        let app_subscription = cx.subscribe(&app_state, |page, _, event: &AppStateEvent, cx| {
+            if matches!(event, AppStateEvent::PluginsChanged) {
+                page.reload(cx);
+            }
+        });
         let mut page = Self {
             app_state: app_state.clone(),
             settings: None,
@@ -2028,12 +3117,14 @@ impl MediaModelsPage {
             selected_model: None,
             detail_transition: None,
             balance: None,
-            key,
+            balance_stale: false,
             provider_select,
             notice: None,
             error: None,
             reload_generation: 0,
+            add_provider_dialog: None,
             _provider_subscription: provider_subscription,
+            _app_subscription: app_subscription,
         };
         page.reload(cx);
         page
@@ -2054,7 +3145,10 @@ impl MediaModelsPage {
                     return false;
                 }
                 match result {
-                    Ok(settings) => page.settings = Some(settings),
+                    Ok(settings) => {
+                        page.settings = Some(settings);
+                        page.error = None;
+                    }
                     Err(error) => page.error = Some(error),
                 }
                 let had_detail = page.selected_model.is_some();
@@ -2148,53 +3242,6 @@ impl MediaModelsPage {
         }
     }
 
-    fn configure_provider(
-        &mut self,
-        provider: String,
-        settings: serde_json::Map<String, serde_json::Value>,
-        api_key: String,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(snapshot) = self.settings.as_ref() else {
-            return;
-        };
-        let revision = snapshot.revision().clone();
-        let api_key = if api_key.trim().is_empty() {
-            None
-        } else {
-            Some(api_key)
-        };
-        let handle = self.app_state.read(cx).handle().clone();
-        cx.spawn(async move |this, cx| {
-            let result = handle
-                .apply_media_provider_settings(
-                    revision,
-                    app::MediaProviderChange::Configure {
-                        provider,
-                        settings,
-                        api_key,
-                    },
-                )
-                .await;
-            if let Some(this) = this.upgrade() {
-                this.update(cx, |page, cx| {
-                    match result {
-                        Ok(settings) => {
-                            page.settings = Some(settings);
-                            page.notice = Some(t!("models.media.saved").into_owned());
-                        }
-                        Err(error) => {
-                            page.error = Some(error.clone());
-                            ErrorCenter::report("settings.models", error, cx);
-                        }
-                    }
-                    cx.notify();
-                });
-            }
-        })
-        .detach();
-    }
-
     fn save_reminder(
         &mut self,
         provider: String,
@@ -2254,8 +3301,17 @@ impl MediaModelsPage {
             if let Some(this) = this.upgrade() {
                 this.update(cx, |page, cx| {
                     match result {
-                        Ok(balance) => page.balance = Some((provider, balance.balance().clone())),
-                        Err(error) => page.error = Some(error),
+                        Ok(balance) => {
+                            page.balance = Some((provider, balance.balance().clone()));
+                            page.balance_stale = false;
+                        }
+                        Err(error) => {
+                            page.balance_stale = page
+                                .balance
+                                .as_ref()
+                                .is_some_and(|(existing, _)| existing == &provider);
+                            page.error = Some(error);
+                        }
                     }
                     cx.notify();
                 });
@@ -2328,89 +3384,155 @@ impl MediaModelsPage {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(entry) = self.settings.as_ref().and_then(|settings| {
-            settings
-                .providers()
-                .iter()
-                .find(|entry| entry.descriptor().id == provider)
-        }) else {
+        let Some(entry) = self
+            .settings
+            .as_ref()
+            .and_then(|settings| {
+                settings
+                    .providers()
+                    .iter()
+                    .find(|entry| entry.descriptor().id == provider)
+            })
+            .cloned()
+        else {
+            return;
+        };
+        let Some(revision) = self
+            .settings
+            .as_ref()
+            .map(|settings| settings.revision().clone())
+        else {
             return;
         };
         let label = entry.descriptor().label.clone();
-        let hint = t!("models.media.api_key_hint", provider = label.clone()).into_owned();
-        let mut fields: Vec<(String, String, Entity<InputState>)> = Vec::new();
-        for rule in entry.descriptor().rules.iter() {
-            let Some(field) = rule.get("field").and_then(serde_json::Value::as_str) else {
-                continue;
-            };
-            if field == "apiKey"
-                || rule.get("type").and_then(serde_json::Value::as_str) != Some("input")
-            {
-                continue;
-            }
-            let current = entry
-                .settings()
-                .get(field)
-                .and_then(serde_json::Value::as_str)
-                .map(str::to_owned)
-                .or_else(|| {
-                    rule.get("value")
-                        .and_then(serde_json::Value::as_str)
-                        .map(str::to_owned)
-                })
-                .unwrap_or_default();
-            let rule_label = rule_label(rule, field);
-            let input = cx.new(|cx| InputState::new(window, cx).default_value(current));
-            fields.push((field.to_owned(), rule_label, input));
-        }
-        self.key
-            .update(cx, |input, cx| input.set_value("", window, cx));
-        let page = cx.entity();
-        let key = self.key.clone();
-        let provider_id = provider;
+        let app_state = self.app_state.clone();
+        let page = cx.entity().downgrade();
+        let editor =
+            cx.new(|cx| ConfigureEditor::new(entry, revision, app_state, page, window, cx));
         let title = t!("models.media.configure_title_named", provider = label).into_owned();
-        window.open_app_dialog(cx, move |window, cx| {
-            let page = page.clone();
-            let key_for_confirm = key.clone();
-            let provider_for_confirm = provider_id.clone();
-            let fields_for_confirm = fields.clone();
-            let gap = cx.global::<AppTheme>().style.space.section_gap;
-            let mut body = v_flex().w_full().min_w_0().gap(gap);
-            for (_, field_label, input) in &fields {
-                body = body.child(Field::new(field_label.clone()).child(
-                    input_field(input, true, false, window, cx).aria_label(field_label.clone()),
-                ));
-            }
-            body = body.child(
-                Field::new(t!("models.text.api_key")).child(
-                    input_field(&key, true, false, window, cx)
-                        .mask_toggle()
-                        .aria_label(t!("models.text.api_key").into_owned()),
-                ),
-            );
+        window.open_app_dialog(cx, move |_, _| {
+            let confirm = editor.clone();
+            let cancel = editor.clone();
             AppDialog::new("media-provider-configure")
                 .variant(DialogVariant::Form)
                 .size(DialogSize::Large)
                 .title(title.clone())
-                .subtitle(hint.clone())
-                .child(body)
+                .child(editor.clone())
                 .actions(
                     DialogActions::new()
                         .cancel(t!("shell.action.cancel"))
                         .primary(t!("doc.action.save")),
                 )
-                .on_confirm(move |_, _, cx| {
-                    let mut values = serde_json::Map::new();
-                    for (field, _, input) in &fields_for_confirm {
-                        let value = input.read(cx).value().trim().to_owned();
-                        if !value.is_empty() {
-                            values.insert(field.clone(), serde_json::Value::String(value));
+                .on_confirm(move |_, window, cx| {
+                    confirm.update(cx, |editor, cx| editor.submit(window, cx))
+                })
+                .on_cancel(move |_, _, cx| {
+                    cancel.update(cx, |editor, _| editor.dismissed = true);
+                })
+        });
+    }
+
+    fn open_add_provider(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let app_state = self.app_state.clone();
+        let page = cx.entity().downgrade();
+        let dialog = cx.new(|cx| AddProviderDialog::new(app_state, page, window, cx));
+        self.add_provider_dialog = Some(dialog.clone());
+        window.open_app_dialog(cx, move |_, _| {
+            let confirm = dialog.clone();
+            let cancel = dialog.clone();
+            AppDialog::new("media-add-provider")
+                .variant(DialogVariant::Form)
+                .size(DialogSize::Large)
+                .title(t!("models.media.add_provider_title"))
+                .subtitle(t!("models.media.use_plugin_provider"))
+                .child(dialog.clone())
+                .actions(
+                    DialogActions::new()
+                        .cancel(t!("shell.action.cancel"))
+                        .primary(t!("models.media.add_provider_action")),
+                )
+                .on_confirm(move |_, window, cx| {
+                    confirm.update(cx, |dialog, cx| dialog.submit(window, cx))
+                })
+                .on_cancel(move |_, _, cx| {
+                    cancel.update(cx, |dialog, _| dialog.dismissed = true);
+                })
+        });
+    }
+
+    fn clear_credential(
+        &mut self,
+        provider: String,
+        settings: serde_json::Map<String, serde_json::Value>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(revision) = self
+            .settings
+            .as_ref()
+            .map(|snapshot| snapshot.revision().clone())
+        else {
+            return;
+        };
+        let handle = self.app_state.read(cx).handle().clone();
+        cx.spawn(async move |this, cx| {
+            let result = handle
+                .apply_media_provider_settings(
+                    revision,
+                    app::MediaProviderChange::Configure {
+                        provider,
+                        settings,
+                        api_key: Some(String::new()),
+                    },
+                )
+                .await;
+            if let Some(this) = this.upgrade() {
+                this.update(cx, |page, cx| {
+                    match result {
+                        Ok(settings) => {
+                            page.settings = Some(settings);
+                            page.notice =
+                                Some(t!("models.media.clear_credential_done").into_owned());
+                            page.error = None;
+                            page.balance = None;
+                            page.balance_stale = false;
                         }
+                        Err(error) => page.error = Some(error),
                     }
-                    let api_key = key_for_confirm.read(cx).value().to_string();
-                    let provider = provider_for_confirm.clone();
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn open_clear_credential(
+        &mut self,
+        provider: String,
+        label: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let page = cx.entity();
+        window.open_app_dialog(cx, move |_, _| {
+            let page = page.clone();
+            let provider = provider.clone();
+            AppDialog::new("media-clear-credential")
+                .variant(DialogVariant::Destructive)
+                .size(DialogSize::Medium)
+                .title(t!(
+                    "models.media.clear_credential_title",
+                    provider = label.clone()
+                ))
+                .subtitle(t!("models.media.clear_credential_body"))
+                .actions(
+                    DialogActions::new()
+                        .cancel(t!("shell.action.cancel"))
+                        .primary(t!("models.media.clear_credential_action")),
+                )
+                .on_confirm(move |_, _, cx| {
+                    let provider = provider.clone();
                     page.update(cx, |page, cx| {
-                        page.configure_provider(provider, values, api_key, cx);
+                        page.clear_credential(provider, serde_json::Map::new(), cx)
                     });
                     true
                 })
@@ -2420,12 +3542,15 @@ impl MediaModelsPage {
     fn open_reminder_dialog(
         &mut self,
         provider: String,
+        supports_price: bool,
         reminder: app::CostReminder,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let page = cx.entity().downgrade();
-        let editor = cx.new(|cx| CostReminderEditor::new(provider, reminder, page, window, cx));
+        let editor = cx.new(|cx| {
+            CostReminderEditor::new(provider, supports_price, reminder, page, window, cx)
+        });
         window.open_app_dialog(cx, move |_, _| {
             let confirm = editor.clone();
             AppDialog::new("media-cost-reminder")
@@ -2442,17 +3567,38 @@ impl MediaModelsPage {
         });
     }
 
+    pub fn snapshot_open_add_provider(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        self.open_add_provider(window, cx);
+        Ok(())
+    }
+
+    pub fn snapshot_add_provider_ready(&self, cx: &App) -> bool {
+        self.add_provider_dialog
+            .as_ref()
+            .is_some_and(|dialog| dialog.read(cx).loaded())
+    }
+
     pub(crate) fn snapshot_open_configure_dialog(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        let Some(provider) = self
+        let provider = self
             .settings
             .as_ref()
-            .and_then(|settings| settings.providers().first())
-            .map(|entry| entry.descriptor().id.clone())
-        else {
+            .and_then(|settings| {
+                settings
+                    .providers()
+                    .iter()
+                    .find(|entry| !entry.descriptor().rules.is_empty())
+                    .or_else(|| settings.providers().first())
+            })
+            .map(|entry| entry.descriptor().id.clone());
+        let Some(provider) = provider else {
             return Err("no media provider is available".to_owned());
         };
         self.open_configure_dialog(provider, window, cx);
@@ -2464,15 +3610,27 @@ impl MediaModelsPage {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        let Some((provider, reminder)) = self
+        let Some((provider, supports_price, reminder)) = self
             .settings
             .as_ref()
-            .and_then(|settings| settings.providers().first())
-            .map(|entry| (entry.descriptor().id.clone(), entry.cost_reminder()))
+            .and_then(|settings| {
+                settings
+                    .providers()
+                    .iter()
+                    .find(|entry| entry.descriptor().supports_price)
+                    .or_else(|| settings.providers().first())
+            })
+            .map(|entry| {
+                (
+                    entry.descriptor().id.clone(),
+                    entry.descriptor().supports_price,
+                    entry.cost_reminder(),
+                )
+            })
         else {
             return Err("no media provider is available".to_owned());
         };
-        self.open_reminder_dialog(provider, reminder, window, cx);
+        self.open_reminder_dialog(provider, supports_price, reminder, window, cx);
         Ok(())
     }
 
@@ -2481,7 +3639,7 @@ impl MediaModelsPage {
     ) -> Vec<(
         &app::MediaProviderEntry,
         &app::ProviderModel,
-        app::MediaType,
+        Option<app::MediaType>,
     )> {
         self.settings
             .iter()
@@ -2493,9 +3651,9 @@ impl MediaModelsPage {
             })
             .flat_map(|entry| {
                 entry.descriptor().models.iter().filter_map(move |model| {
-                    let media_type = model.model_type.media_type()?;
+                    let media_type = model.model_type.media_type();
                     self.media_type
-                        .is_none_or(|filter| filter == media_type)
+                        .is_none_or(|filter| media_type == Some(filter))
                         .then_some((entry, model, media_type))
                 })
             })
@@ -2507,12 +3665,19 @@ impl MediaModelsPage {
         models: &[(
             &app::MediaProviderEntry,
             &app::ProviderModel,
-            app::MediaType,
+            Option<app::MediaType>,
         )],
         cx: &mut Context<Self>,
     ) -> AnyElement {
         if self.settings.is_none() {
-            return v_flex().into_any_element();
+            return if self.error.is_some() {
+                v_flex().into_any_element()
+            } else {
+                v_flex()
+                    .p(cx.global::<AppTheme>().style.space.panel_padding)
+                    .child(caption(t!("settings.editor.loading"), cx))
+                    .into_any_element()
+            };
         }
         let mut table = SimpleTable::new("media-models-table")
             .flush(true)
@@ -2541,17 +3706,33 @@ impl MediaModelsPage {
                     .is_some_and(|(selected_provider, selected_model)| {
                         *selected_provider == provider && *selected_model == model_id
                     });
-            let ready = entry.has_api_key();
-            let status = if ready {
-                (StatusTone::Success, t!("models.media.status_ready"))
-            } else {
-                (StatusTone::Neutral, t!("models.media.status_unconfigured"))
-            };
+            let availability = model_availability(
+                media_availability(
+                    entry.is_ready(),
+                    source_disabled(entry.source()),
+                    !entry.missing_fields().is_empty(),
+                ),
+                media_type,
+            );
+            let status = availability_badge(availability);
+            let missing = entry.missing_fields();
+            let mut status_cell = v_flex().min_w_0().gap_0p5();
+            status_cell = status_cell.child(StatusBadge::new(status.0, status.1));
+            if !missing.is_empty() {
+                status_cell = status_cell.child(caption(
+                    t!("models.media.missing_fields", fields = missing.join(", ")),
+                    cx,
+                ));
+            }
             let row = TableRow::new(format!("media-model-row-{provider}-{model_id}"))
                 .cell(model.label.clone())
                 .cell(entry.descriptor().label.clone())
-                .cell(media_type_label(media_type))
-                .cell(StatusBadge::new(status.0, status.1))
+                .cell(
+                    media_type
+                        .map(media_type_label)
+                        .unwrap_or_else(|| MISSING_VALUE.to_owned()),
+                )
+                .cell(status_cell)
                 .selected(selected)
                 .on_click(cx.listener({
                     let provider = provider.clone();
@@ -2567,6 +3748,64 @@ impl MediaModelsPage {
                 }));
             table = table.row(row);
         }
+        if self.media_type.is_none() {
+            for entry in self
+                .settings
+                .iter()
+                .flat_map(|settings| settings.providers())
+            {
+                let provider = entry.descriptor().id.clone();
+                if !entry.descriptor().models.is_empty()
+                    || self
+                        .selected_provider
+                        .as_deref()
+                        .is_some_and(|selected| selected != provider.as_str())
+                {
+                    continue;
+                }
+                let selected = self.selected_provider.as_deref() == Some(provider.as_str())
+                    && self.selected_model.is_none();
+                let availability = media_availability(
+                    entry.is_ready(),
+                    source_disabled(entry.source()),
+                    !entry.missing_fields().is_empty(),
+                );
+                let status = availability_badge(availability);
+                let missing = entry.missing_fields();
+                let mut status_cell = v_flex().min_w_0().gap_0p5();
+                status_cell = status_cell.child(StatusBadge::new(status.0, status.1));
+                if !missing.is_empty() {
+                    status_cell = status_cell.child(caption(
+                        t!("models.media.missing_fields", fields = missing.join(", ")),
+                        cx,
+                    ));
+                }
+                let row = TableRow::new(format!("media-provider-row-{provider}"))
+                    .cell(MISSING_VALUE.to_owned())
+                    .cell(entry.descriptor().label.clone())
+                    .cell(MISSING_VALUE.to_owned())
+                    .cell(status_cell)
+                    .selected(selected)
+                    .on_click(cx.listener({
+                        let provider = provider.clone();
+                        move |this, _, window, cx| {
+                            if this.selected_provider.as_deref() != Some(provider.as_str())
+                                || this.selected_model.is_some()
+                            {
+                                this.selected_provider = Some(provider.clone());
+                                this.selected_model = None;
+                                let index = this.provider_index();
+                                this.provider_select.update(cx, |select, cx| {
+                                    select.set_selected_index(index, window, cx);
+                                });
+                                this.detail_transition = detail_transition(true, cx);
+                                cx.notify();
+                            }
+                        }
+                    }));
+                table = table.row(row);
+            }
+        }
         table
             .empty(
                 EmptyState::new(
@@ -2579,6 +3818,124 @@ impl MediaModelsPage {
             .into_any_element()
     }
 
+    fn render_provider_detail(
+        &self,
+        settings: &app::MediaProviderSettings,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.global::<AppTheme>().clone();
+        let gap = theme.style.space.section_gap;
+        let Some(provider) = self.selected_provider.as_deref() else {
+            return Surface::new()
+                .w_full()
+                .gap(theme.style.space.control_gap)
+                .child(SectionHeader::new(t!("models.media.detail")))
+                .child(caption(t!("models.media.select_model"), cx))
+                .into_any_element();
+        };
+        let Some(entry) = settings
+            .providers()
+            .iter()
+            .find(|entry| entry.descriptor().id == provider)
+        else {
+            return v_flex().into_any_element();
+        };
+        let state = media_availability(
+            entry.is_ready(),
+            source_disabled(entry.source()),
+            !entry.missing_fields().is_empty(),
+        );
+        let status = availability_badge(state);
+        let source = source_badge(entry.source());
+        let missing = entry.missing_fields().join(", ");
+        let reason = source_reason(entry.source()).map(|reason| {
+            let localized = crate::i18n::localize_error(reason);
+            (localized.message, localized.external_quote)
+        });
+        let mut detail = Surface::new()
+            .w_full()
+            .gap(gap)
+            .child(SectionHeader::new(entry.descriptor().label.clone()))
+            .child(
+                h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .items_start()
+                    .gap(gap)
+                    .child(
+                        detail_item(
+                            t!("models.text.provider_id"),
+                            detail_text_value(
+                                entry.descriptor().id.clone(),
+                                TypographyRole::Code,
+                                false,
+                                cx,
+                            ),
+                            cx,
+                        )
+                        .flex_1(),
+                    )
+                    .child(
+                        detail_item(
+                            t!("models.media.status"),
+                            StatusBadge::new(status.0, status.1),
+                            cx,
+                        )
+                        .flex_1(),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .items_start()
+                    .gap(gap)
+                    .child(
+                        detail_item(
+                            t!("models.media.source"),
+                            StatusBadge::new(source.0, source.1),
+                            cx,
+                        )
+                        .flex_1(),
+                    )
+                    .child(
+                        detail_item(
+                            t!("models.text.table.provider"),
+                            detail_text_value(
+                                entry.descriptor().label.clone(),
+                                TypographyRole::Body,
+                                false,
+                                cx,
+                            ),
+                            cx,
+                        )
+                        .flex_1(),
+                    ),
+            );
+        if let Some(plugin) = source_plugin_id(entry.settings()) {
+            detail = detail.child(detail_item(
+                t!("models.media.source_plugin_id"),
+                detail_text_value(plugin.to_owned(), TypographyRole::Code, false, cx),
+                cx,
+            ));
+        }
+        if !missing.is_empty() {
+            detail = detail.child(caption(
+                t!("models.media.missing_fields", fields = missing),
+                cx,
+            ));
+        }
+        if let Some((message, external)) = reason {
+            let mut alert =
+                InlineAlert::new("media-source-reason", message).tone(StatusTone::Warning);
+            if let Some(external) = external {
+                alert = alert.detail(external);
+            }
+            detail = detail.child(alert);
+        }
+        detail.into_any_element()
+    }
+
     fn render_detail(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.global::<AppTheme>().clone();
         let gap = theme.style.space.section_gap;
@@ -2586,12 +3943,7 @@ impl MediaModelsPage {
             return v_flex().into_any_element();
         };
         let Some((provider, model_id)) = self.selected_model.as_ref() else {
-            return Surface::new()
-                .w_full()
-                .gap(theme.style.space.control_gap)
-                .child(SectionHeader::new(t!("models.media.detail")))
-                .child(caption(t!("models.media.select_model"), cx))
-                .into_any_element();
+            return self.render_provider_detail(settings, cx);
         };
         let Some(entry) = settings
             .providers()
@@ -2610,12 +3962,24 @@ impl MediaModelsPage {
         };
         let media_type = model.model_type.media_type();
         let media_type_missing = media_type.is_none();
-        let ready = entry.has_api_key();
-        let status = if ready {
-            (StatusTone::Success, t!("models.media.status_ready"))
-        } else {
-            (StatusTone::Neutral, t!("models.media.status_unconfigured"))
-        };
+        let ready = entry.is_ready();
+        let entry_state = media_availability(
+            ready,
+            source_disabled(entry.source()),
+            !entry.missing_fields().is_empty(),
+        );
+        let availability = model_availability(entry_state, media_type);
+        let status = availability_badge(availability);
+        let source = source_badge(entry.source());
+        let missing = entry.missing_fields().join(", ");
+        let reason = source_reason(entry.source()).map(|reason| {
+            let localized = crate::i18n::localize_error(reason);
+            (localized.message, localized.external_quote)
+        });
+        let supports_balance = entry.descriptor().supports_balance;
+        let supports_price = entry.descriptor().supports_price;
+        let requires_secret = entry.descriptor().requires_secret;
+        let has_api_key = entry.has_api_key();
         let balance = self
             .balance
             .as_ref()
@@ -2628,6 +3992,26 @@ impl MediaModelsPage {
                 )
                 .into_owned()
             });
+        let balance_stale = self.balance_stale
+            && self
+                .balance
+                .as_ref()
+                .is_some_and(|(balance_provider, _)| balance_provider == provider);
+        let mut status_value = v_flex().min_w_0().gap_0p5();
+        status_value = status_value.child(StatusBadge::new(status.0, status.1));
+        if !missing.is_empty() {
+            status_value = status_value.child(caption(
+                t!("models.media.missing_fields", fields = missing.clone()),
+                cx,
+            ));
+        }
+        let refresh_tooltip = if !ready {
+            Some(t!("models.media.configure_first").into_owned())
+        } else if !supports_balance {
+            Some(t!("models.media.balance_unsupported").into_owned())
+        } else {
+            None
+        };
         let mut detail = Surface::new()
             .w_full()
             .gap(gap)
@@ -2648,10 +4032,10 @@ impl MediaModelsPage {
                     )
                     .child(
                         detail_item(
-                            t!("models.text.table.provider"),
+                            t!("models.text.provider_id"),
                             detail_text_value(
-                                entry.descriptor().label.clone(),
-                                TypographyRole::Body,
+                                entry.descriptor().id.clone(),
+                                TypographyRole::Code,
                                 false,
                                 cx,
                             ),
@@ -2687,22 +4071,78 @@ impl MediaModelsPage {
                         )
                         .flex_1(),
                     )
+                    .child(detail_item(t!("models.media.status"), status_value, cx).flex_1()),
+            )
+            .child(
+                h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .items_start()
+                    .gap(gap)
                     .child(
                         detail_item(
-                            t!("models.media.status"),
-                            StatusBadge::new(status.0, status.1),
+                            t!("models.media.source"),
+                            StatusBadge::new(source.0, source.1),
+                            cx,
+                        )
+                        .flex_1(),
+                    )
+                    .child(
+                        detail_item(
+                            t!("models.text.table.provider"),
+                            detail_text_value(
+                                entry.descriptor().label.clone(),
+                                TypographyRole::Body,
+                                false,
+                                cx,
+                            ),
                             cx,
                         )
                         .flex_1(),
                     ),
             );
-        if let Some(balance) = balance {
+        if let Some(plugin) = source_plugin_id(entry.settings()) {
             detail = detail.child(detail_item(
-                t!("models.media.balance"),
-                detail_text_value(balance, TypographyRole::Metadata, false, cx),
+                t!("models.media.source_plugin_id"),
+                detail_text_value(plugin.to_owned(), TypographyRole::Code, false, cx),
                 cx,
             ));
         }
+        if let Some((message, external)) = reason {
+            let mut alert =
+                InlineAlert::new("media-source-reason", message).tone(StatusTone::Warning);
+            if let Some(external) = external {
+                alert = alert.detail(external);
+            }
+            detail = detail.child(alert);
+        }
+        if let Some(balance) = balance {
+            let mut balance_value = v_flex().min_w_0().gap_0p5();
+            balance_value = balance_value.child(detail_text_value(
+                balance,
+                TypographyRole::Metadata,
+                false,
+                cx,
+            ));
+            if balance_stale {
+                balance_value = balance_value.child(caption(t!("models.media.balance_stale"), cx));
+            }
+            detail = detail.child(detail_item(t!("models.media.balance"), balance_value, cx));
+        }
+        if media_type == Some(app::MediaType::Audio) {
+            detail = detail.child(caption(t!("models.media.audio_wav_only"), cx));
+        }
+        let clear = (requires_secret && has_api_key).then(|| {
+            let provider = provider.clone();
+            let label = entry.descriptor().label.clone();
+            action_button("media-clear-credential", true, cx)
+                .outline()
+                .danger()
+                .label(t!("models.media.clear_credential"))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.open_clear_credential(provider.clone(), label.clone(), window, cx);
+                }))
+        });
         detail
             .child(
                 div()
@@ -2711,60 +4151,73 @@ impl MediaModelsPage {
                     .border_t(theme.style.border.divider_width)
                     .border_color(theme.border_hairline())
                     .child(
-                        FormActions::new().secondary(
-                            h_flex()
-                                .gap(theme.style.space.control_gap)
-                                .flex_wrap()
-                                .child(
-                                    action_button("media-configure", true, cx)
-                                        .when(ready, |button| button.outline())
-                                        .when(!ready, |button| button.primary())
-                                        .label(t!("models.media.configure"))
-                                        .on_click(cx.listener({
-                                            let provider = provider.clone();
-                                            move |this, _, window, cx| {
-                                                this.open_configure_dialog(
-                                                    provider.clone(),
-                                                    window,
-                                                    cx,
-                                                );
-                                            }
-                                        })),
-                                )
-                                .child(
-                                    action_button("media-balance-refresh", ready, cx)
-                                        .when(!ready, |button| {
-                                            button.tooltip(
-                                                t!("models.media.configure_first").into_owned(),
+                        v_flex()
+                            .w_full()
+                            .gap(theme.style.space.control_gap)
+                            .child(
+                                FormActions::new().secondary(
+                                    h_flex()
+                                        .gap(theme.style.space.control_gap)
+                                        .flex_wrap()
+                                        .child(
+                                            action_button("media-configure", true, cx)
+                                                .outline()
+                                                .label(t!("models.media.configure"))
+                                                .on_click(cx.listener({
+                                                    let provider = provider.clone();
+                                                    move |this, _, window, cx| {
+                                                        this.open_configure_dialog(
+                                                            provider.clone(),
+                                                            window,
+                                                            cx,
+                                                        );
+                                                    }
+                                                })),
+                                        )
+                                        .child(
+                                            action_button(
+                                                "media-balance-refresh",
+                                                ready && supports_balance,
+                                                cx,
                                             )
-                                        })
-                                        .outline()
-                                        .label(t!("models.media.refresh_balance"))
-                                        .on_click(cx.listener({
-                                            let provider = provider.clone();
-                                            move |this, _, _, cx| {
-                                                this.refresh_balance(provider.clone(), cx)
-                                            }
-                                        })),
-                                )
-                                .child(
-                                    action_button("media-reminder", true, cx)
-                                        .outline()
-                                        .label(t!("models.media.cost_reminder"))
-                                        .on_click(cx.listener({
-                                            let provider = provider.clone();
-                                            let reminder = entry.cost_reminder();
-                                            move |this, _, window, cx| {
-                                                this.open_reminder_dialog(
-                                                    provider.clone(),
-                                                    reminder.clone(),
-                                                    window,
-                                                    cx,
-                                                );
-                                            }
-                                        })),
+                                            .when_some(refresh_tooltip, |button, tooltip| {
+                                                button.tooltip(tooltip)
+                                            })
+                                            .outline()
+                                            .label(t!("models.media.refresh_balance"))
+                                            .on_click(
+                                                cx.listener({
+                                                    let provider = provider.clone();
+                                                    move |this, _, _, cx| {
+                                                        this.refresh_balance(provider.clone(), cx)
+                                                    }
+                                                }),
+                                            ),
+                                        )
+                                        .child(
+                                            action_button("media-reminder", true, cx)
+                                                .outline()
+                                                .label(t!("models.media.cost_reminder"))
+                                                .on_click(cx.listener({
+                                                    let provider = provider.clone();
+                                                    let reminder = entry.cost_reminder();
+                                                    move |this, _, window, cx| {
+                                                        this.open_reminder_dialog(
+                                                            provider.clone(),
+                                                            supports_price,
+                                                            reminder.clone(),
+                                                            window,
+                                                            cx,
+                                                        );
+                                                    }
+                                                })),
+                                        )
+                                        .when_some(clear, |actions, clear| actions.child(clear)),
                                 ),
-                        ),
+                            )
+                            .when(!supports_balance, |actions| {
+                                actions.child(caption(t!("models.media.balance_unsupported"), cx))
+                            }),
                     ),
             )
             .into_any_element()
@@ -2819,6 +4272,12 @@ impl MediaModelsPage {
                     .child(provider_filter),
             )
             .child(div().flex_shrink_0().child(type_filter));
+        let add_provider = action_button("media-add-provider", true, cx)
+            .primary()
+            .label(t!("models.media.add_provider"))
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.open_add_provider(window, cx);
+            }));
         let mut page = v_flex()
             .w_full()
             .min_w_0()
@@ -2826,7 +4285,7 @@ impl MediaModelsPage {
             .child(page_header(
                 t!("settings.section.media_models"),
                 Some(caption(localize_count("models.count", model_count), cx).into_any_element()),
-                None,
+                Some(add_provider.into_any_element()),
                 cx,
             ))
             .child(
@@ -2962,9 +4421,13 @@ mod tests {
     use gpui_kit::{AppContext as _, TestAppContext, VisualTestContext};
     use theme::{ThemePreference, ThemeRegistry};
 
+    use serde_json::json;
+
     use super::{
-        HeaderProblem, TextModelsPage, format_legacy_config_keys, parse_request_headers,
-        selected_discovered_count, truncate_sha256, valid_api_key_header,
+        AddProviderBody, HeaderProblem, MediaAvailability, RuleNumberError, TextModelsPage,
+        add_provider_body, format_legacy_config_keys, media_availability, model_availability,
+        parse_request_headers, parse_rule_number, reserved_rule_field, selected_discovered_count,
+        short_digest, source_disabled, source_plugin_id, truncate_sha256, valid_api_key_header,
     };
     use crate::state::AppState;
 
@@ -3104,6 +4567,122 @@ mod tests {
             selected_discovered_count(&models, &BTreeSet::from(["a".to_owned(), "b".to_owned()])),
             2
         );
+    }
+
+    #[test]
+    fn number_rules_require_finite_values_inside_bounds() {
+        assert_eq!(parse_rule_number("", false, None, None), Ok(None));
+        assert_eq!(
+            parse_rule_number("", true, None, None),
+            Err(RuleNumberError::Required)
+        );
+        assert_eq!(
+            parse_rule_number("many", false, None, None),
+            Err(RuleNumberError::NotANumber)
+        );
+        assert_eq!(
+            parse_rule_number("inf", false, None, None),
+            Err(RuleNumberError::NotANumber)
+        );
+        assert_eq!(
+            parse_rule_number(" 30 ", false, Some(1.0), Some(60.0)),
+            Ok(Some(30.0))
+        );
+        assert_eq!(
+            parse_rule_number("0", false, Some(1.0), Some(60.0)),
+            Err(RuleNumberError::OutsideRange(1.0, 60.0))
+        );
+        assert_eq!(
+            parse_rule_number("90", false, None, Some(60.0)),
+            Err(RuleNumberError::AboveMaximum(60.0))
+        );
+        assert_eq!(
+            parse_rule_number("-1", false, Some(0.0), None),
+            Err(RuleNumberError::BelowMinimum(0.0))
+        );
+    }
+
+    #[test]
+    fn provider_availability_follows_source_configuration_and_schema() {
+        assert_eq!(
+            media_availability(true, false, false),
+            MediaAvailability::Ready
+        );
+        assert_eq!(
+            media_availability(false, true, true),
+            MediaAvailability::SourceDisabled
+        );
+        assert_eq!(
+            media_availability(false, false, true),
+            MediaAvailability::NeedsConfiguration
+        );
+        assert_eq!(
+            media_availability(false, false, false),
+            MediaAvailability::Unavailable
+        );
+        assert_eq!(
+            model_availability(MediaAvailability::Ready, Some(app::MediaType::Image)),
+            MediaAvailability::Ready
+        );
+        assert_eq!(
+            model_availability(MediaAvailability::Ready, None),
+            MediaAvailability::SchemaUnavailable
+        );
+        assert_eq!(
+            model_availability(MediaAvailability::SourceDisabled, None),
+            MediaAvailability::SourceDisabled
+        );
+    }
+
+    #[test]
+    fn add_provider_reports_loading_error_empty_and_choices() {
+        assert_eq!(add_provider_body(true, true, 3), AddProviderBody::Loading);
+        assert_eq!(add_provider_body(false, true, 3), AddProviderBody::Error);
+        assert_eq!(add_provider_body(false, false, 0), AddProviderBody::Empty);
+        assert_eq!(add_provider_body(false, false, 1), AddProviderBody::Choices);
+    }
+
+    #[test]
+    fn rule_fields_reject_reserved_secret_names() {
+        assert!(reserved_rule_field("apiKey"));
+        assert!(reserved_rule_field("api_key"));
+        assert!(reserved_rule_field("apiKeyRef"));
+        assert!(reserved_rule_field("credentialId"));
+        assert!(reserved_rule_field("accountPassword"));
+        assert!(!reserved_rule_field("region"));
+        assert!(!reserved_rule_field("baseUrl"));
+    }
+
+    #[test]
+    fn only_a_disabled_source_reports_source_disabled() {
+        let disabled = app::MediaProviderSource::Unavailable {
+            reason: app::AppError::new(app::ErrorCode::from_static("providers.source_disabled")),
+        };
+        assert!(source_disabled(&disabled));
+        let failed = app::MediaProviderSource::Unavailable {
+            reason: app::AppError::new(app::ErrorCode::from_static("plugins.trap")),
+        };
+        assert!(!source_disabled(&failed));
+        assert!(!source_disabled(&app::MediaProviderSource::Builtin));
+    }
+
+    #[test]
+    fn plugin_source_ids_come_from_the_stored_source() {
+        let mut settings = serde_json::Map::new();
+        assert_eq!(source_plugin_id(&settings), None);
+        settings.insert(
+            "source".to_owned(),
+            json!({ "kind": "plugin", "plugin": "example.media", "provider": "example" }),
+        );
+        assert_eq!(source_plugin_id(&settings), Some("example.media"));
+        settings.insert("source".to_owned(), json!({ "kind": "template" }));
+        assert_eq!(source_plugin_id(&settings), None);
+    }
+
+    #[test]
+    fn source_digests_show_twelve_characters() {
+        assert_eq!(short_digest("0123456789abcdef"), "0123456789ab");
+        assert_eq!(short_digest("abc"), "abc");
     }
 
     #[test]

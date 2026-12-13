@@ -50,9 +50,11 @@ This document specifies the Phase 2 high-performance infinite canvas architectur
 ```
 ┌──────────────────────────────────────────────────────────────────────┐
 │ Layer 3: Active-Node GPUI Overlay & LOD Host (semantic.rs / element) │
-│  - Zoom >= 0.72 (Full): Semantic cards; quantized rem_size in zoom   │
-│  - 0.45 <= Zoom < 0.72 (Compact): Lightweight title card             │
-│  - Zoom < 0.45 (Minimal): 0 GPUI child elements (100% canvas engine) │
+│  - On-screen card size alone picks the tier (Full/Compact/Minimal/   │
+│    Glyph); the semantic detail level follows the same 0.72 threshold │
+│  - Zoom >= 0.72 (Full detail): full card content is measured         │
+│  - 0.45 <= Zoom < 0.72 (Simplified): tier rows without full measure  │
+│  - Zoom < 0.45: 0 GPUI child elements (100% canvas engine)           │
 │  - Geometry-hash frame cache for zero-work idle frames               │
 └─────────────────────────────────┬────────────────────────────────────┘
                                   │

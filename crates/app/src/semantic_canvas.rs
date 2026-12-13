@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Instant;
 
 use canvas::{
     CanvasDocumentV2, CanvasNode, CanvasNodeData, CanvasPatch, CanvasSessionV2, MediaContent,
@@ -762,7 +763,16 @@ impl AppHandle {
             let cancel = CancellationToken::new();
             let content = workspace.read(&path, &cancel).await?;
             let (bytes, revision) = content.into_parts();
+            let bytes_len = bytes.len() as u64;
+            let started = Instant::now();
             let document = parse_semantic_canvas(&bytes)?;
+            logging::debug!(
+                target: "canvas::perf",
+                duration_ms = started.elapsed().as_secs_f64() * 1000.0,
+                bytes = bytes_len,
+                nodes = document.nodes().len() as u64,
+                "canvas.perf_open_read"
+            );
             Ok(SemanticCanvasView {
                 path,
                 document: Arc::new(document),
@@ -797,13 +807,33 @@ impl AppHandle {
             }
             let document = parse_semantic_canvas(&bytes)?;
             validate_canvas_patches(&snapshot, &edit.patches)?;
+            let patch_count = edit.patches.len() as u64;
+            let encode_started = Instant::now();
             let (bytes, node_ids) = encode_canvas_patches(&document, &edit.patches)?;
+            let encode_us = encode_started
+                .elapsed()
+                .as_micros()
+                .min(u128::from(u64::MAX)) as u64;
+            let bytes_len = bytes.len() as u64;
             let transaction = ProjectTransaction::new(epoch).with_patch(ProjectPatch::write(
                 edit.path.clone(),
                 bytes,
                 Some(revision),
             ));
+            let write_started = Instant::now();
             let receipt = handle.commit_locked(transaction, cancel).await?;
+            let write_us = write_started
+                .elapsed()
+                .as_micros()
+                .min(u128::from(u64::MAX)) as u64;
+            logging::debug!(
+                target: "canvas::perf",
+                encode_us = encode_us,
+                write_us = write_us,
+                bytes = bytes_len,
+                patches = patch_count,
+                "canvas.perf_save_detail"
+            );
             let updated_revision = semantic.source_revision(&edit.path).unwrap_or(expected);
             {
                 let mut state = handle.state();

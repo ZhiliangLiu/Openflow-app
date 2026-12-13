@@ -77,6 +77,11 @@ use crate::interaction::Interaction;
 use crate::interaction::Preview;
 use crate::interaction::handle_key;
 use crate::interaction::register_listeners;
+use crate::perf::FrameSample;
+use crate::perf::GraphGesture;
+use crate::perf::GraphPerfSink;
+use crate::perf::PhaseTimer;
+use crate::perf::RenderBackend;
 use crate::render;
 use crate::render::NodeFrameStyle;
 use crate::render::PortEmphasis;
@@ -133,6 +138,7 @@ pub struct NodeGraph {
     measure_full_detail_only: bool,
     controller: Option<GraphController>,
     edge_presentation: EdgePresentation,
+    perf: Option<Rc<dyn GraphPerfSink>>,
 }
 
 impl NodeGraph {
@@ -153,6 +159,7 @@ impl NodeGraph {
             measure_full_detail_only: false,
             controller: None,
             edge_presentation: EdgePresentation::default(),
+            perf: None,
         }
     }
 
@@ -240,6 +247,11 @@ impl NodeGraph {
         self.edge_presentation = presentation;
         self
     }
+
+    pub fn perf_sink(mut self, sink: Rc<dyn GraphPerfSink>) -> Self {
+        self.perf = Some(sink);
+        self
+    }
 }
 
 impl IntoElement for NodeGraph {
@@ -289,6 +301,7 @@ impl IntoElement for NodeGraph {
                 measure_full_detail_only: self.measure_full_detail_only,
                 controller: self.controller,
                 edge_presentation: self.edge_presentation,
+                perf: self.perf,
             })
     }
 }
@@ -309,6 +322,7 @@ pub(crate) struct GraphCanvas {
     measure_full_detail_only: bool,
     controller: Option<GraphController>,
     edge_presentation: EdgePresentation,
+    perf: Option<Rc<dyn GraphPerfSink>>,
 }
 
 pub(crate) struct CanvasFrame {
@@ -335,6 +349,20 @@ pub(crate) struct CanvasFrame {
     run_dot_color: Hsla,
     focus_glow: Option<(Bounds<Pixels>, Hsla)>,
     request_frame: bool,
+    layout_us: u64,
+    prepaint_us: u64,
+    render_us: u64,
+    render_backend: RenderBackend,
+    rtree_queries: u32,
+    rtree_us: u64,
+    total_nodes: usize,
+    total_edges: usize,
+    visible_nodes: usize,
+    visible_edges: usize,
+    measures: u32,
+    hit_tests: u32,
+    hit_us: u64,
+    gesture: Option<GraphGesture>,
     software_mode: bool,
     wgpu_image: Option<Arc<RenderImage>>,
     dropped_wgpu_image: Option<Arc<RenderImage>>,
@@ -508,6 +536,7 @@ impl Element for GraphCanvas {
         window: &mut Window,
         cx: &mut App,
     ) {
+        let mut paint_timer = PhaseTimer::start(self.perf.is_some());
         register_listeners(
             frame.interaction.clone(),
             frame.hitbox.clone(),
@@ -734,6 +763,27 @@ impl Element for GraphCanvas {
                 }
             },
         );
+        let paint_us = paint_timer.elapsed_us();
+        if let Some(perf) = &self.perf {
+            perf.frame(FrameSample::new(
+                frame.layout_us,
+                frame.prepaint_us,
+                paint_us,
+                frame.render_us,
+                frame.render_backend,
+                frame.rtree_queries,
+                frame.rtree_us,
+                frame.total_nodes,
+                frame.total_edges,
+                frame.visible_nodes,
+                frame.visible_edges,
+                frame.measures,
+                frame.hit_tests,
+                frame.hit_us,
+                frame.inputs.viewport.zoom,
+                frame.gesture,
+            ));
+        }
         if frame.request_frame {
             window.request_animation_frame();
         }
@@ -827,6 +877,8 @@ impl GraphCanvas {
         window: &mut Window,
         cx: &mut App,
     ) -> CanvasFrame {
+        let mut prepaint_timer = PhaseTimer::start(self.perf.is_some());
+        let measure_layout = self.perf.as_ref().is_some_and(|perf| perf.detailed());
         let (config, config_issues) = sanitize_config(&self.config);
         for issue in config_issues {
             if !state.warned_config.contains(&issue) {
@@ -921,9 +973,27 @@ impl GraphCanvas {
         let node_category = self.node_category.clone();
         let mut batched_ports: Vec<PortPaint> = Vec::new();
         let mut batched_frames = render::FrameBatches::new();
-        let (node_data, painted_edges, visible_nodes, actual_ids, overscan_ids, graph_version) = {
+        let mut layout_us = 0u64;
+        let mut measures = 0u32;
+        let mut rtree_queries = 0u32;
+        let mut rtree_us = 0u64;
+        let (
+            node_data,
+            painted_edges,
+            visible_nodes,
+            actual_ids,
+            overscan_ids,
+            total_nodes,
+            total_edges,
+            graph_version,
+        ) = {
             let data = self.graph.read(cx);
+            let total_nodes = data.node_count();
+            let total_edges = data.edge_count();
+            let mut node_query_timer = PhaseTimer::start(measure_layout);
             let mut node_ids = data.nodes_in(overscan);
+            rtree_us = rtree_us.saturating_add(node_query_timer.elapsed_us());
+            rtree_queries = rtree_queries.saturating_add(1);
             let mut actual_set: HashSet<NodeId> = HashSet::with_capacity(node_ids.len());
             let mut actual_ids = Vec::with_capacity(node_ids.len());
             for id in &node_ids {
@@ -991,7 +1061,10 @@ impl GraphCanvas {
                 .iter()
                 .filter_map(|id| data.node(id).cloned())
                 .collect();
+            let mut edge_query_timer = PhaseTimer::start(measure_layout);
             let mut edge_ids = data.edges_in(visible);
+            rtree_us = rtree_us.saturating_add(edge_query_timer.elapsed_us());
+            rtree_queries = rtree_queries.saturating_add(1);
             for id in preview.moved.keys() {
                 for edge_id in data.edges_of_node(id) {
                     if !edge_ids.contains(edge_id) {
@@ -1040,6 +1113,8 @@ impl GraphCanvas {
                 visible_node_count,
                 actual_ids,
                 overscan_ids,
+                total_nodes,
+                total_edges,
                 data.version(),
             )
         };
@@ -1179,9 +1254,11 @@ impl GraphCanvas {
                     ),
                     None => PixelSize::new(AvailableSpace::MinContent, AvailableSpace::MinContent),
                 };
+                let mut layout_timer = PhaseTimer::start(measure_layout);
                 let content_size = window.with_rem_size(Some(scaled_rem_size), |window| {
                     element.layout_as_root(available, window, cx)
                 });
+                layout_us = layout_us.saturating_add(layout_timer.elapsed_us());
                 let _focus_handle = window.with_rem_size(Some(scaled_rem_size), |window| {
                     element.prepaint_at(content_origin, window, cx)
                 });
@@ -1197,8 +1274,9 @@ impl GraphCanvas {
                     (last.width - measured.width).abs() > PADDING_TOLERANCE
                         || (last.height - measured.height).abs() > PADDING_TOLERANCE
                 });
-                let detail_allows = !self.measure_full_detail_only || level == DetailLevel::Full;
                 let provisional = node.size_is_provisional;
+                let detail_allows =
+                    !self.measure_full_detail_only || level == DetailLevel::Full || provisional;
                 let wants_measure = detail_allows
                     && !preview_resized
                     && !node.fixed_size()
@@ -1208,6 +1286,7 @@ impl GraphCanvas {
                 }
                 if wants_measure && !gesture_active && !viewport_moving {
                     state.measured.insert(node.id.clone(), measured);
+                    measures = measures.saturating_add(1);
                     let handler = self.on_event.clone();
                     let id = node.id.clone();
                     window.defer(cx, move |window, cx| {
@@ -1245,6 +1324,7 @@ impl GraphCanvas {
             validator: self.validator.clone(),
             edge_presentation: self.edge_presentation.clone(),
             interaction: Some(Rc::downgrade(&state.interaction)),
+            perf: self.perf.clone(),
         });
         if let Some(controller) = &self.controller {
             controller.attach(inputs.clone(), window, cx);
@@ -1295,6 +1375,10 @@ impl GraphCanvas {
         });
         let run_glow_color = theme.accent_glow();
         let run_dot_color = theme.colors.accent.default;
+        let (hit_tests, hit_us) = state.interaction.borrow_mut().take_hit_stats();
+        let gesture = state.interaction.borrow().perf_gesture();
+        let prepaint_us = prepaint_timer.elapsed_us();
+        let visible_edges = painted_edges.len();
         let gpu_specs = window.gpu_specs();
         let software_mode = gpu_specs
             .as_ref()
@@ -1318,7 +1402,7 @@ impl GraphCanvas {
             && !gesture_active
             && viewport_moving
             && window.scale_factor() > 1.0;
-        let (wgpu_image, dropped_wgpu_image) = render_wgpu_canvas_layer(
+        let (wgpu_image, dropped_wgpu_image, render_stats) = render_wgpu_canvas_layer(
             state,
             bounds,
             viewport,
@@ -1338,7 +1422,9 @@ impl GraphCanvas {
             } else {
                 window.scale_factor()
             },
+            measure_layout,
         );
+
         CanvasFrame {
             bounds,
             hitbox,
@@ -1366,6 +1452,20 @@ impl GraphCanvas {
                 || focus_glow.is_some()
                 || needs_measure_settle
                 || needs_hidpi_settle,
+            layout_us,
+            prepaint_us,
+            render_us: render_stats.elapsed_us,
+            render_backend: render_stats.backend,
+            rtree_queries,
+            rtree_us,
+            total_nodes,
+            total_edges,
+            visible_nodes,
+            visible_edges,
+            measures,
+            hit_tests,
+            hit_us,
+            gesture,
             software_mode,
             wgpu_image,
             dropped_wgpu_image,
@@ -1587,6 +1687,12 @@ fn paint_resize_handle(bounds: Bounds<Pixels>, theme: &AppTheme, window: &mut Wi
     );
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+struct RenderStats {
+    backend: RenderBackend,
+    elapsed_us: u64,
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "offscreen canvas frame builder collects viewport, theme, and retained primitives for a single submission"
@@ -1607,9 +1713,21 @@ fn render_wgpu_canvas_layer(
     batched_ports: &[PortPaint],
     nodes: &[PaintedNode],
     render_scale: f32,
-) -> (Option<Arc<RenderImage>>, Option<Arc<RenderImage>>) {
+    measure: bool,
+) -> (
+    Option<Arc<RenderImage>>,
+    Option<Arc<RenderImage>>,
+    RenderStats,
+) {
     if state.backend_kind == CanvasBackendKind::GpuiBatched {
-        return (None, None);
+        return (
+            None,
+            None,
+            RenderStats {
+                backend: RenderBackend::Gpui,
+                ..RenderStats::default()
+            },
+        );
     }
     let use_hardware = state.wgpu_renderer.is_some();
     let logical_width = f32::from(bounds.size.width).max(1.0);
@@ -1742,7 +1860,14 @@ fn render_wgpu_canvas_layer(
     if let Some((cached_key, cached_image)) = &state.cached_wgpu_image
         && *cached_key == key
     {
-        return (Some(cached_image.clone()), None);
+        return (
+            Some(cached_image.clone()),
+            None,
+            RenderStats {
+                backend: RenderBackend::Cached,
+                ..RenderStats::default()
+            },
+        );
     }
 
     let uniforms = CanvasUniforms {
@@ -1936,18 +2061,39 @@ fn render_wgpu_canvas_layer(
         cards: &card_instances,
         circles: &circle_instances,
     };
+    let hardware = state.wgpu_renderer.is_some();
+    let mut render_timer = PhaseTimer::start(measure);
     let rendered = match state.wgpu_renderer.as_mut() {
         Some(renderer) => renderer.render(&frame_input),
         None => render_software_canvas(&frame_input),
     };
+    let elapsed_us = render_timer.elapsed_us();
     let Some(new_image) = rendered else {
-        return (None, None);
+        return (
+            None,
+            None,
+            RenderStats {
+                backend: RenderBackend::Gpui,
+                elapsed_us,
+            },
+        );
     };
     let dropped = state
         .cached_wgpu_image
         .replace((key, new_image.clone()))
         .map(|(_, previous)| previous);
-    (Some(new_image), dropped)
+    (
+        Some(new_image),
+        dropped,
+        RenderStats {
+            backend: if hardware {
+                RenderBackend::Hardware
+            } else {
+                RenderBackend::Software
+            },
+            elapsed_us,
+        },
+    )
 }
 
 fn push_edge_instances(

@@ -141,6 +141,71 @@ async fn project_file_revision_replaces_a_stale_cached_revision_after_an_externa
 }
 
 #[tokio::test]
+async fn inspect_media_file_reuses_the_cached_revision_without_reading_media() {
+    let temp = tempfile::tempdir().expect("temp");
+    let (mut app, handle) = common::start_app(&temp).await;
+    let (_, directory) = common::create_semantic_project(&handle, &temp, "inspect-media").await;
+    let media = vec![3_u8; MEDIA_BYTES];
+    let media_path = path("media/imports/large.bin");
+    let epoch = handle.project_epoch().expect("epoch");
+    handle
+        .commit_project_edit(
+            ProjectTransaction::new(epoch).with_patch(ProjectPatch::write(
+                media_path.clone(),
+                media.clone(),
+                None,
+            )),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("write media");
+    let before = read_characters();
+    let info = handle
+        .inspect_media_file(&media_path, None, CancellationToken::new())
+        .await
+        .expect("media details")
+        .expect("changed media");
+    let after = read_characters();
+    assert_eq!(info.revision(), Some(&FileRevision::from_bytes(&media)));
+    assert_eq!(info.size_bytes(), Some(MEDIA_BYTES as u64));
+    if let (Some(before), Some(after)) = (before, after) {
+        let read = after.saturating_sub(before);
+        assert!(
+            read < (MEDIA_BYTES as u64) / 4,
+            "media inspection read {read} bytes of media"
+        );
+    }
+    assert!(
+        handle
+            .inspect_media_file(
+                &media_path,
+                info.revision().cloned(),
+                CancellationToken::new()
+            )
+            .await
+            .expect("unchanged media")
+            .is_none()
+    );
+    let changed = vec![5_u8; MEDIA_BYTES / 2];
+    std::fs::write(directory.join("media/imports/large.bin"), &changed).expect("external change");
+    let changed_info = handle
+        .inspect_media_file(
+            &media_path,
+            info.revision().cloned(),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("changed media details")
+        .expect("external change");
+    assert_eq!(
+        changed_info.revision(),
+        Some(&FileRevision::from_bytes(&changed))
+    );
+    assert_eq!(changed_info.size_bytes(), Some(changed.len() as u64));
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
 async fn trash_accepts_a_listed_file_whose_revision_was_never_cached() {
     let temp = tempfile::tempdir().expect("temp");
     let (mut app, handle) = common::start_app(&temp).await;

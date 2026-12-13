@@ -11,8 +11,10 @@ A package declares exactly one world. The world fixes the host interfaces the co
 | World | State in this release | Allowed imports | Mandatory exports | Allowed contributions |
 | --- | --- | --- | --- | --- |
 | `interactive-plugin` | Activatable | `host-core`, `host-node`, `host-http` | `guest-lifecycle`, `guest-ui`, `guest-node-actions` | `settings_page`, `node_actions` |
-| `media-provider-plugin` | Activatable | `host-core`, `host-http` | `guest-lifecycle`, `guest-media-provider` | `media_providers` (at least one) |
+| `media-provider-plugin` | Activatable | `host-core`, `host-http` in 1.0.0; `host-core`, `host-http`, `host-media` in 1.1.0 | `guest-lifecycle`, `guest-media-provider` | `media_providers` (at least one) |
 | `browser-plugin` | Inspect-only | All `interactive-plugin` allowed imports plus `host-browser` | `guest-lifecycle`, `guest-ui`, `guest-node-actions` | `settings_page`, `node_actions` |
+
+Media provider packages may target `openflow:plugin@1.0.0` with the contract printed above, or the additive `openflow:plugin@1.1.0` media-only contract in [WIT 1.1.0 media packages](#wit-110-media-packages). A package whose `wit_version` does not match the world is rejected with `plugins.incompatible_version`.
 
 `browser-plugin` packages pass package and manifest validation, but Openflow does not load them in this release: loading returns `plugins.capability_unavailable`. Do not target that world.
 
@@ -29,10 +31,10 @@ Inside the sandbox a plugin has no filesystem, no clock, no threads, no randomne
 | Rust | 1.85 or newer, edition 2024 |
 | Rust target | `wasm32-unknown-unknown` |
 | `wit-bindgen` | `=0.60.0` |
-| `wasm-tools` | A release from the 1.254 line, which is built on `wit-component` 0.254 |
+| `wasm-tools` | A release from the 1.254 line for 1.0.0 packages, or the 1.264 line for 1.1.0 packages |
 | `zip` or Python | Info-ZIP `zip` 3.0 or a compatible implementation with `-X`, `-D`, `-9`, and `-r`, or Python 3 with the standard `zipfile` module |
 
-The host compiles components with Wasmtime 48.0.11 and parses WIT with `wit-component` and `wit-parser` pinned to `=0.254.2` in the workspace `Cargo.toml`. `wit-bindgen` 0.60.0 is built on `wit-parser` and `wit-component` 0.254, so guest bindings and host type checking use the same wasm-tools line. `wit-bindgen` 0.57.1 is built on 0.247 and 0.61 on 0.258; those are different lines and are not the tested pairing. Confirm the resolved line with:
+The host compiles components with Wasmtime 51.0.1 and parses WIT with `wit-component` and `wit-parser` pinned to `=0.264.0` in the workspace `Cargo.toml`. Guest bindings from `wit-bindgen` 0.60.0 are built on the `wit-*` 0.254 line; the component binary format is versioned and validated by the host, so the 1.0.0 examples built with that line keep loading. For 1.1.0 media packages use a `wasm-tools` release from the 1.264 line so the guest bindings and the host parse the same WIT line. `wit-bindgen` 0.57.1 is built on 0.247 and 0.61 on 0.258; those are different lines and are not the tested pairing. Confirm the resolved line with:
 
 ```sh
 cargo tree -p example-settings-page -i wit-parser
@@ -340,11 +342,123 @@ world browser-plugin {
 
 `interactive-plugin` must export every function in `guest-lifecycle`, `guest-ui`, and `guest-node-actions`. It may import any subset of `host-core`, `host-node`, and `host-http`.
 
-`media-provider-plugin` must export every function in `guest-lifecycle` and `guest-media-provider`. It may import any subset of `host-core` and `host-http`.
+`media-provider-plugin` must export every function in `guest-lifecycle` and `guest-media-provider`. It may import any subset of `host-core` and `host-http`, plus `host-media` in the 1.1.0 package.
 
 `browser-plugin` includes `interactive-plugin` and additionally allows `host-browser`. It has the same mandatory exports as `interactive-plugin`. `wit_bindgen::generate!` emits an import only for an interface the guest actually calls, so the built component normally contains fewer imports than the world allows.
 
 The world passed to `wit_bindgen::generate!` must equal the `world` value in `plugin.toml`. The host type-checks the resulting component against the declared world, and a mismatch fails with `plugins.incompatible_version`.
+
+### WIT 1.1.0 media packages
+
+`openflow:plugin@1.1.0` is an additive, media-only package. Copy `crates/plugins/wit/v1_1/plugin.wit` verbatim, set `wit_version = "1.1.0"`, use `world = "media-provider-plugin"`, and keep the 1.0.0 contract above available for packages that stay on 1.0.0. The 1.1.0 package changes the shared interface identity, so a component built for 1.1.0 does not load under a 1.0.0 manifest, and the reverse is also rejected with `plugins.incompatible_version`. The interactive and browser worlds exist only in 1.0.0.
+
+The 1.1.0 world is:
+
+```wit
+world media-provider-plugin {
+  import host-core;
+  import host-http;
+  import host-media;
+  export guest-lifecycle;
+  export guest-media-provider;
+}
+```
+
+`types` adds `staging-handle { token: string }` and `media-info { media-type: media-type, mime-type: string, size-bytes: u64 }`. The `guest-lifecycle`, `binding`, `catalog`, `generate-request`, `task-data`, `price-request` and `cancel-outcome` declarations are unchanged from 1.0.0. `artifact` gains a third case:
+
+```wit
+record staged-artifact {
+  staging: staging-handle,
+}
+
+variant artifact {
+  remote(remote-artifact),
+  inline(inline-artifact),
+  staged(staged-artifact),
+}
+```
+
+`host-http` keeps `send` and adds:
+
+```wit
+variant body {
+  empty,
+  bytes(list<u8>),
+  multipart(list<part>),
+  media(media-handle),
+}
+
+record staged-response {
+  status: u16,
+  headers: list<header>,
+  staging: staging-handle,
+  size-bytes: u64,
+}
+
+send-staged: func(value: request) -> result<staged-response, failure>;
+```
+
+`host-media` is new:
+
+```wit
+interface host-media {
+  use types.{failure, media-handle, media-info, media-type, staging-handle};
+
+  info: func(media: media-handle) -> result<media-info, failure>;
+  read: func(media: media-handle, offset: u64, length: u32) -> result<list<u8>, failure>;
+  stage: func(media-type: media-type, mime-type: string, bytes: list<u8>)
+    -> result<staging-handle, failure>;
+}
+```
+
+#### Reference bytes
+
+The host leases reference files to the guest for one provider call and hands them out as `generate-request.references[].media` handles. `info` returns the media type, MIME type and exact size. `read(handle, offset, length)` returns at most 4 MiB per call and rejects `offset + length` past `size-bytes` with `plugins.permission_denied`; read large references in 1 MiB or 4 MiB chunks and never request beyond the reported size.
+
+`body::media(handle)` on a `host-http` request uploads the same leased bytes with the lease's MIME type and without base64 or a guest-side copy. It fails with `plugins.permission_denied` when the handle was not leased for the current plugin generation. Multipart bodies remain unavailable in this release and return `plugins.capability_unavailable`.
+
+#### Staging
+
+Large results never travel inline. `host-media.stage(media-type, mime-type, bytes)` writes the bytes under the project workspace and returns an opaque `staging-handle`; `host-http.send-staged(request)` performs a normal request and writes its response body to the same staging store. Return the handle as `artifact::staged(staged-artifact)` from `generate` or `resume`. A staged artifact must carry a handle created during the same guest call; an unknown token fails the call with `plugins.stale_handle`. The host caps one staged file at 100 MiB and accepts at most eight staged files and 256 MiB per call. Inline artifacts remain limited to 2 MiB per item and in total; a larger inline result is rejected.
+
+Staging handles are opaque. Never persist or compare them. The host records the staging file in the task checkpoint before delivering it, so recovery re-delivers the recorded file without calling `generate` or `resume` and without downloading again.
+
+#### Bound auth
+
+The provider catalog declares `auth { header, origin, pathPrefixes }` and the secret lives only in the host keyring. A guest never receives it. Set `use-bound-auth = true` on `host-http` requests that target that exact origin and a declared path prefix; the host injects the header. The request is rejected with `plugins.permission_denied` when the URL is not https, the origin differs, the path does not start with a declared prefix, or the auth origin is not in the approved grants. A request with `use-bound-auth = true` outside a 1.1.0 media call fails with `plugins.capability_unavailable`. The host removes guest-supplied `authorization`, `cookie`, `proxy-*`, hop-by-hop and configured auth headers before sending, filters response headers, and redacts the secret from response bodies up to 1 MiB.
+
+#### Failure codes and timeouts
+
+For a 1.1.0 media call the host preserves the following guest `failure.code` values in the provider error instead of folding them into `plugins.trap`:
+
+| Domain code | Meaning |
+| --- | --- |
+| `providers.unauthorized` | Missing, expired or rejected credential |
+| `providers.rate_limited` | Remote rate limit; the host may retry |
+| `providers.server_error` | Remote server failure; the host may retry |
+| `providers.network` | Connection, DNS or TLS failure |
+| `providers.bad_response` | Malformed or unexpected remote response |
+| `providers.task_failed` | The remote task ended in a terminal failure |
+| `providers.result_unknown` | The remote task state cannot be determined |
+| `providers.unsupported` | The provider cannot perform the request |
+| `providers.invalid_config` | The provider configuration or model request is invalid |
+| `providers.request_too_large` | The request exceeds a provider or host limit |
+| `providers.cancelled` | The remote task was cancelled |
+
+Return these as `failure { code: "providers.rate_limited", detail-key: none }`; the full `providers.` prefix is required. Any other code keeps the 1.0.0 behavior, including the existing `plugins.*` codes. Plugin, configuration, lease and UI failures keep their `plugins.*` meaning.
+
+The host owns the call deadlines; a guest cannot extend them. Provider calls use these host caps, and the catalog `timeouts` may only lower them:
+
+| Call | Host deadline |
+| --- | --- |
+| `bind` | 15 s |
+| `generate` | 60 s |
+| `resume` | 60 s |
+| `cancel` | 30 s |
+| `price` | 8 s |
+| `balance` | 20 s |
+
+Media stores receive 1,000,000,000 fuel units and up to 512 MiB of linear memory per call. A submit that needs longer than 60 s must use background work and return `submission::pending`; `resume` performs one status request per call and the host owns the poll backoff.
 
 ### Lifecycle
 
@@ -394,13 +508,26 @@ A status with `cancellable = true` shows a cancel button on the node card. Cance
 
 `descriptor-json`, `model-schemas-json`, price, and balance are opaque to the kernel. The shapes consumed by the host provider wiring are `{"provider":"<id>","models":[{"id":"<model>","mediaType":"image"}]}`, `{"<model>":{"prompt":{"type":"string"}}}`, and `{"amount":"1.00","currency":"USD"}`.
 
-Artifacts are either `artifact::remote(remote-artifact)` with a URL and an optional expiry, or `artifact::inline(inline-artifact)` with the media type and the encoded bytes. Inline bytes count against the per-call memory budget.
+In 1.1.0 catalogs, the descriptor `rules` array is validated by `app` when the catalog binds. Each rule has `field`, `type`, `label`, and an optional `value` used as the initial value:
+
+```json
+{"field":"region","type":"select","label":"Region","value":"global","required":true,
+ "options":[{"value":"global","label":"Global"},{"value":"eu","label":"Europe"}]}
+```
+
+`type` is `input`, `number` with optional `minimum` and `maximum`, `boolean`, or `select` with a non-empty `options` array. A rule without `required` is optional; set `"required": true` to reject a save that omits the field with `providers.invalid_config`, and the settings editor marks the field as required. Field names are unique, cannot be empty, and cannot be secret-like (`apiKey`, `secret`, `token`, `authorization`, `source`, `apiKeyRef`, or any name containing `password` or `credential`). Unknown rule properties, a non-boolean `required`, and invalid numeric bounds reject the catalog with `providers.invalid_config`.
+
+Artifacts are `artifact::remote(remote-artifact)` with an https URL and an optional expiry, `artifact::inline(inline-artifact)` with the media type and the encoded bytes, or, in 1.1.0 packages, `artifact::staged(staged-artifact)` with a staging handle from `host-media.stage` or `host-http.send-staged`. Inline bytes count against the per-call memory budget and are limited to 2 MiB per item and in total; stage larger results.
+
+In 1.1.0 packages `bind` is pure: it may read `host-core.get-config` but `set-config`, `host-http` and `host-media` are rejected with `plugins.permission_denied`. `host-media.info`, `read` and `stage`, and `body::media`, are available only during `generate` and `resume`. `price` and `balance` may send HTTP with `use-bound-auth` when the provider declares auth; `generate` and `resume` may also stage results.
 
 ### Host HTTP
 
-`host-http.send(request)` sends one request to an origin listed in `permissions.network_origins`. `method` is one of `get`, `post`, `put`, `patch`, and `delete`. `body` is `empty`, `bytes`, or `multipart`; multipart bodies are not available in this release and return `plugins.capability_unavailable`. `use-bound-auth` is reserved: credential binding is not implemented in this release, and a request with `use-bound-auth = true` fails with `plugins.capability_unavailable`, so pass `false`.
+`host-http.send(request)` sends one request to an origin listed in `permissions.network_origins`. `method` is one of `get`, `post`, `put`, `patch`, and `delete`. `body` is `empty`, `bytes`, `multipart`, or, in 1.1.0 packages, `media(media-handle)`; multipart bodies are not available in this release and return `plugins.capability_unavailable`. `host-http.send-staged(request)` is available in 1.1.0 packages and buffers the response into a staging file instead of returning its body.
 
-Every request is checked against the live grants for the current call. A URL whose canonical origin is not approved returns `plugins.permission_denied`. HTTP calls are rejected during `activate`. The host applies its own timeout, request and response size caps, redirect policy, and header policy; do not send a request body or assume a response larger than 2 MiB.
+`use-bound-auth` is available only to 1.1.0 media providers that declare `auth` in the catalog. The host injects the keyring secret into the declared header on requests whose https origin and path match the declaration. Interactive, browser and 1.0.0 media calls that set `use-bound-auth = true` fail with `plugins.capability_unavailable`, so pass `false` there.
+
+Every request is checked against the live grants for the current call. A URL whose canonical origin is not approved returns `plugins.permission_denied`. HTTP calls are rejected during `activate` and during 1.1.0 provider `bind`. The host applies its own timeout, request and response size caps, redirect policy, and header policy. Redirects are never followed; a 3xx response is returned to the guest. For 1.1.0 provider calls the request body may be up to 128 MiB and the response up to 64 MiB (128 MiB for `send-staged`, which stages at most 100 MiB). Outside provider calls the request and response caps are 2 MiB each.
 
 ### Host Configuration
 
@@ -435,7 +562,7 @@ A required field without a default has no value to build the initial configurati
 | `name` | string | yes | 1–128 Unicode characters, no control characters | `plugins.invalid_package` |
 | `version` | string | yes | SemVer 2.0.0. An upgrade requires strictly greater precedence | `plugins.invalid_package` or `plugins.not_newer` |
 | `world` | string | yes | Exactly `interactive-plugin`, `media-provider-plugin`, or `browser-plugin` | `plugins.invalid_package` |
-| `wit_version` | string | yes | SemVer that equals `1.0.0` | `plugins.incompatible_version` |
+| `wit_version` | string | yes | SemVer `1.0.0` for every world, or `1.1.0` for `media-provider-plugin` only | `plugins.incompatible_version` |
 | `permissions` | table | no | See below | `plugins.invalid_package` |
 | `contributions` | table | no | See below | `plugins.invalid_package` |
 | `config` | table | no | Only the `fields` key is accepted | `plugins.invalid_package` |
@@ -593,7 +720,7 @@ All stable plugin codes start with `plugins.`. They are the only plugin error co
 | Code | When it happens |
 | --- | --- |
 | `plugins.invalid_package` | The archive, manifest, configuration JSON, or localization file violates a structural rule. Also returned for a manifest field with the wrong type or an unknown key, and for a config write with an undeclared key or wrong value type |
-| `plugins.incompatible_version` | `wit_version` is not `1.0.0`, or the component's imports and exports do not match the declared world. Unknown imports, missing exports, and mismatched signatures all fail ABI validation with this code |
+| `plugins.incompatible_version` | `wit_version` is not `1.0.0`, or not `1.1.0` for a media provider, or the component's imports and exports do not match the declared world or version. Unknown imports, missing exports, missing 1.1.0 `host-media`, and mismatched signatures all fail ABI validation with this code |
 | `plugins.not_newer` | An install would replace an existing plugin id with a version whose precedence is not strictly greater, or with the same version and different package bytes |
 | `plugins.permission_denied` | A host call is outside the manifest declaration, the approved grants, or the current call purpose. Also returned for an undeclared provider id, a node action without the approved `node_read` grant, and a status label that is not an exact key in `en.json` |
 | `plugins.capability_unavailable` | The capability does not exist for this plugin: a settings page that was not declared, provider calls on a non-provider world, a browser world load, multipart HTTP, a bound-auth HTTP request, or an absent host facility |
@@ -607,6 +734,8 @@ All stable plugin codes start with `plugins.`. They are the only plugin error co
 | `plugins.config_conflict` | `set-config` used an `expected-revision` that is not the current configuration revision |
 
 A guest returns a failure from any export as `failure { code, detail-key }`. `code` may be the full stable string (`plugins.permission_denied`) or only the suffix (`permission_denied`); an unrecognized value becomes `plugins.trap`. `detail-key` is forwarded to the host only when the key exists in `en.json`; otherwise it is dropped. Returning a failure does not fault the plugin, even when the code maps to `plugins.trap`; only an actual Wasm trap counts as a fault.
+
+For 1.1.0 media calls, the eleven `providers.*` domain codes listed in [Failure codes and timeouts](#failure-codes-and-timeouts) are preserved instead of being folded into `plugins.trap`. Return `providers.task_failed` for a terminal remote task failure and the remaining domain codes for the corresponding transport, auth or request failures. `plugins.permission_denied`, `plugins.cancelled`, `plugins.timeout` and `plugins.stale_handle` keep their host meaning in every world.
 
 ## Packaging
 
@@ -731,7 +860,7 @@ During development, either bump the patch version for each package or uninstall 
 | `plugins.invalid_package` | A node action `label_key` is missing from `en.json` | Add the exact key to `i18n/en.json` |
 | `plugins.invalid_package` | A manifest key is misspelled or unknown, for example `wit-version` or `nodeActions` | Use the exact snake_case keys in this guide |
 | `plugins.invalid_package` | `world` is `interactive` instead of `interactive-plugin` | Use one of the three exact world names |
-| `plugins.incompatible_version` | `wit_version` is not `1.0.0` | Set `wit_version = "1.0.0"` |
+| `plugins.incompatible_version` | `wit_version` is not `1.0.0`, or `1.1.0` on a media provider | Set `wit_version` to the contract the component was built against |
 | `plugins.invalid_package` | A `media-provider-plugin` declares a settings page, node actions, or no media providers | Remove settings and actions; declare at least one `[[contributions.media_providers]]` |
 | `plugins.invalid_package` | An `interactive-plugin` or `browser-plugin` declares media providers | Move the provider to a `media-provider-plugin` package |
 | `plugins.invalid_package` | The plugin id has one segment, uppercase letters, or a trailing hyphen | Use at least two lowercase dotted segments such as `com.example.my-plugin` |
@@ -762,16 +891,22 @@ During development, either bump the patch version for each package or uninstall 
 | Budget | Value |
 | --- | --- |
 | General call timeout | 10 seconds |
+| Provider `bind` / `generate` / `resume` / `cancel` / `price` / `balance` | 15 / 60 / 60 / 30 / 8 / 20 seconds |
 | Activation timeout | 5 seconds |
 | Deactivation timeout | 500 milliseconds |
-| Fuel per call | 10,000,000 units |
-| Total linear memory per store | 64 MiB |
+| Fuel per call (interactive and browser) | 10,000,000 units |
+| Fuel per call (media provider) | 1,000,000,000 units |
+| Total linear memory per store (interactive and browser) | 64 MiB |
+| Total linear memory per store (media provider) | 512 MiB |
 | Wasm stack | 1 MiB |
 | Queued calls per generation | 32 |
 | In-flight calls per application | 8 |
 | Live plugin stores | 16 |
 | Faults before the generation latches | 3 within 10 minutes |
-| HTTP request and response | 2 MiB each |
+| HTTP request and response | 2 MiB each outside provider calls; 128 MiB request and 64 MiB response during 1.1.0 provider calls, 128 MiB response for `send-staged` |
+| Reference lease | 100 MiB per lease, 512 MiB per plugin generation, 30 minute lifetime |
+| Host media read | 4 MiB per call |
+| Staged file | 100 MiB per file, 8 files and 256 MiB per call |
 | UI JSON, nodes, depth | 256 KiB, 512 nodes, 16 levels |
 | Configuration object and each string field | 64 KiB and 4096 UTF-8 bytes; a `textInput` may hold up to 4096 characters before the stricter configuration cap applies |
 

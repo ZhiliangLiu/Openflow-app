@@ -154,6 +154,41 @@ fn unmeasured_node_reports_measured_size_once(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn provisional_node_measures_once_when_full_detail_is_required(cx: &mut TestAppContext) {
+    let mut measured_node = GraphNode::default();
+    measured_node.id = NodeId::new("a");
+    measured_node.position = Point::new(10.0, 10.0);
+    let (host, cx) = open_host(cx, vec![measured_node], vec![]);
+    cx.run_until_parked();
+    host.update(cx, |host, cx| {
+        host.detail_threshold = 0.72;
+        host.measure_full_detail_only = true;
+        host.viewport = make_viewport(Point::default(), 0.4);
+        host.nodes[0].size_is_provisional = true;
+        let nodes = host.nodes.clone();
+        host.graph
+            .update(cx, |graph, _| graph.replace(nodes, Vec::new()));
+        cx.notify();
+    });
+    frame(cx);
+    host.read_with(cx, |host, _| {
+        let simplified = host
+            .levels
+            .borrow()
+            .iter()
+            .any(|(_, level)| *level == node_graph::DetailLevel::Simplified);
+        assert!(simplified);
+        let measured = host
+            .events
+            .borrow()
+            .iter()
+            .filter(|event| matches!(event, node_graph::GraphEvent::NodeMeasured(_, _)))
+            .count();
+        assert_eq!(measured, 2);
+    });
+}
+
+#[gpui_kit::test]
 fn provisional_size_does_not_constrain_initial_layout(cx: &mut TestAppContext) {
     let mut provisional = node("provisional", 10.0, 10.0, 120.0, 60.0);
     provisional.size_is_provisional = true;

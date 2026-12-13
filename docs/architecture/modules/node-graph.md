@@ -98,6 +98,7 @@ impl NodeGraph {
     pub fn validate_connection(self, validator: impl Fn(&PortRef, &PortRef) -> bool + 'static) -> Self;
     pub fn detail_level(self, resolver: impl Fn(f32) -> DetailLevel + 'static) -> Self;
     pub fn node_renderer(self, renderer: impl Fn(&NodeId, DetailLevel, &mut Window, &mut App) -> AnyElement + 'static) -> Self;
+    pub fn perf_sink(self, sink: Rc<dyn GraphPerfSink>) -> Self;
 }
 
 #[non_exhaustive]
@@ -121,6 +122,8 @@ pub struct GraphData { }
 impl GraphData {
     pub fn new(nodes: Vec<GraphNode>, edges: Vec<GraphEdge>) -> Self;
     pub fn replace(&mut self, nodes: Vec<GraphNode>, edges: Vec<GraphEdge>);
+    pub fn node_count(&self) -> usize;
+    pub fn edge_count(&self) -> usize;
 }
 
 pub struct GraphNode { pub id: NodeId, pub position: Point, pub size: Option<Size>, pub layer: i32, pub ports: Vec<GraphPort>, pub resizable: bool, pub draggable: bool }
@@ -140,6 +143,7 @@ pub enum GraphEvent {
     EdgeRemoveRequested(Vec<EdgeId>),
     SelectionChanged(Selection),
     ViewportChanged(Viewport),
+    NodeClicked(NodeId),
     NodeActivated(NodeId),
     EdgeActivated(EdgeId),
     NodeHovered(Option<NodeId>),
@@ -168,6 +172,7 @@ impl NodeGraph {
 pub struct MiniMap { }
 impl MiniMap {
     pub fn new(id: impl Into<ElementId>, graph: Entity<GraphData>, controller: &GraphController) -> Self;
+    pub fn perf_sink(self, sink: Rc<dyn GraphPerfSink>) -> Self;
 }
 pub struct GraphConfig { pub min_zoom: f32, pub max_zoom: f32, pub snap: Option<f32>, pub grid: GridStyle, pub connection_radius: f32, pub tool: GraphTool }
 ```
@@ -181,9 +186,56 @@ pub struct GraphConfig { pub min_zoom: f32, pub max_zoom: f32, pub snap: Option<
 - When the selection contains edges, pressing `Delete` or `Backspace` emits one `EdgeRemoveRequested`; other delete, copy and undo shortcuts are handled by `ui`.
 - `GraphController::new` creates a copyable handle that is attached to the canvas through `NodeGraph::controller`; `screen_to_world` and `world_to_screen` use window coordinates. The `padding` of `fit` follows the legacy ratio semantics and clamps the computed zoom to `[config.min_zoom, config.max_zoom]`; `fit_with_max_zoom` clamps zoom to `[config.min_zoom, max_zoom.min(config.max_zoom)]` (falling back to `config.max_zoom` when `max_zoom` is non-finite or `<= 0`, and clamping to `config.min_zoom` when it is below it), and `fit` delegates to it with `config.max_zoom`. When no controller is attached, conversions use the origin and the default viewport, and `fit`, `fit_with_max_zoom` and `center_on` emit no events.
 - All `EdgePresentation` fields are private, it derives `Clone, Debug, PartialEq`, and the defaults are `visible = true`, `active_color = None`, an empty `highlighted_edges` set, `animated = false` and `reduced_motion = false`. The caller passes it each frame through `NodeGraph::edge_presentation`, which does not trigger `GraphData::replace` or a spatial index rebuild.
+- `GraphEvent::NodeClicked(NodeId)` is emitted after `SelectionChanged` on a left-button release within `DRAG_THRESHOLD_PX` of the press on a node. A drag, marquee, double-click activation or click on a port or resize handle does not emit it.
 - `GraphEvent::NodeHovered(Option<NodeId>)` is emitted once only when the hovered node ID actually changes and never repeats with pointer movement inside the same node; the pointer leaving the canvas hit area or the window, the start of a drag/pan/marquee/connection/resize gesture, or the hovered node being removed from `GraphData` clears it and emits `None`.
 - `GraphEvent::CanvasDoubleClicked { position }` is emitted on a left-button double-click on empty canvas, and `position` is in world coordinates.
 - `MiniMap::new` receives the canvas entity and the controller. A single click centers, dragging pans and the wheel zooms; clicking a node also emits `MiniMapNodeClicked`, double-clicking emits `MiniMapNodeActivated`, and hover enter and leave emit `MiniMapNodeHovered`. The minimap does not call the node rendering callback.
+
+### Performance samples
+
+The control has no dependency on `logging`. Callers that want performance coverage attach a sink; the control only measures and forwards plain samples.
+
+```rust
+#[non_exhaustive]
+pub enum GraphGesture { Pan, DragNodes, Marquee, Resize, Connect, ZoomWheel, ZoomPinch }
+
+pub struct FrameSample { }
+impl FrameSample {
+    pub fn new(layout_us: u64, prepaint_us: u64, paint_us: u64, nodes: usize, edges: usize, visible_nodes: usize, visible_edges: usize, measures: u32, hit_tests: u32, hit_us: u64, zoom: f32, gesture: Option<GraphGesture>) -> Self;
+    pub fn layout_us(&self) -> u64;
+    pub fn prepaint_us(&self) -> u64;
+    pub fn paint_us(&self) -> u64;
+    pub fn nodes(&self) -> usize;
+    pub fn edges(&self) -> usize;
+    pub fn visible_nodes(&self) -> usize;
+    pub fn visible_edges(&self) -> usize;
+    pub fn measures(&self) -> u32;
+    pub fn hit_tests(&self) -> u32;
+    pub fn hit_us(&self) -> u64;
+    pub fn zoom(&self) -> f32;
+    pub fn gesture(&self) -> Option<GraphGesture>;
+}
+
+pub struct MinimapSample { }
+impl MinimapSample {
+    pub fn new(prepaint_us: u64, paint_us: u64, nodes: usize) -> Self;
+    pub fn prepaint_us(&self) -> u64;
+    pub fn paint_us(&self) -> u64;
+    pub fn nodes(&self) -> usize;
+}
+
+pub trait GraphPerfSink {
+    fn frame(&self, sample: FrameSample);
+    fn detailed(&self) -> bool;
+    fn gesture_started(&self, gesture: GraphGesture, zoom: f32, nodes: usize);
+    fn gesture_ended(&self, gesture: GraphGesture, duration_ms: f64, zoom_start: f32, zoom_end: f32, nodes: usize);
+    fn minimap(&self, sample: MinimapSample);
+    fn pointer_pressed(&self);
+    fn zoom_input(&self, gesture: GraphGesture);
+}
+```
+
+`NodeGraph::perf_sink(Rc<dyn GraphPerfSink>)` and `MiniMap::perf_sink(Rc<dyn GraphPerfSink>)` attach a sink. `frame` runs once per painted graph frame and carries the node layout/measure time, total prepaint and paint time, graph and visible counts, measure and hit-test counts, zoom and the active gesture. `detailed` returns false by default; when it returns true the control also times per-node layout and hit tests, which are only needed for per-frame and per-gesture detail records. `gesture_started` and `gesture_ended` bracket drag, marquee, resize, connect and pointer pan gestures with the authoritative duration and zoom range. `minimap` runs once per painted minimap. `pointer_pressed` marks a press for click latency, and `zoom_input` distinguishes wheel from pinch zoom before the viewport event is emitted. Without a sink the control takes no timestamps.
 
 ### Required ports
 
@@ -217,7 +269,7 @@ The acceptance items follow. Run the control tests with `cargo test -p node-grap
 
 - **Coordinates**: screen and world round trips, zoom anchored at the cursor without drift, range clamping.
 - **Hit testing**: the port index and a brute-force scan produce identical results on random data (including stable order at equal distance); edge hit testing; marquee intersection and containment rules.
-- **Interaction**: dragging a node emits `NodesMoved` once only on release; dragging a multi-selection as a whole; dragging an edge through and rejected by validation; clicking empty space clears the selection; right-click and node/edge/empty-canvas double-click events (including `CanvasDoubleClicked` in world coordinates); node hover emits `NodeHovered` only when the hovered ID changes and clears to `None` on leave or when a drag starts.
+- **Interaction**: a left click that moves less than `DRAG_THRESHOLD_PX` emits `SelectionChanged` when the selection differs and then `NodeClicked`; a drag does not emit `NodeClicked` or a click-style selection change; dragging a node emits `NodesMoved` once only on release; dragging a multi-selection as a whole; dragging an edge through and rejected by validation; clicking empty space clears the selection; right-click and node/edge/empty-canvas double-click events (including `CanvasDoubleClicked` in world coordinates); node hover emits `NodeHovered` only when the hovered ID changes and clears to `None` on leave or when a drag starts.
 - **Edge presentation and controller**: `EdgePresentation` keeps active edges visible while hiding inactive ones and skips hit testing of hidden edges, reduces inactive edge opacity when focus is active, and overrides the active edge color; updating `EdgePresentation` produces zero projections, zero index rebuilds and zero path recomputation; the dashed flow animation requests animation frames only when `animated && !reduced_motion && !is_viewport_moving && has_visible_active_edges` holds, pauses during pan/zoom/drag and when `reduced_motion` is enabled, and requests zero frames when idle; `GraphController::fit_with_max_zoom` clamps zoom to `[config.min_zoom, max_zoom.min(config.max_zoom)]` and keeps `fit` semantics compatible.
 - **Controlled**: when the caller does not apply an event, the control returns to its original position; invalid data passed in is ignored with a `warn`.
 - **Virtualization**: in a 5k-node scene assert that only elements inside the viewport or overscan are created. Count pure viewport updates and assert zero full-graph projections, zero index rebuilds and zero recomputation of unchanged paths; after moving one node, verify that the index entries for related nodes, ports and edges update correctly.

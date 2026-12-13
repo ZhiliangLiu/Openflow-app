@@ -44,7 +44,7 @@ Use the toolbar across the top of the library to narrow and arrange large asset 
 
 ## Media Viewer
 
-Double-click any asset thumbnail or click **Preview…** to open the full-window **Media viewer**. The viewer displays an item counter (`{index} / {total}`), a bottom filmstrip in sufficiently large windows outside comparison mode, zoom/pan controls, backdrop switching, and a collapsible **File info** inspector.
+Double-click any asset thumbnail or click **Preview…** to open the full-window **Media viewer**. The viewer displays an item counter (`{index} / {total}`), a bottom filmstrip in sufficiently large windows outside comparison mode, zoom/pan controls, backdrop switching, and a collapsible **File info** inspector. On the canvas, double-clicking a media card opens the compact preview dialog described in [Canvas and Generation](04-canvas-and-generation.md).
 
 ![Video playback controls and the Details panel](../assets/screenshots/en/media-viewer.png)
 

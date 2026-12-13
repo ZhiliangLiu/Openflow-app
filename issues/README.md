@@ -7,6 +7,8 @@ Each file in this directory records one migration gap that is not yet implemente
 | [`agent-cross-platform-verification.md`](agent-cross-platform-verification.md) | agent | Data-root lease, sleep/wake recovery, time zones and exit deadline are verified only on macOS. |
 | [`agent-legacy-fixtures.md`](agent-legacy-fixtures.md) | agent | Legacy automation fixtures are still synthetic samples and lack real recordings. |
 | [`app-lock-directory-platforms.md`](app-lock-directory-platforms.md) | app | Lock directories are resolved on all three platforms; project-lock contention on Windows/Linux and the Windows lease are unverified. |
+| [`app-macos-target-check.md`](app-macos-target-check.md) | app | The build host has no Apple SDK, so `cargo check` and `cargo clippy` for `aarch64-apple-darwin` and the macOS-only `cfg` paths are not checked. |
+| [`app-project-trash-host-verification.md`](app-project-trash-host-verification.md) | app | Moving a deleted project to the macOS Trash or Windows Recycle Bin is not exercised by tests or on the build host. |
 | [`app-wasm-media-provider-registry.md`](app-wasm-media-provider-registry.md) | app | Installed Wasm media provider plugins are never registered for generation, and WIT 1.0.0 lacks reference reads, raw uploads and large staged results. |
 | [`canvas-layout-verification.md`](canvas-layout-verification.md) | canvas | Layout verification covers only small single-line graphs; multi-line and tall components and `rust-sugiyama` geometry on all three platforms are not covered. |
 | [`canvas-performance.md`](canvas-performance.md) | canvas | Parse, edit, undo and save time and memory for 2k/5k nodes are unmeasured. |
@@ -26,11 +28,13 @@ Each file in this directory records one migration gap that is not yet implemente
 | [`node-graph-platform-verification.md`](node-graph-platform-verification.md) | node-graph | Input and rendering in real windows on Windows and Linux are not accepted. |
 | [`providers-template-protocol-scope.md`](providers-template-protocol-scope.md) | providers | Declarative templates support only JSON POST, GET polling with exact statuses, fixed reference shapes and array URL results. |
 | [`rich-text-ime-candidate-window.md`](rich-text-ime-candidate-window.md) | rich-text | The candidate window of a real Chinese input method is not verified on all three platforms. |
+| [`rich-text-ime-macos-verification.md`](rich-text-ime-macos-verification.md) | rich-text | Pinyin composition placeholder and caret behavior in the AI chat composer is covered only by test input, not the macOS system input method. |
 | [`rich-text-performance-baseline.md`](rich-text-performance-baseline.md) | rich-text | Performance for a 100,000-character document and long tables has not been compared with the old baseline. |
 | [`rich-text-platform-verification.md`](rich-text-platform-verification.md) | rich-text | Real windows, input methods and high DPI on Windows and Linux are not accepted. |
 | [`rich-text-screen-reader-verification.md`](rich-text-screen-reader-verification.md) | rich-text | Table navigation and selection have not been verified with a real screen reader. |
 | [`scene-wgpu-31.md`](scene-wgpu-31.md) | scene | wgpu stays on 30.x because GPUI still requires wgpu ^30; moving alone would link two wgpu versions. |
 | [`theme-platform-verification.md`](theme-platform-verification.md) | theme | Window and system appearance on Windows and Linux are not accepted. |
+| [`ui-gpu-bench-host-verification.md`](ui-gpu-bench-host-verification.md) | ui | The canvas and chat frame-budget benchmarks and the canvas performance-log overhead cannot be verified on the headless build host. |
 | [`ui-media-provider-source-management.md`](ui-media-provider-source-management.md) | ui | The Media Models page lacks template import preview, live test runs and source switching between built-in, template and plugin sources. |
 | [`ui-real-window-performance.md`](ui-real-window-performance.md) | ui | There are no records of real-window performance and resource reclamation for large canvases, million-character sessions, continuous video and off-screen previews. |
 | [`ui-prototype-verification.md`](ui-prototype-verification.md) | ui | There is no light/dark screenshot record of the first round of 114 frames; the two C6 frames must be checked after real video playback is wired up. |

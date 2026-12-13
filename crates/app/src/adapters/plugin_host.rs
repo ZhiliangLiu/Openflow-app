@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Weak;
 
+use uuid::Uuid;
 use workspace::Workspace;
 use workspace::WorkspacePath;
 use workspace::WriteMode;
@@ -12,6 +13,112 @@ use crate::*;
 const REGISTRY_MAX_BYTES: u64 = 4 * 1024 * 1024;
 const PACKAGE_MAX_BYTES: u64 = 20 * 1024 * 1024;
 const CONFIG_MAX_BYTES: u64 = 64 * 1024;
+const STAGING_DIRECTORY: &str = ".openflow/tasks/staging";
+const STAGED_FILE_MAX_BYTES: u64 = 100 * 1024 * 1024;
+
+pub(crate) struct PluginStaging {
+    workspace: Workspace,
+    root: WorkspacePath,
+}
+
+impl PluginStaging {
+    pub(crate) fn new(workspace: Workspace) -> Result<Self, plugins::PluginError> {
+        let root = parse_path(STAGING_DIRECTORY)?;
+        Ok(Self { workspace, root })
+    }
+
+    pub(crate) async fn stage(
+        &self,
+        call: &plugins::CallContext,
+        media_type: plugins::PluginMediaType,
+        mime_type: &str,
+        bytes: Vec<u8>,
+    ) -> Result<plugins::StagingFile, plugins::PluginError> {
+        let size = bytes.len() as u64;
+        if size == 0 || size > STAGED_FILE_MAX_BYTES {
+            return Err(plugins::PluginError::new(
+                plugins::PluginErrorCode::ResourceLimit,
+            ));
+        }
+        let token = Uuid::new_v4().to_string();
+        let directory = parse_path(&format!("{}/{token}", self.root.as_str()))?;
+        self.workspace
+            .create_directory(&directory)
+            .await
+            .map_err(storage_error)?;
+        let extension = staging_extension(mime_type);
+        let path = parse_path(&format!("{}/0.{extension}", directory.as_str()))?;
+        let cancel = call.cancellation().clone();
+        let options = WriteOptions::default()
+            .owner_only()
+            .with_cancel(cancel.clone());
+        self.workspace
+            .write_with_options(&path, &bytes, WriteMode::CreateNew, options)
+            .await
+            .map_err(storage_error)?;
+        let digest = self
+            .workspace
+            .digest_file(&path, &cancel)
+            .await
+            .map_err(storage_error)?;
+        Ok(plugins::StagingFile::new(
+            token,
+            path.as_str().to_owned(),
+            digest.blake3().to_owned(),
+            size,
+            media_type,
+            mime_type.to_owned(),
+        ))
+    }
+}
+
+fn staging_extension(mime_type: &str) -> &'static str {
+    let mime = mime_type
+        .split(';')
+        .next()
+        .unwrap_or(mime_type)
+        .trim()
+        .to_ascii_lowercase();
+    match mime.as_str() {
+        "image/png" => "png",
+        "image/jpeg" | "image/jpg" => "jpg",
+        "image/webp" => "webp",
+        "image/gif" => "gif",
+        "image/avif" => "avif",
+        "image/bmp" => "bmp",
+        "image/tiff" => "tiff",
+        "video/mp4" => "mp4",
+        "video/webm" => "webm",
+        "video/quicktime" => "mov",
+        "video/ogg" => "ogv",
+        "audio/mpeg" | "audio/mp3" => "mp3",
+        "audio/wav" | "audio/x-wav" | "audio/wave" => "wav",
+        "audio/ogg" => "ogg",
+        "audio/webm" => "weba",
+        "audio/flac" => "flac",
+        "audio/aac" => "aac",
+        "audio/mp4" => "m4a",
+        "audio/opus" => "opus",
+        "audio/pcm" => "pcm",
+        _ => "bin",
+    }
+}
+
+pub(crate) async fn stage_plugin_media(
+    handle: &AppHandle,
+    call: &plugins::CallContext,
+    media_type: plugins::PluginMediaType,
+    mime_type: String,
+    bytes: Vec<u8>,
+) -> Result<plugins::StagingFile, plugins::PluginError> {
+    call.check()?;
+    let (workspace, _) = handle
+        .semantic_workspace()
+        .map_err(|_| unavailable_error())?;
+    PluginStaging::new(workspace)?
+        .stage(call, media_type, &mime_type, bytes)
+        .await
+}
 
 pub(crate) struct DataPluginStorage {
     workspace: Workspace,
@@ -547,6 +654,42 @@ impl plugins::HostServices for AppPluginHost {
         })
     }
 
+    fn http_send_staged(
+        &self,
+        call: &plugins::CallContext,
+        request: plugins::PluginHttpRequest,
+    ) -> plugins::HostFuture<'_, plugins::PluginStagedResponse> {
+        let handle = self.handle();
+        let call = call.clone();
+        Box::pin(async move {
+            let handle = handle?;
+            let (grants, permissions) = handle.0.plugins.http_grants_for_call(&call)?;
+            crate::adapters::plugin_http::send_plugin_http_staged(
+                &handle,
+                &call,
+                &grants,
+                &permissions,
+                request,
+            )
+            .await
+        })
+    }
+
+    fn stage_media(
+        &self,
+        call: &plugins::CallContext,
+        media_type: plugins::PluginMediaType,
+        mime_type: String,
+        bytes: Vec<u8>,
+    ) -> plugins::HostFuture<'_, plugins::StagingFile> {
+        let handle = self.handle();
+        let call = call.clone();
+        Box::pin(async move {
+            let handle = handle?;
+            stage_plugin_media(&handle, &call, media_type, mime_type, bytes).await
+        })
+    }
+
     fn browser_open_tab(
         &self,
         call: &plugins::CallContext,
@@ -778,6 +921,7 @@ pub(crate) fn stale_error() -> plugins::PluginError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Instant;
 
     #[test]
     fn plugin_segment_escapes_path_reserved_plugin_ids() {
@@ -789,5 +933,58 @@ mod tests {
             WorkspacePath::parse(&format!("plugins/packages/{}", plugin_segment(&reserved)))
                 .is_ok()
         );
+    }
+
+    #[tokio::test]
+    async fn staging_writes_owner_only_files_under_the_task_staging_root() {
+        let directory = tempfile::tempdir().expect("root");
+        let root = WorkspaceRoot::open_or_create(directory.path())
+            .await
+            .expect("workspace root");
+        let workspace = Workspace::new(root);
+        let staging = PluginStaging::new(workspace.clone()).expect("staging");
+        let call = plugins::CallContext::new(
+            plugins::PluginId::parse("example.media").expect("plugin id"),
+            plugins::PackageDigest::from_bytes(b"package"),
+            plugins::PluginGeneration::new(1),
+            plugins::CallPurpose::ProviderGenerate,
+            Instant::now() + Duration::from_secs(5),
+            CancellationToken::new(),
+        );
+        let bytes = vec![1_u8, 2, 3, 4];
+        let file = staging
+            .stage(
+                &call,
+                plugins::PluginMediaType::Image,
+                "image/png",
+                bytes.clone(),
+            )
+            .await
+            .expect("staged file");
+        assert!(file.path().starts_with(".openflow/tasks/staging/"));
+        assert!(file.path().ends_with(".png"));
+        assert_eq!(file.bytes(), 4);
+        assert_eq!(file.media_type(), plugins::PluginMediaType::Image);
+        let path = WorkspacePath::parse(file.path()).expect("staged path");
+        let stored = workspace
+            .read(&path, &CancellationToken::new())
+            .await
+            .expect("read staged file");
+        assert_eq!(stored.into_parts().0, bytes);
+        let second = staging
+            .stage(&call, plugins::PluginMediaType::Image, "image/png", bytes)
+            .await
+            .expect("second staged file");
+        assert_ne!(second.path(), file.path());
+        let error = staging
+            .stage(
+                &call,
+                plugins::PluginMediaType::Image,
+                "image/png",
+                Vec::new(),
+            )
+            .await
+            .expect_err("empty staging file rejected");
+        assert_eq!(error.code(), plugins::PluginErrorCode::ResourceLimit);
     }
 }

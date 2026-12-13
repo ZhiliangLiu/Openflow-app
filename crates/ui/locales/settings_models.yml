@@ -87,8 +87,8 @@ models.media.status_ready:
   en: 'Ready'
   zh-CN: '可用'
 models.media.status_unconfigured:
-  en: 'Setup needed'
-  zh-CN: '待配置'
+  en: 'Needs configuration'
+  zh-CN: '需要配置'
 models.media.balance:
   en: 'Balance'
   zh-CN: '余额'
@@ -309,3 +309,114 @@ models.media.select_model:
 models.media.configure_first:
   en: 'Configure this provider before refreshing the balance.'
   zh-CN: '请先配置供应商，再刷新余额。'
+models.media.add_provider:
+  en: 'Add provider…'
+  zh-CN: '添加供应商…'
+models.media.add_provider_title:
+  en: 'Add provider'
+  zh-CN: '添加供应商'
+models.media.add_provider_action:
+  en: 'Add'
+  zh-CN: '添加'
+models.media.add_provider_loading:
+  en: 'Looking for media providers from installed plugins…'
+  zh-CN: '正在查找已安装插件提供的媒体供应商…'
+models.media.add_provider_retry:
+  en: 'Retry'
+  zh-CN: '重试'
+models.media.add_provider_empty:
+  en: 'No installed plugin provides a media provider.'
+  zh-CN: '没有已安装的插件提供媒体供应商。'
+models.media.add_provider_select:
+  en: 'Select a provider to add.'
+  zh-CN: '请选择要添加的供应商。'
+models.media.add_provider_configured:
+  en: 'Configured'
+  zh-CN: '已配置'
+models.media.add_provider_models:
+  en: '%{count} models'
+  zh-CN: '%{count} 个模型'
+models.media.add_provider_models_one:
+  en: '%{count} model'
+  zh-CN: '%{count} 个模型'
+models.media.use_plugin_provider:
+  en: 'Use a media provider installed by a plugin.'
+  zh-CN: '使用插件安装的媒体供应商。'
+models.media.open_plugin_settings:
+  en: 'Open plugin settings'
+  zh-CN: '打开插件设置'
+models.media.source:
+  en: 'Source'
+  zh-CN: '来源'
+models.media.source_builtin:
+  en: 'Built-in'
+  zh-CN: '内置'
+models.media.source_template:
+  en: 'Template · %{digest}'
+  zh-CN: '模板 · %{digest}'
+models.media.source_plugin:
+  en: 'Plugin · %{name} %{version}'
+  zh-CN: '插件 · %{name} %{version}'
+models.media.source_plugin_id:
+  en: 'Plugin ID'
+  zh-CN: '插件 ID'
+models.media.source_disabled:
+  en: 'Source disabled'
+  zh-CN: '来源已停用'
+models.media.source_active_tasks:
+  en: 'This source has %{count} active tasks.'
+  zh-CN: '此来源有 %{count} 个进行中的任务。'
+models.media.missing_fields:
+  en: 'Missing: %{fields}'
+  zh-CN: '缺少：%{fields}'
+models.media.field_required:
+  en: 'This field is required.'
+  zh-CN: '此字段为必填项。'
+models.media.number_invalid:
+  en: 'Enter a number.'
+  zh-CN: '请输入数字。'
+models.media.number_min:
+  en: 'Enter a number no less than %{minimum}.'
+  zh-CN: '请输入不小于 %{minimum} 的数字。'
+models.media.number_max:
+  en: 'Enter a number no greater than %{maximum}.'
+  zh-CN: '请输入不大于 %{maximum} 的数字。'
+models.media.number_range:
+  en: 'Enter a number between %{minimum} and %{maximum}.'
+  zh-CN: '请输入 %{minimum} 到 %{maximum} 之间的数字。'
+models.media.schema_unavailable:
+  en: 'Schema unavailable'
+  zh-CN: '缺少 schema，无法调用'
+models.media.not_callable:
+  en: 'Unavailable'
+  zh-CN: '不可调用'
+models.media.balance_unsupported:
+  en: 'This provider has no balance API.'
+  zh-CN: '此供应商没有余额接口。'
+models.media.balance_stale:
+  en: 'Showing the last confirmed balance'
+  zh-CN: '余额为上次成功查询的数值'
+models.media.price_unknown:
+  en: 'Price unknown'
+  zh-CN: '价格未知'
+models.media.secret_keep:
+  en: 'Leave empty to keep the stored key.'
+  zh-CN: '留空则保留已保存的密钥。'
+models.media.clear_credential:
+  en: 'Clear credential'
+  zh-CN: '清除密钥'
+models.media.clear_credential_title:
+  en: 'Clear the stored key for "%{provider}"?'
+  zh-CN: '清除“%{provider}”已保存的密钥？'
+models.media.clear_credential_body:
+  en: 'Generations that need this provider stop until you save a new key.'
+  zh-CN: '在保存新密钥之前，使用该供应商的生成将无法进行。'
+models.media.clear_credential_action:
+  en: 'Clear key'
+  zh-CN: '清除密钥'
+models.media.clear_credential_done:
+  en: 'Stored key cleared'
+  zh-CN: '已清除保存的密钥'
+models.media.audio_wav_only:
+  en: 'Audio results are WAV only. Openflow does not convert audio formats.'
+  zh-CN: '音频结果仅支持 WAV，Openflow 不会转换音频格式。'

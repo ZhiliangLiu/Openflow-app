@@ -10,6 +10,7 @@ use std::task::Poll;
 use std::time::Duration;
 use std::time::Instant;
 
+use bytes::Bytes;
 use encoding_rs::Encoding;
 use encoding_rs::UTF_8;
 use http::Extensions;
@@ -66,9 +67,9 @@ const MAX_TEXT_CHARS: usize = 100_000;
 const MAX_DOWNLOAD_BYTES: usize = 512 * 1024 * 1024;
 const MAX_ACCEPT_UNITS: usize = 1024;
 const DEFAULT_RESPONSE_LIMIT: usize = 8 * 1024 * 1024;
-const MAX_RESPONSE_LIMIT: usize = 64 * 1024 * 1024;
+const MAX_RESPONSE_LIMIT: usize = 256 * 1024 * 1024;
 const DEFAULT_REQUEST_LIMIT: usize = 1024 * 1024;
-const MAX_REQUEST_LIMIT: usize = 16 * 1024 * 1024;
+const MAX_REQUEST_LIMIT: usize = 128 * 1024 * 1024;
 const PROXY_BLOCKED_SUFFIXES: [&str; 5] = [
     ".localhost",
     ".local",
@@ -305,7 +306,7 @@ pub struct HttpRequest {
     method: Method,
     url: String,
     headers: Vec<(String, String)>,
-    body: Option<Vec<u8>>,
+    body: Option<Bytes>,
 }
 
 impl fmt::Debug for HttpRequest {
@@ -316,7 +317,7 @@ impl fmt::Debug for HttpRequest {
             .field("method", &self.method)
             .field("url", &"[redacted]")
             .field("headers", &header_names)
-            .field("body_bytes", &self.body.as_ref().map(Vec::len))
+            .field("body_bytes", &self.body.as_ref().map(Bytes::len))
             .finish()
     }
 }
@@ -338,7 +339,12 @@ impl HttpRequest {
     }
 
     pub fn with_body(mut self, body: Vec<u8>) -> Self {
-        self.body = Some(body);
+        self.body = Some(Bytes::from(body));
+        self
+    }
+
+    pub fn with_body_shared(mut self, body: Arc<[u8]>) -> Self {
+        self.body = Some(Bytes::from_owner(body));
         self
     }
 
@@ -365,6 +371,7 @@ pub struct HttpPolicy {
     max_response_bytes: usize,
     max_request_bytes: usize,
     follow_redirects: bool,
+    loopback: bool,
 }
 
 impl HttpPolicy {
@@ -381,7 +388,19 @@ impl HttpPolicy {
             max_response_bytes: DEFAULT_RESPONSE_LIMIT,
             max_request_bytes: DEFAULT_REQUEST_LIMIT,
             follow_redirects: true,
+            loopback: false,
         })
+    }
+
+    #[doc(hidden)]
+    pub fn new_loopback_for_tests() -> Self {
+        Self {
+            hosts: Vec::new(),
+            max_response_bytes: DEFAULT_RESPONSE_LIMIT,
+            max_request_bytes: DEFAULT_REQUEST_LIMIT,
+            follow_redirects: true,
+            loopback: true,
+        }
     }
 
     pub fn with_response_limit(mut self, bytes: usize) -> Result<Self, ConnectorError> {
@@ -405,10 +424,17 @@ impl HttpPolicy {
         self
     }
 
+    pub fn follows_redirects(&self) -> bool {
+        self.follow_redirects
+    }
+
     fn allows(&self, url: &Url) -> Result<(), ConnectorError> {
         let Some(host) = url.host_str() else {
             return Err(ConnectorError::permission_denied());
         };
+        if self.loopback && is_loopback_policy_target(url) {
+            return Ok(());
+        }
         let host = host.trim_end_matches('.').to_ascii_lowercase();
         if self.hosts.iter().any(|allowed| allowed == &host) {
             Ok(())
@@ -426,6 +452,20 @@ pub struct HttpResponse {
 }
 
 impl HttpResponse {
+    #[doc(hidden)]
+    pub fn new(status_code: u16, headers: Vec<(String, String)>, body: Vec<u8>) -> Self {
+        Self {
+            status_code,
+            headers,
+            body,
+        }
+    }
+
+    #[doc(hidden)]
+    pub fn into_parts(self) -> (u16, Vec<(String, String)>, Vec<u8>) {
+        (self.status_code, self.headers, self.body)
+    }
+
     pub fn status_code(&self) -> u16 {
         self.status_code
     }
@@ -589,6 +629,22 @@ impl AddressResolver for SystemResolver {
 impl WebClient {
     pub fn new(search: SearchOptions, fetch: FetchOptions) -> Result<Self, ConnectorError> {
         Self::build(search, fetch, Endpoints::official()?, Network::production())
+    }
+
+    #[doc(hidden)]
+    pub fn new_with_loopback_for_tests(
+        search: SearchOptions,
+        fetch: FetchOptions,
+    ) -> Result<Self, ConnectorError> {
+        Self::build(
+            search,
+            fetch,
+            Endpoints::official()?,
+            Network {
+                allow_loopback: true,
+                ..Network::production()
+            },
+        )
     }
 
     #[cfg(test)]
@@ -1910,6 +1966,14 @@ fn valid_domain(domain: &str) -> bool {
                     .chars()
                     .all(|character| character.is_ascii_alphanumeric() || character == '-')
         })
+}
+
+fn is_loopback_policy_target(url: &Url) -> bool {
+    match url.host() {
+        Some(Host::Ipv4(address)) => address.is_loopback(),
+        Some(Host::Ipv6(address)) => address.is_loopback(),
+        Some(Host::Domain(_)) | None => false,
+    }
 }
 
 fn response_length_exceeds(headers: &reqwest::header::HeaderMap, limit: usize) -> bool {

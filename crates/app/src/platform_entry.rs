@@ -27,7 +27,9 @@ use providers::{
 };
 use serde_json::{Map, Value};
 use types::CancellationToken;
-use workspace::{FileRevision, Workspace, WorkspaceError, WorkspacePath, WorkspaceRoot, WriteMode};
+use workspace::{
+    EntryType, FileRevision, Workspace, WorkspaceError, WorkspacePath, WorkspaceRoot, WriteMode,
+};
 
 use crate::adapters::{
     attachment_store, chat_image, dialogs, file_manager, project_clone, project_export, url_opener,
@@ -519,6 +521,105 @@ impl AppHandle {
                 Err(error) => return Err(error.into()),
             }
             Ok(Some(revision))
+        })
+        .await
+    }
+
+    pub async fn inspect_media_file(
+        &self,
+        path: &WorkspacePath,
+        known_revision: Option<FileRevision>,
+        cancel: CancellationToken,
+    ) -> Result<Option<MediaFileInfo>, AppError> {
+        let handle = self.clone();
+        let path = path.clone();
+        self.on_runtime(async move {
+            handle.state().available()?;
+            if cancel.is_cancelled() {
+                return Err(app_error("app.cancelled"));
+            }
+            let (workspace, root) = handle.current_project()?;
+            let info = match workspace.stat(&path).await {
+                Ok(Some(info)) if info.entry_type() == EntryType::File => info,
+                Ok(_) | Err(WorkspaceError::NotFound) => {
+                    return Ok(Some(
+                        MediaFileInfo::new().with_error(MediaFactError::Missing),
+                    ));
+                }
+                Err(error) => return Err(error.into()),
+            };
+            let semantic = handle.semantic_project().ok();
+            let revision = match semantic
+                .as_ref()
+                .and_then(|semantic| semantic.cached_file_revision(&path, &info))
+            {
+                Some(revision) => revision,
+                None => {
+                    let revision = match workspace.revision_file(&path, &cancel).await {
+                        Ok(revision) => revision,
+                        Err(WorkspaceError::NotFound) => {
+                            return Ok(Some(
+                                MediaFileInfo::new().with_error(MediaFactError::Missing),
+                            ));
+                        }
+                        Err(WorkspaceError::Cancelled) => return Err(app_error("app.cancelled")),
+                        Err(error) => return Err(error.into()),
+                    };
+                    if let Some(semantic) = semantic.as_ref() {
+                        match workspace.stat(&path).await {
+                            Ok(Some(after))
+                                if after.entry_type() == EntryType::File
+                                    && after.size() == info.size()
+                                    && after.modified() == info.modified()
+                                    && after.identity() == info.identity() =>
+                            {
+                                semantic.remember_file_revision(&path, &after, revision.clone());
+                            }
+                            Ok(_) | Err(WorkspaceError::NotFound) => {}
+                            Err(error) => return Err(error.into()),
+                        }
+                    }
+                    revision
+                }
+            };
+            if known_revision.as_ref() == Some(&revision) {
+                return Ok(None);
+            }
+            let modified = info
+                .modified()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|duration| u64::try_from(duration.as_millis()).unwrap_or(u64::MAX))
+                .unwrap_or_default();
+            let mut result = MediaFileInfo::new()
+                .with_revision(revision.clone())
+                .with_size_bytes(info.size())
+                .with_modified_milliseconds(modified);
+            let Some(backend) = handle.0.ports.semantic_media_facts().cloned() else {
+                return Ok(Some(result));
+            };
+            let request =
+                MediaProbeRequest::new(absolute_path(root.path(), &path), revision.to_string());
+            let probe = {
+                let cancel = cancel.clone();
+                tokio::task::spawn_blocking(move || backend.probe_facts(&request, &cancel))
+                    .await
+                    .map_err(join_error)?
+            };
+            match probe {
+                Ok(facts) => {
+                    if let Some(dimensions) = facts.dimensions() {
+                        result = result.with_dimensions(dimensions.0, dimensions.1);
+                    }
+                    if let Some(duration) = facts.presentation_duration() {
+                        result = result.with_duration_milliseconds(
+                            u64::try_from(duration.as_millis()).unwrap_or(u64::MAX),
+                        );
+                    }
+                    Ok(Some(result))
+                }
+                Err(media::playback::PlaybackError::Cancelled) => Err(app_error("app.cancelled")),
+                Err(error) => Ok(Some(result.with_error(fact_error(&error)))),
+            }
         })
         .await
     }
@@ -1945,18 +2046,7 @@ impl AppHandle {
                 selection.connection_revision.clone(),
             );
             (provider_schema, identity)
-        } else {
-            let Some(plugin) = self.0.ports.semantic_media_provider().cloned() else {
-                let diagnostic = Diagnostic::new(
-                    DiagnosticCode::MODEL_UNAVAILABLE,
-                    Severity::Error,
-                    row.definition().clone(),
-                    row.revision().to_owned(),
-                )
-                .with_field("provider")
-                .with_expected("an installed media provider");
-                return Ok(Err(vec![diagnostic]));
-            };
+        } else if let Some(plugin) = self.0.ports.semantic_media_provider().cloned() {
             let descriptor = plugin.descriptor();
             if descriptor.id != provider {
                 let diagnostic = Diagnostic::new(
@@ -1996,6 +2086,80 @@ impl AppHandle {
                 provider.clone(),
                 plugin.adapter_identity().to_owned(),
                 connection_revision,
+            );
+            (provider_schema, identity)
+        } else {
+            let snapshot = self.media_snapshot().await?;
+            let Some(descriptor) = snapshot.descriptor(&provider) else {
+                let diagnostic = Diagnostic::new(
+                    DiagnosticCode::MODEL_UNAVAILABLE,
+                    Severity::Error,
+                    row.definition().clone(),
+                    row.revision().to_owned(),
+                )
+                .with_field("provider")
+                .with_expected("an installed media provider");
+                return Ok(Err(vec![diagnostic]));
+            };
+            if descriptor.id != provider {
+                let diagnostic = Diagnostic::new(
+                    DiagnosticCode::MODEL_UNAVAILABLE,
+                    Severity::Error,
+                    row.definition().clone(),
+                    row.revision().to_owned(),
+                )
+                .with_field("provider")
+                .with_expected("a provider with the declared id");
+                return Ok(Err(vec![diagnostic]));
+            }
+            if !descriptor.models.iter().any(|entry| entry.id == model) {
+                let diagnostic = Diagnostic::new(
+                    DiagnosticCode::MODEL_UNAVAILABLE,
+                    Severity::Error,
+                    row.definition().clone(),
+                    row.revision().to_owned(),
+                )
+                .with_field("model")
+                .with_expected("a model declared by the provider");
+                return Ok(Err(vec![diagnostic]));
+            }
+            if snapshot.pending.contains_key(&provider) {
+                let diagnostic = Diagnostic::new(
+                    DiagnosticCode::MODEL_UNAVAILABLE,
+                    Severity::Error,
+                    row.definition().clone(),
+                    row.revision().to_owned(),
+                )
+                .with_field("provider")
+                .with_expected("a configured media provider connection");
+                return Ok(Err(vec![diagnostic]));
+            }
+            let Some(provider_schema) = snapshot.schema(&provider, &model) else {
+                let diagnostic = Diagnostic::new(
+                    DiagnosticCode::MODEL_UNAVAILABLE,
+                    Severity::Error,
+                    row.definition().clone(),
+                    row.revision().to_owned(),
+                )
+                .with_field("model")
+                .with_expected("an explicit semantic parameter schema");
+                return Ok(Err(vec![diagnostic]));
+            };
+            let Some(resolved) = snapshot.identities.get(&provider) else {
+                let diagnostic = Diagnostic::new(
+                    DiagnosticCode::MODEL_UNAVAILABLE,
+                    Severity::Error,
+                    row.definition().clone(),
+                    row.revision().to_owned(),
+                )
+                .with_field("provider")
+                .with_expected("an available media provider connection");
+                return Ok(Err(vec![diagnostic]));
+            };
+            let identity = SemanticProviderIdentity::new(
+                provider.clone(),
+                resolved.adapter_identity.clone(),
+                resolved.connection_revision.clone(),
             );
             (provider_schema, identity)
         };
@@ -2253,21 +2417,35 @@ impl AppHandle {
         self.ensure_semantic_scope_current(scope)?;
         let plan = ready.plan();
         let provider = ready.provider();
-        let Some(plugin) = self.0.ports.semantic_media_provider().cloned() else {
-            return self
-                .materialize_semantic_text_request(plan, ready, cancel)
-                .await;
-        };
-        let descriptor = plugin.descriptor();
-        if descriptor.id != provider.provider_id() {
-            return self
-                .materialize_semantic_text_request(plan, ready, cancel)
-                .await;
-        }
-        let Some(provider_schema) =
-            plugin.parameter_schema(plan.params().get("model").unwrap_or_default())
-        else {
-            return Err(app_error("model_unavailable"));
+        let model = plan.params().get("model").unwrap_or_default();
+        let provider_schema = if let Some(plugin) = self.0.ports.semantic_media_provider().cloned()
+        {
+            let descriptor = plugin.descriptor();
+            if descriptor.id != provider.provider_id() {
+                return self
+                    .materialize_semantic_text_request(plan, ready, cancel)
+                    .await;
+            }
+            let Some(provider_schema) = plugin.parameter_schema(model) else {
+                return Err(app_error("model_unavailable"));
+            };
+            provider_schema
+        } else {
+            let snapshot = self.media_snapshot().await?;
+            let Some(descriptor) = snapshot.descriptor(provider.provider_id()) else {
+                return self
+                    .materialize_semantic_text_request(plan, ready, cancel)
+                    .await;
+            };
+            if descriptor.id != provider.provider_id() {
+                return self
+                    .materialize_semantic_text_request(plan, ready, cancel)
+                    .await;
+            }
+            let Some(provider_schema) = snapshot.schema(provider.provider_id(), model) else {
+                return Err(app_error("model_unavailable"));
+            };
+            provider_schema
         };
         if provider_schema.media_type.is_none() {
             return self

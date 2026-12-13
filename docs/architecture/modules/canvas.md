@@ -93,6 +93,34 @@ Maintain the accepted arguments and response fields of `getCanvas`, `findCanvasN
 
 A normal page holds at most 52 KiB of data, a complete response at most 64 KiB, and node or edge lookup scans at most 2000 items per page. Keep `hasMore` and a nullable `nextCursor`; a filtered empty page may still have a following page. A cursor is bound to the session, canvas, operation, query arguments, external metadata and content revision; viewport changes do not invalidate the cursor, and neither do selection changes. A cursor from an old process requires a new query outright. Selection state is read per current page. Value projection keeps `path`, `reason`, `total` and `nextOffset`; offsets count entries for objects and arrays, and UTF-16 code units for strings. At a surrogate pair boundary only complete Unicode characters are emitted, and `nextOffset` points at the actual continuation point. Node summaries keep the name fallback; when an edge or node source field is missing, the field is omitted per old JSON semantics rather than filled with `null`, and values explicitly `null` are still emitted as `null`.
 
+### Performance logging
+
+`ui` instruments the semantic canvas in `crates/ui/src/canvas/perf.rs` and registers the `canvas.perf_*` events with the `logging` vocabulary; `app` emits the canvas file parse and save split records. Every record is emitted with the target `canvas::perf`; the logging layer stores it under the `canvas` module, and the event names carry the `canvas.perf` prefix for filtering. Always-on records cover gesture summaries, canvas lifecycle timings and rate-limited slow-operation warnings. The **Detailed canvas performance logs** setting (`settings.logging.canvas_perf_detailed`, off by default) adds per-frame samples, card-layout counters, hit-test detail, offscreen render backend/cost, frame-cache hits and R-tree query counts at `debug`/`trace`; it takes effect immediately. With detail off, the per-frame path pays a cached-flag check and does not accumulate the detailed-only counters.
+
+| Event | Level | Mode | Fields | Coverage |
+|---|---|---|---|---|
+| `canvas.perf_gesture` | `info` | always | `gesture_kind`, `duration_ms`, `frames`, `p50_us`, `p95_us`, `max_us`, `over_16`, `over_33`, `nodes`, `zoom_start_milli`, `zoom_end_milli` | One summary per pan, wheel/pinch zoom, node drag, marquee and resize gesture |
+| `canvas.perf_hit_test` | `debug` | detailed | `gesture_kind`, `hit_tests`, `hit_us` | Hit testing aggregated per gesture |
+| `canvas.perf_frame` | `trace` | detailed | `layout_us`, `prepaint_us`, `paint_us`, `render_us`, `rtree_queries`, `rtree_us`, `frames_cached`, `frames_hardware`, `frames_software`, `frames_gpui`, `nodes`, `edges`, `visible_nodes`, `visible_edges`, `culled_nodes`, `zoom_milli`, `measures` | Frame phases, offscreen render backend/cost, R-tree queries and graph counts, one sample per 60 frames; `layout_us` is the node layout/measure subset of `prepaint_us`, `render_us` is the wgpu SDF pass or CPU rasterizer time (zero on a frame-cache hit), and the phase values are the window peak while `rtree_queries` and the `frames_*` backend counts are window sums |
+| `canvas.perf_frame_content` | `trace` | detailed | `cards_full`, `cards_compact`, `cards_minimal`, `cards_glyph`, `thumbnails`, `tier_changes`, `text_hits`, `text_misses` | Card tiers, title-layout cache and thumbnails painted, summed over the same 60-frame sample |
+| `canvas.perf_projection` | `debug` | detailed | `duration_ms`, `nodes`, `edges`, `cards_changed` | Projection rebuild from the project model |
+| `canvas.perf_graph` | `debug` | detailed | `duration_ms`, `nodes`, `edges`, `rebuild` | Spatial index update and edge routing; `rebuild` is 1 for a full construction and 0 for the incremental update the canvas performs |
+| `canvas.perf_thumbnail` | `debug` | detailed | `duration_ms`, `bytes`, `source_kind`, `cache_hit` | Thumbnail load and decode; `bytes` is the decoded RGBA size and `source_kind` is 0 placeholder, 1 encoded, 2 asset, 3 project file, 4 local file |
+| `canvas.perf_thumbnail_failed` | `warn` | detailed | `source_kind`, `reason` | Thumbnail failure; `reason` is 0 loading, 1 ready, 2 poster unavailable, 3 broken, 4 missing, 5 unsupported, 6 too large, 7 no permission, 8 remote blocked |
+| `canvas.perf_minimap` | `debug` | detailed | `prepaint_us`, `paint_us`, `nodes` | Minimap render |
+| `canvas.perf_open` | `info` | always | `duration_ms`, `nodes`, `edges` | Canvas panel open from construction to the first painted frame |
+| `canvas.perf_open_read` | `debug` | always | `duration_ms`, `bytes`, `nodes` | Canvas file parse, with the byte and node counts read |
+| `canvas.perf_save` | `info` | always | `duration_ms`, `patches` | Canvas save round trip |
+| `canvas.perf_save_detail` | `debug` | always | `encode_us`, `write_us`, `bytes`, `patches` | Serialization and write split, with the written byte count |
+| `canvas.perf_history` | `info` | always | `kind`, `duration_ms`, `nodes` | Undo (`kind` 0) and redo (`kind` 1) apply |
+| `canvas.perf_paste` | `info` | always | `duration_ms`, `nodes` | Structured paste |
+| `canvas.perf_import` | `info` | always | `duration_ms`, `count` | Image drop and entity import |
+| `canvas.perf_interaction` | `info` | always | `kind`, `duration_ms`, `nodes` | Click to inspector (`kind` 0), double click to preview (`kind` 1) and context menu open (`kind` 2) |
+| `canvas.perf_slow_frame` | `warn` | always | `duration_ms`, `threshold_ms`, `phase`, `nodes`, `edges`, `visible_nodes`, `zoom_milli`, `cards_full`, `cards_compact`, `cards_minimal`, `cards_glyph`, `suppressed` | Frames over 50 ms, at most one per second; `phase` is 0 layout, 1 prepaint, 2 paint |
+| `canvas.perf_slow_operation` | `warn` | always | `operation`, `duration_ms`, `threshold_ms`, `count`, `suppressed` | Operations over their own threshold, at most one per second per operation; `operation` is 0 projection (25 ms), 1 graph (20 ms), 2 save (250 ms), 3 thumbnail (500 ms), 4 open (500 ms), 5 history (50 ms), 6 paste (200 ms), 7 import (500 ms), 8 interaction (200 ms) |
+
+Gesture kinds are 0 pan, 1 wheel zoom, 2 pinch zoom, 3 node drag, 4 marquee, 5 resize and 6 connect. Records contain counts, durations, sizes and zoom values only; card titles, addresses and paths are never logged. On `canvas.perf_slow_operation`, `count` is the item count of the operation (cards, patches, nodes or files). Run `crates/ui/examples/canvas_bench` with `--perf-logs` to compare always-on and detailed overhead; `library/node-graph/examples/large_graph --bench --perf-logs` does the same for the control alone.
+
 ## Contracts
 
 ### Provided

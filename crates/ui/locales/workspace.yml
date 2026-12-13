@@ -377,6 +377,33 @@ workspace.inspector.primary_media:
 workspace.inspector.media_missing:
   en: 'The media file is missing.'
   zh-CN: '媒体文件缺失。'
+workspace.inspector.media_unreadable:
+  en: 'This media file cannot be read.'
+  zh-CN: '无法读取此媒体文件。'
+workspace.inspector.media.source:
+  en: 'Source'
+  zh-CN: '来源'
+workspace.inspector.media.generated:
+  en: 'Generated'
+  zh-CN: '生成'
+workspace.inspector.media.imported:
+  en: 'Imported'
+  zh-CN: '导入'
+workspace.inspector.media.provider:
+  en: 'Provider'
+  zh-CN: '供应商'
+workspace.inspector.media.loading:
+  en: 'Reading media details…'
+  zh-CN: '正在读取媒体信息…'
+workspace.inspector.copy_path:
+  en: 'Copy path'
+  zh-CN: '复制路径'
+workspace.inspector.scene.status:
+  en: 'Status'
+  zh-CN: '状态'
+workspace.inspector.scene.status_unavailable:
+  en: 'Unavailable'
+  zh-CN: '不可用'
 workspace.inspector.media_source_unavailable:
   en: 'The media source field could not be located.'
   zh-CN: '找不到媒体源字段。'

@@ -358,6 +358,7 @@ fn main() {
     let mut requested_zoom: Option<f64> = None;
     let mut bench = false;
     let mut check = false;
+    let mut perf_logs = false;
     let mut arguments = std::env::args().skip(1);
     while let Some(argument) = arguments.next() {
         match argument.as_str() {
@@ -410,6 +411,7 @@ fn main() {
                 }
             }
             "--bench" => bench = true,
+            "--perf-logs" => perf_logs = true,
             "--check-budget" => {
                 bench = true;
                 check = true;
@@ -418,6 +420,7 @@ fn main() {
         }
     }
     let frames = frames.max(1);
+    ui::canvas::perf::set_detailed(perf_logs);
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -428,7 +431,12 @@ fn main() {
             std::process::exit(1);
         }
     };
-    let harness = match runtime.block_on(TestAppHarness::start()) {
+    let started = if perf_logs {
+        runtime.block_on(TestAppHarness::start_for_snapshot("trace"))
+    } else {
+        runtime.block_on(TestAppHarness::start())
+    };
+    let harness = match started {
         Ok(harness) => harness,
         Err(error) => {
             logging::error!(reason = ?error, "benchmark app unavailable");
@@ -484,7 +492,7 @@ fn main() {
                 };
                 if bench {
                     println!(
-                        "canvas-bench mode={} nodes={nodes} edges={edges} zoom={zoom:.3} frames={frames}",
+                        "canvas-bench mode={} nodes={nodes} edges={edges} zoom={zoom:.3} frames={frames} perf_logs={perf_logs}",
                         mode.slug()
                     );
                 }
@@ -514,6 +522,7 @@ fn main() {
                 }
             })
             .detach();
+
         });
 }
 

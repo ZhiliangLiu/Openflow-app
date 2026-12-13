@@ -352,7 +352,7 @@ async fn request_enforces_host_list_and_redirect_exit() {
     assert_eq!(
         HttpPolicy::new(vec!["cdn.example.com".to_owned()])
             .unwrap()
-            .with_request_limit(16 * 1024 * 1024 + 1)
+            .with_request_limit(128 * 1024 * 1024 + 1)
             .unwrap_err()
             .kind(),
         ConnectorErrorCode::InvalidRequest

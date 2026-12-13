@@ -113,6 +113,16 @@ const ALLOW: &[Exception] = &[
     },
     Exception {
         check: CHECK_DURATION_CONST,
+        path: "src/canvas/perf.rs",
+        reason: "Canvas performance sampling windows and warning limits are named diagnostics constants, not animation timing.",
+    },
+    Exception {
+        check: CHECK_DURATION,
+        path: "src/canvas/perf.rs",
+        reason: "Canvas performance sampling and rate-limit windows are fixed diagnostics policy, not animation timing.",
+    },
+    Exception {
+        check: CHECK_DURATION_CONST,
         path: "src/agent/transcript.rs",
         reason: "The transcript stream flush interval is a named batching constant.",
     },
@@ -175,6 +185,11 @@ const ALLOW: &[Exception] = &[
         check: CHECK_DURATION_CONST,
         path: "src/workspace/semantic_inspector.rs",
         reason: "The entity description autosave debounce is a named data-write constant.",
+    },
+    Exception {
+        check: CHECK_DURATION,
+        path: "src/workspace/semantic_inspector.rs",
+        reason: "Media duration facts arrive as stored milliseconds and are converted for display.",
     },
     Exception {
         check: CHECK_DURATION,

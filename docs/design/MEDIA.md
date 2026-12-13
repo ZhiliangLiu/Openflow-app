@@ -146,9 +146,11 @@ Generation result placeholders are drawn **at the requested ratio from the start
 
 The viewer is a **NEW** MediaViewer replacing the Dialog version in `home/asset_viewer.rs`; composition in [Page Layout · Full-Screen Media Viewer](LAYOUT.md#g-full-screen-media-viewer).
 
+Canvas cards open a compact modal preview dialog instead of the full-window viewer. The image or video fits the window at its aspect ratio, audio plays in the same dialog, and the dialog closes with its Close action, `Escape` or the backdrop. It reuses `MediaFrame`, `VideoPlayer` and `AudioPlayer`; the full-window viewer remains the entry point from the asset library, messages and creative studio.
+
 ### Opening and Closing
 
-- Opening from the grid, a canvas node, or a message image passes the source frame position. The viewer draws a moving image itself: using the cached thumbnail, it transitions from the source frame to the Contain target frame with `motion.slow` + `easing_move`; the background fades in with `motion.normal`; the top bar and filmstrip fade in with `motion.fast` after the transition ends. This is absolute positioning and size transition inside the viewer, requiring no element transforms.
+- Opening from the grid or a message image passes the source frame position. The viewer draws a moving image itself: using the cached thumbnail, it transitions from the source frame to the Contain target frame with `motion.slow` + `easing_move`; the background fades in with `motion.normal`; the top bar and filmstrip fade in with `motion.fast` after the transition ends. This is absolute positioning and size transition inside the viewer, requiring no element transforms. Canvas cards do not use this transition; they open the preview dialog described above.
 - On closing, if the source item is still in the visible area, reverse back to the source frame; otherwise fade out with `motion.fast`.
 - Reduced motion: `motion.fast` cross-fade, no movement.
 - After opening, focus is in the viewer; after closing, focus returns to the source item, which scrolls into view.

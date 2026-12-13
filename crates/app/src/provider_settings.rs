@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -9,11 +9,9 @@ use providers::{
 };
 use serde_json::{Map, Value};
 use types::{CancellationToken, ErrorCode, TaskId};
-use workspace::{Workspace, WorkspaceRoot};
+use workspace::WorkspaceRoot;
 
-use crate::adapters::media_provider_plugin::{
-    assemble_media_registry, load_or_create_connection_key,
-};
+use crate::adapters::media_provider_plugin::{parse_provider_catalog, validate_provider_settings};
 use crate::adapters::model_resolver::connection_digest;
 use crate::tasks::TaskDescriptor;
 use crate::*;
@@ -248,6 +246,23 @@ impl AppHandle {
     ) -> Result<MediaProviderSettings, AppError> {
         let store = self.settings_store()?;
         let change = match change {
+            MediaProviderChange::SelectPlugin {
+                provider,
+                plugin,
+                package_digest,
+            } => {
+                select_plugin_provider(
+                    self,
+                    &store,
+                    &expected,
+                    &provider,
+                    &plugin,
+                    &package_digest,
+                )
+                .await?;
+                publish_settings(self);
+                return media_provider_settings_from(self, &store).await;
+            }
             MediaProviderChange::RemoveLegacy {
                 file_name,
                 confirmation,
@@ -280,7 +295,7 @@ impl AppHandle {
         let mut revision = expected;
         for attempt in 0..SETTINGS_WRITE_ATTEMPTS {
             let Some((path, value, pending_credential)) =
-                prepare_media_provider_write(&store, &change)?
+                prepare_media_provider_write(self, &store, &change).await?
             else {
                 publish_settings(self);
                 return media_provider_settings_from(self, &store).await;
@@ -509,23 +524,208 @@ fn prepare_text_provider_change(
     Ok((values, pending_credential))
 }
 
+async fn select_plugin_provider(
+    app: &AppHandle,
+    store: &workspace::SettingsStore,
+    expected: &SettingsRevision,
+    provider: &str,
+    plugin: &plugins::PluginId,
+    package_digest: &str,
+) -> Result<(), AppError> {
+    if provider.trim().is_empty() || package_digest.trim().is_empty() {
+        return Err(provider_error("providers.invalid_config"));
+    }
+    let digest = plugins::PackageDigest::parse_hex(package_digest)
+        .map_err(|_| provider_error("providers.invalid_config"))?;
+    let instances = app.0.plugins.media_provider_instances();
+    let instance = instances
+        .iter()
+        .find(|instance| instance.handle.id() == plugin)
+        .ok_or_else(|| provider_error("providers.invalid_config"))?;
+    if instance.digest != digest
+        || !instance
+            .provider_ids
+            .iter()
+            .any(|candidate| candidate.as_str() == provider)
+    {
+        return Err(provider_error("providers.invalid_config"));
+    }
+    let snapshot = store.snapshot();
+    let configs = media_provider_map(&snapshot);
+    if let Some(existing) = configs.get(provider) {
+        match existing.get("source").and_then(Value::as_object) {
+            Some(source) => {
+                if source.get("kind").and_then(Value::as_str) != Some("plugin")
+                    || source.get("plugin").and_then(Value::as_str) != Some(plugin.as_str())
+                {
+                    return Err(provider_error("providers.invalid_config"));
+                }
+            }
+            None if !existing.is_empty() => {
+                return Err(provider_error("providers.invalid_config"));
+            }
+            None => {}
+        }
+    }
+    let mut entry = configs.get(provider).cloned().unwrap_or_default();
+    entry.insert(
+        "source".to_owned(),
+        serde_json::json!({
+            "kind": "plugin",
+            "plugin": plugin.as_str(),
+            "provider": provider,
+            "digest": package_digest,
+        }),
+    );
+    store
+        .set_if(
+            expected,
+            &["settings", "mediaProviderConfigs", provider],
+            Value::Object(entry),
+        )
+        .await
+        .map_err(map_settings_error)?;
+    logging::info!(
+        provider = %provider,
+        plugin = plugin.as_str(),
+        "media provider source selected"
+    );
+    Ok(())
+}
+
+impl AppHandle {
+    pub async fn plugin_media_provider_choices(
+        &self,
+    ) -> Result<Vec<PluginMediaProviderChoice>, AppError> {
+        let handle = self.clone();
+        self.on_runtime(async move { plugin_media_provider_choices(&handle).await })
+            .await
+    }
+}
+
+async fn plugin_media_provider_choices(
+    handle: &AppHandle,
+) -> Result<Vec<PluginMediaProviderChoice>, AppError> {
+    let configured = handle
+        .0
+        .settings
+        .as_ref()
+        .map(|store| media_provider_map(&store.snapshot()))
+        .unwrap_or_default();
+    let instances = handle.0.plugins.media_provider_instances();
+    let mut choices = Vec::new();
+    for instance in instances {
+        let wit_version = instance.handle.manifest().wit_version();
+        let granted_origins: BTreeSet<String> = instance
+            .grants
+            .network_origins()
+            .iter()
+            .filter_map(|origin| {
+                let url = url::Url::parse(origin).ok()?;
+                (url.scheme() == "https").then(|| url.origin().ascii_serialization())
+            })
+            .collect();
+        for provider_id in &instance.provider_ids {
+            let provider = match instance.handle.provider(provider_id) {
+                Ok(provider) => provider,
+                Err(error) => {
+                    logging::warn!(
+                        plugin = %instance.handle.id().as_str(),
+                        provider_id = %provider_id,
+                        error.code = %error.code().as_str(),
+                        "media provider choice skipped"
+                    );
+                    continue;
+                }
+            };
+            let binding = plugins::ProviderBinding::new(provider_id.clone(), "{}");
+            let catalog = tokio::time::timeout(
+                Duration::from_secs(15),
+                provider.bind(binding, CancellationToken::new()),
+            )
+            .await;
+            let catalog = match catalog {
+                Ok(Ok(catalog)) => catalog,
+                Ok(Err(error)) => {
+                    logging::warn!(
+                        plugin = %instance.handle.id().as_str(),
+                        provider_id = %provider_id,
+                        error.code = %error.code().as_str(),
+                        "media provider choice bind failed"
+                    );
+                    continue;
+                }
+                Err(_) => {
+                    logging::warn!(
+                        plugin = %instance.handle.id().as_str(),
+                        provider_id = %provider_id,
+                        "media provider choice bind timed out"
+                    );
+                    continue;
+                }
+            };
+            let parsed = match parse_provider_catalog(
+                provider_id,
+                wit_version,
+                &catalog,
+                &granted_origins,
+            ) {
+                Ok(parsed) => parsed,
+                Err(error) => {
+                    logging::warn!(
+                        plugin = %instance.handle.id().as_str(),
+                        provider_id = %provider_id,
+                        error.code = %error.code().as_str(),
+                        "media provider choice catalog rejected"
+                    );
+                    continue;
+                }
+            };
+            let configured = configured.get(provider_id).is_some_and(|config| {
+                config
+                    .get("source")
+                    .and_then(Value::as_object)
+                    .is_some_and(|source| {
+                        source.get("kind").and_then(Value::as_str) == Some("plugin")
+                            && source.get("plugin").and_then(Value::as_str)
+                                == Some(instance.handle.id().as_str())
+                    })
+            });
+            choices.push(PluginMediaProviderChoice {
+                plugin: instance.handle.id().clone(),
+                plugin_name: instance.name.clone(),
+                version: instance.version.clone(),
+                provider_id: provider_id.clone(),
+                label: parsed.descriptor.label.clone(),
+                rules: parsed.descriptor.rules.clone(),
+                requires_secret: parsed.descriptor.requires_secret,
+                models: parsed
+                    .descriptor
+                    .models
+                    .iter()
+                    .map(|model| model.label.clone())
+                    .collect(),
+                configured,
+            });
+        }
+    }
+    choices.sort_by(|left, right| {
+        left.plugin
+            .cmp(&right.plugin)
+            .then_with(|| left.provider_id.cmp(&right.provider_id))
+    });
+    handle.0.media_registry.invalidate().await;
+    Ok(choices)
+}
+
 async fn balance_inner(
     app: &AppHandle,
     provider: &str,
     fresh: bool,
     cancel: CancellationToken,
 ) -> Result<ProviderBalanceSnapshot, AppError> {
-    let root = data_root(app).await?;
-    let data_workspace = Workspace::new(root.clone());
-    let key = load_or_create_connection_key(&data_workspace).await?;
-    let settings = app.0.settings.as_ref().map(|store| store.snapshot());
-    let hydrated = settings
-        .as_ref()
-        .map(|settings| hydrate_media_settings(app, settings))
-        .transpose()?;
-    let plugins = app.0.media.plugins_snapshot();
-    let assembled = assemble_media_registry(&root, hydrated.as_ref(), &key, &plugins).await?;
-    let identity = assembled
+    let snapshot = app.media_snapshot().await?;
+    let identity = snapshot
         .identities
         .get(provider)
         .ok_or_else(|| provider_error("providers.unsupported"))?;
@@ -542,8 +742,8 @@ async fn balance_inner(
             ..snapshot
         });
     }
-    let client = MediaClient::new(
-        assembled.registry,
+    let client = MediaClient::from_registry(
+        Arc::clone(&snapshot.registry),
         Arc::new(NoopCheckpointSink) as Arc<dyn TaskCheckpointSink>,
     )
     .map(|client| app.apply_media_download_policy(client))
@@ -657,43 +857,78 @@ async fn media_provider_settings_from(
     store: &workspace::SettingsStore,
 ) -> Result<MediaProviderSettings, AppError> {
     let root = data_root(app).await?;
-    let data_workspace = Workspace::new(root.clone());
-    let key = load_or_create_connection_key(&data_workspace).await?;
-    let snapshot = store.snapshot();
-    let hydrated = hydrate_media_settings(app, &snapshot)?;
-    let plugins = app.0.media.plugins_snapshot();
-    let assembled = assemble_media_registry(&root, Some(&hydrated), &key, &plugins).await?;
-    let configs = media_provider_map(&snapshot);
-    let reminders = media_reminder_map(&snapshot);
-    let providers = assembled
-        .registry
-        .list_providers()
-        .into_iter()
-        .map(|descriptor| {
-            let settings = configs.get(&descriptor.id).cloned().unwrap_or_default();
-            let has_api_key = resolve_api_key(app, &Value::Object(settings.clone()))
-                .ok()
-                .flatten()
-                .is_some_and(|secret| !secret.expose().is_empty());
-            let filtered = settings
-                .iter()
-                .filter(|(key, _)| !is_secret_key(key))
-                .map(|(key, value)| (key.clone(), value.clone()))
-                .collect::<Map<String, Value>>();
-            let reminder = reminder_from(reminders.get(&descriptor.id));
-            MediaProviderEntry {
-                available_models: descriptor
-                    .models
-                    .iter()
-                    .map(|model| model.id.clone())
-                    .collect(),
+    let snapshot = app.media_snapshot().await?;
+    let settings = store.snapshot();
+    let configs = media_provider_map(&settings);
+    let reminders = media_reminder_map(&settings);
+    let mut providers: BTreeMap<String, MediaProviderEntry> = BTreeMap::new();
+    for descriptor in snapshot.registry.list_providers() {
+        let provider_id = descriptor.id.clone();
+        let config = configs.get(&provider_id).cloned().unwrap_or_default();
+        let entry = media_provider_entry(
+            app,
+            descriptor,
+            config,
+            snapshot
+                .sources
+                .get(&provider_id)
+                .cloned()
+                .unwrap_or(MediaProviderSource::Builtin),
+            Vec::new(),
+            reminders.get(&provider_id),
+        );
+        providers.insert(provider_id, entry);
+    }
+    for (provider_id, pending) in &snapshot.pending {
+        if providers.contains_key(provider_id) {
+            continue;
+        }
+        let config = configs.get(provider_id).cloned().unwrap_or_default();
+        let source = snapshot.sources.get(provider_id).cloned().unwrap_or(
+            MediaProviderSource::Unavailable {
+                reason: provider_error("providers.source_disabled"),
+            },
+        );
+        providers.insert(
+            provider_id.clone(),
+            media_provider_entry(
+                app,
+                pending.descriptor.clone(),
+                config,
+                source,
+                vec!["apiKey".to_owned()],
+                reminders.get(provider_id),
+            ),
+        );
+    }
+    for (provider_id, error) in &snapshot.failures {
+        if providers.contains_key(provider_id) {
+            continue;
+        }
+        let descriptor = snapshot
+            .descriptor(provider_id)
+            .unwrap_or_else(|| unavailable_media_descriptor(provider_id));
+        let config = configs.get(provider_id).cloned().unwrap_or_default();
+        let source = snapshot
+            .sources
+            .get(provider_id)
+            .cloned()
+            .unwrap_or_else(|| MediaProviderSource::Unavailable {
+                reason: error.clone(),
+            });
+        providers.insert(
+            provider_id.clone(),
+            media_provider_entry(
+                app,
                 descriptor,
-                settings: filtered,
-                has_api_key,
-                cost_reminder: reminder,
-            }
-        })
-        .collect();
+                config,
+                source,
+                Vec::new(),
+                reminders.get(provider_id),
+            ),
+        );
+    }
+    let providers = providers.into_values().collect();
     let legacy_providers = crate::adapters::legacy_providers::scan_providers(
         &root,
         &configs
@@ -717,6 +952,51 @@ async fn media_provider_settings_from(
     })
 }
 
+fn media_provider_entry(
+    app: &AppHandle,
+    descriptor: ProviderDescriptor,
+    settings: Map<String, Value>,
+    source: MediaProviderSource,
+    missing_fields: Vec<String>,
+    reminder: Option<&Map<String, Value>>,
+) -> MediaProviderEntry {
+    let has_api_key = resolve_api_key(app, &Value::Object(settings.clone()))
+        .ok()
+        .flatten()
+        .is_some_and(|secret| !secret.expose().is_empty());
+    let filtered = settings
+        .iter()
+        .filter(|(key, _)| !is_secret_key(key))
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect::<Map<String, Value>>();
+    let mut missing_fields = missing_fields;
+    if descriptor.requires_secret
+        && !has_api_key
+        && !missing_fields.iter().any(|field| field == "apiKey")
+    {
+        missing_fields.push("apiKey".to_owned());
+    }
+    MediaProviderEntry {
+        available_models: descriptor
+            .models
+            .iter()
+            .map(|model| model.id.clone())
+            .collect(),
+        cost_reminder: reminder_from(reminder),
+        descriptor,
+        settings: filtered,
+        has_api_key,
+        source,
+        missing_fields,
+    }
+}
+
+fn unavailable_media_descriptor(provider_id: &str) -> ProviderDescriptor {
+    let mut descriptor = ProviderDescriptor::new(provider_id, provider_id, "0.0.0");
+    descriptor.requires_secret = false;
+    descriptor
+}
+
 fn configured_text_providers(settings: &Map<String, Value>) -> Vec<Value> {
     if let Some(values) = settings
         .get("settings")
@@ -732,7 +1012,9 @@ fn configured_text_providers(settings: &Map<String, Value>) -> Vec<Value> {
         .unwrap_or_default()
 }
 
-fn media_provider_map(settings: &Map<String, Value>) -> BTreeMap<String, Map<String, Value>> {
+pub(crate) fn media_provider_map(
+    settings: &Map<String, Value>,
+) -> BTreeMap<String, Map<String, Value>> {
     let nested = settings
         .get("settings")
         .and_then(|settings| settings.get("mediaProviderConfigs"))
@@ -756,7 +1038,8 @@ fn media_provider_map(settings: &Map<String, Value>) -> BTreeMap<String, Map<Str
         .unwrap_or_default()
 }
 
-fn prepare_media_provider_write<'a>(
+async fn prepare_media_provider_write<'a>(
+    app: &AppHandle,
     store: &workspace::SettingsStore,
     change: &'a MediaProviderChange,
 ) -> Result<Option<(Vec<&'a str>, Value, Option<PendingCredentialOp>)>, AppError> {
@@ -769,8 +1052,13 @@ fn prepare_media_provider_write<'a>(
             if provider.trim().is_empty() {
                 return Err(provider_error("providers.invalid_config"));
             }
-            let snapshot = store.snapshot();
-            let mut existing = media_provider_map(&snapshot)
+            let snapshot = app.media_snapshot().await?;
+            let Some(descriptor) = snapshot.descriptor(provider) else {
+                return Err(provider_error("providers.invalid_config"));
+            };
+            validate_provider_settings(&descriptor.rules, settings)?;
+            let snapshot_values = store.snapshot();
+            let mut existing = media_provider_map(&snapshot_values)
                 .get(provider)
                 .cloned()
                 .unwrap_or_default();
@@ -815,6 +1103,11 @@ fn prepare_media_provider_write<'a>(
                     }
                 }
             }
+            for rule in &descriptor.rules {
+                if let Some(field) = rule.get("field").and_then(Value::as_str) {
+                    existing.remove(field);
+                }
+            }
             for (key, value) in settings {
                 if !is_secret_key(key) && key != "apiKeyRef" {
                     existing.insert(key.clone(), value.clone());
@@ -851,7 +1144,9 @@ fn prepare_media_provider_write<'a>(
             }),
             None,
         ),
-        MediaProviderChange::RemoveLegacy { .. } => return Ok(None),
+        MediaProviderChange::SelectPlugin { .. } | MediaProviderChange::RemoveLegacy { .. } => {
+            return Ok(None);
+        }
     };
     Ok(Some(write))
 }
@@ -989,7 +1284,7 @@ pub(crate) fn hydrate_text_provider_values(
             }
             Ok(None) => {}
             Err(error) => logging::warn!(
-                error.code = %error.code(),
+                error.code = %error.code().as_str(),
                 error.id = %error.id(),
                 "app.provider_credential_unavailable"
             ),
@@ -1169,5 +1464,411 @@ mod tests {
         assert!(!valid_provider_id("-openai"));
         assert!(!valid_provider_id("open ai"));
         assert!(!valid_provider_id("open/ai"));
+    }
+
+    #[test]
+    fn configure_settings_are_validated_against_the_provider_rules() {
+        let rules = vec![
+            serde_json::json!({ "field": "region", "type": "select", "label": "Region",
+                "options": [{ "value": "global", "label": "Global" }] }),
+            serde_json::json!({ "field": "retries", "type": "number", "label": "Retries",
+                "minimum": 0.0, "maximum": 5.0 }),
+            serde_json::json!({ "field": "name", "type": "input", "label": "Name" }),
+            serde_json::json!({ "field": "enabled", "type": "boolean", "label": "Enabled" }),
+        ];
+        let mut settings = Map::new();
+        settings.insert("region".into(), Value::String("global".into()));
+        settings.insert("retries".into(), Value::from(2));
+        settings.insert("name".into(), Value::String("openflow".into()));
+        settings.insert("enabled".into(), Value::Bool(true));
+        crate::adapters::media_provider_plugin::validate_provider_settings(&rules, &settings)
+            .expect("valid settings");
+        settings.insert("source".into(), Value::String("builtin".into()));
+        assert!(
+            crate::adapters::media_provider_plugin::validate_provider_settings(&rules, &settings)
+                .is_err()
+        );
+        settings.remove("source");
+        settings.insert("apiKey".into(), Value::String("sk-plaintext".into()));
+        assert!(
+            crate::adapters::media_provider_plugin::validate_provider_settings(&rules, &settings)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn builtin_provider_rules_validate_loosely() {
+        let rules = vec![serde_json::json!({
+            "type": "input",
+            "field": "baseUrl",
+            "titleKey": "providers.rules.volcengine.baseUrl",
+            "value": "https://example.com",
+        })];
+        let mut settings = Map::new();
+        settings.insert(
+            "baseUrl".into(),
+            Value::String("https://example.com".into()),
+        );
+        crate::adapters::media_provider_plugin::validate_provider_settings(&rules, &settings)
+            .expect("builtin settings");
+        settings.insert("unknown".into(), Value::Bool(true));
+        assert!(
+            crate::adapters::media_provider_plugin::validate_provider_settings(&rules, &settings)
+                .is_err()
+        );
+    }
+}
+
+#[cfg(all(test, feature = "test-support"))]
+mod app_tests {
+    use std::sync::Arc;
+
+    use serde_json::{Map, Value, json};
+
+    use crate::test_support::{ScriptedMediaProvider, TestAppHarness};
+    use crate::{MediaProviderChange, MediaProviderSource, ProviderDescriptor, SettingsPatch};
+
+    fn scripted_descriptor() -> ProviderDescriptor {
+        let mut descriptor = ProviderDescriptor::new("scripted-media", "Scripted Media", "1.0.0");
+        descriptor.rules = vec![json!({
+            "field": "baseUrl",
+            "type": "input",
+            "label": "Base URL"
+        })];
+        descriptor
+    }
+
+    async fn harness_with_media_provider() -> TestAppHarness {
+        let harness = TestAppHarness::start().await.expect("harness");
+        harness.install_media_provider(Arc::new(ScriptedMediaProvider::new(scripted_descriptor())));
+        harness
+    }
+
+    fn configure_change(
+        settings: Map<String, Value>,
+        api_key: Option<String>,
+    ) -> MediaProviderChange {
+        MediaProviderChange::Configure {
+            provider: "scripted-media".to_owned(),
+            settings,
+            api_key,
+        }
+    }
+
+    #[tokio::test]
+    async fn configure_rejects_non_rule_fields_and_keeps_the_secret_out_of_settings() {
+        let harness = harness_with_media_provider().await;
+        let handle = harness.handle();
+        let media = handle.media_provider_settings().await.expect("settings");
+        let revision = media.revision().clone();
+        let mut unknown = Map::new();
+        unknown.insert("unknown".to_owned(), json!(true));
+        let error = handle
+            .apply_media_provider_settings(revision.clone(), configure_change(unknown, None))
+            .await
+            .expect_err("unknown field");
+        assert_eq!(error.code().as_str(), "providers.invalid_config");
+        let mut plaintext = Map::new();
+        plaintext.insert("apiKey".to_owned(), json!("sk-plaintext"));
+        let error = handle
+            .apply_media_provider_settings(revision.clone(), configure_change(plaintext, None))
+            .await
+            .expect_err("plaintext secret");
+        assert_eq!(error.code().as_str(), "providers.invalid_config");
+        let mut valid = Map::new();
+        valid.insert("baseUrl".to_owned(), json!("https://media.example.com"));
+        let applied = handle
+            .apply_media_provider_settings(
+                revision,
+                configure_change(valid, Some("sk-test-secret".to_owned())),
+            )
+            .await
+            .expect("configure");
+        let entry = applied
+            .providers()
+            .iter()
+            .find(|entry| entry.descriptor().id == "scripted-media")
+            .expect("configured provider");
+        assert!(entry.is_ready());
+        assert!(entry.has_api_key());
+        assert_eq!(
+            entry.settings().get("baseUrl").and_then(Value::as_str),
+            Some("https://media.example.com")
+        );
+        assert!(entry.settings().get("apiKey").is_none());
+        assert!(
+            entry
+                .settings()
+                .values()
+                .all(|value| value.as_str() != Some("sk-test-secret"))
+        );
+        let stored = std::fs::read_to_string(handle.storage_paths().data().join("settings.json"))
+            .expect("settings file");
+        assert!(!stored.contains("sk-test-secret"));
+        assert!(stored.contains("apiKeyRef"));
+        assert_eq!(
+            harness.credentials().value("media-provider:scripted-media"),
+            Some("sk-test-secret".to_owned())
+        );
+
+        let current = handle.media_provider_settings().await.expect("settings");
+        let cleared = handle
+            .apply_media_provider_settings(
+                current.revision().clone(),
+                configure_change(Map::new(), Some(String::new())),
+            )
+            .await
+            .expect("clear secret");
+        let entry = cleared
+            .providers()
+            .iter()
+            .find(|entry| entry.descriptor().id == "scripted-media")
+            .expect("configured provider");
+        assert!(!entry.has_api_key());
+        assert!(!entry.is_ready());
+        assert!(entry.missing_fields().iter().any(|field| field == "apiKey"));
+        assert!(
+            harness
+                .credentials()
+                .value("media-provider:scripted-media")
+                .is_none()
+        );
+        let cleared = std::fs::read_to_string(handle.storage_paths().data().join("settings.json"))
+            .expect("settings file");
+        assert!(!cleared.contains("sk-test-secret"));
+    }
+
+    #[tokio::test]
+    async fn clearing_an_optional_rule_removes_it_from_stored_settings() {
+        let harness = harness_with_media_provider().await;
+        let handle = harness.handle();
+        let media = handle.media_provider_settings().await.expect("settings");
+        let mut rule_values = Map::new();
+        rule_values.insert("baseUrl".to_owned(), json!("https://media.example.com"));
+        handle
+            .apply_media_provider_settings(
+                media.revision().clone(),
+                configure_change(rule_values, Some("sk-keep".to_owned())),
+            )
+            .await
+            .expect("configure");
+        let current = handle.media_provider_settings().await.expect("settings");
+        let cleared = handle
+            .apply_media_provider_settings(
+                current.revision().clone(),
+                configure_change(Map::new(), None),
+            )
+            .await
+            .expect("clear optional rule");
+        let entry = cleared
+            .providers()
+            .iter()
+            .find(|entry| entry.descriptor().id == "scripted-media")
+            .expect("configured provider");
+        assert!(entry.settings().get("baseUrl").is_none());
+        assert!(entry.has_api_key());
+    }
+
+    #[tokio::test]
+    async fn configure_restores_the_previous_key_when_the_settings_write_conflicts() {
+        let harness = harness_with_media_provider().await;
+        let handle = harness.handle();
+        let media = handle.media_provider_settings().await.expect("settings");
+        let mut rule_values = Map::new();
+        rule_values.insert("baseUrl".to_owned(), json!("https://media.example.com"));
+        handle
+            .apply_media_provider_settings(
+                media.revision().clone(),
+                configure_change(rule_values.clone(), Some("sk-first".to_owned())),
+            )
+            .await
+            .expect("first configure");
+        let current = handle.media_provider_settings().await.expect("settings");
+        let settings = handle.settings().await.expect("settings");
+        handle
+            .update_settings(
+                settings.revision().clone(),
+                SettingsPatch::new(Map::new()).with_value("rollbackProbe", json!(true)),
+            )
+            .await
+            .expect("settings write");
+        let error = handle
+            .apply_media_provider_settings(
+                current.revision().clone(),
+                configure_change(rule_values, Some("sk-second".to_owned())),
+            )
+            .await
+            .expect_err("stale revision");
+        assert_eq!(error.code().as_str(), "app.conflict");
+        assert_eq!(
+            harness.credentials().value("media-provider:scripted-media"),
+            Some("sk-first".to_owned())
+        );
+        let stored = std::fs::read_to_string(handle.storage_paths().data().join("settings.json"))
+            .expect("settings file");
+        assert!(!stored.contains("sk-second"));
+    }
+
+    #[tokio::test]
+    async fn clearing_a_configured_provider_deletes_its_stored_key() {
+        let harness = harness_with_media_provider().await;
+        let handle = harness.handle();
+        let media = handle.media_provider_settings().await.expect("settings");
+        let mut rule_values = Map::new();
+        rule_values.insert("baseUrl".to_owned(), json!("https://media.example.com"));
+        handle
+            .apply_media_provider_settings(
+                media.revision().clone(),
+                configure_change(rule_values, Some("sk-clear".to_owned())),
+            )
+            .await
+            .expect("configure");
+        assert_eq!(
+            harness.credentials().value("media-provider:scripted-media"),
+            Some("sk-clear".to_owned())
+        );
+        let current = handle.media_provider_settings().await.expect("settings");
+        let cleared = handle
+            .apply_media_provider_settings(
+                current.revision().clone(),
+                MediaProviderChange::Clear {
+                    provider: "scripted-media".to_owned(),
+                },
+            )
+            .await
+            .expect("clear");
+        let entry = cleared
+            .providers()
+            .iter()
+            .find(|entry| entry.descriptor().id == "scripted-media")
+            .expect("test provider remains registered");
+        assert!(!entry.has_api_key());
+        assert!(
+            harness
+                .credentials()
+                .value("media-provider:scripted-media")
+                .is_none()
+        );
+        let stored = std::fs::read_to_string(handle.storage_paths().data().join("settings.json"))
+            .expect("settings file");
+        assert!(!stored.contains("sk-clear"));
+        assert!(!stored.contains("scripted-media"));
+    }
+
+    #[tokio::test]
+    async fn selecting_an_unknown_plugin_source_is_rejected() {
+        let harness = TestAppHarness::start().await.expect("harness");
+        let handle = harness.handle();
+        let media = handle.media_provider_settings().await.expect("settings");
+        let error = handle
+            .apply_media_provider_settings(
+                media.revision().clone(),
+                MediaProviderChange::SelectPlugin {
+                    provider: "ghost".to_owned(),
+                    plugin: plugins::PluginId::parse("example.ghost").expect("plugin id"),
+                    package_digest: "0".repeat(64),
+                },
+            )
+            .await
+            .expect_err("unknown plugin");
+        assert_eq!(error.code().as_str(), "providers.invalid_config");
+        let after = handle.media_provider_settings().await.expect("settings");
+        assert_eq!(after.revision(), media.revision());
+        assert!(after.providers().is_empty());
+    }
+
+    #[tokio::test]
+    async fn selecting_a_plugin_source_checks_the_contribution_digest_and_revision() {
+        let harness = TestAppHarness::start().await.expect("harness");
+        let installed = harness
+            .install_plugin_fixture("example.media")
+            .await
+            .expect("plugin");
+        let handle = harness.handle();
+        let media = handle.media_provider_settings().await.expect("settings");
+        for (provider, digest) in [
+            ("not-a-contribution".to_owned(), installed.digest().to_hex()),
+            ("example-media".to_owned(), "0".repeat(64)),
+        ] {
+            let error = handle
+                .apply_media_provider_settings(
+                    media.revision().clone(),
+                    MediaProviderChange::SelectPlugin {
+                        provider,
+                        plugin: installed.plugin().clone(),
+                        package_digest: digest,
+                    },
+                )
+                .await
+                .expect_err("invalid contribution or digest");
+            assert_eq!(error.code().as_str(), "providers.invalid_config");
+        }
+        let settings = handle.settings().await.expect("settings");
+        handle
+            .update_settings(
+                settings.revision().clone(),
+                SettingsPatch::new(Map::new()).with_value("selectionProbe", json!(true)),
+            )
+            .await
+            .expect("settings write");
+        let error = handle
+            .apply_media_provider_settings(
+                media.revision().clone(),
+                MediaProviderChange::SelectPlugin {
+                    provider: "example-media".to_owned(),
+                    plugin: installed.plugin().clone(),
+                    package_digest: installed.digest().to_hex(),
+                },
+            )
+            .await
+            .expect_err("stale revision");
+        assert_eq!(error.code().as_str(), "app.conflict");
+    }
+
+    #[tokio::test]
+    async fn a_missing_plugin_source_stays_visible_and_keeps_its_configuration() {
+        let harness = TestAppHarness::start().await.expect("harness");
+        let handle = harness.handle();
+        let settings = handle.settings().await.expect("settings");
+        let patch = SettingsPatch::new(Map::new()).with_path(
+            vec![
+                "settings".to_owned(),
+                "mediaProviderConfigs".to_owned(),
+                "ghost".to_owned(),
+            ],
+            json!({
+                "source": {
+                    "kind": "plugin",
+                    "plugin": "example.ghost",
+                    "provider": "ghost",
+                    "digest": "0".repeat(64),
+                },
+                "region": "global",
+            }),
+        );
+        handle
+            .update_settings(settings.revision().clone(), patch)
+            .await
+            .expect("settings");
+        let media = handle
+            .media_provider_settings()
+            .await
+            .expect("media settings");
+        let entry = media
+            .providers()
+            .iter()
+            .find(|entry| entry.descriptor().id == "ghost")
+            .expect("disabled source entry");
+        match entry.source() {
+            MediaProviderSource::Unavailable { reason } => {
+                assert_eq!(reason.code().as_str(), "providers.source_disabled");
+            }
+            other => panic!("unexpected source: {other:?}"),
+        }
+        assert!(!entry.is_ready());
+        assert_eq!(
+            entry.settings().get("region").and_then(Value::as_str),
+            Some("global")
+        );
     }
 }

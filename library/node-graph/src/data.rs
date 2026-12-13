@@ -327,7 +327,7 @@ impl GraphData {
         true
     }
 
-    pub(crate) fn node(&self, id: &NodeId) -> Option<&GraphNode> {
+    pub fn node(&self, id: &NodeId) -> Option<&GraphNode> {
         self.node_record(id).map(|record| &record.node)
     }
 
@@ -513,11 +513,11 @@ impl GraphData {
         });
     }
 
-    pub(crate) fn node_count(&self) -> usize {
+    pub fn node_count(&self) -> usize {
         self.nodes.len()
     }
 
-    pub(crate) fn edge_count(&self) -> usize {
+    pub fn edge_count(&self) -> usize {
         self.edges.len()
     }
 

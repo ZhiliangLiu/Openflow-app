@@ -10,10 +10,10 @@ use app::playback::{
 };
 use app::test_support::{ScriptedMediaProvider, TestAppHarness};
 use app::{
-    AppError, AppHandle, AssetType, CreativeDefaults, FileRevision, MediaTrashCandidate,
-    MediaTrashRequest, ModelConfig, NewSemanticProject, ProjectLocation, Protocol, ProviderConfig,
-    ProviderDescriptor, ProviderModel, ProviderModelType, Settings, SettingsPatch,
-    TextProviderChange, TrashReason, WorkspacePath,
+    AppError, AppHandle, AssetType, CreativeDefaults, FileRevision, MediaProviderChange,
+    MediaTrashCandidate, MediaTrashRequest, ModelConfig, NewSemanticProject, ProjectLocation,
+    Protocol, ProviderConfig, ProviderDescriptor, ProviderModel, ProviderModelType, Settings,
+    SettingsPatch, TextProviderChange, TrashReason, WorkspacePath,
 };
 use gpui_kit::component::Root;
 use gpui_kit::component::WindowExt;
@@ -27,6 +27,7 @@ use serde_json::{Value, json};
 use theme::{AppTheme, AppearanceMode, PaletteId, ResolvedMode, StyleTheme};
 use ui::assets::{AppAssets, window_icon};
 use ui::bench_fixtures::{snapshot_media_items, snapshot_video_bytes, snapshot_wav};
+use ui::canvas::nodes::semantic::SemanticInspectorTarget;
 use ui::design::gallery::{GalleryPage, GalleryView};
 use ui::design::media::frame::{MediaItem, MediaMetadata, MediaSource};
 use ui::design::media::playback::PlaybackState;
@@ -397,6 +398,8 @@ enum FixtureState {
     ReferenceDocument,
     SemanticLibrary,
     SemanticInspector,
+    SemanticMediaInspector,
+    SemanticSceneInspector,
     SemanticCanvas,
     SemanticGeneration,
     AssistantPanel,
@@ -408,6 +411,7 @@ enum FixtureState {
     CreativeStudioAudioFirst,
     PoseStudioInspector,
     PluginsInstalled,
+    MediaAddProvider,
 }
 
 fn is_plugin_overlay(overlay: SnapshotOverlay) -> bool {
@@ -434,6 +438,8 @@ fn is_semantic_fixture(fixture: FixtureState) -> bool {
         fixture,
         FixtureState::SemanticLibrary
             | FixtureState::SemanticInspector
+            | FixtureState::SemanticMediaInspector
+            | FixtureState::SemanticSceneInspector
             | FixtureState::SemanticCanvas
             | FixtureState::SemanticGeneration
     )
@@ -456,9 +462,12 @@ fn workspace_fixture(fixture: FixtureState) -> Option<SnapshotFixture> {
         | FixtureState::ReferenceDocument
         | FixtureState::SemanticLibrary
         | FixtureState::SemanticInspector
+        | FixtureState::SemanticMediaInspector
+        | FixtureState::SemanticSceneInspector
         | FixtureState::SemanticCanvas
         | FixtureState::SemanticGeneration
-        | FixtureState::PluginsInstalled => None,
+        | FixtureState::PluginsInstalled
+        | FixtureState::MediaAddProvider => None,
     }
 }
 
@@ -554,6 +563,13 @@ const ROUTE_SPECS: &[RouteSpec] = &[
         slug: "settings-media-models",
         aliases: &["settings-mediamodels"],
         fixture: FixtureState::Plain,
+        window_height: None,
+    },
+    RouteSpec {
+        route: Route::Settings(SettingsSection::MediaModels),
+        slug: "settings-media-add-provider",
+        aliases: &[],
+        fixture: FixtureState::MediaAddProvider,
         window_height: None,
     },
     RouteSpec {
@@ -666,7 +682,42 @@ const SEMANTIC_ROUTE_SPECS: &[RouteSpec] = &[
     },
     RouteSpec {
         route: Route::Workspace,
+        slug: "semantic-media-inspector",
+        aliases: &[],
+        fixture: FixtureState::SemanticMediaInspector,
+        window_height: None,
+    },
+    RouteSpec {
+        route: Route::Workspace,
+        slug: "semantic-scene-inspector",
+        aliases: &[],
+        fixture: FixtureState::SemanticSceneInspector,
+        window_height: None,
+    },
+    RouteSpec {
+        route: Route::Workspace,
         slug: "semantic-canvas",
+        aliases: &[],
+        fixture: FixtureState::SemanticCanvas,
+        window_height: None,
+    },
+    RouteSpec {
+        route: Route::Workspace,
+        slug: "semantic-canvas-200",
+        aliases: &[],
+        fixture: FixtureState::SemanticCanvas,
+        window_height: None,
+    },
+    RouteSpec {
+        route: Route::Workspace,
+        slug: "semantic-canvas-50",
+        aliases: &[],
+        fixture: FixtureState::SemanticCanvas,
+        window_height: None,
+    },
+    RouteSpec {
+        route: Route::Workspace,
+        slug: "semantic-canvas-25",
         aliases: &[],
         fixture: FixtureState::SemanticCanvas,
         window_height: None,
@@ -1309,14 +1360,41 @@ fn sample_media_descriptor() -> ProviderDescriptor {
         ProviderModel::new("snapshot-image", "Snapshot Image", ProviderModelType::Image),
         ProviderModel::new("snapshot-video", "Snapshot Video", ProviderModelType::Video),
     ];
-    descriptor.rules = vec![json!({
-        "field": "baseUrl",
-        "titleKey": "models.text.base_url",
-        "type": "input",
-        "value": "https://media.example.invalid/v1"
-    })];
+    descriptor.rules = vec![
+        json!({
+            "field": "baseUrl",
+            "label": "Endpoint",
+            "type": "input",
+            "required": true,
+            "value": "https://media.example.invalid/v1"
+        }),
+        json!({
+            "field": "steps",
+            "label": "Steps",
+            "type": "number",
+            "value": 30,
+            "minimum": 1,
+            "maximum": 60
+        }),
+        json!({
+            "field": "stream",
+            "label": "Stream results",
+            "type": "boolean",
+            "value": true
+        }),
+        json!({
+            "field": "region",
+            "label": "Region",
+            "type": "select",
+            "value": "global",
+            "options": [
+                { "value": "global", "label": "Global" },
+                { "value": "eu", "label": "Europe" }
+            ]
+        }),
+    ];
     descriptor.supports_price = true;
-    descriptor.supports_balance = true;
+    descriptor.supports_balance = false;
     descriptor
 }
 
@@ -1355,6 +1433,90 @@ async fn pin_sample_project_timestamps(handle: &AppHandle) -> Result<(), AppErro
             ),
         )
         .await?;
+    Ok(())
+}
+
+fn media_fixture_selected(options: &SnapshotOptions) -> bool {
+    options.routes.iter().any(|route| {
+        route.slug == "settings-media-models" || route.fixture == FixtureState::MediaAddProvider
+    }) || options.overlays.iter().any(|overlay| {
+        matches!(
+            overlay,
+            SnapshotOverlay::SettingsMediaConfigure | SnapshotOverlay::SettingsMediaCostReminder
+        )
+    })
+}
+
+async fn seed_sample_media_settings(handle: &AppHandle) -> Result<(), String> {
+    let settings = handle
+        .media_provider_settings()
+        .await
+        .map_err(|error| format!("media provider settings unavailable: {error:?}"))?;
+    let sample_values = json!({
+        "baseUrl": "https://media.example.invalid/v1",
+        "steps": 30,
+        "stream": true,
+        "region": "global"
+    });
+    let Some(sample_values) = sample_values.as_object().cloned() else {
+        return Err("invalid sample media settings".to_owned());
+    };
+    handle
+        .apply_media_provider_settings(
+            settings.revision().clone(),
+            MediaProviderChange::Configure {
+                provider: "snapshot-media".to_owned(),
+                settings: sample_values,
+                api_key: Some("snapshot-key".to_owned()),
+            },
+        )
+        .await
+        .map_err(|error| format!("failed to configure the sample media provider: {error:?}"))?;
+    Ok(())
+}
+
+fn media_plugin_source_selected(options: &SnapshotOptions) -> bool {
+    options.routes.iter().any(|route| {
+        route.slug == "settings-media-models" || route.fixture == FixtureState::MediaAddProvider
+    })
+}
+
+async fn seed_sample_plugin_media_source(
+    harness: &TestAppHarness,
+    handle: &AppHandle,
+) -> Result<(), String> {
+    let installed = harness
+        .install_plugin_fixture("example.media-provider-v11")
+        .await
+        .map_err(|error| format!("failed to install example.media-provider-v11: {error:?}"))?;
+    let settings = handle
+        .media_provider_settings()
+        .await
+        .map_err(|error| format!("media provider settings unavailable: {error:?}"))?;
+    let choices = handle
+        .plugin_media_provider_choices()
+        .await
+        .map_err(|error| format!("plugin media provider choices unavailable: {error:?}"))?;
+    let Some(choice) = choices
+        .iter()
+        .find(|choice| choice.plugin() == installed.plugin())
+    else {
+        return Err(format!(
+            "{} exposes no selectable media provider; its catalog provider id must match its contribution id",
+            installed.plugin().as_str()
+        ));
+    };
+    handle
+        .apply_media_provider_settings(
+            settings.revision().clone(),
+            MediaProviderChange::SelectPlugin {
+                provider: choice.provider_id().to_owned(),
+                plugin: choice.plugin().clone(),
+                package_digest: installed.digest().to_hex(),
+            },
+        )
+        .await
+        .map_err(|error| format!("failed to select the example media provider: {error:?}"))?;
     Ok(())
 }
 
@@ -1826,6 +1988,38 @@ fn open_snapshot_canvas(
     }
 }
 
+fn semantic_canvas_zoom(slug: &str) -> Option<f32> {
+    match slug {
+        "semantic-canvas-200" => Some(2.0),
+        "semantic-canvas-50" => Some(0.5),
+        "semantic-canvas-25" => Some(0.25),
+        _ => None,
+    }
+}
+
+fn set_snapshot_canvas_zoom(
+    window_handle: AnyWindowHandle,
+    shell: &Entity<AppShell>,
+    zoom: f32,
+    cx: &mut HeadlessAppContext,
+) {
+    let result = cx.update_window(window_handle, |_, _, cx| {
+        shell.update(cx, |shell, cx| {
+            let Some(workspace) = shell.workspace().cloned() else {
+                return;
+            };
+            workspace.update(cx, |workspace, cx| {
+                if let Some(panel) = workspace.semantic_canvas_panel().cloned() {
+                    panel.update(cx, |panel, cx| panel.snapshot_set_zoom(zoom, cx));
+                }
+            });
+        });
+    });
+    if let Err(error) = result {
+        eprintln!("failed to set the snapshot canvas zoom: {error}");
+    }
+}
+
 fn resync_snapshot_state(shell: &Entity<AppShell>, cx: &mut HeadlessAppContext) {
     cx.update(|cx| {
         shell.update(cx, |shell, cx| shell.snapshot_resync(cx));
@@ -2034,6 +2228,31 @@ fn capture_route_inner(
                             workspace.open_inspector("linxiao", window, cx);
                         });
                     }
+                    FixtureState::SemanticMediaInspector => {
+                        workspace.update(cx, |workspace, cx| {
+                            workspace.open_inspector_target(
+                                SemanticInspectorTarget::Media {
+                                    node: "snapshot-media".to_owned(),
+                                    title: "linxiao-portrait.png".to_owned(),
+                                    path: "media/imports/linxiao-portrait.png".to_owned(),
+                                },
+                                window,
+                                cx,
+                            );
+                        });
+                    }
+                    FixtureState::SemanticSceneInspector => {
+                        workspace.update(cx, |workspace, cx| {
+                            workspace.open_inspector_target(
+                                SemanticInspectorTarget::Scene {
+                                    title: "雨夜客栈".to_owned(),
+                                    src: "scenes/inn/scene.json".to_owned(),
+                                },
+                                window,
+                                cx,
+                            );
+                        });
+                    }
                     FixtureState::SemanticGeneration => {
                         workspace.update(cx, |workspace, cx| {
                             workspace.open_inspector("shot01", window, cx);
@@ -2064,13 +2283,38 @@ fn capture_route_inner(
                     | FixtureState::CreativeStudioLightbox
                     | FixtureState::CreativeStudioMatrixShoot
                     | FixtureState::CreativeStudioAudioFirst
-                    | FixtureState::PoseStudioInspector => {}
+                    | FixtureState::PoseStudioInspector
+                    | FixtureState::MediaAddProvider => {}
                 }
             });
         })
         .map_err(|error| format!("failed to open semantic panel: {error}"))?;
         settle(cx, ROUTE_SETTLE_DELAY);
         pump_frames(window_handle, POST_SETTLE_FRAMES, Some(POINTER_AWAY), cx)?;
+    }
+    if let Some(zoom) = semantic_canvas_zoom(slug) {
+        set_snapshot_canvas_zoom(window_handle, shell, zoom, cx);
+        settle(cx, ROUTE_SETTLE_DELAY);
+        pump_frames(window_handle, POST_SETTLE_FRAMES, Some(POINTER_AWAY), cx)?;
+    }
+    if spec.fixture == FixtureState::MediaAddProvider {
+        let opened = cx.update_window(window_handle, |_, window, cx| {
+            shell.update(cx, |shell, cx| {
+                shell.snapshot_open_media_add_provider(window, cx)
+            })
+        });
+        opened
+            .map_err(|error| format!("window unavailable for {slug}: {error}"))?
+            .map_err(|error| format!("failed to open the media add-provider dialog: {error}"))?;
+        for _ in 0..300 {
+            let ready = cx.update(|cx| shell.read(cx).snapshot_media_add_provider_ready(cx));
+            if ready {
+                break;
+            }
+            settle(cx, Duration::from_millis(10));
+            pump_frames(window_handle, 1, Some(POINTER_AWAY), cx)?;
+        }
+        settle(cx, ROUTE_SETTLE_DELAY);
     }
     if spec.slug == "settings-plugin-example" {
         let opened = cx.update_window(window_handle, |_, window, cx| {
@@ -3095,6 +3339,16 @@ fn run_snapshot(options: SnapshotOptions) -> Result<(), String> {
             .block_on(harness.install_plugin_fixture("example.captions"))
             .map_err(|error| format!("failed to install example.captions: {error:?}"))?;
         plugin_install_path = Some(installed_package_path(&harness, &captions));
+    }
+    if media_fixture_selected(&options) {
+        runtime
+            .block_on(seed_sample_media_settings(&handle))
+            .map_err(|error| format!("failed to seed sample media settings: {error}"))?;
+    }
+    if media_plugin_source_selected(&options) {
+        runtime
+            .block_on(seed_sample_plugin_media_source(&harness, &handle))
+            .map_err(|error| format!("failed to seed the sample plugin media source: {error}"))?;
     }
     let project_directory = harness.data_directory().join(SAMPLE_PROJECT_DIRECTORY);
     std::fs::create_dir_all(&project_directory).map_err(|error| {

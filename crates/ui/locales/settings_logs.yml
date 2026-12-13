@@ -107,3 +107,9 @@ logs.export.done:
 logs.export.reveal:
   en: 'Show in Finder'
   zh-CN: '在访达中显示'
+logs.canvas_perf.title:
+  en: 'Detailed canvas performance logs'
+  zh-CN: '详细画布性能日志'
+logs.canvas_perf.hint:
+  en: 'Record per-frame canvas timing, card layout tiers, thumbnail loads and hit-test detail at Debug/Trace. Gesture summaries, canvas open and save timings and slow-frame or slow-operation warnings are always recorded.'
+  zh-CN: '在调试/跟踪级别记录逐帧画布耗时、卡片布局档位、缩略图加载与命中测试明细。手势摘要、画布打开与保存耗时以及慢帧或慢操作警告始终记录。'

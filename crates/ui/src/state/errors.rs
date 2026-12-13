@@ -243,6 +243,7 @@ const CLASSIFIED_CODES: &[(&str, ErrorClass)] = &[
     ("providers.request_too_large", ErrorClass::Program),
     ("providers.result_unknown", ErrorClass::Program),
     ("providers.unsupported", ErrorClass::Program),
+    ("providers.source_disabled", ErrorClass::Program),
     ("workspace.cancelled", ErrorClass::Program),
     ("workspace.file_too_large", ErrorClass::Program),
     ("workspace.invalid_path", ErrorClass::Program),

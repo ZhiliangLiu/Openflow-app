@@ -526,6 +526,7 @@ pub enum GraphEvent {
     SelectionChanged(Selection),
     ViewportPreview(Viewport),
     ViewportChanged(Viewport),
+    NodeClicked(NodeId),
     NodeActivated(NodeId),
     EdgeActivated(EdgeId),
     NodeHovered(Option<NodeId>),

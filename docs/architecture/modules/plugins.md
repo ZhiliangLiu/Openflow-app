@@ -8,10 +8,10 @@ The plugin kernel loads plugins as **WebAssembly components** through Wasmtime a
 
 - **Packages and manifests**: validate `.ofplugin` archives, parse `plugin.toml`, apply SemVer upgrade rules, validate permissions, contributions, config fields and localization, and produce an `InspectedPackage` for install confirmation.
 - **Host and generations**: compile components, keep one actor and one `Store` per active generation, cache compiled components by package digest, and enforce deadlines, fuel, memory, queue and store limits.
-- **WIT interfaces**: the `interactive-plugin`, `media-provider-plugin` and `browser-plugin` worlds; host imports for configuration, node input and status, and HTTP; guest exports for lifecycle, settings, node actions and media providers.
-- **Capability scopes**: issue opaque `NodeLease` and `MediaHandle` tokens bound to plugin digest, generation and project epoch, resolve them on host calls, and revoke them with the generation.
+- **WIT interfaces**: the `interactive-plugin`, `media-provider-plugin` and `browser-plugin` worlds in `openflow:plugin@1.0.0`, plus the media-only `openflow:plugin@1.1.0` world; host imports for configuration, node input and status, HTTP and host media; guest exports for lifecycle, settings, node actions and media providers.
+- **Capability scopes**: issue opaque `NodeLease`, `MediaHandle` and leased-media tokens bound to plugin digest, generation and project epoch, resolve them on host calls, and revoke them with the generation.
 - **Declarative UI**: parse and bound the guest's JSON settings tree, validate interaction events against the rendered revision, and resolve package localization dictionaries.
-- **Media provider ABI**: typed catalog, generate, resume, cancel, price and balance calls through `ProviderHandle`. Provider registration, settings, credentials and recovery belong to `app` and `providers`.
+- **Media provider ABI**: typed catalog, generate, resume, cancel, price and balance calls through `ProviderHandle`, with reference leases, staged results, bound-auth evidence and per-purpose deadlines. Provider registration, settings, credentials and recovery belong to `app` and `providers`.
 
 ## master reference
 
@@ -49,8 +49,8 @@ Internal: `types`, `logging`. Third-party:
 
 | Purpose | Choice | Notes |
 |---|---|---|
-| Wasm runtime | `wasmtime` 48.0.11, component model | `default-features = false` with `async`, `component-model`, `cranelift`, `runtime`, `std`; fuel, epoch interruption, memory and stack limits |
-| Host bindings | `wasmtime::component::bindgen!` | one invocation per world, `path = "wit"`; the plugin SDK uses `wit-bindgen` 0.57.1 |
+| Wasm runtime | `wasmtime` 51.0.1, component model | `default-features = false` with `async`, `component-model`, `cranelift`, `runtime`, `std`; fuel, epoch interruption, memory and stack limits |
+| Host bindings | `wasmtime::component::bindgen!` | one invocation per world; `path = "wit"` for the 1.0.0 worlds and `path = "wit/v1_1"` for the 1.1.0 media world |
 | Serialization | `serde`, `serde_json`, `toml` | manifest, registry and configuration JSON, localization dictionaries |
 | Version | `semver` 1.0.28 | upgrade precedence |
 | Verification | `sha2` 0.11.3 | package digest |
@@ -59,19 +59,22 @@ Internal: `types`, `logging`. Third-party:
 | Path normalization | `unicode-normalization` | case-folded and NFC collision checks |
 | Tokens | `uuid` | random capability tokens |
 | Async | `tokio`, `futures` | actor tasks, timers, channels, boxed futures |
-| Test fixtures | `wat` 1.264.0, `wit-component` 0.254.2, `wit-parser` 0.254.2, `zip`, `flate2`, `tempfile` | development and `test-support` only; versions match the parser inside Wasmtime 48.0.11 |
+| Test fixtures | `wat` 1.264.0, `wit-component` 0.264.0, `wit-parser` 0.264.0, `zip`, `flate2`, `tempfile` | development and `test-support` only; versions match the WIT line inside Wasmtime 51.0.1 |
 
 ## Design
 
 ### Plugin worlds
 
-Three WIT worlds are defined in [`crates/plugins/wit/plugin.wit`](../../../crates/plugins/wit/plugin.wit), package `openflow:plugin@1.0.0`. The manifest's `world` field selects one; every export declared by that world is mandatory.
+Three WIT worlds are defined in [`crates/plugins/wit/plugin.wit`](../../../crates/plugins/wit/plugin.wit), package `openflow:plugin@1.0.0`. A media-only package may instead target [`crates/plugins/wit/v1_1/plugin.wit`](../../../crates/plugins/wit/v1_1/plugin.wit), package `openflow:plugin@1.1.0`. The manifest's `world` field selects one; every export declared by that world is mandatory. `supports_wit_version` accepts `1.0.0` for every world and `1.1.0` only for `media-provider-plugin`; `parse_manifest` returns `plugins.incompatible_version` otherwise.
 
 | World (`world` value) | Imports (provided by the host) | Exports (implemented by the plugin) | Activation |
 |---|---|---|---|
 | `interactive-plugin` | `host-core`, `host-node`, `host-http` | `guest-lifecycle`, `guest-ui`, `guest-node-actions` | `load` instantiates and calls `activate` |
-| `media-provider-plugin` | `host-core`, `host-http` | `guest-lifecycle`, `guest-media-provider` | `load` instantiates and calls `activate` |
+| `media-provider-plugin` (1.0.0) | `host-core`, `host-http` | `guest-lifecycle`, `guest-media-provider` | `load` instantiates and calls `activate` |
+| `media-provider-plugin` (1.1.0) | `host-core`, `host-http`, `host-media` | `guest-lifecycle`, `guest-media-provider` | `load` instantiates and calls `activate` through the 1.1.0 linker |
 | `browser-plugin` | `interactive-plugin` imports plus `host-browser` | the `interactive-plugin` exports | not activatable: `inspect` accepts the package and reports `abi_checked = false`; `load` returns `plugins.capability_unavailable` |
+
+The two media versions have separate bindgens and linkers (`media_abi` and `media_abi_v1_1`). `inspect` and `load` select the linker from `manifest.wit_version()`, and a component built for the other version fails ABI validation with `plugins.incompatible_version`. The six provider command handlers call one `MediaGuest` wrapper (`V1_0` or `V1_1`) that converts the version-neutral kernel request types into the generated guest types, so the command path is otherwise shared.
 
 - Every world also imports the type-only `types` interface, because `use types.{...}` elaborates it into the world's import list. The host provides the empty generated `types::Host` implementation in addition to the functional host traits.
 - World bindings expose each exported interface through its own getter, for example `bindings.openflow_plugin_guest_ui().call_render_settings(&mut store)`. Host import methods return `wasmtime::Result<Result<T, Failure>>`: `Ok(Err(..))` delivers a WIT failure, `Err(..)` traps.
@@ -83,7 +86,7 @@ Three WIT worlds are defined in [`crates/plugins/wit/plugin.wit`](../../../crate
 
 1. `PluginHost::inspect` parses the ZIP and manifest, validates localization, compiles the component, and pre-instantiates the linker for `interactive-plugin` or `media-provider-plugin` to verify imports and exports. It returns the manifest, SHA-256 digest, archive and unpacked byte counts, entry count and `abi_checked`. The browser world type-checks as a component but has no ABI check.
 2. `PluginHost::load` verifies the package again, compiles or reuses the cached component, acquires a live-store permit, allocates a `PluginGeneration`, creates the `PluginScope`, instantiates the component and calls `activate` within the activation budget. Only after activation succeeds does it publish the handle and generation.
-3. Each typed `PluginHandle` call selects a `CallPurpose`; the handle creates the `CallContext` with the general timeout, then sends it through a bounded command channel to the generation's actor. The actor re-checks the deadline before entering the store, resets fuel, sets the epoch deadline and races the guest call against cancellation and the deadline. Calls on one generation are serialized; generations share the engine and compiled components but not stores, scopes or grants.
+3. Each typed `PluginHandle` call selects a `CallPurpose`; the handle creates the `CallContext` with the purpose's deadline (the general timeout, or the provider deadline for `bind`, `generate`, `resume`, `cancel`, `price` and `balance`), then sends it through a bounded command channel to the generation's actor. Provider handles attach their `ProviderAuth` and `ProviderDispatch` to the context. The actor re-checks the deadline before entering the store, resets fuel, sets the epoch deadline and races the guest call against cancellation and the deadline. Calls on one generation are serialized; generations share the engine and compiled components but not stores, scopes or grants. Media provider stores use the media fuel and memory budgets; interactive and browser stores keep the general ones.
 4. `PluginHost::unload_generation` closes admission, sets `Draining`, cancels the generation token, waits for the actor to call `deactivate` within the deactivation budget, aborts the actor if it overruns, records `Disabled` (or keeps `Faulted`), removes the generation and revokes every scope token. `unload` applies the same sequence to every generation of one plugin.
 5. A guest trap, timeout or cancellation during a call marks that generation `Faulted`, drains its queue with `plugins.cancelled`, and stops its actor. Other generations and the host remain usable. No call is replayed automatically.
 
@@ -102,8 +105,9 @@ Three WIT worlds are defined in [`crates/plugins/wit/plugin.wit`](../../../crate
 `PluginScope` issues capability tokens after `app` has validated a live target. Guests only ever hold token strings; paths, URLs and project identities never leave the host. Packages are untrusted input: archive paths are validated before any read, no package path is used for a host write, and the kernel stores no credentials or secrets.
 
 - `NodeBinding` carries project ID, epoch, read revision, canvas path, canvas revision, canvas snapshot version, symbol, node revision, media type and optional action ID. `PluginScope::issue_node` returns a `NodeLease`; the runtime resolves it before calling `HostServices`, and `app` then re-checks the live project epoch, read revision, symbol revision, media type and grants, plus the owning canvas for status updates.
-- `MediaBinding` carries a media ID and media type. `read_node_input` issues a `MediaHandle` for each reference before handing the input to the guest; provider requests use the same handles.
-- Tokens are random UUID strings. Node leases expire after 600 seconds, media handles after 1800 seconds, and a scope holds at most 4096 live entries; exceeding the cap returns `plugins.resource_limit`. Resolving an expired, revoked, cross-project or wrong-generation token returns `plugins.stale_handle`. `revoke_all` runs when the generation unloads.
+- `MediaBinding` carries a media ID and media type. `read_node_input` issues a `MediaHandle` for each reference before handing the input to the guest; interactive and browser requests use those handles.
+- `MediaLease` carries verified reference bytes (`Arc<[u8]>`), its MIME type and binding. `ProviderHandle::lease_media` inserts the leases into the scope's leased map and returns a `MediaLeaseGuard` whose `Drop` revokes them; the app holds the guard for the provider call. `host-media.info` and `read`, and `host-http` `body::media`, resolve only the leased map; a handle outside it returns `plugins.permission_denied`. One lease is capped at 100 MiB, the leased total at 512 MiB per plugin generation, and leases expire with the 30 minute media handle TTL.
+- Tokens are random UUID strings. Node leases expire after 600 seconds, media handles and media leases after 1800 seconds, and a scope holds at most 4096 live entries; exceeding the cap returns `plugins.resource_limit`. Resolving an expired, revoked, cross-project or wrong-generation token returns `plugins.stale_handle`. `revoke_all` and a project switch clear the leased map.
 
 ### Lifecycle
 
@@ -123,8 +127,15 @@ Three WIT worlds are defined in [`crates/plugins/wit/plugin.wit`](../../../crate
 
 | Setting | Default | Effect |
 |---|---|---|
-| `max_call_fuel` | 10,000,000 | fuel per call, reset before entering the store |
-| `general_timeout` | 10 s | `PluginHandle` and `ProviderHandle` calls |
+| `max_call_fuel` | 10,000,000 | fuel per interactive or browser call, reset before entering the store |
+| `media_call_fuel` | 1,000,000,000 | fuel per media provider call |
+| `general_timeout` | 10 s | interactive and browser `PluginHandle` calls |
+| `provider_bind_timeout` | 15 s | `ProviderHandle::bind` |
+| `provider_generate_timeout` | 60 s | `ProviderHandle::generate` |
+| `provider_resume_timeout` | 60 s | `ProviderHandle::resume` |
+| `provider_cancel_timeout` | 30 s | `ProviderHandle::cancel` |
+| `provider_price_timeout` | 8 s | `ProviderHandle::price` |
+| `provider_balance_timeout` | 20 s | `ProviderHandle::balance` |
 | `activation_timeout` | 5 s | component instantiation and `activate` |
 | `deactivation_timeout` | 500 ms | `deactivate` and actor stop |
 | `max_queued_calls` | 32 | bounded command channel per generation |
