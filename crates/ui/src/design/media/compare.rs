@@ -4,7 +4,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::base::motion::{Spring, spring};
-use gpui::component::{Size as ControlSize, h_flex, v_flex};
+use gpui::component::{Icon, Sizable as _, Size as ControlSize, h_flex, v_flex};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, Bounds, Context, ElementId, FocusHandle, InteractiveElement as _, IntoElement,
@@ -13,10 +13,11 @@ use gpui::{
     Styled as _, Window, div, px,
 };
 use rust_i18n::t;
-use theme::{AppTheme, Elevation, FocusRingPlacement, TypographyRole};
+use theme::{AppTheme, Elevation, FocusRingPlacement, MediaBackdrop, TypographyRole};
 
 use super::cache::{ImageMetadata, ThumbnailPresentation};
 use super::frame::{MediaFit, MediaFrame, MediaItem};
+use crate::design::icons::{Concept, concept};
 use crate::design::{InlineAlert, StatusTone, typography};
 use crate::format;
 use crate::motion::{self, MotionChannel, MotionDuration, MotionEasing, MotionSpring};
@@ -25,7 +26,6 @@ const DIVIDER_WIDTH: f32 = 2.;
 const DIVIDER_OUTLINE_WIDTH: f32 = 6.;
 const HANDLE_SIZE: f32 = 24.;
 const HANDLE_HIT_SIZE: f32 = 48.;
-const HANDLE_GROWTH: f32 = 6.;
 const BADGE_FADE_RATIO: f32 = 0.18;
 const BADGE_MAX_FRACTION: f32 = 0.4;
 const BADGE_GAP_FRACTION: f32 = 0.06;
@@ -520,6 +520,7 @@ fn plane_element(
     viewport: Option<Bounds<Pixels>>,
     snapshot: CompareSnapshot,
     scale: f32,
+    backdrop: Option<MediaBackdrop>,
 ) -> AnyElement {
     let Some(viewport) = viewport else {
         return div().size_full().into_any_element();
@@ -536,6 +537,7 @@ fn plane_element(
         .asset_type(item.asset_type())
         .fit(MediaFit::Contain)
         .viewer(true)
+        .when_some(backdrop, |frame, backdrop| frame.backdrop(backdrop))
         .when_some(presentation.cloned(), |frame, presentation| {
             frame.presentation(presentation.instant())
         })
@@ -640,6 +642,7 @@ struct SidePane<'a> {
     viewport: Option<Bounds<Pixels>>,
     native: Size<f32>,
     before: bool,
+    backdrop: Option<MediaBackdrop>,
     scale: f32,
 }
 
@@ -652,6 +655,7 @@ pub struct CompareView {
     mode: CompareMode,
     before_presentation: Option<ThumbnailPresentation>,
     after_presentation: Option<ThumbnailPresentation>,
+    backdrop: Option<MediaBackdrop>,
     _on_change: Option<Rc<ChangeHandler>>,
 }
 
@@ -670,12 +674,18 @@ impl CompareView {
             mode: CompareMode::default(),
             before_presentation: None,
             after_presentation: None,
+            backdrop: None,
             _on_change: None,
         }
     }
 
     pub fn mode(mut self, mode: CompareMode) -> Self {
         self.mode = mode;
+        self
+    }
+
+    pub fn backdrop(mut self, backdrop: MediaBackdrop) -> Self {
+        self.backdrop = Some(backdrop);
         self
     }
 
@@ -746,6 +756,7 @@ impl RenderOnce for CompareView {
                             native: before_native,
                             before: true,
                             scale,
+                            backdrop: self.backdrop,
                         },
                         snapshot,
                         self.state.clone(),
@@ -761,6 +772,7 @@ impl RenderOnce for CompareView {
                             native: after_native,
                             before: false,
                             scale,
+                            backdrop: self.backdrop,
                         },
                         snapshot,
                         self.state.clone(),
@@ -787,34 +799,16 @@ impl RenderOnce for CompareView {
                         cx,
                     )
                 };
-                let clip = clip_width(viewport_width, displayed_ratio);
+                let clip = (clip_width(viewport_width, displayed_ratio) * scale).round() / scale;
                 let center = handle_center(clip, viewport_width, HANDLE_SIZE / 2.);
                 let focus = self.state.read(cx).focus_handle();
                 let percent =
                     format::percentage((snapshot.ratio * 100.).round().clamp(0., 100.) as u32);
                 let handle_theme = theme.clone();
-                let handle_growth = motion::transition(
-                    (self.id.clone(), "handle-growth"),
-                    if dragging {
-                        1.5
-                    } else if hovered {
-                        1.
-                    } else {
-                        0.
-                    },
-                    if window.is_window_active() && !cx.reduce_motion() {
-                        MotionDuration::Fast
-                    } else {
-                        MotionDuration::Instant
-                    },
-                    MotionEasing::Move,
-                    MotionChannel::Spatial,
-                    window,
-                    cx,
-                );
-                let handle_size = HANDLE_SIZE + HANDLE_GROWTH * handle_growth;
                 let handle_color = if dragging {
                     theme.accent_pressed()
+                } else if hovered {
+                    theme.colors.accent.hover
                 } else {
                     theme.colors.accent.default
                 };
@@ -905,8 +899,7 @@ impl RenderOnce for CompareView {
                     .child(
                         div()
                             .id(pane_id(&self.id, "handle"))
-                            .w(px(handle_size))
-                            .h(px(handle_size))
+                            .size(px(HANDLE_SIZE))
                             .rounded(theme.style.radius.full)
                             .p(theme.style.border.width)
                             .bg(theme.colors.surface.scrim.alpha(0.7))
@@ -920,15 +913,9 @@ impl RenderOnce for CompareView {
                                     .rounded(theme.style.radius.full)
                                     .bg(handle_color)
                                     .child(
-                                        typography(
-                                            div(),
-                                            TypographyRole::Metadata,
-                                            ControlSize::XSmall,
-                                            cx,
-                                        )
-                                        .text_color(theme.colors.text.on_accent)
-                                        .whitespace_nowrap()
-                                        .child(SharedString::from("‹ ›")),
+                                        Icon::new(concept(Concept::Pause))
+                                            .with_size(ControlSize::Small)
+                                            .text_color(theme.colors.text.on_accent),
                                     ),
                             ),
                     );
@@ -939,6 +926,7 @@ impl RenderOnce for CompareView {
                     viewport,
                     snapshot,
                     scale,
+                    self.backdrop,
                 );
                 let inner_width = viewport_width;
                 let badge_duration = if window.is_window_active() && !cx.reduce_motion() {
@@ -1078,6 +1066,7 @@ impl RenderOnce for CompareView {
                         viewport,
                         snapshot,
                         scale,
+                        self.backdrop,
                     ))
                     .child(
                         div()
@@ -1105,7 +1094,7 @@ impl RenderOnce for CompareView {
                             .bottom_0()
                             .left(px((clip - DIVIDER_OUTLINE_WIDTH / 2.).max(0.)))
                             .w(px(DIVIDER_OUTLINE_WIDTH))
-                            .bg(theme.colors.surface.scrim.alpha(0.35)),
+                            .bg(theme.colors.text.primary),
                     )
                     .child(
                         div()
@@ -1114,9 +1103,7 @@ impl RenderOnce for CompareView {
                             .bottom_0()
                             .left(px((clip - DIVIDER_WIDTH / 2.).max(0.)))
                             .w(px(DIVIDER_WIDTH))
-                            .bg(theme.colors.surface.raised)
-                            .border(theme.style.border.width)
-                            .border_color(theme.border_hairline()),
+                            .bg(theme.colors.surface.raised),
                     )
                     .when(!ready, |element| {
                         element.child(
@@ -1337,6 +1324,7 @@ fn side_column(
             viewport,
             snapshot,
             pane.scale,
+            pane.backdrop,
         ))
         .when_some(badge_overlay, |element, badge| element.child(badge));
     v_flex()

@@ -386,6 +386,7 @@ pub struct MediaFrame {
     corner_radius: Option<Pixels>,
     fill_container: bool,
     show_state_icon: bool,
+    show_state_copy: bool,
 }
 
 impl MediaFrame {
@@ -407,6 +408,7 @@ impl MediaFrame {
             corner_radius: None,
             fill_container: false,
             show_state_icon: true,
+            show_state_copy: true,
         }
     }
 
@@ -479,6 +481,11 @@ impl MediaFrame {
         self.show_state_icon = show;
         self
     }
+
+    pub fn show_state_copy(mut self, show: bool) -> Self {
+        self.show_state_copy = show;
+        self
+    }
 }
 
 impl RenderOnce for MediaFrame {
@@ -512,7 +519,8 @@ impl RenderOnce for MediaFrame {
             .filter(|size| size.width > px(0.) && size.height > px(0.))
             .map_or(aspect, |size| size.width.as_f32() / size.height.as_f32());
         let viewer = self.viewer;
-        let small = paint_size.is_some_and(|size| size.width < px(80.)) || self.filmstrip;
+        let small = paint_size.is_some_and(|size| size.width < px(80.) || size.height < px(56.))
+            || self.filmstrip;
         let base = match self.backdrop {
             Some(backdrop) => theme.media_backdrop(backdrop),
             None => theme.media_checker_base(),
@@ -643,12 +651,24 @@ impl RenderOnce for MediaFrame {
                     .child(icon),
             );
         }
-        if small && let Some(copy) = state_copy.clone() {
+        if let Some(label) = state_copy.clone().or_else(|| {
+            (state == MediaState::Loading)
+                .then(|| SharedString::from(t!("settings.editor.loading").into_owned()))
+        }) {
+            frame = frame.role(gpui::Role::Image).aria_label(label);
+        }
+        if self.show_state_copy
+            && small
+            && let Some(copy) = state_copy.clone()
+        {
             frame = frame.tooltip(move |window, cx| {
                 gpui::component::tooltip::Tooltip::new(copy.clone()).build(window, cx)
             });
         }
-        if !small && let Some(copy) = state_copy {
+        if self.show_state_copy
+            && !small
+            && let Some(copy) = state_copy
+        {
             frame = frame.child(
                 div()
                     .absolute()
