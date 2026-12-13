@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 use serde_json::{Map, Value};
 
-use crate::contracts::AgentError;
+use crate::contracts::{AgentError, ForkPoint};
 
 pub(crate) const SESSION_VERSION: u32 = 1;
 pub(crate) const SESSION_FORMAT: &str = "openflow-session";
@@ -895,6 +895,74 @@ impl SessionDocument {
             source_name.chars().take(75).collect::<String>()
         );
         target.append_session_info(&name, &timestamp)?;
+        Ok(target)
+    }
+
+    pub(crate) fn fork_document(
+        &self,
+        entry_id: &str,
+        point: ForkPoint,
+        session_id: String,
+        timestamp: String,
+    ) -> Result<Self, AgentError> {
+        let branch = self.branch();
+        let position = branch
+            .iter()
+            .position(|entry| entry.id == entry_id)
+            .ok_or(AgentError::ForkPointInvalid)?;
+        let selected = branch.get(position).ok_or(AgentError::ForkPointInvalid)?;
+        let end = match point {
+            ForkPoint::Before => {
+                if selected.role() != Some("user") {
+                    return Err(AgentError::ForkPointInvalid);
+                }
+                position
+            }
+            ForkPoint::Through => {
+                if !matches!(selected.role(), Some("assistant") | Some("toolResult")) {
+                    return Err(AgentError::ForkPointInvalid);
+                }
+                branch
+                    .iter()
+                    .enumerate()
+                    .skip(position + 1)
+                    .find(|(_, entry)| is_task_boundary(entry))
+                    .map(|(index, _)| index)
+                    .unwrap_or(branch.len())
+            }
+        };
+        let retained = branch.get(..end).unwrap_or(branch.as_slice());
+        let fork_session_id = session_id.clone();
+        let mut target = Self::new(session_id, timestamp.clone(), self.cwd());
+        for entry in retained {
+            if is_branch_control(entry) {
+                continue;
+            }
+            let mut raw = entry.raw.clone();
+            if entry.custom_type() == Some("openflowProjectContext")
+                && let Some(data) = raw.get_mut("data").and_then(Value::as_object_mut)
+            {
+                data.insert(
+                    "sessionId".to_owned(),
+                    Value::String(fork_session_id.clone()),
+                );
+            }
+            target.push_record(raw)?;
+        }
+        let mut data = Map::new();
+        data.insert("session".to_owned(), Value::String(self.header_id()));
+        data.insert("entryId".to_owned(), Value::String(entry_id.to_owned()));
+        data.insert(
+            "point".to_owned(),
+            Value::String(
+                match point {
+                    ForkPoint::Through => "through",
+                    ForkPoint::Before => "before",
+                }
+                .to_owned(),
+            ),
+        );
+        target.append_custom("forked_from", Value::Object(data), &timestamp)?;
         Ok(target)
     }
 

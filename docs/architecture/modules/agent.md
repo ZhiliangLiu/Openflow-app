@@ -143,12 +143,14 @@ Openflow records (`custom`):
 | `openflowImageOffload` | `images`, `thinking` | records images moved out of the request budget and thinking blocks to discard |
 | `openflowPeerMessage`, `subAgentReport` | `entryId`, `fromFile`, `fromName`, `toFile`, `toName`, `startsTurn`; report content | associated with the corresponding `item`; `startsTurn` changes the task boundary |
 | `openflowReasoningReplay` | `entryId`, `providerId`, `protocol`, `connectionRevision`, `data` | replay data of a thinking `item`, see below |
+| `forked_from` | `session`, `entryId`, `point` | source session ID, selected entry ID and fork point (`through` or `before`) of a copied conversation; the last record is the immediate source and projections ignore it |
 
 The replay data of a thinking `item` is stored in `openflowReasoningReplay`. When the protocol requires it but there is no visible thinking text, a thinking `item` with empty text may be associated. Before replay, `agent` checks the currently authorized provider, protocol and connection revision. `app` re-checks with the same resolved connection configuration when actually opening the stream, and any address, account or credential change must use the new revision. When the source is unknown or any item changed, omit the opaque data and keep only the allowed visible content. Only assistant blocks that ended normally and were committed may be used for replay; blocks from failed or cancelled requests are used only to restore visible history. Snapshots, events, tool parameters, summary input and logs all exclude opaque data.
 
 ### History operations, attachments and long-term memory
 
 - The list shows only session files inside the workspace capability root. Creation publishes the header exclusively; branching projects the valid records up to the selected entry, creates a new file exclusively, and the header carries `parentSession`. Renaming appends `session_info`, resend retrieves the original text, attachments and mentions by user `item` ID, appends `openflowRewind` to return to just before that message and runs again. Deleting messages obtains operation confirmation through the host and appends `openflowDeleted`. A busy session rejects history rewrites. A disk revision conflict keeps the original file and requires the caller to re-fetch the snapshot.
+- Forking copies the active projection into a new session file through exclusive create and never edits the source. `ForkPoint::Through` keeps everything up to the next task boundary after the selected assistant entry, so the whole reply group and the tool results paired with its calls are retained; `ForkPoint::Before` keeps everything strictly before the selected user entry and returns that entry's text, mentions and attachments as a draft. Entry IDs are preserved so tool-call/result and attachment references stay valid, copied `openflowProjectContext` records are rebound to the new session ID, attachment and image files are shared workspace files rather than session data, and the fork appends a `forked_from` custom record with the source session ID, entry ID and point. The fork header carries no `parentSession`, so subagent ancestry stays limited to real child sessions. Pending questions and approvals are runtime state and are not copied. A fork while the source has an active run returns `agent.run_active`, and an unknown or role-mismatched entry ID returns `agent.fork_point_invalid`.
 - External image references keep `openflowImage`, containing `id`, `path`, `sourcePath`, `mimeType`, `bytes` and an optional `note`. Both the original and the send version use `.openflow/attachments/<sha256>.<ext>`. When reading requested assets, verify length, format and hash through the authorized workspace attachment port. Verify the content before reusing an existing attachment. `AttachmentStore::publish` receives the original image bytes and `max_send_bytes`; the host adapter generates the send version, maintains the cache and returns the reference; `agent` introduces no image scaling dependency. When scaling or the send budget falls short, keep the original image and reference and, per the old rules, omit request copies that exceed the budget.
 - Global instructions read `AGENTS.md` in the data root. Long-term memory reads `memories/memory.md`, and injection and the tool are disabled only when the old setting `settings.personalization.memoryEnabled` is explicitly `false`. The host injects the authorized read resources and the `memory` tool. The memory tool accesses only that file, preserving the old 20000 UTF-16 code unit limit, the SHA-256 tool revision after removing a leading BOM, and conditional writes after a read. The host also verifies the disk directory entry and content revision, and keeps the existing content on conflict.
 
@@ -290,6 +292,8 @@ pub struct AgentRuntime { }
 impl AgentRuntime {
     pub fn new(dependencies: AgentDependencies) -> Result<Self, AgentError>;
     pub async fn open_session(&self, workspace: WorkspaceId, file: Option<SessionFile>) -> Result<SessionHandle, AgentError>;
+    pub async fn create_session(&self, workspace: WorkspaceId) -> Result<SessionHandle, AgentError>;
+    pub async fn fork_session(&self, source: &SessionHandle, entry_id: &str, point: ForkPoint) -> Result<ForkedSession, AgentError>;
     pub async fn list_sessions(&self, workspace: &WorkspaceId) -> Result<Vec<SessionSummary>, AgentError>;
     pub async fn send(&self, session: &SessionHandle, message: UserMessage, options: RunOptions) -> Result<SendOutcome, AgentError>;
     pub async fn stop(&self, run: &RunId) -> Result<(), AgentError>;
@@ -323,6 +327,22 @@ pub enum CommandOutcome {
     SessionChanged(SessionSnapshot),
     Branched(SessionHandle),
     Prepared(RunHandle),
+}
+
+pub enum ForkPoint {
+    Through,
+    Before,
+}
+
+pub struct UserMessageDraft {
+    pub text: String,
+    pub mentions: Vec<AgentMention>,
+    pub attachments: Vec<Attachment>,
+}
+
+pub struct ForkedSession {
+    pub session: SessionHandle,
+    pub draft: Option<UserMessageDraft>,
 }
 
 pub struct EventStream { }
@@ -747,7 +767,7 @@ Tests inject in-memory session and scheduling stores (including claim conflicts 
 
 ### Events and errors
 
-`AgentError` (`#[non_exhaustive]`, stable codes): `agent.session_not_found`, `agent.session_invalid` (session file corrupt or version unsupported), `agent.session_store_io` (ordinary read/write failure), `agent.session_write_conflict`, `agent.run_not_found` (a run never registered or already released), `agent.run_active` (the same session already has a run), `agent.model_unavailable`, `agent.provider_error` (the `providers` code is recorded in `AppError`'s `causes`), `agent.tool_failed` (a definite tool error), `agent.tool_result_unknown` (side effect or session result record pending verification), `agent.tool_duplicate` (duplicate tool name), `agent.context_overflow`, `agent.compaction_failed`, `agent.queue_conflict` (`revision` mismatch), `agent.invalid_command`, `agent.cancelled`, `agent.attachment_invalid`, `agent.attachment_read_failed`, `agent.attachment_publish_failed`, `agent.question_invalid`, `agent.plan_invalid`, `agent.goal_conflict`, `agent.run_failed`, `agent.automation_unavailable`, `agent.automation_conflict`, `agent.automation_store_invalid`, `agent.automation_store_io`, `agent.shutdown_timeout`, `agent.unsupported_reasoning_effort` (the model does not support the chosen thinking tier), `agent.mention_invalid`, `agent.nothing_to_compact` (no messages to compact), `agent.sandbox_unavailable` (the platform has no command sandbox or the sandbox cannot start), `agent.approval_invalid` (the approval request has expired or does not belong to the current call). Ordinary tool errors go back to the model as results. Cancellation, persistence failures and unconfirmed results that block subsequent operations are handed to `app` through the run terminal state.
+`AgentError` (`#[non_exhaustive]`, stable codes): `agent.session_not_found`, `agent.session_invalid` (session file corrupt or version unsupported), `agent.session_store_io` (ordinary read/write failure), `agent.session_write_conflict`, `agent.run_not_found` (a run never registered or already released), `agent.run_active` (the same session already has a run), `agent.model_unavailable`, `agent.provider_error` (the `providers` code is recorded in `AppError`'s `causes`), `agent.tool_failed` (a definite tool error), `agent.tool_result_unknown` (side effect or session result record pending verification), `agent.tool_duplicate` (duplicate tool name), `agent.context_overflow`, `agent.compaction_failed`, `agent.queue_conflict` (`revision` mismatch), `agent.invalid_command`, `agent.cancelled`, `agent.attachment_invalid`, `agent.attachment_read_failed`, `agent.attachment_publish_failed`, `agent.question_invalid`, `agent.plan_invalid`, `agent.goal_conflict`, `agent.run_failed`, `agent.automation_unavailable`, `agent.automation_conflict`, `agent.automation_store_invalid`, `agent.automation_store_io`, `agent.shutdown_timeout`, `agent.unsupported_reasoning_effort` (the model does not support the chosen thinking tier), `agent.mention_invalid`, `agent.nothing_to_compact` (no messages to compact), `agent.sandbox_unavailable` (the platform has no command sandbox or the sandbox cannot start), `agent.approval_invalid` (the approval request has expired or does not belong to the current call), `agent.fork_point_invalid` (the fork entry ID is unknown or does not match the requested point). Ordinary tool errors go back to the model as results. Cancellation, persistence failures and unconfirmed results that block subsequent operations are handed to `app` through the run terminal state.
 
 Event field semantics:
 
@@ -794,7 +814,7 @@ Record separately the time to the first text increment, peak memory during long 
 - `app` owns the automation host lifecycle and requests dispatch stop, cancellation and wrap-up before the application exits. `ui` obtains active session projections and task snapshots through `app`.
 - Open a span with `run_id` and `session_id` for each run and session, and record state and duration for automation claims and exits. Log fields are limited to IDs, counts, byte counts, durations, retry counts and end categories. Hand off UI localization with stable error codes; mapping rules are in [ui](ui.md#localization).
 - `app` implements `ExecutionHost`: the workspace root; protected paths `.git/`, `.agent/`, `.openflow/`, `results/` (canvas files may be edited by the Agent, and a write returns semantic diagnostics); a private temporary directory and `WorkspaceFiles` through `workspace`; implements `QuestionSink::approve` and keeps pending approvals in the task snapshot; treats directory changes caused by sandboxed commands as external modifications.
-- `ui` adds error keys for `agent.sandbox_unavailable` and `agent.approval_invalid`, shows command and patch approvals without an "全部同意" (allow all), and also shows the `Checklist` todo list.
+- `ui` adds error keys for `agent.sandbox_unavailable`, `agent.approval_invalid` and `agent.fork_point_invalid`, shows command and patch approvals without an "全部同意" (allow all), and also shows the `Checklist` todo list.
 - `app` provides file tools on all platforms through `ToolProvider` (`read`, `ls`, `find`, `grep`, plus `write` and `edit` in non-read-only mode), web tools (fetch, search, browser) and MCP resource tools (`list_mcp_resources`, `list_mcp_resource_templates`, `read_mcp_resource`). Platforms other than macOS have no `exec_command`, and reading and searching rely entirely on these tools.
 
 ## Acceptance and testing
@@ -802,6 +822,7 @@ Record separately the time to the first text increment, peak memory during long 
 Acceptance items below. Run `cargo test -p agent` with scripted models and fake tools; no network is needed.
 
 - **Session format**: round trips of header, `item`, `compaction` and `custom`; unknown records and fields preserved as-is and an unedited write-back byte-identical; projections of `openflowRewind` and `openflowDeleted`; branching creates a new file exclusively; the original file is kept on a disk revision conflict. Project sessions live in `.openflow/sessions`. Session files from `master` and the old `.agent/sessions` directory are outside project session loading. Refusal writes nothing. Preserve supported Openflow JSONL records and the documented recovery for damaged supported files. An empty session writes the header before becoming visible; a copied project does not open the old `cwd`.
+- **Forking**: a through fork of an assistant reply keeps the reply group and its tool-call/result pairs and leaves the source bytes unchanged; a before fork of a user message excludes that message and returns its draft text, mentions and attachments; unknown entry IDs return `agent.fork_point_invalid`; forks of forks remain valid; attachment and image references stay readable after the source session file is deleted.
 - **Run binding**: block host binding before start and confirm no model requests or tool calls. Cover send, resend, explicit compaction and goal start. Cancelling or abandoning before start releases the run slot, and a repeated start after starting starts only once. When subscription release, cancellation and an in-progress binding race, the registrant still sees the same terminal state. Scheduling and sub-runs bind permissions by their own run ID.
 - **Conversation loop**: text, thinking, multi-round tools, parallel and sequential tools, tool errors returned to the model, question pause and answer, retries and fragment replacement, compaction triggers and `replacement` projection, context overflow. Truncated or incomplete call batches are not dispatched.
 - **Cancellation**: during a model stream, a tool execution, a question wait, a subagent and queued messages; state is consistent after cancellation and produced content is kept.
