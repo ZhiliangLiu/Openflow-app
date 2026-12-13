@@ -14,7 +14,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use project_model::GenerationKind;
+use project_model::{GenerationKind, SymbolId};
 use rich_text::{EditorEvent, RichTextEditor};
 use rust_i18n::t;
 use theme::{AppTheme, Elevation, FocusRingPlacement, TypographyRole};
@@ -1225,9 +1225,12 @@ impl SemanticInspector {
             cx.notify();
             return;
         };
-        if row.category() != app::SymbolCategory::Entity {
-            return;
-        }
+        let address = match row.category() {
+            app::SymbolCategory::Entity | app::SymbolCategory::Variant => {
+                row.root().as_str().to_owned()
+            }
+            _ => return,
+        };
         let Some(snapshot) = self.app_state.read(cx).semantic_snapshot().cloned() else {
             self.error = Some(t!("workspace.inspector.diagnostic_project_unavailable").into());
             cx.notify();
@@ -1238,11 +1241,11 @@ impl SemanticInspector {
             cx.notify();
             return;
         };
-        let Some(variant) = self.selected_variant.clone().or_else(|| {
-            self.selected
-                .as_deref()
-                .and_then(|address| default_variant(&snapshot, address))
-        }) else {
+        let Some(variant) = self
+            .selected_variant
+            .clone()
+            .or_else(|| default_variant(&snapshot, &address))
+        else {
             self.error = Some(t!("workspace.inspector.variant_unavailable").into());
             cx.notify();
             return;
@@ -1262,7 +1265,7 @@ impl SemanticInspector {
             return;
         };
         let revision = app::FileRevision::from_bytes(source.as_bytes());
-        let root = row.root().as_str().to_owned();
+        let root = address;
         self.saving = true;
         self.error = None;
         window.refresh();
@@ -2217,8 +2220,9 @@ impl SemanticInspector {
             cx.notify();
             return;
         };
-        if row.category() != app::SymbolCategory::Entity {
-            return;
+        match row.category() {
+            app::SymbolCategory::Entity | app::SymbolCategory::Variant => {}
+            _ => return,
         }
         let Some(source) = snapshot.text(row.file()) else {
             self.error = Some(t!("workspace.inspector.diagnostic_source_unavailable").into());
@@ -2303,14 +2307,6 @@ impl SemanticInspector {
         if self.saving {
             return;
         }
-        let Some(address) = self.selected.clone() else {
-            set_add_variant_error(
-                &state,
-                "workspace.inspector.diagnostic_project_unavailable",
-                cx,
-            );
-            return;
-        };
         let Some(row) = self.selected_row(cx) else {
             set_add_variant_error(
                 &state,
@@ -2318,6 +2314,15 @@ impl SemanticInspector {
                 cx,
             );
             return;
+        };
+        let address = match row.category() {
+            app::SymbolCategory::Entity | app::SymbolCategory::Variant => {
+                row.root().as_str().to_owned()
+            }
+            _ => {
+                set_add_variant_error(&state, "workspace.inspector.variant_unavailable", cx);
+                return;
+            }
         };
         let Some(snapshot) = self.app_state.read(cx).semantic_snapshot().cloned() else {
             set_add_variant_error(
@@ -2340,11 +2345,10 @@ impl SemanticInspector {
             set_add_variant_error(&state, key, cx);
             return;
         }
-        let mut taken = variants
+        let taken = variants
             .iter()
             .map(|(id, _)| id.clone())
             .collect::<BTreeSet<_>>();
-        taken.insert("default".to_owned());
         let variant = unique_id(&slugify(&name), "variant", &taken);
         let Some((range, replacement)) = variant_insertion(&source, &variant, &name) else {
             set_add_variant_error(&state, "workspace.inspector.variant_unavailable", cx);
@@ -3759,7 +3763,7 @@ impl Render for SemanticInspector {
                                 .w_full()
                                 .min_w_0()
                                 .gap_2()
-                                .when(is_entity, |column| {
+                                .when(has_variant, |column| {
                                     column.child(h_flex().w_full().justify_end().child(media_add))
                                 })
                                 .child(media_list),
@@ -5708,17 +5712,41 @@ fn slugify(value: &str) -> String {
 
 fn unique_id(base: &str, fallback: &str, taken: &BTreeSet<String>) -> String {
     let base = if base.is_empty() { fallback } else { base };
-    if !taken.contains(base) {
+    let base = if base
+        .chars()
+        .next()
+        .is_some_and(|character| character.is_ascii_lowercase())
+    {
+        base.to_owned()
+    } else {
+        format!("{fallback}-{base}")
+    };
+    let available =
+        |candidate: &str| candidate != SymbolId::DEFAULT_VARIANT && !taken.contains(candidate);
+    let base = id_prefix(&base, SymbolId::MAX_BYTES);
+    if available(base) {
         return base.to_owned();
     }
     let mut index = 2_u32;
     loop {
-        let candidate = format!("{base}-{index}");
-        if !taken.contains(&candidate) {
+        let suffix = format!("-{index}");
+        let candidate = format!(
+            "{}{suffix}",
+            id_prefix(base, SymbolId::MAX_BYTES.saturating_sub(suffix.len()))
+        );
+        if available(&candidate) {
             return candidate;
         }
         index += 1;
     }
+}
+
+fn id_prefix(value: &str, max_bytes: usize) -> &str {
+    let mut end = max_bytes.min(value.len());
+    while !value.is_char_boundary(end) {
+        end -= 1;
+    }
+    &value[..end]
 }
 
 fn variant_name_error(variants: &[(String, String)], name: &str) -> Option<&'static str> {
@@ -6621,6 +6649,7 @@ mod tests {
     use std::rc::Rc;
 
     use app::SemanticModelParameterType;
+    use project_model::SymbolId;
 
     use super::{
         AppState, DiffLine, ParameterControl, PendingEdit, SemanticInspector,
@@ -6807,6 +6836,25 @@ mod tests {
     }
 
     #[test]
+    fn generated_ids_start_with_a_letter_and_fit_the_id_limit() {
+        let mut taken = BTreeSet::new();
+        assert_eq!(
+            unique_id(&slugify("3D Model"), "variant", &taken),
+            "variant-3d-model"
+        );
+        assert_eq!(unique_id(&slugify("default"), "image", &taken), "default-2");
+        taken.insert("default-2".to_owned());
+        assert_eq!(unique_id(&slugify("default"), "image", &taken), "default-3");
+        let long = "a".repeat(80);
+        let id = unique_id(&long, "image", &taken);
+        assert_eq!(id.len(), SymbolId::MAX_BYTES);
+        taken.insert(id);
+        let suffixed = unique_id(&long, "image", &taken);
+        assert!(suffixed.len() <= SymbolId::MAX_BYTES);
+        assert!(suffixed.ends_with("-2"));
+    }
+
+    #[test]
     fn variant_insertion_keeps_indentation_and_lands_before_the_close_tag() {
         let source = "<entity id=\"a\" kind=\"character\" name=\"A\">\n  <variant id=\"default\" name=\"Base\">\n    <desc />\n  </variant>\n</entity>\n";
         let (range, replacement) =
@@ -6839,6 +6887,12 @@ mod tests {
         );
         assert_eq!(image_extension(Path::new("notes.txt")), None);
         assert_eq!(image_extension(Path::new("image")), None);
+        for extension in ["png", "jpg", "jpeg", "webp", "avif", "gif"] {
+            assert_eq!(
+                image_extension(Path::new(&format!("image.{extension}"))),
+                Some(extension.to_owned())
+            );
+        }
         assert_eq!(
             media_display_name(Path::new("/tmp/Hero & Co.png")),
             "Hero & Co"
