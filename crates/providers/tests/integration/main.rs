@@ -1,0 +1,12 @@
+mod builtin_adapter;
+mod legacy_checkpoint;
+mod media_adapters;
+mod media_download;
+mod media_recovery;
+mod plugin_port;
+mod semantic_requests;
+mod template_adapter;
+mod text_config;
+mod text_diagnostics;
+mod text_files;
+mod text_protocols;

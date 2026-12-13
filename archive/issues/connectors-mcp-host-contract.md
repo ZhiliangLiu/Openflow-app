@@ -19,7 +19,7 @@ A legacy configuration with one `sse` entry cannot import the remaining servers;
 ## Suggested next steps
 
 1. Per [remediation `CN-2`](../../docs/migration/tasks/remediation.md#cn-2), change the return type, remove `agent_name`, and move the naming tests to the app's `connector_tools.rs`.
-2. Closing condition: `cargo test -p connectors --locked --test mcp json_import_is_validated_as_one_batch` asserts that the `sse` entry is skipped and appears in the report, and that `McpTool` has no `agent_name`.
+2. Closing condition: `cargo test -p connectors --locked --test integration mcp::json_import_is_validated_as_one_batch` asserts that the `sse` entry is skipped and appears in the report, and that `McpTool` has no `agent_name`.
 
 ## Related
 

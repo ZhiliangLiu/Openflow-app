@@ -18,7 +18,7 @@ The form copy for built-in providers does not go through `ui`'s localization key
 
 1. In `builtin.rs`, change the Volcengine rule titles and validation messages to keys prefixed with the provider ID, so natural language no longer appears in the descriptor.
 2. Hand the keys and their `en` and `zh-CN` text to the `ui` work order; look up the legacy keys corresponding to the old copy in `resources/i18n/` and list them next to the new keys.
-3. Closing condition: the assertion in `cargo test -p providers --locked --test builtin_adapter` that "all `rules` string values in the descriptor are keys and contain no CJK characters" passes; `ui`'s key completeness check passes.
+3. Closing condition: the assertion in `cargo test -p providers --locked --test integration builtin_adapter::` that "all `rules` string values in the descriptor are keys and contain no CJK characters" passes; `ui`'s key completeness check passes.
 
 ## Related
 

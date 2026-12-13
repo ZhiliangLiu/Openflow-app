@@ -23,7 +23,7 @@ The UI's tokens/s statistic is unavailable, and performance acceptance cannot be
 1. In [AG-5](../../docs/migration/tasks/remediation.md#ag-5), `consume_turn` records the monotonic time of the first content delta, and computes `decode_ms` and this turn's output tokens when the stream ends.
 2. Pass the timing to `persist_assistant`, appending `openflowTiming` only when `output > 0` and `decode_ms > 0`; do not write zero-duration records on cancellation or empty output; keep reading and accumulating old records.
 3. Use a scripted stream with a controllable clock to cover first-token latency, a long stream, cancellation, empty output and tool-call-only turns.
-4. Closing condition: `cargo test -p agent --locked --test retry timing` passes, and it asserts that the snapshot's `tokens_per_second` is non-empty.
+4. Closing condition: `cargo test -p agent --locked --test integration retry::timing` passes, and it asserts that the snapshot's `tokens_per_second` is non-empty.
 
 ## Related
 

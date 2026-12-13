@@ -3,7 +3,7 @@ use std::error::Error;
 use std::io::{Write, stdout};
 use std::path::Path;
 
-#[path = "../tests/evaluation/score.rs"]
+#[path = "../tests/integration/evaluation/score.rs"]
 mod score;
 
 fn main() -> Result<(), Box<dyn Error>> {

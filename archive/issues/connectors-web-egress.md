@@ -19,7 +19,7 @@ Users behind Fake-IP or a required proxy cannot fetch web pages; project cloning
 ## Suggested next steps
 
 1. Implement per [page reading](../../docs/architecture/modules/connectors.md#page-reading) and [search and read contract](../../docs/architecture/modules/connectors.md#search-and-read-contract), implemented by [remediation `CN-5`](../../docs/migration/tasks/remediation.md#cn-5).
-2. Closing condition: `cargo test -p connectors --locked --test web` covers `direct` and `system_proxy`, `download` limits and `https_only`, and `request`'s host list and redirects leaving the list.
+2. Closing condition: `cargo test -p connectors --locked --test integration web::` covers `direct` and `system_proxy`, `download` limits and `https_only`, and `request`'s host list and redirects leaving the list.
 
 ## Related
 

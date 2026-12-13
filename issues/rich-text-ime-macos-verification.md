@@ -26,7 +26,7 @@ Chinese users may see the placeholder overlap the preedit, or the caret jump bef
 
 1. On macOS with the system Simplified Pinyin input method, start the app (`scripts/build-app.sh` for the bundle or `cargo run -p ui --bin openflow`), open a project and focus the AI chat composer.
 2. Record the composer before typing, the first marked text, selection of the first candidate, commit, Esc cancellation and one `Mod+Z`. Record the macOS version, input method and display scaling.
-3. If the placeholder, caret or Enter behavior differs from the tests, fix it in `crates/ui/src/agent/composer.rs` or the composition projection in `library/rich-text/src/input.rs`, then rerun `cargo test -p rich-text --test ime` and `cargo test -p ui --lib agent::composer`.
+3. If the placeholder, caret or Enter behavior differs from the tests, fix it in `crates/ui/src/agent/composer.rs` or the composition projection in `library/rich-text/src/input.rs`, then rerun `cargo test -p rich-text --test integration ime::` and `cargo test -p ui --lib agent::composer`.
 4. Closing condition: on macOS with the system Simplified Pinyin input method, the placeholder hides on the first marked text and returns after cancellation, the caret lands after the committed text, one `Mod+Z` reverts the committed word, and Enter during composition does not send the message; record the steps and their results.
 
 ## Related

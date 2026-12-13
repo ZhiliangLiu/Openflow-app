@@ -19,7 +19,7 @@ Peer verification under TLS may be ineffective or bypassable, and there is no co
 ## Suggested next steps
 
 1. Per [remediation `CN-10`](../docs/migration/tasks/remediation.md#cn-10), add `crates/connectors/tests/web_tls.rs` and committed PEM fixtures, covering both `direct` and `system_proxy` modes.
-2. Closing condition: `cargo test -p connectors --locked --test web_tls` passes on macOS, Windows and Linux, covering allowed peer, wrong peer, certificate failure and proxy paths.
+2. Closing condition: `cargo test -p connectors --locked --test integration web_tls::` passes on macOS, Windows and Linux, covering allowed peer, wrong peer, certificate failure and proxy paths.
 
 ## Related
 

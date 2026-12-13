@@ -20,7 +20,7 @@ Chinese users may see the candidate window drift or appear in the wrong place, a
 
 1. Per M1–M3 in [rich-text work order task 12](../docs/migration/tasks/rich-text.md#task-12-examples-manual-acceptance-and-final-acceptance), run `cargo run -p rich-text --example editor` on macOS, Windows and Linux.
 2. Type `zhongwen`, recording the vertical/horizontal offset of the candidate window from the composing text, the text after selecting a candidate, the number of Mod+Z presses, and the title state after cancelling with Esc.
-3. Closing condition: records are complete on all three platforms; when the offset exceeds one line or cancel/undo fails, fix `bounds_for_range`, `marked_text_range` or the composition commit path and rerun `cargo test -p rich-text --test ime`.
+3. Closing condition: records are complete on all three platforms; when the offset exceeds one line or cancel/undo fails, fix `bounds_for_range`, `marked_text_range` or the composition commit path and rerun `cargo test -p rich-text --test integration ime::`.
 
 ## Related
 

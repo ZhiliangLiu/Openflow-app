@@ -19,7 +19,7 @@ stdio tests differ from how real MCP subprocesses are started, and there is no e
 ## Suggested next steps
 
 1. Share [remediation `CN-8`](../../docs/migration/tasks/remediation.md#cn-8) with [`connectors-cross-platform-verification`](../../issues/connectors-cross-platform-verification.md): add `stdio_server_mode` and replace the shell fake server.
-2. Closing condition: `cargo test -p connectors --locked --test mcp` passes on all three platforms, and `crates/connectors/tests/mcp.rs` no longer references `/bin/sh`.
+2. Closing condition: `cargo test -p connectors --locked --test integration mcp::` passes on all three platforms, and `crates/connectors/tests/mcp.rs` no longer references `/bin/sh`.
 
 ## Related
 

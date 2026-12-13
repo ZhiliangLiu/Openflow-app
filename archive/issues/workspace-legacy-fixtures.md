@@ -18,7 +18,7 @@ Real user settings or project bundles may contain shapes the synthetic fixtures 
 
 1. Per the steps in [WS-10](../../docs/migration/tasks/remediation.md#ws-10), write settings files in a `master` worktree using the old `conf` package, and generate project ZIPs with the old `fflate` packaging flow, with all paths and content fictional.
 2. Put the generated files into new files under `crates/workspace/tests/fixtures/`, and re-run the settings round-trip, project list, ZIP extraction and name-collision tests.
-3. Closing condition: `cargo test -p workspace --locked --test settings --test archive` passes with the new fixtures, and the PR description states the generation commands, redaction method and uncovered legacy fields.
+3. Closing condition: `cargo test -p workspace --locked --test integration -- settings:: archive::` passes with the new fixtures, and the PR description states the generation commands, redaction method and uncovered legacy fields.
 
 ## Related
 

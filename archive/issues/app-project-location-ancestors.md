@@ -18,7 +18,7 @@ Project file watching, project export and `.agent` reads and writes would involv
 ## Suggested next steps
 
 1. [remediation `APP-4`](../../docs/migration/tasks/remediation.md#app-4) adds `project_checks`, comparing directory identity and paths using `WorkspaceRoot`.
-2. Closing condition: `cargo test -p app --locked --test project_scope` covers rejection when the project is an ancestor of, or the same directory as, the install, data, lock and startup record directories.
+2. Closing condition: `cargo test -p app --locked --test integration project_scope::` covers rejection when the project is an ancestor of, or the same directory as, the install, data, lock and startup record directories.
 
 ## Related
 

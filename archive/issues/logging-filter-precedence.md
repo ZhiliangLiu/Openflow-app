@@ -20,7 +20,7 @@ A typo in the environment variable makes the app run with no logging; rules pinn
 
 1. LOG-1 adds `FilterPinned`, `FilterSource` and `LogStatus::filter_source`.
 2. LOG-3 changes `init` and `set_filter`, and exposes the source in `status()`.
-3. Closing condition: the subprocess tests in `cargo test -p logging --locked --test logging` cover a valid environment variable taking priority, an invalid environment variable being ignored with `init` succeeding, `set_filter` returning `FilterPinned` with the old rules unchanged, and `set_filter` taking effect when the environment variable is unset.
+3. Closing condition: the subprocess tests in `cargo test -p logging --locked --test integration logging::` cover a valid environment variable taking priority, an invalid environment variable being ignored with `init` succeeding, `set_filter` returning `FilterPinned` with the old rules unchanged, and `set_filter` taking effect when the environment variable is unset.
 
 ## Related
 

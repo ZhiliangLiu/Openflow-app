@@ -18,7 +18,7 @@ Requirements such as "remind me in ten minutes" spoken by the user in a conversa
 
 1. In [AG-3](../../docs/migration/tasks/remediation.md#ag-3), add `crates/agent/src/automation_tool.rs`, and implement the tool's parameter schema, action semantics, `ToolContext::plan_active` rejection and output (`timeZone`, local time, task list), submitting through `AgentRuntime::update_automation`.
 2. Per the specification's scope table, register it only in the `Main` scope (wired in by [AG-7](../../docs/migration/tasks/remediation.md#ag-7)).
-3. Closing condition: `cargo test -p agent --locked --test automation manage_automation` passes, covering every action, revision conflicts, `after` scheduling, `destination` and plan-mode rejection.
+3. Closing condition: `cargo test -p agent --locked --test integration automation::manage_automation` passes, covering every action, revision conflicts, `after` scheduling, `destination` and plan-mode rejection.
 
 ## Related
 

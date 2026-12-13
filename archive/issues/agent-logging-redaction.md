@@ -22,7 +22,7 @@ Later changes may write user content or secrets to logs, causing privacy leaks; 
 
 1. After the [agent work order](../../docs/migration/tasks/agent.md) is complete, record run logs with a `tracing` capturer in `crates/agent/tests/logging.rs`, covering normal, tool failure, model failure, retry, compaction, cancellation and automation-claim paths.
 2. Assert that `info` and above contain only IDs, counts, byte sizes, durations and stable codes, and that `debug` does not contain the original external message.
-3. Closing condition: `cargo test -p agent --locked --test logging` passes.
+3. Closing condition: `cargo test -p agent --locked --test integration logging::` passes.
 
 ## Related
 

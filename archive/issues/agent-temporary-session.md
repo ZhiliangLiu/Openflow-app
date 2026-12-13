@@ -18,7 +18,7 @@ AI scene setup and conversation are unavailable; `previz` can only be tested wit
 
 1. In [AG-9](../../docs/migration/tasks/remediation.md#ag-9), add `crates/agent/src/temporary.rs` implementing the session table, one run at a time, client tool round trips, pause/resume/stop/close and run ID validation; the contract is provided by [AG-1](../../docs/migration/tasks/remediation.md#ag-1).
 2. `app` creates and deletes the private working directory and adapts `AssistantPort`.
-3. Closing condition: `cargo test -p agent --locked --test temporary` passes, covering client tool round trips, pause and resume, stop, ending pending calls on close, rejection of mismatched run IDs, and `agent.run_active` for a duplicate run.
+3. Closing condition: `cargo test -p agent --locked --test integration temporary::` passes, covering client tool round trips, pause and resume, stop, ending pending calls on close, rejection of mismatched run IDs, and `agent.run_active` for a duplicate run.
 
 ## Related
 

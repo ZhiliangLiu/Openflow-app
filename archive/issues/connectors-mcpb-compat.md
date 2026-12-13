@@ -19,7 +19,7 @@ MCP packages that legacy users installed with 0.1 or 0.2 manifests cannot be rei
 ## Suggested next steps
 
 1. Implement per [remediation `CN-3`](../../docs/migration/tasks/remediation.md#cn-3), together with signature status.
-2. Closing condition: `cargo test -p connectors --locked --test mcp_bundle static_mcpb_manifests_preview_without_execution` covers all four versions, and the fake-executable test for `McpBundleRuntime::probe` passes.
+2. Closing condition: `cargo test -p connectors --locked --test integration mcp_bundle::static_mcpb_manifests_preview_without_execution` covers all four versions, and the fake-executable test for `McpBundleRuntime::probe` passes.
 
 ## Related
 

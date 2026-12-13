@@ -22,7 +22,7 @@ The [workspace module specification](../../docs/architecture/modules/workspace.m
 
 1. [WS-1](../../docs/migration/tasks/remediation.md#ws-1) declares types and errors, and [WS-4](../../docs/migration/tasks/remediation.md#ws-4) implements the methods and tests above.
 2. Cover: level-by-level creation with `0700` permissions, link rejection, the two-stage `read_limited` limit, stale page cursors, a sweep not deleting a directory whose lock is held by another process when two processes run concurrently, and cleanup after a forced kill.
-3. Closing condition: `cargo test -p workspace --locked --test directories --test private_temporary` passes.
+3. Closing condition: `cargo test -p workspace --locked --test integration -- directories:: private_temporary::` passes.
 
 ## Related
 

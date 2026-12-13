@@ -23,7 +23,7 @@ When the user cancels or a network failure is retried, the interface may lose co
 1. In [AG-5](../../docs/migration/tasks/remediation.md#ag-5), when `consume_turn` returns a recoverable stream error, keep the collected `Turn` and use `append_message_map` to persist the assistant message with `stopReason: "error"` and the usage.
 2. When the first event of the next attempt arrives, append `openflowRetriedMessage { messageId }` to suppress only that failed fragment; for behavior when a steering message arrives during backoff, see [agent-retry-deadline](agent-retry-deadline.md).
 3. With a scripted model, cover failure on the first event, failure mid-stream, cancellation during backoff and a successful retry; keep committed records on cancellation.
-4. Closing condition: `cargo test -p agent --locked --test retry` passes, and it asserts that a reopened snapshot does not show the suppressed fragment.
+4. Closing condition: `cargo test -p agent --locked --test integration retry::` passes, and it asserts that a reopened snapshot does not show the suppressed fragment.
 
 ## Related
 

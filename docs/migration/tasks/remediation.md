@@ -384,7 +384,7 @@ Dependency edges between crates must follow the [migration rules](../AGENTS.md#w
   - The existing 7 integration tests keep passing.
 - **Logging**　No new events. **i18n**　Keys per the handoff table: `log.error.filter_pinned`, `log.error.invalid_events`, `log.status.filter_environment_rejected`, `log.startup.unavailable`, `log.previous_run.panic_recorded`.
 - **master source**　The startup failure recording idea comes from `master:apps/desktop/native/startupLauncher.cs` (`File.AppendAllText(app.log)`; write failures only append to the notice, and no notice is shown during update transactions). Keep: writing failures to a fixed location, and write failures not affecting the result; discard: message boxes (belong to `ui`), Chinese sentences, runtime download logic. No fixtures.
-- **Completion criteria**　Common acceptance passes; `cargo test -p logging --locked --test logging` all pass (the original 7 plus at least 9); the dependency graph check outputs `0`.
+- **Completion criteria**　Common acceptance passes; `cargo test -p logging --locked --test integration logging::` all pass (the original 7 plus at least 9); the dependency graph check outputs `0`.
 - **Closed issue**　`logging-filter-precedence`, `logging-startup-failure-file` (the `app`-side call is handled separately by app's fix task, and the issue can be archived only after that task completes); closes `logging-run-evidence-api` together with LOG-1 and LOG-4; closes `logging-export-contract` together with LOG-1 and LOG-5.
 
 ### LOG-6
@@ -440,7 +440,7 @@ Dependency edges between crates must follow the [migration rules](../AGENTS.md#w
   - GPUI input-to-paint latency is not part of this task; it is measured by the verification task after `app` and `ui` are connected (see the [app module specification](../../architecture/modules/app.md)), and `logging-performance` can be archived only after that data is written into acceptance.
 - **Tests / run commands**
   ```sh
-  cargo test -p logging --locked --test load -- --ignored --nocapture --test-threads=1
+  cargo test -p logging --locked --test integration load:: -- --ignored --nocapture --test-threads=1
   BIN=$(cargo test -p logging --locked --lib --no-run --message-format=json | jq -r 'select(.executable != null and .target.name == "logging") | .executable')
   /usr/bin/time -l "$BIN" database::tests::seven_day_query_latency --ignored --nocapture
   ```
@@ -658,7 +658,7 @@ Dependency edges between crates must follow the [migration rules](../AGENTS.md#w
   - `crates/workspace/tests/private_temporary.rs`: `create_directory_holds_owner_lock`, `sweep_skips_directory_locked_by_live_holder` (holding the lock through another handle in the same test), `sweep_removes_directory_of_exited_holder` (created by a subprocess that is then `kill -9`ed, launching the test's own helper mode with `std::process::Command`), `sweep_removes_symlinks_and_sockets_inside`, `sweep_keeps_young_directory_without_owner_file`.
 - **Completion criteria**
   - `cargo fmt --check` and `cargo clippy -p workspace --all-targets --locked -- --deny warnings` exit 0.
-  - `cargo test -p workspace --locked --test directories --test private_temporary` reports all passing; then `cargo test -p workspace --locked` passes.
+  - `cargo test -p workspace --locked --test integration -- directories:: private_temporary::` reports all passing; then `cargo test -p workspace --locked` passes.
   - The dependency graph check outputs `logging,types`.
 
 ### WS-5
@@ -687,7 +687,7 @@ Dependency edges between crates must follow the [migration rules](../AGENTS.md#w
 - **Tests**　`crates/workspace/tests/archive.rs`: `executable_archive_sets_expected_modes`, `executable_entry_missing_from_archive_is_rejected`, `executable_entry_that_is_directory_is_rejected`, `executable_entry_that_is_symlink_is_rejected`, `case_duplicate_executable_entries_are_rejected`, `inspect_reports_sorted_digests_and_executable_bits`, `inspect_detects_replaced_file_content`, `inspect_detects_changed_directory_identity`, `inspect_rejects_symlink_and_bad_mode`, `stage_cancel_leaves_no_target`.
 - **Completion criteria**
   - `cargo fmt --check` and `cargo clippy -p workspace --all-targets --locked -- --deny warnings` exit 0.
-  - `cargo test -p workspace --locked --test archive` passes.
+  - `cargo test -p workspace --locked --test integration archive::` passes.
   - The dependency graph check outputs `logging,types`.
 
 ### WS-6
@@ -714,7 +714,7 @@ Dependency edges between crates must follow the [migration rules](../AGENTS.md#w
 - **Tests**　`crates/workspace/tests/files.rs`: `hard_link_exact_spelling_reads_and_writes`, `hard_link_alias_spelling_is_ambiguous` (request names differing in case when there are two hard links on a case-insensitive volume), `ambiguous_alias_is_not_not_found`; `crates/workspace/tests/paths.rs`: `ambiguous_alias_error_code_is_stable`. On case-sensitive volumes alias spellings are genuine different names, so the related tests are skipped with `cfg` or runtime detection and print the reason.
 - **Completion criteria**
   - `cargo fmt --check` and `cargo clippy -p workspace --all-targets --locked -- --deny warnings` exit 0.
-  - `cargo test -p workspace --locked --test paths --test files` passes.
+  - `cargo test -p workspace --locked --test integration -- paths:: files::` passes.
   - The dependency graph check outputs `logging,types`.
 
 ### WS-7
@@ -748,7 +748,7 @@ Dependency edges between crates must follow the [migration rules](../AGENTS.md#w
 - **Tests**　`crates/workspace/tests/settings.rs`: `revision_changes_after_set`, `set_if_with_stale_revision_conflicts_without_writing`, `set_if_with_current_revision_writes`, `external_edit_emits_reloaded`, `corrupt_external_edit_emits_reload_failed_and_keeps_cache`, `own_write_does_not_emit_reloaded`, `key_order_is_preserved_when_only_workspace_is_built`, `rename_trims_and_rejects_blank_name`, `rename_unknown_directory_is_not_found`, `rename_updates_current_project`, `scene_register_dedupes_and_moves_to_front`, `scene_rename_and_forget_keep_other_lists`, `scene_operations_preserve_unknown_fields`.
 - **Completion criteria**
   - `cargo fmt --check` and `cargo clippy -p workspace --all-targets --locked -- --deny warnings` exit 0.
-  - `cargo test -p workspace --locked --test settings` passes.
+  - `cargo test -p workspace --locked --test integration settings::` passes.
   - `cargo tree -p workspace -e features -i serde_json` output contains `preserve_order`.
   - The dependency graph check outputs `logging,types`.
 
@@ -780,7 +780,7 @@ Dependency edges between crates must follow the [migration rules](../AGENTS.md#w
 - **Tests**　`crates/workspace/tests/export.rs`: `exported_archive_round_trips_project_bytes`, `export_rejects_entry_count_over_limit`, `export_rejects_byte_total_over_limit`, `export_rejects_backslash_and_colon_names`, `export_rejects_symlink_and_special_files`, `export_rejects_file_replaced_after_enumeration` (use a test hook to replace the file before opening), `export_rejects_destination_inside_project`, `export_cancel_leaves_no_target`, `export_existing_target_requires_overwrite`, `export_skips_temporary_names`, `export_reports_progress`; unit tests for `project_directory_name` live in `export.rs`: `illegal_characters_become_underscores`, `trailing_dots_and_spaces_are_trimmed`, `long_names_are_truncated_by_chars`, `reserved_device_names_fall_back`, `empty_name_falls_back`, `result_always_parses_as_workspace_path`.
 - **Completion criteria**
   - `cargo fmt --check` and `cargo clippy -p workspace --all-targets --locked -- --deny warnings` exit 0.
-  - `cargo test -p workspace --locked --test export` passes, and `cargo test -p workspace --locked --lib` passes.
+  - `cargo test -p workspace --locked --test integration export::` passes, and `cargo test -p workspace --locked --lib` passes.
   - The dependency graph check outputs `logging,types`.
 
 ### WS-9
@@ -839,7 +839,7 @@ Dependency edges between crates must follow the [migration rules](../AGENTS.md#w
 - **Closed issue**　`workspace-legacy-fixtures.md`.
 - **Tests**　The two tests above.
 - **Completion criteria**
-  - `cargo test -p workspace --locked --test settings --test archive` passes, and the output contains both new test names.
+  - `cargo test -p workspace --locked --test integration -- settings:: archive::` passes, and the output contains both new test names.
   - `git worktree list` does not contain the temporary worktree.
   - `cargo fmt --check` exits 0.
 
@@ -867,7 +867,7 @@ Dependency edges between crates must follow the [migration rules](../AGENTS.md#w
 - **Closed issue**　`workspace-performance.md`.
 - **Tests**　`crates/workspace/tests/performance.rs`: `measure_directory_listing`, `measure_range_read_in_large_file`, `measure_alias_lookup`, `measure_paged_search`, `measure_stale_cleanup`.
 - **Completion criteria**
-  - `cargo test -p workspace --release --test performance -- --ignored --nocapture` exits 0 on macOS and prints five lines of `median_ms`.
+  - `cargo test -p workspace --release --test integration performance:: -- --ignored --nocapture` exits 0 on macOS and prints five lines of `median_ms`.
   - The numbers are written into the PR description.
   - `cargo fmt --check` and `cargo clippy -p workspace --all-targets --locked -- --deny warnings` exit 0.
 
@@ -1092,7 +1092,7 @@ Dependency edges between crates must follow the [migration rules](../AGENTS.md#w
 - **Tests**　`crates/canvas/tests/layout.rs`: `multirow_layout_has_no_overlaps`, `multirow_layout_respects_gap_floors`, `components_do_not_cross`, `tall_nodes_are_top_aligned_per_rank`, `rank_assignment_matches_dagre_reference`.
 - **Completion criteria**
   - `cargo fmt --check` and `cargo clippy -p canvas --all-targets --locked -- --deny warnings` exit 0.
-  - `cargo test -p canvas --locked --test layout` passes on macOS, and the output contains the five test names above.
+  - `cargo test -p canvas --locked --test integration layout::` passes on macOS, and the output contains the five test names above.
   - The PR description lists rank differences between the Dagre reference and the Rust layout.
 
 ### CV-8
@@ -1147,7 +1147,7 @@ Dependency edges between crates must follow the [migration rules](../AGENTS.md#w
 - **Closed issue**　`canvas-performance.md`.
 - **Tests**　`crates/canvas/tests/performance.rs`: `measure_parse_and_serialize`, `measure_moves_and_history`, `measure_shared_snapshot`.
 - **Completion criteria**
-  - `cargo test -p canvas --release --test performance -- --ignored --nocapture` exits 0 on macOS and prints seven `median_ms` lines per scale.
+  - `cargo test -p canvas --release --test integration performance:: -- --ignored --nocapture` exits 0 on macOS and prints seven `median_ms` lines per scale.
   - The numbers are written into the PR description.
   - `cargo fmt --check` and `cargo clippy -p canvas --all-targets --locked -- --deny warnings` exit 0.
 
@@ -1221,7 +1221,7 @@ Dependency edges between crates must follow the [migration rules](../AGENTS.md#w
 - **Logging**: Record submission, polling, download, refresh and terminal states inside the `task_id` span; `checkpoint_unsaved` and `ResultUnknown` are logged at `warn`; do not record URLs, prompts or bodies; errors are logged once, here, where they are handled.
 - **i18n**: Follow the `providers.*` stable codes; see PRV-1 for new progress code keys.
 - **master source**: `apps/server/src/utils/media/generation.ts` (`downloadAsset`, `assetBytes`, `resumableAssets`), `utils/media/priceReference.ts` (`detectMimeType`), `utils/media/tasks.ts`.
-- **Completion criteria**: The common commands (providers) exit 0; `cargo test -p providers --locked --test media_recovery --test media_download` reports all cases passing.
+- **Completion criteria**: The common commands (providers) exit 0; `cargo test -p providers --locked --test integration -- media_recovery:: media_download::` reports all cases passing.
 - **Closed issue**: `providers-recovery-semantics`, `providers-download-validation`, `providers-signed-url-refresh`, `providers-legacy-checkpoint` (parsing and recovery parts), `providers-plugin-config-binding`.
 
 ### PRV-3
@@ -1251,7 +1251,7 @@ Dependency edges between crates must follow the [migration rules](../AGENTS.md#w
 - **Logging**: `debug` records source recognition results, uploaded byte counts and cache hits; invalid-ID retries are logged at `debug`; no request bodies.
 - **i18n**: For `providers.request_too_large` parameter keys see PRV-1; no other user-visible text.
 - **master source**: `apps/server/src/utils/ai/files.ts`, `requestFiles.ts`, `utils/ai/index.ts` (`portableTools`), `routes/ai/generate.ts`, `utils/ai/models.ts`.
-- **Completion criteria**: The common commands (providers) exit 0; `cargo test -p providers --locked --test text_protocols --test text_files` all pass.
+- **Completion criteria**: The common commands (providers) exit 0; `cargo test -p providers --locked --test integration -- text_protocols:: text_files::` all pass.
 - **Closed issue**: `providers-files-upload`, `providers-request-coverage` (text part), `providers-read-only-retries` (model lists).
 
 ### PRV-4
@@ -1274,7 +1274,7 @@ Dependency edges between crates must follow the [migration rules](../AGENTS.md#w
 - **Logging**: Unknown template fields at `debug`; retries at `debug`; no URL queries or credentials.
 - **i18n**: Follow `providers.invalid_config`; no additions.
 - **master source**: `packages/providers/types.d.ts` (`modelsUrl` and `processMedia` are non-migrated), `utils/media/billing.ts`.
-- **Completion criteria**: The common commands (providers) exit 0; `cargo test -p providers --locked --test template_adapter --test media_adapters` passes.
+- **Completion criteria**: The common commands (providers) exit 0; `cargo test -p providers --locked --test integration -- template_adapter:: media_adapters::` passes.
 - **Closed issue**: `providers-template-v1-limits`, `providers-read-only-retries` (template part).
 
 ### PRV-5
@@ -1295,7 +1295,7 @@ Dependency edges between crates must follow the [migration rules](../AGENTS.md#w
 - **Logging**: No new logging.
 - **i18n**: Provide keys and `en` and `zh-CN` texts to `ui`; look up the old keys corresponding to the old copy in `resources/i18n/` and list them next to the new keys.
 - **master source**: The rule forms of the legacy TS Volcengine provider (no longer reusable; copy source only), `packages/providers/types.d.ts` (`rules`).
-- **Completion criteria**: The common commands (providers) exit 0; `cargo test -p providers --locked --test builtin_adapter --test media_adapters` passes.
+- **Completion criteria**: The common commands (providers) exit 0; `cargo test -p providers --locked --test integration -- builtin_adapter:: media_adapters::` passes.
 - **Closed issue**: `providers-builtin-ui-localization`; `providers-builtin-model-scope` closes after the owner provides the list and entries are added; `providers-request-coverage` (built-in adapter part).
 
 ### PRV-6
@@ -1315,7 +1315,7 @@ Dependency edges between crates must follow the [migration rules](../AGENTS.md#w
 - **Logging**: None.
 - **i18n**: None.
 - **master source**: `apps/server/src/utils/media/generation.ts`, `tasks.ts`.
-- **Completion criteria**: The common commands (providers) exit 0; `cargo test -p providers --locked --test legacy_checkpoint` reports all passing; `app`'s integration tests pass with the same fixtures (verified by the app task).
+- **Completion criteria**: The common commands (providers) exit 0; `cargo test -p providers --locked --test integration legacy_checkpoint::` reports all passing; `app`'s integration tests pass with the same fixtures (verified by the app task).
 - **Closed issue**: `providers-legacy-checkpoint` (together with app integration tests), `providers-legacy-typescript-migration` (single active source part; inventory and interface are app tasks).
 
 ### PRV-7
@@ -1373,7 +1373,7 @@ Dependency edges between crates must follow the [migration rules](../AGENTS.md#w
 - **Logging**: None.
 - **i18n**: None.
 - **master source**: `providers/colab.ts` and `providers.test.mjs` of the legacy Colab adaptation repository (an external repository; see the issue history).
-- **Completion criteria**: The common commands (providers) exit 0; `cargo test -p providers --locked --test plugin_port` passes; the real component passes the same scenarios in `app` integration tests (handled by the plugins and app tasks).
+- **Completion criteria**: The common commands (providers) exit 0; `cargo test -p providers --locked --test integration plugin_port::` passes; the real component passes the same scenarios in `app` integration tests (handled by the plugins and app tasks).
 - **Closed issue**: `providers-colab-wasm-host` (the providers-side baseline; the component and host are handled by plugins/app, and the issue is not moved out before both complete).
 
 ## agent
@@ -1453,7 +1453,7 @@ Dependency edges between crates must follow the [migration rules](../AGENTS.md#w
 - **Logging**: Claiming, cancellation and finishing log `info` in the same run span (fields `run_id`, `task_id`, duration, stable code); faults found during recovery log `warn`; do not log prompts or replies.
 - **i18n**: Follow `agent.automation_*` and `agent.shutdown_timeout`; no additions.
 - **master source**: `apps/server/src/agent/runtime/automations.ts`, `schedule.ts`, `tools/automation.ts`.
-- **Completion criteria**: The common commands (agent) exit 0; `cargo test -p agent --locked --test automation` passes.
+- **Completion criteria**: The common commands (agent) exit 0; `cargo test -p agent --locked --test integration automation::` passes.
 - **Closed issue**: `agent-automation-serial-dispatch`, `agent-automation-model-config`, `agent-automation-tool`.
 
 ### AG-4
@@ -1473,7 +1473,7 @@ Dependency edges between crates must follow the [migration rules](../AGENTS.md#w
 - **Logging**: `debug` records cache hit and re-read counts; corrupt files log `warn` (fields `file`, `error.code`), without content.
 - **i18n**: Follow `agent.session_invalid`.
 - **master source**: `apps/server/src/agent/runtime/sessions.ts` (`listAgentSessions`, `getAgentSession`).
-- **Completion criteria**: The common commands (agent) exit 0; `cargo test -p agent --locked --test session_files` passes.
+- **Completion criteria**: The common commands (agent) exit 0; `cargo test -p agent --locked --test integration session_files::` passes.
 - **Closed issue**: `agent-corrupted-session-projection` (together with AG-7), `agent-session-list-full-loads`.
 
 ### AG-5
@@ -1496,7 +1496,7 @@ Dependency edges between crates must follow the [migration rules](../AGENTS.md#w
 - **Logging**: Retries log `debug` (fields `attempt`, `wait_ms`, `error.code`); giving up logs `warn`; do not log requests or reply content.
 - **i18n**: Follow `agent.provider_error`; no additions.
 - **master source**: `apps/server/src/agent/runtime/requests.ts`, `sessions.ts` (`getAgentStats`), `index.ts` (`openflowTiming`); the default maximum retry wait is 60000 ms.
-- **Completion criteria**: The common commands (agent) exit 0; `cargo test -p agent --locked --test retry` passes.
+- **Completion criteria**: The common commands (agent) exit 0; `cargo test -p agent --locked --test integration retry::` passes.
 - **Closed issue**: `agent-retry-fragment-persistence`, `agent-retry-deadline`, `agent-token-rate-timing`.
 
 ### AG-6
@@ -1521,7 +1521,7 @@ Dependency edges between crates must follow the [migration rules](../AGENTS.md#w
 - **Logging**: `debug` records the number of offloaded images and rebuild count; do not log attachment bodies or content beyond paths.
 - **i18n**: `agent.mention_invalid`, `agent.attachment_invalid` and `agent.context_overflow` follow existing or new keys.
 - **master source**: `apps/server/src/agent/runtime/mentions.ts`, `index.ts`, `requests.ts`, `imageAttachments.ts`, `resources.ts`, `skills/index.ts`.
-- **Completion criteria**: The common commands (agent) exit 0; `cargo test -p agent --locked --test context` passes.
+- **Completion criteria**: The common commands (agent) exit 0; `cargo test -p agent --locked --test integration context::` passes.
 - **Closed issue**: `agent-text-attachment-inlining`, `agent-image-attachment-persistence`, `agent-mentions-snapshot`, `agent-run-preparation` (skills and resources parts).
 
 ### AG-7
@@ -1546,7 +1546,7 @@ Dependency edges between crates must follow the [migration rules](../AGENTS.md#w
 - **Logging**: Session open and close log `info` (fields `session_id`, duration); release counts log `debug`; do not log message content.
 - **i18n**: For keys such as `agent.unsupported_reasoning_effort` and `agent.nothing_to_compact` see AG-1.
 - **master source**: `apps/server/src/agent/runtime/index.ts`, `sessions.ts`, `model.ts`.
-- **Completion criteria**: The common commands (agent) exit 0; `cargo test -p agent --locked --test lifecycle` passes.
+- **Completion criteria**: The common commands (agent) exit 0; `cargo test -p agent --locked --test integration lifecycle::` passes.
 - **Closed issue**: `agent-tool-scope-and-provider`, `agent-runtime-state-release`, `agent-corrupted-session-projection` (together with AG-4), `agent-run-preparation`.
 
 ### AG-8
@@ -1568,7 +1568,7 @@ Dependency edges between crates must follow the [migration rules](../AGENTS.md#w
 - **Logging**: Record parent and child run IDs, states and durations (`info`); authorization denials log stable codes; do not log task bodies.
 - **i18n**: Follow `agent.*`; no new text.
 - **master source**: `apps/server/src/agent/teams/index.ts`, `teams/remote.ts`, `tools/subAgent.ts`, `tools/agentTeam.ts`, `runtime/agentTeam.ts`, `runtime/subAgent.ts`, `runtime/delegation.ts`, `packages/teams/storyboardTeam/team.json`.
-- **Completion criteria**: The common commands (agent) exit 0; `cargo test -p agent --locked --test team --test runtime` passes.
+- **Completion criteria**: The common commands (agent) exit 0; `cargo test -p agent --locked --test integration -- team:: runtime::` passes.
 - **Closed issue**: `agent-team-peer-messaging`, `agent-team-definition`.
 
 ### AG-9
@@ -1590,7 +1590,7 @@ Dependency edges between crates must follow the [migration rules](../AGENTS.md#w
 - **Logging**: Session creation and close log `info`, without prompts or tool parameters.
 - **i18n**: Follow `agent.*`.
 - **master source**: `apps/server/src/utils/singleAgent/index.ts`, `routes/singleAgent/*`.
-- **Completion criteria**: The common commands (agent) exit 0; `cargo test -p agent --locked --test temporary` passes.
+- **Completion criteria**: The common commands (agent) exit 0; `cargo test -p agent --locked --test integration temporary::` passes.
 - **Closed issue**: `agent-temporary-session`.
 
 ## connectors
@@ -1608,7 +1608,7 @@ Dependency edges between crates must follow the [migration rules](../AGENTS.md#w
   3. Verify the configuration is passed through with a test-constructed self-signed HTTPS site (before the CN-10 certificate fixture, this task asserts the configuration value at the fake backend layer).
 - **Caveats and pitfalls**: `HandlerConfig` fields are public in 0.9.1; do not use private fields beyond `..Default::default()`; `Browser::connect` is kept for paths no longer used and must not be called again.
 - **Tests**: `tls_errors_fail_navigation` (the fake backend asserts the configuration `ignore_https_errors == false` and that navigation errors map to the stable code); the real browser version is an `-- --ignored` case using a loopback self-signed HTTPS service.
-- **Completion criteria**: `cargo test -p connectors --locked --test browser tls_errors_fail_navigation` passes; `cargo test -p connectors --locked --test browser -- --ignored tls_errors_fail_navigation` passes on macOS. Common completion criteria (crate `connectors`).
+- **Completion criteria**: `cargo test -p connectors --locked --test integration browser::tls_errors_fail_navigation` passes; `cargo test -p connectors --locked --test integration browser:: -- --ignored tls_errors_fail_navigation` passes on macOS. Common completion criteria (crate `connectors`).
 - **Logging**: Follow the module default target; navigation failures log the stable code without URLs.
 - **i18n**: Follow `error.connectors.browser_navigation_failed`; no new keys.
 - **master source**: `apps/server/src/agent/tools/browser/` (legacy browser launch and navigation handling, without ignoring certificate parameters).
@@ -1629,7 +1629,7 @@ Dependency edges between crates must follow the [migration rules](../AGENTS.md#w
   4. `approval_digest`: compute SHA-256 over the normalized transport configuration (command, arguments, environment names and value hashes, working directory, URL, header names) and the bundle tree digest; names, enabled flags and header values do not enter the digest.
 - **Caveats and pitfalls**: Normalization must be stable (sorting, `BTreeMap`); do not log the digest input containing `Secret` values; grep all callers before deleting `with_bearer_token`.
 - **Tests**: `json_import_is_validated_as_one_batch` (changed so `sse` entries are skipped), `diagnostics_do_not_expose_credentials`, `approval_digest_tracks_configuration`.
-- **Completion criteria**: The three cases above pass in `cargo test -p connectors --locked --test mcp`, plus the common completion criteria.
+- **Completion criteria**: The three cases above pass in `cargo test -p connectors --locked --test integration mcp::`, plus the common completion criteria.
 - **Logging**: No new logging; digests and credentials are not logged.
 - **i18n**: None.
 - **master source**: `mcpServerSchema` in `apps/server/src/mcp/`, and the legacy import parsing.
@@ -1649,7 +1649,7 @@ Dependency edges between crates must follow the [migration rules](../AGENTS.md#w
   4. `McpBundleRuntime::probe(kind, path)`: run `<path> --version` in a minimal environment, 5 seconds, at most 256 bytes of output; `inspect` and `plan_install` read only probed runtimes and are synchronous functions.
 - **Caveats and pitfalls**: The signature block is not treated as a trust basis, and the interface must show "unverified"; the official `mcpb sign` adds the block length to the end record comment length, so samples must cover both adjusted and unadjusted forms.
 - **Tests**: `static_mcpb_manifests_preview_without_execution` (four versions and `dxt_version`), `mcpb_signature_block_is_reported_without_trust`, `runtime_probe_reads_version_with_minimal_environment` (fake executable).
-- **Completion criteria**: The three cases pass in `cargo test -p connectors --locked --test mcp_bundle`, plus the common completion criteria.
+- **Completion criteria**: The three cases pass in `cargo test -p connectors --locked --test integration mcp_bundle::`, plus the common completion criteria.
 - **Logging**: `probe` records only runtime type, duration and stable code; no paths.
 - **i18n**: Follow `error.connectors.*`; signature status copy keys are defined by `ui` and are not part of this task.
 - **master source**: `readDxt` in `apps/server/src/mcp/bundle/` (accepts 0.1 to 0.3).
@@ -1670,7 +1670,7 @@ Dependency edges between crates must follow the [migration rules](../AGENTS.md#w
   5. Use the SDK's `JsonRpcTransport` and `RestTransport` requests to the same fake endpoint as wire-format comparison fixtures.
 - **Caveats and pitfalls**: Compression bombs must be counted by decompressed bytes; `Cargo.toml` changes must sync the `connectors` dependency list in `Cargo.lock`, generated with `cargo metadata --no-deps --format-version 1` and re-checked with `--locked`; do not retry in the transport layer.
 - **Tests**: `rejects_oversized_response_and_event` (oversized responses, oversized events, compression bombs, known and unknown task IDs, exactly one `GetTask`, the user message sent only once), `wire_format_matches_sdk_transports`.
-- **Completion criteria**: The two cases pass in `cargo test -p connectors --locked --test a2a`, `cargo metadata --locked --no-deps --format-version 1` exits 0, plus the common completion criteria.
+- **Completion criteria**: The two cases pass in `cargo test -p connectors --locked --test integration a2a::`, `cargo metadata --locked --no-deps --format-version 1` exits 0, plus the common completion criteria.
 - **Logging**: Overruns log `warn` (stable code, event sequence number, byte count), without content.
 - **i18n**: Follow existing A2A error keys; no new keys.
 - **master source**: The client reading logic in `apps/server/src/agent/remote/` and `packages/a2a` (the legacy implementation had no limits).
@@ -1691,7 +1691,7 @@ Dependency edges between crates must follow the [migration rules](../AGENTS.md#w
   5. Verify the DeepSeek Search endpoint path, host name, authentication header and fields against the official documentation before implementation, and write the result into the module's open questions; do not write fixtures when they are inconsistent.
 - **Caveats and pitfalls**: `198.18.0.0/15` (Fake-IP) is rejected in `direct` mode; `system_proxy` mode must not claim to prevent DNS rebinding; `request` must not follow hosts outside the list.
 - **Tests**: `direct_mode_never_uses_system_proxy`, `system_proxy_mode_applies_literal_ip_and_hostname_rules`, `download_enforces_limits_and_https_only`, `request_enforces_host_list_and_redirect_exit`, plus the existing `fetch` cases.
-- **Completion criteria**: The cases pass in `cargo test -p connectors --locked --test web`, plus the common completion criteria.
+- **Completion criteria**: The cases pass in `cargo test -p connectors --locked --test integration web::`, plus the common completion criteria.
 - **Logging**: Record mode, stage, duration and stable code, without URLs or response content.
 - **i18n**: Copy for the new `error.connectors.web_*` stable codes is defined by `ui`/`app`; this task only adds the stable codes.
 - **master source**: `apps/server/src/utils/workspace/download.ts` (`downloadPublicFile`, including the DoH fallback for `198.18.0.0/15`, which the native version drops), `apps/server/src/agent/tools/web/`.
@@ -1730,7 +1730,7 @@ Dependency edges between crates must follow the [migration rules](../AGENTS.md#w
   4. The residual window (between target creation and `Fetch` enablement) and the lack of a CDP single-message limit are accepted risks kept in the specification.
 - **Caveats and pitfalls**: Event handling tasks stop when the process is reclaimed; one owner's process crash must not affect others; the process limit of 4 is a pending value and must be confirmed before changing it.
 - **Tests**: `owners_use_separate_processes`, `popup_policy_installs_on_target_created`, `profile_directory_is_private`; real browser cases are marked `#[ignore]`.
-- **Completion criteria**: Non-ignored cases pass in `cargo test -p connectors --locked --test browser`, plus the common completion criteria.
+- **Completion criteria**: Non-ignored cases pass in `cargo test -p connectors --locked --test integration browser::`, plus the common completion criteria.
 - **Logging**: Process startup, reclamation and limit hits log state, owner scope ID and duration, without paths or URLs.
 - **i18n**: Follow `error.connectors.browser_busy`.
 - **master source**: Browser session management in `apps/server/src/agent/tools/browser/` (the legacy version used a single browser); popup handling is new behavior.
@@ -1744,12 +1744,12 @@ Dependency edges between crates must follow the [migration rules](../AGENTS.md#w
 - **Files**: Modify `crates/connectors/tests/mcp.rs`, `crates/connectors/tests/browser.rs`.
 - **Interfaces**: None.
 - **Steps**:
-  1. Add a `stdio_server_mode` test to `tests/mcp.rs`: when the environment variable `CONNECTORS_STDIO_SERVER=1` is set, enter a minimal JSON-RPC echo service loop; other tests start themselves as the fake MCP service with `std::env::current_exe()` plus the arguments `--exact stdio_server_mode --nocapture`.
+  1. Add a `stdio_server_mode` test to `tests/mcp.rs`: when the environment variable `CONNECTORS_STDIO_SERVER=1` is set, enter a minimal JSON-RPC echo service loop; other tests start themselves as the fake MCP service with `std::env::current_exe()` plus the arguments `--exact mcp::stdio_server_mode --nocapture`.
   2. Replace all `/bin/sh` fake services; cover special-character argv, explicit environments, invalid working directories, stderr limits and process tree cleanup after cancellation.
   3. Run the acceptance commands on macOS, Windows and Linux and record a results table.
 - **Caveats and pitfalls**: Test binary mode must return immediately when not in service mode; Windows paths contain spaces; browser verification requires locally installed Chrome/Chromium/Edge.
 - **Tests / run** (fixture sources: the test binary itself and a local loopback page):
-  - Commands: `cargo test -p connectors --locked --test mcp`; `cargo test -p connectors --locked --test browser -- --ignored`.
+  - Commands: `cargo test -p connectors --locked --test integration mcp::`; `cargo test -p connectors --locked --test integration browser:: -- --ignored`.
   - Expected: all pass; after running, `ps`/Task Manager shows 0 leftover `connectors` test child processes and Chromium child processes.
   - Platforms: once each on macOS, Windows and Linux; write the results table (OS version, browser version, leftover process count) into the change description.
 - **Completion criteria**: The commands above exit 0 on three platforms; `grep -n '/bin/sh' crates/connectors/tests/mcp.rs` has no output. Common completion criteria.
@@ -1793,7 +1793,7 @@ Dependency edges between crates must follow the [migration rules](../AGENTS.md#w
   3. Run on three platforms.
 - **Caveats and pitfalls**: PEMs must be long-lived test certificates (with a sufficiently long validity), private keys are for testing only and must be marked in file names and descriptions; never commit real keys.
 - **Tests / run** (fixtures: `tests/fixtures/tls/`):
-  - Command: `cargo test -p connectors --locked --test web_tls`.
+  - Command: `cargo test -p connectors --locked --test integration web_tls::`.
   - Expected: all pass; platforms: macOS, Windows, Linux.
 - **Completion criteria**: The command exits 0 on three platforms, `cargo metadata --locked --no-deps --format-version 1` exits 0, plus the common completion criteria.
 - **Logging**: None.
@@ -1837,7 +1837,7 @@ Dependency edges between crates must follow the [migration rules](../AGENTS.md#w
   4. `canvas_view` and save snapshot reads use `published`, relying on the canvas `Arc<CanvasDocument>` snapshot.
 - **Caveats and pitfalls**: `tokio::fs`, `spawn_blocking` and `tokio::time` panics outside the runtime too; do not `await` inside the global state lock or call canvas commands; this task cannot start before the canvas snapshot contract is delivered.
 - **Tests**: `async_methods_work_outside_tokio` (`futures::executor::block_on`), `long_command_does_not_block_other_slots_or_subscribe`, `canvas_view_shares_published_snapshot` (`Arc::ptr_eq`); record command and view durations for 2k and 5k node canvases.
-- **Completion criteria**: `cargo test -p app --locked --test runtime_bridge` passes, plus the common completion criteria.
+- **Completion criteria**: `cargo test -p app --locked --test integration runtime_bridge::` passes, plus the common completion criteria.
 - **Logging**: A missing runtime logs only the stable code.
 - **i18n**: New stable code `app.runtime_unavailable`, with copy defined by `ui`.
 - **master source**: None (native runtime constraints).
@@ -1857,7 +1857,7 @@ Dependency edges between crates must follow the [migration rules](../AGENTS.md#w
   4. For the three-platform path rules see [project opening and locking](../../architecture/modules/app.md#project-opening-and-locks).
 - **Caveats and pitfalls**: `DirectoryEnvironment` is a value snapshot and functions do not read `std::env`; missing variables, empty values and relative paths all return errors; file content contains no paths.
 - **Tests**: `lock_directory_per_platform`, `startup_directory_per_platform`, `logging_failure_degrades_and_writes_startup_file`, `lock_directory_failure_only_fails_open_project`.
-- **Completion criteria**: `cargo test -p app --locked --test startup --test directories` passes, plus the common completion criteria.
+- **Completion criteria**: `cargo test -p app --locked --test integration -- startup:: directories::` passes, plus the common completion criteria.
 - **Logging**: Record degradation information once logging is available; when logging is unavailable, write only the startup failure file.
 - **i18n**: Follow the stable codes.
 - **master source**: `apps/desktop/src/index.ts` (data directory and startup flow).
@@ -1877,7 +1877,7 @@ Dependency edges between crates must follow the [migration rules](../AGENTS.md#w
   4. Reject when a project root is an ancestor of, or the same as, the installation, data, lock or startup record directories.
 - **Caveats and pitfalls**: Compare symlinks by canonical path; macOS is case-insensitive by default.
 - **Tests**: `agent_directory_changes_do_not_refresh_canvases`, `case_insensitive_paths_match`, `rescan_refreshes_all`, `ancestors_of_application_directories_are_rejected`.
-- **Completion criteria**: `cargo test -p app --locked --test project_scope` passes, plus the common completion criteria.
+- **Completion criteria**: `cargo test -p app --locked --test integration project_scope::` passes, plus the common completion criteria.
 - **Logging**: Ignored and rejected cases log only counts and stable codes.
 - **i18n**: New stable codes.
 - **master source**: `apps/server/src/utils/workspace/index.ts` (rejecting installation directories).
@@ -1893,7 +1893,7 @@ Dependency edges between crates must follow the [migration rules](../AGENTS.md#w
 - **Steps**: Implement per [project library operations](../../architecture/modules/app.md#project-library-operations); the in-flight operation registry supports cancellation; closing waits up to 10 seconds, and non-cancellable writes continue to be awaited. Deletion without the Trash option only unregisters and keeps the files; with it, validate registration, symlinks, the open project, the home directory, the edit lease and the manifest, move the folder to the system Trash, and remove the registration only after the move succeeds. Tests observe the move through an injected seam instead of the real Trash.
 - **Caveats and pitfalls**: A new empty canvas is created exclusively and leaves no file on failure; deletion without the Trash option does not delete files; a failed move keeps the registration; a missing folder only loses its registration; after discarding, new operations must still be refused until closed.
 - **Tests**: `create_empty_non_empty_and_with_message`, `relocate_replaces_recent_entry`, `forget_keeps_files_and_rejects_open_project`, `delete_project_without_trash_keeps_files_and_removes_registration`, `delete_project_with_trash_moves_the_folder_and_removes_registration`, `trash_failure_keeps_the_project_registered`, `delete_project_refuses_the_open_project_before_trashing`, `delete_project_refuses_a_symlink`, `delete_project_refuses_a_folder_without_a_manifest`, `delete_project_removes_a_registration_whose_folder_is_gone`, `leave_waits_and_cancels_in_flight_operations`, `discard_then_close`.
-- **Completion criteria**: `cargo test -p app --locked --test project_lifecycle` and `cargo test -p app --locked --lib` pass, plus the common completion criteria.
+- **Completion criteria**: `cargo test -p app --locked --test integration project_lifecycle::` and `cargo test -p app --locked --lib` pass, plus the common completion criteria.
 - **Logging**: Creating, relocating, deleting, moving a folder to the Trash and closing log `info` (project scope ID), without paths.
 - **i18n**: Copy for new stable codes is defined by `ui`.
 - **master source**: `apps/web/src/pages/home/index.vue`, `apps/web/src/stores/workspace.ts`, `apps/web/src/pages/workspace/index.vue`.
@@ -1909,7 +1909,7 @@ Dependency edges between crates must follow the [migration rules](../AGENTS.md#w
 - **Steps**: Implement the mapping table row by row; cloning and chat images go through `WebClient::download`, and export goes through `workspace`; the save location authorizes one write only.
 - **Caveats and pitfalls**: All paths go through `WorkspacePath` first; chat images are identified by magic bytes and SVG is rejected; clone directory naming follows the workspace specification.
 - **Tests**: Success, out-of-bounds paths, cancellation and failure for each entry point; use local fake services and temporary directories.
-- **Completion criteria**: `cargo test -p app --locked --test route_entrypoints` passes, plus the common completion criteria.
+- **Completion criteria**: `cargo test -p app --locked --test integration route_entrypoints::` passes, plus the common completion criteria.
 - **Logging**: Task-level start and terminal states, without paths or URLs.
 - **i18n**: Follow the stable codes.
 - **master source**: `apps/server/src/routes/workspaces/**`, `apps/server/src/routes/desktop/**`, `apps/server/src/utils/workspace/{download,chatImages}.ts`.
@@ -1925,7 +1925,7 @@ Dependency edges between crates must follow the [migration rules](../AGENTS.md#w
 - **Steps**: Implement per [connector authorization and approval](../../architecture/modules/app.md#connector-grants-and-approvals); grant records are saved by `ApprovalDigest`, recomputed before dispatch and checked against the in-process revision; deleting a service deletes its grants too.
 - **Caveats and pitfalls**: Reading settings and registering descriptions do not access the network or start processes; on conflict re-read instead of overwriting; `inspect`/`plan_install` are called in `spawn_blocking`.
 - **Tests**: `starts_offline_with_inert_legacy_settings`, `rejects_stale_configuration_and_approval`, `persists_grant_by_digest_and_invalidates_on_change`, `round_trips_opaque_settings_without_connecting`.
-- **Completion criteria**: `cargo test -p app --locked --test connectors_integration` passes, plus the common completion criteria.
+- **Completion criteria**: `cargo test -p app --locked --test integration connectors_integration::` passes, plus the common completion criteria.
 - **Logging**: Successful activation and disabling log `info`, conflicts log `warn`, containing only local IDs, counts and durations.
 - **i18n**: Approval copy is defined by `ui`.
 - **master source**: `apps/server/src/mcp/`, `apps/server/src/routes/settings/`.
@@ -1941,7 +1941,7 @@ Dependency edges between crates must follow the [migration rules](../AGENTS.md#w
 - **Steps**: Generate `mcp_` tool names; add the three resource tools `list_mcp_resources`, `list_mcp_resource_templates` and `read_mcp_resource`, called through `McpConnection::{list_resources,list_resource_templates,read_resource}`, visible only for enabled and approved services; fix approvals and connection revisions per run; stop dispatch after `agent.tool_result_unknown`; revoke the browser view before delivering queued frames; project switching calls `close_owner`, and exit calls `McpClient::close` and `BrowserClient::shutdown`; browser profile directories use the `workspace` private temporary root; plugin HTTP goes through `WebClient::request` with hosts from the manifest `network`.
 - **Caveats and pitfalls**: A single service failure must not unregister other services; re-check the project, run and connection revision before delayed delivery.
 - **Tests**: `registers_only_authorized_current_revision_tools`, `projects_agent_results_without_credentials`, `closes_project_scoped_browser_on_switch`, `revokes_browser_view_before_delivering_queued_frames`, `stops_tool_dispatch_on_unknown_remote_result`, `plugin_http_restricted_to_manifest_hosts`.
-- **Completion criteria**: `cargo test -p app --locked --test connectors_tools --test connectors_integration --test save_chain` passes, plus the common completion criteria.
+- **Completion criteria**: `cargo test -p app --locked --test integration -- connectors_tools:: connectors_integration::` passes, plus the common completion criteria.
 - **Logging**: State changes of the browser and connections log `info`, degradations log `warn`.
 - **i18n**: Follow `state.connectors.browser.<state>`.
 - **master source**: `apps/server/src/agent/tools/`, `apps/server/src/agent/remote/`.
@@ -1957,7 +1957,7 @@ Dependency edges between crates must follow the [migration rules](../AGENTS.md#w
 - **Steps**: Implement per the mapping table in [legacy connector settings import](../../architecture/modules/app.md#legacy-connector-settings-import); submit with a single `set_if`, keep legacy keys, write the completion marker last, and deduplicate repeated executions.
 - **Caveats and pitfalls**: All services are imported disabled, with empty approvals; `sse` entries are skipped and reported; remote teams re-fetch the Agent Card, and failures stay disabled.
 - **Tests**: `imports_legacy_settings_with_report` (assert the mapping table row by row, legacy keys preserved, repeated imports deduplicated).
-- **Completion criteria**: `cargo test -p app --locked --test legacy_import` passes, plus the common completion criteria.
+- **Completion criteria**: `cargo test -p app --locked --test integration legacy_import::` passes, plus the common completion criteria.
 - **Logging**: Record imported and skipped counts.
 - **i18n**: Copy keys for report reasons are defined by `ui`.
 - **master source**: `apps/server/src/utils/conf/index.ts` (settings root keys), `apps/server/src/mcp/`.
@@ -1973,7 +1973,7 @@ Dependency edges between crates must follow the [migration rules](../AGENTS.md#w
 - **Steps**: The test starts itself as a subprocess with `std::env::current_exe()`; two processes `open_project` the same temporary project at the same time, one succeeds and the other gets a lease conflict error, and after finishing the lock can be acquired again.
 - **Caveats and pitfalls**: Use unique temporary directories and independent `HOME`/`LOCALAPPDATA`/`XDG_STATE_HOME` to avoid polluting real lock directories.
 - **Tests / run** (fixtures: temporary project directories; platforms: three platforms, once each):
-  - Command: `cargo test -p app --locked --test lock_contention`.
+  - Command: `cargo test -p app --locked --test integration lock_contention::`.
   - Expected: exactly one process succeeds; after exit the lock directory has no leftover holders.
 - **Completion criteria**: The command exits 0 on three platforms and results are recorded in the change description; common completion criteria.
 - **Logging**: None.
@@ -1995,7 +1995,7 @@ Dependency edges between crates must follow the [migration rules](../AGENTS.md#w
   4. `media_checkpoint.rs`: when merging checkpoints, `files` follow the stored value; when the identity changes, still hand the checkpoint to `resume`; restore legacy blobs.
 - **Caveats and pitfalls**　All disk writes go through `workspace`; caches store no secrets; deleting user files requires explicit confirmation for that file.
 - **Tests**　`tests/agent_providers_ports.rs`: use fake providers to verify cache hits and expiry, temporary session directory creation and cleanup, the inventory containing no source content, blob restoration and the size limit, and price cache hits and failure caching.
-- **Completion criteria**　`cargo test -p app --locked --test agent_providers_ports` passes, plus the common acceptance commands.
+- **Completion criteria**　`cargo test -p app --locked --test integration agent_providers_ports::` passes, plus the common acceptance commands.
 - **Logging**　Events are registered in LOG-9: cache hits and misses, blob restoration, inventory generation, with fields containing only IDs, sizes and counts; do not log paths beyond file names or content. **i18n**　`ui` provides keys for the inventory and deletion confirmation.
 - **master source**　`master:apps/server/src/utils/ai/files.ts`, `master:apps/server/src/utils/media/tasks.ts` (`prepareBlobs`/`restoreBlobs`), `master:apps/server/src/utils/singleAgent/index.ts`.
 - **Closed issue**　[providers-files-upload](../../../archive/issues/providers-files-upload.md), [agent-temporary-session](../../../archive/issues/agent-temporary-session.md), [providers-legacy-typescript-migration](../../../archive/issues/providers-legacy-typescript-migration.md) (app-side part), [providers-legacy-checkpoint](../../../archive/issues/providers-legacy-checkpoint.md) (app-side part).
