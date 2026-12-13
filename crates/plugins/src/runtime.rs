@@ -2833,14 +2833,14 @@ fn send_reply<T>(reply: oneshot::Sender<Result<T, PluginError>>, result: Result<
     }
 }
 
-fn staging_fits(existing: &HashMap<String, StagingFile>, staging: &StagingFile) -> bool {
+fn staging_fits(existing: &HashMap<String, StagingFile>, bytes: u64) -> bool {
     if existing.len() >= MAX_CALL_STAGING_FILES {
         return false;
     }
-    let bytes = existing
+    let total = existing
         .values()
         .fold(0_u64, |total, file| total.saturating_add(file.bytes()));
-    bytes.saturating_add(staging.bytes()) <= MAX_CALL_STAGING_BYTES
+    total.saturating_add(bytes) <= MAX_CALL_STAGING_BYTES
 }
 
 struct StoreData {
@@ -2862,7 +2862,7 @@ impl StoreData {
     }
 
     fn insert_staging(&mut self, staging: StagingFile) -> Result<(), PluginError> {
-        if !staging_fits(&self.call_staging, &staging) {
+        if !staging_fits(&self.call_staging, staging.bytes()) {
             return Err(PluginError::new(PluginErrorCode::ResourceLimit));
         }
         self.call_staging
@@ -3022,6 +3022,9 @@ impl StoreData {
         ) {
             return Ok(Err(permission_denied()));
         }
+        if !staging_fits(&self.call_staging, 0) {
+            return Ok(Err(resource_limit()));
+        }
         let services = self.meta.services.clone();
         let response = match services.http_send_staged(&call, request).await {
             Ok(response) => response,
@@ -3045,6 +3048,9 @@ impl StoreData {
             CallPurpose::ProviderGenerate | CallPurpose::ProviderResume
         ) {
             return Ok(Err(permission_denied()));
+        }
+        if !staging_fits(&self.call_staging, bytes.len() as u64) {
+            return Ok(Err(resource_limit()));
         }
         let services = self.meta.services.clone();
         let staging = match services
@@ -4879,16 +4885,16 @@ mod tests {
         let mut files = HashMap::new();
         for index in 0..MAX_CALL_STAGING_FILES {
             let file = staging(&index.to_string(), 1);
-            assert!(staging_fits(&files, &file));
+            assert!(staging_fits(&files, 1));
             files.insert(index.to_string(), file);
         }
-        assert!(!staging_fits(&files, &staging("ninth", 1)));
+        assert!(!staging_fits(&files, 1));
 
         let chunk = MAX_CALL_STAGING_BYTES / 3;
         let mut files = HashMap::new();
         for index in 0..3 {
             files.insert(index.to_string(), staging(&index.to_string(), chunk));
         }
-        assert!(!staging_fits(&files, &staging("extra", chunk)));
+        assert!(!staging_fits(&files, chunk));
     }
 }
