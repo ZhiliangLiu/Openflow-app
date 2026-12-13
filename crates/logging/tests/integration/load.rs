@@ -50,7 +50,7 @@ impl Drop for TestDirectory {
 
 fn child(mode: &str, directory: &Path) -> io::Result<Child> {
     Command::new(std::env::current_exe()?)
-        .args(["--exact", "subprocess", "--ignored", "--nocapture"])
+        .args(["--exact", "load::subprocess", "--ignored", "--nocapture"])
         .env_remove("OPENFLOW_LOG")
         .env(CHILD_MODE, mode)
         .env(CHILD_DIRECTORY, directory)

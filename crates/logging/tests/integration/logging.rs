@@ -50,7 +50,7 @@ impl Drop for TestDirectory {
 
 fn child(mode: &str, directory: &Path) -> io::Result<Child> {
     Command::new(std::env::current_exe()?)
-        .args(["--exact", "subprocess", "--nocapture"])
+        .args(["--exact", "logging::subprocess", "--nocapture"])
         .env_remove("OPENFLOW_LOG")
         .env(CHILD_MODE, mode)
         .env(CHILD_DIRECTORY, directory)
@@ -61,7 +61,7 @@ fn child(mode: &str, directory: &Path) -> io::Result<Child> {
 
 fn child_with_env(mode: &str, directory: &Path, name: &str, value: &str) -> io::Result<Child> {
     Command::new(std::env::current_exe()?)
-        .args(["--exact", "subprocess", "--nocapture"])
+        .args(["--exact", "logging::subprocess", "--nocapture"])
         .env_remove("OPENFLOW_LOG")
         .env(CHILD_MODE, mode)
         .env(CHILD_DIRECTORY, directory)
