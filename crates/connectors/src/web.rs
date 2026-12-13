@@ -371,7 +371,7 @@ pub struct HttpPolicy {
     max_response_bytes: usize,
     max_request_bytes: usize,
     follow_redirects: bool,
-    loopback: bool,
+    loopback: Option<u16>,
 }
 
 impl HttpPolicy {
@@ -388,18 +388,17 @@ impl HttpPolicy {
             max_response_bytes: DEFAULT_RESPONSE_LIMIT,
             max_request_bytes: DEFAULT_REQUEST_LIMIT,
             follow_redirects: true,
-            loopback: false,
+            loopback: None,
         })
     }
 
-    #[doc(hidden)]
-    pub fn new_loopback_for_tests() -> Self {
+    pub fn new_loopback(port: u16) -> Self {
         Self {
             hosts: Vec::new(),
             max_response_bytes: DEFAULT_RESPONSE_LIMIT,
             max_request_bytes: DEFAULT_REQUEST_LIMIT,
             follow_redirects: true,
-            loopback: true,
+            loopback: Some(port),
         }
     }
 
@@ -432,7 +431,11 @@ impl HttpPolicy {
         let Some(host) = url.host_str() else {
             return Err(ConnectorError::permission_denied());
         };
-        if self.loopback && is_loopback_policy_target(url) {
+        if self.loopback.is_some_and(|port| {
+            url.scheme() == "http"
+                && matches!(url.host(), Some(Host::Ipv4(address)) if address == std::net::Ipv4Addr::LOCALHOST)
+                && url.port() == Some(port)
+        }) {
             return Ok(());
         }
         let host = host.trim_end_matches('.').to_ascii_lowercase();
@@ -631,8 +634,7 @@ impl WebClient {
         Self::build(search, fetch, Endpoints::official()?, Network::production())
     }
 
-    #[doc(hidden)]
-    pub fn new_with_loopback_for_tests(
+    pub fn with_loopback(
         search: SearchOptions,
         fetch: FetchOptions,
     ) -> Result<Self, ConnectorError> {
@@ -1966,14 +1968,6 @@ fn valid_domain(domain: &str) -> bool {
                     .chars()
                     .all(|character| character.is_ascii_alphanumeric() || character == '-')
         })
-}
-
-fn is_loopback_policy_target(url: &Url) -> bool {
-    match url.host() {
-        Some(Host::Ipv4(address)) => address.is_loopback(),
-        Some(Host::Ipv6(address)) => address.is_loopback(),
-        Some(Host::Domain(_)) | None => false,
-    }
 }
 
 fn response_length_exceeds(headers: &reqwest::header::HeaderMap, limit: usize) -> bool {
@@ -3889,6 +3883,32 @@ mod tests {
         assert_eq!(response.body(), b"redirecting");
         assert_eq!(server.requests().len(), 1);
         assert_eq!(server.requests()[0].path, "/start");
+    }
+
+    #[test]
+    fn loopback_policies_allow_only_the_exact_ipv4_and_port() {
+        let policy = HttpPolicy::new_loopback(8295);
+        assert!(
+            policy
+                .allows(&Url::parse("http://127.0.0.1:8295/v1/info").unwrap())
+                .is_ok()
+        );
+        for url in [
+            "http://127.0.0.1:9000/v1/info",
+            "http://127.0.0.1/v1/info",
+            "http://localhost:8295/v1/info",
+            "http://[::1]:8295/v1/info",
+            "http://192.168.1.4:8295/v1/info",
+            "https://127.0.0.1:8295/v1/info",
+            "http://127.0.0.1:8295@evil.example/v1/info",
+        ] {
+            assert!(
+                policy.allows(&Url::parse(url).unwrap()).is_err(),
+                "allowed {url}"
+            );
+        }
+        let redirect = Url::parse("http://127.0.0.1:9000/v1/info").unwrap();
+        assert!(policy.clone().with_follow_redirects(false).allows(&redirect).is_err());
     }
 
     #[tokio::test]

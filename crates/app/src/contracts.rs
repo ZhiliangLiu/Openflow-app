@@ -155,8 +155,6 @@ pub struct AppConfig {
     pub(crate) credential_store: Option<Arc<dyn CredentialStore>>,
     pub(crate) update_config: UpdateConfig,
     pub(crate) media_loopback_downloads: bool,
-    #[cfg(feature = "test-support")]
-    pub(crate) plugin_loopback_http: bool,
 }
 
 impl AppConfig {
@@ -175,8 +173,6 @@ impl AppConfig {
             credential_store: None,
             update_config: UpdateConfig::from_build(),
             media_loopback_downloads: false,
-            #[cfg(feature = "test-support")]
-            plugin_loopback_http: false,
         }
     }
 
@@ -208,13 +204,6 @@ impl AppConfig {
     #[doc(hidden)]
     pub fn with_media_loopback_downloads_for_tests(mut self) -> Self {
         self.media_loopback_downloads = true;
-        self
-    }
-
-    #[cfg(feature = "test-support")]
-    #[doc(hidden)]
-    pub fn with_plugin_loopback_http_for_tests(mut self) -> Self {
-        self.plugin_loopback_http = true;
         self
     }
 
@@ -2827,6 +2816,7 @@ pub enum MediaProviderChange {
         provider: String,
         settings: Map<String, Value>,
         api_key: Option<String>,
+        confirm_loopback: bool,
     },
     SelectPlugin {
         provider: String,

@@ -17,8 +17,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Semaphore;
 
-const PROVIDER: &str = "fake-media-v11";
-const PLUGIN: &str = "example.media-provider-v11";
+const PROVIDER: &str = "fake-media-v12";
+const PLUGIN: &str = "example.media-provider-v12";
 const IMAGE_MODEL: &str = "fake-image";
 const FIXTURE_KEY: &str = "offline-key";
 const FIXTURE_SECRET: &str = "offline-fixture-secret";
@@ -36,22 +36,18 @@ fn fixture_path(name: &str) -> PathBuf {
 async fn start_app(
     temp: &tempfile::TempDir,
     credentials: Arc<common::MemoryCredentials>,
-    loopback_http: bool,
 ) -> (App, AppHandle) {
     let data = temp.path().join("data");
     let install = temp.path().join("install");
     std::fs::create_dir_all(&data).expect("data dir");
     std::fs::create_dir_all(&install).expect("install dir");
-    let mut config = AppConfig::new(
+    let config = AppConfig::new(
         data,
         install,
         LogConfig::new(temp.path().join("logs"), "0.1.0").with_stderr(false),
     )
     .with_runtime(tokio::runtime::Handle::current())
     .with_credential_store(credentials);
-    if loopback_http {
-        config = config.with_plugin_loopback_http_for_tests();
-    }
     let app = App::start(config, PlatformPorts::default())
         .await
         .expect("start app");
@@ -104,7 +100,8 @@ fn fixture_rules(base_url: &str) -> Map<String, Value> {
         "baseUrl": base_url,
         "batch": 2,
         "watermark": false,
-        "region": "global"
+        "region": "global",
+        "stage": "remote"
     })
     .as_object()
     .cloned()
@@ -124,6 +121,7 @@ async fn configure_provider(
                 provider: PROVIDER.to_owned(),
                 settings,
                 api_key,
+                confirm_loopback: true,
             },
         )
         .await
@@ -135,7 +133,7 @@ async fn install_and_configure(
     temp: &tempfile::TempDir,
     base_url: &str,
 ) -> InstalledPlugin {
-    let installed = install_fixture(handle, temp, "example-media-provider-1.1.ofplugin").await;
+    let installed = install_fixture(handle, temp, "example-media-provider-1.2.ofplugin").await;
     select_provider(handle, &installed, PROVIDER).await;
     configure_provider(
         handle,
@@ -289,7 +287,7 @@ impl TestServer {
                         };
                         let path = request.path.clone();
                         requests.lock().expect("requests").push(request);
-                        if path == "/download" {
+                        if path == "/download/" {
                             if block_download {
                                 download_seen.add_permits(1);
                                 let permit =
@@ -309,7 +307,7 @@ impl TestServer {
                             {
                                 eprintln!("download response failed: {error}");
                             }
-                        } else if path == "/upload" {
+                        } else if path == "/upload/" {
                             let headers =
                                 vec![("x-goog-upload-url".to_owned(), upload_url.clone())];
                             write_response(&mut stream, "200 OK", &headers, &[])
@@ -339,14 +337,14 @@ impl TestServer {
     fn upload_count(&self) -> usize {
         self.requests()
             .iter()
-            .filter(|request| request.path == "/upload")
+            .filter(|request| request.path == "/upload/")
             .count()
     }
 
     fn download_count(&self) -> usize {
         self.requests()
             .iter()
-            .filter(|request| request.path == "/download")
+            .filter(|request| request.path == "/download/")
             .count()
     }
 
@@ -449,10 +447,10 @@ fn served_body(size: usize) -> Vec<u8> {
 async fn plugin_fixture_installs_selects_and_configures_without_exposing_the_secret() {
     let temp = tempfile::tempdir().expect("temp");
     let credentials = Arc::new(common::MemoryCredentials::default());
-    let (mut app, handle) = start_app(&temp, Arc::clone(&credentials), false).await;
-    let installed = install_fixture(&handle, &temp, "example-media-provider-1.1.ofplugin").await;
+    let (mut app, handle) = start_app(&temp, Arc::clone(&credentials)).await;
+    let installed = install_fixture(&handle, &temp, "example-media-provider-1.2.ofplugin").await;
     assert_eq!(installed.plugin().as_str(), PLUGIN);
-    assert_eq!(installed.version().to_string(), "1.1.0");
+    assert_eq!(installed.version().to_string(), "1.2.0");
 
     let choices = handle
         .plugin_media_provider_choices()
@@ -463,19 +461,23 @@ async fn plugin_fixture_installs_selects_and_configures_without_exposing_the_sec
         .find(|choice| choice.provider_id() == PROVIDER)
         .expect("fixture provider choice");
     assert_eq!(choice.plugin().as_str(), PLUGIN);
-    assert_eq!(choice.plugin_name(), "Example Media Provider 1.1");
-    assert_eq!(choice.version().to_string(), "1.1.0");
+    assert_eq!(choice.plugin_name(), "Example Media Provider 1.2");
+    assert_eq!(choice.version().to_string(), "1.2.0");
     assert!(choice.requires_secret());
     assert_eq!(
         choice.models().to_vec(),
         vec!["Fake image".to_owned(), "Fake video".to_owned()]
     );
-    assert_eq!(choice.rules().len(), 5);
+    assert_eq!(choice.rules().len(), 7);
     assert!(!choice.configured());
 
     select_provider(&handle, &installed, PROVIDER).await;
-    let applied =
-        configure_provider(&handle, fixture_rules(""), Some(FIXTURE_SECRET.to_owned())).await;
+    let applied = configure_provider(
+        &handle,
+        fixture_rules("http://127.0.0.1:9"),
+        Some(FIXTURE_SECRET.to_owned()),
+    )
+    .await;
     assert_eq!(applied.providers().len(), 1);
     let entry = applied
         .providers()
@@ -502,8 +504,8 @@ async fn plugin_fixture_installs_selects_and_configures_without_exposing_the_sec
             digest,
         } => {
             assert_eq!(plugin.as_str(), PLUGIN);
-            assert_eq!(name, "Example Media Provider 1.1");
-            assert_eq!(version.to_string(), "1.1.0");
+            assert_eq!(name, "Example Media Provider 1.2");
+            assert_eq!(version.to_string(), "1.2.0");
             assert_eq!(digest, &installed.digest().to_hex());
         }
         other => panic!("expected plugin source, got {other:?}"),
@@ -521,8 +523,12 @@ async fn plugin_fixture_installs_selects_and_configures_without_exposing_the_sec
 async fn fixture_quote_generates_a_staged_three_megabyte_candidate() {
     let temp = tempfile::tempdir().expect("temp");
     let credentials = Arc::new(common::MemoryCredentials::default());
-    let (mut app, handle) = start_app(&temp, Arc::clone(&credentials), false).await;
-    install_and_configure(&handle, &temp, "").await;
+    let (mut app, handle) = start_app(&temp, Arc::clone(&credentials)).await;
+    let mut settings = fixture_rules("http://127.0.0.1:9");
+    settings.insert("stage".to_owned(), Value::String("local".to_owned()));
+    let installed = install_fixture(&handle, &temp, "example-media-provider-1.2.ofplugin").await;
+    select_provider(&handle, &installed, PROVIDER).await;
+    configure_provider(&handle, settings, Some(FIXTURE_SECRET.to_owned())).await;
     let directory = create_project(&handle, &temp, "fixture-e2e").await;
     write_image_node(&handle, PROVIDER, IMAGE_MODEL, "fixture prompt").await;
     let node = SymbolId::parse(NODE).expect("node");
@@ -598,7 +604,7 @@ async fn fixture_quote_generates_a_staged_three_megabyte_candidate() {
 async fn failed_candidate_delivery_recovers_from_the_result_checkpoint() {
     let temp = tempfile::tempdir().expect("temp");
     let credentials = Arc::new(common::MemoryCredentials::default());
-    let (mut app, handle) = start_app(&temp, Arc::clone(&credentials), true).await;
+    let (mut app, handle) = start_app(&temp, Arc::clone(&credentials)).await;
     let server = TestServer::start(served_body(3 * 1024 * 1024), false).await;
     install_and_configure(&handle, &temp, &server.base_url).await;
     let directory = create_project(&handle, &temp, "fixture-recovery").await;
@@ -668,7 +674,7 @@ async fn failed_candidate_delivery_recovers_from_the_result_checkpoint() {
 async fn disabling_the_plugin_mid_resume_keeps_the_result_unknown() {
     let temp = tempfile::tempdir().expect("temp");
     let credentials = Arc::new(common::MemoryCredentials::default());
-    let (mut app, handle) = start_app(&temp, Arc::clone(&credentials), true).await;
+    let (mut app, handle) = start_app(&temp, Arc::clone(&credentials)).await;
     let server = TestServer::start(served_body(3 * 1024 * 1024), true).await;
     install_and_configure(&handle, &temp, &server.base_url).await;
     create_project(&handle, &temp, "fixture-ambiguous").await;
@@ -735,7 +741,7 @@ async fn disabling_the_plugin_mid_resume_keeps_the_result_unknown() {
 async fn fixture_http_upload_carries_exact_reference_bytes_and_downloads_the_staged_result() {
     let temp = tempfile::tempdir().expect("temp");
     let credentials = Arc::new(common::MemoryCredentials::default());
-    let (mut app, handle) = start_app(&temp, Arc::clone(&credentials), true).await;
+    let (mut app, handle) = start_app(&temp, Arc::clone(&credentials)).await;
     let download = served_body(3 * 1024 * 1024);
     let server = TestServer::start(download.clone(), false).await;
     install_and_configure(&handle, &temp, &server.base_url).await;
@@ -757,7 +763,7 @@ async fn fixture_http_upload_carries_exact_reference_bytes_and_downloads_the_sta
     let requests = server.requests();
     let upload = requests
         .iter()
-        .find(|request| request.path == "/upload")
+        .find(|request| request.path == "/upload/")
         .expect("upload request");
     assert_eq!(upload.method, "POST");
     assert_eq!(upload.body, reference);
@@ -765,13 +771,19 @@ async fn fixture_http_upload_carries_exact_reference_bytes_and_downloads_the_sta
         header_value(&upload.headers, "x-fixture-key"),
         Some(FIXTURE_KEY)
     );
-    assert!(!has_header(&upload.headers, "authorization"));
+    assert_eq!(
+        header_value(&upload.headers, "authorization"),
+        Some("Bearer offline-fixture-secret")
+    );
     let download_request = requests
         .iter()
-        .find(|request| request.path == "/download")
+        .find(|request| request.path == "/download/")
         .expect("download request");
     assert_eq!(download_request.method, "GET");
-    assert!(!has_header(&download_request.headers, "authorization"));
+    assert_eq!(
+        header_value(&download_request.headers, "authorization"),
+        Some("Bearer offline-fixture-secret")
+    );
 
     let record = record_value(&handle, &task).await;
     assert_eq!(record["state"], "ready");
@@ -801,7 +813,7 @@ async fn fixture_http_upload_carries_exact_reference_bytes_and_downloads_the_sta
 async fn legacy_media_provider_compatibility_uses_the_same_adapter() {
     let temp = tempfile::tempdir().expect("temp");
     let credentials = Arc::new(common::MemoryCredentials::default());
-    let (mut app, handle) = start_app(&temp, Arc::clone(&credentials), false).await;
+    let (mut app, handle) = start_app(&temp, Arc::clone(&credentials)).await;
     let installed = install_fixture(&handle, &temp, "example-media-provider.ofplugin").await;
     assert_eq!(installed.plugin().as_str(), LEGACY_PLUGIN);
     let choices = handle
@@ -874,11 +886,11 @@ async fn legacy_media_provider_compatibility_uses_the_same_adapter() {
 async fn malformed_catalog_and_unknown_staging_leave_stable_failures() {
     let temp = tempfile::tempdir().expect("temp");
     let credentials = Arc::new(common::MemoryCredentials::default());
-    let (mut app, handle) = start_app(&temp, Arc::clone(&credentials), false).await;
+    let (mut app, handle) = start_app(&temp, Arc::clone(&credentials)).await;
     install_failing(
         &handle,
         &temp,
-        "example-media-provider-1.1-malformed.ofplugin",
+        "example-media-provider-1.2-malformed.ofplugin",
     )
     .await;
     let current = handle.media_provider_settings().await.expect("settings");
@@ -889,6 +901,7 @@ async fn malformed_catalog_and_unknown_staging_leave_stable_failures() {
                 provider: PROVIDER.to_owned(),
                 settings: fixture_rules(""),
                 api_key: Some(FIXTURE_SECRET.to_owned()),
+                confirm_loopback: false,
             },
         )
         .await
@@ -920,11 +933,11 @@ async fn malformed_catalog_and_unknown_staging_leave_stable_failures() {
 
     let temp = tempfile::tempdir().expect("temp");
     let credentials = Arc::new(common::MemoryCredentials::default());
-    let (mut app, handle) = start_app(&temp, Arc::clone(&credentials), false).await;
+    let (mut app, handle) = start_app(&temp, Arc::clone(&credentials)).await;
     install_and_configure_package(
         &handle,
         &temp,
-        "example-media-provider-1.1-unknown-staging.ofplugin",
+        "example-media-provider-1.2-unknown-staging.ofplugin",
     )
     .await;
     create_project(&handle, &temp, "fixture-token").await;
@@ -963,5 +976,10 @@ async fn install_and_configure_package(
 ) {
     let installed = install_fixture(handle, temp, package).await;
     select_provider(handle, &installed, PROVIDER).await;
-    configure_provider(handle, fixture_rules(""), Some(FIXTURE_SECRET.to_owned())).await;
+    configure_provider(
+        handle,
+        fixture_rules("http://127.0.0.1:9"),
+        Some(FIXTURE_SECRET.to_owned()),
+    )
+    .await;
 }

@@ -229,7 +229,13 @@ impl FfmpegClipMaterializer {
             .stdout(Stdio::null())
             .stderr(Stdio::from(log_file));
         let mut child = command.spawn().map_err(|error| spawn_error(&error))?;
-        let status = wait_for_exit(&mut child, cancel, started, Some((output, MAX_CLIP_BYTES)))?;
+        let status = wait_for_exit(
+            &mut child,
+            cancel,
+            started,
+            MAX_RUN_TIME,
+            Some((output, MAX_CLIP_BYTES)),
+        )?;
         if status.success() {
             Ok(())
         } else {
@@ -376,7 +382,7 @@ impl FfmpegClipMaterializer {
                 return Err(ClipMaterializationError::EncodeFailed);
             }
         };
-        let status = wait_for_exit(&mut child, cancel, started, None);
+        let status = wait_for_exit(&mut child, cancel, started, MAX_RUN_TIME, None);
         let read = reader.join();
         let status = match status {
             Ok(status) => status,
@@ -466,10 +472,11 @@ fn read_clip(
     )
 }
 
-fn wait_for_exit(
+pub(crate) fn wait_for_exit(
     child: &mut Child,
     cancel: &CancellationToken,
     started: Instant,
+    limit: Duration,
     output_limit: Option<(&Path, u64)>,
 ) -> Result<ExitStatus, ClipMaterializationError> {
     loop {
@@ -477,7 +484,7 @@ fn wait_for_exit(
             terminate(child);
             return Err(ClipMaterializationError::Cancelled);
         }
-        if started.elapsed() > MAX_RUN_TIME {
+        if started.elapsed() > limit {
             terminate(child);
             return Err(ClipMaterializationError::TimedOut);
         }

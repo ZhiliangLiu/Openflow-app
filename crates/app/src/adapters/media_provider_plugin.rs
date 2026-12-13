@@ -471,7 +471,7 @@ async fn build_media_snapshot(
             .get(&provider_id)
             .cloned()
             .unwrap_or_else(|| config_map.clone());
-        let secret = extract_secret(&hydrated_map);
+        let secret = extract_secret(&hydrated_map, None);
         let connection_revision = compute_connection_revision(
             &key,
             &provider_id,
@@ -517,7 +517,7 @@ async fn build_media_snapshot(
             .get(provider_id)
             .cloned()
             .unwrap_or_else(|| config_map.clone());
-        let secret = extract_secret(&hydrated_map);
+        let secret = extract_secret(&hydrated_map, None);
         if let Some(template_bytes) =
             load_template_bytes(&data_workspace, provider_id, config_map).await
         {
@@ -695,6 +695,11 @@ async fn register_wasm_provider(
         return Err(provider_error("providers.source_disabled"));
     }
     let granted_origins = canonical_origins(instance.grants.network_origins().iter());
+    let confirmed_origin = confirmed_loopback_origin(config);
+    let loopback = LoopbackGrant {
+        permitted: instance.grants.permits_loopback(),
+        confirmed_origin: confirmed_origin.as_deref(),
+    };
     let settings_json = serialize_bind_settings(config)?;
     let provider = instance
         .handle
@@ -715,8 +720,13 @@ async fn register_wasm_provider(
         instance.handle.manifest().wit_version(),
         &catalog,
         &granted_origins,
+        loopback,
+        config,
     )?;
-    let secret = extract_secret(hydrated);
+    let secret = extract_secret(
+        hydrated,
+        parsed.auth.as_ref().and_then(|auth| auth.scheme.as_deref()),
+    );
     let non_secret = strip_secret_fields(config);
     let connection_revision =
         compute_connection_revision(key, provider_id, "plugin", &non_secret, &secret, None);
@@ -726,7 +736,11 @@ async fn register_wasm_provider(
         instance.version,
         instance.digest.to_hex()
     );
-    if parsed.auth.is_some() && secret.is_empty() {
+    let origin_pending = parsed
+        .auth
+        .as_ref()
+        .is_some_and(|auth| auth.origin.is_none());
+    if origin_pending || (parsed.auth.is_some() && secret.is_empty()) {
         return Ok(RegisteredWasm::Pending {
             provider: PendingWasmProvider {
                 descriptor: parsed.descriptor,
@@ -734,6 +748,13 @@ async fn register_wasm_provider(
             },
         });
     }
+    let readiness = if instance.handle.manifest().wit_version() >= &Version::new(1, 2, 0) {
+        parsed.descriptor.timeouts.readiness
+    } else {
+        Duration::ZERO
+    };
+    let generate_timeout = (instance.handle.manifest().wit_version() >= &Version::new(1, 2, 0))
+        .then_some(parsed.descriptor.timeouts.generate);
     let adapter = WasmMediaProvider::new(
         provider_id,
         provider,
@@ -741,6 +762,8 @@ async fn register_wasm_provider(
         secret,
         adapter_identity.clone(),
         granted_origins,
+        generate_timeout,
+        readiness,
     );
     registry
         .register_plugin(
@@ -779,10 +802,18 @@ fn builtin_adapter_identity(provider_id: &str) -> String {
     }
 }
 
-fn extract_secret(config: &Map<String, Value>) -> String {
-    first_string(config, &["apiKey", "api_key", "secret", "token"])
+fn extract_secret(config: &Map<String, Value>, scheme: Option<&str>) -> String {
+    let mut secret = first_string(config, &["apiKey", "api_key", "secret", "token"])
         .unwrap_or("")
-        .to_owned()
+        .trim();
+    if scheme.is_some_and(|scheme| scheme.eq_ignore_ascii_case("Bearer"))
+        && secret
+            .get(..6)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("bearer"))
+    {
+        secret = secret.get(6..).unwrap_or("").trim_start();
+    }
+    secret.trim().to_owned()
 }
 
 fn is_secret_setting_key(key: &str) -> bool {
@@ -917,9 +948,16 @@ pub(crate) struct ParsedCatalog {
 
 #[derive(Clone, Debug)]
 pub(crate) struct ProviderAuthDeclaration {
-    pub(crate) origin: String,
+    pub(crate) origin: Option<String>,
     pub(crate) path_prefixes: Vec<String>,
     pub(crate) header: String,
+    pub(crate) scheme: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct LoopbackGrant<'a> {
+    pub(crate) permitted: bool,
+    pub(crate) confirmed_origin: Option<&'a str>,
 }
 
 pub(crate) fn parse_provider_catalog(
@@ -927,6 +965,8 @@ pub(crate) fn parse_provider_catalog(
     wit_version: &Version,
     catalog: &ProviderCatalog,
     granted_origins: &BTreeSet<String>,
+    loopback: LoopbackGrant<'_>,
+    settings: &Map<String, Value>,
 ) -> Result<ParsedCatalog, AppError> {
     if catalog.descriptor_json().len() > MAX_CATALOG_JSON_BYTES
         || catalog.model_schemas_json().len() > MAX_CATALOG_JSON_BYTES
@@ -937,7 +977,14 @@ pub(crate) fn parse_provider_catalog(
     if legacy {
         parse_legacy_catalog(provider_id, catalog)
     } else {
-        parse_current_catalog(provider_id, catalog, granted_origins)
+        parse_current_catalog(
+            provider_id,
+            wit_version,
+            catalog,
+            granted_origins,
+            loopback,
+            settings,
+        )
     }
 }
 
@@ -965,13 +1012,22 @@ struct TimeoutDocument {
     submit_ms: u64,
     task_ms: u64,
     download_ms: u64,
+    #[serde(default)]
+    generate_ms: Option<u64>,
+    #[serde(default)]
+    readiness_ms: Option<u64>,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct AuthDocument {
     header: String,
-    origin: String,
+    #[serde(default)]
+    origin: Option<String>,
+    #[serde(default)]
+    origin_from_setting: Option<String>,
+    #[serde(default)]
+    scheme: Option<String>,
     path_prefixes: Vec<String>,
 }
 
@@ -1032,12 +1088,26 @@ struct InputRoleDocument {
 
 fn parse_current_catalog(
     provider_id: &str,
+    wit_version: &Version,
     catalog: &ProviderCatalog,
     granted_origins: &BTreeSet<String>,
+    loopback: LoopbackGrant<'_>,
+    settings: &Map<String, Value>,
 ) -> Result<ParsedCatalog, AppError> {
     let document: CatalogDocument = serde_json::from_str(catalog.descriptor_json())
         .map_err(|_| provider_error("providers.invalid_config"))?;
     if document.id != provider_id {
+        return Err(provider_error("providers.invalid_config"));
+    }
+    let supports_new_fields = *wit_version >= Version::new(1, 2, 0);
+    if !supports_new_fields
+        && (document
+            .auth
+            .as_ref()
+            .is_some_and(|auth| auth.scheme.is_some() || auth.origin_from_setting.is_some())
+            || document.timeouts.generate_ms.is_some()
+            || document.timeouts.readiness_ms.is_some())
+    {
         return Err(provider_error("providers.invalid_config"));
     }
     let rules = parse_provider_rules(&document.rules)?;
@@ -1045,10 +1115,10 @@ fn parse_current_catalog(
         return Err(provider_error("providers.invalid_config"));
     }
     let auth = match &document.auth {
-        Some(auth) => Some(parse_auth_document(auth, granted_origins)?),
+        Some(auth) => Some(parse_auth_document(auth, granted_origins, loopback, settings)?),
         None => None,
     };
-    let timeouts = parse_timeouts(&document.timeouts)?;
+    let timeouts = parse_timeouts(wit_version, &document.timeouts)?;
     let schemas_document: BTreeMap<String, ModelSchemaDocument> =
         serde_json::from_str(catalog.model_schemas_json())
             .map_err(|_| provider_error("providers.invalid_config"))?;
@@ -1091,6 +1161,11 @@ fn parse_current_catalog(
     descriptor.supports_price = document.supports_price;
     descriptor.supports_balance = document.supports_balance;
     descriptor.requires_secret = auth.is_some();
+    descriptor.auth_scheme = auth.as_ref().and_then(|auth| auth.scheme.clone());
+    descriptor.requires_loopback_confirmation = document
+        .auth
+        .as_ref()
+        .is_some_and(|auth| auth.origin_from_setting.is_some());
     descriptor.timeouts = timeouts;
     Ok(ParsedCatalog {
         descriptor,
@@ -1225,11 +1300,30 @@ fn parse_legacy_mappings(mappings: &[LegacyMapping]) -> Result<Vec<LegacyMapping
     Ok(parsed)
 }
 
-fn parse_timeouts(document: &TimeoutDocument) -> Result<MediaTimeouts, AppError> {
+fn parse_timeouts(
+    wit_version: &Version,
+    document: &TimeoutDocument,
+) -> Result<MediaTimeouts, AppError> {
     let submit = clamp_timeout(document.submit_ms, 120_000)?;
-    let task = clamp_timeout(document.task_ms, 30 * 60 * 1000)?;
+    let task = if *wit_version >= Version::new(1, 2, 0) {
+        clamp_timeout(document.task_ms, 2 * 60 * 60 * 1000)?
+    } else {
+        clamp_timeout(document.task_ms, 30 * 60 * 1000)?
+    };
     let download = clamp_timeout(document.download_ms, 5 * 60 * 1000)?;
-    Ok(MediaTimeouts::new(submit, task, download))
+    if *wit_version < Version::new(1, 2, 0) {
+        return Ok(MediaTimeouts::new(submit, task, download));
+    }
+    let generate = clamp_timeout(document.generate_ms.unwrap_or(60_000), 20 * 60 * 1000)?;
+    let readiness = Duration::from_millis(
+        document
+            .readiness_ms
+            .unwrap_or(0)
+            .min(60 * 60 * 1000),
+    );
+    Ok(MediaTimeouts::new(submit, task, download)
+        .with_generate(generate)
+        .with_readiness(readiness))
 }
 
 fn clamp_timeout(value: u64, maximum: u64) -> Result<Duration, AppError> {
@@ -1242,11 +1336,45 @@ fn clamp_timeout(value: u64, maximum: u64) -> Result<Duration, AppError> {
 fn parse_auth_document(
     document: &AuthDocument,
     granted_origins: &BTreeSet<String>,
+    loopback: LoopbackGrant<'_>,
+    settings: &Map<String, Value>,
 ) -> Result<ProviderAuthDeclaration, AppError> {
-    let origin = canonical_auth_origin(&document.origin)?;
-    if !granted_origins.contains(&origin) {
-        return Err(provider_error("providers.invalid_config"));
-    }
+    let origin = match (&document.origin, &document.origin_from_setting) {
+        (Some(origin), None) => {
+            let origin = canonical_auth_origin(origin)?;
+            if !granted_origins.contains(&origin) {
+                return Err(provider_error("providers.invalid_config"));
+            }
+            Some(origin)
+        }
+        (None, Some(field)) => {
+            if !valid_auth_setting_key(field) {
+                return Err(provider_error("providers.invalid_config"));
+            }
+            match settings.get(field) {
+                None | Some(Value::Null) => None,
+                Some(Value::String(value)) => {
+                    let origin = canonical_loopback_origin(value)
+                        .ok_or_else(|| provider_error("providers.invalid_config"))?;
+                    if !loopback.permitted || loopback.confirmed_origin != Some(origin.as_str()) {
+                        return Err(provider_error("providers.invalid_config"));
+                    }
+                    Some(origin)
+                }
+                Some(Value::Bool(_)) | Some(Value::Number(_)) | Some(Value::Object(_))
+                | Some(Value::Array(_)) => {
+                    return Err(provider_error("providers.invalid_config"));
+                }
+            }
+        }
+        (Some(_), Some(_)) | (None, None) => {
+            return Err(provider_error("providers.invalid_config"));
+        }
+    };
+    let scheme = match &document.scheme {
+        Some(scheme) => Some(auth_scheme_token(scheme)?),
+        None => None,
+    };
     if document.path_prefixes.is_empty() || document.path_prefixes.len() > MAX_AUTH_PREFIXES {
         return Err(provider_error("providers.invalid_config"));
     }
@@ -1268,7 +1396,84 @@ fn parse_auth_document(
         origin,
         path_prefixes: prefixes,
         header,
+        scheme,
     })
+}
+
+fn valid_auth_setting_key(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    !bytes.is_empty()
+        && bytes.len() <= 64
+        && bytes
+            .iter()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(*byte, b'.' | b'-' | b'_'))
+}
+
+fn auth_scheme_token(value: &str) -> Result<String, AppError> {
+    if value.is_empty() || value.len() > 32 {
+        return Err(provider_error("providers.invalid_config"));
+    }
+    if !value.bytes().all(|byte| {
+        byte.is_ascii_graphic()
+            && !matches!(
+                byte,
+                b'(' | b')'
+                    | b'<'
+                    | b'>'
+                    | b'@'
+                    | b','
+                    | b';'
+                    | b':'
+                    | b'\\'
+                    | b'"'
+                    | b'/'
+                    | b'['
+                    | b']'
+                    | b'?'
+                    | b'='
+                    | b'{'
+                    | b'}'
+            )
+    }) {
+        return Err(provider_error("providers.invalid_config"));
+    }
+    Ok(value.to_owned())
+}
+
+pub(crate) fn canonical_loopback_origin(value: &str) -> Option<String> {
+    let mut url = Url::parse(value).ok()?;
+    if url.scheme() != "http"
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return None;
+    }
+    let host = match url.host()? {
+        url::Host::Ipv4(address) if address == std::net::Ipv4Addr::LOCALHOST => "127.0.0.1",
+        url::Host::Domain(domain) if domain.eq_ignore_ascii_case("localhost") => "127.0.0.1",
+        url::Host::Ipv4(_) | url::Host::Ipv6(_) | url::Host::Domain(_) => return None,
+    };
+    let port = url.port()?;
+    if port == 0 || (url.path() != "" && url.path() != "/") {
+        return None;
+    }
+    url.set_host(Some(host)).ok()?;
+    url.set_path("/");
+    Some(url.origin().ascii_serialization())
+}
+
+pub(crate) fn confirmed_loopback_origin(config: &Map<String, Value>) -> Option<String> {
+    let base = config
+        .get("baseUrl")
+        .and_then(Value::as_str)
+        .and_then(canonical_loopback_origin)?;
+    let confirmed = config
+        .get("loopbackOrigin")
+        .and_then(Value::as_str)
+        .and_then(canonical_loopback_origin)?;
+    (confirmed == base).then_some(confirmed)
 }
 
 fn canonical_auth_origin(value: &str) -> Result<String, AppError> {
@@ -1343,8 +1548,7 @@ fn header_token(value: &str) -> Result<String, AppError> {
 fn valid_auth_header(header: &str) -> bool {
     !matches!(
         header,
-        "authorization"
-            | "cookie"
+        "cookie"
             | "cookie2"
             | "set-cookie"
             | "host"
@@ -1636,7 +1840,7 @@ fn parse_legacy_catalog(
         return Err(provider_error("providers.invalid_config"));
     }
     let timeouts = match &document.timeouts {
-        Some(timeouts) => parse_timeouts(timeouts)?,
+        Some(timeouts) => parse_timeouts(&Version::new(1, 0, 0), timeouts)?,
         None => MediaTimeouts::default(),
     };
     let schemas_document: BTreeMap<String, Map<String, Value>> =
@@ -1746,6 +1950,7 @@ pub(crate) struct WasmMediaProvider {
     granted_origins: BTreeSet<String>,
     legacy_mappings: Vec<LegacyMapping>,
     limits: WasmLimits,
+    readiness: Duration,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -1777,16 +1982,27 @@ impl WasmMediaProvider {
         secret: String,
         identity: String,
         granted_origins: BTreeSet<String>,
+        generate_timeout: Option<Duration>,
+        readiness: Duration,
     ) -> Self {
         let dispatch = ProviderDispatch::new();
         let mut provider = provider.with_dispatch(dispatch.clone());
-        if let Some(auth) = &catalog.auth {
-            provider = provider.with_auth(ProviderAuth::new(
-                auth.origin.clone(),
+        if let Some(auth) = &catalog.auth
+            && let Some(origin) = &auth.origin
+        {
+            let mut binding = ProviderAuth::new(
+                origin.clone(),
                 auth.path_prefixes.clone(),
                 auth.header.clone(),
                 Secret::new(secret),
-            ));
+            );
+            if let Some(scheme) = &auth.scheme {
+                binding = binding.with_scheme(scheme.clone());
+            }
+            provider = provider.with_auth(binding);
+        }
+        if let Some(timeout) = generate_timeout {
+            provider = provider.with_generate_timeout(timeout);
         }
         Self {
             provider,
@@ -1798,6 +2014,7 @@ impl WasmMediaProvider {
             granted_origins,
             legacy_mappings: catalog.legacy_mappings,
             limits: WasmLimits::default(),
+            readiness,
         }
     }
 
@@ -2078,24 +2295,52 @@ impl providers::MediaProviderPlugin for WasmMediaProvider {
         context: providers::PluginContext,
     ) -> BoxFuture<'_, Result<MediaSubmission, ProviderError>> {
         Box::pin(async move {
-            let prepared = self.prepare_generate(&request, &context.cancel).await?;
-            let started = self.dispatch.started();
-            let output = self
-                .provider
-                .generate(prepared.request, context.cancel.clone())
-                .await;
-            let dispatched = self.dispatch.started() != started;
-            let output = output.map_err(|error| {
-                classify_call_error(error, dispatched, context.cancel.is_cancelled())
-            })?;
-            let _leases = prepared.leases;
-            match output {
-                ProviderSubmission::Pending(data) => Ok(MediaSubmission::Accepted(
-                    WasmMediaProvider::convert_task_data(data)?,
-                )),
-                ProviderSubmission::Completed(artifacts) => Ok(MediaSubmission::Complete(
-                    self.convert_artifacts(artifacts, Some(request.media_type()))?,
-                )),
+            let mut prepared = self.prepare_generate(&request, &context.cancel).await?;
+            let mut prepared_at = Instant::now();
+            let readiness_deadline = prepared_at + self.readiness;
+            loop {
+                let started = self.dispatch.started();
+                let output = self
+                    .provider
+                    .generate(prepared.request.clone(), context.cancel.clone())
+                    .await;
+                let dispatched = self.dispatch.started() != started;
+                let output = output.map_err(|error| {
+                    classify_call_error(error, dispatched, context.cancel.is_cancelled())
+                })?;
+                match output {
+                    ProviderSubmission::Deferred(after) => {
+                        if self.readiness.is_zero() || Instant::now() >= readiness_deadline {
+                            return Err(ProviderError::NotSubmitted);
+                        }
+                        if prepared_at.elapsed() > Duration::from_secs(600) {
+                            prepared.leases.take();
+                            prepared = self.prepare_generate(&request, &context.cancel).await?;
+                            prepared_at = Instant::now();
+                        }
+                        let delay = Duration::from_secs_f32(
+                            after.unwrap_or(5.0).clamp(1.0, 30.0),
+                        );
+                        tokio::select! {
+                            () = context.cancel.cancelled() => {
+                                return Err(ProviderError::NotSubmitted);
+                            }
+                            () = tokio::time::sleep(delay) => {}
+                        }
+                    }
+                    ProviderSubmission::Pending(data) => {
+                        let _leases = prepared.leases;
+                        return Ok(MediaSubmission::Accepted(
+                            WasmMediaProvider::convert_task_data(data)?,
+                        ));
+                    }
+                    ProviderSubmission::Completed(artifacts) => {
+                        let _leases = prepared.leases;
+                        return Ok(MediaSubmission::Complete(
+                            self.convert_artifacts(artifacts, Some(request.media_type()))?,
+                        ));
+                    }
+                }
             }
         })
     }
@@ -3110,6 +3355,11 @@ fn domain_error(code: &str) -> Option<ProviderError> {
             None,
         )),
         "providers.cancelled" => Some(ProviderError::Cancelled),
+        "providers.audio_conversion_unavailable" => {
+            Some(ProviderError::ConversionUnavailable {
+                tool: "ffmpeg".to_owned(),
+            })
+        }
         _ => None,
     }
 }
@@ -3117,17 +3367,19 @@ fn domain_error(code: &str) -> Option<ProviderError> {
 #[cfg(test)]
 mod tests {
     use super::{
-        CONNECTION_KEY_PATH, LEGACY_CONNECTION_KEY_PATH, WasmLimits, canonical_auth_origin,
-        classify_call_error, decode_base64, extract_provider_configs, hmac_sha256_hex,
-        load_or_create_connection_key, load_template_bytes, parse_balance, parse_price,
-        parse_provider_catalog, parse_provider_rules, validate_provider_settings,
-        validate_staging_file,
+        CONNECTION_KEY_PATH, LEGACY_CONNECTION_KEY_PATH, LoopbackGrant, WasmLimits,
+        canonical_auth_origin, canonical_loopback_origin, classify_call_error, decode_base64,
+        extract_provider_configs, extract_secret, hmac_sha256_hex, load_or_create_connection_key,
+        load_template_bytes, parse_balance, parse_price, parse_provider_catalog,
+        parse_provider_rules, validate_provider_settings, validate_staging_file,
+        valid_auth_header,
     };
     use plugins::{PluginError, PluginErrorCode, PluginMediaType, ProviderCatalog, StagingFile};
     use providers::{ProviderError, RequestBudget};
     use semver::Version;
     use serde_json::{Map, Value, json};
     use std::collections::BTreeSet;
+    use std::time::Duration;
     use types::CancellationToken;
     use workspace::{Workspace, WorkspacePath, WorkspaceRoot, WriteMode};
 
@@ -3206,6 +3458,13 @@ mod tests {
         BTreeSet::from([origin.to_owned()])
     }
 
+    fn no_loopback() -> LoopbackGrant<'static> {
+        LoopbackGrant {
+            permitted: false,
+            confirmed_origin: None,
+        }
+    }
+
     #[test]
     fn current_catalog_parses_and_canonicalises_auth() {
         let parsed = parse_provider_catalog(
@@ -3213,13 +3472,18 @@ mod tests {
             &Version::new(1, 1, 0),
             &catalog(current_descriptor(), current_schemas()),
             &grants("https://generativelanguage.googleapis.com"),
+            no_loopback(),
+            &Map::new(),
         )
         .expect("catalog");
         assert_eq!(parsed.descriptor.id, "google");
         assert!(parsed.descriptor.requires_secret);
         assert_eq!(parsed.descriptor.models.len(), 1);
         let auth = parsed.auth.expect("auth");
-        assert_eq!(auth.origin, "https://generativelanguage.googleapis.com");
+        assert_eq!(
+            auth.origin.as_deref(),
+            Some("https://generativelanguage.googleapis.com")
+        );
         assert_eq!(auth.header, "x-goog-api-key");
         assert_eq!(auth.path_prefixes.len(), 2);
         let schema = parsed.schemas.get("gemini-nano-banana-3").expect("schema");
@@ -3238,6 +3502,8 @@ mod tests {
             &Version::new(1, 1, 0),
             &catalog(descriptor, current_schemas()),
             &grants("https://generativelanguage.googleapis.com"),
+            no_loopback(),
+            &Map::new(),
         )
         .expect_err("unknown field");
         assert_eq!(error.code().as_str(), "providers.invalid_config");
@@ -3251,6 +3517,8 @@ mod tests {
             &Version::new(1, 1, 0),
             &catalog(descriptor, current_schemas()),
             &grants("https://generativelanguage.googleapis.com"),
+            no_loopback(),
+            &Map::new(),
         )
         .expect_err("reserved rule");
         assert_eq!(error.code().as_str(), "providers.invalid_config");
@@ -3263,9 +3531,275 @@ mod tests {
             &Version::new(1, 1, 0),
             &catalog(current_descriptor(), current_schemas()),
             &grants("https://example.com"),
+            no_loopback(),
+            &Map::new(),
         )
         .expect_err("ungranted origin");
         assert_eq!(error.code().as_str(), "providers.invalid_config");
+    }
+
+    fn loopback_descriptor() -> Value {
+        json!({
+            "id": "colab",
+            "label": "Colab",
+            "version": "1.2.0",
+            "supportsPrice": false,
+            "supportsBalance": false,
+            "timeouts": {
+                "submitMs": 120000,
+                "generateMs": 60000,
+                "readinessMs": 1800000,
+                "taskMs": 5400000,
+                "downloadMs": 120000
+            },
+            "auth": {
+                "header": "Authorization",
+                "scheme": "Bearer",
+                "originFromSetting": "baseUrl",
+                "pathPrefixes": ["/native/image/", "/native/video/"]
+            },
+            "rules": [
+                { "field": "baseUrl", "type": "input", "label": "Client address", "required": true }
+            ],
+            "models": [
+                { "id": "colab-image", "label": "Image", "type": "image" }
+            ]
+        })
+    }
+
+    fn loopback_schemas() -> Value {
+        json!({
+            "colab-image": {
+                "family": "colab-image",
+                "mediaType": "image",
+                "parameters": [],
+                "inputRoles": [],
+                "requiresPrompt": true
+            }
+        })
+    }
+
+    #[test]
+    fn wit_1_2_catalogs_accept_a_confirmed_loopback_origin_and_scheme() {
+        let mut settings = Map::new();
+        settings.insert("baseUrl".to_owned(), json!("http://127.0.0.1:8295"));
+        let parsed = parse_provider_catalog(
+            "colab",
+            &Version::new(1, 2, 0),
+            &catalog(loopback_descriptor(), loopback_schemas()),
+            &BTreeSet::new(),
+            LoopbackGrant {
+                permitted: true,
+                confirmed_origin: Some("http://127.0.0.1:8295"),
+            },
+            &settings,
+        )
+        .expect("loopback catalog");
+        assert!(parsed.descriptor.requires_secret);
+        assert!(parsed.descriptor.requires_loopback_confirmation);
+        assert_eq!(parsed.descriptor.auth_scheme.as_deref(), Some("Bearer"));
+        assert_eq!(
+            parsed.descriptor.timeouts.generate,
+            Duration::from_secs(60)
+        );
+        assert_eq!(
+            parsed.descriptor.timeouts.readiness,
+            Duration::from_secs(1800)
+        );
+        assert_eq!(parsed.descriptor.timeouts.task, Duration::from_secs(5400));
+        let auth = parsed.auth.expect("auth");
+        assert_eq!(auth.origin.as_deref(), Some("http://127.0.0.1:8295"));
+
+        settings.insert("baseUrl".to_owned(), json!("http://localhost:8295/"));
+        parse_provider_catalog(
+            "colab",
+            &Version::new(1, 2, 0),
+            &catalog(loopback_descriptor(), loopback_schemas()),
+            &BTreeSet::new(),
+            LoopbackGrant {
+                permitted: true,
+                confirmed_origin: Some("http://127.0.0.1:8295"),
+            },
+            &settings,
+        )
+        .expect("normalised loopback catalog");
+    }
+
+    #[test]
+    fn loopback_origin_needs_the_matching_grant_and_permission() {
+        let mut settings = Map::new();
+        settings.insert("baseUrl".to_owned(), json!("http://127.0.0.1:8295"));
+        for loopback in [
+            LoopbackGrant {
+                permitted: false,
+                confirmed_origin: Some("http://127.0.0.1:8295"),
+            },
+            LoopbackGrant {
+                permitted: true,
+                confirmed_origin: Some("http://127.0.0.1:9000"),
+            },
+            LoopbackGrant {
+                permitted: true,
+                confirmed_origin: None,
+            },
+        ] {
+            let error = parse_provider_catalog(
+                "colab",
+                &Version::new(1, 2, 0),
+                &catalog(loopback_descriptor(), loopback_schemas()),
+                &BTreeSet::new(),
+                loopback,
+                &settings,
+            )
+            .expect_err("grant mismatch");
+            assert_eq!(error.code().as_str(), "providers.invalid_config");
+        }
+
+        let parsed = parse_provider_catalog(
+            "colab",
+            &Version::new(1, 2, 0),
+            &catalog(loopback_descriptor(), loopback_schemas()),
+            &BTreeSet::new(),
+            LoopbackGrant {
+                permitted: true,
+                confirmed_origin: Some("http://127.0.0.1:8295"),
+            },
+            &Map::new(),
+        )
+        .expect("absent setting defers the origin");
+        assert!(parsed.auth.expect("auth").origin.is_none());
+    }
+
+    #[test]
+    fn loopback_origins_require_an_exact_local_ipv4_and_port() {
+        assert_eq!(
+            canonical_loopback_origin("http://localhost:8295/").as_deref(),
+            Some("http://127.0.0.1:8295")
+        );
+        assert_eq!(
+            canonical_loopback_origin("http://127.0.0.1:8295").as_deref(),
+            Some("http://127.0.0.1:8295")
+        );
+        for invalid in [
+            "http://127.0.0.1/",
+            "http://127.0.0.1:0/",
+            "https://127.0.0.1:8295/",
+            "http://0.0.0.0:8295/",
+            "http://[::1]:8295/",
+            "http://192.168.1.4:8295/",
+            "http://colab.local:8295/",
+            "http://127.0.0.1:8295/native/",
+            "http://user@127.0.0.1:8295/",
+            "http://127.0.0.1:8295/?x=1",
+        ] {
+            assert!(
+                canonical_loopback_origin(invalid).is_none(),
+                "accepted {invalid}"
+            );
+        }
+    }
+
+    #[test]
+    fn wit_1_1_catalogs_reject_the_new_fields() {
+        let mut descriptor = loopback_descriptor();
+        descriptor["auth"] = json!({
+            "header": "X-Key",
+            "origin": "https://example.com/",
+            "pathPrefixes": ["/v1/"]
+        });
+        descriptor["timeouts"] = json!({
+            "submitMs": 30000,
+            "taskMs": 60000,
+            "downloadMs": 30000
+        });
+        descriptor["rules"] = json!([]);
+        parse_provider_catalog(
+            "colab",
+            &Version::new(1, 1, 0),
+            &catalog(descriptor.clone(), loopback_schemas()),
+            &grants("https://example.com"),
+            no_loopback(),
+            &Map::new(),
+        )
+        .expect("plain 1.1 catalog");
+
+        descriptor["timeouts"] = json!({
+            "submitMs": 30000,
+            "generateMs": 60000,
+            "taskMs": 60000,
+            "downloadMs": 30000
+        });
+        let error = parse_provider_catalog(
+            "colab",
+            &Version::new(1, 1, 0),
+            &catalog(descriptor, loopback_schemas()),
+            &grants("https://example.com"),
+            no_loopback(),
+            &Map::new(),
+        )
+        .expect_err("new timeout field on 1.1");
+        assert_eq!(error.code().as_str(), "providers.invalid_config");
+    }
+
+    #[test]
+    fn authorization_is_a_valid_auth_header_but_cookies_are_not() {
+        assert!(valid_auth_header("authorization"));
+        for blocked in ["cookie", "host", "content-length", "proxy-authorization"] {
+            assert!(!valid_auth_header(blocked), "{blocked}");
+        }
+    }
+
+    #[test]
+    fn bearer_prefixes_are_stripped_once() {
+        let mut config = Map::new();
+        config.insert("apiKey".to_owned(), json!("Bearer sk-live"));
+        assert_eq!(extract_secret(&config, Some("Bearer")), "sk-live");
+        config.insert("apiKey".to_owned(), json!("bEaReR   sk-live"));
+        assert_eq!(extract_secret(&config, Some("Bearer")), "sk-live");
+        config.insert("apiKey".to_owned(), json!("sk-live"));
+        assert_eq!(extract_secret(&config, Some("Bearer")), "sk-live");
+        config.insert("apiKey".to_owned(), json!("Bearer sk-live"));
+        assert_eq!(extract_secret(&config, None), "Bearer sk-live");
+    }
+
+    #[test]
+    fn generate_and_task_timeouts_are_capped() {
+        let mut descriptor = loopback_descriptor();
+        descriptor["timeouts"] = json!({
+            "submitMs": 600000,
+            "generateMs": 7200000,
+            "readinessMs": 7200000,
+            "taskMs": 72000000,
+            "downloadMs": 600000
+        });
+        let mut settings = Map::new();
+        settings.insert("baseUrl".to_owned(), json!("http://127.0.0.1:8295"));
+        let parsed = parse_provider_catalog(
+            "colab",
+            &Version::new(1, 2, 0),
+            &catalog(descriptor, loopback_schemas()),
+            &BTreeSet::new(),
+            LoopbackGrant {
+                permitted: true,
+                confirmed_origin: Some("http://127.0.0.1:8295"),
+            },
+            &settings,
+        )
+        .expect("capped catalog");
+        assert_eq!(parsed.descriptor.timeouts.submit, Duration::from_secs(120));
+        assert_eq!(
+            parsed.descriptor.timeouts.generate,
+            Duration::from_secs(1200)
+        );
+        assert_eq!(
+            parsed.descriptor.timeouts.readiness,
+            Duration::from_secs(3600)
+        );
+        assert_eq!(parsed.descriptor.timeouts.task, Duration::from_secs(7200));
+        assert_eq!(
+            parsed.descriptor.timeouts.download,
+            Duration::from_secs(300)
+        );
     }
 
     #[test]
@@ -3308,6 +3842,8 @@ mod tests {
             &Version::new(1, 0, 0),
             &catalog,
             &BTreeSet::new(),
+            no_loopback(),
+            &Map::new(),
         )
         .expect("legacy catalog");
         assert_eq!(parsed.descriptor.label, "fake-media");

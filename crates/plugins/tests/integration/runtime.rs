@@ -968,6 +968,9 @@ async fn provider_bind_generate_resume_cancel_price_balance_round_trip()
         ProviderSubmission::Completed(_) => {
             return Err(std::io::Error::other("expected a pending submission").into());
         }
+        ProviderSubmission::Deferred(_) => {
+            return Err(std::io::Error::other("unexpected deferred submission").into());
+        }
     };
     assert_eq!(task.remote_id(), Some("task-1"));
     assert_eq!(task.extra_json(), "{}");
@@ -1279,6 +1282,9 @@ async fn media_v1_1_provider_round_trip_uses_leases_and_staging() -> Result<(), 
         ProviderSubmission::Pending(task) => task,
         ProviderSubmission::Completed(_) => {
             return Err(std::io::Error::other("expected pending submission").into());
+        }
+        ProviderSubmission::Deferred(_) => {
+            return Err(std::io::Error::other("unexpected deferred submission").into());
         }
     };
     assert_eq!(task.remote_id(), Some("task-1"));

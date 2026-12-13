@@ -288,6 +288,9 @@ async fn fixture_reads_leased_references_and_stages_a_three_megabyte_png()
         ProviderSubmission::Completed(_) => {
             return Err(std::io::Error::other("expected pending submission").into());
         }
+        ProviderSubmission::Deferred(_) => {
+            return Err(std::io::Error::other("unexpected deferred submission").into());
+        }
     };
     assert_eq!(task.remote_id(), Some("task-1"));
     assert_eq!(
@@ -337,6 +340,9 @@ async fn fixture_reads_leased_references_and_stages_a_three_megabyte_png()
         ProviderSubmission::Pending(task) => task,
         ProviderSubmission::Completed(_) => {
             return Err(std::io::Error::other("expected pending submission").into());
+        }
+        ProviderSubmission::Deferred(_) => {
+            return Err(std::io::Error::other("unexpected deferred submission").into());
         }
     };
     assert_eq!(
@@ -401,6 +407,9 @@ async fn fixture_uploads_lease_bytes_and_downloads_a_staged_result() -> Result<(
         ProviderSubmission::Pending(task) => task,
         ProviderSubmission::Completed(_) => {
             return Err(std::io::Error::other("expected pending submission").into());
+        }
+        ProviderSubmission::Deferred(_) => {
+            return Err(std::io::Error::other("unexpected deferred submission").into());
         }
     };
     {
@@ -541,6 +550,9 @@ async fn malformed_and_unknown_staging_fixtures_expose_the_rejection_paths()
         ProviderSubmission::Pending(task) => task,
         ProviderSubmission::Completed(_) => {
             return Err(std::io::Error::other("expected pending submission").into());
+        }
+        ProviderSubmission::Deferred(_) => {
+            return Err(std::io::Error::other("unexpected deferred submission").into());
         }
     };
     assert_eq!(

@@ -288,8 +288,14 @@ models.media.legacy_confirm_mismatch:
   en: 'Type the file name exactly to delete it.'
   zh-CN: '请输入完整文件名以确认删除。'
 models.media.api_key_hint:
-  en: 'The app uses this key to connect to %{provider}.'
-  zh-CN: '应用将使用此密钥连接 %{provider}。'
+  en: 'The app uses this key to connect to %{provider}. Enter the raw key; do not add a Bearer prefix.'
+  zh-CN: '应用将使用此密钥连接 %{provider}。请输入原始密钥，不要添加 Bearer 前缀。'
+models.media.loopback_confirm:
+  en: 'This provider connects to %{origin}. Only allow this if you started that service yourself.'
+  zh-CN: '该供应商要连接 %{origin}。仅当你自己启动了该服务时才允许。'
+models.media.loopback_allow:
+  en: 'Allow connection to this address'
+  zh-CN: '允许连接到此地址'
 models.media.settings_title:
   en: 'Provider settings'
   zh-CN: '供应商设置'

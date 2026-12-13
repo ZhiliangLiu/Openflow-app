@@ -403,6 +403,8 @@ struct RegistryPermissions {
     browser_attach: bool,
     #[serde(default)]
     browser_capture: bool,
+    #[serde(default)]
+    loopback: bool,
 }
 
 impl RegistryPermissions {
@@ -417,6 +419,7 @@ impl RegistryPermissions {
             browser_signin_origins: grants.browser_signin_origins().iter().cloned().collect(),
             browser_attach: grants.browser_attach(),
             browser_capture: grants.browser_capture(),
+            loopback: grants.permits_loopback(),
         }
     }
 
@@ -431,6 +434,7 @@ impl RegistryPermissions {
             .with_browser_signin_origins(self.browser_signin_origins.iter().cloned())
             .with_browser_attach(self.browser_attach)
             .with_browser_capture(self.browser_capture)
+            .with_loopback(self.loopback)
     }
 }
 

@@ -82,6 +82,14 @@ impl App {
             semantic_settings.as_ref(),
         )
         .await;
+        let audio_staging_directory =
+            crate::media_generation::audio_conversion_staging_root(&config.data_directory);
+        if let Err(error) = WorkspaceRoot::open_or_create(&audio_staging_directory).await {
+            logging::warn!(
+                error.code = %error.code(),
+                "app.audio_conversion_staging_root_unavailable"
+            );
+        }
         let credentials = config.credential_store.clone().unwrap_or_else(|| {
             Arc::new(crate::credentials::FileCredentialStore::new(
                 config.data_directory.join("credentials.json"),
@@ -123,8 +131,8 @@ impl App {
             balance_cache: StateMutex::new(Default::default()),
             quote_cache: StateMutex::new(Default::default()),
             media_loopback_downloads: config.media_loopback_downloads,
-            #[cfg(feature = "test-support")]
-            plugin_loopback_http: config.plugin_loopback_http,
+            audio_conversion_slots: Arc::new(tokio::sync::Semaphore::new(2)),
+            audio_staging_directory,
             media_registry: crate::adapters::media_provider_plugin::MediaRegistryService::new(),
             #[cfg(feature = "test-support")]
             scripted_text: StateMutex::new(None),

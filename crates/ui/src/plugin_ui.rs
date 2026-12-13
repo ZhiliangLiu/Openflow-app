@@ -518,6 +518,7 @@ pub fn permission_text(permission: &str) -> SharedString {
         "node_output" => t!("plugins.permission.node_output"),
         "browser_attach" => t!("plugins.permission.browser_attach"),
         "browser_capture" => t!("plugins.permission.browser_capture"),
+        "loopback" => t!("plugins.permission.loopback"),
         other => return SharedString::from(other.to_owned()),
     };
     label.into_owned().into()

@@ -167,6 +167,9 @@ plugins.permission.browser_attach:
 plugins.permission.browser_capture:
   en: 'Capture downloads from browser pages'
   zh-CN: '捕获浏览器页面的下载内容'
+plugins.permission.loopback:
+  en: 'Connect to services running on this computer'
+  zh-CN: '连接本机上运行的服务'
 plugins.uninstall.title:
   en: 'Uninstall %{name}?'
   zh-CN: '卸载 %{name}？'

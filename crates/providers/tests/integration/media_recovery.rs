@@ -80,6 +80,7 @@ struct FakeAdapter {
 
 enum GenerateMode {
     Sync(Vec<GeneratedMedia>),
+    Delayed(Duration, Vec<GeneratedMedia>),
     Async,
 }
 
@@ -159,11 +160,18 @@ impl MediaProviderPlugin for FakeAdapter {
             .push(format!("generate:{}", request.selection().model));
         let mode = match &self.mode {
             GenerateMode::Sync(assets) => GenerateMode::Sync(assets.clone()),
+            GenerateMode::Delayed(delay, assets) => {
+                GenerateMode::Delayed(*delay, assets.clone())
+            }
             GenerateMode::Async => GenerateMode::Async,
         };
         Box::pin(async move {
             match mode {
                 GenerateMode::Sync(assets) => Ok(MediaSubmission::Complete(assets)),
+                GenerateMode::Delayed(delay, assets) => {
+                    tokio::time::sleep(delay).await;
+                    Ok(MediaSubmission::Complete(assets))
+                }
                 GenerateMode::Async => {
                     Ok(MediaSubmission::Accepted(ProviderTaskData::new("job-1")))
                 }

@@ -98,15 +98,10 @@ struct HttpLimits {
     request: usize,
     response: usize,
     staged_file: Option<u64>,
-    allow_loopback: bool,
 }
 
 impl HttpLimits {
-    fn for_call(
-        purpose: CallPurpose,
-        mode: ResponseMode,
-        allow_loopback: bool,
-    ) -> Result<Self, PluginError> {
+    fn for_call(purpose: CallPurpose, mode: ResponseMode) -> Result<Self, PluginError> {
         match purpose {
             CallPurpose::ProviderGenerate
             | CallPurpose::ProviderResume
@@ -124,7 +119,6 @@ impl HttpLimits {
                         MAX_MEDIA_RESPONSE_BODY
                     },
                     staged_file,
-                    allow_loopback,
                 })
             }
             CallPurpose::Activate
@@ -142,7 +136,6 @@ impl HttpLimits {
                     request: MAX_PLUGIN_HTTP_BODY,
                     response: MAX_PLUGIN_HTTP_BODY,
                     staged_file: None,
-                    allow_loopback,
                 })
             }
         }
@@ -153,6 +146,7 @@ impl HttpLimits {
 struct PreparedHttp {
     url: Url,
     host: String,
+    loopback: bool,
     method: PluginHttpMethod,
     headers: Vec<(String, String)>,
     body: PreparedBody,
@@ -169,6 +163,7 @@ struct AuthBinding<'a> {
     origin: &'a str,
     path_prefixes: &'a [String],
     header: &'a str,
+    scheme: Option<&'a str>,
     secret: &'a str,
 }
 
@@ -177,6 +172,7 @@ fn auth_binding(auth: &ProviderAuth) -> AuthBinding<'_> {
         origin: auth.origin(),
         path_prefixes: auth.path_prefixes(),
         header: auth.header(),
+        scheme: auth.scheme(),
         secret: auth.secret().expose().as_str(),
     }
 }
@@ -196,7 +192,13 @@ fn prepare_plugin_http(
     if !url.username().is_empty() || url.password().is_some() {
         return Err(plugin_error(PluginErrorCode::PermissionDenied));
     }
-    let loopback = limits.allow_loopback && is_loopback_http_target(&url);
+    let auth_matches_origin = auth.is_some_and(|auth| {
+        url.origin().ascii_serialization() == auth.origin()
+    });
+    let loopback = is_loopback_http_target(&url)
+        && grants.permits_loopback()
+        && request.uses_bound_auth()
+        && auth_matches_origin;
     let host = if loopback {
         let Some(Host::Ipv4(host)) = url.host() else {
             return Err(plugin_error(PluginErrorCode::PermissionDenied));
@@ -223,7 +225,7 @@ fn prepare_plugin_http(
         };
         let auth = auth_binding(auth);
         if url.origin().ascii_serialization() != auth.origin
-            || !grants.permits_origin(auth.origin)
+            || (!loopback && !grants.permits_origin(auth.origin))
             || !auth
                 .path_prefixes
                 .iter()
@@ -262,11 +264,16 @@ fn prepare_plugin_http(
         && let Some(auth) = auth
     {
         let auth = auth_binding(auth);
-        headers.push((auth.header.to_owned(), auth.secret.to_owned()));
+        let value = match auth.scheme {
+            Some(scheme) => format!("{scheme} {}", auth.secret),
+            None => auth.secret.to_owned(),
+        };
+        headers.push((auth.header.to_owned(), value));
     }
     Ok(PreparedHttp {
         url,
         host,
+        loopback,
         method: request.method(),
         headers,
         body,
@@ -287,9 +294,8 @@ impl AppHandle {
         &self,
         call: PluginHttpCall,
     ) -> Result<HttpResponse, AppError> {
-        let handle = self.clone();
         self.on_runtime(async move {
-            execute_plugin_http(&handle, &call, ResponseMode::Buffered)
+            execute_plugin_http(&call, ResponseMode::Buffered)
                 .await
                 .map_err(AppError::from)
         })
@@ -298,7 +304,7 @@ impl AppHandle {
 }
 
 pub(crate) async fn send_plugin_http(
-    handle: &AppHandle,
+    _handle: &AppHandle,
     call: &CallContext,
     live_grants: &PermissionGrants,
     declared_permissions: &PermissionSet,
@@ -306,7 +312,7 @@ pub(crate) async fn send_plugin_http(
 ) -> Result<PluginHttpResponse, PluginError> {
     call.check()?;
     let http_call = PluginHttpCall::new(call, live_grants, declared_permissions, request);
-    let response = execute_plugin_http(handle, &http_call, ResponseMode::Buffered).await?;
+    let response = execute_plugin_http(&http_call, ResponseMode::Buffered).await?;
     let (status, headers, body) = response.into_parts();
     Ok(PluginHttpResponse::new(status, headers, body))
 }
@@ -320,7 +326,7 @@ pub(crate) async fn send_plugin_http_staged(
 ) -> Result<PluginStagedResponse, PluginError> {
     call.check()?;
     let http_call = PluginHttpCall::new(call, live_grants, declared_permissions, request);
-    let response = execute_plugin_http(handle, &http_call, ResponseMode::Staged).await?;
+    let response = execute_plugin_http(&http_call, ResponseMode::Staged).await?;
     let (status, headers, body) = response.into_parts();
     let mime_type = headers
         .iter()
@@ -336,12 +342,11 @@ pub(crate) async fn send_plugin_http_staged(
 }
 
 async fn execute_plugin_http(
-    handle: &AppHandle,
     call: &PluginHttpCall,
     mode: ResponseMode,
 ) -> Result<HttpResponse, PluginError> {
     let started = Instant::now();
-    let result = execute_plugin_http_inner(handle, call, mode).await;
+    let result = execute_plugin_http_inner(call, mode).await;
     match &result {
         Ok(response) => logging::debug!(
             plugin = call.plugin().as_str(),
@@ -360,20 +365,18 @@ async fn execute_plugin_http(
 }
 
 async fn execute_plugin_http_inner(
-    handle: &AppHandle,
     call: &PluginHttpCall,
     mode: ResponseMode,
 ) -> Result<HttpResponse, PluginError> {
     call.check()?;
-    let limits = HttpLimits::for_call(call.purpose, mode, loopback_http_enabled(handle))?;
+    let limits = HttpLimits::for_call(call.purpose, mode)?;
     let prepared = prepare_plugin_http(
         &call.request,
         &call.effective_grants,
         call.provider_auth.as_deref(),
         limits,
     )?;
-    let loopback = limits.allow_loopback && is_loopback_http_target(&prepared.url);
-    if !loopback {
+    if !prepared.loopback {
         let Some(Host::Domain(host)) = prepared.url.host() else {
             return Err(plugin_error(PluginErrorCode::PermissionDenied));
         };
@@ -410,11 +413,16 @@ async fn execute_plugin_http_inner(
         PreparedBody::Owned(bytes) => http.with_body(bytes),
         PreparedBody::Shared(bytes) => http.with_body_shared(bytes),
     };
-    let policy = request_policy(loopback, &prepared.host, limits)?;
+    let policy = request_policy(prepared.loopback.then_some(
+        prepared
+            .url
+            .port()
+            .ok_or_else(|| plugin_error(PluginErrorCode::PermissionDenied))?,
+    ), &prepared.host, limits)?;
     let search = SearchOptions::default();
     let fetch = FetchOptions::default().with_network(WebNetwork::Direct);
-    let client = if loopback {
-        WebClient::new_with_loopback_for_tests(search, fetch)
+    let client = if prepared.loopback {
+        WebClient::with_loopback(search, fetch)
     } else {
         WebClient::new(search, fetch)
     }
@@ -447,24 +455,13 @@ async fn execute_plugin_http_inner(
     ))
 }
 
-fn loopback_http_enabled(_handle: &AppHandle) -> bool {
-    #[cfg(feature = "test-support")]
-    {
-        _handle.0.plugin_loopback_http
-    }
-    #[cfg(not(feature = "test-support"))]
-    {
-        false
-    }
-}
-
 fn request_policy(
-    loopback: bool,
+    loopback: Option<u16>,
     host: &str,
     limits: HttpLimits,
 ) -> Result<HttpPolicy, PluginError> {
-    let policy = if loopback {
-        HttpPolicy::new_loopback_for_tests()
+    let policy = if let Some(port) = loopback {
+        HttpPolicy::new_loopback(port)
     } else {
         HttpPolicy::new(vec![host.to_owned()])
             .map_err(|_| plugin_error(PluginErrorCode::PermissionDenied))?
@@ -480,6 +477,7 @@ fn request_policy(
 fn is_loopback_http_target(url: &Url) -> bool {
     url.scheme() == "http"
         && matches!(url.host(), Some(Host::Ipv4(address)) if address == Ipv4Addr::LOCALHOST)
+        && url.port().is_some()
 }
 
 fn normalize_mime(value: &str) -> String {
@@ -716,7 +714,7 @@ mod tests {
     }
 
     fn media_limits(mode: ResponseMode) -> HttpLimits {
-        HttpLimits::for_call(CallPurpose::ProviderGenerate, mode, false).expect("media limits")
+        HttpLimits::for_call(CallPurpose::ProviderGenerate, mode).expect("media limits")
     }
 
     #[test]
@@ -809,6 +807,154 @@ mod tests {
         assert_eq!(error.code(), PluginErrorCode::CapabilityUnavailable);
     }
 
+    fn loopback_grants() -> PermissionGrants {
+        PermissionGrants::default().with_loopback(true)
+    }
+
+    fn loopback_auth(origin: &str) -> ProviderAuth {
+        ProviderAuth::new(
+            origin,
+            vec!["/v1/".to_owned()],
+            "authorization",
+            logging::Secret::new("local-secret".to_owned()),
+        )
+        .with_scheme("Bearer")
+    }
+
+    fn loopback_request(url: &str, bound: bool) -> PluginHttpRequest {
+        PluginHttpRequest::new(PluginHttpMethod::Get, url)
+            .with_header("Authorization", "Bearer guest-token")
+            .expect("guest header")
+            .with_bound_auth(bound)
+    }
+
+    #[test]
+    fn loopback_requires_the_grant_the_exact_port_and_bound_auth() {
+        let auth = loopback_auth("http://127.0.0.1:8295");
+        let request = loopback_request("http://127.0.0.1:8295/v1/info", true);
+        let prepared = prepare_plugin_http(
+            &request,
+            &loopback_grants(),
+            Some(&auth),
+            media_limits(ResponseMode::Buffered),
+        )
+        .expect("loopback prepared");
+        assert!(prepared.loopback);
+        assert_eq!(
+            prepared
+                .headers
+                .iter()
+                .find(|(name, _)| name.eq_ignore_ascii_case("authorization"))
+                .map(|(_, value)| value.as_str()),
+            Some("Bearer local-secret")
+        );
+        assert!(
+            !prepared
+                .headers
+                .iter()
+                .any(|(_, value)| value == "Bearer guest-token")
+        );
+
+        for (url, grants) in [
+            ("http://127.0.0.1:9000/v1/info", loopback_grants()),
+            ("http://localhost:8295/v1/info", loopback_grants()),
+            ("http://[::1]:8295/v1/info", loopback_grants()),
+            ("http://192.168.1.4:8295/v1/info", loopback_grants()),
+            ("http://0.0.0.0:8295/v1/info", loopback_grants()),
+            ("http://127.0.0.1:8295/v1/info", PermissionGrants::default()),
+        ] {
+            let error = prepare_plugin_http(
+                &loopback_request(url, true),
+                &grants,
+                Some(&auth),
+                media_limits(ResponseMode::Buffered),
+            )
+            .expect_err(url);
+            assert_eq!(error.code(), PluginErrorCode::PermissionDenied, "{url}");
+        }
+
+        let error = prepare_plugin_http(
+            &loopback_request("http://127.0.0.1:8295/v1/info", false),
+            &loopback_grants(),
+            Some(&auth),
+            media_limits(ResponseMode::Buffered),
+        )
+        .expect_err("unbound loopback");
+        assert_eq!(error.code(), PluginErrorCode::PermissionDenied);
+
+        let error = prepare_plugin_http(
+            &loopback_request("http://127.0.0.1:8295/other/info", true),
+            &loopback_grants(),
+            Some(&auth),
+            media_limits(ResponseMode::Buffered),
+        )
+        .expect_err("path outside the auth prefix");
+        assert_eq!(error.code(), PluginErrorCode::PermissionDenied);
+    }
+
+    #[test]
+    fn raw_auth_values_are_injected_without_a_scheme() {
+        let auth = ProviderAuth::new(
+            "http://127.0.0.1:8295",
+            vec!["/v1/".to_owned()],
+            "x-local-key",
+            logging::Secret::new("local-secret".to_owned()),
+        );
+        let request = PluginHttpRequest::new(
+            PluginHttpMethod::Get,
+            "http://127.0.0.1:8295/v1/info",
+        )
+        .with_header("x-local-key", "guest")
+        .expect("guest header")
+        .with_bound_auth(true);
+        let prepared = prepare_plugin_http(
+            &request,
+            &loopback_grants(),
+            Some(&auth),
+            media_limits(ResponseMode::Buffered),
+        )
+        .expect("raw bound auth");
+        assert_eq!(
+            prepared
+                .headers
+                .iter()
+                .find(|(name, _)| name.eq_ignore_ascii_case("x-local-key"))
+                .map(|(_, value)| value.as_str()),
+            Some("local-secret")
+        );
+    }
+
+    #[test]
+    fn x_goog_upload_headers_pass_through_both_directions() {
+        let request = PluginHttpRequest::new(
+            PluginHttpMethod::Post,
+            "https://generativelanguage.googleapis.com/upload/v1beta/files",
+        )
+        .with_header("X-Goog-Upload-Protocol", "resumable")
+        .expect("request header")
+        .with_header("X-Goog-Upload-Command", "start")
+        .expect("request header")
+        .with_bound_auth(true);
+        let prepared = prepare_plugin_http(
+            &request,
+            &grants(),
+            Some(&provider_auth()),
+            media_limits(ResponseMode::Buffered),
+        )
+        .expect("upload start");
+        assert!(prepared.headers.iter().any(|(name, value)| {
+            name.eq_ignore_ascii_case("x-goog-upload-command") && value == "start"
+        }));
+        let response_headers = filter_response_headers(
+            &[(
+                "x-goog-upload-url".to_owned(),
+                "https://generativelanguage.googleapis.com/upload/session".to_owned(),
+            )],
+            Some("secret-key"),
+        );
+        assert_eq!(response_headers[0].0, "x-goog-upload-url");
+    }
+
     #[test]
     fn guest_credentials_and_hop_by_hop_headers_are_stripped() {
         for name in [
@@ -844,13 +990,12 @@ mod tests {
         let staged = media_limits(ResponseMode::Staged);
         assert_eq!(staged.response, 128 * 1024 * 1024);
         assert_eq!(staged.staged_file, Some(100 * 1024 * 1024));
-        let other = HttpLimits::for_call(CallPurpose::NodeAction, ResponseMode::Buffered, false)
-            .expect("node limits");
+        let other =
+            HttpLimits::for_call(CallPurpose::NodeAction, ResponseMode::Buffered)
+                .expect("node limits");
         assert_eq!(other.request, MAX_PLUGIN_HTTP_BODY);
         assert_eq!(other.response, MAX_PLUGIN_HTTP_BODY);
-        assert!(
-            HttpLimits::for_call(CallPurpose::NodeAction, ResponseMode::Staged, false).is_err()
-        );
+        assert!(HttpLimits::for_call(CallPurpose::NodeAction, ResponseMode::Staged).is_err());
 
         let request = PluginHttpRequest::new(
             PluginHttpMethod::Post,
@@ -907,7 +1052,7 @@ mod tests {
     #[test]
     fn plugin_http_policies_return_redirects_without_following_them() {
         let policy = request_policy(
-            false,
+            None,
             "generativelanguage.googleapis.com",
             media_limits(ResponseMode::Buffered),
         )

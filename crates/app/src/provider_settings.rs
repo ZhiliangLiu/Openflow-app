@@ -11,7 +11,9 @@ use serde_json::{Map, Value};
 use types::{CancellationToken, ErrorCode, TaskId};
 use workspace::WorkspaceRoot;
 
-use crate::adapters::media_provider_plugin::{parse_provider_catalog, validate_provider_settings};
+use crate::adapters::media_provider_plugin::{
+    canonical_loopback_origin, parse_provider_catalog, validate_provider_settings,
+};
 use crate::adapters::model_resolver::connection_digest;
 use crate::tasks::TaskDescriptor;
 use crate::*;
@@ -664,11 +666,22 @@ async fn plugin_media_provider_choices(
                     continue;
                 }
             };
+            let saved = configured.get(provider_id);
+            let confirmed_origin = saved.and_then(
+                crate::adapters::media_provider_plugin::confirmed_loopback_origin,
+            );
+            let loopback = crate::adapters::media_provider_plugin::LoopbackGrant {
+                permitted: instance.grants.permits_loopback(),
+                confirmed_origin: confirmed_origin.as_deref(),
+            };
+            let saved_settings = saved.cloned().unwrap_or_default();
             let parsed = match parse_provider_catalog(
                 provider_id,
                 wit_version,
                 &catalog,
                 &granted_origins,
+                loopback,
+                &saved_settings,
             ) {
                 Ok(parsed) => parsed,
                 Err(error) => {
@@ -991,6 +1004,12 @@ fn media_provider_entry(
     }
 }
 
+fn provider_error_with_origin(code: &'static str, origin: &str) -> AppError {
+    AppError::builder(ErrorCode::from_static(code))
+        .param("origin", origin)
+        .build()
+}
+
 fn unavailable_media_descriptor(provider_id: &str) -> ProviderDescriptor {
     let mut descriptor = ProviderDescriptor::new(provider_id, provider_id, "0.0.0");
     descriptor.requires_secret = false;
@@ -1048,6 +1067,7 @@ async fn prepare_media_provider_write<'a>(
             provider,
             settings,
             api_key,
+            confirm_loopback,
         } => {
             if provider.trim().is_empty() {
                 return Err(provider_error("providers.invalid_config"));
@@ -1062,6 +1082,30 @@ async fn prepare_media_provider_write<'a>(
                 .get(provider)
                 .cloned()
                 .unwrap_or_default();
+            let stored_loopback = existing
+                .get("loopbackOrigin")
+                .and_then(Value::as_str)
+                .and_then(canonical_loopback_origin);
+            existing.remove("loopbackOrigin");
+            if descriptor.requires_loopback_confirmation {
+                let raw = settings
+                    .get("baseUrl")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                let Some(canonical) = canonical_loopback_origin(raw) else {
+                    return Err(provider_error_with_origin(
+                        "providers.loopback_invalid_origin",
+                        raw,
+                    ));
+                };
+                if stored_loopback.as_deref() != Some(canonical.as_str()) && !*confirm_loopback {
+                    return Err(provider_error_with_origin(
+                        "providers.loopback_confirmation_required",
+                        &canonical,
+                    ));
+                }
+                existing.insert("loopbackOrigin".to_owned(), Value::String(canonical));
+            }
             let credential = CredentialKey::media_provider(provider)?;
             let mut pending_credential: Option<PendingCredentialOp> = None;
             match api_key {
@@ -1109,7 +1153,7 @@ async fn prepare_media_provider_write<'a>(
                 }
             }
             for (key, value) in settings {
-                if !is_secret_key(key) && key != "apiKeyRef" {
+                if !is_secret_key(key) && key != "apiKeyRef" && key != "loopbackOrigin" {
                     existing.insert(key.clone(), value.clone());
                 }
             }
@@ -1552,6 +1596,7 @@ mod app_tests {
             provider: "scripted-media".to_owned(),
             settings,
             api_key,
+            confirm_loopback: false,
         }
     }
 
@@ -1870,5 +1915,159 @@ mod app_tests {
             entry.settings().get("region").and_then(Value::as_str),
             Some("global")
         );
+    }
+
+    fn loopback_descriptor() -> ProviderDescriptor {
+        let mut descriptor =
+            ProviderDescriptor::new("loopback-media", "Loopback Media", "1.2.0");
+        descriptor.rules = vec![json!({
+            "field": "baseUrl",
+            "type": "input",
+            "label": "Client address",
+            "required": true
+        })];
+        descriptor.requires_secret = false;
+        descriptor.requires_loopback_confirmation = true;
+        descriptor
+    }
+
+    async fn harness_with_loopback_provider() -> TestAppHarness {
+        let harness = TestAppHarness::start().await.expect("harness");
+        harness.install_media_provider(Arc::new(ScriptedMediaProvider::new(loopback_descriptor())));
+        harness
+    }
+
+    fn loopback_change(
+        base_url: &str,
+        confirm_loopback: bool,
+    ) -> MediaProviderChange {
+        let mut settings = Map::new();
+        settings.insert("baseUrl".to_owned(), json!(base_url));
+        MediaProviderChange::Configure {
+            provider: "loopback-media".to_owned(),
+            settings,
+            api_key: None,
+            confirm_loopback,
+        }
+    }
+
+    fn stored_loopback(entry: &crate::MediaProviderEntry) -> Option<&str> {
+        entry
+            .settings()
+            .get("loopbackOrigin")
+            .and_then(Value::as_str)
+    }
+
+    #[tokio::test]
+    async fn loopback_confirmation_writes_the_grant_only_with_consent() {
+        let harness = harness_with_loopback_provider().await;
+        let handle = harness.handle();
+        let media = handle.media_provider_settings().await.expect("settings");
+        let revision = media.revision().clone();
+        let error = handle
+            .apply_media_provider_settings(
+                revision.clone(),
+                loopback_change("http://127.0.0.1:8295", false),
+            )
+            .await
+            .expect_err("confirmation required");
+        assert_eq!(
+            error.code().as_str(),
+            "providers.loopback_confirmation_required"
+        );
+        assert_eq!(
+            error.params().get("origin"),
+            Some(&crate::ParamValue::Text(
+                "http://127.0.0.1:8295".to_owned()
+            ))
+        );
+        let unchanged = handle.media_provider_settings().await.expect("settings");
+        assert!(
+            unchanged
+                .providers()
+                .iter()
+                .all(|entry| stored_loopback(entry).is_none())
+        );
+
+        let applied = handle
+            .apply_media_provider_settings(
+                revision,
+                loopback_change("http://localhost:8295/", true),
+            )
+            .await
+            .expect("confirmed save");
+        let entry = applied
+            .providers()
+            .iter()
+            .find(|entry| entry.descriptor().id == "loopback-media")
+            .expect("provider");
+        assert_eq!(stored_loopback(entry), Some("http://127.0.0.1:8295"));
+
+        let error = handle
+            .apply_media_provider_settings(
+                applied.revision().clone(),
+                loopback_change("http://127.0.0.1:9000", false),
+            )
+            .await
+            .expect_err("changed origin needs confirmation");
+        assert_eq!(
+            error.code().as_str(),
+            "providers.loopback_confirmation_required"
+        );
+
+        let error = handle
+            .apply_media_provider_settings(
+                applied.revision().clone(),
+                loopback_change("http://192.168.1.4:9000/", true),
+            )
+            .await
+            .expect_err("invalid origin");
+        assert_eq!(
+            error.code().as_str(),
+            "providers.loopback_invalid_origin"
+        );
+    }
+
+    #[tokio::test]
+    async fn loopback_grant_survives_unchanged_saves_and_clears() {
+        let harness = harness_with_loopback_provider().await;
+        let handle = harness.handle();
+        let media = handle.media_provider_settings().await.expect("settings");
+        let applied = handle
+            .apply_media_provider_settings(
+                media.revision().clone(),
+                loopback_change("http://127.0.0.1:8295", true),
+            )
+            .await
+            .expect("first save");
+        let applied = handle
+            .apply_media_provider_settings(
+                applied.revision().clone(),
+                loopback_change("http://127.0.0.1:8295", false),
+            )
+            .await
+            .expect("same origin saves without a second confirmation");
+        let entry = applied
+            .providers()
+            .iter()
+            .find(|entry| entry.descriptor().id == "loopback-media")
+            .expect("provider");
+        assert_eq!(stored_loopback(entry), Some("http://127.0.0.1:8295"));
+
+        let cleared = handle
+            .apply_media_provider_settings(
+                applied.revision().clone(),
+                MediaProviderChange::Clear {
+                    provider: "loopback-media".to_owned(),
+                },
+            )
+            .await
+            .expect("clear provider");
+        let entry = cleared
+            .providers()
+            .iter()
+            .find(|entry| entry.descriptor().id == "loopback-media")
+            .expect("provider");
+        assert!(stored_loopback(entry).is_none());
     }
 }

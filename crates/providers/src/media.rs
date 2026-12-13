@@ -112,7 +112,7 @@ pub(crate) fn generate(
         yield stage_progress(&task_id, PROGRESS_SUBMITTING);
         let context = PluginContext::new(Some(task_id.clone()), cancel.clone());
         let generated = tokio::time::timeout(
-            descriptor.timeouts.submit,
+            descriptor.timeouts.generate_budget(),
             adapter.generate(request, context),
         ).await;
         let submission = match generated {

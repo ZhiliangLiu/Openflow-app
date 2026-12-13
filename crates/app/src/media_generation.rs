@@ -255,6 +255,10 @@ pub(crate) async fn install_semantic_media_ports(
     }
 }
 
+pub(crate) fn audio_conversion_staging_root(data_directory: &Path) -> PathBuf {
+    data_directory.join("audio-conversion")
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct FfmpegTools {
     pub(crate) ffmpeg: PathBuf,

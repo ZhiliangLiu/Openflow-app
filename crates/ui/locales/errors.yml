@@ -347,6 +347,15 @@ error.providers.invalid_config:
 error.providers.source_disabled:
   en: 'The source for this provider is disabled. Enable its plugin, then save the provider again.'
   zh-CN: '该供应商的来源已停用。请启用对应插件，然后重新保存该供应商。'
+error.providers.loopback_confirmation_required:
+  en: 'This provider connects to %{origin}. Confirm that you trust this address before saving.'
+  zh-CN: '该供应商要连接 %{origin}。保存前请确认你信任此地址。'
+error.providers.loopback_invalid_origin:
+  en: 'The client address must be http://127.0.0.1 with an explicit port.'
+  zh-CN: '客户端地址必须是带明确端口的 http://127.0.0.1。'
+error.providers.audio_conversion_unavailable:
+  en: 'MP3 output needs FFmpeg with the libmp3lame encoder. Set the FFmpeg path in settings, or choose WAV.'
+  zh-CN: 'MP3 输出需要带 libmp3lame 编码器的 FFmpeg。请在设置中指定 FFmpeg 路径，或选择 WAV。'
 error.connectors.invalid_config:
   en: 'The connector configuration is invalid.'
   zh-CN: '连接器配置无效。'

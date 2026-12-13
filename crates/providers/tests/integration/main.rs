@@ -2,6 +2,7 @@ mod builtin_adapter;
 mod legacy_checkpoint;
 mod media_adapters;
 mod media_download;
+mod media_deferred;
 mod media_recovery;
 mod plugin_port;
 mod semantic_requests;

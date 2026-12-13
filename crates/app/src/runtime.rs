@@ -40,8 +40,8 @@ pub(crate) struct Shared {
     pub(crate) balance_cache: StateMutex<crate::provider_settings::BalanceCache>,
     pub(crate) quote_cache: StateMutex<crate::semantic_run::QuoteCache>,
     pub(crate) media_loopback_downloads: bool,
-    #[cfg(feature = "test-support")]
-    pub(crate) plugin_loopback_http: bool,
+    pub(crate) audio_conversion_slots: Arc<tokio::sync::Semaphore>,
+    pub(crate) audio_staging_directory: PathBuf,
     pub(crate) media_registry: crate::adapters::media_provider_plugin::MediaRegistryService,
     #[cfg(feature = "test-support")]
     pub(crate) scripted_text: StateMutex<Option<Arc<crate::test_support::ScriptedTextProvider>>>,

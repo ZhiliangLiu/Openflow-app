@@ -617,3 +617,74 @@ fn upgrade_requires_strictly_newer_precedence() {
     assert_invalid(require_newer_version("1.0.0", "not-semver"));
     assert_invalid(require_newer_version("not-semver", "1.0.1"));
 }
+
+fn media_manifest(wit_version: &str, permissions: &str) -> String {
+    format!(
+        "{}[permissions]
+{permissions}
+[contributions]
+
+[[contributions.media_providers]]
+id = \"example.media\"
+",
+        manifest_template(
+            "example.media",
+            "Example Media",
+            "1.0.0",
+            "media-provider-plugin",
+            wit_version
+        )
+    )
+}
+
+#[test]
+fn wit_1_2_is_accepted_for_media_packages_only() {
+    let media = parse_manifest(&media_manifest("1.2.0", "")).expect("media 1.2");
+    assert_eq!(media.wit_version().to_string(), "1.2.0");
+
+    let interactive = manifest_template(
+        "example.preferences",
+        "Example Preferences",
+        "1.0.0",
+        "interactive-plugin",
+        "1.2.0",
+    );
+    assert_eq!(
+        parse_manifest(&interactive).unwrap_err().code(),
+        PluginErrorCode::IncompatibleVersion
+    );
+}
+
+#[test]
+fn loopback_is_a_1_2_media_permission() {
+    let manifest =
+        parse_manifest(&media_manifest("1.2.0", "loopback = true\n")).expect("loopback permission");
+    assert!(manifest.permissions().loopback());
+    assert!(!manifest.permissions().lines().is_empty());
+    assert_eq!(
+        plugins::PermissionGrants::approve_all(manifest.permissions()).canonical_permissions(),
+        vec!["loopback".to_owned()]
+    );
+
+    for wit_version in ["1.0.0", "1.1.0"] {
+        let error = parse_manifest(&media_manifest(wit_version, "loopback = true\n"))
+            .expect_err("loopback needs 1.2");
+        assert_eq!(error.code(), PluginErrorCode::IncompatibleVersion);
+    }
+    let interactive = format!(
+        "{}[permissions]
+loopback = true
+",
+        manifest_template(
+            "example.preferences",
+            "Example Preferences",
+            "1.0.0",
+            "interactive-plugin",
+            "1.0.0",
+        )
+    );
+    assert_eq!(
+        parse_manifest(&interactive).unwrap_err().code(),
+        PluginErrorCode::IncompatibleVersion
+    );
+}

@@ -2278,6 +2278,8 @@ struct ConfigureEditor {
     fields: Vec<RuleField>,
     key: Entity<InputState>,
     error: Option<app::AppError>,
+    pending_loopback_origin: Option<String>,
+    allow_loopback: bool,
     submitting: bool,
     dismissed: bool,
     window_handle: AnyWindowHandle,
@@ -2414,10 +2416,16 @@ impl ConfigureEditor {
             fields,
             key,
             error: None,
+            pending_loopback_origin: None,
+            allow_loopback: false,
             submitting: false,
             dismissed: false,
             window_handle: window.window_handle(),
         }
+    }
+
+    fn confirm_loopback(&self) -> bool {
+        self.pending_loopback_origin.is_some() && self.allow_loopback
     }
 
     fn collect(&mut self, cx: &App) -> Option<serde_json::Map<String, serde_json::Value>> {
@@ -2444,6 +2452,9 @@ impl ConfigureEditor {
         if self.submitting {
             return false;
         }
+        if self.pending_loopback_origin.is_some() && !self.allow_loopback {
+            return false;
+        }
         let Some(values) = self.collect(cx) else {
             cx.notify();
             return false;
@@ -2463,6 +2474,7 @@ impl ConfigureEditor {
             provider: self.provider.clone(),
             settings: values,
             api_key,
+            confirm_loopback: self.confirm_loopback(),
         };
         let window_handle = self.window_handle;
         cx.spawn(async move |this, cx| {
@@ -2504,6 +2516,15 @@ impl ConfigureEditor {
                 }
             }
             Err(error) => {
+                if error.code().as_str() == "providers.loopback_confirmation_required"
+                    && let Some(app::ParamValue::Text(origin)) = error.params().get("origin")
+                {
+                    self.pending_loopback_origin = Some(origin.clone());
+                    self.allow_loopback = true;
+                    self.error = None;
+                    cx.notify();
+                    return;
+                }
                 self.error = Some(error.clone());
                 ErrorCenter::report("settings.models", error, cx);
                 cx.notify();
@@ -2537,6 +2558,44 @@ impl Render for ConfigureEditor {
             .gap(theme.style.space.section_gap);
         for (index, field) in self.fields.iter().enumerate() {
             view = view.child(field.render(index, window, cx));
+        }
+        if let Some(origin) = self.pending_loopback_origin.clone() {
+            let editor = cx.entity().downgrade();
+            let switch = selection_switch(
+                ElementId::Name("media-loopback-confirm".into()),
+                t!("models.media.loopback_allow").into_owned(),
+                theme.style.default_size,
+                true,
+                self.allow_loopback,
+                cx,
+            )
+            .on_change(move |checked, _, _, cx| {
+                if let Some(editor) = editor.upgrade() {
+                    editor.update(cx, |editor, cx| {
+                        editor.allow_loopback = checked;
+                        cx.notify();
+                    });
+                }
+            });
+            view = view.child(
+                v_flex()
+                    .w_full()
+                    .min_w_0()
+                    .gap(theme.style.space.control_gap)
+                    .child(InlineAlert::new(
+                        "media-loopback-callout",
+                        t!("models.media.loopback_confirm", origin = origin).into_owned(),
+                    ))
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .items_center()
+                            .justify_between()
+                            .gap(theme.style.space.control_gap)
+                            .child(caption(t!("models.media.loopback_allow"), cx))
+                            .child(switch),
+                    ),
+            );
         }
         if self.requires_secret {
             let description = if self.has_api_key {
@@ -3482,6 +3541,7 @@ impl MediaModelsPage {
                         provider,
                         settings,
                         api_key: Some(String::new()),
+                        confirm_loopback: false,
                     },
                 )
                 .await;

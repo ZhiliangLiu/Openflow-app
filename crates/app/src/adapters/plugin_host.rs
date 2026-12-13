@@ -690,6 +690,65 @@ impl plugins::HostServices for AppPluginHost {
         })
     }
 
+    fn convert_audio(
+        &self,
+        call: &plugins::CallContext,
+        bytes: Vec<u8>,
+        format: plugins::PluginAudioFormat,
+        sample_rate: Option<u32>,
+        bitrate_kbps: Option<u16>,
+    ) -> plugins::HostFuture<'_, Vec<u8>> {
+        let handle = self.handle();
+        let call = call.clone();
+        Box::pin(async move {
+            let handle = handle?;
+            call.check()?;
+            match format {
+                plugins::PluginAudioFormat::Mp3 => {}
+            }
+            let settings = handle.0.settings.as_ref().map(|store| store.snapshot());
+            let Some(tools) =
+                crate::media_generation::resolve_ffmpeg_tools(settings.as_ref())
+            else {
+                return Err(plugins::PluginError::new(
+                    plugins::PluginErrorCode::CapabilityUnavailable,
+                ));
+            };
+            let permit = match tokio::time::timeout_at(
+                call.deadline().into(),
+                handle.0.audio_conversion_slots.clone().acquire_owned(),
+            )
+            .await
+            {
+                Err(_) => {
+                    return Err(plugins::PluginError::new(
+                        plugins::PluginErrorCode::Timeout,
+                    ));
+                }
+                Ok(Err(_)) => return Err(stale_error()),
+                Ok(Ok(permit)) => permit,
+            };
+            let converter = media::audio::AudioConverter::new(
+                tools.ffmpeg,
+                handle.0.audio_staging_directory.clone(),
+            );
+            let cancel = call.cancellation().clone();
+            let converted = tokio::task::spawn_blocking(move || {
+                converter.convert_wav(
+                    &bytes,
+                    sample_rate,
+                    bitrate_kbps.unwrap_or(128),
+                    &cancel,
+                    std::time::Duration::from_secs(30),
+                )
+            })
+            .await;
+            drop(permit);
+            let converted = converted.map_err(|_| stale_error())?;
+            converted.map_err(audio_conversion_error)
+        })
+    }
+
     fn browser_open_tab(
         &self,
         call: &plugins::CallContext,
@@ -885,6 +944,26 @@ pub(crate) fn storage_open_error(error: WorkspaceError) -> AppError {
             .source(other)
             .build(),
     }
+}
+
+fn audio_conversion_error(
+    error: media::audio::AudioConversionError,
+) -> plugins::PluginError {
+    let code = match error {
+        media::audio::AudioConversionError::InvalidInput => {
+            plugins::PluginErrorCode::PermissionDenied
+        }
+        media::audio::AudioConversionError::TooLarge => {
+            plugins::PluginErrorCode::ResourceLimit
+        }
+        media::audio::AudioConversionError::TimedOut => plugins::PluginErrorCode::Timeout,
+        media::audio::AudioConversionError::Cancelled => plugins::PluginErrorCode::Cancelled,
+        media::audio::AudioConversionError::ToolUnavailable
+        | media::audio::AudioConversionError::EncodeFailed => {
+            plugins::PluginErrorCode::CapabilityUnavailable
+        }
+    };
+    plugins::PluginError::new(code)
 }
 
 pub(crate) fn storage_error(error: WorkspaceError) -> plugins::PluginError {

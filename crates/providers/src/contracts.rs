@@ -653,6 +653,9 @@ pub enum ProviderError {
         message: String,
     },
     Cancelled,
+    ConversionUnavailable {
+        tool: String,
+    },
 }
 
 impl ProviderError {
@@ -709,6 +712,7 @@ impl ProviderError {
             Self::ResultUnknown { .. } => "providers.result_unknown",
             Self::TaskFailed { .. } => "providers.task_failed",
             Self::Cancelled => "providers.cancelled",
+            Self::ConversionUnavailable { .. } => "providers.audio_conversion_unavailable",
         }
     }
 
@@ -726,7 +730,8 @@ impl ProviderError {
             | Self::RequestTooLarge { .. }
             | Self::ResultUnknown { .. }
             | Self::TaskFailed { .. }
-            | Self::Cancelled => false,
+            | Self::Cancelled
+            | Self::ConversionUnavailable { .. } => false,
         }
     }
 
@@ -739,6 +744,7 @@ impl ProviderError {
                 | Self::Unsupported { .. }
                 | Self::RequestTooLarge { .. }
                 | Self::NotSubmitted
+                | Self::ConversionUnavailable { .. }
         )
     }
 
@@ -756,7 +762,8 @@ impl ProviderError {
             | Self::RequestTooLarge { .. }
             | Self::NotSubmitted
             | Self::ResultUnknown { .. }
-            | Self::Cancelled => None,
+            | Self::Cancelled
+            | Self::ConversionUnavailable { .. } => None,
         }
     }
 }
@@ -818,6 +825,9 @@ impl From<ProviderError> for AppError {
             | ProviderError::Unsupported { message }
             | ProviderError::TaskFailed { message } => {
                 builder = builder.param("message", message.as_str());
+            }
+            ProviderError::ConversionUnavailable { tool } => {
+                builder = builder.param("tool", tool.as_str());
             }
             ProviderError::NotSubmitted | ProviderError::Cancelled => {}
         }
@@ -3685,6 +3695,8 @@ impl DiscoveredModel {
 #[non_exhaustive]
 pub struct MediaTimeouts {
     pub submit: Duration,
+    pub generate: Duration,
+    pub readiness: Duration,
     pub task: Duration,
     pub download: Duration,
 }
@@ -3693,9 +3705,25 @@ impl MediaTimeouts {
     pub fn new(submit: Duration, task: Duration, download: Duration) -> Self {
         Self {
             submit,
+            generate: submit,
+            readiness: Duration::ZERO,
             task,
             download,
         }
+    }
+
+    pub fn with_generate(mut self, generate: Duration) -> Self {
+        self.generate = generate;
+        self
+    }
+
+    pub fn with_readiness(mut self, readiness: Duration) -> Self {
+        self.readiness = readiness;
+        self
+    }
+
+    pub fn generate_budget(&self) -> Duration {
+        self.generate.saturating_add(self.readiness)
     }
 }
 
@@ -3703,6 +3731,8 @@ impl Default for MediaTimeouts {
     fn default() -> Self {
         Self {
             submit: Duration::from_secs(120),
+            generate: Duration::from_secs(120),
+            readiness: Duration::ZERO,
             task: Duration::from_secs(30 * 60),
             download: Duration::from_secs(120),
         }
@@ -3722,6 +3752,8 @@ pub struct ProviderDescriptor {
     pub supports_price: bool,
     pub supports_balance: bool,
     pub requires_secret: bool,
+    pub auth_scheme: Option<String>,
+    pub requires_loopback_confirmation: bool,
     pub timeouts: MediaTimeouts,
 }
 
@@ -3742,6 +3774,8 @@ impl ProviderDescriptor {
             supports_price: false,
             supports_balance: false,
             requires_secret: true,
+            auth_scheme: None,
+            requires_loopback_confirmation: false,
             timeouts: MediaTimeouts::default(),
         }
     }

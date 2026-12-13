@@ -1468,6 +1468,7 @@ async fn seed_sample_media_settings(handle: &AppHandle) -> Result<(), String> {
                 provider: "snapshot-media".to_owned(),
                 settings: sample_values,
                 api_key: Some("snapshot-key".to_owned()),
+                confirm_loopback: false,
             },
         )
         .await

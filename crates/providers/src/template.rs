@@ -254,11 +254,11 @@ impl TemplateAdapter {
         descriptor.rules = document.rules;
         descriptor.supports_price = supports_price;
         descriptor.supports_balance = document.balance.is_some();
-        descriptor.timeouts = MediaTimeouts {
-            submit: Duration::from_secs(120),
-            task: Duration::from_secs(30 * 60),
-            download: Duration::from_secs(120),
-        };
+        descriptor.timeouts = MediaTimeouts::new(
+            Duration::from_secs(120),
+            Duration::from_secs(30 * 60),
+            Duration::from_secs(120),
+        );
         Ok(Self {
             base_url,
             headers,

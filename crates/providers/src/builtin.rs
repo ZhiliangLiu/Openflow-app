@@ -1036,11 +1036,11 @@ fn descriptor(video_model: &str, image_model: &str) -> ProviderDescriptor {
             "value": DEFAULT_IMAGE_MODEL,
         }),
     ];
-    descriptor.timeouts = MediaTimeouts {
-        submit: Duration::from_secs(300),
-        task: Duration::from_secs(45 * 60),
-        download: Duration::from_secs(120),
-    };
+    descriptor.timeouts = MediaTimeouts::new(
+        Duration::from_secs(300),
+        Duration::from_secs(45 * 60),
+        Duration::from_secs(120),
+    );
     let video_extra = json!({
         "mode": ["text", "singleImage", "multiReference"],
         "referenceOrder": DECLARES_REFERENCE_ORDER,
