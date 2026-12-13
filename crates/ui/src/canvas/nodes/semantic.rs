@@ -3815,6 +3815,7 @@ impl SemanticCanvasPanel {
                         .map(|size| (size.width - padding * 2.0).max(0.0))
                         .unwrap_or(CARD_DEFAULT_WIDTH_REMS * f32::from(window.rem_size()));
                     let inner_width = world_width * zoom;
+                    let title_width = (world_width - metrics.em - metrics.gap).max(0.0);
                     let width_bucket = (world_width / CARD_WIDTH_BUCKET_PX).round() as i32;
                     let em_bits = metrics.em.to_bits();
                     let fingerprint = card_fingerprint(&card);
@@ -3829,7 +3830,7 @@ impl SemanticCanvasPanel {
                             {
                                 entry.title_lines
                             }
-                            _ => card_title_lines(card.title(), world_width, &metrics, theme, cx),
+                            _ => card_title_lines(card.title(), title_width, &metrics, theme, cx),
                         };
                         let tier =
                             select_tier(inner_width, &scaled, previous.map(|entry| entry.tier));
