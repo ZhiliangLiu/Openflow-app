@@ -1601,6 +1601,7 @@ impl ProjectsView {
                         this.run_action(action, target.clone(), None, window, cx);
                     }))
                     .trailing(detail)
+                    .reserve_trailing_actions()
                     .trailing_actions(menu),
             )
             .into_any_element();

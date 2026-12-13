@@ -32,6 +32,7 @@ pub struct Row {
     disabled: bool,
     multiline: bool,
     instant_selection: bool,
+    reserve_trailing_actions: bool,
     size: Option<Size>,
 }
 
@@ -53,6 +54,7 @@ impl Row {
             disabled: false,
             multiline: false,
             instant_selection: false,
+            reserve_trailing_actions: false,
             size: None,
         }
     }
@@ -84,6 +86,11 @@ impl Row {
 
     pub fn instant_selection(mut self) -> Self {
         self.instant_selection = true;
+        self
+    }
+
+    pub fn reserve_trailing_actions(mut self) -> Self {
+        self.reserve_trailing_actions = true;
         self
     }
 
@@ -289,6 +296,8 @@ fn render_row(row: Row, profile: RowProfile, window: &mut Window, cx: &mut App) 
     let theme = cx.global::<AppTheme>().clone();
     let disabled = row.disabled;
     let selected = row.selected && !disabled;
+    let has_trailing_actions = row.trailing_actions.is_some();
+    let overlay_actions = has_trailing_actions && !row.reserve_trailing_actions;
     let interactive = !disabled && row.on_click.is_some();
     let handle = row.focus_handle.clone().unwrap_or_else(|| {
         let key = ElementId::Name(format!("{}-row-focus", row.id).into());
@@ -339,6 +348,7 @@ fn render_row(row: Row, profile: RowProfile, window: &mut Window, cx: &mut App) 
     } else {
         theme.state_layer(base, Interaction::Pressed)
     };
+    let action_backdrop = if selected { selected_base } else { hover };
     let text_color = if disabled {
         theme.colors.text.muted
     } else if selected {
@@ -433,16 +443,40 @@ fn render_row(row: Row, profile: RowProfile, window: &mut Window, cx: &mut App) 
                 .children(row.children),
         )
         .when_some(row.trailing, |this, trailing| {
-            this.child(div().flex_shrink_0().child(trailing))
+            let group_for_trailing = group.clone();
+            this.child(
+                div()
+                    .id(ElementId::Name(format!("{}-trailing", row.id).into()))
+                    .test_support()
+                    .flex_shrink_0()
+                    .when(overlay_actions && selected, |slot| slot.opacity(0.))
+                    .when(overlay_actions, |slot| {
+                        slot.group_hover(group_for_trailing, |style| style.opacity(0.))
+                    })
+                    .child(trailing),
+            )
         })
         .when_some(row.trailing_actions, |this, actions| {
+            let group_for_actions = group.clone();
             this.child(
                 div()
                     .id(ElementId::Name(format!("{}-actions", row.id).into()))
                     .test_support()
                     .flex_shrink_0()
+                    .when(overlay_actions, |slot| {
+                        slot.absolute()
+                            .right(profile.padding_x)
+                            .top_0()
+                            .bottom_0()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .pl(theme.style.space.control_gap)
+                            .rounded_r(radius)
+                            .bg(action_backdrop)
+                    })
                     .opacity(if selected { 1. } else { 0. })
-                    .group_hover(group, |style| style.opacity(1.))
+                    .group_hover(group_for_actions, |style| style.opacity(1.))
                     .when_some(actions_handle, |this, handle| {
                         this.track_focus(&handle)
                             .in_focus(|style| style.opacity(1.))
@@ -467,13 +501,14 @@ mod tests {
     use super::table_profile;
     use gpui_kit::component::Disableable as _;
     use gpui_kit::component::Selectable as _;
+    use gpui_kit::component::Sizable as _;
     use gpui_kit::component::Size;
     use gpui_kit::component::button::Button;
     use gpui_kit::component::v_flex;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
-        App, Context, FontWeight, IntoElement, ParentElement as _, Pixels, Render, Styled as _,
-        TestAppContext, Window, div,
+        App, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
+        Render, Styled as _, TestAppContext, TestSupportExt as _, Window, div, px,
     };
     use std::cell::Cell;
     use std::rc::Rc;
@@ -513,6 +548,38 @@ mod tests {
                 row
             };
             v_flex().size_full().child(row)
+        }
+    }
+
+    struct TrailingActionsHost {
+        reserve: bool,
+        selected: bool,
+    }
+
+    impl Render for TrailingActionsHost {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let row = Row::new("row-overlay")
+                .with_size(Size::Small)
+                .label("Row")
+                .hide_label()
+                .selected(self.selected)
+                .child(
+                    div()
+                        .id("row-body")
+                        .test_support()
+                        .w_full()
+                        .child("Row content"),
+                )
+                .trailing(div().id("row-trailing").test_support().child("Meta"))
+                .trailing_actions(Button::new("row-overlay-action").label("Act"));
+            let row = if self.reserve {
+                row.reserve_trailing_actions()
+            } else {
+                row
+            };
+            v_flex()
+                .size_full()
+                .child(div().w(px(320.)).pt(px(60.)).child(row))
         }
     }
 
@@ -648,6 +715,86 @@ mod tests {
         });
         assert_eq!(action_clicks.get(), 1);
         assert_eq!(row_clicks.get(), 0);
+    }
+
+    #[gpui_kit::test]
+    fn trailing_actions_overlay_by_default_and_reserve_when_requested(cx: &mut TestAppContext) {
+        cx.update(install_theme);
+        let (_, overlay) = cx.add_window_view(|_, _| TrailingActionsHost {
+            reserve: false,
+            selected: false,
+        });
+        let theme = theme();
+        let padding = theme.style.space.control_padding_x;
+        let gap = theme.style.size_metrics(Size::Small).gap;
+        let (overlay_row, overlay_body, overlay_trailing, overlay_actions) =
+            overlay.update(|window, cx| {
+                window.render_frame(cx);
+                (
+                    window.find("row-overlay").bounds(),
+                    window.find("row-body").bounds(),
+                    window.find("row-overlay-trailing").bounds(),
+                    window.find("row-overlay-actions").bounds(),
+                )
+            });
+        let (_, reserved) = cx.add_window_view(|_, _| TrailingActionsHost {
+            reserve: true,
+            selected: false,
+        });
+        let (reserved_body, reserved_trailing, reserved_actions) = reserved.update(|window, cx| {
+            window.render_frame(cx);
+            (
+                window.find("row-body").bounds(),
+                window.find("row-overlay-trailing").bounds(),
+                window.find("row-overlay-actions").bounds(),
+            )
+        });
+        assert!(overlay_body.size.width > reserved_body.size.width);
+        assert!(overlay_trailing.origin.x > reserved_trailing.origin.x);
+        assert_eq!(
+            reserved_trailing.origin.x + reserved_trailing.size.width + gap,
+            reserved_actions.origin.x
+        );
+        assert_eq!(
+            overlay_actions.origin.x + overlay_actions.size.width,
+            overlay_trailing.origin.x + overlay_trailing.size.width
+        );
+        assert_eq!(
+            overlay_actions.origin.x + overlay_actions.size.width,
+            overlay_row.origin.x + overlay_row.size.width - padding
+        );
+    }
+
+    #[gpui_kit::test]
+    fn hover_and_selection_hide_trailing_metadata_behind_the_actions(cx: &mut TestAppContext) {
+        cx.update(install_theme);
+        let (_, window) = cx.add_window_view(|_, _| TrailingActionsHost {
+            reserve: false,
+            selected: false,
+        });
+        let rest_actions = window.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(window.find("row-overlay-trailing").visible());
+            assert!(!window.find("row-overlay-actions").visible());
+            window.find("row-overlay-actions").bounds()
+        });
+        window.update(|window, cx| {
+            window.hover("row-overlay", cx);
+            window.render_frame(cx);
+            window.render_frame(cx);
+            assert!(!window.find("row-overlay-trailing").visible());
+            assert!(window.find("row-overlay-actions").visible());
+            assert_eq!(window.find("row-overlay-actions").bounds(), rest_actions);
+        });
+        let (_, selected) = cx.add_window_view(|_, _| TrailingActionsHost {
+            reserve: false,
+            selected: true,
+        });
+        selected.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(!window.find("row-overlay-trailing").visible());
+            assert!(window.find("row-overlay-actions").visible());
+        });
     }
 
     #[test]
