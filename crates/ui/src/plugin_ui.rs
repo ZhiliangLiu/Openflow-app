@@ -1182,3 +1182,110 @@ pub(crate) fn show_plugin_action_confirmation(
             })
     });
 }
+
+pub fn plugin_capture_confirmation_bar(
+    capture: &app::PluginCaptureConfirmation,
+    plugin_name: &str,
+    node_title: &str,
+    busy: bool,
+    on_confirm: PluginDialogHandler,
+    on_dismiss: PluginDialogHandler,
+    cx: &App,
+) -> AnyElement {
+    let theme = cx.global::<AppTheme>();
+    let size = theme.style.default_size;
+    let formatted_size = crate::format::size(capture.size_bytes());
+    let (title, body) = match (capture.ambiguous(), capture.overwrite_existing()) {
+        (true, true) => (
+            t!("plugins.capture.title_both", node = node_title),
+            t!(
+                "plugins.capture.body_both",
+                plugin = plugin_name,
+                size = formatted_size.as_str()
+            ),
+        ),
+        (true, false) => (
+            t!("plugins.capture.title_ambiguous", node = node_title),
+            t!(
+                "plugins.capture.body_ambiguous",
+                plugin = plugin_name,
+                size = formatted_size.as_str()
+            ),
+        ),
+        (false, true) | (false, false) => (
+            t!("plugins.capture.title_overwrite", node = node_title),
+            t!(
+                "plugins.capture.body_overwrite",
+                plugin = plugin_name,
+                size = formatted_size.as_str()
+            ),
+        ),
+    };
+    let bar_id = ElementId::Name(SharedString::from(format!(
+        "plugin-capture-{}",
+        capture.id()
+    )));
+    let confirm_id = ElementId::NamedChild(Arc::new(bar_id.clone()), "confirm".into());
+    let dismiss_id = ElementId::NamedChild(Arc::new(bar_id.clone()), "dismiss".into());
+    let confirm = action_button(confirm_id, !busy, cx)
+        .primary()
+        .small()
+        .label(t!("plugins.capture.confirm"))
+        .on_click(move |_, window, cx| on_confirm(window, cx));
+    let dismiss = action_button(dismiss_id, !busy, cx)
+        .outline()
+        .small()
+        .label(t!("plugins.capture.dismiss"))
+        .on_click(move |_, window, cx| on_dismiss(window, cx));
+    h_flex()
+        .id(bar_id)
+        .role(Role::Alert)
+        .w_full()
+        .min_w_0()
+        .items_center()
+        .justify_between()
+        .gap(theme.style.space.panel_padding)
+        .px(theme.style.space.panel_padding)
+        .py(theme.style.space.control_gap)
+        .border_b(theme.style.border.width)
+        .border_color(theme.colors.border.subtle)
+        .bg(theme.colors.surface.panel)
+        .child(
+            h_flex()
+                .flex_1()
+                .min_w_0()
+                .items_center()
+                .gap(theme.style.space.control_gap)
+                .child(StatusDot::new(StatusTone::Warning))
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(theme.style.space.control_gap)
+                        .child(
+                            typography(div().min_w_0().truncate(), TypographyRole::Body, size, cx)
+                                .text_color(theme.colors.text.primary)
+                                .child(title),
+                        )
+                        .child(
+                            typography(
+                                div().min_w_0().truncate(),
+                                TypographyRole::Caption,
+                                size,
+                                cx,
+                            )
+                            .text_color(theme.colors.text.muted)
+                            .child(body),
+                        ),
+                ),
+        )
+        .child(
+            h_flex()
+                .flex_shrink_0()
+                .items_center()
+                .gap(theme.style.space.control_gap)
+                .child(dismiss)
+                .child(confirm),
+        )
+        .into_any_element()
+}

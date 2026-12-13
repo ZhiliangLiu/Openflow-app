@@ -11,11 +11,11 @@ use wasmtime::component::{Component, HasSelf, Linker};
 use wasmtime::{Engine, ResourceLimiter, Store, Trap, UpdateDeadline};
 
 use crate::contracts::{
-    CallContext, CallPurpose, ConfigSnapshot, HostEvent, HostServices, InspectedPackage,
-    Localization, MediaHandle, NodeActionInput, NodeBinding, NodeLease, PackageDigest,
-    PermissionGrants, PluginError, PluginErrorCode, PluginGeneration, PluginHttpMethod,
-    PluginHttpRequest, PluginHttpResponse, PluginId, PluginManifest, PluginMediaType, PluginState,
-    PluginSummary, PluginWorld,
+    BrowserPageState, CallContext, CallPurpose, CaptureLease, ConfigSnapshot, DownloadHandle,
+    HostEvent, HostServices, InspectedPackage, Localization, MediaHandle, NodeActionInput,
+    NodeBinding, NodeLease, PackageDigest, PermissionGrants, PluginError, PluginErrorCode,
+    PluginGeneration, PluginHttpMethod, PluginHttpRequest, PluginHttpResponse, PluginId,
+    PluginManifest, PluginMediaType, PluginState, PluginSummary, PluginWorld, TabLease,
 };
 use crate::package::{VerifiedPackage, inspect_package};
 use crate::scope::PluginScope;
@@ -40,6 +40,15 @@ mod media_abi {
     wasmtime::component::bindgen!({
         path: "wit",
         world: "media-provider-plugin",
+        imports: { default: async | trappable },
+        exports: { default: async },
+    });
+}
+
+mod browser_abi {
+    wasmtime::component::bindgen!({
+        path: "wit",
+        world: "browser-plugin",
         imports: { default: async | trappable },
         exports: { default: async },
     });
@@ -443,6 +452,7 @@ pub struct PluginHost {
     engine: Engine,
     interactive_linker: Linker<StoreData>,
     media_linker: Linker<StoreData>,
+    browser_linker: Linker<StoreData>,
     config: HostConfig,
     compile_semaphore: Arc<Semaphore>,
     inflight: Arc<Semaphore>,
@@ -479,6 +489,12 @@ impl PluginHost {
             |data| data,
         )
         .map_err(|_| capability_unavailable())?;
+        let mut browser_linker = Linker::<StoreData>::new(&engine);
+        browser_abi::BrowserPlugin::add_to_linker::<StoreData, HasSelf<StoreData>>(
+            &mut browser_linker,
+            |data| data,
+        )
+        .map_err(|_| capability_unavailable())?;
 
         let ticker = EpochTicker::spawn(&engine, &config.runtime, config.epoch_tick);
         let compile_semaphore = Arc::new(Semaphore::new(1));
@@ -489,6 +505,7 @@ impl PluginHost {
             engine,
             interactive_linker,
             media_linker,
+            browser_linker,
             config,
             compile_semaphore,
             inflight,
@@ -516,7 +533,10 @@ impl PluginHost {
                 self.check_media(&component)?;
                 true
             }
-            PluginWorld::Browser => false,
+            PluginWorld::Browser => {
+                self.check_browser(&component)?;
+                true
+            }
         };
         Ok(InspectedPackage::new(
             inspected.manifest().clone(),
@@ -537,9 +557,6 @@ impl PluginHost {
         let verified = VerifiedPackage::parse(&package)?;
         let manifest = verified.manifest().clone();
         let world = manifest.world();
-        if world == PluginWorld::Browser {
-            return Err(capability_unavailable());
-        }
         let digest = verified.digest().clone();
         let component = self
             .component_async(&verified, self.config.activation_timeout)
@@ -565,6 +582,7 @@ impl PluginHost {
             &self.engine,
             &self.interactive_linker,
             &self.media_linker,
+            &self.browser_linker,
             &self.config,
             &component,
             meta.clone(),
@@ -574,6 +592,7 @@ impl PluginHost {
             engine: self.engine.clone(),
             interactive_linker: self.interactive_linker.clone(),
             media_linker: self.media_linker.clone(),
+            browser_linker: self.browser_linker.clone(),
             component,
             config: self.config.clone(),
             live_stores: self.live_stores.clone(),
@@ -763,6 +782,15 @@ impl PluginHost {
         Ok(())
     }
 
+    fn check_browser(&self, component: &Component) -> Result<(), PluginError> {
+        let pre = self
+            .browser_linker
+            .instantiate_pre(component)
+            .map_err(|_| incompatible_version())?;
+        browser_abi::BrowserPluginPre::new(pre).map_err(|_| incompatible_version())?;
+        Ok(())
+    }
+
     fn cached_component(&self, digest: &PackageDigest) -> Option<Arc<Component>> {
         self.lock_compiled().get(digest).cloned()
     }
@@ -825,6 +853,7 @@ struct Reactivator {
     engine: Engine,
     interactive_linker: Linker<StoreData>,
     media_linker: Linker<StoreData>,
+    browser_linker: Linker<StoreData>,
     component: Arc<Component>,
     config: HostConfig,
     live_stores: Arc<Semaphore>,
@@ -849,6 +878,7 @@ impl Reactivator {
             &self.engine,
             &self.interactive_linker,
             &self.media_linker,
+            &self.browser_linker,
             &self.config,
             &self.component,
             meta,
@@ -897,6 +927,7 @@ async fn activate_world(
     engine: &Engine,
     interactive_linker: &Linker<StoreData>,
     media_linker: &Linker<StoreData>,
+    browser_linker: &Linker<StoreData>,
     config: &HostConfig,
     component: &Component,
     meta: Arc<PluginMeta>,
@@ -984,7 +1015,41 @@ async fn activate_world(
             }
             WorldInstance::Media(bindings)
         }
-        PluginWorld::Browser => return Err(capability_unavailable()),
+        PluginWorld::Browser => {
+            let pre = browser_linker
+                .instantiate_pre(component)
+                .map_err(|_| incompatible_version())?;
+            let pre =
+                browser_abi::BrowserPluginPre::new(pre).map_err(|_| incompatible_version())?;
+            let bindings = match pre.instantiate_async(&mut store).await {
+                Ok(bindings) => bindings,
+                Err(error) => {
+                    let exceeded = store.data().limits.exceeded();
+                    return Err(classify_call_error(&error, &call, exceeded));
+                }
+            };
+            reset_fuel(&mut store, config.max_call_fuel);
+            let activated = tokio::time::timeout(
+                config.activation_timeout,
+                bindings
+                    .openflow_plugin_guest_lifecycle()
+                    .call_activate(&mut store),
+            )
+            .await;
+            store.data_mut().call = None;
+            match activated {
+                Err(_) => return Err(timeout_error()),
+                Ok(Ok(Ok(()))) => {}
+                Ok(Ok(Err(failure))) => {
+                    return Err(guest_failure(meta.as_ref(), browser_failure(failure)));
+                }
+                Ok(Err(error)) => {
+                    let exceeded = store.data().limits.exceeded();
+                    return Err(classify_call_error(&error, &call, exceeded));
+                }
+            }
+            WorldInstance::Browser(bindings)
+        }
     };
     Ok(WorldStore { store, world })
 }
@@ -1073,7 +1138,7 @@ impl PluginHandle {
 
     pub async fn notify_host_event(&self, event: HostEvent) -> Result<(), PluginError> {
         let cancel = CancellationToken::new();
-        self.request(CallPurpose::SettingsEvent, cancel, move |context, reply| {
+        self.request(CallPurpose::HostEvent, cancel, move |context, reply| {
             Command::NotifyHostEvent {
                 context,
                 event,
@@ -1432,6 +1497,7 @@ impl Command {
 enum WorldInstance {
     Interactive(interactive_abi::InteractivePlugin),
     Media(media_abi::MediaProviderPlugin),
+    Browser(browser_abi::BrowserPlugin),
 }
 
 enum CallOutcome<T> {
@@ -1520,18 +1586,33 @@ async fn run_actor(
         let world = &world_store.world;
         match command {
             Command::RenderSettings { context, reply } => {
-                let WorldInstance::Interactive(bindings) = world else {
+                if matches!(world, WorldInstance::Media(_)) {
                     send_reply(reply, Err(capability_unavailable()));
                     continue;
-                };
+                }
                 start_call(store, &shared, context.clone());
                 let outcome = race_call(
                     &shared,
                     &context,
-                    bindings
-                        .openflow_plugin_guest_ui()
-                        .call_render_settings(&mut *store),
-                    interactive_failure,
+                    async {
+                        match world {
+                            WorldInstance::Interactive(bindings) => bindings
+                                .openflow_plugin_guest_ui()
+                                .call_render_settings(&mut *store)
+                                .await
+                                .map(|result| result.map_err(interactive_failure)),
+                            WorldInstance::Browser(bindings) => bindings
+                                .openflow_plugin_guest_ui()
+                                .call_render_settings(&mut *store)
+                                .await
+                                .map(|result| result.map_err(browser_failure)),
+                            WorldInstance::Media(_) => Ok(Err(GuestFailure {
+                                code: PluginErrorCode::CapabilityUnavailable.as_str().to_owned(),
+                                detail_key: None,
+                            })),
+                        }
+                    },
+                    std::convert::identity,
                 )
                 .await;
                 store.data_mut().call = None;
@@ -1580,10 +1661,10 @@ async fn run_actor(
                 event,
                 reply,
             } => {
-                let WorldInstance::Interactive(bindings) = world else {
+                if matches!(world, WorldInstance::Media(_)) {
                     send_reply(reply, Err(capability_unavailable()));
                     continue;
-                };
+                }
                 if event.revision() != revision {
                     send_reply(reply, Err(stale_handle()));
                     continue;
@@ -1607,10 +1688,25 @@ async fn run_actor(
                 let outcome = race_call(
                     &shared,
                     &context,
-                    bindings
-                        .openflow_plugin_guest_ui()
-                        .call_on_settings_event(&mut *store, &event_json),
-                    interactive_failure,
+                    async {
+                        match world {
+                            WorldInstance::Interactive(bindings) => bindings
+                                .openflow_plugin_guest_ui()
+                                .call_on_settings_event(&mut *store, &event_json)
+                                .await
+                                .map(|result| result.map_err(interactive_failure)),
+                            WorldInstance::Browser(bindings) => bindings
+                                .openflow_plugin_guest_ui()
+                                .call_on_settings_event(&mut *store, &event_json)
+                                .await
+                                .map(|result| result.map_err(browser_failure)),
+                            WorldInstance::Media(_) => Ok(Err(GuestFailure {
+                                code: PluginErrorCode::CapabilityUnavailable.as_str().to_owned(),
+                                detail_key: None,
+                            })),
+                        }
+                    },
+                    std::convert::identity,
                 )
                 .await;
                 store.data_mut().call = None;
@@ -1660,10 +1756,10 @@ async fn run_actor(
                 input,
                 reply,
             } => {
-                let WorldInstance::Interactive(bindings) = world else {
+                if matches!(world, WorldInstance::Media(_)) {
                     send_reply(reply, Err(capability_unavailable()));
                     continue;
-                };
+                }
                 let binding = match shared.meta.scope.resolve_node(input.node()) {
                     Ok(binding) => binding,
                     Err(error) => {
@@ -1692,22 +1788,47 @@ async fn run_actor(
                     send_reply(reply, Err(permission_denied()));
                     continue;
                 }
-                let node = interactive_abi::openflow::plugin::types::NodeLease {
-                    token: input.node().token().to_owned(),
-                };
-                let media_type = interactive_media_type(input.media_type());
-                let action_input =
-                    interactive_abi::openflow::plugin::types::ActionInput { node, media_type };
                 start_call(store, &shared, context.clone());
                 let outcome = race_call(
                     &shared,
                     &context,
-                    bindings.openflow_plugin_guest_node_actions().call_invoke(
-                        &mut *store,
-                        &action_id,
-                        &action_input,
-                    ),
-                    interactive_failure,
+                    async {
+                        match world {
+                            WorldInstance::Interactive(bindings) => {
+                                let action_input =
+                                    interactive_abi::openflow::plugin::types::ActionInput {
+                                        node: interactive_abi::openflow::plugin::types::NodeLease {
+                                            token: input.node().token().to_owned(),
+                                        },
+                                        media_type: interactive_media_type(input.media_type()),
+                                    };
+                                bindings
+                                    .openflow_plugin_guest_node_actions()
+                                    .call_invoke(&mut *store, &action_id, &action_input)
+                                    .await
+                                    .map(|result| result.map_err(interactive_failure))
+                            }
+                            WorldInstance::Browser(bindings) => {
+                                let action_input =
+                                    browser_abi::openflow::plugin::types::ActionInput {
+                                        node: browser_abi::openflow::plugin::types::NodeLease {
+                                            token: input.node().token().to_owned(),
+                                        },
+                                        media_type: browser_media_type(input.media_type()),
+                                    };
+                                bindings
+                                    .openflow_plugin_guest_node_actions()
+                                    .call_invoke(&mut *store, &action_id, &action_input)
+                                    .await
+                                    .map(|result| result.map_err(browser_failure))
+                            }
+                            WorldInstance::Media(_) => Ok(Err(GuestFailure {
+                                code: PluginErrorCode::CapabilityUnavailable.as_str().to_owned(),
+                                detail_key: None,
+                            })),
+                        }
+                    },
+                    std::convert::identity,
                 )
                 .await;
                 store.data_mut().call = None;
@@ -1770,6 +1891,14 @@ async fn run_actor(
                                     .call_on_host_event(&mut *store, &event)
                                     .await
                                     .map(|result| result.map_err(media_failure))
+                            }
+                            WorldInstance::Browser(bindings) => {
+                                let event = browser_host_event(event);
+                                bindings
+                                    .openflow_plugin_guest_lifecycle()
+                                    .call_on_host_event(&mut *store, &event)
+                                    .await
+                                    .map(|result| result.map_err(browser_failure))
                             }
                         }
                     },
@@ -2237,6 +2366,15 @@ async fn shutdown_actor(
             )
             .await
         }
+        WorldInstance::Browser(bindings) => {
+            tokio::time::timeout(
+                shared.deactivation_timeout,
+                bindings
+                    .openflow_plugin_guest_lifecycle()
+                    .call_deactivate(&mut *store),
+            )
+            .await
+        }
     };
     store.data_mut().call = None;
     if result.is_err() {
@@ -2311,6 +2449,17 @@ impl StoreData {
         self.call
             .clone()
             .ok_or_else(|| wasmtime::Error::msg("host call outside guest invocation"))
+    }
+
+    fn require_browser_call(&self) -> wasmtime::Result<Result<CallContext, PluginError>> {
+        let call = self.require_call()?;
+        if !matches!(
+            call.purpose(),
+            CallPurpose::NodeAction | CallPurpose::HostEvent
+        ) {
+            return Ok(Err(permission_denied()));
+        }
+        Ok(Ok(call))
     }
 
     async fn host_get_config(&mut self) -> wasmtime::Result<Result<ConfigSnapshot, PluginError>> {
@@ -2431,6 +2580,235 @@ impl StoreData {
         Ok(services.http_send(&call, request).await)
     }
 
+    async fn host_browser_open_tab(
+        &mut self,
+        url: String,
+    ) -> wasmtime::Result<Result<TabLease, PluginError>> {
+        let call = match self.require_browser_call()? {
+            Ok(call) => call,
+            Err(error) => return Ok(Err(error)),
+        };
+        if call.purpose() != CallPurpose::NodeAction {
+            return Ok(Err(permission_denied()));
+        }
+        let services = self.meta.services.clone();
+        let binding = match services.browser_open_tab(&call, url).await {
+            Ok(binding) => binding,
+            Err(error) => return Ok(Err(error)),
+        };
+        match self.meta.scope.issue_tab(binding.clone()) {
+            Ok(lease) => Ok(Ok(lease)),
+            Err(error) => {
+                if services.browser_close_tab(&call, &binding).await.is_err() {
+                    logging::debug!("failed to close an untracked browser tab");
+                }
+                Ok(Err(error))
+            }
+        }
+    }
+
+    async fn host_browser_close_tab(
+        &mut self,
+        tab: TabLease,
+    ) -> wasmtime::Result<Result<(), PluginError>> {
+        let call = match self.require_browser_call()? {
+            Ok(call) => call,
+            Err(error) => return Ok(Err(error)),
+        };
+        let binding = match self.meta.scope.resolve_tab(&tab) {
+            Ok(binding) => binding,
+            Err(error) => return Ok(Err(error)),
+        };
+        let services = self.meta.services.clone();
+        let result = services.browser_close_tab(&call, &binding).await;
+        if result.is_ok() {
+            self.meta.scope.revoke_tab(&tab);
+        }
+        Ok(result)
+    }
+
+    async fn host_browser_query_state(
+        &mut self,
+        tab: TabLease,
+    ) -> wasmtime::Result<Result<BrowserPageState, PluginError>> {
+        let call = match self.require_browser_call()? {
+            Ok(call) => call,
+            Err(error) => return Ok(Err(error)),
+        };
+        let binding = match self.meta.scope.resolve_tab(&tab) {
+            Ok(binding) => binding,
+            Err(error) => return Ok(Err(error)),
+        };
+        let services = self.meta.services.clone();
+        Ok(services.browser_query_state(&call, &binding).await)
+    }
+
+    async fn host_browser_element_present(
+        &mut self,
+        tab: TabLease,
+        selector: String,
+    ) -> wasmtime::Result<Result<bool, PluginError>> {
+        let call = match self.require_browser_call()? {
+            Ok(call) => call,
+            Err(error) => return Ok(Err(error)),
+        };
+        let binding = match self.meta.scope.resolve_tab(&tab) {
+            Ok(binding) => binding,
+            Err(error) => return Ok(Err(error)),
+        };
+        let services = self.meta.services.clone();
+        Ok(services
+            .browser_element_present(&call, &binding, selector)
+            .await)
+    }
+
+    async fn host_browser_fill_text(
+        &mut self,
+        tab: TabLease,
+        selector: String,
+        value: String,
+    ) -> wasmtime::Result<Result<(), PluginError>> {
+        let call = match self.require_browser_call()? {
+            Ok(call) => call,
+            Err(error) => return Ok(Err(error)),
+        };
+        let binding = match self.meta.scope.resolve_tab(&tab) {
+            Ok(binding) => binding,
+            Err(error) => return Ok(Err(error)),
+        };
+        let services = self.meta.services.clone();
+        Ok(services
+            .browser_fill_text(&call, &binding, selector, value)
+            .await)
+    }
+
+    async fn host_browser_attach_files(
+        &mut self,
+        tab: TabLease,
+        selector: String,
+        files: Vec<MediaHandle>,
+    ) -> wasmtime::Result<Result<(), PluginError>> {
+        let call = match self.require_browser_call()? {
+            Ok(call) => call,
+            Err(error) => return Ok(Err(error)),
+        };
+        if !self.meta.scope.grants().browser_attach() {
+            return Ok(Err(permission_denied()));
+        }
+        let tab_binding = match self.meta.scope.resolve_tab(&tab) {
+            Ok(binding) => binding,
+            Err(error) => return Ok(Err(error)),
+        };
+        let mut resolved_files = Vec::with_capacity(files.len());
+        for handle in files {
+            match self.meta.scope.resolve_media(&handle) {
+                Ok(binding) => resolved_files.push(binding),
+                Err(error) => return Ok(Err(error)),
+            }
+        }
+        let services = self.meta.services.clone();
+        Ok(services
+            .browser_attach_files(&call, &tab_binding, selector, resolved_files)
+            .await)
+    }
+
+    async fn host_browser_arm_capture(
+        &mut self,
+        tab: TabLease,
+        node: NodeLease,
+    ) -> wasmtime::Result<Result<CaptureLease, PluginError>> {
+        let call = match self.require_browser_call()? {
+            Ok(call) => call,
+            Err(error) => return Ok(Err(error)),
+        };
+        if call.purpose() != CallPurpose::NodeAction {
+            return Ok(Err(permission_denied()));
+        }
+        if !self.meta.scope.grants().browser_capture() {
+            return Ok(Err(permission_denied()));
+        }
+        let tab_binding = match self.meta.scope.resolve_tab(&tab) {
+            Ok(binding) => binding,
+            Err(error) => return Ok(Err(error)),
+        };
+        let node_binding = match self.meta.scope.resolve_node(&node) {
+            Ok(binding) => binding,
+            Err(error) => return Ok(Err(error)),
+        };
+        let services = self.meta.services.clone();
+        let capture = match services
+            .browser_arm_capture(&call, &tab_binding, &node_binding)
+            .await
+        {
+            Ok(capture) => capture,
+            Err(error) => return Ok(Err(error)),
+        };
+        match self.meta.scope.issue_capture(capture.clone()) {
+            Ok(lease) => Ok(Ok(lease)),
+            Err(error) => {
+                if services
+                    .browser_disarm_capture(&call, &capture)
+                    .await
+                    .is_err()
+                {
+                    logging::debug!("failed to disarm an untracked browser capture");
+                }
+                Ok(Err(error))
+            }
+        }
+    }
+
+    async fn host_browser_disarm_capture(
+        &mut self,
+        capture: CaptureLease,
+    ) -> wasmtime::Result<Result<(), PluginError>> {
+        let call = match self.require_browser_call()? {
+            Ok(call) => call,
+            Err(error) => return Ok(Err(error)),
+        };
+        let binding = match self.meta.scope.resolve_capture(&capture) {
+            Ok(binding) => binding,
+            Err(error) => return Ok(Err(error)),
+        };
+        self.meta.scope.revoke_capture(&capture);
+        let services = self.meta.services.clone();
+        Ok(services.browser_disarm_capture(&call, &binding).await)
+    }
+
+    async fn host_browser_adopt_download(
+        &mut self,
+        capture: CaptureLease,
+        download: DownloadHandle,
+    ) -> wasmtime::Result<Result<(), PluginError>> {
+        let call = match self.require_browser_call()? {
+            Ok(call) => call,
+            Err(error) => return Ok(Err(error)),
+        };
+        if !self.meta.scope.grants().browser_capture() {
+            return Ok(Err(permission_denied()));
+        }
+        let capture_binding = match self.meta.scope.resolve_capture(&capture) {
+            Ok(binding) => binding,
+            Err(error) => return Ok(Err(error)),
+        };
+        let download_binding = match self.meta.scope.resolve_download(&download) {
+            Ok(binding) => binding,
+            Err(error) => return Ok(Err(error)),
+        };
+        if download_binding.capture_id() != capture_binding.capture_id() {
+            return Ok(Err(stale_handle()));
+        }
+        let services = self.meta.services.clone();
+        let result = services
+            .browser_adopt_download(&call, &capture_binding, &download_binding)
+            .await;
+        if result.is_ok() {
+            self.meta.scope.revoke_capture(&capture);
+            self.meta.scope.revoke_download(&download);
+        }
+        Ok(result)
+    }
+
     fn status_allowed(&self, binding: &NodeBinding) -> bool {
         let Some(action_id) = binding.action_id() else {
             return false;
@@ -2479,6 +2857,15 @@ impl HostFailure for interactive_abi::openflow::plugin::types::Failure {
 }
 
 impl HostFailure for media_abi::openflow::plugin::types::Failure {
+    fn from_plugin(meta: &PluginMeta, error: PluginError) -> Self {
+        Self {
+            code: error.code().as_str().to_owned(),
+            detail_key: permitted_detail(meta, &error),
+        }
+    }
+}
+
+impl HostFailure for browser_abi::openflow::plugin::types::Failure {
     fn from_plugin(meta: &PluginMeta, error: PluginError) -> Self {
         Self {
             code: error.code().as_str().to_owned(),
@@ -2554,6 +2941,7 @@ macro_rules! impl_host_core {
 
 impl_host_core!(interactive_abi);
 impl_host_core!(media_abi);
+impl_host_core!(browser_abi);
 
 macro_rules! impl_host_http {
     ($abi:ident) => {
@@ -2633,6 +3021,295 @@ macro_rules! impl_host_http {
 
 impl_host_http!(interactive_abi);
 impl_host_http!(media_abi);
+impl_host_http!(browser_abi);
+
+impl browser_abi::openflow::plugin::host_node::Host for StoreData {
+    async fn read_input(
+        &mut self,
+        node: browser_abi::openflow::plugin::types::NodeLease,
+    ) -> wasmtime::Result<
+        Result<
+            browser_abi::openflow::plugin::types::NodeInput,
+            browser_abi::openflow::plugin::types::Failure,
+        >,
+    > {
+        match self.host_read_input(NodeLease::new(node.token)).await {
+            Ok(Ok(input)) => Ok(Ok(browser_abi::openflow::plugin::types::NodeInput {
+                prompt: input.prompt,
+                references: input
+                    .references
+                    .into_iter()
+                    .map(
+                        |reference| browser_abi::openflow::plugin::types::Reference {
+                            role: reference.role,
+                            media: browser_abi::openflow::plugin::types::MediaHandle {
+                                token: reference.token,
+                            },
+                            media_type: browser_media_type(reference.media_type),
+                        },
+                    )
+                    .collect(),
+            })),
+            Ok(Err(error)) => Ok(Err(
+                <browser_abi::openflow::plugin::types::Failure as HostFailure>::from_plugin(
+                    self.meta.as_ref(),
+                    error,
+                ),
+            )),
+            Err(error) => Err(error),
+        }
+    }
+
+    async fn set_status(
+        &mut self,
+        node: browser_abi::openflow::plugin::types::NodeLease,
+        label_key: String,
+        cancellable: bool,
+    ) -> wasmtime::Result<Result<(), browser_abi::openflow::plugin::types::Failure>> {
+        match self
+            .host_set_status(NodeLease::new(node.token), label_key, cancellable)
+            .await
+        {
+            Ok(Ok(())) => Ok(Ok(())),
+            Ok(Err(error)) => Ok(Err(
+                <browser_abi::openflow::plugin::types::Failure as HostFailure>::from_plugin(
+                    self.meta.as_ref(),
+                    error,
+                ),
+            )),
+            Err(error) => Err(error),
+        }
+    }
+
+    async fn clear_status(
+        &mut self,
+        node: browser_abi::openflow::plugin::types::NodeLease,
+    ) -> wasmtime::Result<Result<(), browser_abi::openflow::plugin::types::Failure>> {
+        match self.host_clear_status(NodeLease::new(node.token)).await {
+            Ok(Ok(())) => Ok(Ok(())),
+            Ok(Err(error)) => Ok(Err(
+                <browser_abi::openflow::plugin::types::Failure as HostFailure>::from_plugin(
+                    self.meta.as_ref(),
+                    error,
+                ),
+            )),
+            Err(error) => Err(error),
+        }
+    }
+}
+
+impl browser_abi::openflow::plugin::host_browser::Host for StoreData {
+    async fn open_tab(
+        &mut self,
+        url: String,
+    ) -> wasmtime::Result<
+        Result<
+            browser_abi::openflow::plugin::types::TabLease,
+            browser_abi::openflow::plugin::types::Failure,
+        >,
+    > {
+        match self.host_browser_open_tab(url).await {
+            Ok(Ok(lease)) => Ok(Ok(browser_abi::openflow::plugin::types::TabLease {
+                token: lease.token().to_owned(),
+            })),
+            Ok(Err(error)) => Ok(Err(
+                <browser_abi::openflow::plugin::types::Failure as HostFailure>::from_plugin(
+                    self.meta.as_ref(),
+                    error,
+                ),
+            )),
+            Err(error) => Err(error),
+        }
+    }
+
+    async fn close_tab(
+        &mut self,
+        tab: browser_abi::openflow::plugin::types::TabLease,
+    ) -> wasmtime::Result<Result<(), browser_abi::openflow::plugin::types::Failure>> {
+        match self.host_browser_close_tab(TabLease::new(tab.token)).await {
+            Ok(Ok(())) => Ok(Ok(())),
+            Ok(Err(error)) => Ok(Err(
+                <browser_abi::openflow::plugin::types::Failure as HostFailure>::from_plugin(
+                    self.meta.as_ref(),
+                    error,
+                ),
+            )),
+            Err(error) => Err(error),
+        }
+    }
+
+    async fn query_state(
+        &mut self,
+        tab: browser_abi::openflow::plugin::types::TabLease,
+    ) -> wasmtime::Result<
+        Result<
+            browser_abi::openflow::plugin::host_browser::PageState,
+            browser_abi::openflow::plugin::types::Failure,
+        >,
+    > {
+        match self
+            .host_browser_query_state(TabLease::new(tab.token))
+            .await
+        {
+            Ok(Ok(state)) => {
+                let mapped = match state {
+                    BrowserPageState::Ready => {
+                        browser_abi::openflow::plugin::host_browser::PageState::Ready
+                    }
+                    BrowserPageState::SignIn => {
+                        browser_abi::openflow::plugin::host_browser::PageState::SignIn
+                    }
+                    BrowserPageState::Unavailable => {
+                        browser_abi::openflow::plugin::host_browser::PageState::Unavailable
+                    }
+                };
+                Ok(Ok(mapped))
+            }
+            Ok(Err(error)) => Ok(Err(
+                <browser_abi::openflow::plugin::types::Failure as HostFailure>::from_plugin(
+                    self.meta.as_ref(),
+                    error,
+                ),
+            )),
+            Err(error) => Err(error),
+        }
+    }
+
+    async fn element_present(
+        &mut self,
+        tab: browser_abi::openflow::plugin::types::TabLease,
+        selector: String,
+    ) -> wasmtime::Result<Result<bool, browser_abi::openflow::plugin::types::Failure>> {
+        match self
+            .host_browser_element_present(TabLease::new(tab.token), selector)
+            .await
+        {
+            Ok(Ok(present)) => Ok(Ok(present)),
+            Ok(Err(error)) => Ok(Err(
+                <browser_abi::openflow::plugin::types::Failure as HostFailure>::from_plugin(
+                    self.meta.as_ref(),
+                    error,
+                ),
+            )),
+            Err(error) => Err(error),
+        }
+    }
+
+    async fn fill_text(
+        &mut self,
+        tab: browser_abi::openflow::plugin::types::TabLease,
+        selector: String,
+        value: String,
+    ) -> wasmtime::Result<Result<(), browser_abi::openflow::plugin::types::Failure>> {
+        match self
+            .host_browser_fill_text(TabLease::new(tab.token), selector, value)
+            .await
+        {
+            Ok(Ok(())) => Ok(Ok(())),
+            Ok(Err(error)) => Ok(Err(
+                <browser_abi::openflow::plugin::types::Failure as HostFailure>::from_plugin(
+                    self.meta.as_ref(),
+                    error,
+                ),
+            )),
+            Err(error) => Err(error),
+        }
+    }
+
+    async fn attach_files(
+        &mut self,
+        tab: browser_abi::openflow::plugin::types::TabLease,
+        selector: String,
+        files: Vec<browser_abi::openflow::plugin::types::MediaHandle>,
+    ) -> wasmtime::Result<Result<(), browser_abi::openflow::plugin::types::Failure>> {
+        let handles = files
+            .into_iter()
+            .map(|handle| MediaHandle::new(handle.token))
+            .collect();
+        match self
+            .host_browser_attach_files(TabLease::new(tab.token), selector, handles)
+            .await
+        {
+            Ok(Ok(())) => Ok(Ok(())),
+            Ok(Err(error)) => Ok(Err(
+                <browser_abi::openflow::plugin::types::Failure as HostFailure>::from_plugin(
+                    self.meta.as_ref(),
+                    error,
+                ),
+            )),
+            Err(error) => Err(error),
+        }
+    }
+
+    async fn arm_capture(
+        &mut self,
+        tab: browser_abi::openflow::plugin::types::TabLease,
+        node: browser_abi::openflow::plugin::types::NodeLease,
+    ) -> wasmtime::Result<
+        Result<
+            browser_abi::openflow::plugin::types::CaptureLease,
+            browser_abi::openflow::plugin::types::Failure,
+        >,
+    > {
+        match self
+            .host_browser_arm_capture(TabLease::new(tab.token), NodeLease::new(node.token))
+            .await
+        {
+            Ok(Ok(lease)) => Ok(Ok(browser_abi::openflow::plugin::types::CaptureLease {
+                token: lease.token().to_owned(),
+            })),
+            Ok(Err(error)) => Ok(Err(
+                <browser_abi::openflow::plugin::types::Failure as HostFailure>::from_plugin(
+                    self.meta.as_ref(),
+                    error,
+                ),
+            )),
+            Err(error) => Err(error),
+        }
+    }
+
+    async fn disarm_capture(
+        &mut self,
+        capture: browser_abi::openflow::plugin::types::CaptureLease,
+    ) -> wasmtime::Result<Result<(), browser_abi::openflow::plugin::types::Failure>> {
+        match self
+            .host_browser_disarm_capture(CaptureLease::new(capture.token))
+            .await
+        {
+            Ok(Ok(())) => Ok(Ok(())),
+            Ok(Err(error)) => Ok(Err(
+                <browser_abi::openflow::plugin::types::Failure as HostFailure>::from_plugin(
+                    self.meta.as_ref(),
+                    error,
+                ),
+            )),
+            Err(error) => Err(error),
+        }
+    }
+
+    async fn adopt_download(
+        &mut self,
+        capture: browser_abi::openflow::plugin::types::CaptureLease,
+        download: browser_abi::openflow::plugin::types::DownloadHandle,
+    ) -> wasmtime::Result<Result<(), browser_abi::openflow::plugin::types::Failure>> {
+        match self
+            .host_browser_adopt_download(
+                CaptureLease::new(capture.token),
+                DownloadHandle::new(download.token),
+            )
+            .await
+        {
+            Ok(Ok(())) => Ok(Ok(())),
+            Ok(Err(error)) => Ok(Err(
+                <browser_abi::openflow::plugin::types::Failure as HostFailure>::from_plugin(
+                    self.meta.as_ref(),
+                    error,
+                ),
+            )),
+            Err(error) => Err(error),
+        }
+    }
+}
 
 impl interactive_abi::openflow::plugin::host_node::Host for StoreData {
     async fn read_input(
@@ -2953,6 +3630,50 @@ fn media_host_event(event: HostEvent) -> media_abi::openflow::plugin::types::Hos
             )
         }
         HostEvent::BrowserClosed => media_abi::openflow::plugin::types::HostEvent::BrowserClosed,
+    }
+}
+
+fn browser_failure(failure: browser_abi::openflow::plugin::types::Failure) -> GuestFailure {
+    GuestFailure {
+        code: failure.code,
+        detail_key: failure.detail_key,
+    }
+}
+
+fn browser_media_type(
+    media_type: PluginMediaType,
+) -> browser_abi::openflow::plugin::types::MediaType {
+    match media_type {
+        PluginMediaType::Image => browser_abi::openflow::plugin::types::MediaType::Image,
+        PluginMediaType::Video => browser_abi::openflow::plugin::types::MediaType::Video,
+        PluginMediaType::Audio => browser_abi::openflow::plugin::types::MediaType::Audio,
+    }
+}
+
+fn browser_host_event(event: HostEvent) -> browser_abi::openflow::plugin::types::HostEvent {
+    match event {
+        HostEvent::NodeCancelled(lease) => {
+            browser_abi::openflow::plugin::types::HostEvent::NodeCancelled(
+                browser_abi::openflow::plugin::types::NodeLease {
+                    token: lease.token().to_owned(),
+                },
+            )
+        }
+        HostEvent::DownloadCompleted(download) => {
+            browser_abi::openflow::plugin::types::HostEvent::DownloadCompleted(
+                browser_abi::openflow::plugin::types::DownloadReady {
+                    capture: browser_abi::openflow::plugin::types::CaptureLease {
+                        token: download.capture().token().to_owned(),
+                    },
+                    download: browser_abi::openflow::plugin::types::DownloadHandle {
+                        token: download.download().token().to_owned(),
+                    },
+                    media_type: browser_media_type(download.media_type()),
+                    size_bytes: download.size_bytes(),
+                },
+            )
+        }
+        HostEvent::BrowserClosed => browser_abi::openflow::plugin::types::HostEvent::BrowserClosed,
     }
 }
 

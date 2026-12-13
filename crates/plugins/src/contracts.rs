@@ -1423,6 +1423,7 @@ pub enum CallPurpose {
     RenderSettings,
     SettingsEvent,
     NodeAction,
+    HostEvent,
     ProviderBind,
     ProviderGenerate,
     ProviderResume,
@@ -1589,6 +1590,116 @@ impl DownloadReady {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BrowserPageState {
+    Ready,
+    SignIn,
+    Unavailable,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TabBinding {
+    tab_id: String,
+    origin: String,
+}
+
+impl TabBinding {
+    pub fn new(tab_id: String, origin: String) -> Self {
+        Self { tab_id, origin }
+    }
+
+    pub fn tab_id(&self) -> &str {
+        &self.tab_id
+    }
+
+    pub fn origin(&self) -> &str {
+        &self.origin
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CaptureBinding {
+    capture_id: String,
+    tab_id: String,
+    node: NodeBinding,
+}
+
+impl CaptureBinding {
+    pub fn new(capture_id: String, tab_id: String, node: NodeBinding) -> Self {
+        Self {
+            capture_id,
+            tab_id,
+            node,
+        }
+    }
+
+    pub fn capture_id(&self) -> &str {
+        &self.capture_id
+    }
+
+    pub fn tab_id(&self) -> &str {
+        &self.tab_id
+    }
+
+    pub fn node(&self) -> &NodeBinding {
+        &self.node
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DownloadBinding {
+    download_id: String,
+    capture_id: String,
+    media_type: PluginMediaType,
+    size_bytes: u64,
+    sha256_hex: String,
+    ambiguous: bool,
+}
+
+impl DownloadBinding {
+    pub fn new(
+        download_id: String,
+        capture_id: String,
+        media_type: PluginMediaType,
+        size_bytes: u64,
+        sha256_hex: String,
+        ambiguous: bool,
+    ) -> Self {
+        Self {
+            download_id,
+            capture_id,
+            media_type,
+            size_bytes,
+            sha256_hex,
+            ambiguous,
+        }
+    }
+
+    pub fn download_id(&self) -> &str {
+        &self.download_id
+    }
+
+    pub fn capture_id(&self) -> &str {
+        &self.capture_id
+    }
+
+    pub fn media_type(&self) -> PluginMediaType {
+        self.media_type
+    }
+
+    pub fn size_bytes(&self) -> u64 {
+        self.size_bytes
+    }
+
+    pub fn sha256_hex(&self) -> &str {
+        &self.sha256_hex
+    }
+
+    pub fn ambiguous(&self) -> bool {
+        self.ambiguous
+    }
+}
+
 pub trait HostServices: Send + Sync {
     fn get_config(&self, call: &CallContext) -> HostFuture<'_, ConfigSnapshot>;
     fn set_config(
@@ -1611,6 +1722,77 @@ pub trait HostServices: Send + Sync {
         call: &CallContext,
         request: PluginHttpRequest,
     ) -> HostFuture<'_, PluginHttpResponse>;
+
+    fn browser_open_tab(&self, _call: &CallContext, _url: String) -> HostFuture<'_, TabBinding> {
+        Box::pin(async { Err(PluginError::new(PluginErrorCode::CapabilityUnavailable)) })
+    }
+
+    fn browser_close_tab(&self, _call: &CallContext, _tab: &TabBinding) -> HostFuture<'_, ()> {
+        Box::pin(async { Err(PluginError::new(PluginErrorCode::CapabilityUnavailable)) })
+    }
+
+    fn browser_query_state(
+        &self,
+        _call: &CallContext,
+        _tab: &TabBinding,
+    ) -> HostFuture<'_, BrowserPageState> {
+        Box::pin(async { Err(PluginError::new(PluginErrorCode::CapabilityUnavailable)) })
+    }
+
+    fn browser_element_present(
+        &self,
+        _call: &CallContext,
+        _tab: &TabBinding,
+        _selector: String,
+    ) -> HostFuture<'_, bool> {
+        Box::pin(async { Err(PluginError::new(PluginErrorCode::CapabilityUnavailable)) })
+    }
+
+    fn browser_fill_text(
+        &self,
+        _call: &CallContext,
+        _tab: &TabBinding,
+        _selector: String,
+        _value: String,
+    ) -> HostFuture<'_, ()> {
+        Box::pin(async { Err(PluginError::new(PluginErrorCode::CapabilityUnavailable)) })
+    }
+
+    fn browser_attach_files(
+        &self,
+        _call: &CallContext,
+        _tab: &TabBinding,
+        _selector: String,
+        _files: Vec<MediaBinding>,
+    ) -> HostFuture<'_, ()> {
+        Box::pin(async { Err(PluginError::new(PluginErrorCode::CapabilityUnavailable)) })
+    }
+
+    fn browser_arm_capture(
+        &self,
+        _call: &CallContext,
+        _tab: &TabBinding,
+        _node: &NodeBinding,
+    ) -> HostFuture<'_, CaptureBinding> {
+        Box::pin(async { Err(PluginError::new(PluginErrorCode::CapabilityUnavailable)) })
+    }
+
+    fn browser_disarm_capture(
+        &self,
+        _call: &CallContext,
+        _capture: &CaptureBinding,
+    ) -> HostFuture<'_, ()> {
+        Box::pin(async { Err(PluginError::new(PluginErrorCode::CapabilityUnavailable)) })
+    }
+
+    fn browser_adopt_download(
+        &self,
+        _call: &CallContext,
+        _capture: &CaptureBinding,
+        _download: &DownloadBinding,
+    ) -> HostFuture<'_, ()> {
+        Box::pin(async { Err(PluginError::new(PluginErrorCode::CapabilityUnavailable)) })
+    }
 }
 
 #[derive(Clone, Debug)]

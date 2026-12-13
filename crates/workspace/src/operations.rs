@@ -30,6 +30,7 @@ use crate::platform::WorkspaceEntryKey;
 use crate::platform::entry_identity;
 
 const MAX_IMPORT_BYTES: u64 = 100 * 1024 * 1024;
+pub const MAX_TRUSTED_IMPORT_BYTES: u64 = 512 * 1024 * 1024;
 const COPY_CHUNK: usize = 64 * 1024;
 
 pub(crate) fn is_temporary_name(name: &str) -> bool {
@@ -395,6 +396,20 @@ impl Workspace {
         target: &WorkspacePath,
         cancel: &CancellationToken,
     ) -> Result<ImportedFile, WorkspaceError> {
+        self.import_external_with_limit(source, target, MAX_IMPORT_BYTES, cancel)
+            .await
+    }
+
+    pub async fn import_external_with_limit(
+        &self,
+        source: &Path,
+        target: &WorkspacePath,
+        max_bytes: u64,
+        cancel: &CancellationToken,
+    ) -> Result<ImportedFile, WorkspaceError> {
+        if max_bytes == 0 || max_bytes > MAX_TRUSTED_IMPORT_BYTES {
+            return Err(WorkspaceError::FileTooLarge);
+        }
         if target.as_str().is_empty() {
             return Err(WorkspaceError::Protected);
         }
@@ -429,7 +444,7 @@ impl Workspace {
                 return Err(WorkspaceError::UnsupportedEntry);
             }
             let source_len = metadata.len();
-            if source_len > MAX_IMPORT_BYTES {
+            if source_len > max_bytes {
                 return Err(WorkspaceError::FileTooLarge);
             }
             let (parent, leaf, parent_path) = workspace.resolve_access_parent(&requested)?;
@@ -451,7 +466,8 @@ impl Workspace {
         blocking("import file", move || {
             let _permit = permit;
             let started = Instant::now();
-            let revision = import_file(&parent, &leaf, source_file, source_len, &cancel)?;
+            let revision =
+                import_file(&parent, &leaf, source_file, source_len, max_bytes, &cancel)?;
             let info = parent.inspect(&leaf)?.ok_or(WorkspaceError::NotFound)?;
             let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
             logging::debug!(
@@ -610,6 +626,7 @@ fn import_file(
     leaf: &str,
     mut source: std::fs::File,
     source_len: u64,
+    max_bytes: u64,
     cancel: &CancellationToken,
 ) -> Result<FileRevision, WorkspaceError> {
     let temp = temp_name();
@@ -633,7 +650,7 @@ fn import_file(
                 break;
             }
             total = total.saturating_add(read as u64);
-            if total > MAX_IMPORT_BYTES {
+            if total > max_bytes {
                 return Err(WorkspaceError::FileTooLarge);
             }
             hasher.update(&buffer[..read]);

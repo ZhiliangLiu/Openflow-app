@@ -141,6 +141,13 @@ The **Plugins** sidebar route manages installed plugin packages. Each card shows
 
 Plugins that declare node actions add a **Plugin actions** submenu to the semantic node context menu for the single selected node whose media type they support. If an action can contact network origins, Openflow first shows the destinations and asks for confirmation; actions without destinations run directly. While an action runs, the node card shows a read-only status row with the plugin label and a cancel button when the plugin allows cancellation.
 
+#### Browser Bridge Plugins and Download Capture
+
+Plugins that declare browser capabilities request explicit per-origin permissions during installation: controlling browser tabs on specific origins, opening external pages, using a signed-in session, attaching project files, and capturing downloads.
+
+- **Isolated browser profile**: Each browser plugin uses its own dedicated profile directory inside Openflow's data directory rather than your everyday system browser profile. Browser network access is confined to the exact HTTPS origins approved at installation.
+- **Download capture confirmation**: When a plugin captures a downloaded file for a canvas node and either the node already has an output or the active capture target changed while the download was in flight, Openflow pauses adoption and shows a confirmation bar at the top of the canvas so you can choose **Adopt output** or **Discard**.
+
 Legacy JavaScript plugins appear in a read-only **Legacy plugins** group with an **Incompatible** badge and an **Open migration guide** action. They cannot run in this version.
 
 If the environment cannot host plugins, the page shows a single InlineAlert with an **Open Connectors** action instead of the installed list.
