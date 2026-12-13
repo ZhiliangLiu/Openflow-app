@@ -111,7 +111,7 @@ Preserve filtering, row selection, below-table details, and revision-based refre
 
 ### Source Selection
 
-A provider has exactly one active source. Selecting a plugin source happens when a provider is added; built-in adapters and configured plugin sources are both listed with their source badge, but the page has no control for switching an existing provider to another source. Disabling, revoking or uninstalling a plugin removes its providers from new tasks and shows **Source disabled** with the plugin ID and failure reason; stored configuration and credentials stay until the provider is cleared, and recovery follows [Invocation and Recovery](#invocation-and-recovery). See [media models troubleshooting](../../user-guide/en/12-troubleshooting.md).
+A provider has exactly one active source. Selecting a plugin source happens when a provider is added; built-in adapters and configured plugin sources are both listed with their source badge, but the page has no control for switching an existing provider to another source. Disabling, revoking or uninstalling a plugin removes its providers from new tasks and shows **Source disabled** with the plugin ID and failure reason; stored configuration and credentials stay until the provider is cleared, and recovery follows [Invocation and Recovery](#invocation-and-recovery). See [media models troubleshooting](../../user-guide/en/12-shortcuts-and-troubleshooting.md).
 
 ### Configuration Forms
 
