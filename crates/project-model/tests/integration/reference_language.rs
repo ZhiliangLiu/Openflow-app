@@ -12,7 +12,7 @@ use project_model::syntax::{
 };
 use serde_json::Value;
 
-const EXAMPLES: &str = include_str!("reference_examples.json");
+const EXAMPLES: &str = include_str!("../reference_examples.json");
 
 fn load_examples() -> Result<Value, Box<dyn Error>> {
     Ok(serde_json::from_str(EXAMPLES)?)

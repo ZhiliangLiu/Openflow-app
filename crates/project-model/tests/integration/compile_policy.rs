@@ -279,7 +279,7 @@ fn snapshot_resolves_members_and_collapses_the_base_variant() {
     .map(|value| describe(&resolve(&snapshot, &target(value)).expect("the reference resolves")))
     .collect::<Vec<_>>()
     .join("\n");
-    insta::with_settings!({snapshot_path => "fixtures/compile_policy"}, {
+    insta::with_settings!({snapshot_path => "../fixtures/compile_policy"}, {
         insta::assert_snapshot!("resolved_members", resolved);
     });
     let base = resolve(&snapshot, &target("@{linxiao}")).expect("the base entity resolves");
@@ -315,7 +315,7 @@ fn semantic_diagnostics_follow_the_dsl_rules() {
     update = update.with_file(file_delta("nodes/shot01.xml", node_xml()));
     let snapshot = update_snapshot(None, update);
     let lines = reference_lines(&snapshot, "nodes/probe.xml").join("\n");
-    insta::with_settings!({snapshot_path => "fixtures/compile_policy"}, {
+    insta::with_settings!({snapshot_path => "../fixtures/compile_policy"}, {
         insta::assert_snapshot!("semantic_diagnostics", lines);
     });
     let codes = snapshot
@@ -405,7 +405,7 @@ fn rename_plans_edits_across_files() {
         })
         .collect::<Vec<_>>()
         .join("\n");
-    insta::with_settings!({snapshot_path => "fixtures/compile_policy"}, {
+    insta::with_settings!({snapshot_path => "../fixtures/compile_policy"}, {
         insta::assert_snapshot!("rename_edits", summary);
     });
     assert!(
@@ -687,7 +687,7 @@ fn compile_policy_covers_entities_consumers_and_fallbacks() {
         );
         output.push('\n');
     }
-    insta::with_settings!({snapshot_path => "fixtures/compile_policy"}, {
+    insta::with_settings!({snapshot_path => "../fixtures/compile_policy"}, {
         insta::assert_snapshot!("consumer_policy", output);
     });
 }
@@ -950,7 +950,7 @@ fn compiled_plans_snapshot_the_policy() {
         )));
         output.push('\n');
     }
-    insta::with_settings!({snapshot_path => "fixtures/compile_policy"}, {
+    insta::with_settings!({snapshot_path => "../fixtures/compile_policy"}, {
         insta::assert_snapshot!("compiled_plans", output);
     });
     let text = plan_text(&compile(
