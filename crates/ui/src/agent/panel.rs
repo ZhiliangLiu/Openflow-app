@@ -13,7 +13,7 @@ use gpui_kit::component::{Icon, Sizable as _, Size};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use rust_i18n::t;
-use theme::{AppTheme, Elevation, ResolvedMode, TypographyRole};
+use theme::{AppTheme, ResolvedMode, TypographyRole};
 
 use crate::agent::cards;
 use crate::agent::composer::{Composer, ComposerEvent, ComposerModel, PendingMention};
@@ -1273,7 +1273,7 @@ fn error_tone(error: &app::AppError) -> StatusTone {
 }
 
 fn header_title(session_name: Option<&SharedString>) -> Option<SharedString> {
-    session_name.cloned()
+    session_name.filter(|name| !name.trim().is_empty()).cloned()
 }
 
 fn row_element_id(row: &TranscriptRow) -> ElementId {
@@ -1655,13 +1655,14 @@ fn render_row(row: &TranscriptRow, context: &RowRenderContext<'_>, cx: &App) -> 
             };
             let copy_group = SharedString::from(format!("agent-chunk-copy-{entry_id}-{chunk_ix}"));
             v_flex()
+                .relative()
                 .group(copy_group.clone())
                 .min_w_0()
                 .gap_1()
                 .child(body)
                 .when(*sealed, |column| {
                     column.child(
-                        h_flex().justify_end().child(
+                        div().absolute().top_0().right_0().child(
                             cards::copy_action(
                                 ElementId::named_usize(entry_id.clone(), *chunk_ix),
                                 source.clone(),
@@ -1679,11 +1680,16 @@ fn render_row(row: &TranscriptRow, context: &RowRenderContext<'_>, cx: &App) -> 
             let model = transcript.read(cx);
             let snapshot = model.semantic_snapshot().map(|snapshot| snapshot.core());
             let diagnostics = model.reply_diagnostics(message_id);
+            let panel = (*panel).clone();
             let chips = reference_chips(
                 &format!("agent-reference-{message_id}"),
                 references,
                 snapshot,
-                None,
+                Some(Rc::new(move |source, _, cx| {
+                    if let Some(panel) = panel.upgrade() {
+                        panel.update(cx, |_, cx| cx.emit(LocateReference(source.to_owned())));
+                    }
+                })),
             );
             let alerts = diagnostics.iter().enumerate().map(|(index, diagnostic)| {
                 let tone = match diagnostic.severity() {
@@ -1857,12 +1863,11 @@ impl Render for AgentPanel {
         let unread = self.transcript.read(cx).unread_while_scrolled_up();
         let panel = cx.weak_entity();
         let theme = cx.global::<AppTheme>();
-        let surface = theme.colors.surface.panel;
+        let surface = theme.colors.surface.sunken;
         let padding = theme.style.space.panel_padding;
-        let panel_radius = theme.style.radius.panel;
-        let panel_border = theme.style.border.panel_outline;
-        let panel_border_color = theme.colors.border.subtle;
-        let panel_shadow = theme.shadow(Elevation::Panel);
+        let model = self.transcript.read(cx);
+        let show_header = header_title(model.session_name()).is_some()
+            || !matches!(model.rows(), [] | [TranscriptRow::Welcome]);
         let jump_label = if unread > 0 {
             SharedString::from(t!("agent.transcript.new_content", count = unread))
         } else {
@@ -1929,10 +1934,6 @@ impl Render for AgentPanel {
             .min_h_0()
             .min_w_0()
             .bg(surface)
-            .rounded(panel_radius)
-            .border(panel_border)
-            .border_color(panel_border_color)
-            .shadow(panel_shadow)
             .on_children_prepainted(move |_, window, cx| {
                 let requests = image_requests(interest_transcript.read(cx), window.scale_factor());
                 let cache = interest_cache.clone();
@@ -1942,7 +1943,7 @@ impl Render for AgentPanel {
                     });
                 });
             })
-            .child(self.render_header(cx))
+            .when(show_header, |view| view.child(self.render_header(cx)))
             .child(rows)
             .when(!self.approvals.is_empty(), |view| {
                 view.child(self.render_approvals(cx))
@@ -2379,6 +2380,7 @@ mod tests {
     #[test]
     fn header_does_not_repeat_the_workspace_assistant_title() {
         assert_eq!(header_title(None), None);
+        assert_eq!(header_title(Some(&SharedString::from("  "))), None);
         let name = SharedString::from("雨夜推门分镜");
         assert_eq!(header_title(Some(&name)), Some(name));
     }
