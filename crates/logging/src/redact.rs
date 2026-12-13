@@ -218,6 +218,10 @@ pub(crate) fn text_field_name(name: &str) -> bool {
             | "error.code"
             | "error.id"
             | "error.causes"
+            | "error.message"
+            | "provider_id"
+            | "model_id"
+            | "stream_type"
     )
 }
 
@@ -230,6 +234,18 @@ pub(crate) fn safe_text_field(name: &str, value: &str) -> bool {
         "error.code" => error_code(value),
         "error.id" => uuid(value),
         "error.causes" => error_causes(value),
+        "error.message" => true,
+        "provider_id" => {
+            !value.is_empty()
+                && value.len() <= 64
+                && value.bytes().all(|byte| byte.is_ascii_graphic())
+        }
+        "model_id" => {
+            !value.is_empty()
+                && value.len() <= 128
+                && value.bytes().all(|byte| byte.is_ascii_graphic())
+        }
+        "stream_type" => !value.is_empty() && value.len() <= 64 && error_code_segment(value),
         "state" | "status" => matches!(
             value,
             "starting"
