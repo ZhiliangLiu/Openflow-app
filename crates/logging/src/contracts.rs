@@ -226,7 +226,8 @@ impl LogRecord {
     /// message literal is not a registered event name.
     pub fn message(&self) -> &str {
         &self.message
-    }    pub fn fields(&self) -> &[(String, String)] {
+    }
+    pub fn fields(&self) -> &[(String, String)] {
         &self.fields
     }
     pub fn spans(&self) -> &[SpanInfo] {
