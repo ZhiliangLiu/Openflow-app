@@ -629,21 +629,22 @@ async fn mixed_url_and_byte_results_only_persist_the_asset_count() {
 }
 
 #[tokio::test]
-async fn host_files_survive_provider_checkpoint_saves() {
+async fn resume_delivers_recorded_files_without_calling_the_guest() {
     let sink = Sink::new();
     let adapter =
         FakeAdapter::new(GenerateMode::Async).with_polls(vec![MediaPoll::Complete(vec![
             byte_asset(0, MediaType::Image, &[1], "image/png"),
         ])]);
+    let calls = adapter.calls.clone();
     let client = media_client(adapter, sink.clone());
     let mut checkpoint = MediaCheckpoint::prepared("fake", "fake-1", "fake-1");
     checkpoint.stage = Some(SubmissionStage::Accepted);
     checkpoint.provider_data = Some(ProviderTaskData::new("job-1"));
     checkpoint.files = vec![CheckpointFile::new(
         0,
-        "assets/image0.png",
+        ".openflow/tasks/staging/run-a/0.png",
         3,
-        "sha256",
+        "hash-a",
         "image/png",
         Some(MediaType::Image),
     )];
@@ -654,10 +655,18 @@ async fn host_files_survive_provider_checkpoint_saves() {
         CancellationToken::new(),
     ))
     .await;
-    assert!(matches!(events.last(), Some(TaskEvent::Succeeded { .. })));
-    let stored = sink.latest().unwrap();
-    assert_eq!(stored.files.len(), 1);
-    assert_eq!(stored.files[0].path, "assets/image0.png");
+    assert!(matches!(
+        events.last(),
+        Some(TaskEvent::Succeeded { output, .. })
+            if output[0].source
+                == MediaSource::Staged {
+                    path: ".openflow/tasks/staging/run-a/0.png".to_owned(),
+                    hash: "hash-a".to_owned(),
+                    size: 3,
+                }
+    ));
+    assert!(calls.lock().unwrap().is_empty());
+    assert!(sink.latest().is_none());
 }
 
 #[tokio::test]
@@ -838,4 +847,233 @@ async fn resume_with_all_verified_results_needs_no_remote_request() {
         Some(TaskEvent::Succeeded { output, .. }) if output.is_empty()
     ));
     assert!(calls.lock().unwrap().is_empty());
+}
+
+fn staged_asset(index: usize, path: &str, hash: &str, size: u64, mime: &str) -> GeneratedMedia {
+    GeneratedMedia::new(
+        index,
+        MediaType::Image,
+        MediaSource::Staged {
+            path: path.to_owned(),
+            hash: hash.to_owned(),
+            size,
+        },
+        mime,
+    )
+}
+
+#[tokio::test]
+async fn staged_results_are_recorded_in_the_checkpoint() {
+    let sink = Sink::new();
+    let adapter = FakeAdapter::new(GenerateMode::Sync(vec![staged_asset(
+        0,
+        ".openflow/tasks/staging/run-a/0.png",
+        "hash-a",
+        3,
+        "image/png",
+    )]));
+    let client = media_client(adapter, sink.clone());
+    let events =
+        collect(client.generate(TaskId::new(), image_request(), CancellationToken::new())).await;
+    assert!(matches!(
+        events.last(),
+        Some(TaskEvent::Succeeded { output, .. })
+            if output[0].source
+                == MediaSource::Staged {
+                    path: ".openflow/tasks/staging/run-a/0.png".to_owned(),
+                    hash: "hash-a".to_owned(),
+                    size: 3,
+                }
+    ));
+    let checkpoint = sink.latest().unwrap();
+    assert!(checkpoint.assets.is_empty());
+    assert_eq!(checkpoint.files.len(), 1);
+    assert_eq!(
+        checkpoint.files[0].path,
+        ".openflow/tasks/staging/run-a/0.png"
+    );
+    assert_eq!(checkpoint.files[0].bytes, 3);
+    assert_eq!(checkpoint.files[0].hash, "hash-a");
+    assert_eq!(checkpoint.files[0].mime_type, "image/png");
+    assert_eq!(checkpoint.files[0].media_type, Some(MediaType::Image));
+}
+
+#[tokio::test]
+async fn mixed_url_and_staged_results_record_both() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/first.png"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "image/png")
+                .set_body_bytes(vec![1, 2, 3]),
+        )
+        .mount(&server)
+        .await;
+    let assets = vec![
+        GeneratedMedia::new(
+            0,
+            MediaType::Image,
+            MediaSource::Url(Url::parse(&format!("{}/first.png", server.uri())).unwrap()),
+            "image/png",
+        ),
+        staged_asset(
+            1,
+            ".openflow/tasks/staging/run-b/1.png",
+            "hash-b",
+            4,
+            "image/png",
+        ),
+    ];
+    let sink = Sink::new();
+    let adapter = FakeAdapter::new(GenerateMode::Sync(assets));
+    let client = media_client(adapter, sink.clone());
+    let events =
+        collect(client.generate(TaskId::new(), image_request(), CancellationToken::new())).await;
+    assert!(matches!(
+        events.last(),
+        Some(TaskEvent::Succeeded { output, .. }) if output.len() == 2
+    ));
+    let checkpoint = sink.latest().unwrap();
+    assert_eq!(checkpoint.assets.len(), 1);
+    assert_eq!(checkpoint.assets[0].index, 0);
+    assert_eq!(checkpoint.files.len(), 1);
+    assert_eq!(checkpoint.files[0].index, 1);
+    assert_eq!(
+        checkpoint.files[0].path,
+        ".openflow/tasks/staging/run-b/1.png"
+    );
+}
+
+#[tokio::test]
+async fn mixed_byte_and_staged_results_are_not_partially_checkpointed() {
+    let sink = Sink::new();
+    let adapter = FakeAdapter::new(GenerateMode::Sync(vec![
+        byte_asset(0, MediaType::Image, &[1], "image/png"),
+        staged_asset(
+            1,
+            ".openflow/tasks/staging/run-f/1.png",
+            "hash-f",
+            4,
+            "image/png",
+        ),
+    ]));
+    let client = media_client(adapter, sink.clone());
+    let events =
+        collect(client.generate(TaskId::new(), image_request(), CancellationToken::new())).await;
+    assert!(matches!(
+        events.last(),
+        Some(TaskEvent::Succeeded { output, .. }) if output.len() == 2
+    ));
+    let checkpoint = sink.latest().unwrap();
+    assert_eq!(checkpoint.asset_count, Some(2));
+    assert!(checkpoint.assets.is_empty());
+    assert!(checkpoint.files.is_empty());
+}
+
+#[tokio::test]
+async fn resume_merges_checkpoint_urls_and_files() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/first.png"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "image/png")
+                .set_body_bytes(vec![1, 2, 3]),
+        )
+        .mount(&server)
+        .await;
+    let adapter = FakeAdapter::new(GenerateMode::Async);
+    let calls = adapter.calls.clone();
+    let client = media_client(adapter, Sink::new());
+    let mut checkpoint = MediaCheckpoint::prepared("fake", "fake-1", "fake-1");
+    checkpoint.stage = Some(SubmissionStage::Accepted);
+    checkpoint.asset_count = Some(2);
+    checkpoint.provider_data = Some(ProviderTaskData::new("job-1"));
+    checkpoint.assets = vec![CheckpointAsset::new(
+        0,
+        Url::parse(&format!("{}/first.png", server.uri())).unwrap(),
+        "image/png",
+    )];
+    checkpoint.files = vec![CheckpointFile::new(
+        1,
+        ".openflow/tasks/staging/run-c/1.png",
+        4,
+        "hash-c",
+        "image/png",
+        Some(MediaType::Image),
+    )];
+    let events = collect(client.resume(
+        TaskId::new(),
+        checkpoint,
+        BTreeSet::new(),
+        CancellationToken::new(),
+    ))
+    .await;
+    assert!(matches!(
+        events.last(),
+        Some(TaskEvent::Succeeded { output, .. })
+            if output.len() == 2
+                && output[0].source == MediaSource::Bytes(vec![1, 2, 3])
+                && output[1].source
+                    == MediaSource::Staged {
+                        path: ".openflow/tasks/staging/run-c/1.png".to_owned(),
+                        hash: "hash-c".to_owned(),
+                        size: 4,
+                    }
+    ));
+    assert!(calls.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn staged_result_size_and_mime_are_validated() {
+    for (size, mime) in [
+        (0, "image/png"),
+        (100 * 1024 * 1024 + 1, "image/png"),
+        (4, "video/mp4"),
+    ] {
+        let adapter = FakeAdapter::new(GenerateMode::Sync(vec![staged_asset(
+            0,
+            ".openflow/tasks/staging/run-d/0.png",
+            "hash-d",
+            size,
+            mime,
+        )]));
+        let client = media_client(adapter, Sink::new());
+        let events =
+            collect(client.generate(TaskId::new(), image_request(), CancellationToken::new()))
+                .await;
+        assert!(
+            matches!(
+                events.last(),
+                Some(TaskEvent::Failed { error, .. })
+                    if error.code().as_str() == "providers.bad_response"
+            ),
+            "size {size} mime {mime}"
+        );
+    }
+}
+
+#[test]
+fn checkpoint_files_round_trip() {
+    let mut checkpoint = MediaCheckpoint::prepared("fake", "fake-1", "fake-1");
+    checkpoint.stage = Some(SubmissionStage::ResultsAvailable);
+    checkpoint.asset_count = Some(1);
+    checkpoint.files = vec![CheckpointFile::new(
+        0,
+        ".openflow/tasks/staging/run-e/0.png",
+        3,
+        "hash-e",
+        "image/png",
+        Some(MediaType::Image),
+    )];
+    let json = serde_json::to_value(&checkpoint).unwrap();
+    assert_eq!(
+        json["files"][0]["path"],
+        ".openflow/tasks/staging/run-e/0.png"
+    );
+    assert_eq!(json["files"][0]["bytes"], 3);
+    assert_eq!(json["files"][0]["hash"], "hash-e");
+    let round_trip: MediaCheckpoint = serde_json::from_value(json).unwrap();
+    assert_eq!(round_trip.files, checkpoint.files);
 }
