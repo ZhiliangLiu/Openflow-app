@@ -1424,6 +1424,16 @@ fn plugin_action_with_destinations_asks_before_invoking(cx: &mut TestAppContext)
         assert!(window.has_active_dialog(cx));
         assert!(window.try_find("plugin-action-confirm-cancel").is_some());
         assert!(window.try_find("plugin-action-confirm-primary").is_some());
+        let painted = gpui_kit::base::test_support::texts(window);
+        let painted = painted.iter().map(|text| text.text()).collect::<Vec<_>>();
+        assert!(
+            painted.iter().any(|text| text.contains("Example Captions")),
+            "the confirmation names the plugin by its display name"
+        );
+        assert!(
+            !painted.iter().any(|text| text.contains("example.captions")),
+            "the confirmation must not fall back to the plugin id"
+        );
     });
     runtime.block_on(harness.shutdown()).expect("test shutdown");
 }
