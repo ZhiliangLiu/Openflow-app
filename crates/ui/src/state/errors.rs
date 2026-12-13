@@ -172,6 +172,7 @@ const CLASSIFIED_CODES: &[(&str, ErrorClass)] = &[
     ("app.project_in_installation", ErrorClass::Program),
     ("app.project_is_home_directory", ErrorClass::Program),
     ("app.project_is_open", ErrorClass::Program),
+    ("app.project_not_empty", ErrorClass::Program),
     ("app.project_not_openflow", ErrorClass::Program),
     ("app.project_not_registered", ErrorClass::Program),
     ("app.project_trash_failed", ErrorClass::Program),
