@@ -762,7 +762,6 @@ impl AgentRuntime {
             .inner
             .session_state(source)
             .ok_or(AgentError::SessionNotFound)?;
-        ensure_idle(&state)?;
         let timestamp = now_iso(self.inner.dependencies.clock.as_ref());
         let new_file = crate::contracts::SessionFile::new();
         let new_id = uuid::Uuid::new_v4().to_string();
@@ -771,6 +770,13 @@ impl AgentRuntime {
                 .document
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let active = state
+                .active
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if active.is_some() {
+                return Err(AgentError::RunActive);
+            }
             if loaded.document.readonly() {
                 return Err(AgentError::SessionInvalid);
             }
