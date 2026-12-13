@@ -395,3 +395,10 @@ settings.about.downloading_known:
 settings.about.downloading_unknown:
   en: 'Downloading %{version} · %{received} received'
   zh-CN: '正在下载 %{version} · 已接收 %{received}'
+
+settings.appearance.defaults_active:
+  en: 'Appearance is already set to the defaults.'
+  zh-CN: '外观已使用默认设置。'
+settings.personalization.memory_empty_hint:
+  en: 'Add a note before saving local memory.'
+  zh-CN: '添加内容后即可保存本地记忆。'

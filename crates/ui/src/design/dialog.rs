@@ -4,11 +4,12 @@ use std::sync::Arc;
 
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::dialog::{AlertDialog, Cancel, Confirm, Dialog, DialogEntrance};
-use gpui_kit::component::{Icon, IconName, Sizable as _, Size, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{Icon, Sizable as _, Size, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, ClickEvent, Div, ElementId, InteractiveElement as _, ParentElement, Pixels,
-    SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, div,
+    AnyElement, App, ClickEvent, Div, ElementId, InteractiveElement as _, IntoElement as _,
+    ParentElement, Pixels, SharedString, StatefulInteractiveElement as _, Styled as _,
+    TestSupportExt as _, Window, div,
 };
 use rust_i18n::t;
 use theme::{AppTheme, Elevation, TypographyRole};
@@ -40,6 +41,7 @@ pub struct DialogActions {
     primary: Option<SharedString>,
     leading: Option<Button>,
     primary_disabled: bool,
+    primary_disabled_reason: Option<SharedString>,
 }
 
 impl DialogActions {
@@ -67,6 +69,11 @@ impl DialogActions {
         self
     }
 
+    pub fn primary_disabled_reason(mut self, reason: Option<SharedString>) -> Self {
+        self.primary_disabled_reason = reason;
+        self
+    }
+
     fn primary_enabled(&self) -> bool {
         self.primary.is_some() && !self.primary_disabled
     }
@@ -79,23 +86,46 @@ impl DialogActions {
 
     fn element(self, id: &ElementId, destructive: bool, cx: &App) -> Div {
         let theme = cx.global::<AppTheme>();
-        let metrics = theme.style.size_metrics(Size::Medium);
+        let metrics = theme.style.size_metrics(theme.style.default_size);
         let primary_disabled = self.primary_disabled;
         let cancel = super::action_button(format!("{id}-cancel"), true, cx)
             .outline()
             .label(self.cancel_label())
             .on_click(|_, window, cx| window.dispatch_action(Box::new(Cancel), cx));
+        let disabled_reason = self
+            .primary_disabled_reason
+            .filter(|_| primary_disabled && self.primary.is_some());
         let primary = self.primary.map(|label| {
             let button = super::action_button(format!("{id}-primary"), !primary_disabled, cx)
-                .label(label)
+                .label(label.clone())
                 .on_click(|_, window, cx| {
                     window.dispatch_action(Box::new(Confirm { secondary: false }), cx)
                 });
-            if destructive {
+            let button = if destructive {
                 button.danger()
             } else {
                 button.primary()
-            }
+            };
+            let Some(reason) = disabled_reason.clone() else {
+                return button.into_any_element();
+            };
+            let ring = theme.focus_ring(
+                theme::FocusRingPlacement::Outset,
+                theme.colors.surface.sunken,
+            );
+            h_flex()
+                .id((id.clone(), "primary-wrap"))
+                .flex_none()
+                .focusable()
+                .tab_stop(true)
+                .aria_label(label)
+                .aria_description(reason.clone())
+                .focus_visible(move |style| style.shadow(ring))
+                .tooltip(move |window, cx| {
+                    gpui_kit::component::tooltip::Tooltip::new(reason.clone()).build(window, cx)
+                })
+                .child(button)
+                .into_any_element()
         });
         let leading = self.leading.map(|button| {
             if destructive {
@@ -118,6 +148,18 @@ impl DialogActions {
             .rounded_b(theme.style.radius.overlay)
             .when(leading.is_some(), |footer| footer.justify_between())
             .when(leading.is_none(), |footer| footer.justify_end())
+            .when_some(disabled_reason, |footer, reason| {
+                footer.child(
+                    styled_text(
+                        div().w_full().min_w_0().whitespace_normal(),
+                        TypographyRole::Caption,
+                        theme.style.default_size,
+                        cx,
+                    )
+                    .text_color(theme.colors.text.secondary)
+                    .child(reason),
+                )
+            })
             .when_some(leading, |footer, leading| footer.child(leading))
             .child(
                 h_flex()
@@ -248,7 +290,8 @@ impl AppDialog {
             v_flex()
                 .id((id.clone(), "body"))
                 .test_support()
-                .w_full()
+                .mx(-theme.style.space.panel_padding)
+                .px(theme.style.space.panel_padding)
                 .max_h(dialog_body_max_height_within(
                     &theme,
                     viewport.height,
@@ -363,7 +406,7 @@ impl AppDialog {
                 .rounded(theme.style.radius.full)
                 .bg(theme.danger_surface())
                 .child(
-                    Icon::new(IconName::CircleAlert)
+                    Icon::new(super::icons::status(super::StatusTone::Danger))
                         .with_size(Size::Medium)
                         .text_color(theme.colors.status.danger),
                 )

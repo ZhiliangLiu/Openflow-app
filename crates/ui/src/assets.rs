@@ -49,6 +49,8 @@ gpui_kit::assets::icon_assets!(
         Volume2,
         VolumeX,
         Workflow,
+        ZoomIn,
+        ZoomOut,
     ]
 );
 

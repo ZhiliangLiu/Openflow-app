@@ -22,7 +22,7 @@ use super::frame::{MediaFit, MediaItem, MediaSource, MediaState, default_placeho
 const RUNGS: [u32; 5] = [128, 256, 512, 1024, 2048];
 const VIEWER_FINAL_RUNG: u32 = 4096;
 const BROWSE_CEILING: u32 = 1024;
-const MAX_JOBS: usize = 2;
+const MAX_JOBS: usize = 6;
 const MIN_ENTRY_CAP: usize = 64;
 const MAX_INPUT_BYTES: u64 = 104_857_600;
 const MAX_SOURCE_PIXELS: u64 = 100_000_000;
@@ -324,7 +324,7 @@ impl ThumbnailCache {
     }
 
     fn release(&mut self, cx: &mut App) {
-        for job in self.jobs.drain(..) {
+        for job in &self.jobs {
             job.cancel.store(true, Ordering::Relaxed);
         }
         for (_, resident) in self.resident.drain() {
@@ -446,11 +446,9 @@ impl ThumbnailCache {
                         }
                     })
                     .await;
-                if let Some(result) = result
-                    && let Err(error) = this.update(cx, |cache, cx| {
-                        cache.complete(completion_key, generation, result, cx);
-                    })
-                {
+                if let Err(error) = this.update(cx, |cache, cx| {
+                    cache.complete(completion_key, generation, result, cx);
+                }) {
                     logging::debug!(reason = %error, "thumbnail completion dropped");
                 }
             });
@@ -556,7 +554,7 @@ impl ThumbnailCache {
         &mut self,
         key: CacheKey,
         generation: u64,
-        result: Result<DecodedImage, MediaState>,
+        result: Option<Result<DecodedImage, MediaState>>,
         cx: &mut Context<Self>,
     ) {
         let Some(index) = self
@@ -564,19 +562,23 @@ impl ThumbnailCache {
             .iter()
             .position(|job| job.key == key && job.generation == generation)
         else {
-            if let Ok(decoded) = result {
+            if let Some(Ok(decoded)) = result {
                 cx.drop_image(decoded.image, None);
             }
             return;
         };
         let job = self.jobs.remove(index);
         if job.cancel.load(Ordering::Relaxed) {
-            if let Ok(decoded) = result {
+            if let Some(Ok(decoded)) = result {
                 cx.drop_image(decoded.image, None);
             }
             self.launch_jobs(cx);
             return;
         }
+        let Some(result) = result else {
+            self.launch_jobs(cx);
+            return;
+        };
         if job.started.elapsed() >= DECODE_DEADLINE {
             if let Ok(decoded) = result {
                 cx.drop_image(decoded.image, None);
@@ -637,19 +639,16 @@ impl ThumbnailCache {
         self.order.push(key.clone());
     }
     fn timeout(&mut self, key: CacheKey, generation: u64, cx: &mut Context<Self>) {
-        let Some(index) = self
+        let Some(job) = self
             .jobs
             .iter()
-            .position(|job| job.key == key && job.generation == generation)
+            .find(|job| job.key == key && job.generation == generation)
         else {
             return;
         };
-        let job = self.jobs.remove(index);
-        if job.cancel.load(Ordering::Relaxed) {
-            self.launch_jobs(cx);
+        if job.cancel.swap(true, Ordering::Relaxed) {
             return;
         }
-        job.cancel.store(true, Ordering::Relaxed);
         self.states.insert(key.revision, MediaState::TooLarge);
         cx.notify();
         self.launch_jobs(cx);
@@ -1106,6 +1105,7 @@ mod tests {
     use std::io::Cursor;
 
     use app::AssetType;
+    use gpui::TestAppContext;
     use image::ImageEncoder as _;
 
     use super::*;
@@ -1396,7 +1396,7 @@ mod tests {
         cache.prefetch = prefetch;
         assert_eq!(cache.job_plan(MAX_JOBS).len(), 1);
         let mut many = Vec::new();
-        for index in 0..4 {
+        for index in 0..=MAX_JOBS {
             many.push(ThumbnailRequest::new(
                 MediaItem::new(
                     ElementId::Name(format!("item-{index}").into()),
@@ -1414,13 +1414,35 @@ mod tests {
             ));
         }
         cache.visible = many.clone();
-        assert_eq!(cache.job_plan(MAX_JOBS).len(), 2);
+        assert_eq!(cache.job_plan(MAX_JOBS).len(), MAX_JOBS);
         let unchanged = cache.visible.clone();
         cache.visible = unchanged.clone();
-        assert_eq!(cache.job_plan(MAX_JOBS).len(), 2);
+        assert_eq!(cache.job_plan(MAX_JOBS).len(), MAX_JOBS);
         cache.visible.clear();
         cache.prefetch.clear();
         assert!(cache.job_plan(MAX_JOBS).is_empty());
+    }
+
+    #[gpui_kit::test]
+    fn cancelled_jobs_release_slots_on_worker_exit(cx: &mut TestAppContext) {
+        let cache = cx.new(|_| cache(1024));
+        cache.update(cx, |cache, cx| {
+            let key = key("offscreen", 1, 128);
+            cache.jobs.push(RunningJob {
+                key: key.clone(),
+                generation: 1,
+                started: Instant::now(),
+                cancel: Arc::new(AtomicBool::new(false)),
+                _work: Task::ready(()),
+                _watchdog: Task::ready(()),
+            });
+            cache.clear(cx);
+            assert_eq!(cache.jobs.len(), 1);
+            assert!(cache.jobs[0].cancel.load(Ordering::Relaxed));
+            cache.complete(key, 1, None, cx);
+            assert!(cache.jobs.is_empty());
+            assert!(cache.states.is_empty());
+        });
     }
 
     #[test]

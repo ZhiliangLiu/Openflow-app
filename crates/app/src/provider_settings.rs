@@ -43,6 +43,8 @@ impl BalanceCache {
     }
 }
 
+const SETTINGS_WRITE_ATTEMPTS: usize = 3;
+
 enum PendingCredentialOp {
     Set(CredentialKey, Secret<String>),
     Delete(CredentialKey),
@@ -87,124 +89,53 @@ impl AppHandle {
         change: TextProviderChange,
     ) -> Result<TextProviderSettings, AppError> {
         let store = self.settings_store()?;
-        let mut values = configured_text_providers(&store.snapshot());
-        let mut pending_credential: Option<PendingCredentialOp> = None;
-        match change {
-            TextProviderChange::Upsert { config, api_key } => {
-                validate_text_provider(&config, &values, Some(&config.id))?;
-                let existing = values
-                    .iter()
-                    .position(|value| value.get("id").and_then(Value::as_str) == Some(&config.id));
-                let credential = CredentialKey::text_provider(&config.id)?;
-                let existing_value = existing.and_then(|index| values.get(index));
-                let reference = match api_key {
-                    Some(key) if key.trim().is_empty() => {
-                        pending_credential = Some(PendingCredentialOp::Delete(credential));
-                        None
-                    }
-                    Some(key) => {
-                        let reference = credential.reference();
-                        pending_credential =
-                            Some(PendingCredentialOp::Set(credential, Secret::new(key)));
-                        Some(reference)
-                    }
-                    None => match existing_value {
-                        Some(value) => {
-                            if let Some(reference) = api_key_reference(value) {
-                                Some(reference)
-                            } else if let Some(legacy) = legacy_api_key(value) {
-                                let reference = credential.reference();
-                                pending_credential = Some(PendingCredentialOp::Set(
-                                    credential,
-                                    Secret::new(legacy.to_owned()),
-                                ));
-                                Some(reference)
-                            } else {
-                                None
-                            }
+        let mut revision = expected;
+        for attempt in 0..SETTINGS_WRITE_ATTEMPTS {
+            let (values, pending_credential) = prepare_text_provider_change(&store, &change)?;
+            let mut staged = Vec::new();
+            let credential_to_delete = match pending_credential {
+                Some(PendingCredentialOp::Set(key, secret)) => {
+                    match self.stage_credential(&key, &secret) {
+                        Ok(credential) => staged.push(credential),
+                        Err(error) => {
+                            self.rollback_credentials(staged);
+                            return Err(error);
                         }
-                        None => None,
-                    },
-                };
-                let value = provider_value(&config, reference.as_deref());
-                if let Some(index) = existing {
-                    values[index] = value;
-                } else {
-                    values.push(value);
-                }
-            }
-            TextProviderChange::Remove { provider } => {
-                let Some(index) = values
-                    .iter()
-                    .position(|value| value.get("id").and_then(Value::as_str) == Some(&provider))
-                else {
-                    return Err(provider_error("providers.invalid_config"));
-                };
-                if let Ok(credential) = CredentialKey::text_provider(&provider) {
-                    pending_credential = Some(PendingCredentialOp::Delete(credential));
-                }
-                values.remove(index);
-            }
-            TextProviderChange::UpdateModel { provider, model } => {
-                let Some(index) = values
-                    .iter()
-                    .position(|value| value.get("id").and_then(Value::as_str) == Some(&provider))
-                else {
-                    return Err(provider_error("providers.invalid_config"));
-                };
-                let (mut config, secret) = provider_config_from_value(&values[index])?;
-                if !config.models.iter().any(|existing| existing.id == model.id) {
-                    return Err(provider_error("providers.invalid_config"));
-                }
-                let credential = CredentialKey::text_provider(&provider)?;
-                let reference = if let Some(reference) = api_key_reference(&values[index]) {
-                    Some(reference)
-                } else if !secret.expose().is_empty() {
-                    let reference = credential.reference();
-                    pending_credential = Some(PendingCredentialOp::Set(
-                        credential,
-                        Secret::new(secret.expose().clone()),
-                    ));
-                    Some(reference)
-                } else {
+                    }
                     None
-                };
-                let position = config
-                    .models
-                    .iter()
-                    .position(|existing| existing.id == model.id)
-                    .ok_or_else(|| provider_error("providers.invalid_config"))?;
-                config.models[position] = model;
-                values[index] = provider_value(&config, reference.as_deref());
-            }
-        }
-        let mut staged = Vec::new();
-        if let Some(PendingCredentialOp::Set(key, secret)) = pending_credential.take() {
-            match self.stage_credential(&key, &secret) {
-                Ok(credential) => staged.push(credential),
+                }
+                Some(PendingCredentialOp::Delete(key)) => Some(key),
+                None => None,
+            };
+            match store
+                .set_if(
+                    &revision,
+                    &["settings", "customProviders"],
+                    Value::Array(values),
+                )
+                .await
+            {
+                Ok(()) => {
+                    if let Some(key) = credential_to_delete {
+                        self.apply_credential_deletes(std::iter::once(&key));
+                    }
+                    publish_settings(self);
+                    return text_provider_settings_from(self, &store);
+                }
+                Err(workspace::WorkspaceError::Conflict)
+                    if attempt + 1 < SETTINGS_WRITE_ATTEMPTS =>
+                {
+                    self.rollback_credentials(staged);
+                    store.reload().await.map_err(map_settings_error)?;
+                    revision = store.revision();
+                }
                 Err(error) => {
                     self.rollback_credentials(staged);
-                    return Err(error);
+                    return Err(map_settings_error(error));
                 }
             }
         }
-        if let Err(error) = store
-            .set_if(
-                &expected,
-                &["settings", "customProviders"],
-                Value::Array(values),
-            )
-            .await
-            .map_err(map_settings_error)
-        {
-            self.rollback_credentials(staged);
-            return Err(error);
-        }
-        if let Some(PendingCredentialOp::Delete(key)) = pending_credential {
-            self.apply_credential_deletes(std::iter::once(&key));
-        }
-        publish_settings(self);
-        text_provider_settings_from(self, &store)
+        Err(app_error("app.conflict"))
     }
 
     pub fn discover_text_models(
@@ -543,6 +474,106 @@ impl AppHandle {
             None => Ok(String::new()),
         }
     }
+}
+
+fn prepare_text_provider_change(
+    store: &workspace::SettingsStore,
+    change: &TextProviderChange,
+) -> Result<(Vec<Value>, Option<PendingCredentialOp>), AppError> {
+    let mut values = configured_text_providers(&store.snapshot());
+    let mut pending_credential: Option<PendingCredentialOp> = None;
+    match change {
+        TextProviderChange::Upsert { config, api_key } => {
+            validate_text_provider(config, &values, Some(&config.id))?;
+            let existing = values
+                .iter()
+                .position(|value| value.get("id").and_then(Value::as_str) == Some(&config.id));
+            let credential = CredentialKey::text_provider(&config.id)?;
+            let existing_value = existing.and_then(|index| values.get(index));
+            let reference = match api_key {
+                Some(key) if key.trim().is_empty() => {
+                    pending_credential = Some(PendingCredentialOp::Delete(credential));
+                    None
+                }
+                Some(key) => {
+                    let reference = credential.reference();
+                    pending_credential = Some(PendingCredentialOp::Set(
+                        credential,
+                        Secret::new(key.clone()),
+                    ));
+                    Some(reference)
+                }
+                None => match existing_value {
+                    Some(value) => {
+                        if let Some(reference) = api_key_reference(value) {
+                            Some(reference)
+                        } else if let Some(legacy) = legacy_api_key(value) {
+                            let reference = credential.reference();
+                            pending_credential = Some(PendingCredentialOp::Set(
+                                credential,
+                                Secret::new(legacy.to_owned()),
+                            ));
+                            Some(reference)
+                        } else {
+                            None
+                        }
+                    }
+                    None => None,
+                },
+            };
+            let value = provider_value(config, reference.as_deref());
+            if let Some(index) = existing {
+                values[index] = value;
+            } else {
+                values.push(value);
+            }
+        }
+        TextProviderChange::Remove { provider } => {
+            let Some(index) = values
+                .iter()
+                .position(|value| value.get("id").and_then(Value::as_str) == Some(provider))
+            else {
+                return Err(provider_error("providers.invalid_config"));
+            };
+            if let Ok(credential) = CredentialKey::text_provider(provider) {
+                pending_credential = Some(PendingCredentialOp::Delete(credential));
+            }
+            values.remove(index);
+        }
+        TextProviderChange::UpdateModel { provider, model } => {
+            let Some(index) = values
+                .iter()
+                .position(|value| value.get("id").and_then(Value::as_str) == Some(provider))
+            else {
+                return Err(provider_error("providers.invalid_config"));
+            };
+            let (mut config, secret) = provider_config_from_value(&values[index])?;
+            if !config.models.iter().any(|existing| existing.id == model.id) {
+                return Err(provider_error("providers.invalid_config"));
+            }
+            let credential = CredentialKey::text_provider(provider)?;
+            let reference = if let Some(reference) = api_key_reference(&values[index]) {
+                Some(reference)
+            } else if !secret.expose().is_empty() {
+                let reference = credential.reference();
+                pending_credential = Some(PendingCredentialOp::Set(
+                    credential,
+                    Secret::new(secret.expose().clone()),
+                ));
+                Some(reference)
+            } else {
+                None
+            };
+            let position = config
+                .models
+                .iter()
+                .position(|existing| existing.id == model.id)
+                .ok_or_else(|| provider_error("providers.invalid_config"))?;
+            config.models[position] = model.clone();
+            values[index] = provider_value(&config, reference.as_deref());
+        }
+    }
+    Ok((values, pending_credential))
 }
 
 async fn balance_inner(

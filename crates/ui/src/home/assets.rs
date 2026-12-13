@@ -2889,7 +2889,7 @@ impl AssetLibraryView {
         let tooltip = SharedString::from(t!("assets.action.show_details").into_owned());
         action_button("assets-details", true, cx)
             .ghost()
-            .icon(Icon::new(concept(Concept::AssetLibrary)))
+            .icon(Icon::new(concept(Concept::Inspector)))
             .label(t!("assets.action.show_details"))
             .tooltip(tooltip)
             .on_click(cx.listener(|view, _, window, cx| view.open_details(window, cx)))

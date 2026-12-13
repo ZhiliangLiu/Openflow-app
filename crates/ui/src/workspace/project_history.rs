@@ -644,6 +644,36 @@ impl ProjectHistoryPanel {
         .detach();
     }
 
+    fn confirm_restore_project(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(plan) = self.plan.as_ref() else {
+            return;
+        };
+        let commit = plan.target().clone();
+        let project = self.project.clone();
+        let counts = change_counts(plan);
+        let generation = self.preview_generation;
+        let panel = cx.entity();
+        window.open_app_dialog(cx, move |_, _| {
+            let panel = panel.clone();
+            let commit = commit.clone();
+            let project = project.clone();
+            project_restore_dialog(&commit, counts).on_confirm(move |_, _, cx| {
+                panel.update(cx, |panel, cx| {
+                    if panel.project == project
+                        && panel.preview_generation == generation
+                        && panel
+                            .plan
+                            .as_ref()
+                            .is_some_and(|current| current.target() == &commit)
+                    {
+                        panel.restore_project(cx);
+                    }
+                });
+                true
+            })
+        });
+    }
+
     pub fn restore_project(&mut self, cx: &mut Context<Self>) {
         let Some(plan) = self.plan.clone() else {
             return;
@@ -1174,7 +1204,7 @@ impl Render for ProjectHistoryPanel {
                             )
                             .child(
                                 action_button("project-history-checkpoint", checkpoint_enabled, cx)
-                                    .primary()
+                                    .outline()
                                     .icon(Icon::new(concept(Concept::Add)).xsmall())
                                     .label(t!("project_history.checkpoint.action"))
                                     .tooltip(checkpoint_hint)
@@ -1474,6 +1504,40 @@ fn render_change_list(rows: Vec<AnyElement>, cx: &mut Context<ProjectHistoryPane
         .into_any_element()
 }
 
+fn project_restore_dialog(
+    commit: &CommitId,
+    (added, modified, deleted): (usize, usize, usize),
+) -> AppDialog {
+    AppDialog::new("project-history-restore-project")
+        .variant(if deleted > 0 {
+            DialogVariant::Destructive
+        } else {
+            DialogVariant::Confirm
+        })
+        .size(DialogSize::Small)
+        .title(
+            t!(
+                "project_history.restore.project_title",
+                commit = commit.short().to_owned()
+            )
+            .into_owned(),
+        )
+        .subtitle(
+            t!(
+                "project_history.restore.project_body",
+                added = crate::format::integer(added as i64),
+                modified = crate::format::integer(modified as i64),
+                deleted = crate::format::integer(deleted as i64)
+            )
+            .into_owned(),
+        )
+        .actions(
+            DialogActions::new()
+                .cancel(t!("shell.action.cancel"))
+                .primary(t!("project_history.restore.project_confirm")),
+        )
+}
+
 fn render_restore(
     plan: &RestorePlan,
     restoring: bool,
@@ -1493,9 +1557,15 @@ fn render_restore(
             cx,
         )
         .label(t!("project_history.restore.project_action"))
-        .on_click(cx.listener(|this, _, _, cx| this.restore_project(cx)));
+        .when(blocked, |button| {
+            button.tooltip(t!("project_history.restore.conflict"))
+        })
+        .when(!has_changes, |button| {
+            button.tooltip(t!("project_history.history.no_changes"))
+        })
+        .on_click(cx.listener(|this, _, window, cx| this.confirm_restore_project(window, cx)));
         if destructive {
-            button.danger()
+            button.danger().outline()
         } else {
             button.primary()
         }
@@ -1757,6 +1827,59 @@ mod tests {
     use app::CommitId;
 
     use super::{DiffLineTone, diff_lines, run_key_containing};
+
+    use crate::design::dialog::AppDialogWindowExt as _;
+    use gpui_kit::component::{Root, WindowExt as _};
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{
+        AppContext as _, Context, IntoElement, Render, Styled as _, TestAppContext, Window, div,
+    };
+
+    struct RestoreHost;
+
+    impl Render for RestoreHost {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full()
+        }
+    }
+
+    #[gpui_kit::test]
+    fn cancelling_project_restore_never_submits(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::install(
+                theme::ThemeRegistry::with_builtins()
+                    .resolve(&theme::ThemePreference::default(), None),
+                cx,
+            );
+        });
+        let (_, window) =
+            cx.add_window_view(|window, cx| Root::new(cx.new(|_| RestoreHost), window, cx));
+        for deleted in [0, 1] {
+            let calls = std::rc::Rc::new(std::cell::Cell::new(0));
+            let submitted = calls.clone();
+            window.update(|window, cx| {
+                window.open_app_dialog(cx, move |_, _| {
+                    let submitted = submitted.clone();
+                    super::project_restore_dialog(&commit_id('a'), (1, 2, deleted)).on_confirm(
+                        move |_, _, _| {
+                            submitted.set(submitted.get() + 1);
+                            true
+                        },
+                    )
+                });
+            });
+            window.run_until_parked();
+            window.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                assert!(window.has_active_dialog(cx));
+                window.press("escape", cx);
+            });
+            window.run_until_parked();
+            window.update(|window, cx| assert!(!window.has_active_dialog(cx)));
+            assert_eq!(calls.get(), 0);
+        }
+    }
 
     fn commit_id(hex: char) -> CommitId {
         CommitId::parse(&hex.to_string().repeat(40)).expect("commit id")

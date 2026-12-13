@@ -53,6 +53,8 @@ Openflow 通过「语义资产库」解决长篇创作中最常见的一致性�
 
 ![语义检查器面板](../assets/screenshots/zh-CN/semantic-inspector.png)
 
+点击对象 ID 旁的`复制 ID`，即可将该 ID 复制到剪贴板。
+
 ### 跨文件原子重命名（改 ID）
 
 如果希望整理对象的符号 ID，点击 ID 字段旁的**改 ID**：

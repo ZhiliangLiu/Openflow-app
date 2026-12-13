@@ -115,6 +115,24 @@ impl PaletteCommand {
         }
     }
 
+    fn available_in(&self, focus: Option<&FocusHandle>, window: &Window) -> bool {
+        let action: &dyn Action = match self {
+            Self::ToggleLeftPanel => &ToggleLeftPanel,
+            Self::ToggleRightPanel => &ToggleRightPanel,
+            Self::OpenLibrary => &OpenLibrary,
+            Self::NewEntity => &BeginEntityCreation,
+            Self::OpenInspector => &OpenInspector,
+            _ => return true,
+        };
+        focus.is_some_and(|focus| {
+            window.is_action_available_in(action, focus)
+                && (!matches!(self, Self::ToggleLeftPanel)
+                    || window
+                        .highest_precedence_binding_for_action_in(action, focus)
+                        .is_some())
+        })
+    }
+
     fn dispatched_action(&self) -> Option<Box<dyn Action>> {
         match self {
             PaletteCommand::Emit(_)
@@ -198,14 +216,14 @@ fn shortcut_keycap(shortcut: Kbd, theme: &AppTheme, cx: &App) -> Kbd {
         theme.style.default_size,
         cx,
     )
-    .text_color(theme.colors.text.secondary)
+    .text_color(theme.colors.text.primary)
     .flex_shrink_0()
     .px(theme.style.space.control_padding_x)
     .py(theme.style.border.width)
     .rounded(theme.style.radius.xs)
     .border(theme.style.border.width)
-    .border_color(theme.colors.border.subtle)
-    .bg(theme.colors.surface.sunken)
+    .border_color(theme.colors.border.default)
+    .bg(theme.colors.surface.raised)
 }
 
 fn footer_label(text: SharedString, theme: &AppTheme, cx: &App) -> Div {
@@ -281,7 +299,7 @@ impl PaletteEntry {
         }
     }
 
-    fn command_item(&self) -> CommandItem {
+    fn command_item(&self, focus: Option<FocusHandle>) -> CommandItem {
         let label = self.label.clone();
         let icon = self.icon;
         let detail = self.detail.clone();
@@ -295,16 +313,18 @@ impl PaletteEntry {
                 let theme = cx.global::<AppTheme>();
                 let size = theme.style.default_size;
                 let muted = theme.colors.text.muted;
-                let shortcut = action
-                    .as_deref()
-                    .filter(|_| !disabled)
-                    .and_then(|action| Kbd::global_binding_for_action(action, window));
+                let shortcut = action.as_deref().filter(|_| !disabled).and_then(|action| {
+                    focus
+                        .as_ref()
+                        .and_then(|focus| Kbd::binding_for_action_in(action, focus, window))
+                        .or_else(|| Kbd::global_binding_for_action(action, window))
+                });
                 let label_color = if disabled { Some(muted) } else { None };
                 let icon_color = disabled.then_some(muted);
                 h_flex()
                     .w_full()
                     .min_w_0()
-                    .gap_2()
+                    .gap(theme.style.space.control_gap)
                     .items_center()
                     .child(
                         Icon::new(icon)
@@ -631,10 +651,11 @@ impl CommandPalette {
         else {
             return;
         };
-        if self
-            .entries
-            .iter()
-            .any(|entry| entry.command == command && entry.disabled_reason.is_some())
+        if !command.available_in(self.previous_focus.as_ref(), window)
+            || self
+                .entries
+                .iter()
+                .any(|entry| entry.command == command && entry.disabled_reason.is_some())
         {
             return;
         }
@@ -654,8 +675,10 @@ impl CommandPalette {
                 cx.emit(action);
             }
             PaletteCommand::ToggleLeftPanel => {
-                self.close(window, cx);
-                window.dispatch_action(Box::new(ToggleLeftPanel), cx);
+                if let Some(focus) = self.previous_focus.clone() {
+                    self.close(window, cx);
+                    focus.dispatch_action(&ToggleLeftPanel, window, cx);
+                }
             }
             PaletteCommand::ToggleRightPanel => {
                 self.close(window, cx);
@@ -1147,7 +1170,7 @@ impl Render for CommandPalette {
             | PaletteMode::Commands => t!("command.empty"),
         }
         .into_owned();
-        let command_sections;
+        let mut command_sections;
         let sections = if mode == PaletteMode::Files {
             self.file_results
                 .as_ref()
@@ -1158,6 +1181,14 @@ impl Render for CommandPalette {
                 .map_or(&[][..], |results| results.sections.as_slice())
         } else {
             command_sections = visible_sections(entries, &self.recent, &query);
+            command_sections.retain_mut(|(_, indices)| {
+                indices.retain(|index| {
+                    entries[*index]
+                        .command
+                        .available_in(self.previous_focus.as_ref(), window)
+                });
+                !indices.is_empty()
+            });
             &command_sections
         };
         let (groups, shown_sections): (Vec<_>, Vec<_>) = sections
@@ -1166,7 +1197,12 @@ impl Render for CommandPalette {
                 let (items, commands): (Vec<_>, Vec<_>) = indices
                     .iter()
                     .filter_map(|index| entries.get(*index))
-                    .map(|entry| (entry.command_item(), entry.command.clone()))
+                    .map(|entry| {
+                        (
+                            entry.command_item(self.previous_focus.clone()),
+                            entry.command.clone(),
+                        )
+                    })
                     .unzip();
                 (
                     CommandGroup::new().label(section.heading()).items(items),
@@ -1175,11 +1211,15 @@ impl Render for CommandPalette {
             })
             .unzip();
         let palette = cx.weak_entity();
+        let row_height = theme.style.size_metrics(size).list_row_height;
+        let result_height =
+            (window.viewport_size().height * 0.6).clamp(row_height * 6., row_height * 20.);
+        let padding = theme.style.space.panel_padding;
         let command = Command::new(&self.command)
             .with_size(theme.style.default_size)
             .filterable(false)
             .bordered(false)
-            .max_h(px(380.0))
+            .max_h(result_height)
             .bg(theme.colors.surface.raised)
             .text_color(theme.colors.text.primary)
             .placeholder(t!("command.placeholder").into_owned())
@@ -1207,32 +1247,34 @@ impl Render for CommandPalette {
                 }
             })
             .empty(move |_, _, cx| {
-                typography(div().px_3().py_4(), TypographyRole::Control, size, cx)
+                typography(div().p(padding), TypographyRole::Control, size, cx)
                     .text_color(muted)
                     .child(empty_message.clone())
             })
             .footer(move |_, _, cx| {
                 let theme = cx.global::<AppTheme>();
+                let inner_radius =
+                    (theme.style.radius.overlay - theme.style.border.width).max(Pixels::ZERO);
                 h_flex()
                     .w_full()
-                    .px_3()
-                    .py_2()
-                    .mt(theme.style.space.control_gap)
+                    .px(theme.style.space.panel_padding)
+                    .py(theme.style.space.control_gap)
                     .border_t(theme.style.border.width)
                     .border_color(theme.colors.border.subtle)
                     .bg(theme.colors.surface.sunken)
-                    .gap_3()
+                    .rounded_b(inner_radius)
+                    .gap(theme.style.space.panel_padding)
                     .flex_wrap()
                     .justify_between()
                     .child(
                         h_flex()
                             .items_center()
-                            .gap_3()
+                            .gap(theme.style.space.panel_padding)
                             .flex_wrap()
                             .child(
                                 h_flex()
                                     .items_center()
-                                    .gap_1()
+                                    .gap(theme.style.space.control_gap)
                                     .child(shortcut_keycap(Kbd::label("↑↓"), theme, cx))
                                     .child(footer_label(
                                         t!("command.footer.select").into_owned().into(),
@@ -1243,7 +1285,7 @@ impl Render for CommandPalette {
                             .child(
                                 h_flex()
                                     .items_center()
-                                    .gap_1()
+                                    .gap(theme.style.space.control_gap)
                                     .child(shortcut_keycap(Kbd::label("↵"), theme, cx))
                                     .child(footer_label(
                                         t!("command.footer.open").into_owned().into(),
@@ -1254,7 +1296,7 @@ impl Render for CommandPalette {
                             .child(
                                 h_flex()
                                     .items_center()
-                                    .gap_1()
+                                    .gap(theme.style.space.control_gap)
                                     .child(shortcut_keycap(Kbd::label("Esc"), theme, cx))
                                     .child(footer_label(
                                         t!("command.footer.close").into_owned().into(),

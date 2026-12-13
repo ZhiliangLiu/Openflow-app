@@ -12,8 +12,8 @@ use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::Size as ComponentSize;
 use gpui_kit::component::button::ButtonVariants as _;
-use gpui_kit::component::label::Label;
 use gpui_kit::component::menu::DropdownMenu;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use image::RgbaImage;
@@ -21,7 +21,8 @@ use rust_i18n::t;
 use theme::{AppTheme, TypographyRole};
 
 use crate::design::{
-    InlineAlert, StatusBadge, StatusTone, action_button, check_menu_item, typography,
+    InlineAlert, SegmentedControl, SegmentedItem, StatusBadge, StatusTone, action_button,
+    check_menu_item, typography,
 };
 use crate::motion::POSE_PREVIEW_SETTLE;
 
@@ -1289,7 +1290,7 @@ impl PoseStudioPanel {
             .aspect_ratio(INTERACTIVE_VIEWPORT_WIDTH as f32 / INTERACTIVE_VIEWPORT_HEIGHT as f32)
             .overflow_hidden()
             .rounded(theme.style.radius.md)
-            .border_1()
+            .border(theme.style.border.width)
             .border_color(theme.colors.border.default)
             .bg(theme.colors.surface.sunken)
             .track_focus(&self.focus_handle)
@@ -1351,38 +1352,31 @@ impl PoseStudioPanel {
         let can_add = self.state.scene().subjects.len() < MAX_POSE_SUBJECTS;
         let can_remove = self.state.scene().subjects.len() > 1;
         let presets_panel = cx.entity().downgrade();
-        let channels = [
-            (
-                PoseRenderChannel::Mannequin,
-                "pose.studio.channel.mannequin",
-            ),
-            (PoseRenderChannel::Depth, "pose.studio.channel.depth"),
-            (PoseRenderChannel::OpenPose, "pose.studio.channel.openpose"),
-        ]
-        .into_iter()
-        .map(|(channel, key)| {
-            let active = self.state.channel() == channel;
-            let channel_id = match channel {
-                PoseRenderChannel::Mannequin => "pose-studio-channel-mannequin",
-                PoseRenderChannel::Depth => "pose-studio-channel-depth",
-                PoseRenderChannel::OpenPose => "pose-studio-channel-openpose",
-                _ => "pose-studio-channel-mannequin",
-            };
-            let button = action_button(channel_id, true, cx)
-                .xsmall()
-                .label(crate::i18n::localize_key(key));
-            let button = if active {
-                button.secondary()
-            } else {
-                button.ghost()
-            };
-            button
-                .on_click(cx.listener(move |panel, _, _, cx| {
-                    panel.select_channel(channel, cx);
-                }))
-                .into_any_element()
-        })
-        .collect::<Vec<_>>();
+        let channels = SegmentedControl::new("pose-studio-channel", self.state.channel())
+            .with_size(ComponentSize::XSmall)
+            .item(
+                SegmentedItem::text(
+                    PoseRenderChannel::Mannequin,
+                    t!("pose.studio.channel.mannequin"),
+                )
+                .id("pose-studio-channel-mannequin"),
+            )
+            .item(
+                SegmentedItem::text(PoseRenderChannel::Depth, t!("pose.studio.channel.depth"))
+                    .id("pose-studio-channel-depth"),
+            )
+            .item(
+                SegmentedItem::text(
+                    PoseRenderChannel::OpenPose,
+                    t!("pose.studio.channel.openpose"),
+                )
+                .id("pose-studio-channel-openpose"),
+            )
+            .on_change(cx.listener(|panel, channel: &PoseRenderChannel, _, cx| {
+                panel.select_channel(*channel, cx)
+            }));
+        let pin_reason =
+            (!self.state.selected_joint_pinned()).then(|| t!("pose.studio.no_pin").into_owned());
         h_flex()
             .w_full()
             .flex_wrap()
@@ -1417,12 +1411,15 @@ impl PoseStudioPanel {
                         })
                     }),
             )
-            .children(channels)
+            .child(channels)
             .child(
                 action_button("pose-studio-add", can_add, cx)
                     .xsmall()
                     .outline()
                     .label(t!("pose.studio.add_subject"))
+                    .when(!can_add, |button| {
+                        button.tooltip(t!("pose.studio.subject_limit"))
+                    })
                     .on_click(cx.listener(|panel, _, _, cx| panel.add_subject(cx))),
             )
             .child(
@@ -1430,6 +1427,9 @@ impl PoseStudioPanel {
                     .xsmall()
                     .ghost()
                     .label(t!("pose.studio.remove_subject"))
+                    .when(!can_remove, |button| {
+                        button.tooltip(t!("pose.studio.one_subject"))
+                    })
                     .on_click(cx.listener(|panel, _, _, cx| panel.remove_subject(cx))),
             )
             .child(
@@ -1480,22 +1480,22 @@ impl PoseStudioPanel {
                     .xsmall()
                     .outline()
                     .label(t!("pose.studio.pin_partner"))
+                    .when(!can_remove, |button| {
+                        button.tooltip(t!("pose.studio.needs_partner"))
+                    })
                     .on_click(cx.listener(|panel, _, _, cx| {
                         panel.pin_to_partner(cx);
                     })),
             )
             .child(
-                action_button(
-                    "pose-studio-clear-pin",
-                    self.state.selected_joint_pinned(),
-                    cx,
-                )
-                .xsmall()
-                .ghost()
-                .label(t!("pose.studio.clear_pin"))
-                .on_click(cx.listener(|panel, _, _, cx| {
-                    panel.clear_joint_pin(cx);
-                })),
+                action_button("pose-studio-clear-pin", pin_reason.is_none(), cx)
+                    .xsmall()
+                    .ghost()
+                    .label(t!("pose.studio.clear_pin"))
+                    .when_some(pin_reason.clone(), |button, reason| button.tooltip(reason))
+                    .on_click(cx.listener(|panel, _, _, cx| {
+                        panel.clear_joint_pin(cx);
+                    })),
             )
             .child(
                 typography(div(), TypographyRole::Caption, theme.style.default_size, cx)
@@ -1506,6 +1506,13 @@ impl PoseStudioPanel {
                         limit = crate::format::integer(MAX_POSE_SUBJECTS as i64)
                     )),
             )
+            .when_some(pin_reason, |row, reason| {
+                row.child(
+                    typography(div(), TypographyRole::Caption, theme.style.default_size, cx)
+                        .text_color(theme.colors.text.muted)
+                        .child(reason),
+                )
+            })
             .when(self.state.active_pin_count() > 0, |row| {
                 row.child(
                     typography(div(), TypographyRole::Caption, theme.style.default_size, cx)
@@ -1532,7 +1539,8 @@ impl PoseStudioPanel {
                 let subject_id = subject.subject_id.clone();
                 let current = subject.entity_reference.clone();
                 let label = current
-                    .clone()
+                    .as_deref()
+                    .map(|reference| character_name(&choices, reference))
                     .unwrap_or_else(|| t!("pose.studio.bind_character").into_owned());
                 let panel = cx.entity().downgrade();
                 let menu_choices = choices.clone();
@@ -1540,13 +1548,16 @@ impl PoseStudioPanel {
                 let swatch = subject_color(subject.color_rgb);
                 let button = action_button(
                     SharedString::from(format!("pose-studio-bind-{subject_id}")),
-                    true,
+                    !choices.is_empty(),
                     cx,
                 )
                 .xsmall()
                 .ghost()
                 .dropdown_caret(true)
                 .label(label)
+                .when(choices.is_empty(), |button| {
+                    button.tooltip(t!("pose.studio.no_characters"))
+                })
                 .dropdown_menu(move |menu, _, cx| {
                     menu_choices.iter().fold(menu, |menu, (reference, name)| {
                         let panel = panel.clone();
@@ -1622,9 +1633,30 @@ impl PoseStudioPanel {
                 crate::format::integer(report.environment_collisions_resolved as i64)
         )
         .into_owned();
-        let mut rows = v_flex().w_full().min_w_0().gap_1();
+        let no_collisions = report.self_collisions_resolved == 0
+            && report.cross_subject_collisions_resolved == 0
+            && report.environment_collisions_resolved == 0;
+        let mut rows = v_flex()
+            .w_full()
+            .min_w_0()
+            .gap(theme.style.space.control_gap)
+            .child(
+                h_flex()
+                    .id("pose-studio-solver")
+                    .child(StatusBadge::new(
+                        StatusTone::Success,
+                        t!("pose.studio.collisions_summary"),
+                    ))
+                    .when(no_collisions, |badge| {
+                        let details = solve_summary.clone();
+                        badge.tooltip(move |window, cx| {
+                            Tooltip::new(details.clone()).build(window, cx)
+                        })
+                    }),
+            );
         match self.state.latest_prompt() {
             Some(prompt) => {
+                let choices = self.character_choices();
                 for mapping in &prompt.mappings {
                     let horizontal = match mapping.horizontal {
                         HorizontalPlacement::Left => t!("pose.studio.position.left"),
@@ -1640,7 +1672,8 @@ impl PoseStudioPanel {
                     };
                     let reference = mapping
                         .entity_reference
-                        .clone()
+                        .as_deref()
+                        .map(|reference| character_name(&choices, reference))
                         .unwrap_or_else(|| t!("pose.studio.unbound_character").into_owned());
                     let row = t!(
                         "pose.studio.mapping_row",
@@ -1654,7 +1687,7 @@ impl PoseStudioPanel {
                     rows = rows.child(
                         typography(div(), TypographyRole::Caption, size, cx)
                             .text_color(theme.colors.text.secondary)
-                            .child(Label::new(row)),
+                            .child(SharedString::from(row)),
                     );
                 }
             }
@@ -1666,11 +1699,13 @@ impl PoseStudioPanel {
                 );
             }
         }
-        rows.child(
-            typography(div(), TypographyRole::Caption, size, cx)
-                .text_color(theme.colors.text.muted)
-                .child(solve_summary),
-        )
+        rows.when(!no_collisions, |rows| {
+            rows.child(
+                typography(div(), TypographyRole::Caption, size, cx)
+                    .text_color(theme.colors.text.muted)
+                    .child(solve_summary),
+            )
+        })
         .into_any_element()
     }
 }
@@ -1679,31 +1714,25 @@ impl Render for PoseStudioPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.global::<AppTheme>().clone();
         let size = theme.style.default_size;
-        let can_adopt = !self.saving && self.load_task.is_none() && self.state.all_subjects_bound();
-        let adopt_button = action_button("pose-studio-adopt", can_adopt, cx)
+        let adopt_reason = if self.saving || self.load_task.is_some() {
+            Some(t!("pose.studio.busy").into_owned())
+        } else if !self.state.all_subjects_bound() {
+            Some(t!("pose.studio.bind_all").into_owned())
+        } else {
+            None
+        };
+        let adopt_button = action_button("pose-studio-adopt", adopt_reason.is_none(), cx)
             .xsmall()
             .label(t!("pose.studio.adopt_to_node"))
+            .when_some(adopt_reason.clone(), |button, reason| {
+                button.tooltip(reason)
+            })
             .loading(self.saving)
             .on_click(cx.listener(|panel, _, window, cx| panel.adopt(window, cx)));
-        let header = h_flex()
-            .w_full()
-            .items_center()
-            .justify_between()
-            .gap_2()
-            .child(
-                typography(div(), TypographyRole::PanelTitle, size, cx)
-                    .text_color(theme.colors.text.primary)
-                    .child(Label::new(t!("pose.studio.title"))),
-            )
-            .child(StatusBadge::new(
-                StatusTone::Success,
-                t!("pose.studio.collisions_summary"),
-            ));
         v_flex()
             .w_full()
             .min_w_0()
-            .gap_2()
-            .child(header)
+            .gap(theme.style.space.control_gap)
             .child(self.controls(cx))
             .child(self.viewport(cx))
             .child(self.bindings(cx))
@@ -1719,8 +1748,24 @@ impl Render for PoseStudioPanel {
                 )
             })
             .child(adopt_button)
+            .when_some(adopt_reason, |panel, reason| {
+                panel.child(
+                    typography(div(), TypographyRole::Caption, size, cx)
+                        .text_color(theme.colors.text.muted)
+                        .child(reason),
+                )
+            })
             .into_any_element()
     }
+}
+
+fn character_name(choices: &[(String, String)], reference: &str) -> String {
+    let normalized = normalize_character_reference(reference).trim_start_matches('@');
+    choices
+        .iter()
+        .find(|(slug, _)| slug.eq_ignore_ascii_case(normalized))
+        .map(|(_, name)| name.clone())
+        .unwrap_or_else(|| reference.to_owned())
 }
 
 fn normalize_character_reference(reference: &str) -> &str {
@@ -1791,6 +1836,15 @@ mod tests {
     use theme::{ThemePreference, ThemeRegistry};
 
     use super::{PoseStudioPanel, PoseStudioState, SceneVec3, SkeletonJoint};
+
+    #[test]
+    fn character_labels_resolve_wrapped_ids_and_keep_unknown_references() {
+        let choices = vec![("lin".to_owned(), "Lin".to_owned())];
+        for reference in ["lin", "@Lin", "@{lin}"] {
+            assert_eq!(super::character_name(&choices, reference), "Lin");
+        }
+        assert_eq!(super::character_name(&choices, "@{unknown}"), "@{unknown}");
+    }
 
     const IMAGE_NODE: &str = r#"<image-gen id="shot01" name="Shot 01">
   <params provider="studio" model="image-preview" />

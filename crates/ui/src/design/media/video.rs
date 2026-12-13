@@ -7,9 +7,10 @@ use std::time::Duration;
 use app::playback::{
     FrameStep, PixelSize, PlaybackError, PlaybackSnapshot, PlaybackStatus, SeekMode, SessionId,
 };
+use gpui::base::ElementExt as _;
 use gpui::component::button::ButtonVariants as _;
 use gpui::component::slider::{Slider, SliderEvent, SliderState, SliderValue};
-use gpui::component::{Icon, Sizable as _, Size as ControlSize};
+use gpui::component::{Icon, Selectable as _, Sizable as _, Size as ControlSize};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, AnyWindowHandle, App, AppContext as _, Context, ElementId, Entity, FocusHandle,
@@ -33,7 +34,6 @@ use crate::design::{
 use crate::format;
 use crate::motion::{self, MotionChannel, MotionDuration, MotionEasing};
 
-const CONTROLS_INSET: f32 = 16.;
 pub(crate) const TRANSPORT_CONTROL_SIZE: ControlSize = ControlSize::Small;
 pub(crate) const TIMELINE_THUMB_RADIUS: f32 = 8.;
 const TIMELINE_TRACK_WIDTH: f32 = 180.;
@@ -233,6 +233,11 @@ impl VideoPlayer {
     pub fn backdrop(mut self, backdrop: MediaBackdrop) -> Self {
         self.backdrop = Some(backdrop);
         self
+    }
+
+    pub(super) fn set_backdrop(&mut self, backdrop: MediaBackdrop, cx: &mut Context<Self>) {
+        self.backdrop = Some(backdrop);
+        cx.notify();
     }
 
     pub fn set_display_size(&mut self, size: Option<PixelSize>, cx: &mut Context<Self>) {
@@ -1065,11 +1070,8 @@ impl VideoPlayer {
         )
         .with_size(TRANSPORT_CONTROL_SIZE)
         .flex_shrink_0()
-        .text_color(if looping {
-            theme.colors.accent.default
-        } else {
-            theme.colors.text.secondary
-        })
+        .selected(looping)
+        .toggled(looping)
         .on_click(cx.listener(|this, _, _, cx| this.toggle_loop(cx)));
         let muted = self.snapshot.muted;
         let mute_label: SharedString = if muted {
@@ -1142,6 +1144,8 @@ impl Render for VideoPlayer {
         let alert = self.current_alert();
         let frame = self.display_frame(alert.as_ref());
         let media = self.render_media(frame, cx);
+        let player = cx.weak_entity();
+        let display_size = self.source.display_size_ref();
         let status = self.snapshot.status;
         let playing = status == PlaybackStatus::Playing;
         let spinner =
@@ -1172,22 +1176,17 @@ impl Render for VideoPlayer {
             window,
             cx,
         );
-        let metrics = theme.style.size_metrics(theme.style.default_size);
-        let controls_height = metrics.button_height + theme.style.space.control_gap * 2.;
         let alert_element = alert.as_ref().map(|alert| self.render_alert(alert, cx));
         let rate_unavailable = self.command_error == Some(PlaybackError::RateUnavailable);
         let rate_notice: SharedString = t!("media.player.rate_unavailable").into_owned().into();
-        let controls_bottom = if alert_element.is_some() {
-            px(CONTROLS_INSET) + controls_height + theme.style.space.control_gap
-        } else {
-            px(CONTROLS_INSET)
-        };
         div()
             .id(self.id.clone())
             .relative()
             .size_full()
             .overflow_hidden()
             .bg(theme.media_backdrop(backdrop))
+            .flex()
+            .flex_col()
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, event, window, cx| {
                 this.on_key_down(event, window, cx);
@@ -1202,62 +1201,87 @@ impl Render for VideoPlayer {
             .on_mouse_move(cx.listener(|this, _, _, cx| {
                 this.reveal_controls(cx);
             }))
-            .child(media)
-            .when(spinner, |element| {
-                element.child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(
-                            gpui::component::spinner::Spinner::new()
-                                .with_size(ControlSize::Size(px(16.))),
-                        ),
-                )
-            })
-            .when_some(alert_element, |element, alert| {
-                element.child(
-                    div()
-                        .absolute()
-                        .bottom(controls_bottom)
-                        .left(px(0.))
-                        .right(px(0.))
-                        .flex()
-                        .justify_center()
-                        .px(theme.style.space.panel_padding)
-                        .child(div().w(px(ALERT_WIDTH)).child(alert)),
-                )
-            })
-            .when(rate_unavailable, |element| {
-                element.child(
-                    div()
-                        .absolute()
-                        .bottom(controls_bottom)
-                        .left(px(0.))
-                        .right(px(0.))
-                        .flex()
-                        .justify_center()
-                        .child(
-                            typography(
-                                div(),
-                                TypographyRole::Caption,
-                                theme.style.default_size,
-                                cx,
-                            )
-                            .text_color(theme.colors.text.secondary)
-                            .child(rate_notice),
-                        ),
-                )
-            })
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .on_prepaint(move |bounds, window, cx| {
+                        let scale = window.scale_factor();
+                        let width = (bounds.size.width.as_f32() * scale).floor().max(1.);
+                        let height = (bounds.size.height.as_f32() * scale).floor().max(1.);
+                        let (Ok(width), Ok(height)) =
+                            (u32::try_from(width as u64), u32::try_from(height as u64))
+                        else {
+                            return;
+                        };
+                        let size = Some(PixelSize(width, height));
+                        if display_size != size {
+                            window.defer(cx, move |_, cx| {
+                                if let Some(player) = player.upgrade() {
+                                    player
+                                        .update(cx, |player, cx| player.set_display_size(size, cx));
+                                }
+                            });
+                        }
+                    })
+                    .child(media)
+                    .when(spinner, |element| {
+                        element.child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(
+                                    gpui::component::spinner::Spinner::new()
+                                        .with_size(ControlSize::Size(px(16.))),
+                                ),
+                        )
+                    })
+                    .when_some(alert_element, |element, alert| {
+                        element.child(
+                            div()
+                                .absolute()
+                                .bottom(theme.style.space.control_gap)
+                                .left(px(0.))
+                                .right(px(0.))
+                                .flex()
+                                .justify_center()
+                                .px(theme.style.space.panel_padding)
+                                .child(div().w(px(ALERT_WIDTH)).child(alert)),
+                        )
+                    })
+                    .when(rate_unavailable, |element| {
+                        element.child(
+                            div()
+                                .absolute()
+                                .bottom(theme.style.space.control_gap)
+                                .left(px(0.))
+                                .right(px(0.))
+                                .flex()
+                                .justify_center()
+                                .child(
+                                    typography(
+                                        div(),
+                                        TypographyRole::Caption,
+                                        theme.style.default_size,
+                                        cx,
+                                    )
+                                    .text_color(theme.colors.text.secondary)
+                                    .child(rate_notice),
+                                ),
+                        )
+                    }),
+            )
             .child(
                 div()
                     .id(child_id(&self.id, "controls"))
-                    .absolute()
-                    .bottom(px(CONTROLS_INSET))
-                    .left(px(0.))
-                    .right(px(0.))
+                    .flex_shrink_0()
+                    .pt(theme.style.space.control_gap)
+                    .pb(theme.style.space.panel_padding)
                     .flex()
                     .justify_center()
                     .opacity(opacity)

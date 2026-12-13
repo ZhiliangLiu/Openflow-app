@@ -21,8 +21,8 @@ home.composer.start_empty:
   en: 'Enter a prompt or attach a file'
   zh-CN: '输入提示词或添加附件'
 home.composer.try:
-  en: 'Try'
-  zh-CN: '试试'
+  en: 'Try:'
+  zh-CN: '试试：'
 home.composer.attach:
   en: 'Attach files'
   zh-CN: '添加附件'

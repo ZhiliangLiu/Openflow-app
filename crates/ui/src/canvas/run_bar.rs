@@ -716,9 +716,14 @@ impl RunBar {
                     .items_center()
                     .gap(theme.style.space.control_gap)
                     .when_some(entry.price.clone(), |row, price| {
-                        let number = RollingNumber::new("run-bar-entry-price", price)
-                            .size(ComponentSize::Small)
-                            .text_color(theme.colors.text.secondary);
+                        let number = RollingNumber::new(
+                            ElementId::Name(
+                                format!("run-bar-entry-price-{}", entry.node.as_str()).into(),
+                            ),
+                            price,
+                        )
+                        .size(ComponentSize::Small)
+                        .text_color(theme.colors.text.secondary);
                         row.child(match entry.price_amount {
                             Some(amount) => number.value(amount),
                             None => number,

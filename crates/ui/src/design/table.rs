@@ -377,18 +377,18 @@ impl RenderOnce for SimpleTable {
             for (index, column) in columns.iter().enumerate() {
                 let width = column.width;
                 let align = column.align;
-                let role = if column.mono {
-                    TypographyRole::Code
-                } else {
-                    TypographyRole::Body
-                };
+                let mono_family = column
+                    .mono
+                    .then(|| theme.style.typography(TypographyRole::Code, size).family);
                 let content = match cells.next().flatten() {
-                    Some(cell) => styled_text(div(), role, size, cx)
+                    Some(cell) => styled_text(div(), TypographyRole::Body, size, cx)
+                        .when_some(mono_family, |cell, family| cell.font_family(family))
                         .when(index == 0, |cell| cell.font_weight(FontWeight::MEDIUM))
                         .text_color(theme.colors.text.primary)
                         .truncate()
                         .child(cell),
-                    None => styled_text(div(), role, size, cx)
+                    None => styled_text(div(), TypographyRole::Body, size, cx)
+                        .when_some(mono_family, |cell, family| cell.font_family(family))
                         .text_color(theme.colors.text.muted)
                         .truncate()
                         .child(MISSING_CELL),

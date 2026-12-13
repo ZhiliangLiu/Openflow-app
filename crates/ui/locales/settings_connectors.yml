@@ -269,3 +269,19 @@ connectors.approval.approve:
 connectors.approval.deny:
   en: 'Deny'
   zh-CN: '拒绝'
+
+connectors.mcp.headers_json_hint:
+  en: 'Enter a JSON object or one Header=value per line'
+  zh-CN: '输入 JSON 对象，或每行输入一个 Header=值'
+connectors.mcp.error_headers:
+  en: 'Use a JSON object with string values or one Header=value per line.'
+  zh-CN: '请输入值为字符串的 JSON 对象，或每行输入一个 Header=值。'
+connectors.mcp.empty_import:
+  en: 'Paste the MCP JSON before importing.'
+  zh-CN: '请先粘贴要导入的 MCP JSON。'
+connectors.no_changes:
+  en: 'Make a change to enable saving.'
+  zh-CN: '修改后即可保存。'
+connectors.timeout:
+  en: 'Timeout'
+  zh-CN: '超时'

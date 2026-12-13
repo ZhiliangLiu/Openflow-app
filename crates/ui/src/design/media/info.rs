@@ -277,9 +277,43 @@ fn info_rows(item: &MediaItem) -> Vec<InfoRow> {
     rows
 }
 
-fn row_element(row: InfoRow, size: Size, cx: &App) -> DescriptionItem {
-    DescriptionItem::new(label(rust_i18n::t!(row.label), size, cx))
-        .value(value(row.value, size, cx))
+fn row_element(row: InfoRow, id: &ElementId, size: Size, cx: &App) -> DescriptionItem {
+    let item = DescriptionItem::new(label(rust_i18n::t!(row.label), size, cx));
+    if row.label != "media.info.path" {
+        return item.value(value(row.value, size, cx));
+    }
+    let path = SharedString::from(row.value);
+    let tooltip = path.clone();
+    let id = std::sync::Arc::new(id.clone());
+    let copy = IconButton::new(
+        ElementId::NamedChild(id.clone(), "copy-path".into()),
+        concept(Concept::Copy),
+        rust_i18n::t!("workspace.inspector.copy_path").into_owned(),
+    )
+    .with_size(Size::XSmall)
+    .confirming(concept(Concept::Copied))
+    .on_click({
+        let path = path.clone();
+        move |_, _, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(path.to_string()))
+    });
+    item.value(
+        gpui::component::h_flex()
+            .min_w_0()
+            .w_full()
+            .gap(cx.global::<AppTheme>().style.space.control_gap)
+            .child(
+                div()
+                    .id(ElementId::NamedChild(id, "path".into()))
+                    .flex_1()
+                    .min_w_0()
+                    .tooltip(move |window, cx| {
+                        gpui::component::tooltip::Tooltip::new(tooltip.clone()).build(window, cx)
+                    })
+                    .child(value(path, size, cx)),
+            )
+            .child(copy)
+            .into_any_element(),
+    )
 }
 
 #[derive(IntoElement)]
@@ -348,7 +382,7 @@ impl RenderOnce for MediaInfo {
         let size = self.size.unwrap_or(theme.style.default_size);
         let mut rows: Vec<DescriptionItem> = info_rows(&self.entry)
             .into_iter()
-            .map(|row| row_element(row, size, cx))
+            .map(|row| row_element(row, self.entry.id(), size, cx))
             .collect();
         if let Some(provenance) = self.provenance.clone() {
             if let Some(model) = provenance.model.clone() {

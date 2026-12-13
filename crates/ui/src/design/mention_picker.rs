@@ -9,8 +9,8 @@ use gpui_kit::component::{Icon, Selectable as _, Sizable as _, Size};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, ClickEvent, ElementId, InteractiveElement as _, IntoElement,
-    ParentElement as _, RenderOnce, Role, SharedString, StatefulInteractiveElement as _,
-    Styled as _, TestSupportExt as _, Window, div,
+    ParentElement as _, RenderOnce, Role, ScrollHandle, SharedString,
+    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, div,
 };
 use project_model::{
     CompletionItem, CompletionQuery, SelectorLabel, SymbolCategory, Target, resolve,
@@ -712,7 +712,12 @@ impl MentionPicker {
 }
 
 impl RenderOnce for MentionPicker {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let list_id = ElementId::Name(format!("{}-rows", self.id).into());
+        let scroll_state = window.use_keyed_state(list_id.clone(), cx, |_, _| {
+            (ScrollHandle::new(), std::cell::Cell::new(None::<usize>))
+        });
+        let (scroll, previous) = scroll_state.read(cx);
         let theme = cx.global::<AppTheme>();
         let size = theme.style.default_size;
         let muted = theme.colors.text.muted;
@@ -755,13 +760,21 @@ impl RenderOnce for MentionPicker {
                 let group = candidate_group_label(candidate.kind());
                 if last_group.as_deref() != Some(group.as_str()) {
                     rows.push(
-                        typography(div().px_1().pt_1(), TypographyRole::Caption, size, cx)
-                            .text_color(muted)
-                            .child(SharedString::from(group.clone()))
-                            .into_any_element(),
+                        typography(
+                            div().flex_none().pt(theme.style.space.control_gap),
+                            TypographyRole::Caption,
+                            size,
+                            cx,
+                        )
+                        .text_color(muted)
+                        .child(SharedString::from(group.clone()))
+                        .into_any_element(),
                     );
                     last_group = Some(group);
                 }
+            }
+            if index == selected && previous.replace(Some(rows.len())) != Some(rows.len()) {
+                scroll.scroll_to_item(rows.len());
             }
             let on_pick = self.on_pick.clone();
             let badge = candidate_badge(candidate.kind());
@@ -803,12 +816,19 @@ impl RenderOnce for MentionPicker {
                         .child(SharedString::from(text)),
                 )
             });
-            rows.push(match on_pick {
-                Some(handler) => row
-                    .on_click(move |_, window, cx| (handler.as_ref())(index, window, cx))
+            rows.push(
+                div()
+                    .flex_none()
+                    .w_full()
+                    .min_w_0()
+                    .child(match on_pick {
+                        Some(handler) => row
+                            .on_click(move |_, window, cx| (handler.as_ref())(index, window, cx))
+                            .into_any_element(),
+                        None => row.into_any_element(),
+                    })
                     .into_any_element(),
-                None => row.into_any_element(),
-            });
+            );
         }
         v_flex()
             .id(self.id.clone())
@@ -822,16 +842,18 @@ impl RenderOnce for MentionPicker {
             .border_color(theme.colors.border.default)
             .bg(theme.colors.surface.raised)
             .shadow(theme.floating_shadow(Elevation::Popover))
+            .overflow_hidden()
             .cursor_default()
             .role(Role::List)
             .aria_label(t!("doc.mention.title").into_owned())
             .child(
                 h_flex()
                     .id(header_id)
+                    .flex_none()
                     .test_support()
                     .w_full()
                     .min_w_0()
-                    .gap_2()
+                    .gap(theme.style.space.control_gap)
                     .items_center()
                     .child(
                         typography(
@@ -851,19 +873,20 @@ impl RenderOnce for MentionPicker {
                                 SharedString::from(t!("doc.mention.title").into_owned())
                             }),
                         ),
-                    )
-                    .child(
-                        typography(
-                            div().flex_shrink_0().id(hint_id).test_support(),
-                            TypographyRole::Caption,
-                            size,
-                            cx,
-                        )
-                        .text_color(muted)
-                        .child(t!("doc.mention.hint").into_owned()),
                     ),
             )
-            .children(rows)
+            .child(
+                v_flex()
+                    .id(list_id)
+                    .w_full()
+                    .min_h_0()
+                    .min_w_0()
+                    .max_h(window.viewport_size().height * 0.4)
+                    .gap(theme.style.space.control_gap)
+                    .track_scroll(scroll)
+                    .overflow_y_scroll()
+                    .children(rows),
+            )
             .when(!preview.1.is_empty(), |popup| {
                 popup.child(
                     v_flex()
@@ -871,7 +894,7 @@ impl RenderOnce for MentionPicker {
                         .test_support()
                         .w_full()
                         .min_w_0()
-                        .gap_0p5()
+                        .gap(theme.style.space.control_gap * 0.5)
                         .pt(theme.style.space.control_gap)
                         .border_t(theme.style.border.divider_width)
                         .border_color(theme.border_hairline())
@@ -904,6 +927,30 @@ impl RenderOnce for MentionPicker {
                         ),
                 )
             })
+            .child(
+                div()
+                    .flex_none()
+                    .w_full()
+                    .min_w_0()
+                    .pt(theme.style.space.control_gap)
+                    .border_t(theme.style.border.divider_width)
+                    .border_color(theme.border_hairline())
+                    .child(
+                        typography(
+                            div()
+                                .w_full()
+                                .min_w_0()
+                                .whitespace_normal()
+                                .id(hint_id)
+                                .test_support(),
+                            TypographyRole::Caption,
+                            size,
+                            cx,
+                        )
+                        .text_color(muted)
+                        .child(t!("doc.mention.hint").into_owned()),
+                    ),
+            )
     }
 }
 
@@ -1417,7 +1464,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn header_truncates_the_title_before_the_shortcut_hint(cx: &mut TestAppContext) {
+    fn narrow_header_keeps_its_width_above_the_shortcut_footer(cx: &mut TestAppContext) {
         let _locale_guard = crate::i18n::scope_locale(crate::i18n::LocalePreference::ZhCn, None);
         install_theme(cx);
         let state = picker_state(
@@ -1425,15 +1472,19 @@ mod tests {
         );
         let (_, window) = cx.add_window_view(|_, _| PickerHost {
             state,
-            width: px(400.),
+            width: px(220.),
         });
         window.update(|window, cx| window.render_frame(cx));
         let popover = window.update(|window, _| window.find("mention-picker-test").bounds());
         let title = window.update(|window, _| window.find(picker_id("title")).bounds());
         let hint = window.update(|window, _| window.find(picker_id("hint")).bounds());
-        assert_eq!(popover.size.width, px(400.));
+        assert_eq!(popover.size.width, px(220.));
         assert!(title.size.width > Pixels::ZERO);
-        assert!(title.right() <= hint.origin.x);
+        assert!(title.size.height > Pixels::ZERO);
+        assert!(title.bottom() <= hint.origin.y);
+        assert!(hint.size.height > title.size.height);
+        assert!(hint.origin.x >= popover.origin.x);
+        assert!(hint.bottom() <= popover.bottom());
         assert!(hint.right() <= popover.right());
     }
 

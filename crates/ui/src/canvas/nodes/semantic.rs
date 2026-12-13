@@ -10,8 +10,8 @@ use app::{
     SemanticEntityRequest, SemanticSnapshot, SymbolCategory, SymbolId, SymbolRow, Target,
     ViewPatch, WorkspacePath,
 };
-use gpui_kit::assets::IconName;
 use gpui_kit::base::{h_flex, v_flex};
+use gpui_kit::component::Selectable as _;
 use gpui_kit::component::input::{Redo, Undo};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::menu::PopupMenu;
@@ -42,8 +42,8 @@ use crate::design::media::viewer::{ViewerOpenResult, ViewerOrigin, visible_origi
 use crate::design::toast::Toast;
 use crate::design::{
     AppMenu, AppMenuItem, EmptyState, EmptyStateVariant, FloatingToolbar, HoldToConfirmButton,
-    IconButton, RollingNumber, StatusDot, StatusTone, Surface, SurfaceVariant, action_button,
-    typography,
+    IconButton, RollingNumber, StatusDot, StatusTone, Surface, SurfaceVariant, ToolbarSeparator,
+    action_button, typography,
 };
 use crate::plugin_ui;
 use crate::state::{AppState, AppStateEvent, ErrorCenter};
@@ -256,7 +256,8 @@ impl SemanticCardStatus {
             Self::Neutral => StatusTone::Neutral,
             Self::Fresh => StatusTone::Success,
             Self::Stale => StatusTone::Warning,
-            Self::Unverified | Self::Missing | Self::PendingFacts => StatusTone::Info,
+            Self::Missing => StatusTone::Neutral,
+            Self::Unverified | Self::PendingFacts => StatusTone::Info,
             Self::Invalid => StatusTone::Danger,
         }
     }
@@ -1507,6 +1508,7 @@ pub struct SemanticCanvasPanel {
     run_bar_phase: RunBarPhase,
     candidate_strip: Option<Entity<CandidateStrip>>,
     candidate_node: Option<SymbolId>,
+    snap_to_grid: bool,
     focus_handle: FocusHandle,
     thumbnail_cache: Entity<ThumbnailCache>,
     thumbnails: CanvasThumbnails,
@@ -1626,6 +1628,7 @@ impl SemanticCanvasPanel {
             run_bar_phase,
             candidate_strip: None,
             candidate_node: None,
+            snap_to_grid: false,
             focus_handle,
             thumbnail_cache,
             thumbnails: CanvasThumbnails::default(),
@@ -1791,6 +1794,7 @@ impl SemanticCanvasPanel {
             run_bar_phase,
             candidate_strip: None,
             candidate_node: None,
+            snap_to_grid: false,
             focus_handle,
             thumbnail_cache,
             thumbnails: CanvasThumbnails::default(),
@@ -2465,10 +2469,15 @@ impl SemanticCanvasPanel {
         let menu_entity = PopupMenu::build(window, cx, move |menu, window, cx| {
             add_node_menu(panel.clone()).build_in(menu, window, cx)
         });
-        let subscription = cx.subscribe(&menu_entity, |this, _, _: &DismissEvent, cx| {
-            this.menu = None;
-            cx.notify();
-        });
+        let subscription = cx.subscribe_in(
+            &menu_entity,
+            window,
+            |this, _, _: &DismissEvent, window, cx| {
+                this.menu = None;
+                this.focus_handle.focus(window, cx);
+                cx.notify();
+            },
+        );
         menu_entity.read(cx).focus_handle(cx).focus(window, cx);
         self.menu = Some(SemanticOverlayMenu {
             position,
@@ -2610,11 +2619,16 @@ impl SemanticCanvasPanel {
                 .build_in(menu, window, cx)
                 .accessibility_label(t!("canvas.semantic.image_drop.menu"))
         });
-        let subscription = cx.subscribe(&menu_entity, |this, _, _: &DismissEvent, cx| {
-            this.pending_image = None;
-            this.menu = None;
-            cx.notify();
-        });
+        let subscription = cx.subscribe_in(
+            &menu_entity,
+            window,
+            |this, _, _: &DismissEvent, window, cx| {
+                this.pending_image = None;
+                this.menu = None;
+                this.focus_handle.focus(window, cx);
+                cx.notify();
+            },
+        );
         menu_entity.read(cx).focus_handle(cx).focus(window, cx);
         let position = self.screen_position(at);
         self.menu = Some(SemanticOverlayMenu {
@@ -3227,11 +3241,16 @@ impl SemanticCanvasPanel {
         let menu_entity = PopupMenu::build(window, cx, move |menu, window, cx| {
             role_menu(panel.clone(), &options).build_in(menu, window, cx)
         });
-        let subscription = cx.subscribe(&menu_entity, |this, _, _: &DismissEvent, cx| {
-            this.pending_role = None;
-            this.menu = None;
-            cx.notify();
-        });
+        let subscription = cx.subscribe_in(
+            &menu_entity,
+            window,
+            |this, _, _: &DismissEvent, window, cx| {
+                this.pending_role = None;
+                this.menu = None;
+                this.focus_handle.focus(window, cx);
+                cx.notify();
+            },
+        );
         menu_entity.read(cx).focus_handle(cx).focus(window, cx);
         let position = self
             .viewport_center()
@@ -3567,6 +3586,7 @@ impl SemanticCanvasPanel {
         let graph = self.graph.clone();
         let category_panel = panel.clone();
         let mut config = GraphConfig::default();
+        config.snap = self.snap_to_grid.then_some(8.0);
         config.tool = node_graph::GraphTool::Select;
         config.viewport_duration = theme.style.motion.normal;
         config.viewport_easing = theme.style.motion.easing_move;
@@ -3750,20 +3770,8 @@ impl SemanticCanvasPanel {
                                 FloatingToolbar::new("semantic-canvas-zoom")
                                     .child(
                                         IconButton::new(
-                                            "semantic-canvas-fit",
-                                            Icon::new(concept(Concept::Focus)),
-                                            t!("canvas.semantic.fit_view"),
-                                        )
-                                        .on_click(
-                                            move |_, window, _| {
-                                                fit.fit(None, 0.1, window);
-                                            },
-                                        ),
-                                    )
-                                    .child(
-                                        IconButton::new(
                                             "semantic-canvas-zoom-out",
-                                            Icon::new(IconName::ZoomOut),
+                                            Icon::new(concept(Concept::ZoomOut)),
                                             t!("canvas.semantic.zoom_out"),
                                         )
                                         .on_click(
@@ -3790,6 +3798,31 @@ impl SemanticCanvasPanel {
                                     )
                                     .child(
                                         IconButton::new(
+                                            "semantic-canvas-zoom-in",
+                                            Icon::new(concept(Concept::ZoomIn)),
+                                            t!("canvas.semantic.zoom_in"),
+                                        )
+                                        .on_click(
+                                            cx.listener(|this, _, window, _| {
+                                                this.zoom_by(1, window);
+                                            }),
+                                        ),
+                                    )
+                                    .child(ToolbarSeparator::new())
+                                    .child(
+                                        IconButton::new(
+                                            "semantic-canvas-fit",
+                                            Icon::new(concept(Concept::Focus)),
+                                            t!("canvas.semantic.fit_view"),
+                                        )
+                                        .on_click(
+                                            move |_, window, _| {
+                                                fit.fit(None, 0.1, window);
+                                            },
+                                        ),
+                                    )
+                                    .child(
+                                        IconButton::new(
                                             "semantic-canvas-reset",
                                             Icon::new(concept(Concept::Retry)),
                                             t!("canvas.semantic.reset_zoom"),
@@ -3802,13 +3835,15 @@ impl SemanticCanvasPanel {
                                     )
                                     .child(
                                         IconButton::new(
-                                            "semantic-canvas-zoom-in",
-                                            Icon::new(IconName::ZoomIn),
-                                            t!("canvas.semantic.zoom_in"),
+                                            "semantic-canvas-snap",
+                                            Icon::new(concept(Concept::SnapToGrid)),
+                                            t!("canvas.semantic.snap_to_grid"),
                                         )
+                                        .selected(self.snap_to_grid)
                                         .on_click(
-                                            cx.listener(|this, _, window, _| {
-                                                this.zoom_by(1, window);
+                                            cx.listener(|this, _, _, cx| {
+                                                this.snap_to_grid = !this.snap_to_grid;
+                                                cx.notify();
                                             }),
                                         ),
                                     ),
@@ -4347,7 +4382,6 @@ fn semantic_card_element(
         ))
         .w(rems(16.0))
         .min_w_0()
-        .p(theme.style.space.node_padding)
         .drag_over::<SemanticLibraryDrag>(|style, _, _, cx| drop_highlight(style, cx))
         .when(card.generation().is_some(), |card_element| {
             card_element.on_drop(move |value: &SemanticLibraryDrag, _, cx| {

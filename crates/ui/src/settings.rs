@@ -34,8 +34,8 @@ pub fn page_header(
         .child(
             h_flex()
                 .min_w_0()
-                .items_center()
-                .gap_2()
+                .items_baseline()
+                .gap(theme.style.space.control_gap)
                 .child(
                     typography(
                         div(),

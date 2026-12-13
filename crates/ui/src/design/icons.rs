@@ -57,6 +57,11 @@ pub enum Concept {
     Focus,
     AutoArrange,
     SnapToGrid,
+    ZoomIn,
+    ZoomOut,
+    Tasks,
+    Language,
+    Back,
 }
 
 pub fn concept(concept: Concept) -> IconName {
@@ -112,6 +117,11 @@ pub fn concept(concept: Concept) -> IconName {
         Concept::Focus => IconName::Focus,
         Concept::AutoArrange => IconName::LayoutGrid,
         Concept::SnapToGrid => IconName::Magnet,
+        Concept::ZoomIn => IconName::ZoomIn,
+        Concept::ZoomOut => IconName::ZoomOut,
+        Concept::Tasks => IconName::Inbox,
+        Concept::Language => IconName::Languages,
+        Concept::Back => IconName::ChevronLeft,
     }
 }
 
@@ -197,6 +207,11 @@ mod tests {
         assert_eq!(concept(Concept::Focus), IconName::Focus);
         assert_eq!(concept(Concept::AutoArrange), IconName::LayoutGrid);
         assert_eq!(concept(Concept::SnapToGrid), IconName::Magnet);
+        assert_eq!(concept(Concept::ZoomIn), IconName::ZoomIn);
+        assert_eq!(concept(Concept::ZoomOut), IconName::ZoomOut);
+        assert_eq!(concept(Concept::Tasks), IconName::Inbox);
+        assert_eq!(concept(Concept::Language), IconName::Languages);
+        assert_eq!(concept(Concept::Back), IconName::ChevronLeft);
     }
 
     #[test]
@@ -230,6 +245,11 @@ mod tests {
             concept(Concept::LeftPanel),
             concept(Concept::RightPanel),
             concept(Concept::Inspector),
+            concept(Concept::ZoomIn),
+            concept(Concept::ZoomOut),
+            concept(Concept::Tasks),
+            concept(Concept::Language),
+            concept(Concept::Back),
         ] {
             let path = icon.path();
             assert!(

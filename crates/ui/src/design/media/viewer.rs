@@ -5,12 +5,10 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-use app::playback::PixelSize;
 use app::{AppHandle, AssetType};
 use gpui::assets::IconName;
 use gpui::base::{
-    ElementExt as _, FocusTrapElement as _, Root, RootPlugin, VirtualListScrollHandle,
-    h_virtual_list,
+    FocusTrapElement as _, Root, RootPlugin, VirtualListScrollHandle, h_virtual_list,
 };
 use gpui::component::button::{Button, ButtonVariants as _};
 use gpui::component::tooltip::Tooltip;
@@ -27,7 +25,7 @@ use gpui::{
     TestSupportExt as _, WeakFocusHandle, Window, div, img, px,
 };
 use rust_i18n::t;
-use theme::{AppTheme, Elevation, MediaBackdrop, ResolvedMode, TypographyRole};
+use theme::{AppTheme, MediaBackdrop, ResolvedMode, TypographyRole};
 
 use super::audio::AudioPlayer;
 use super::cache::{
@@ -793,52 +791,6 @@ fn frame_bounds(
     )
 }
 
-fn centered_frame_bounds(native: Option<NativeExtent>, center: Bounds<Pixels>) -> Bounds<Pixels> {
-    let size = center.size;
-    let Some(native) = native else {
-        return Bounds::new(
-            Point {
-                x: px(0.),
-                y: px(0.),
-            },
-            size,
-        );
-    };
-    if native.size.width <= 0. || native.size.height <= 0. {
-        return Bounds::new(
-            Point {
-                x: px(0.),
-                y: px(0.),
-            },
-            size,
-        );
-    }
-    let width = size.width.as_f32();
-    let height = size.height.as_f32();
-    let fit = (width / native.size.width).min(height / native.size.height);
-    if !fit.is_finite() || fit <= 0. {
-        return Bounds::new(
-            Point {
-                x: px(0.),
-                y: px(0.),
-            },
-            size,
-        );
-    }
-    let displayed_width = native.size.width * fit;
-    let displayed_height = native.size.height * fit;
-    Bounds::new(
-        Point {
-            x: px((width - displayed_width) / 2.),
-            y: px((height - displayed_height) / 2.),
-        },
-        GeometrySize {
-            width: px(displayed_width),
-            height: px(displayed_height),
-        },
-    )
-}
-
 fn lerp_bounds(from: Bounds<Pixels>, to: Bounds<Pixels>, progress: f32) -> Bounds<Pixels> {
     let progress = progress.clamp(0., 1.);
     let lerp = |start: f32, end: f32| start + (end - start) * progress;
@@ -942,7 +894,7 @@ fn layout_for(
             },
             GeometrySize {
                 width: info_width,
-                height: (viewport.height - top - strip_height).max(px(0.)),
+                height: (viewport.height - top).max(px(0.)),
             },
         )
     });
@@ -1048,7 +1000,6 @@ struct ViewerPlayer {
     item: ElementId,
     revision: u64,
     entity: ViewerPlayerEntity,
-    display_size: Option<PixelSize>,
 }
 
 struct ViewerSession {
@@ -1494,7 +1445,6 @@ impl MediaViewer {
             item: id,
             revision,
             entity,
-            display_size: None,
         });
         cx.notify();
     }
@@ -1510,32 +1460,6 @@ impl MediaViewer {
             ViewerPlayerEntity::Audio(player) => {
                 player.update(cx, |player, cx| player.close(cx));
             }
-        }
-        cx.notify();
-    }
-
-    fn set_player_display_size(
-        &mut self,
-        size: GeometrySize<Pixels>,
-        scale: f32,
-        cx: &mut Context<Self>,
-    ) {
-        let width = (size.width.as_f32() * scale).floor().max(1.);
-        let height = (size.height.as_f32() * scale).floor().max(1.);
-        let (Ok(width), Ok(height)) = (u32::try_from(width as u64), u32::try_from(height as u64))
-        else {
-            return;
-        };
-        let Some(player) = self.player.as_mut() else {
-            return;
-        };
-        let size = PixelSize(width, height);
-        if player.display_size == Some(size) {
-            return;
-        }
-        player.display_size = Some(size);
-        if let ViewerPlayerEntity::Video(video) = &player.entity {
-            video.update(cx, |video, cx| video.set_display_size(Some(size), cx));
         }
         cx.notify();
     }
@@ -1704,7 +1628,13 @@ impl MediaViewer {
         let Some(backdrop) = self.backdrop else {
             return;
         };
-        self.backdrop = Some(next_backdrop(backdrop));
+        let backdrop = next_backdrop(backdrop);
+        self.backdrop = Some(backdrop);
+        if let Some(ViewerPlayerEntity::Video(video)) =
+            self.player.as_ref().map(|player| &player.entity)
+        {
+            video.update(cx, |video, cx| video.set_backdrop(backdrop, cx));
+        }
         self.backdrop_chosen = true;
         cx.notify();
     }
@@ -2902,7 +2832,10 @@ impl Render for MediaViewer {
             },
             frame.size,
         );
-        let backdrop = self.backdrop.unwrap_or(MediaBackdrop::Light);
+        let backdrop = self.backdrop.unwrap_or(match theme.mode {
+            ResolvedMode::Dark => MediaBackdrop::Dark,
+            ResolvedMode::Light => MediaBackdrop::Light,
+        });
         let opened = phase == ViewerPhase::Open;
         let chrome_visible = session.chrome_visible;
         let active = window.is_window_active();
@@ -3457,23 +3390,6 @@ impl Render for MediaViewer {
             });
 
         let player_element = self.player_element();
-        let player_frame = player_element
-            .as_ref()
-            .map(|_| centered_frame_bounds(native, layout.center));
-        let player_viewer = cx.weak_entity();
-
-        let stage_surface = div()
-            .absolute()
-            .left(layout.stage.origin.x)
-            .top(layout.stage.origin.y)
-            .w(layout.stage.size.width)
-            .h(layout.stage.size.height)
-            .rounded(theme.style.radius.panel)
-            .border(theme.style.border.width)
-            .border_color(theme.colors.border.subtle)
-            .bg(theme.colors.surface.panel)
-            .shadow(theme.shadow(Elevation::Panel));
-
         let center_surface = div()
             .id("media-viewer-center")
             .absolute()
@@ -3482,11 +3398,7 @@ impl Render for MediaViewer {
             .w(layout.center.size.width)
             .h(layout.center.size.height)
             .overflow_hidden()
-            .rounded(theme.style.radius.md)
             .bg(theme.media_backdrop(backdrop))
-            .border(theme.style.border.width)
-            .border_color(theme.colors.border.subtle)
-            .shadow(theme.shadow(Elevation::Panel))
             .on_scroll(cx.listener(|this, event, window, cx| {
                 this.on_center_scroll(event, window, cx);
             }))
@@ -3523,6 +3435,7 @@ impl Render for MediaViewer {
                 surface.child(
                     CompareView::new("media-viewer-compare", pair.before, pair.after, state)
                         .mode(session.compare_mode)
+                        .backdrop(backdrop)
                         .when_some(before_presentation.zip(after_presentation), |view, pair| {
                             view.presentations(pair.0, pair.1)
                         }),
@@ -3540,36 +3453,16 @@ impl Render for MediaViewer {
                 });
                 let frame_opacity = frame_opacity * if fading { fade_progress } else { 1. };
                 match player_element {
-                    Some(player) => {
-                        let viewer = player_viewer.clone();
-                        let bounds = player_frame.unwrap_or(layout.center);
-                        surface.child(
-                            div()
-                                .absolute()
-                                .left(bounds.origin.x)
-                                .top(bounds.origin.y)
-                                .w(bounds.size.width)
-                                .h(bounds.size.height)
-                                .opacity(frame_opacity)
-                                .border(theme.style.border.width)
-                                .border_color(theme.colors.border.subtle)
-                                .shadow(theme.shadow(Elevation::Panel))
-                                .on_prepaint(move |bounds, window, cx| {
-                                    let size = bounds.size;
-                                    let scale = window.scale_factor();
-                                    let viewer = viewer.clone();
-                                    window.defer(cx, move |_window, cx| {
-                                        let Some(viewer) = viewer.upgrade() else {
-                                            return;
-                                        };
-                                        viewer.update(cx, |viewer, cx| {
-                                            viewer.set_player_display_size(size, scale, cx);
-                                        });
-                                    });
-                                })
-                                .child(player),
-                        )
-                    }
+                    Some(player) => surface.child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .flex()
+                            .flex_col()
+                            .justify_center()
+                            .opacity(frame_opacity)
+                            .child(player),
+                    ),
                     None => surface.child(
                         div()
                             .absolute()
@@ -3578,35 +3471,22 @@ impl Render for MediaViewer {
                             .w(center_relative.size.width)
                             .h(center_relative.size.height)
                             .opacity(frame_opacity)
-                            .shadow(theme.shadow(Elevation::Panel))
                             .child(
-                                div()
-                                    .relative()
-                                    .size_full()
-                                    .child(
-                                        MediaFrame::new(
-                                            ElementId::NamedChild(
-                                                Arc::new(item.id().clone()),
-                                                "viewer".into(),
-                                            ),
-                                            item.source().clone(),
-                                        )
-                                        .asset_type(item.asset_type())
-                                        .fit(MediaFit::Contain)
-                                        .viewer(true)
-                                        .backdrop(backdrop)
-                                        .when_some(presentation.clone(), |frame, presentation| {
-                                            frame.presentation(presentation.instant())
-                                        })
-                                        .paint_size(Some(center_relative.size)),
-                                    )
-                                    .child(
-                                        div()
-                                            .absolute()
-                                            .inset_0()
-                                            .border(theme.style.border.width)
-                                            .border_color(theme.colors.border.subtle),
+                                MediaFrame::new(
+                                    ElementId::NamedChild(
+                                        Arc::new(item.id().clone()),
+                                        "viewer".into(),
                                     ),
+                                    item.source().clone(),
+                                )
+                                .asset_type(item.asset_type())
+                                .fit(MediaFit::Contain)
+                                .viewer(true)
+                                .backdrop(backdrop)
+                                .when_some(presentation.clone(), |frame, presentation| {
+                                    frame.presentation(presentation.instant())
+                                })
+                                .paint_size(Some(center_relative.size)),
                             ),
                     ),
                 }
@@ -3775,7 +3655,7 @@ impl Render for MediaViewer {
                 .h(info_bounds.size.height)
                 .p(theme.style.space.panel_padding)
                 .bg(theme.colors.surface.panel)
-                .rounded(theme.style.radius.panel)
+                .shadow(theme.shadow(theme::Elevation::Panel))
                 .border_l(theme.style.border.width)
                 .border_color(theme.colors.border.default)
                 .on_mouse_move(cx.listener(|this, _event, window, cx| {
@@ -3861,7 +3741,6 @@ impl Render for MediaViewer {
                     backdrop_opacity
                 },
             ))
-            .child(stage_surface)
             .children(sprite_element)
             .child(top_band)
             .child(center_surface)
@@ -4711,6 +4590,25 @@ mod tests {
             wide.filmstrip.map(|strip| strip.size.height),
             Some(px(FILMSTRIP_HEIGHT))
         );
+    }
+
+    #[test]
+    fn info_docks_beside_the_stage_and_filmstrip() {
+        for (width, height, strip) in [(1280., 800., true), (960., 700., false)] {
+            let viewport = GeometrySize {
+                width: px(width),
+                height: px(height),
+            };
+            let layout = layout_for(viewport, true, strip, px(16.));
+            let info = layout.info.expect("open info panel");
+            assert_eq!(
+                info.origin.x,
+                layout.stage.origin.x + layout.stage.size.width
+            );
+            assert_eq!(info.origin.y, layout.stage.origin.y);
+            assert_eq!(info.origin.x + info.size.width, viewport.width);
+            assert_eq!(info.origin.y + info.size.height, viewport.height);
+        }
     }
 
     #[test]

@@ -18,8 +18,8 @@ use crate::design::icons::{Concept, concept};
 use crate::design::{
     AppDialog, ColumnWidth, DialogActions, DialogSize, DialogVariant, EmptyState,
     EmptyStateVariant, Field, FieldRow, FormActions, FormSection, InlineAlert, SectionHeader,
-    SimpleTable, StatusBadge, StatusTone, Surface, SurfaceVariant, TableColumn, TableRow,
-    action_button, select_style, selection_switch, settings_row, typography,
+    SimpleTable, StatusBadge, StatusTone, Surface, TableColumn, TableRow, action_button,
+    select_style, selection_switch, settings_row, typography,
 };
 use crate::format;
 use crate::i18n::{localize_count, localize_error};
@@ -55,6 +55,32 @@ fn parse_pairs(value: &SharedString) -> Vec<(String, Option<String>)> {
         .collect()
 }
 
+fn parse_headers(value: &SharedString) -> Option<Vec<(String, Option<String>)>> {
+    let text = value.trim();
+    if text.is_empty() {
+        return Some(Vec::new());
+    }
+    if text.starts_with('{') {
+        let headers = serde_json::from_str::<BTreeMap<String, String>>(text).ok()?;
+        if headers.keys().any(|key| key.trim().is_empty()) {
+            return None;
+        }
+        return Some(
+            headers
+                .into_iter()
+                .map(|(key, value)| (key, Some(value)))
+                .collect(),
+        );
+    }
+    text.lines()
+        .filter(|line| !line.trim().is_empty())
+        .all(|line| {
+            line.split_once('=')
+                .is_some_and(|(key, _)| !key.trim().is_empty())
+        })
+        .then(|| parse_pairs(value))
+}
+
 fn transport_label(transport: &str) -> String {
     match transport {
         "stdio" => t!("connectors.mcp.transport_stdio").into_owned(),
@@ -67,6 +93,7 @@ fn transport_label(transport: &str) -> String {
 struct ConnectorFormErrors {
     name: Option<SharedString>,
     connection: Option<SharedString>,
+    headers: Option<SharedString>,
     import: Option<SharedString>,
 }
 
@@ -240,7 +267,7 @@ struct AddConnectorDialog {
     cwd: Entity<InputState>,
     env: Entity<TextareaState>,
     url: Entity<InputState>,
-    headers: Entity<InputState>,
+    headers: Entity<TextareaState>,
     import: Entity<TextareaState>,
     transport: Entity<SelectState<Vec<SettingsChoice<bool>>>>,
     transport_http: bool,
@@ -274,7 +301,8 @@ impl AddConnectorDialog {
                 .placeholder(t!("connectors.mcp.service_url_hint").into_owned())
         });
         let headers = cx.new(|cx| {
-            InputState::new(window, cx).placeholder(t!("connectors.mcp.headers_hint").into_owned())
+            TextareaState::new(window, cx)
+                .placeholder(t!("connectors.mcp.headers_json_hint").into_owned())
         });
         let import = cx.new(|cx| {
             TextareaState::new(window, cx)
@@ -307,8 +335,13 @@ impl AddConnectorDialog {
                 }
             }));
         }
+        subscriptions.push(cx.subscribe(&headers, |this, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                this.refresh_errors(cx);
+            }
+        }));
         subscriptions.push(cx.subscribe(&import, |this, _, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::Change) && this.validated {
+            if matches!(event, InputEvent::Change) {
                 let source = this.import.read(cx).value().to_string();
                 this.errors.import = import_error(source.len());
                 cx.notify();
@@ -332,6 +365,16 @@ impl AddConnectorDialog {
         }
     }
 
+    fn dirty(&self, cx: &App) -> bool {
+        self.transport_http
+            || [&self.name, &self.command, &self.cwd, &self.url]
+                .iter()
+                .any(|input| !input.read(cx).value().is_empty())
+            || [&self.args, &self.env, &self.headers, &self.import]
+                .iter()
+                .any(|input| !input.read(cx).value().is_empty())
+    }
+
     fn refresh_errors(&mut self, cx: &mut Context<Self>) {
         if self.validated {
             self.validate(cx);
@@ -349,6 +392,9 @@ impl AddConnectorDialog {
         self.errors = ConnectorFormErrors {
             name: name_error(&name),
             connection,
+            headers: (self.transport_http
+                && parse_headers(&self.headers.read(cx).value()).is_none())
+            .then(|| t!("connectors.mcp.error_headers").into_owned().into()),
             import,
         };
         cx.notify();
@@ -375,9 +421,13 @@ impl AddConnectorDialog {
         }
         let name = self.name.read(cx).value().trim().to_owned();
         let transport = if self.transport_http {
+            let Some(headers) = parse_headers(&self.headers.read(cx).value()) else {
+                window.focus(&self.headers.read(cx).focus_handle(cx), cx);
+                return false;
+            };
             app::McpTransportInput::streamable_http(
                 self.url.read(cx).value().trim().to_owned(),
-                parse_pairs(&self.headers.read(cx).value()),
+                headers,
             )
         } else {
             let cwd = self.cwd.read(cx).value().trim().to_owned();
@@ -415,7 +465,11 @@ impl AddConnectorDialog {
 
     fn import_json(&mut self, cx: &mut Context<Self>) -> bool {
         let source = self.import.read(cx).value().to_string();
-        self.errors.import = import_error(source.len());
+        self.errors.import = if source.trim().is_empty() {
+            Some(t!("connectors.mcp.empty_import").into_owned().into())
+        } else {
+            import_error(source.len())
+        };
         if self.errors.import.is_some() {
             cx.notify();
             return false;
@@ -436,6 +490,12 @@ impl AddConnectorDialog {
 impl Render for AddConnectorDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let form = cx.entity().downgrade();
+        let style = &cx.global::<AppTheme>().style;
+        let line = style
+            .typography(TypographyRole::Multiline, style.default_size)
+            .line_height
+            * crate::design::text_scale(cx);
+        let height = line * 2. + style.space.control_gap * 2.;
         v_flex()
             .w_full()
             .min_w_0()
@@ -480,15 +540,26 @@ impl Render for AddConnectorDialog {
                                 self.errors.connection.is_some(),
                                 window,
                                 cx,
-                            ),
+                            )
+                            .aria_label(t!("connectors.mcp.service_url").into_owned()),
                             cx,
                         )),
                 )
                 .child(
-                    Field::new(t!("connectors.mcp.request_headers")).child(code_input(
-                        input_field(&self.headers, true, false, window, cx),
-                        cx,
-                    )),
+                    Field::new(t!("connectors.mcp.request_headers"))
+                        .error(self.errors.headers.clone())
+                        .child(code_textarea(
+                            textarea_field(
+                                &self.headers,
+                                true,
+                                self.errors.headers.is_some(),
+                                window,
+                                cx,
+                            )
+                            .aria_label(t!("connectors.mcp.request_headers").into_owned())
+                            .h(height),
+                            cx,
+                        )),
                 )
             })
             .when(!self.transport_http, |form| {
@@ -503,25 +574,31 @@ impl Render for AddConnectorDialog {
                                 self.errors.connection.is_some(),
                                 window,
                                 cx,
-                            ),
+                            )
+                            .aria_label(t!("connectors.mcp.command").into_owned()),
                             cx,
                         )),
                 )
                 .child(
                     Field::new(t!("connectors.mcp.arguments")).child(code_textarea(
-                        textarea_field(&self.args, true, false, window, cx).h(px(68.0)),
+                        textarea_field(&self.args, true, false, window, cx)
+                            .aria_label(t!("connectors.mcp.arguments").into_owned())
+                            .h(height),
                         cx,
                     )),
                 )
                 .child(
                     Field::new(t!("connectors.mcp.working_directory")).child(code_input(
-                        input_field(&self.cwd, true, false, window, cx),
+                        input_field(&self.cwd, true, false, window, cx)
+                            .aria_label(t!("connectors.mcp.working_directory").into_owned()),
                         cx,
                     )),
                 )
                 .child(
                     Field::new(t!("connectors.mcp.environment")).child(code_textarea(
-                        textarea_field(&self.env, true, false, window, cx).h(px(68.0)),
+                        textarea_field(&self.env, true, false, window, cx)
+                            .aria_label(t!("connectors.mcp.environment").into_owned())
+                            .h(height),
                         cx,
                     )),
                 )
@@ -544,7 +621,8 @@ impl Render for AddConnectorDialog {
                             window,
                             cx,
                         )
-                        .h(px(88.0)),
+                        .aria_label(t!("connectors.mcp.import_json").into_owned())
+                        .h(height + line),
                         cx,
                     ))
                     .child(
@@ -826,9 +904,10 @@ impl ConnectorsPage {
     pub(crate) fn open_add_connector(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let page = cx.entity().downgrade();
         let form = cx.new(|cx| AddConnectorDialog::new(page, window, cx));
-        window.open_app_dialog(cx, move |_, _| {
+        window.open_app_dialog(cx, move |_, cx| {
             let confirm = form.clone();
             AppDialog::new("connectors-add")
+                .dirty(form.read(cx).dirty(cx))
                 .variant(DialogVariant::Form)
                 .size(DialogSize::Large)
                 .title(t!("connectors.mcp.add_title"))
@@ -1247,6 +1326,12 @@ impl ConnectorsPage {
             )
             .variant(EmptyStateVariant::Inline)
             .description(t!("connectors.a2a.empty_hint"))
+            .action(
+                action_button("connector-teams-reload", true, cx)
+                    .outline()
+                    .label(t!("shell.action.reload"))
+                    .on_click(cx.listener(|this, _, _, cx| this.reload(cx))),
+            )
             .into_any_element();
         }
         let mut rows = card_rows();
@@ -1428,6 +1513,9 @@ impl Render for ConnectorsPage {
                         .child(
                             FormActions::new().secondary(
                                 action_button("connector-browser-save", browser_changed, cx)
+                                    .when(!browser_changed, |button| {
+                                        button.tooltip(t!("connectors.no_changes").into_owned())
+                                    })
                                     .outline()
                                     .label(t!("doc.action.save"))
                                     .on_click(cx.listener(|this, _, _, cx| {
@@ -1544,8 +1632,8 @@ impl Render for ConnectorsPage {
                             ),
                     )
                 })
-                .child(
-                    Surface::new().variant(SurfaceVariant::Inset).child(
+                .when(search_changed, |card| {
+                    card.child(
                         h_flex()
                             .w_full()
                             .min_w_0()
@@ -1553,7 +1641,6 @@ impl Render for ConnectorsPage {
                             .child(summary_item(
                                 t!("connectors.web_search.provider"),
                                 read_only_value(provider_label(&search.provider), cx),
-                                cx,
                             ))
                             .child(summary_item(
                                 t!("connectors.web_search.max_results"),
@@ -1564,18 +1651,16 @@ impl Render for ConnectorsPage {
                                     ),
                                     cx,
                                 ),
-                                cx,
                             ))
                             .child(summary_item(
-                                t!("connectors.web_search.timeout"),
+                                t!("connectors.timeout"),
                                 read_only_metadata(
                                     format::elapsed(Duration::from_millis(search.timeout_ms)),
                                     cx,
                                 ),
-                                cx,
                             )),
-                    ),
-                )
+                    )
+                })
                 .child(
                     div()
                         .w_full()
@@ -1584,6 +1669,9 @@ impl Render for ConnectorsPage {
                         .child(
                             FormActions::new().secondary(
                                 action_button("connector-search-save", search_changed, cx)
+                                    .when(!search_changed, |button| {
+                                        button.tooltip(t!("connectors.no_changes").into_owned())
+                                    })
                                     .outline()
                                     .label(t!("doc.action.save"))
                                     .on_click(cx.listener(|this, _, _, cx| {
@@ -1672,8 +1760,8 @@ impl Render for ConnectorsPage {
                         cx,
                     )),
                 )
-                .child(
-                    Surface::new().variant(SurfaceVariant::Inset).child(
+                .when(fetch_changed, |card| {
+                    card.child(
                         h_flex()
                             .w_full()
                             .min_w_0()
@@ -1686,23 +1774,20 @@ impl Render for ConnectorsPage {
                                     ),
                                     cx,
                                 ),
-                                cx,
                             ))
                             .child(summary_item(
-                                t!("connectors.web_fetch.timeout"),
+                                t!("connectors.timeout"),
                                 read_only_metadata(
                                     format::elapsed(Duration::from_millis(fetch.timeout_ms)),
                                     cx,
                                 ),
-                                cx,
                             ))
                             .child(summary_item(
                                 t!("connectors.web_fetch.network"),
                                 read_only_value(network_label(&fetch.network), cx),
-                                cx,
                             )),
-                    ),
-                )
+                    )
+                })
                 .child(
                     div()
                         .w_full()
@@ -1711,6 +1796,9 @@ impl Render for ConnectorsPage {
                         .child(
                             FormActions::new().secondary(
                                 action_button("connector-fetch-save", fetch_changed, cx)
+                                    .when(!fetch_changed, |button| {
+                                        button.tooltip(t!("connectors.no_changes").into_owned())
+                                    })
                                     .outline()
                                     .label(t!("doc.action.save"))
                                     .on_click(cx.listener(|this, _, _, cx| {
@@ -1814,18 +1902,11 @@ fn read_only_metadata(value: String, cx: &App) -> Div {
     .child(value)
 }
 
-fn summary_item(label: impl Into<SharedString>, value: Div, cx: &App) -> Div {
-    let theme = cx.global::<AppTheme>();
-    v_flex()
+fn summary_item(label: impl Into<SharedString>, value: Div) -> Div {
+    div()
         .flex_1()
         .min_w_0()
-        .gap_1()
-        .child(
-            typography(div(), TypographyRole::Caption, theme.style.default_size, cx)
-                .text_color(theme.colors.text.muted)
-                .child(label.into()),
-        )
-        .child(value)
+        .child(Field::new(label).child(value.truncate()))
 }
 
 fn provider_label(provider: &str) -> String {
@@ -1863,6 +1944,16 @@ mod tests {
         fetch_dirty, import_error, name_error, search_dirty, url_error,
     };
     use crate::state::AppState;
+
+    #[test]
+    fn request_headers_accept_json_and_legacy_pairs() {
+        let pairs = Some(vec![("X-Client".to_owned(), Some("a=b".to_owned()))]);
+        assert_eq!(super::parse_headers(&r#"{"X-Client":"a=b"}"#.into()), pairs);
+        assert_eq!(super::parse_headers(&"X-Client=a=b".into()), pairs);
+        assert_eq!(super::parse_headers(&" ".into()), Some(Vec::new()));
+        assert!(super::parse_headers(&"{".into()).is_none());
+        assert!(super::parse_headers(&r#"{"X-Client":3}"#.into()).is_none());
+    }
 
     fn search_draft<'a>(
         provider: &'a str,
