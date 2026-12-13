@@ -221,6 +221,7 @@ fn try_build_component(world: &str, wat: &str) -> Result<Vec<u8>, String> {
         &resolve,
         world,
         wit_component::StringEncoding::UTF8,
+        false,
     )
     .map_err(|error| error.to_string())?;
     wit_component::ComponentEncoder::default()

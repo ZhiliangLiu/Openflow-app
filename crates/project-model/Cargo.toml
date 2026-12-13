@@ -33,6 +33,6 @@ uuid.workspace = true
 
 [dev-dependencies]
 insta.workspace = true
-similar = "=2.7.0"
+similar = "=3.3.0"
 toml.workspace = true
 yaml-rust2.workspace = true
