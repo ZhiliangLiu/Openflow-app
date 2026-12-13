@@ -27,7 +27,7 @@ impl AutomationDocument {
         for item in array {
             let record: StoredAutomation = serde_json::from_value(item.clone())
                 .map_err(|_| AgentError::AutomationStoreInvalid)?;
-            if !std::path::Path::new(&record.directory).is_absolute() {
+            if record.directory.trim().is_empty() {
                 return Err(AgentError::AutomationStoreInvalid);
             }
             records.push(record);

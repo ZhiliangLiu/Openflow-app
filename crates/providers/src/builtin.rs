@@ -1201,7 +1201,10 @@ async fn read_body(response: reqwest::Response) -> String {
         .await
         .is_err()
     {
-        logging::debug!(bytes = bytes.len(), "timed out reading provider error body");
+        logging::debug!(
+            bytes = bytes.len(),
+            "providers.timed_out_reading_provider_error_body"
+        );
     }
     String::from_utf8_lossy(&bytes).into_owned()
 }

@@ -855,19 +855,19 @@ async fn build_character_sheet_from_snapshot(
         let target = match project_model::Target::parse(cleaned) {
             Ok(target) => target,
             Err(error) => {
-                logging::warn!(reason = %error.code(), "pose studio character reference skipped");
+                logging::warn!(reason = %error.code(), "app.pose_studio_character_reference_skipped");
                 continue;
             }
         };
         let resolved = match project_model::resolve(snapshot.core(), &target) {
             Ok(resolved) => resolved,
             Err(error) => {
-                logging::warn!(reason = %error.code(), "pose studio character reference skipped");
+                logging::warn!(reason = %error.code(), "app.pose_studio_character_reference_skipped");
                 continue;
             }
         };
         let Some(media) = resolved.media() else {
-            logging::warn!("pose sheet character portrait missing");
+            logging::warn!("app.pose_sheet_character_portrait_missing");
             continue;
         };
         let media_path = WorkspacePath::parse(media.path())?;
@@ -877,7 +877,7 @@ async fn build_character_sheet_from_snapshot(
                 loaded.push((bytes, subject.color_rgb, index + 1));
             }
             Err(workspace::WorkspaceError::NotFound) => {
-                logging::warn!("pose sheet character portrait not found");
+                logging::warn!("app.pose_sheet_character_portrait_not_found");
                 continue;
             }
             Err(error) => return Err(error.into()),

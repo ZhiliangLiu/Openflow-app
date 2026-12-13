@@ -474,7 +474,7 @@ impl Workspace {
                 state = "success",
                 bytes = source_len,
                 duration_ms,
-                "import finished"
+                "workspace.import_finished"
             );
             Ok(ImportedFile {
                 info: file_info(target_path, info),
@@ -536,7 +536,11 @@ impl Workspace {
             let mut removed = 0_u64;
             remove_stale_in(workspace.root().handle(), cutoff, &cancel, &mut removed)?;
             let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-            logging::info!(count = removed, duration_ms, "stale temporaries removed");
+            logging::info!(
+                count = removed,
+                duration_ms,
+                "workspace.stale_temporaries_removed"
+            );
             Ok(removed)
         })
         .await
@@ -582,7 +586,7 @@ fn remove_stale_in(
                 Err(error) => {
                     logging::warn!(
                         "error.code" = %error.code(),
-                        "stale temporary cleanup failed"
+                        "workspace.stale_temporary_cleanup_failed"
                     );
                     continue;
                 }
@@ -597,7 +601,7 @@ fn remove_stale_in(
                 Err(WorkspaceError::NotFound) => {}
                 Err(error) => logging::warn!(
                     "error.code" = %error.code(),
-                    "stale temporary cleanup failed"
+                    "workspace.stale_temporary_cleanup_failed"
                 ),
             }
             continue;
@@ -682,7 +686,7 @@ fn import_file(
         logging::warn!(
             state = "degraded",
             "error.code" = "workspace.io",
-            "import sync failed"
+            "workspace.import_sync_failed"
         );
     }
     Ok(revision)
@@ -900,7 +904,7 @@ fn rollback_target(parent: &DirectoryHandle, leaf: &str, identity: EntryIdentity
         logging::warn!(
             state = "degraded",
             "error.code" = "workspace.io",
-            "rename rollback failed"
+            "workspace.rename_rollback_failed"
         );
     }
 }
@@ -917,7 +921,7 @@ fn cleanup_temp(parent: &DirectoryHandle, temp: &str, identity: EntryIdentity) {
         logging::warn!(
             state = "degraded",
             "error.code" = "workspace.io",
-            "temporary file cleanup failed"
+            "workspace.temporary_file_cleanup_failed"
         );
     }
 }
@@ -931,7 +935,7 @@ fn sync_or_warn(parent: &DirectoryHandle) {
         logging::warn!(
             state = "degraded",
             "error.code" = "workspace.io",
-            "directory sync failed"
+            "workspace.directory_sync_failed"
         );
     }
 }
@@ -942,6 +946,6 @@ fn log_operation(started: &Instant, operation: &'static str) {
         state = "success",
         duration_ms,
         operation,
-        "workspace operation"
+        "workspace.operation"
     );
 }

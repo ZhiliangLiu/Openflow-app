@@ -1,0 +1,7 @@
+---
+source: crates/agent/tests/prompt.rs
+expression: summary
+---
+chars=50000
+prefix=START-aaaaaaaaaa
+suffix=aaaaaaaaaaaaaaaa

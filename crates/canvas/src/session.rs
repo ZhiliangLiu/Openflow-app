@@ -156,7 +156,7 @@ impl CanvasSessionV2 {
         logging::debug!(
             count = change.added().len() + change.removed().len() + change.changed().len(),
             duration_ms = started.elapsed().as_millis() as u64,
-            "canvas view patch applied"
+            "canvas.view_patch_applied"
         );
         Ok(change)
     }

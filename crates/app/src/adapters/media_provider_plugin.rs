@@ -498,8 +498,8 @@ async fn build_media_snapshot(
             Err(error) => {
                 logging::warn!(
                     provider_id = %provider_id,
-                    error.code = %error.code(),
-                    "media test provider registration skipped"
+                    error.code = error.code(),
+                    "app.media_plugin_registration_skipped"
                 );
                 failures.insert(provider_id, AppError::from(error));
             }
@@ -555,8 +555,8 @@ async fn build_media_snapshot(
                     let error = AppError::from(error);
                     logging::warn!(
                         provider_id = %provider_id,
-                        error.code = %error.code(),
-                        "media template provider registration skipped"
+                        error.code = error.code(),
+                        "app.media_template_provider_registration_skipped"
                     );
                     failures.insert(provider_id.clone(), error);
                 }
@@ -585,8 +585,8 @@ async fn build_media_snapshot(
                 let error = AppError::from(error);
                 logging::debug!(
                     provider_id = %provider_id,
-                    error.code = %error.code(),
-                    "media builtin provider registration skipped"
+                    error.code = error.code(),
+                    "app.media_builtin_provider_registration_skipped"
                 );
                 sources.insert(
                     provider_id.clone(),

@@ -165,14 +165,14 @@ impl MediaCoordinator {
             }
             let now = tokio::time::Instant::now();
             if now >= deadline {
-                logging::warn!(project_id, remaining, "media project drain timed out");
+                logging::warn!(project_id, remaining, "app.media_project_drain_timed_out");
                 return;
             }
             if tokio::time::timeout(deadline - now, notified)
                 .await
                 .is_err()
             {
-                logging::warn!(project_id, remaining, "media project drain timed out");
+                logging::warn!(project_id, remaining, "app.media_project_drain_timed_out");
                 return;
             }
         }
@@ -190,14 +190,14 @@ impl MediaCoordinator {
             }
             let now = tokio::time::Instant::now();
             if now >= deadline {
-                logging::warn!(remaining, "media shutdown drain timed out");
+                logging::warn!(remaining, "app.media_shutdown_drain_timed_out");
                 return;
             }
             if tokio::time::timeout(deadline - now, notified)
                 .await
                 .is_err()
             {
-                logging::warn!(remaining, "media shutdown drain timed out");
+                logging::warn!(remaining, "app.media_shutdown_drain_timed_out");
                 return;
             }
         }
@@ -228,7 +228,7 @@ pub(crate) async fn install_semantic_media_ports(
             Ok(backend) => ports = ports.with_semantic_media_facts(backend),
             Err(error) => logging::warn!(
                 error = ?error,
-                "semantic media facts backend unavailable"
+                "app.semantic_media_facts_backend_unavailable"
             ),
         }
     }
@@ -239,7 +239,7 @@ pub(crate) async fn install_semantic_media_ports(
     if let Err(error) = WorkspaceRoot::open_or_create(&staging_root).await {
         logging::warn!(
             error.code = %error.code(),
-            "semantic clip staging root unavailable"
+            "app.semantic_clip_staging_root_unavailable"
         );
         return ports;
     }
@@ -249,7 +249,7 @@ pub(crate) async fn install_semantic_media_ports(
     match materializer {
         Some(materializer) => ports.with_semantic_clip_materializer(Arc::new(materializer)),
         None => {
-            logging::warn!("semantic clip materializer unavailable");
+            logging::warn!("app.semantic_clip_materializer_unavailable");
             ports
         }
     }
@@ -267,7 +267,7 @@ pub(crate) fn resolve_ffmpeg_tools(settings: Option<&Map<String, Value>>) -> Opt
         Some(ffmpeg) => match ffprobe_path(&ffmpeg) {
             Some(ffprobe) => Some(FfmpegTools { ffmpeg, ffprobe }),
             None => {
-                logging::warn!("configured ffprobe is unavailable");
+                logging::warn!("app.configured_ffprobe_is_unavailable");
                 system_ffmpeg_tools()
             }
         },
@@ -851,14 +851,14 @@ pub(crate) async fn recover_semantic_generation_snapshots(
     let directory = match WorkspacePath::parse(SEMANTIC_TASKS_DIRECTORY) {
         Ok(directory) => directory,
         Err(error) => {
-            logging::debug!(reason = ?error, "semantic task recovery path rejected");
+            logging::debug!(reason = ?error, "app.semantic_task_recovery_path_rejected");
             return Vec::new();
         }
     };
     let entries = match workspace.list(&directory).await {
         Ok(entries) => entries,
         Err(error) => {
-            logging::debug!(reason = ?error, "semantic task recovery listing failed");
+            logging::debug!(reason = ?error, "app.semantic_task_recovery_listing_failed");
             return Vec::new();
         }
     };
@@ -870,7 +870,7 @@ pub(crate) async fn recover_semantic_generation_snapshots(
         }
         inspected = inspected.saturating_add(1);
         if inspected > 500 {
-            logging::debug!("semantic task recovery reached the record limit");
+            logging::debug!("app.semantic_task_recovery_reached_the_record_limit");
             break;
         }
         let Some(file_name) = entry.path().as_str().rsplit('/').next() else {
@@ -1018,7 +1018,7 @@ fn validate_semantic_record(
     if record.run_id.is_empty() || record.fingerprint.is_empty() {
         return Err(app_error("app.task_not_resumable"));
     }
-    if record.provider.provider_id.is_empty() || record.provider.adapter_identity.is_empty() {
+    if record.provider.provider_id.is_empty() {
         return Err(app_error("app.task_not_resumable"));
     }
     let mut indices = BTreeSet::new();
@@ -1619,7 +1619,7 @@ impl SemanticTaskStore {
         if let Err(error) = self.trash_ready_candidates(handle, cancel).await {
             logging::warn!(
                 error.code = %error.code(),
-                "semantic candidate trash update failed"
+                "app.semantic_candidate_trash_update_failed"
             );
         }
         let (takes, node) = {
@@ -2480,7 +2480,7 @@ impl AppHandle {
                 {
                     logging::warn!(
                         error.code = %error.code(),
-                        "semantic task terminal record update failed"
+                        "app.semantic_task_terminal_record_update_failed"
                     );
                 }
                 return Err(unknown);
@@ -2604,7 +2604,7 @@ impl AppHandle {
             {
                 logging::warn!(
                     error.code = %error.code(),
-                    "semantic task terminal record update failed"
+                    "app.semantic_task_terminal_record_update_failed"
                 );
             }
             return Err(unknown);
@@ -2621,14 +2621,23 @@ impl AppHandle {
             .await
         {
             Ok(identity) => {
-                let revision_matches = !checkpoint.connection_revision.is_empty()
-                    && checkpoint.connection_revision == identity.connection_revision()
-                    && stored_provider.matches(&identity);
-                let adapter_matches = !checkpoint.adapter_identity.is_empty()
-                    && checkpoint.adapter_identity == identity.adapter_identity();
-                if !revision_matches || !adapter_matches {
+                let provider_matches = stored_provider.provider_id.is_empty()
+                    || stored_provider.provider_id == identity.provider_id();
+                if !provider_matches {
                     Err(app_error("providers.model_unavailable"))
                 } else {
+                    let identity_changed = !checkpoint.adapter_identity.is_empty()
+                        && checkpoint.adapter_identity != identity.adapter_identity();
+                    let revision_changed = !checkpoint.connection_revision.is_empty()
+                        && checkpoint.connection_revision != identity.connection_revision();
+                    if identity_changed || revision_changed {
+                        logging::debug!(
+                            task_id = %task_id,
+                            adapter_identity_changed = identity_changed,
+                            connection_revision_changed = revision_changed,
+                            "app.semantic_media_checkpoint_identity_differs_resuming_saved_state_without_resubmitting"
+                        );
+                    }
                     Ok(identity)
                 }
             }
@@ -2658,12 +2667,12 @@ impl AppHandle {
                 {
                     logging::warn!(
                         error.code = %error.code(),
-                        "semantic task terminal record update failed"
+                        "app.semantic_task_terminal_record_update_failed"
                     );
                 }
                 logging::warn!(
                     error.code = %error.code(),
-                    "semantic media resume refused remote query"
+                    "app.semantic_media_resume_refused_remote_query"
                 );
                 return Err(unknown);
             }
@@ -2989,7 +2998,7 @@ pub(crate) async fn active_semantic_media_inputs(
                 logging::warn!(
                     error.code = %error.code(),
                     task = task_id.as_str(),
-                    "semantic task record skipped"
+                    "app.semantic_task_record_skipped"
                 );
                 continue;
             }
@@ -3362,13 +3371,13 @@ impl AppHandle {
                 }
             }
             if !applied {
-                logging::warn!("semantic freshness update failed");
+                logging::warn!("app.semantic_freshness_update_failed");
             }
         }
         if let Err(error) = self.save_adopted_digest_for_node(request.node()).await {
             logging::warn!(
                 error.code = error.code().as_str(),
-                "adopted digest persistence failed"
+                "app.adopted_digest_persistence_failed"
             );
         }
         Ok(receipt)
@@ -3533,7 +3542,7 @@ impl AppHandle {
                 if let Ok(target) = workspace.prepare_deletion(&temp_path, false).await
                     && workspace.remove(target.confirmed_by_user()).await.is_err()
                 {
-                    logging::debug!("bridge temp cleanup after failed commit skipped");
+                    logging::debug!("app.bridge_temp_cleanup_after_failed_commit_skipped");
                 }
                 return Err(error);
             }
@@ -3541,7 +3550,7 @@ impl AppHandle {
         if let Err(error) = self.save_adopted_digest_for_node(&node).await {
             logging::warn!(
                 error.code = error.code().as_str(),
-                "adopted digest persistence failed"
+                "app.adopted_digest_persistence_failed"
             );
         }
         Ok(receipt)
@@ -3682,7 +3691,7 @@ fn log_semantic_terminal(result: Result<(), AppError>) {
     if let Err(error) = result {
         logging::warn!(
             error.code = %error.code(),
-            "semantic task record update failed"
+            "app.semantic_task_record_update_failed"
         );
     }
 }

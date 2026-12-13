@@ -347,13 +347,13 @@ async fn execute_plugin_http(
             plugin = call.plugin().as_str(),
             status = response.status_code(),
             duration_ms = started.elapsed().as_millis() as u64,
-            "plugin http finished"
+            "app.plugin_http_finished"
         ),
         Err(error) => logging::debug!(
             plugin = call.plugin().as_str(),
             code = error.code().as_str(),
             duration_ms = started.elapsed().as_millis() as u64,
-            "plugin http failed"
+            "app.plugin_http_failed"
         ),
     }
     result

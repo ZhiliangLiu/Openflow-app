@@ -231,7 +231,7 @@ impl AppHandle {
                     document: new_id,
                 });
                 drop(state);
-                logging::info!(document_id = %new_id, encoding = "detected", "document reloaded");
+                logging::info!(document_id = %new_id, encoding = "detected", "app.document_reloaded");
                 Ok(view)
             }
             Some(SaveResolution::SaveCopy(target)) => {
@@ -351,7 +351,7 @@ impl AppHandle {
                     document_id = %slot.id,
                     error.code = "app.conflict",
                     state = "conflict",
-                    "document save failed"
+                    "app.document_save_failed"
                 );
                 Err(app_error("app.conflict"))
             }

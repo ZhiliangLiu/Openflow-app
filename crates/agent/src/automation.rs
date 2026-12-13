@@ -90,8 +90,8 @@ pub(crate) async fn start(inner: Arc<RuntimeInner>) -> Result<(), AgentError> {
             changed = true;
             logging::warn!(
                 task_id = %record.task.id,
-                run_id = %run.id,
-                "agent automation run recovered"
+                agent_run_id = %run.id,
+                "agent.automation_run_recovered"
             );
         }
     }
@@ -120,7 +120,7 @@ pub(crate) async fn start(inner: Arc<RuntimeInner>) -> Result<(), AgentError> {
         wake
     };
     wake.notify_one();
-    logging::info!("agent automation scheduler started");
+    logging::info!("agent.automation_scheduler_started");
     Ok(())
 }
 
@@ -154,7 +154,7 @@ pub(crate) async fn stop(inner: Arc<RuntimeInner>, timeout: Duration) -> Result<
     let result = tokio::time::timeout_at(deadline, async {
         if let Some(handle) = scheduler.as_mut() {
             if handle.await.is_err() {
-                logging::warn!("agent automation scheduler task ended unexpectedly");
+                logging::warn!("agent.automation_scheduler_task_ended_unexpectedly");
             }
             scheduler_completed = true;
         }
@@ -168,8 +168,8 @@ pub(crate) async fn stop(inner: Arc<RuntimeInner>, timeout: Duration) -> Result<
         for (run_id, handle) in handles.iter_mut() {
             if handle.await.is_err() {
                 logging::warn!(
-                    run_id = %run_id,
-                    "agent automation run task ended unexpectedly"
+                    agent_run_id = %run_id,
+                    "agent.automation_run_task_ended_unexpectedly"
                 );
             }
             completed_handles += 1;
@@ -208,10 +208,10 @@ pub(crate) async fn stop(inner: Arc<RuntimeInner>, timeout: Duration) -> Result<
         for run_id in &active {
             cancel_run(&inner, run_id);
         }
-        logging::warn!("agent automation shutdown timed out");
+        logging::warn!("agent.automation_shutdown_timed_out");
         return Err(AgentError::ShutdownTimeout);
     }
-    logging::info!("agent automation scheduler stopped");
+    logging::info!("agent.automation_scheduler_stopped");
     Ok(())
 }
 
@@ -261,9 +261,9 @@ pub(crate) async fn update(
                 {
                     cancel_run(&inner, &run_id);
                     logging::info!(
-                        run_id = %run_id,
+                        agent_run_id = %run_id,
                         task_id = %id,
-                        "agent automation run cancelled"
+                        "agent.automation_run_cancelled"
                     );
                 }
                 if let AutomationCommand::Delete { id, .. } = &command {
@@ -730,7 +730,7 @@ async fn claim_and_start(
             retry_task(&inner, &record.task.id, now + BACKOFF_MAX_MS as i64);
             logging::warn!(
                 task_id = %record.task.id,
-                "agent automation workspace is unavailable"
+                "agent.automation_workspace_is_unavailable"
             );
             return ClaimOutcome::Skipped;
         }
@@ -827,9 +827,9 @@ async fn claim_record(
                     manager.retry_at.remove(&task.id);
                 }
                 logging::info!(
-                    run_id = %run.id,
+                    agent_run_id = %run.id,
                     task_id = %task.id,
-                    "agent automation run claimed"
+                    "agent.automation_run_claimed"
                 );
                 return Ok(Some(ClaimedRun {
                     task,
@@ -1015,9 +1015,9 @@ async fn start_claimed(
             }
             if let Err(error) = run_handle.start() {
                 logging::warn!(
-                    run_id = %run_handle.id(),
+                    agent_run_id = %run_handle.id(),
                     error.code = error.code(),
-                    "agent automation run did not start"
+                    "agent.automation_run_did_not_start"
                 );
             }
             let outcome = run_handle.completion().await;
@@ -1074,7 +1074,7 @@ fn storage_backoff(inner: &RuntimeInner, error: &AgentError, now: i64) {
         };
         manager.backoff_until = now.saturating_add(manager.backoff_ms as i64);
     }
-    logging::warn!(error.code = error.code(), "agent automation storage failed");
+    logging::warn!(error.code = error.code(), "agent.automation_storage_failed");
 }
 
 fn storage_ok(inner: &RuntimeInner) {
@@ -1244,7 +1244,7 @@ async fn finish_run(
             RunOutcome::Failed(error)
             | RunOutcome::Limited(error)
             | RunOutcome::ResultUnknown(error) => logging::info!(
-                run_id = %run_id,
+                agent_run_id = %run_id,
                 task_id = %task_id,
                 duration_ms = inner
                     .dependencies
@@ -1253,10 +1253,10 @@ async fn finish_run(
                     .saturating_sub(started_at),
                 status = outcome_status(&outcome),
                 error.code = error.code(),
-                "agent automation run finished"
+                "agent.automation_run_finished"
             ),
             _ => logging::info!(
-                run_id = %run_id,
+                agent_run_id = %run_id,
                 task_id = %task_id,
                 duration_ms = inner
                     .dependencies
@@ -1264,14 +1264,14 @@ async fn finish_run(
                     .wall_time_ms()
                     .saturating_sub(started_at),
                 status = outcome_status(&outcome),
-                "agent automation run finished"
+                "agent.automation_run_finished"
             ),
         },
         Err(error) => logging::warn!(
-            run_id = %run_id,
+            agent_run_id = %run_id,
             task_id = %task_id,
             error.code = error.code(),
-            "agent automation result was not saved"
+            "agent.automation_result_was_not_saved"
         ),
     }
 }

@@ -156,6 +156,16 @@ impl AutomationStore for WorkspaceAutomationStore {
             let Some(handle) = self.handle.upgrade().map(AppHandle) else {
                 return Ok(None);
             };
+            let current_workspace = {
+                let state = handle.state();
+                state
+                    .project
+                    .as_ref()
+                    .map(|project| format!("project-{}", project.id))
+            };
+            if current_workspace.as_deref() == Some(directory.as_str()) {
+                return Ok(Some(WorkspaceId::parse(&directory)?));
+            }
             let candidate = match WorkspaceRoot::open(Path::new(&directory)).await {
                 Ok(root) => root,
                 Err(_) => return Ok(None),

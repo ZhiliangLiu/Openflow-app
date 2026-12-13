@@ -1,8 +1,9 @@
 mod common;
 
 use app::{
-    CanvasNode, CanvasNodeData, MentionCandidateRef, MentionQuery, MentionScope,
-    NewSemanticProject, NoteContent, Point, ReferenceView, SemanticCanvasEdit, ViewPatch,
+    AutomationCommand, AutomationInput, AutomationSchedule, CanvasNode, CanvasNodeData,
+    MentionCandidateRef, MentionQuery, MentionScope, NewSemanticProject, NoteContent, Point,
+    ProjectLocation, Protocol, ReferenceView, SemanticCanvasEdit, SettingsPatch, ViewPatch,
 };
 use types::CancellationToken;
 
@@ -148,4 +149,95 @@ async fn mention_queries_use_the_semantic_canvas_and_project_sessions() {
         .expect_err("missing session");
     assert_eq!(error.code().as_str(), "app.not_found");
     app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn automations_populate_protocol_on_save_and_backfill_legacy_records_on_load() {
+    let temp = tempfile::tempdir().expect("temp");
+    let (mut app, handle) = common::start_app(&temp).await;
+    let directory = common::empty_project_directory(&temp, "automation-protocol");
+    handle
+        .create_semantic_project(NewSemanticProject::new(directory.clone(), "Automations"))
+        .await
+        .expect("create semantic project");
+
+    let current = handle.settings().await.expect("settings");
+    let providers = serde_json::json!([
+        {
+            "id": "claude",
+            "apiUrl": "https://api.anthropic.com",
+            "protocol": "anthropic-messages",
+            "apiKey": "test-key",
+            "models": [{
+                "id": "claude-sonnet-4",
+                "label": "Claude Sonnet 4",
+                "contextWindow": 200000,
+                "maxOutputTokens": 8192
+            }]
+        }
+    ]);
+    handle
+        .update_settings(
+            current.revision().clone(),
+            SettingsPatch::default().with_path(
+                vec!["settings".to_owned(), "customProviders".to_owned()],
+                providers,
+            ),
+        )
+        .await
+        .expect("update providers");
+
+    let saved = handle
+        .update_automation(AutomationCommand::Save {
+            id: None,
+            revision: None,
+            input: AutomationInput {
+                name: "Nightly review".to_owned(),
+                prompt: "Check continuity".to_owned(),
+                schedule: AutomationSchedule::Interval {
+                    every_seconds: 3600,
+                },
+                session_file: None,
+                provider_id: "claude".to_owned(),
+                model_id: "claude-sonnet-4".to_owned(),
+                thinking_level: None,
+                protocol: None,
+            },
+        })
+        .await
+        .expect("save automation");
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].input.protocol, Some(Protocol::AnthropicMessages));
+
+    let store_path = temp.path().join("data/agentAutomations.json");
+    let raw: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&store_path).expect("read automations"))
+            .expect("parse automations");
+    assert_eq!(raw[0]["task"]["protocol"], "anthropic-messages");
+
+    app.shutdown().await.expect("shutdown");
+
+    let mut legacy = raw;
+    legacy[0]["task"]
+        .as_object_mut()
+        .expect("task object")
+        .remove("protocol");
+    std::fs::write(
+        &store_path,
+        serde_json::to_vec(&legacy).expect("serialize legacy"),
+    )
+    .expect("write legacy");
+
+    let (mut restarted, restarted_handle) = common::start_app(&temp).await;
+    restarted_handle
+        .open_project(ProjectLocation::new(directory))
+        .await
+        .expect("reopen project");
+    let loaded = restarted_handle
+        .automations()
+        .await
+        .expect("load automations");
+    assert_eq!(loaded.len(), 1);
+    assert_eq!(loaded[0].input.protocol, Some(Protocol::AnthropicMessages));
+    restarted.shutdown().await.expect("shutdown restarted");
 }

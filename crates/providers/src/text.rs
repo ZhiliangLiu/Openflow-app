@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -48,7 +48,7 @@ pub(crate) async fn stream(
     let mut files = deepseek_endpoint(&client.config, client.allow_loopback_deepseek)
         .map(|endpoint| DeepSeekFiles::new(client.config.protocol, endpoint));
     if files.is_some() {
-        logging::debug!(provider_id = %client.config.id, "deepseek file upload adapter active");
+        logging::debug!(provider_id = %client.config.id, "providers.deepseek_file_upload_adapter_active");
         offload_videos(&mut request);
     }
     let max_request_bytes = client
@@ -88,7 +88,7 @@ pub(crate) async fn stream(
             provider_id = %client.config.id,
             model = %request.model,
             protocol = client.config.protocol.as_str(),
-            "text request started"
+            "providers.text_request_started"
         );
         let url = request_url(&client.config, Endpoint::Messages);
         let mut headers = build_headers(
@@ -130,7 +130,7 @@ pub(crate) async fn stream(
                     logging::debug!(
                         provider_id = %client.config.id,
                         stale = stale.len(),
-                        "retrying text request after stale file references"
+                        "providers.retrying_text_request_after_stale_file_references"
                     );
                     files.invalidate(client, &stale).await;
                     continue;
@@ -991,14 +991,22 @@ fn anthropic_messages(
                         failed,
                     } = block
                     {
-                        let mut parts = vec![json!({ "type": "text", "text": text })];
-                        for image in images {
-                            parts.push(anthropic_image(image, config, files)?);
-                        }
+                        let result_content = if images.is_empty() {
+                            Value::String(text.clone())
+                        } else {
+                            let mut parts = Vec::new();
+                            if !text.is_empty() {
+                                parts.push(json!({ "type": "text", "text": text }));
+                            }
+                            for image in images {
+                                parts.push(anthropic_image(image, config, files)?);
+                            }
+                            Value::Array(parts)
+                        };
                         content.push(json!({
                             "type": "tool_result",
                             "tool_use_id": id,
-                            "content": parts,
+                            "content": result_content,
                             "is_error": failed,
                         }));
                     }
@@ -1021,7 +1029,16 @@ fn anthropic_content(
     let mut content = Vec::new();
     for block in blocks {
         match block {
-            MessageBlock::Text(text) => content.push(json!({ "type": "text", "text": text })),
+            MessageBlock::Text(text) => {
+                let empty = if assistant {
+                    text.trim().is_empty()
+                } else {
+                    text.is_empty()
+                };
+                if !empty {
+                    content.push(json!({ "type": "text", "text": text }));
+                }
+            }
             MessageBlock::Image { input } => {
                 content.push(anthropic_image(input, config, files)?);
             }
@@ -1034,17 +1051,32 @@ fn anthropic_content(
                     && replay.provider_id == config.id
                     && replay.protocol == config.protocol
                 {
-                    let signature = replay
-                        .data
-                        .get("signature")
-                        .and_then(Value::as_str)
-                        .unwrap_or("");
-                    if !signature.is_empty() {
-                        content.push(json!({
-                            "type": "thinking",
-                            "thinking": text,
-                            "signature": signature,
-                        }));
+                    if replay.data.get("type").and_then(Value::as_str) == Some("redacted_thinking")
+                    {
+                        if let Some(data) = replay
+                            .data
+                            .get("data")
+                            .and_then(Value::as_str)
+                            .filter(|data| !data.is_empty())
+                        {
+                            content.push(json!({
+                                "type": "redacted_thinking",
+                                "data": data,
+                            }));
+                        }
+                    } else {
+                        let signature = replay
+                            .data
+                            .get("signature")
+                            .and_then(Value::as_str)
+                            .unwrap_or("");
+                        if !signature.is_empty() {
+                            content.push(json!({
+                                "type": "thinking",
+                                "thinking": text,
+                                "signature": signature,
+                            }));
+                        }
                     }
                 }
             }
@@ -1331,7 +1363,7 @@ impl DeepSeekFiles {
             && let Some(cached) = cache.get(&cache_key).await
             && reusable(&cached)
         {
-            logging::debug!(provider_id = %client.config.id, "file upload cache hit");
+            logging::debug!(provider_id = %client.config.id, "providers.file_upload_cache_hit");
             self.ids.insert(digest, cached.file_id);
             return Ok(());
         }
@@ -1368,7 +1400,7 @@ impl DeepSeekFiles {
         logging::debug!(
             provider_id = %client.config.id,
             invalidated = stale.len(),
-            "stale file references removed"
+            "providers.stale_file_references_removed"
         );
     }
 
@@ -1397,7 +1429,7 @@ impl DeepSeekFiles {
             )
             .part("file", part);
         let headers = upload_headers(client)?;
-        logging::debug!(provider_id = %client.config.id, bytes = bytes.len(), "file upload started");
+        logging::debug!(provider_id = %client.config.id, bytes = bytes.len(), "providers.file_upload_started");
         let response = tokio::select! {
             _ = cancel.cancelled() => return Err(ProviderError::Cancelled),
             response = client.http.post(&self.endpoint).headers(headers).multipart(form).send() => {
@@ -1464,7 +1496,7 @@ impl DeepSeekFiles {
         logging::debug!(
             provider_id = %client.config.id,
             bytes = bytes.len(),
-            "file upload finished"
+            "providers.file_upload_finished"
         );
         Ok(UploadedFile {
             file_id,
@@ -2020,9 +2052,17 @@ fn chat_stream(
                     }
                 if let Some(tool_calls) = delta.get("tool_calls").and_then(Value::as_array) {
                     for call in tool_calls {
-                        let index = call.get("index").and_then(Value::as_u64).unwrap_or(0);
-                        let entry = state.tools.entry(index).or_default();
-                        if let Some(id) = call.get("id").and_then(Value::as_str).filter(|id| !id.is_empty()) {
+                        let index = call.get("index").and_then(Value::as_u64);
+                        let incoming_id = call
+                            .get("id")
+                            .and_then(Value::as_str)
+                            .filter(|id| !id.is_empty());
+                        let slot = state.resolve_tool_slot(index, incoming_id)?;
+                        let Some(entry) = state.tools.get_mut(slot) else {
+                            Err(ProviderError::bad_response("tool call slot is missing"))?;
+                            continue;
+                        };
+                        if let Some(id) = incoming_id {
                             entry.call_id = id.to_owned();
                         }
                         if let Some(name) = call.get("function").and_then(|function| function.get("name")).and_then(Value::as_str).filter(|name| !name.is_empty()) {
@@ -2059,7 +2099,7 @@ fn chat_stream(
                 message: "stream ended before a finish reason".to_owned(),
             })?;
         }
-        for (_, tool) in state.tools {
+        for tool in state.tools {
             if !tool.started {
                 Err(ProviderError::bad_response("tool call did not include an id and name"))?;
             }
@@ -2070,7 +2110,7 @@ fn chat_stream(
                 arguments,
             };
         }
-        logging::debug!(provider_id = %provider_id, "text stream finished");
+        logging::debug!(provider_id = %provider_id, "providers.text_stream_finished");
         yield TextEvent::Usage(state.usage);
         yield TextEvent::Finished { reason: state.finish.unwrap_or(FinishReason::Stop) };
     })
@@ -2078,9 +2118,63 @@ fn chat_stream(
 
 #[derive(Default)]
 struct ChatState {
-    tools: BTreeMap<u64, ChatTool>,
+    by_index: BTreeMap<u64, usize>,
+    by_id: HashMap<String, usize>,
+    tools: Vec<ChatTool>,
+    last_tool: Option<usize>,
     usage: TokenUsage,
     finish: Option<FinishReason>,
+}
+
+impl ChatState {
+    fn resolve_tool_slot(
+        &mut self,
+        index: Option<u64>,
+        incoming_id: Option<&str>,
+    ) -> Result<usize, ProviderError> {
+        let slot = if let Some(index) = index {
+            if let Some(&existing) = self.by_index.get(&index) {
+                if let Some(id) = incoming_id {
+                    let current = self.tools.get(existing).map(|tool| tool.call_id.as_str());
+                    if current.is_some_and(|call_id| !call_id.is_empty() && call_id != id) {
+                        return Err(ProviderError::bad_response(
+                            "tool call index received a conflicting call id",
+                        ));
+                    }
+                }
+                existing
+            } else if let Some(id) = incoming_id
+                && let Some(&existing) = self.by_id.get(id)
+            {
+                self.by_index.insert(index, existing);
+                existing
+            } else {
+                let slot = self.tools.len();
+                self.tools.push(ChatTool::default());
+                self.by_index.insert(index, slot);
+                slot
+            }
+        } else if let Some(id) = incoming_id {
+            if let Some(&existing) = self.by_id.get(id) {
+                existing
+            } else {
+                let slot = self.tools.len();
+                self.tools.push(ChatTool::default());
+                slot
+            }
+        } else if let Some(last) = self.last_tool {
+            last
+        } else {
+            return Err(ProviderError::bad_response(
+                "tool call delta arrived without an index, id, or active tool call",
+            ));
+        };
+        if let Some(id) = incoming_id {
+            self.by_id.insert(id.to_owned(), slot);
+        }
+        self.last_tool = Some(slot);
+        Ok(slot)
+    }
 }
 
 #[derive(Default)]
@@ -2241,7 +2335,7 @@ fn responses_stream(
         if !state.tools.is_empty() {
             Err(ProviderError::bad_response("stream completed with unfinished tool calls"))?;
         }
-        logging::debug!(provider_id = %provider_id, "text stream finished");
+        logging::debug!(provider_id = %provider_id, "providers.text_stream_finished");
         yield TextEvent::Usage(state.usage);
         yield TextEvent::Finished { reason: state.finish.unwrap_or(FinishReason::Stop) };
     })
@@ -2304,6 +2398,17 @@ fn anthropic_stream(
                                 id: format!("thinking-{index}"),
                                 text: String::new(),
                                 signature: String::new(),
+                            });
+                        }
+                        "redacted_thinking" => {
+                            let redacted = block
+                                .get("data")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_owned();
+                            state.blocks.insert(index, AnthropicBlock::RedactedThinking {
+                                id: format!("thinking-{index}"),
+                                data: redacted,
                             });
                         }
                         "tool_use" => {
@@ -2372,6 +2477,17 @@ fn anthropic_stream(
                                     };
                                 }
                             }
+                            AnthropicBlock::RedactedThinking { id, data } => {
+                                if !data.is_empty() {
+                                    yield TextEvent::ReasoningReplay {
+                                        block_id: id,
+                                        data: ReasoningReplay::new(&provider_id, Protocol::AnthropicMessages, json!({
+                                            "type": "redacted_thinking",
+                                            "data": data,
+                                        })),
+                                    };
+                                }
+                            }
                             AnthropicBlock::Tool { id, arguments } => {
                                 let arguments = parse_tool_arguments(&arguments, &secret)?;
                                 yield TextEvent::ToolCallFinished {
@@ -2407,7 +2523,7 @@ fn anthropic_stream(
         if !state.blocks.is_empty() {
             Err(ProviderError::bad_response("stream ended with unfinished content blocks"))?;
         }
-        logging::debug!(provider_id = %provider_id, "text stream finished");
+        logging::debug!(provider_id = %provider_id, "providers.text_stream_finished");
         yield TextEvent::Usage(state.usage);
         yield TextEvent::Finished { reason: state.finish.unwrap_or(FinishReason::Stop) };
     })
@@ -2428,6 +2544,10 @@ enum AnthropicBlock {
         id: String,
         text: String,
         signature: String,
+    },
+    RedactedThinking {
+        id: String,
+        data: String,
     },
     Tool {
         id: String,
@@ -2711,7 +2831,10 @@ async fn read_error_body(response: reqwest::Response) -> String {
         .await
         .is_err()
     {
-        logging::debug!(bytes = bytes.len(), "timed out reading provider error body");
+        logging::debug!(
+            bytes = bytes.len(),
+            "providers.timed_out_reading_provider_error_body"
+        );
     }
     String::from_utf8_lossy(&bytes).into_owned()
 }
@@ -2848,7 +2971,7 @@ pub(crate) async fn list_models(
     cancel: CancellationToken,
 ) -> Result<Vec<DiscoveredModel>, ProviderError> {
     let deadline = crate::readonly::DEFAULT_MODELS_DEADLINE;
-    logging::debug!(provider_id = %client.config.id, "model list request started");
+    logging::debug!(provider_id = %client.config.id, "providers.model_list_request_started");
     let models = tokio::select! {
         _ = cancel.cancelled() => return Err(ProviderError::Cancelled),
         result = tokio::time::timeout(
@@ -2862,7 +2985,7 @@ pub(crate) async fn list_models(
             })??
         }
     };
-    logging::debug!(provider_id = %client.config.id, models = models.len(), "model list finished");
+    logging::debug!(provider_id = %client.config.id, models = models.len(), "providers.model_list_finished");
     Ok(models)
 }
 

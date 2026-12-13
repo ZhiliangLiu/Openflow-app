@@ -562,7 +562,10 @@ impl UndoStack {
             return;
         }
         if self.sealed.contains(turn) {
-            logging::warn!(count = files.len() as u64, "agent turn history is sealed");
+            logging::warn!(
+                count = files.len() as u64,
+                "app.agent_turn_history_is_sealed"
+            );
             return;
         }
         let size = files.iter().map(file_byte_size).sum::<usize>();
@@ -583,7 +586,7 @@ impl UndoStack {
                 self.sealed.insert(oldest);
                 logging::debug!(
                     bytes = u64::try_from(removed.bytes).unwrap_or(u64::MAX),
-                    "pending agent turn history exceeded the memory budget"
+                    "app.pending_agent_turn_history_exceeded_the_memory_budget"
                 );
             }
         }
@@ -605,7 +608,7 @@ impl UndoStack {
             segments: pending.segments,
         };
         if step.byte_size() > MAXIMUM_UNDO_BYTES {
-            logging::debug!("agent turn history exceeded the memory budget");
+            logging::debug!("app.agent_turn_history_exceeded_the_memory_budget");
             return false;
         }
         self.redo_bytes = 0;
@@ -619,7 +622,7 @@ impl UndoStack {
         if size > MAXIMUM_UNDO_BYTES {
             logging::debug!(
                 bytes = u64::try_from(size).unwrap_or(u64::MAX),
-                "undo step exceeds the memory budget"
+                "app.undo_step_exceeds_the_memory_budget"
             );
             return;
         }
@@ -2826,7 +2829,7 @@ impl AppHandle {
                     Err(error) => {
                         logging::debug!(
                             error.code = %error.code(),
-                            "file revision refresh skipped"
+                            "app.file_revision_refresh_skipped"
                         );
                         semantic.forget_file_revision(&file.path);
                     }
@@ -2997,7 +3000,7 @@ impl AppHandle {
         {
             logging::warn!(
                 error.code = %error.code(),
-                "project registration name refresh failed"
+                "app.project_registration_name_refresh_failed"
             );
         }
     }

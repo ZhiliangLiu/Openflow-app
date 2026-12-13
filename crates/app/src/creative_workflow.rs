@@ -731,7 +731,7 @@ impl AppHandle {
                     logging::warn!(
                         state = "degraded",
                         reason = ?release_error,
-                        "cascade rerun budget reservation release failed"
+                        "app.cascade_rerun_budget_reservation_release_failed"
                     );
                 }
                 return Err(error);
@@ -955,7 +955,7 @@ impl AppHandle {
                         logging::warn!(
                             state = "degraded",
                             reason = ?release_error,
-                            "matrix shoot budget reservation release failed"
+                            "app.matrix_shoot_budget_reservation_release_failed"
                         );
                     }
                     return Ok(matrix_dispatch_without_generation(
@@ -1272,7 +1272,7 @@ async fn discard_preview_temp(workspace: &Workspace, relative: &str) {
     let Ok(path) = WorkspacePath::parse(relative) else {
         logging::warn!(
             state = "degraded",
-            "rough cut preview temporary path is invalid"
+            "app.rough_cut_preview_temporary_path_is_invalid"
         );
         return;
     };
@@ -1282,7 +1282,7 @@ async fn discard_preview_temp(workspace: &Workspace, relative: &str) {
                 logging::warn!(
                     state = "degraded",
                     reason = ?error,
-                    "rough cut preview temporary cleanup failed"
+                    "app.rough_cut_preview_temporary_cleanup_failed"
                 );
             }
         }
@@ -1291,7 +1291,7 @@ async fn discard_preview_temp(workspace: &Workspace, relative: &str) {
             logging::warn!(
                 state = "degraded",
                 reason = ?error,
-                "rough cut preview temporary inspection failed"
+                "app.rough_cut_preview_temporary_inspection_failed"
             );
         }
     }

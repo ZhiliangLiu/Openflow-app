@@ -4,6 +4,7 @@ use gpui_kit::Corners;
 use gpui_kit::FillOptions;
 use gpui_kit::FillRule;
 use gpui_kit::Hsla;
+use gpui_kit::Path;
 use gpui_kit::PathBuilder;
 use gpui_kit::PathStyle;
 use gpui_kit::Pixels;
@@ -46,6 +47,7 @@ pub(crate) const NODE_STRIP_HEIGHT_PX: f32 = 2.0;
 pub(crate) const SELECTION_OUTLINE_PX: f32 = 2.0;
 pub(crate) const MARQUEE_OUTLINE_PX: f32 = 1.0;
 pub(crate) const GUIDE_WIDTH_PX: f32 = 1.0;
+pub(crate) const SIMPLIFY_BEZIER_MAX_ZOOM: f32 = 0.25;
 
 pub(crate) fn grid_spacing(grid_size: f32, zoom: f32) -> f32 {
     if !grid_size.is_finite() || grid_size <= 0.0 {
@@ -173,8 +175,29 @@ pub(crate) fn paint_edge(
         origin,
         width,
         color,
+        viewport.zoom < SIMPLIFY_BEZIER_MAX_ZOOM,
         window,
     )
+}
+
+pub(crate) fn build_edge_batch<'a>(
+    geometries: impl IntoIterator<Item = &'a EdgeGeometry>,
+    viewport: Viewport,
+    origin: PixelPoint,
+    width: Pixels,
+    simplify_beziers: bool,
+) -> Result<Option<Path>, ()> {
+    let mut geometries = geometries.into_iter().peekable();
+    if geometries.peek().is_none() {
+        return Ok(None);
+    }
+    let mut builder = PathBuilder::stroke(width);
+    if !geometries
+        .all(|geometry| append_edge(&mut builder, geometry, viewport, origin, simplify_beziers))
+    {
+        return Err(());
+    }
+    builder.build().map(Some).map_err(|_| ())
 }
 
 pub(crate) fn paint_edge_batch<'a>(
@@ -183,22 +206,16 @@ pub(crate) fn paint_edge_batch<'a>(
     origin: PixelPoint,
     width: Pixels,
     color: Hsla,
+    simplify_beziers: bool,
     window: &mut Window,
 ) -> bool {
-    let mut geometries = geometries.into_iter().peekable();
-    if geometries.peek().is_none() {
-        return true;
-    }
-    let mut builder = PathBuilder::stroke(width);
-    if !geometries.all(|geometry| append_edge(&mut builder, geometry, viewport, origin)) {
-        return false;
-    }
-    match builder.build() {
-        Ok(path) => {
+    match build_edge_batch(geometries, viewport, origin, width, simplify_beziers) {
+        Ok(Some(path)) => {
             window.paint_path(path, color);
             true
         }
-        Err(_) => false,
+        Ok(None) => true,
+        Err(()) => false,
     }
 }
 
@@ -207,12 +224,23 @@ fn append_edge(
     geometry: &EdgeGeometry,
     viewport: Viewport,
     origin: PixelPoint,
+    simplify_beziers: bool,
 ) -> bool {
     let Some(first) = geometry.samples.first() else {
         return false;
     };
     builder.move_to(screen_point(*first, viewport, origin));
     match geometry.style {
+        EdgeStyle::Bezier if simplify_beziers => {
+            let mut index = 1;
+            while geometry.points.len() >= index + 3 {
+                let Some(end) = geometry.points.get(index + 2) else {
+                    return false;
+                };
+                builder.line_to(screen_point(*end, viewport, origin));
+                index += 3;
+            }
+        }
         EdgeStyle::Bezier => {
             let mut index = 1;
             while geometry.points.len() >= index + 3 {
@@ -379,6 +407,7 @@ pub(crate) fn paint_edge_glow(
         origin,
         px(RUN_GLOW_WIDTH_PX),
         color,
+        viewport.zoom < SIMPLIFY_BEZIER_MAX_ZOOM,
         window,
     )
 }
@@ -804,12 +833,25 @@ mod tests {
         let mut builder = PathBuilder::stroke(px(1.0));
         let viewport = Viewport::default();
         let origin = PixelPoint::default();
-        assert!(append_edge(&mut builder, &bezier, viewport, origin));
-        assert!(append_edge(&mut builder, &polyline, viewport, origin));
+        assert!(append_edge(&mut builder, &bezier, viewport, origin, false));
+        assert!(append_edge(&mut builder, &bezier, viewport, origin, true));
+        assert!(append_edge(
+            &mut builder,
+            &polyline,
+            viewport,
+            origin,
+            false
+        ));
         assert!(builder.build().is_ok());
         polyline.samples.clear();
         let mut builder = PathBuilder::stroke(px(1.0));
-        assert!(!append_edge(&mut builder, &polyline, viewport, origin));
+        assert!(!append_edge(
+            &mut builder,
+            &polyline,
+            viewport,
+            origin,
+            false
+        ));
     }
 
     #[test]

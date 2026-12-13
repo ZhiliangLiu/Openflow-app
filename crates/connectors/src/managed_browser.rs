@@ -751,7 +751,7 @@ fn discard_staged_file(staging_dir: &Path, guid: &str) {
         return;
     }
     if std::fs::remove_file(staging_dir.join(guid)).is_err() {
-        logging::debug!("failed to discard an unattributed browser download");
+        logging::debug!("connectors.failed_to_discard_an_unattributed_browser_download");
     }
 }
 
@@ -911,7 +911,7 @@ impl ManagedEgressProxy {
                                 ) => {
                                     if result.is_err() {
                                         logging::debug!(
-                                            "managed browser egress proxy rejected connection"
+                                            "connectors.managed_browser_egress_proxy_rejected_connection"
                                         );
                                     }
                                 }
@@ -941,7 +941,7 @@ impl ManagedEgressProxy {
         if let Some(task) = self.task.take() {
             task.abort();
             if task.await.is_err() {
-                logging::debug!("managed browser egress proxy task stopped");
+                logging::debug!("connectors.managed_browser_egress_proxy_task_stopped");
             }
         }
     }
@@ -1079,7 +1079,7 @@ async fn handle_proxy_connection(
 async fn write_proxy_error(stream: &mut TcpStream, status: &str) {
     let response = format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
     if stream.write_all(response.as_bytes()).await.is_err() {
-        logging::debug!("failed to write egress proxy error response");
+        logging::debug!("connectors.failed_to_write_egress_proxy_error_response");
     }
 }
 
@@ -1198,7 +1198,7 @@ impl ManagedBrowserSession {
         let proxy = ManagedEgressProxy::start(config.origin_policy.clone()).await?;
         let port_file = free_port_file_path(&config.profile_dir);
         if port_file.exists() && std::fs::remove_file(&port_file).is_err() {
-            logging::debug!("could not clear previous DevToolsActivePort before launch");
+            logging::debug!("connectors.could_not_clear_previous_devtoolsactiveport_before_launch");
         }
 
         let proxy_arg = format!("--proxy-server={}", proxy.proxy_url());
@@ -1270,7 +1270,7 @@ impl ManagedBrowserSession {
                     .send(ManagedBrowserEvent::BrowserClosed)
                     .is_err()
                 {
-                    logging::debug!("no managed browser event listeners");
+                    logging::debug!("connectors.no_managed_browser_event_listeners");
                 }
             }
         });
@@ -1349,7 +1349,7 @@ impl ManagedBrowserSession {
                                 .send(ManagedBrowserEvent::DownloadCompleted(record))
                                 .is_err()
                         {
-                            logging::debug!("no managed browser download listeners");
+                            logging::debug!("connectors.no_managed_browser_download_listeners");
                         }
                     }
                     DownloadProgressState::Canceled => {
@@ -1426,7 +1426,7 @@ impl ManagedBrowserSession {
                 .is_ok_and(|result| result.is_ok());
         if !dom_enabled {
             if page.close().await.is_err() {
-                logging::debug!("failed to close a partially enabled managed tab");
+                logging::debug!("connectors.failed_to_close_a_partially_enabled_managed_tab");
             }
             return Err(ConnectorError::new(
                 ConnectorErrorCode::BrowserNavigationFailed,
@@ -1445,7 +1445,9 @@ impl ManagedBrowserSession {
             if tabs.len() >= MAX_TABS_PER_SESSION {
                 drop(tabs);
                 if page.close().await.is_err() {
-                    logging::debug!("failed to close a managed tab over the session limit");
+                    logging::debug!(
+                        "connectors.failed_to_close_a_managed_tab_over_the_session_limit"
+                    );
                 }
                 return Err(ConnectorError::new(ConnectorErrorCode::TooLarge));
             }
@@ -1788,7 +1790,7 @@ impl ManagedBrowserSession {
             .await
             .is_err()
         {
-            logging::debug!("failed to restore file chooser interception state");
+            logging::debug!("connectors.failed_to_restore_file_chooser_interception_state");
         }
         attach_result
     }
@@ -1839,7 +1841,7 @@ impl ManagedBrowserSession {
         };
         let close_result = run_bounded(context, page.close()).await;
         if close_result.is_err() || close_result.is_ok_and(|result| result.is_err()) {
-            logging::debug!("failed to close a managed browser tab cleanly");
+            logging::debug!("connectors.failed_to_close_a_managed_browser_tab_cleanly");
         }
         self.tabs.lock().await.remove(tab_id);
         lock_tracker(&self.tracker).invalidate_tab(tab_id);
@@ -1858,7 +1860,7 @@ impl ManagedBrowserSession {
                 .await
                 .is_err()
         {
-            logging::debug!("managed browser graceful close timed out");
+            logging::debug!("connectors.managed_browser_graceful_close_timed_out");
         }
         if let Some(child) = self.process.lock().await.take() {
             terminate_child(child).await;
@@ -1882,7 +1884,7 @@ impl ManagedBrowserSession {
                 .send(ManagedBrowserEvent::BrowserClosed)
                 .is_err()
         {
-            logging::debug!("no managed browser close listeners");
+            logging::debug!("connectors.no_managed_browser_close_listeners");
         }
     }
 
@@ -2086,7 +2088,7 @@ async fn terminate_child(mut child: Box<dyn ChildWrapper>) {
         .await
         .is_err()
     {
-        logging::debug!("managed browser child termination timed out");
+        logging::debug!("connectors.managed_browser_child_termination_timed_out");
     }
 }
 

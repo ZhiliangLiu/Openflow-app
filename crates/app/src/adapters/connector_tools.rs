@@ -71,7 +71,7 @@ impl ToolProvider for ConnectorToolProvider {
                 .connector_tools(request, cancel)
                 .await
                 .map_err(|error| {
-                    logging::warn!(error.code = %error.code(), "connector tools unavailable");
+                    logging::warn!(error.code = %error.code(), "app.connector_tools_unavailable");
                     AgentError::ToolFailed
                 })
         })
@@ -146,7 +146,7 @@ impl AppHandle {
                     logging::warn!(
                         server_id = %record.id(),
                         error.code = %error.code(),
-                        "connector server authorization failed"
+                        "app.connector_server_authorization_failed"
                     );
                     continue;
                 }
@@ -157,7 +157,7 @@ impl AppHandle {
                     logging::warn!(
                         server_id = %record.id(),
                         error.code = %error.code(),
-                        "connector server configuration rejected"
+                        "app.connector_server_configuration_rejected"
                     );
                     continue;
                 }
@@ -168,7 +168,7 @@ impl AppHandle {
                     logging::warn!(
                         server_id = %record.id(),
                         error.code = %error.code(),
-                        "connector server unavailable"
+                        "app.connector_server_unavailable"
                     );
                     continue;
                 }
@@ -179,7 +179,7 @@ impl AppHandle {
                     logging::warn!(
                         server_id = %record.id(),
                         error.code = %error.code(),
-                        "connector tool catalog unavailable"
+                        "app.connector_tool_catalog_unavailable"
                     );
                     continue;
                 }
@@ -224,7 +224,7 @@ impl AppHandle {
             Err(error) => {
                 logging::warn!(
                     error.code = %error.code(),
-                    "web connector tools unavailable"
+                    "app.web_connector_tools_unavailable"
                 );
                 if let Ok(web) = fetch_client(&value) {
                     tools.push(Arc::new(ConnectorTool {
@@ -277,7 +277,7 @@ impl AppHandle {
                 if let Err(error) = entry.client.close(&context).await {
                     logging::warn!(
                         error.code = %error.code(),
-                        "connector client close failed"
+                        "app.connector_client_close_failed"
                     );
                 }
             }
@@ -326,10 +326,10 @@ impl AppHandle {
             if let Err(error) = entry.client.close(&context).await {
                 logging::warn!(
                     error.code = %error.code(),
-                    "connector client close failed"
+                    "app.connector_client_close_failed"
                 );
             }
-            logging::info!("connector client recycled");
+            logging::info!("app.connector_client_recycled");
         }
         if let Some(client) = reused {
             return Ok(client);
@@ -749,7 +749,7 @@ fn server_authorized_value(
     }
 }
 
-fn connect_config(
+pub(crate) fn connect_config(
     handle: &AppHandle,
     record: &McpServerRecord,
     revision: u64,
@@ -789,7 +789,7 @@ fn connect_config(
     Ok(config)
 }
 
-fn revision_number(revision: &ConnectorSettingsRevision) -> u64 {
+pub(crate) fn revision_number(revision: &ConnectorSettingsRevision) -> u64 {
     match u64::from_str_radix(revision.as_str(), 16) {
         Ok(value) => value,
         Err(_) => {

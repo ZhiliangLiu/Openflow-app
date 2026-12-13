@@ -734,21 +734,21 @@ impl WebClient {
                 count = results.sources.len(),
                 truncated = results.truncated,
                 duration_ms,
-                "web search finished"
+                "connectors.web_search_finished"
             ),
             Err(error) if error.kind() == ConnectorErrorCode::Cancelled => logging::debug!(
                 provider = kind.label(),
                 code = %error.code(),
                 phase = "complete",
                 duration_ms,
-                "web search cancelled"
+                "connectors.web_search_cancelled"
             ),
             Err(error) => logging::warn!(
                 provider = kind.label(),
                 code = %error.code(),
                 phase = "complete",
                 duration_ms,
-                "web search failed"
+                "connectors.web_search_failed"
             ),
         }
         result
@@ -795,7 +795,11 @@ impl WebClient {
                     include_raw_content: false,
                 }),
         };
-        logging::debug!(provider = service, phase = "request", "web search request");
+        logging::debug!(
+            provider = service,
+            phase = "request",
+            "connectors.web_search_request"
+        );
         let mut response = request
             .send()
             .await
@@ -805,7 +809,7 @@ impl WebClient {
             provider = service,
             phase = "response",
             status = status.as_u16(),
-            "web search response"
+            "connectors.web_search_response"
         );
         if !status.is_success() {
             let body = read_error_body(&mut response, cancel, service).await?;
@@ -834,7 +838,7 @@ impl WebClient {
             phase = "parse",
             status = status.as_u16(),
             count = parsed.sources.len(),
-            "web search parsed"
+            "connectors.web_search_parsed"
         );
         Ok(parsed)
     }
@@ -859,21 +863,21 @@ impl WebClient {
                 chars = page.text.encode_utf16().count(),
                 truncated = page.truncated,
                 duration_ms,
-                "web fetch finished"
+                "connectors.web_fetch_finished"
             ),
             Err(error) if error.kind() == ConnectorErrorCode::Cancelled => logging::debug!(
                 service = "fetch",
                 code = %error.code(),
                 phase = "complete",
                 duration_ms,
-                "web fetch cancelled"
+                "connectors.web_fetch_cancelled"
             ),
             Err(error) => logging::warn!(
                 service = "fetch",
                 code = %error.code(),
                 phase = "complete",
                 duration_ms,
-                "web fetch failed"
+                "connectors.web_fetch_failed"
             ),
         }
         result
@@ -901,7 +905,7 @@ impl WebClient {
                 phase = "complete",
                 bytes = file.bytes.len(),
                 duration_ms,
-                "web download finished"
+                "connectors.web_download_finished"
             ),
             Err(error) if error.kind() == ConnectorErrorCode::Cancelled => logging::debug!(
                 service = "download",
@@ -909,7 +913,7 @@ impl WebClient {
                 code = %error.code(),
                 phase = "complete",
                 duration_ms,
-                "web download cancelled"
+                "connectors.web_download_cancelled"
             ),
             Err(error) => logging::warn!(
                 service = "download",
@@ -917,7 +921,7 @@ impl WebClient {
                 code = %error.code(),
                 phase = "complete",
                 duration_ms,
-                "web download failed"
+                "connectors.web_download_failed"
             ),
         }
         result
@@ -954,7 +958,7 @@ impl WebClient {
                 phase = "response",
                 hop = redirects,
                 status = status.as_u16(),
-                "web download response"
+                "connectors.web_download_response"
             );
             if matches!(status.as_u16(), 301 | 302 | 303 | 307 | 308) {
                 if redirects >= MAX_REDIRECTS {
@@ -1039,7 +1043,7 @@ impl WebClient {
                 status = response.status_code,
                 bytes = response.body.len(),
                 duration_ms,
-                "web request finished"
+                "connectors.web_request_finished"
             ),
             Err(error) if error.kind() == ConnectorErrorCode::Cancelled => logging::debug!(
                 service = "request",
@@ -1047,7 +1051,7 @@ impl WebClient {
                 code = %error.code(),
                 phase = "complete",
                 duration_ms,
-                "web request cancelled"
+                "connectors.web_request_cancelled"
             ),
             Err(error) => logging::warn!(
                 service = "request",
@@ -1055,7 +1059,7 @@ impl WebClient {
                 code = %error.code(),
                 phase = "complete",
                 duration_ms,
-                "web request failed"
+                "connectors.web_request_failed"
             ),
         }
         result
@@ -1110,7 +1114,7 @@ impl WebClient {
                 phase = "response",
                 hop = redirects,
                 status = status.as_u16(),
-                "web request response"
+                "connectors.web_request_response"
             );
             if policy.follow_redirects && matches!(status.as_u16(), 301 | 302 | 303 | 307 | 308) {
                 if redirects >= MAX_REDIRECTS {
@@ -1189,7 +1193,7 @@ impl WebClient {
                 network = self.fetch.network.label(),
                 phase = "request",
                 hop = redirects,
-                "web fetch request"
+                "connectors.web_fetch_request"
             );
             let mut response = client
                 .get(url.clone())
@@ -1203,7 +1207,7 @@ impl WebClient {
                 phase = "response",
                 hop = redirects,
                 status = status.as_u16(),
-                "web fetch response"
+                "connectors.web_fetch_response"
             );
             if matches!(status.as_u16(), 301 | 302 | 303 | 307 | 308) {
                 if redirects >= MAX_REDIRECTS {
@@ -1262,7 +1266,7 @@ impl WebClient {
                 bytes = bytes.len(),
                 chars = text.encode_utf16().count(),
                 truncated = byte_truncated || text_truncated,
-                "web fetch parsed"
+                "connectors.web_fetch_parsed"
             );
             return Ok(FetchedPage {
                 url: url.to_string(),
@@ -3960,8 +3964,6 @@ mod tests {
     #[tokio::test]
     async fn log_sampling_excludes_queries_urls_bodies_and_keys() {
         let captured = captured_log().expect("logging initialized");
-        let stream = captured.handle.subscribe();
-        while stream.try_next().is_some() {}
         let secret = "log-secret-key";
         let query = "log-private-query";
         let body = "log-private-body";
@@ -3983,10 +3985,12 @@ mod tests {
         let url = format!("{}?token=log-token", fetch_server.url("/log-page"));
         let _ = fetch.fetch(&url, context()).await;
         tokio::time::sleep(Duration::from_millis(50)).await;
-        let mut records = Vec::new();
-        while let Some(record) = stream.try_next() {
-            records.push(record);
-        }
+        let _ = captured.handle.flush(Duration::from_secs(2));
+        let page = captured
+            .handle
+            .query(logging::LogQuery::new().with_limit(5_000))
+            .expect("logs query");
+        let records = page.records();
         assert!(
             records
                 .iter()

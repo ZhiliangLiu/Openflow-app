@@ -1421,13 +1421,13 @@ impl StdioProcess {
     async fn terminate_until(self, deadline: Instant) -> bool {
         let mut child = self.child;
         if let Err(_error) = child.start_kill() {
-            logging::debug!(status = "failed", "request finished");
+            logging::debug!(status = "failed", "connectors.request_finished");
         }
         let remaining = deadline
             .saturating_duration_since(Instant::now())
             .min(Duration::from_secs(2));
         if remaining.is_zero() {
-            logging::debug!(status = "failed", "request finished");
+            logging::debug!(status = "failed", "connectors.request_finished");
             return true;
         }
         match tokio::time::timeout(remaining, child.wait()).await {
@@ -1439,16 +1439,16 @@ impl StdioProcess {
                 logging::debug!(
                     status = "stopped",
                     status_code = status_code,
-                    "request finished"
+                    "connectors.request_finished"
                 );
                 false
             }
             Ok(Err(_)) => {
-                logging::debug!(status = "failed", "request finished");
+                logging::debug!(status = "failed", "connectors.request_finished");
                 false
             }
             Err(_) => {
-                logging::debug!(status = "failed", "request finished");
+                logging::debug!(status = "failed", "connectors.request_finished");
                 true
             }
         }
@@ -1518,7 +1518,7 @@ impl ConnectionInner {
             logging::warn!(
                 error.code = %error.code(),
                 status = "failed",
-                "connection state degraded"
+                "connectors.connection_state_degraded"
             );
         }
         self.events
@@ -1583,7 +1583,7 @@ impl ConnectionInner {
                     biased;
                     _ = cancel.cancelled() => {
                         if let Err(_error) = subscription.cancel().await {
-                            logging::debug!(status = "failed", "request finished");
+                            logging::debug!(status = "failed", "connectors.request_finished");
                         }
                         break;
                     }
@@ -1645,7 +1645,7 @@ impl ConnectionInner {
             match tokio::time::timeout_at(deadline, service.close()).await {
                 Ok(Ok(_)) => {}
                 Ok(Err(_)) => {
-                    logging::debug!(status = "failed", "request finished");
+                    logging::debug!(status = "failed", "connectors.request_finished");
                 }
                 Err(_) => forced = true,
             }
@@ -1662,14 +1662,14 @@ impl ConnectionInner {
                 bytes = ring.total(),
                 size_bytes = ring.retained(),
                 status = "stopped",
-                "request finished"
+                "connectors.request_finished"
             );
         }
         logging::info!(
             server_id = %self.server,
             revision = self.revision,
             status = "stopped",
-            "connection closed"
+            "connectors.connection_closed"
         );
         forced
     }
@@ -1801,7 +1801,7 @@ impl McpConnection {
                         status = "failed",
                         error.code = %error.code(),
                         duration_ms = duration_millis(started),
-                        "request finished"
+                        "connectors.request_finished"
                     );
                     return Err(error);
                 }
@@ -1834,7 +1834,7 @@ impl McpConnection {
             status = "success",
             count = tools.len(),
             duration_ms = duration_millis(started),
-            "request finished"
+            "connectors.request_finished"
         );
         Ok(tools)
     }
@@ -1879,7 +1879,7 @@ impl McpConnection {
                     status = if error.kind() == ConnectorErrorCode::Cancelled { "cancelled" } else { "failed" },
                     error.code = %error.code(),
                     duration_ms = duration_millis(started),
-                    "request finished"
+                    "connectors.request_finished"
                 );
                 return Err(error);
             }
@@ -1896,7 +1896,7 @@ impl McpConnection {
                     status = "failed",
                     error.code = %error.code(),
                     duration_ms = duration_millis(started),
-                    "request finished"
+                    "connectors.request_finished"
                 );
                 return Err(error);
             }
@@ -1912,7 +1912,7 @@ impl McpConnection {
                     status = if result.is_error { "failed" } else { "success" },
                     count = result.content.len(),
                     duration_ms = duration_millis(started),
-                    "request finished"
+                    "connectors.request_finished"
                 );
                 Ok(result)
             }
@@ -1928,7 +1928,7 @@ impl McpConnection {
                     status = "failed",
                     error.code = %ConnectorErrorCode::RemoteError.code(),
                     duration_ms = duration_millis(started),
-                    "request finished"
+                    "connectors.request_finished"
                 );
                 Err(ConnectorError::new(ConnectorErrorCode::RemoteError))
             }
@@ -1950,7 +1950,7 @@ impl McpConnection {
                     status = "failed",
                     error.code = %error.code(),
                     duration_ms = duration_millis(started),
-                    "request finished"
+                    "connectors.request_finished"
                 );
                 Err(error)
             }
@@ -1978,7 +1978,7 @@ impl McpConnection {
                     status = "failed",
                     error.code = %error.code(),
                     duration_ms = duration_millis(started),
-                    "request finished"
+                    "connectors.request_finished"
                 );
             })?;
         self.inner.ensure_current()?;
@@ -1989,7 +1989,7 @@ impl McpConnection {
             status = "success",
             count = result.len(),
             duration_ms = duration_millis(started),
-            "request finished"
+            "connectors.request_finished"
         );
         Ok(result)
     }
@@ -2071,7 +2071,7 @@ impl McpConnection {
                         status = "failed",
                         error.code = %error.code(),
                         duration_ms = duration_millis(started),
-                        "request finished"
+                        "connectors.request_finished"
                     );
                     return Err(error);
                 }
@@ -2105,7 +2105,7 @@ impl McpConnection {
             status = "success",
             count = templates.len(),
             duration_ms = duration_millis(started),
-            "request finished"
+            "connectors.request_finished"
         );
         Ok(templates)
     }
@@ -2143,7 +2143,7 @@ impl McpConnection {
                     status = "failed",
                     error.code = %error.code(),
                     duration_ms = duration_millis(started),
-                    "request finished"
+                    "connectors.request_finished"
                 );
                 return Err(error);
             }
@@ -2159,7 +2159,7 @@ impl McpConnection {
             status = "success",
             count = contents.len(),
             duration_ms = duration_millis(started),
-            "request finished"
+            "connectors.request_finished"
         );
         Ok(contents)
     }
@@ -2196,7 +2196,7 @@ impl McpConnection {
                         status = "failed",
                         error.code = %error.code(),
                         duration_ms = duration_millis(started),
-                        "request finished"
+                        "connectors.request_finished"
                     );
                     return Err(error);
                 }
@@ -2223,7 +2223,7 @@ impl McpConnection {
             status = "success",
             count = prompts.len(),
             duration_ms = duration_millis(started),
-            "request finished"
+            "connectors.request_finished"
         );
         Ok(prompts)
     }
@@ -2274,7 +2274,7 @@ impl McpConnection {
                     status = "failed",
                     error.code = %error.code(),
                     duration_ms = duration_millis(started),
-                    "request finished"
+                    "connectors.request_finished"
                 );
                 return Err(error);
             }
@@ -2287,7 +2287,7 @@ impl McpConnection {
             status = "success",
             count = messages.messages.len(),
             duration_ms = duration_millis(started),
-            "request finished"
+            "connectors.request_finished"
         );
         Ok(messages)
     }
@@ -2512,7 +2512,7 @@ impl McpClient {
                         revision = config.revision,
                         status = "success",
                         duration_ms = duration_millis(started),
-                        "connection established"
+                        "connectors.connection_established"
                     );
                     return Ok(connection);
                 }
@@ -2594,7 +2594,7 @@ impl McpClient {
                     connections = 1,
                     duration_ms = duration_millis(started),
                     status = "forced",
-                    "connections force terminated"
+                    "connectors.connections_force_terminated"
                 );
             }
             if connecting {
@@ -2661,7 +2661,7 @@ impl McpClient {
                 connections = forced,
                 duration_ms = duration_millis(started),
                 status = "forced",
-                "connections force terminated"
+                "connectors.connections_force_terminated"
             );
         }
         Ok(())
@@ -2702,7 +2702,7 @@ fn spawn_connect(
                             logging::warn!(
                                 error.code = %error.code(),
                                 status = "failed",
-                                "connection state degraded"
+                                "connectors.connection_state_degraded"
                             );
                         }
                         *state = SlotState::Failed {

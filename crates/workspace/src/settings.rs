@@ -264,7 +264,7 @@ impl SettingsStore {
             .write()
             .unwrap_or_else(|error| error.into_inner()) = Some(revision);
         let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-        logging::debug!(state = "success", duration_ms, "settings saved");
+        logging::debug!(state = "success", duration_ms, "workspace.settings_saved");
         Ok(())
     }
 

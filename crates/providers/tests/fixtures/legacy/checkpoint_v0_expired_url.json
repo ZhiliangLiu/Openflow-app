@@ -1,0 +1,19 @@
+{
+  "providerId": "legacy-colab",
+  "adapterIdentity": "old-adapter-v0",
+  "connectionRevision": "old-revision-v0",
+  "providerData": {
+    "jobId": "colab-expired-03",
+    "kind": "image"
+  },
+  "assets": [
+    {
+      "type": "url",
+      "url": "https://example.invalid/expired.png",
+      "mimeType": "image/png",
+      "mediaType": "image",
+      "expiresAt": 1
+    }
+  ],
+  "assetCount": 1
+}

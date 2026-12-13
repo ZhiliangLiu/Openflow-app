@@ -115,7 +115,7 @@ impl PrivateTemporaryRoot {
             logging::info!(
                 count = removed,
                 duration_ms,
-                "private temporary directories swept"
+                "workspace.private_temporary_directories_swept"
             );
             Ok(removed)
         })
@@ -266,7 +266,7 @@ impl Drop for PrivateTemporaryDirectory {
                 logging::debug!(
                     state = "degraded",
                     "error.code" = "workspace.io",
-                    "private temporary cleanup thread unavailable"
+                    "workspace.private_temporary_cleanup_thread_unavailable"
                 );
                 drop(error);
             }
@@ -329,6 +329,6 @@ fn log_cleanup_failure(error: &WorkspaceError) {
     logging::warn!(
         state = "degraded",
         "error.code" = %error.code(),
-        "private temporary cleanup failed"
+        "workspace.private_temporary_cleanup_failed"
     );
 }

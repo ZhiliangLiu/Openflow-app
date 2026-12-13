@@ -93,6 +93,65 @@ impl WorkspaceFiles for MemoryFiles {
     }
 }
 
+struct RealFiles;
+
+impl WorkspaceFiles for RealFiles {
+    fn read(&self, path: PathBuf) -> BoxFuture<'_, Result<Vec<u8>, AgentError>> {
+        Box::pin(async move { std::fs::read(&path).map_err(|_| AgentError::SessionNotFound) })
+    }
+
+    fn write(&self, path: PathBuf, bytes: Vec<u8>) -> BoxFuture<'_, Result<(), AgentError>> {
+        Box::pin(
+            async move { std::fs::write(&path, bytes).map_err(|_| AgentError::SessionStoreIo) },
+        )
+    }
+
+    fn metadata(&self, path: PathBuf) -> BoxFuture<'_, Result<WorkspaceFileMetadata, AgentError>> {
+        Box::pin(async move {
+            let metadata =
+                std::fs::symlink_metadata(&path).map_err(|_| AgentError::SessionNotFound)?;
+            Ok(WorkspaceFileMetadata {
+                is_directory: metadata.is_dir(),
+                is_file: metadata.is_file(),
+                is_symlink: metadata.file_type().is_symlink(),
+                size: metadata.len(),
+                modified_at_ms: 0,
+            })
+        })
+    }
+
+    fn create_directory(&self, path: PathBuf) -> BoxFuture<'_, Result<(), AgentError>> {
+        Box::pin(
+            async move { std::fs::create_dir_all(&path).map_err(|_| AgentError::SessionStoreIo) },
+        )
+    }
+
+    fn remove_file(&self, path: PathBuf) -> BoxFuture<'_, Result<(), AgentError>> {
+        Box::pin(async move { std::fs::remove_file(&path).map_err(|_| AgentError::SessionStoreIo) })
+    }
+
+    fn remove_directory(&self, path: PathBuf) -> BoxFuture<'_, Result<(), AgentError>> {
+        Box::pin(
+            async move { std::fs::remove_dir_all(&path).map_err(|_| AgentError::SessionStoreIo) },
+        )
+    }
+
+    fn copy(&self, from: PathBuf, to: PathBuf) -> BoxFuture<'_, Result<(), AgentError>> {
+        Box::pin(async move {
+            std::fs::copy(&from, &to)
+                .map(|_| ())
+                .map_err(|_| AgentError::SessionStoreIo)
+        })
+    }
+
+    fn list(
+        &self,
+        _path: PathBuf,
+    ) -> BoxFuture<'_, Result<Vec<WorkspaceDirectoryEntry>, AgentError>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+}
+
 fn environment(root: PathBuf) -> ExecutionEnvironment {
     ExecutionEnvironment::new(root.clone(), vec![root.join(".agent")], root.join("tmp"))
 }
@@ -187,4 +246,111 @@ async fn incomplete_patch_is_rejected() {
         .await
         .is_err()
     );
+}
+
+#[tokio::test]
+async fn patch_accepts_environment_id_and_end_of_file_marker() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let files = Arc::new(MemoryFiles::default());
+    let target = root.path().join("notes.txt");
+    files
+        .write(target.clone(), b"x\ny\nmid\nx\ny\n".to_vec())
+        .await
+        .expect("seed");
+    let patch = format!(
+        "*** Begin Patch\n*** Environment ID: env-openflow-1\n*** Update File: {}\n@@\n x\n-y\n+z\n*** End of File\n*** End Patch",
+        target.display()
+    );
+    apply_patch(
+        files.clone(),
+        environment(root.path().to_path_buf()),
+        &patch,
+    )
+    .await
+    .expect("apply");
+    let content = files.read(target).await.expect("read");
+    assert_eq!(
+        String::from_utf8(content).expect("utf8"),
+        "x\ny\nmid\nx\nz\n"
+    );
+}
+
+#[tokio::test]
+async fn patch_uses_line_numbered_hunk_header_to_disambiguate_context() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let files = Arc::new(MemoryFiles::default());
+    let target = root.path().join("scene.txt");
+    files
+        .write(
+            target.clone(),
+            b"alpha\nbeta\nmiddle\nalpha\nbeta\n".to_vec(),
+        )
+        .await
+        .expect("seed");
+    let patch = format!(
+        "*** Begin Patch\n*** Update File: {}\n@@ -4,2 +4,2 @@\n alpha\n-beta\n+gamma\n*** End Patch",
+        target.display()
+    );
+    apply_patch(
+        files.clone(),
+        environment(root.path().to_path_buf()),
+        &patch,
+    )
+    .await
+    .expect("apply");
+    let content = files.read(target).await.expect("read");
+    assert_eq!(
+        String::from_utf8(content).expect("utf8"),
+        "alpha\nbeta\nmiddle\nalpha\ngamma\n"
+    );
+}
+
+#[tokio::test]
+async fn patch_matches_unicode_punctuation_fuzzily_while_preserving_original_context() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let files = Arc::new(MemoryFiles::default());
+    let target = root.path().join("dialogue.txt");
+    let original = "\u{201C}Wait\u{2014}don\u{2019}t\u{00A0}go\u{201D}\nold line\n";
+    files
+        .write(target.clone(), original.as_bytes().to_vec())
+        .await
+        .expect("seed");
+    let patch = format!(
+        "*** Begin Patch\n*** Update File: {}\n@@\n \"Wait-don't go\"\n-old line\n+new line\n*** End Patch",
+        target.display()
+    );
+    apply_patch(
+        files.clone(),
+        environment(root.path().to_path_buf()),
+        &patch,
+    )
+    .await
+    .expect("apply");
+    let content = files.read(target).await.expect("read");
+    assert_eq!(
+        String::from_utf8(content).expect("utf8"),
+        "\u{201C}Wait\u{2014}don\u{2019}t\u{00A0}go\u{201D}\nnew line\n"
+    );
+}
+
+#[tokio::test]
+async fn failed_patch_leaves_real_file_unchanged() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let target = root.path().join("script.txt");
+    let original = "line one\nline two\nline three\n";
+    std::fs::write(&target, original).expect("seed");
+    let files = Arc::new(RealFiles);
+    let failing_patch = format!(
+        "*** Begin Patch\n*** Update File: {}\n@@\n line one\n-line two\n+line two edited\n@@\n nonexistent context\n-missing\n+added\n*** End Patch",
+        target.display()
+    );
+    let result = apply_patch(
+        files,
+        environment(root.path().to_path_buf()),
+        &failing_patch,
+    )
+    .await;
+    assert!(result.is_err());
+    let after = std::fs::read_to_string(&target).expect("read");
+    assert_eq!(after, original);
 }

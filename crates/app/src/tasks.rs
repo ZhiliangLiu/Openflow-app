@@ -402,7 +402,7 @@ impl AppHandle {
             },
         );
         state.emit(AppEvent::TaskChanged { task: snapshot });
-        logging::info!(task_id = %task_id, "application task registered");
+        logging::info!(task_id = %task_id, "app.task_registered");
         RegisteredTask {
             task_id,
             execution_id,
@@ -538,7 +538,7 @@ impl AppHandle {
             let snapshot = record.snapshot.clone();
             state.emit(AppEvent::TaskChanged { task: snapshot });
             let (questions, approvals) = clear_execution_interactions(&mut state, execution_id);
-            logging::info!(task_id = %task_id, outcome = label, "application task finished");
+            logging::info!(task_id = %task_id, outcome = label, "app.task_finished");
             (true, questions, approvals)
         };
         for responder in cleared_questions {
@@ -1030,7 +1030,7 @@ impl AppHandle {
         state.tasks.order.retain(|id| !removed.contains(id));
         let count = removed.len();
         state.emit(AppEvent::TasksCleared);
-        logging::info!(count, "application tasks cleared");
+        logging::info!(count, "app.tasks_cleared");
         count
     }
 

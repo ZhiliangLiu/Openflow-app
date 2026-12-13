@@ -1756,3 +1756,178 @@ async fn old_agent_tool_names_are_not_registered() {
     }
     assert_eq!(sessions.files.lock().unwrap().len(), 1);
 }
+
+struct ConcurrentChildrenModel {
+    barrier: Arc<tokio::sync::Barrier>,
+    started_children: Arc<AtomicU64>,
+    parent_turns: AtomicU64,
+}
+
+impl ConcurrentChildrenModel {
+    fn new(started_children: Arc<AtomicU64>) -> Self {
+        Self {
+            barrier: Arc::new(tokio::sync::Barrier::new(2)),
+            started_children,
+            parent_turns: AtomicU64::new(0),
+        }
+    }
+}
+
+impl ModelStream for ConcurrentChildrenModel {
+    fn stream(
+        &self,
+        _selection: ModelSelection,
+        request: providers::TextRequest,
+        _cancel: types::CancellationToken,
+    ) -> futures::future::BoxFuture<'_, Result<ModelEvents, providers::ProviderError>> {
+        let child_spec = if request_contains(&request, "concurrent child alpha") {
+            Some(("alpha", "alpha answer", 12u64, 3u64))
+        } else if request_contains(&request, "concurrent child beta") {
+            Some(("beta", "beta answer", 18u64, 4u64))
+        } else {
+            None
+        };
+        if let Some((label, answer, input, output)) = child_spec {
+            self.started_children.fetch_add(1, Ordering::SeqCst);
+            let barrier = self.barrier.clone();
+            return Box::pin(async move {
+                tokio::time::timeout(Duration::from_secs(3), barrier.wait())
+                    .await
+                    .expect("both child model requests must start concurrently");
+                let events: ModelEvents = Box::pin(stream::iter(vec![
+                    Ok(providers::TextEvent::Usage(providers::TokenUsage::new(
+                        input, output, 0, 0,
+                    ))),
+                    Ok(providers::TextEvent::TextDelta {
+                        block_id: format!("child-{label}"),
+                        text: answer.to_owned(),
+                    }),
+                    Ok(providers::TextEvent::Finished {
+                        reason: providers::FinishReason::Stop,
+                    }),
+                ]));
+                Ok(events)
+            });
+        }
+        let turn = self.parent_turns.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async move {
+            let events: ModelEvents = match turn {
+                0 => Box::pin(stream::iter(vec![
+                    Ok(providers::TextEvent::ToolCallStarted {
+                        block_id: "block-spawn-alpha".to_owned(),
+                        call_id: "spawn-alpha".to_owned(),
+                        name: "spawn_agent".to_owned(),
+                    }),
+                    Ok(providers::TextEvent::ToolCallFinished {
+                        block_id: "block-spawn-alpha".to_owned(),
+                        call_id: "spawn-alpha".to_owned(),
+                        arguments: json!({
+                            "name": "alpha",
+                            "task": "concurrent child alpha",
+                            "background": true
+                        }),
+                    }),
+                    Ok(providers::TextEvent::ToolCallStarted {
+                        block_id: "block-spawn-beta".to_owned(),
+                        call_id: "spawn-beta".to_owned(),
+                        name: "spawn_agent".to_owned(),
+                    }),
+                    Ok(providers::TextEvent::ToolCallFinished {
+                        block_id: "block-spawn-beta".to_owned(),
+                        call_id: "spawn-beta".to_owned(),
+                        arguments: json!({
+                            "name": "beta",
+                            "task": "concurrent child beta",
+                            "background": true
+                        }),
+                    }),
+                    Ok(providers::TextEvent::Finished {
+                        reason: providers::FinishReason::ToolCalls,
+                    }),
+                ])),
+                1 => Box::pin(stream::iter(
+                    tool_call(
+                        "block-wait-both",
+                        "wait-both",
+                        "wait_agent",
+                        json!({"timeout_ms": 5000}),
+                    )
+                    .into_iter()
+                    .map(Ok),
+                )),
+                _ => Box::pin(stream::iter(
+                    text_events("concurrent parent done").into_iter().map(Ok),
+                )),
+            };
+            Ok(events)
+        })
+    }
+}
+
+#[tokio::test]
+async fn spawn_agent_background_runs_children_concurrently_and_wait_agent_converges() {
+    let started_children = Arc::new(AtomicU64::new(0));
+    let runtime = AgentRuntime::new(dependencies(
+        Arc::new(ConcurrentChildrenModel::new(started_children.clone())),
+        Arc::new(StoryboardTeams::default()),
+        Arc::new(RemoteTeams::new(Vec::new())),
+        Arc::new(MemorySessions::new()),
+        Vec::new(),
+    ))
+    .unwrap();
+    let session = runtime.open_session(workspace(), None).await.unwrap();
+    let outcome = drive(&runtime, &session, "run two children in parallel").await;
+    assert!(matches!(outcome, RunOutcome::Completed));
+    assert_eq!(started_children.load(Ordering::SeqCst), 2);
+    let (snapshot, _) = runtime.subscribe(&session).await.unwrap();
+    let spawned = tool_results(&snapshot, "spawn_agent");
+    assert_eq!(spawned.len(), 2);
+    let first_spawn: Value =
+        serde_json::from_str(spawned[0].result.as_deref().unwrap_or_default()).unwrap();
+    let second_spawn: Value =
+        serde_json::from_str(spawned[1].result.as_deref().unwrap_or_default()).unwrap();
+    assert_eq!(first_spawn["status"], "running");
+    assert_eq!(second_spawn["status"], "running");
+    assert_ne!(first_spawn["file"], second_spawn["file"]);
+    let spawned_values = [first_spawn, second_spawn];
+    let alpha_file = spawned_values
+        .iter()
+        .find(|entry| entry["name"] == "alpha")
+        .and_then(|entry| entry["file"].as_str())
+        .expect("alpha file")
+        .to_owned();
+    let beta_file = spawned_values
+        .iter()
+        .find(|entry| entry["name"] == "beta")
+        .and_then(|entry| entry["file"].as_str())
+        .expect("beta file")
+        .to_owned();
+    let waited: Value = serde_json::from_str(
+        tool_results(&snapshot, "wait_agent")[0]
+            .result
+            .as_deref()
+            .unwrap_or_default(),
+    )
+    .unwrap();
+    assert_eq!(waited["timedOut"], false);
+    assert_eq!(waited["usage"]["input"], 30);
+    assert_eq!(waited["usage"]["output"], 7);
+    let targets = waited["targets"].as_array().expect("targets array");
+    assert_eq!(targets.len(), 2);
+    let alpha = targets
+        .iter()
+        .find(|target| target["file"] == alpha_file)
+        .expect("alpha target");
+    assert_eq!(alpha["status"], "completed");
+    assert_eq!(alpha["result"], "alpha answer");
+    assert_eq!(alpha["usage"]["input"], 12);
+    assert_eq!(alpha["usage"]["output"], 3);
+    let beta = targets
+        .iter()
+        .find(|target| target["file"] == beta_file)
+        .expect("beta target");
+    assert_eq!(beta["status"], "completed");
+    assert_eq!(beta["result"], "beta answer");
+    assert_eq!(beta["usage"]["input"], 18);
+    assert_eq!(beta["usage"]["output"], 4);
+}

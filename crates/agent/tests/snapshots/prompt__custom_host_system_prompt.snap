@@ -1,0 +1,11 @@
+---
+source: crates/agent/tests/prompt.rs
+expression: custom_prompt
+---
+Custom host prompt
+TOOLS:
+- echo: 回显文本
+
+ENV={"date":"2026-01-01","platform":"macos","timeZone":"UTC"}
+
+对话回复沿用用户本轮发言的语言和字形（包括中文简繁），用户指定的回复语言优先。

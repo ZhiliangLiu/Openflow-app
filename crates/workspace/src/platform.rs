@@ -173,7 +173,7 @@ impl DirectoryHandle {
         }
         drop(pinned);
         let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-        logging::debug!(state = "success", duration_ms, "workspace root opened");
+        logging::debug!(state = "success", duration_ms, "workspace.root_opened");
         Ok((handle, canonical))
     }
 

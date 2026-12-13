@@ -128,7 +128,7 @@ async fn evict_cache_directory(directory: &Path, budget: u64) -> Result<usize, A
         let metadata = match tokio::fs::symlink_metadata(entry.path()).await {
             Ok(metadata) => metadata,
             Err(error) => {
-                logging::warn!(reason = %error, "playback cache entry metadata failed");
+                logging::warn!(reason = %error, "app.playback_cache_entry_metadata_failed");
                 continue;
             }
         };
@@ -153,18 +153,18 @@ async fn evict_cache_directory(directory: &Path, budget: u64) -> Result<usize, A
     for name in stale {
         let key = name.trim_end_matches(CACHE_FILE_SUFFIX);
         if cache_entry_path(&root, key).is_err() {
-            logging::warn!("playback cache entry outside the cache directory ignored");
+            logging::warn!("app.playback_cache_entry_outside_the_cache_directory_ignored");
             continue;
         }
         let Ok(path) = WorkspacePath::parse(&name) else {
-            logging::warn!("playback cache entry outside the cache directory ignored");
+            logging::warn!("app.playback_cache_entry_outside_the_cache_directory_ignored");
             continue;
         };
         let target = match workspace.prepare_deletion(&path, false).await {
             Ok(target) => target,
             Err(workspace::WorkspaceError::NotFound) => continue,
             Err(error) => {
-                logging::warn!(error.code = %error.code(), "playback cache entry removal failed");
+                logging::warn!(error.code = %error.code(), "app.playback_cache_entry_removal_failed");
                 continue;
             }
         };
@@ -172,7 +172,7 @@ async fn evict_cache_directory(directory: &Path, budget: u64) -> Result<usize, A
             Ok(()) => removed += 1,
             Err(workspace::WorkspaceError::NotFound) => {}
             Err(error) => {
-                logging::warn!(error.code = %error.code(), "playback cache entry removal failed");
+                logging::warn!(error.code = %error.code(), "app.playback_cache_entry_removal_failed");
             }
         }
     }

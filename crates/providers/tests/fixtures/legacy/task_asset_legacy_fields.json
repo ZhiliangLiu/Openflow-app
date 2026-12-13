@@ -1,0 +1,7 @@
+{
+  "type": "url",
+  "url": "https://example.invalid/legacy-asset.png",
+  "mimeType": "image/png",
+  "mediaType": "image",
+  "expiresAt": 1735689600000
+}

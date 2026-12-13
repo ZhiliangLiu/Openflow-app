@@ -127,7 +127,7 @@ impl WorkspaceWatcher {
         logging::warn!(
             state = "degraded",
             "error.code" = "workspace.io",
-            "workspace watcher needs rescan"
+            "workspace.watcher_needs_rescan"
         );
     }
 }

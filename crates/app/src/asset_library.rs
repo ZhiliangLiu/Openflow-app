@@ -304,7 +304,7 @@ impl AppHandle {
                         .collect(),
                 );
                 if !result.is_empty() && !app.set_task_result(&task_id, execution_id, result) {
-                    logging::warn!(task_id = %task_id, "asset import result was not recorded");
+                    logging::warn!(task_id = %task_id, "app.asset_import_result_was_not_recorded");
                 }
             }
             app.finish_task_execution(&task_id, execution_id, terminal);
@@ -312,7 +312,7 @@ impl AppHandle {
                 task_id = %task_id,
                 imported = report.imported.len(),
                 failed = report.failed.len(),
-                "assets imported"
+                "app.assets_imported"
             );
             drop(result_tx.send(Ok(report)));
         });

@@ -454,6 +454,24 @@ fn detail_item(label: impl Into<SharedString>, value: impl IntoElement, cx: &App
         .child(value)
 }
 
+fn truncate_sha256(hash: &str) -> String {
+    const SHORT_HASH_LEN: usize = 12;
+    if hash.chars().count() <= SHORT_HASH_LEN {
+        hash.to_owned()
+    } else {
+        let prefix: String = hash.chars().take(SHORT_HASH_LEN).collect();
+        format!("{prefix}\u{2026}")
+    }
+}
+
+fn format_legacy_config_keys(keys: &[String]) -> String {
+    if keys.is_empty() {
+        t!("models.media.legacy_config_keys_none").into_owned()
+    } else {
+        keys.join(", ")
+    }
+}
+
 type DetailTransition = Option<(Instant, RouteTransitionDirection)>;
 
 fn detail_transition(show_detail: bool, cx: &App) -> DetailTransition {
@@ -4259,25 +4277,68 @@ impl MediaModelsPage {
             .as_ref()
             .filter(|settings| !settings.legacy_providers().is_empty())
         {
-            let mut rows = v_flex().w_full().min_w_0();
+            let mut rows = v_flex()
+                .w_full()
+                .min_w_0()
+                .gap(theme.style.space.control_gap);
             for provider in settings.legacy_providers() {
                 let file_name = provider.file_name().to_owned();
                 let handler_file = file_name.clone();
+                let provider_id = provider
+                    .provider()
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| t!("models.media.legacy_provider_unknown").into_owned());
+                let provider_muted = provider.provider().is_none();
+                let sha256_short = truncate_sha256(provider.sha256());
+                let config_keys = format_legacy_config_keys(provider.config_keys());
+                let config_keys_muted = provider.config_keys().is_empty();
+                let metadata = h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .flex_wrap()
+                    .gap(theme.style.space.panel_padding)
+                    .px(theme.style.space.panel_padding)
+                    .pb(theme.style.space.control_gap)
+                    .child(detail_item(
+                        t!("models.media.legacy_provider_id"),
+                        detail_text_value(provider_id, TypographyRole::Code, provider_muted, cx),
+                        cx,
+                    ))
+                    .child(detail_item(
+                        t!("models.media.legacy_sha256"),
+                        detail_text_value(sha256_short, TypographyRole::Code, false, cx),
+                        cx,
+                    ))
+                    .child(detail_item(
+                        t!("models.media.legacy_config_keys"),
+                        detail_text_value(config_keys, TypographyRole::Code, config_keys_muted, cx),
+                        cx,
+                    ));
                 rows = rows.child(
-                    Row::new(format!("legacy-provider-{file_name}"))
-                        .label(file_name.clone())
-                        .trailing(
-                            action_button(format!("legacy-provider-delete-{file_name}"), true, cx)
-                                .outline()
-                                .danger()
-                                .label(t!("models.media.legacy_delete_action"))
-                                .on_click(cx.listener({
-                                    let file_name = handler_file;
-                                    move |this, _, window, cx| {
-                                        this.open_legacy_delete(file_name.clone(), window, cx);
-                                    }
-                                })),
-                        ),
+                    v_flex()
+                        .w_full()
+                        .min_w_0()
+                        .child(
+                            Row::new(format!("legacy-provider-{file_name}"))
+                                .label(file_name.clone())
+                                .trailing(
+                                    action_button(
+                                        format!("legacy-provider-delete-{file_name}"),
+                                        true,
+                                        cx,
+                                    )
+                                    .outline()
+                                    .danger()
+                                    .label(t!("models.media.legacy_delete_action"))
+                                    .on_click(cx.listener({
+                                        let file_name = handler_file;
+                                        move |this, _, window, cx| {
+                                            this.open_legacy_delete(file_name.clone(), window, cx);
+                                        }
+                                    })),
+                                ),
+                        )
+                        .child(metadata),
                 );
             }
             page = page.child(
@@ -4285,6 +4346,13 @@ impl MediaModelsPage {
                     .w_full()
                     .gap(theme.style.space.section_gap)
                     .child(SectionHeader::new(t!("models.media.legacy_title")))
+                    .child(
+                        InlineAlert::new(
+                            "legacy-providers-guidance",
+                            t!("models.media.legacy_guidance"),
+                        )
+                        .tone(StatusTone::Info),
+                    )
                     .child(rows),
             );
         }
@@ -4319,9 +4387,9 @@ mod tests {
 
     use super::{
         AddProviderBody, HeaderProblem, MediaAvailability, RuleNumberError, add_provider_body,
-        media_availability, model_availability, parse_request_headers, parse_rule_number,
-        reserved_rule_field, selected_discovered_count, short_digest, source_disabled,
-        source_plugin_id, valid_api_key_header,
+        format_legacy_config_keys, media_availability, model_availability, parse_request_headers,
+        parse_rule_number, reserved_rule_field, selected_discovered_count, short_digest,
+        source_disabled, source_plugin_id, truncate_sha256, valid_api_key_header,
     };
 
     #[test]
@@ -4479,5 +4547,21 @@ mod tests {
     fn source_digests_show_twelve_characters() {
         assert_eq!(short_digest("0123456789abcdef"), "0123456789ab");
         assert_eq!(short_digest("abc"), "abc");
+    }
+
+    #[test]
+    fn formats_legacy_provider_sha256_and_config_keys() {
+        assert_eq!(truncate_sha256("abcdef123456"), "abcdef123456");
+        assert_eq!(
+            truncate_sha256("abcdef1234567890fedcba"),
+            "abcdef123456\u{2026}"
+        );
+        assert_eq!(
+            format_legacy_config_keys(&[
+                "settings.mediaProviderConfigs.acme".to_owned(),
+                "settings.mediaProviderConfigs.acme.key".to_owned(),
+            ]),
+            "settings.mediaProviderConfigs.acme, settings.mediaProviderConfigs.acme.key"
+        );
     }
 }

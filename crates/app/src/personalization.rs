@@ -80,7 +80,7 @@ impl AppHandle {
         logging::info!(
             target = target_label(target),
             exists = true,
-            "personalization document updated"
+            "app.personalization_document_updated"
         );
         Ok(PersonalizationSnapshot {
             target,
@@ -128,7 +128,7 @@ impl AppHandle {
             target = "memory",
             document_deleted,
             entries_deleted,
-            "personalization memory deleted"
+            "app.personalization_memory_deleted"
         );
         Ok(())
     }
@@ -215,7 +215,7 @@ async fn migrate_legacy_agents(
             logging::info!(
                 target = "agents",
                 state = "migrated",
-                "personalization document migrated"
+                "app.personalization_document_migrated"
             );
             Ok(Some(PersonalizationSnapshot {
                 target: PersonalizationDocument::Agents,
@@ -260,7 +260,7 @@ async fn read_legacy_agents_text(
                 "error.code" = "app.document_too_large",
                 target = "agents",
                 state = "too_large",
-                "legacy personalization document skipped"
+                "app.legacy_personalization_document_skipped"
             );
             return Ok(None);
         }
@@ -272,7 +272,7 @@ async fn read_legacy_agents_text(
             "error.code" = "app.invalid_utf8",
             target = "agents",
             state = "invalid_utf8",
-            "legacy personalization document skipped"
+            "app.legacy_personalization_document_skipped"
         );
         return Ok(None);
     };
@@ -282,7 +282,7 @@ async fn read_legacy_agents_text(
             "error.code" = "app.document_too_large",
             target = "agents",
             state = "too_large",
-            "legacy personalization document skipped"
+            "app.legacy_personalization_document_skipped"
         );
         return Ok(None);
     }
