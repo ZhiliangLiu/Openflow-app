@@ -473,7 +473,7 @@ mod tests {
     };
     use theme::{AppTheme, ResolvedMode, StyleTheme, ThemePreference, ThemeRegistry};
 
-    use super::{IconButton, IconConfirmation, confirmation_frame, markdown_text_view_style};
+    use super::{IconButton, IconConfirmation, confirmation_frame, cached_markdown_text_view_style};
     use crate::agent::cards::copy_action;
     use crate::design::icons::{Concept, concept};
 
@@ -495,7 +495,7 @@ mod tests {
                 let app_theme = AppTheme::resolve(StyleTheme::Precision, palette, mode, None);
                 cx.update(|cx| theme::install(app_theme.clone(), cx));
                 cx.update(|cx| {
-                    let style = markdown_text_view_style(cx);
+                    let style = cached_markdown_text_view_style(cx);
                     assert_eq!(style.is_dark, matches!(mode, ResolvedMode::Dark));
                     assert_eq!(
                         style.highlight_theme.appearance,

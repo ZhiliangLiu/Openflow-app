@@ -9,7 +9,6 @@ use gpui_kit::base::text::{CodeBlock, TextView as StreamingTextView, TextViewMot
 use gpui_kit::base::v_flex;
 use gpui_kit::component::message_scroller::MessageScroller;
 use gpui_kit::component::{Sizable as _, Size};
-use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use serde_json::json;
 use theme::{AppTheme, ThemePreference, ThemeRegistry};
