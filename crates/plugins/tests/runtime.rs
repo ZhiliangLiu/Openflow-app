@@ -125,7 +125,7 @@ async fn inspect_accepts_both_sprint_a_worlds_and_rejects_unknown_imports()
     );
     let browser = package(BROWSER_MANIFEST, &interactive_minimal(), &[("en", "{}")]);
     let inspected = host.inspect(&browser)?;
-    assert!(!inspected.abi_checked());
+    assert!(inspected.abi_checked());
     assert_eq!(inspected.manifest().world(), PluginWorld::Browser);
     let loaded = host
         .load(
@@ -133,8 +133,10 @@ async fn inspect_accepts_both_sprint_a_worlds_and_rejects_unknown_imports()
             PermissionGrants::default(),
             Arc::new(FakeHost::new()),
         )
-        .await;
-    assert_eq!(error_code(loaded), PluginErrorCode::CapabilityUnavailable);
+        .await
+        .expect("browser load");
+    assert_eq!(loaded.manifest().world(), PluginWorld::Browser);
+    host.unload(loaded.id()).await.expect("browser unload");
     Ok(())
 }
 

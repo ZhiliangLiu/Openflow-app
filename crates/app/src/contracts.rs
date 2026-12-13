@@ -876,6 +876,9 @@ pub enum AppEvent {
         lease: PluginNodeLease,
         present: bool,
     },
+    PluginCaptureConfirmationChanged {
+        project: ProjectEpoch,
+    },
 }
 
 type TaskCancel = Arc<dyn Fn() + Send + Sync>;
@@ -4504,6 +4507,91 @@ impl PluginNodeActionRequest {
 
     pub(crate) fn node(&self) -> &SymbolId {
         &self.node
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct PluginCaptureConfirmation {
+    id: String,
+    project: ProjectEpoch,
+    canvas: WorkspacePath,
+    node: SymbolId,
+    plugin: plugins::PluginId,
+    media_type: PluginNodeMediaType,
+    size_bytes: u64,
+    ambiguous: bool,
+    overwrite_existing: bool,
+}
+
+impl PluginCaptureConfirmation {
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the confirmation projects one pending capture delivery"
+    )]
+    pub(crate) fn new(
+        id: String,
+        project: ProjectEpoch,
+        canvas: WorkspacePath,
+        node: SymbolId,
+        plugin: plugins::PluginId,
+        media_type: PluginNodeMediaType,
+        size_bytes: u64,
+        ambiguous: bool,
+        overwrite_existing: bool,
+    ) -> Self {
+        Self {
+            id,
+            project,
+            canvas,
+            node,
+            plugin,
+            media_type,
+            size_bytes,
+            ambiguous,
+            overwrite_existing,
+        }
+    }
+
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    pub fn project(&self) -> &ProjectEpoch {
+        &self.project
+    }
+
+    pub fn canvas(&self) -> &WorkspacePath {
+        &self.canvas
+    }
+
+    pub fn node(&self) -> &SymbolId {
+        &self.node
+    }
+
+    pub fn plugin(&self) -> &plugins::PluginId {
+        &self.plugin
+    }
+
+    pub fn media_type(&self) -> PluginNodeMediaType {
+        self.media_type
+    }
+
+    pub fn size_bytes(&self) -> u64 {
+        self.size_bytes
+    }
+
+    pub fn ambiguous(&self) -> bool {
+        self.ambiguous
+    }
+
+    pub fn overwrite_existing(&self) -> bool {
+        self.overwrite_existing
+    }
+
+    pub(crate) fn with_overwrite_existing(mut self) -> Self {
+        self.overwrite_existing = true;
+        self
     }
 }
 

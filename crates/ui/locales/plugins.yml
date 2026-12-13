@@ -203,3 +203,27 @@ plugins.action.confirm:
 plugins.ui.disabled:
   en: 'This control is unavailable in the current state.'
   zh-CN: '此控件在当前状态下不可用。'
+plugins.capture.title_ambiguous:
+  en: 'Confirm captured download for %{node}?'
+  zh-CN: '确认将捕获的下载写入 %{node}？'
+plugins.capture.title_overwrite:
+  en: 'Replace existing output on %{node}?'
+  zh-CN: '替换 %{node} 上的已有输出？'
+plugins.capture.title_both:
+  en: 'Confirm and replace output on %{node}?'
+  zh-CN: '确认并替换 %{node} 上的已有输出？'
+plugins.capture.body_ambiguous:
+  en: '%{plugin} captured a %{size} download after the active capture target changed.'
+  zh-CN: '在捕获目标切换后，%{plugin} 捕获了一个 %{size} 的下载文件。'
+plugins.capture.body_overwrite:
+  en: '%{plugin} captured a %{size} download that will replace the current output on this node.'
+  zh-CN: '%{plugin} 捕获了一个 %{size} 的下载文件，将替换此节点当前的输出。'
+plugins.capture.body_both:
+  en: '%{plugin} captured a %{size} download after the target changed; adopting it will replace the current output.'
+  zh-CN: '捕获目标切换后，%{plugin} 捕获了一个 %{size} 的下载文件；采纳后将替换当前输出。'
+plugins.capture.confirm:
+  en: 'Adopt output'
+  zh-CN: '采纳输出'
+plugins.capture.dismiss:
+  en: 'Discard'
+  zh-CN: '丢弃'

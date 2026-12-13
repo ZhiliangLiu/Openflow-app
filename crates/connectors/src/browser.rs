@@ -1196,18 +1196,18 @@ fn key_spec(name: &str) -> Option<KeySpec> {
     })
 }
 
-fn free_port_file_path(profile: &Path) -> PathBuf {
+pub(crate) fn free_port_file_path(profile: &Path) -> PathBuf {
     profile.join("DevToolsActivePort")
 }
 
-fn handler_config() -> HandlerConfig {
+pub(crate) fn handler_config() -> HandlerConfig {
     HandlerConfig {
         ignore_https_errors: false,
         ..HandlerConfig::default()
     }
 }
 
-fn is_executable_file(path: &Path) -> bool {
+pub(crate) fn is_executable_file(path: &Path) -> bool {
     let Ok(metadata) = std::fs::metadata(path) else {
         return false;
     };
@@ -1230,7 +1230,7 @@ fn home_directory() -> Option<PathBuf> {
 }
 
 #[cfg(target_os = "macos")]
-fn candidate_executables() -> Vec<PathBuf> {
+pub(crate) fn candidate_executables() -> Vec<PathBuf> {
     let mut roots = vec![PathBuf::from("/Applications")];
     if let Some(home) = home_directory() {
         roots.push(home.join("Applications"));
@@ -1255,7 +1255,7 @@ fn candidate_executables() -> Vec<PathBuf> {
 }
 
 #[cfg(windows)]
-fn candidate_executables() -> Vec<PathBuf> {
+pub(crate) fn candidate_executables() -> Vec<PathBuf> {
     let mut roots = Vec::new();
     for variable in ["PROGRAMFILES(X86)", "PROGRAMFILES", "LOCALAPPDATA"] {
         if let Some(value) = std::env::var_os(variable) {
@@ -1282,7 +1282,7 @@ fn candidate_executables() -> Vec<PathBuf> {
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
-fn candidate_executables() -> Vec<PathBuf> {
+pub(crate) fn candidate_executables() -> Vec<PathBuf> {
     let path = std::env::var_os("PATH").unwrap_or_default();
     std::env::split_paths(&path)
         .flat_map(|root| {
@@ -5139,7 +5139,7 @@ impl BrowserBackend for RealBackend {
     }
 }
 
-fn devtools_websocket(contents: &str) -> Option<String> {
+pub(crate) fn devtools_websocket(contents: &str) -> Option<String> {
     let mut lines = contents.lines();
     let port: u16 = lines.next()?.trim().parse().ok()?;
     let path = lines.next()?.trim();

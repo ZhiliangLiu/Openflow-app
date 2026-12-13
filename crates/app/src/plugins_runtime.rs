@@ -27,6 +27,8 @@ const UNLOAD_BUDGET: Duration = Duration::from_millis(500);
 const CANCELLATION_BUDGET: Duration = Duration::from_millis(500);
 const PACKAGE_SOURCE_LIMIT: u64 = 20 * 1024 * 1024;
 const CONFIG_SIZE_LIMIT: usize = 64 * 1024;
+const MAX_ATTACH_TOTAL_BYTES: u64 = 256 * 1024 * 1024;
+const MAX_PENDING_CAPTURES: usize = 32;
 
 const BINDING_PENDING: u8 = 0;
 const BINDING_PUBLISHED: u8 = 1;
@@ -44,6 +46,51 @@ pub(crate) struct PluginCoordinator {
     next_generation: AtomicU64,
     shutting_down: AtomicBool,
     pending_cancelled: StateMutex<Vec<(plugins::PluginHandle, plugins::NodeLease)>>,
+    browser_sessions: AsyncMutex<
+        HashMap<(plugins::PluginId, plugins::PluginGeneration), Arc<PluginBrowserSessionState>>,
+    >,
+    pending_captures: StateMutex<HashMap<String, PendingCaptureAdoption>>,
+}
+
+struct PluginBrowserSessionState {
+    session: Arc<connectors::ManagedBrowserSession>,
+    staging_uploads_dir: PathBuf,
+    staged_downloads: StateMutex<HashMap<String, connectors::ManagedDownloadRecord>>,
+    listener: StateMutex<Option<tokio::task::JoinHandle<()>>>,
+}
+
+fn abort_session_listener(state: &PluginBrowserSessionState) {
+    if let Some(listener) = state
+        .listener
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .take()
+    {
+        listener.abort();
+    }
+}
+
+fn discard_session_downloads(state: &PluginBrowserSessionState) {
+    let mut downloads = state
+        .staged_downloads
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    let paths: Vec<PathBuf> = downloads
+        .drain()
+        .map(|(_, record)| record.staged_path().to_path_buf())
+        .collect();
+    drop(downloads);
+    discard_staged_captures(&paths);
+}
+
+#[derive(Clone)]
+struct PendingCaptureAdoption {
+    confirmation: PluginCaptureConfirmation,
+    staged_path: PathBuf,
+    mime_type: String,
+    sha256_hex: String,
+    provenance: crate::media_generation::ExternalOutputProvenance,
+    expected_media_type: plugins::PluginMediaType,
 }
 
 struct PluginState {
@@ -388,6 +435,8 @@ impl PluginCoordinator {
             next_generation: AtomicU64::new(0),
             shutting_down: AtomicBool::new(false),
             pending_cancelled: StateMutex::new(Vec::new()),
+            browser_sessions: AsyncMutex::new(HashMap::new()),
+            pending_captures: StateMutex::new(HashMap::new()),
         }
     }
 
@@ -517,6 +566,7 @@ impl PluginCoordinator {
                 Err(_) => {}
             }
         }
+        self.close_all_browser_sessions().await;
     }
 
     pub(crate) async fn on_shutdown(&self) {
@@ -547,6 +597,7 @@ impl PluginCoordinator {
                     .map(|handle| (record.plugin.clone(), handle))
             })
             .collect();
+        self.close_all_browser_sessions().await;
         if let Some(host) = self.host.get() {
             for (plugin, handle) in records {
                 unload_bounded(host, &plugin, handle.generation()).await;
@@ -897,7 +948,7 @@ impl PluginCoordinator {
         let cancel = call.cancellation().clone();
         let prepared = match tokio::time::timeout(
             call.remaining(),
-            handle.prepare_semantic_generation(&scope, &symbol, &cancel),
+            handle.prepare_semantic_generation_neutral(&scope, &symbol, &cancel),
         )
         .await
         {
@@ -914,7 +965,24 @@ impl PluginCoordinator {
         match prepared {
             PreparedSemanticGeneration::Ready(prepared) => {
                 let prompt = compiled_prompt(prepared.plan()).text().to_owned();
-                Ok(plugins::NodeInput::new(prompt, Vec::new()))
+                let mut references = Vec::new();
+                for (index, source) in prepared.render_inputs().media_sources().iter().enumerate() {
+                    let media_type = match source.media_type() {
+                        providers::MediaType::Image => plugins::PluginMediaType::Image,
+                        providers::MediaType::Video => plugins::PluginMediaType::Video,
+                        providers::MediaType::Audio => plugins::PluginMediaType::Audio,
+                        _ => continue,
+                    };
+                    let role = prepared
+                        .plan()
+                        .slots()
+                        .get(index)
+                        .map(|slot| slot_role_name(slot.role()))
+                        .unwrap_or("reference");
+                    let media = plugins::MediaBinding::new(source.path().as_str(), media_type);
+                    references.push(plugins::NodeReference::new(role, media, media_type));
+                }
+                Ok(plugins::NodeInput::new(prompt, references))
             }
             PreparedSemanticGeneration::Invalid(_) => Err(stale_error()),
         }
@@ -986,6 +1054,829 @@ impl PluginCoordinator {
             emit_status_events(handle, vec![status_event(&status, true)]);
         }
         Ok(())
+    }
+
+    pub(crate) async fn browser_open_tab(
+        &self,
+        handle: &AppHandle,
+        call: &plugins::CallContext,
+        url: &str,
+    ) -> Result<plugins::TabBinding, plugins::PluginError> {
+        ensure_available(handle)?;
+        call.check()?;
+        let binding = self.binding_for_call(call)?;
+        let grants = binding.effective_grants();
+        let policy = build_origin_policy(&grants)?;
+        if policy.classify_url(url) != connectors::ManagedOriginClass::Control {
+            return Err(plugins::PluginError::new(
+                plugins::PluginErrorCode::PermissionDenied,
+            ));
+        }
+        let origin = connectors::canonical_origin(url, false)
+            .map_err(|_| plugins::PluginError::new(plugins::PluginErrorCode::PermissionDenied))?;
+        let session_state = self.ensure_browser_session(handle, call, policy).await?;
+        let context = connectors::RequestContext::new(call.deadline(), call.cancellation().clone());
+        let tab_id = session_state
+            .session
+            .open_tab(url, &context)
+            .await
+            .map_err(map_connector_error)?;
+        Ok(plugins::TabBinding::new(tab_id.as_str().to_owned(), origin))
+    }
+
+    pub(crate) async fn browser_close_tab(
+        &self,
+        handle: &AppHandle,
+        call: &plugins::CallContext,
+        tab: &plugins::TabBinding,
+    ) -> Result<(), plugins::PluginError> {
+        ensure_available(handle)?;
+        call.check()?;
+        self.binding_for_call(call)?;
+        let session_state = self.existing_browser_session(call).await?;
+        let context = connectors::RequestContext::new(call.deadline(), call.cancellation().clone());
+        session_state
+            .session
+            .close_tab(&connectors::ManagedTabId::new(tab.tab_id()), &context)
+            .await
+            .map_err(map_connector_error)
+    }
+
+    pub(crate) async fn browser_query_state(
+        &self,
+        handle: &AppHandle,
+        call: &plugins::CallContext,
+        tab: &plugins::TabBinding,
+    ) -> Result<plugins::BrowserPageState, plugins::PluginError> {
+        ensure_available(handle)?;
+        call.check()?;
+        self.binding_for_call(call)?;
+        let session_state = self.existing_browser_session(call).await?;
+        let context = connectors::RequestContext::new(call.deadline(), call.cancellation().clone());
+        let state = session_state
+            .session
+            .query_state(&connectors::ManagedTabId::new(tab.tab_id()), &context)
+            .await
+            .map_err(map_connector_error)?;
+        Ok(match state {
+            connectors::ManagedPageState::Ready => plugins::BrowserPageState::Ready,
+            connectors::ManagedPageState::SignIn => plugins::BrowserPageState::SignIn,
+            connectors::ManagedPageState::Unavailable => plugins::BrowserPageState::Unavailable,
+        })
+    }
+
+    pub(crate) async fn browser_element_present(
+        &self,
+        handle: &AppHandle,
+        call: &plugins::CallContext,
+        tab: &plugins::TabBinding,
+        selector: &str,
+    ) -> Result<bool, plugins::PluginError> {
+        ensure_available(handle)?;
+        call.check()?;
+        self.binding_for_call(call)?;
+        let session_state = self.existing_browser_session(call).await?;
+        let context = connectors::RequestContext::new(call.deadline(), call.cancellation().clone());
+        session_state
+            .session
+            .element_present(
+                &connectors::ManagedTabId::new(tab.tab_id()),
+                selector,
+                &context,
+            )
+            .await
+            .map_err(map_connector_error)
+    }
+
+    pub(crate) async fn browser_fill_text(
+        &self,
+        handle: &AppHandle,
+        call: &plugins::CallContext,
+        tab: &plugins::TabBinding,
+        selector: &str,
+        value: &str,
+    ) -> Result<(), plugins::PluginError> {
+        ensure_available(handle)?;
+        call.check()?;
+        self.binding_for_call(call)?;
+        let session_state = self.existing_browser_session(call).await?;
+        let context = connectors::RequestContext::new(call.deadline(), call.cancellation().clone());
+        session_state
+            .session
+            .fill_text(
+                &connectors::ManagedTabId::new(tab.tab_id()),
+                selector,
+                value,
+                &context,
+            )
+            .await
+            .map_err(map_connector_error)
+    }
+
+    pub(crate) async fn browser_attach_files(
+        &self,
+        handle: &AppHandle,
+        call: &plugins::CallContext,
+        tab: &plugins::TabBinding,
+        selector: &str,
+        files: &[plugins::MediaBinding],
+    ) -> Result<(), plugins::PluginError> {
+        ensure_available(handle)?;
+        call.check()?;
+        let binding = self.binding_for_call(call)?;
+        if !binding.effective_grants().browser_attach() {
+            return Err(plugins::PluginError::new(
+                plugins::PluginErrorCode::PermissionDenied,
+            ));
+        }
+        let session_state = self.existing_browser_session(call).await?;
+        let (workspace, _) = handle
+            .semantic_workspace()
+            .map_err(|_| unavailable_error())?;
+        let cancel = call.cancellation().clone();
+        let mut snapshots: Vec<PathBuf> = Vec::with_capacity(files.len());
+        let mut total_bytes = 0_u64;
+        for media in files {
+            let path = match WorkspacePath::parse(media.id()) {
+                Ok(path) => path,
+                Err(_) => {
+                    discard_staged_captures(&snapshots);
+                    return Err(stale_error());
+                }
+            };
+            let content = match workspace
+                .read_limited(&path, 100 * 1024 * 1024, &cancel)
+                .await
+            {
+                Ok(content) => content,
+                Err(WorkspaceError::FileTooLarge) => {
+                    discard_staged_captures(&snapshots);
+                    return Err(plugins::PluginError::new(
+                        plugins::PluginErrorCode::ResourceLimit,
+                    ));
+                }
+                Err(WorkspaceError::Cancelled) => {
+                    discard_staged_captures(&snapshots);
+                    return Err(plugins::PluginError::new(
+                        plugins::PluginErrorCode::Cancelled,
+                    ));
+                }
+                Err(_) => {
+                    discard_staged_captures(&snapshots);
+                    return Err(stale_error());
+                }
+            };
+            let (bytes, _) = content.into_parts();
+            total_bytes = total_bytes.saturating_add(bytes.len() as u64);
+            if total_bytes > MAX_ATTACH_TOTAL_BYTES {
+                discard_staged_captures(&snapshots);
+                return Err(plugins::PluginError::new(
+                    plugins::PluginErrorCode::ResourceLimit,
+                ));
+            }
+            let extension = path
+                .as_str()
+                .rsplit_once('.')
+                .map(|(_, ext)| ext)
+                .filter(|ext| {
+                    ext.len() <= 8 && ext.bytes().all(|byte| byte.is_ascii_alphanumeric())
+                })
+                .unwrap_or("bin");
+            let snapshot_path = session_state
+                .staging_uploads_dir
+                .join(format!("{}.{extension}", Uuid::new_v4().as_simple()));
+            if write_private_snapshot(&snapshot_path, &bytes).is_err() {
+                discard_staged_captures(&snapshots);
+                return Err(unavailable_error());
+            }
+            snapshots.push(snapshot_path);
+        }
+        let context = connectors::RequestContext::new(call.deadline(), cancel);
+        let snapshots = StagedUploads(snapshots);
+        session_state
+            .session
+            .attach_files(
+                &connectors::ManagedTabId::new(tab.tab_id()),
+                selector,
+                &snapshots.0,
+                &context,
+            )
+            .await
+            .map_err(map_connector_error)
+    }
+
+    pub(crate) async fn browser_arm_capture(
+        &self,
+        handle: &AppHandle,
+        call: &plugins::CallContext,
+        tab: &plugins::TabBinding,
+        node: &plugins::NodeBinding,
+    ) -> Result<plugins::CaptureBinding, plugins::PluginError> {
+        ensure_available(handle)?;
+        call.check()?;
+        let binding = self.binding_for_call(call)?;
+        let grants = binding.effective_grants();
+        if !grants.browser_capture() || !grants.node_output() {
+            return Err(plugins::PluginError::new(
+                plugins::PluginErrorCode::PermissionDenied,
+            ));
+        }
+        validate_node_binding(handle, node)?;
+        let session_state = self.existing_browser_session(call).await?;
+        let context = connectors::RequestContext::new(call.deadline(), call.cancellation().clone());
+        let capture_id = session_state
+            .session
+            .arm_capture(&connectors::ManagedTabId::new(tab.tab_id()), &context)
+            .await
+            .map_err(map_connector_error)?;
+        Ok(plugins::CaptureBinding::new(
+            capture_id.as_str().to_owned(),
+            tab.tab_id().to_owned(),
+            node.clone(),
+        ))
+    }
+
+    pub(crate) async fn browser_disarm_capture(
+        &self,
+        handle: &AppHandle,
+        call: &plugins::CallContext,
+        capture: &plugins::CaptureBinding,
+    ) -> Result<(), plugins::PluginError> {
+        ensure_available(handle)?;
+        call.check()?;
+        self.binding_for_call(call)?;
+        let session_state = self.existing_browser_session(call).await?;
+        session_state
+            .session
+            .disarm_capture(&connectors::ManagedCaptureId::new(capture.capture_id()));
+        let discarded: Vec<PathBuf> = {
+            let mut downloads = session_state
+                .staged_downloads
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            let mut paths = Vec::new();
+            downloads.retain(|_, record| {
+                if record.capture_id().as_str() == capture.capture_id() {
+                    paths.push(record.staged_path().to_path_buf());
+                    false
+                } else {
+                    true
+                }
+            });
+            paths
+        };
+        for path in discarded {
+            discard_staged_capture(&path);
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn browser_adopt_download(
+        &self,
+        handle: &AppHandle,
+        call: &plugins::CallContext,
+        capture: &plugins::CaptureBinding,
+        download: &plugins::DownloadBinding,
+    ) -> Result<(), plugins::PluginError> {
+        ensure_available(handle)?;
+        call.check()?;
+        let binding = self.binding_for_call(call)?;
+        let grants = binding.effective_grants();
+        let node = capture.node();
+        if !grants.browser_capture() || !grants.node_output() {
+            return Err(plugins::PluginError::new(
+                plugins::PluginErrorCode::PermissionDenied,
+            ));
+        }
+        validate_node_binding(handle, node)?;
+        let session_state = self.existing_browser_session(call).await?;
+        let record = session_state
+            .staged_downloads
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .get(download.download_id())
+            .cloned()
+            .ok_or_else(stale_error)?;
+        if record.capture_id().as_str() != capture.capture_id()
+            || record.capture_id().as_str() != download.capture_id()
+            || record.size_bytes() != download.size_bytes()
+            || record.sha256_hex() != download.sha256_hex()
+            || record.ambiguous() != download.ambiguous()
+            || download.media_type() != node.media_type()
+            || media_type_from_mime(record.mime_type()) != Some(node.media_type())
+        {
+            return Err(stale_error());
+        }
+        let epoch = handle.project_epoch().map_err(|_| stale_error())?;
+        if epoch.session() != node.epoch() {
+            return Err(stale_error());
+        }
+        let symbol = SymbolId::parse(node.symbol()).map_err(|_| stale_error())?;
+        let canvas = WorkspacePath::parse(node.canvas_path()).map_err(|_| stale_error())?;
+        let delivery_id = Uuid::new_v4().to_string();
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|duration| duration.as_millis() as u64)
+            .unwrap_or(0);
+        let provenance = crate::media_generation::ExternalOutputProvenance {
+            source: "plugin.browser_bridge".to_owned(),
+            plugin_id: call.plugin().as_str().to_owned(),
+            delivery_id: delivery_id.clone(),
+            origin: record.origin().to_owned(),
+            digest_sha256: record.sha256_hex().to_owned(),
+            mime_type: record.mime_type().to_owned(),
+            adopted_at_unix_ms: now_ms,
+        };
+        if record.ambiguous() {
+            let overwrite_existing = handle
+                .external_semantic_output_exists(epoch.clone(), symbol.clone(), call.cancellation())
+                .await
+                .map_err(|_| unavailable_error())?;
+            let confirmation = PluginCaptureConfirmation::new(
+                delivery_id.clone(),
+                epoch.clone(),
+                canvas,
+                symbol,
+                call.plugin().clone(),
+                plugin_capture_media_type(node.media_type()),
+                record.size_bytes(),
+                true,
+                overwrite_existing,
+            );
+            {
+                let mut pending = self
+                    .pending_captures
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner());
+                if pending.len() >= MAX_PENDING_CAPTURES {
+                    drop(pending);
+                    discard_staged_capture(record.staged_path());
+                    session_state
+                        .staged_downloads
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner())
+                        .remove(download.download_id());
+                    return Err(plugins::PluginError::new(
+                        plugins::PluginErrorCode::ResourceLimit,
+                    ));
+                }
+                pending.insert(
+                    delivery_id,
+                    PendingCaptureAdoption {
+                        confirmation,
+                        staged_path: record.staged_path().to_path_buf(),
+                        mime_type: record.mime_type().to_owned(),
+                        sha256_hex: record.sha256_hex().to_owned(),
+                        provenance,
+                        expected_media_type: node.media_type(),
+                    },
+                );
+            }
+            session_state
+                .staged_downloads
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .remove(download.download_id());
+            handle
+                .state()
+                .emit(AppEvent::PluginCaptureConfirmationChanged { project: epoch });
+            return Ok(());
+        }
+        match handle
+            .adopt_external_semantic_output(
+                epoch.clone(),
+                symbol.clone(),
+                node.media_type(),
+                record.staged_path().to_path_buf(),
+                record.mime_type().to_owned(),
+                record.sha256_hex().to_owned(),
+                provenance.clone(),
+                false,
+                call.cancellation().clone(),
+            )
+            .await
+        {
+            Ok(_) => {
+                discard_staged_capture(record.staged_path());
+                session_state
+                    .staged_downloads
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .remove(download.download_id());
+                Ok(())
+            }
+            Err(error) if error.code().as_str() == "app.conflict" => {
+                let confirmation = PluginCaptureConfirmation::new(
+                    delivery_id.clone(),
+                    epoch.clone(),
+                    canvas,
+                    symbol,
+                    call.plugin().clone(),
+                    plugin_capture_media_type(node.media_type()),
+                    record.size_bytes(),
+                    false,
+                    true,
+                );
+                {
+                    let mut pending = self
+                        .pending_captures
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner());
+                    if pending.len() >= MAX_PENDING_CAPTURES {
+                        drop(pending);
+                        discard_staged_capture(record.staged_path());
+                        session_state
+                            .staged_downloads
+                            .lock()
+                            .unwrap_or_else(|error| error.into_inner())
+                            .remove(download.download_id());
+                        return Err(plugins::PluginError::new(
+                            plugins::PluginErrorCode::ResourceLimit,
+                        ));
+                    }
+                    pending.insert(
+                        delivery_id,
+                        PendingCaptureAdoption {
+                            confirmation,
+                            staged_path: record.staged_path().to_path_buf(),
+                            mime_type: record.mime_type().to_owned(),
+                            sha256_hex: record.sha256_hex().to_owned(),
+                            provenance,
+                            expected_media_type: node.media_type(),
+                        },
+                    );
+                }
+                session_state
+                    .staged_downloads
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .remove(download.download_id());
+                handle
+                    .state()
+                    .emit(AppEvent::PluginCaptureConfirmationChanged { project: epoch });
+                Ok(())
+            }
+            Err(_) => Err(unavailable_error()),
+        }
+    }
+
+    pub(crate) fn pending_capture_confirmations(
+        &self,
+        canvas: &WorkspacePath,
+    ) -> Vec<PluginCaptureConfirmation> {
+        let mut confirmations: Vec<PluginCaptureConfirmation> = self
+            .pending_captures
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .values()
+            .filter(|entry| entry.confirmation.canvas() == canvas)
+            .map(|entry| entry.confirmation.clone())
+            .collect();
+        confirmations.sort_by(|left, right| left.id().cmp(right.id()));
+        confirmations
+    }
+
+    pub(crate) async fn confirm_capture(
+        &self,
+        handle: &AppHandle,
+        confirmation_id: &str,
+        cancel: CancellationToken,
+    ) -> Result<TransactionReceipt, AppError> {
+        let entry = self
+            .pending_captures
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(confirmation_id)
+            .ok_or_else(|| app_error("app.not_found"))?;
+        let epoch = entry.confirmation.project().clone();
+        let staged_path = entry.staged_path.clone();
+        let pending = entry.clone();
+        let receipt = handle
+            .adopt_external_semantic_output(
+                epoch.clone(),
+                entry.confirmation.node().clone(),
+                entry.expected_media_type,
+                entry.staged_path,
+                entry.mime_type,
+                entry.sha256_hex,
+                entry.provenance,
+                true,
+                cancel,
+            )
+            .await;
+        let receipt = match receipt {
+            Ok(receipt) => receipt,
+            Err(error) => {
+                let mut pending = pending;
+                if error.code().as_str() == "app.conflict"
+                    && !pending.confirmation.overwrite_existing()
+                {
+                    pending.confirmation = pending.confirmation.clone().with_overwrite_existing();
+                }
+                if handle.project_epoch().is_ok_and(|current| current == epoch) {
+                    self.pending_captures
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .insert(confirmation_id.to_owned(), pending);
+                } else {
+                    discard_staged_capture(&pending.staged_path);
+                }
+                handle
+                    .state()
+                    .emit(AppEvent::PluginCaptureConfirmationChanged { project: epoch });
+                return Err(error);
+            }
+        };
+        discard_staged_capture(&staged_path);
+        handle
+            .state()
+            .emit(AppEvent::PluginCaptureConfirmationChanged { project: epoch });
+        Ok(receipt)
+    }
+
+    pub(crate) fn dismiss_capture(
+        &self,
+        handle: &AppHandle,
+        confirmation_id: &str,
+    ) -> Result<(), AppError> {
+        let entry = self
+            .pending_captures
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(confirmation_id)
+            .ok_or_else(|| app_error("app.not_found"))?;
+        discard_staged_capture(&entry.staged_path);
+        handle
+            .state()
+            .emit(AppEvent::PluginCaptureConfirmationChanged {
+                project: entry.confirmation.project().clone(),
+            });
+        Ok(())
+    }
+
+    async fn close_browser_session(
+        &self,
+        plugin: &plugins::PluginId,
+        generation: plugins::PluginGeneration,
+    ) {
+        let removed = {
+            let mut sessions = self.browser_sessions.lock().await;
+            sessions.remove(&(plugin.clone(), generation))
+        };
+        if let Some(state) = removed {
+            abort_session_listener(&state);
+            state.session.close().await;
+            discard_session_downloads(&state);
+        }
+        let discarded: Vec<PathBuf> = {
+            let mut pending = self
+                .pending_captures
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            let mut paths = Vec::new();
+            pending.retain(|_, entry| {
+                if entry.confirmation.plugin() == plugin {
+                    paths.push(entry.staged_path.clone());
+                    false
+                } else {
+                    true
+                }
+            });
+            paths
+        };
+        for path in discarded {
+            discard_staged_capture(&path);
+        }
+    }
+
+    async fn close_all_browser_sessions(&self) {
+        let sessions: Vec<Arc<PluginBrowserSessionState>> = {
+            let mut map = self.browser_sessions.lock().await;
+            map.drain().map(|(_, state)| state).collect()
+        };
+        for state in sessions {
+            abort_session_listener(&state);
+            state.session.close().await;
+            discard_session_downloads(&state);
+        }
+        let discarded: Vec<PathBuf> = {
+            let mut pending = self
+                .pending_captures
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            pending
+                .drain()
+                .map(|(_, entry)| entry.staged_path)
+                .collect()
+        };
+        for path in discarded {
+            discard_staged_capture(&path);
+        }
+    }
+
+    async fn existing_browser_session(
+        &self,
+        call: &plugins::CallContext,
+    ) -> Result<Arc<PluginBrowserSessionState>, plugins::PluginError> {
+        let key = (call.plugin().clone(), call.generation());
+        let sessions = self.browser_sessions.lock().await;
+        sessions.get(&key).cloned().ok_or_else(stale_error)
+    }
+
+    async fn ensure_browser_session(
+        &self,
+        handle: &AppHandle,
+        call: &plugins::CallContext,
+        policy: connectors::ManagedBrowserOriginPolicy,
+    ) -> Result<Arc<PluginBrowserSessionState>, plugins::PluginError> {
+        let key = (call.plugin().clone(), call.generation());
+        {
+            let sessions = self.browser_sessions.lock().await;
+            if let Some(existing) = sessions.get(&key)
+                && !existing.session.is_closed()
+            {
+                return Ok(Arc::clone(existing));
+            }
+        }
+        let segment = crate::adapters::plugin_host::plugin_segment(call.plugin());
+        let profile_dir = handle
+            .0
+            .data_directory
+            .join("plugins")
+            .join("browserProfiles")
+            .join(&segment)
+            .join("default");
+        let session_id = Uuid::new_v4().as_simple().to_string();
+        let staging_root = handle
+            .0
+            .data_directory
+            .join("plugins")
+            .join("staging")
+            .join(&segment)
+            .join(&session_id);
+        let staging_downloads = staging_root.join("downloads");
+        let staging_uploads = staging_root.join("uploads");
+        let config = connectors::ManagedBrowserConfig::new(
+            profile_dir,
+            staging_downloads,
+            staging_uploads.clone(),
+            policy,
+        );
+        let context = connectors::RequestContext::new(call.deadline(), call.cancellation().clone());
+        let session = Arc::new(
+            connectors::ManagedBrowserSession::launch(config, &context)
+                .await
+                .map_err(map_connector_error)?,
+        );
+        if self.shutting_down.load(Ordering::SeqCst) {
+            session.close().await;
+            return Err(plugins::PluginError::new(
+                plugins::PluginErrorCode::Cancelled,
+            ));
+        }
+        if let Err(error) = call.check() {
+            session.close().await;
+            return Err(error);
+        }
+        if let Err(error) = self.binding_for_call(call) {
+            session.close().await;
+            return Err(error);
+        }
+        let Some(plugin_handle) = self
+            .state()
+            .plugins
+            .get(call.plugin())
+            .and_then(|record| record.handle.clone())
+        else {
+            session.close().await;
+            return Err(stale_error());
+        };
+        let Some(scope_project) = plugin_handle.scope().project() else {
+            session.close().await;
+            return Err(stale_error());
+        };
+        let current_epoch = handle.project_epoch().map_err(|_| stale_error())?;
+        if scope_project.epoch() != current_epoch.session() {
+            session.close().await;
+            return Err(stale_error());
+        }
+        let state = Arc::new(PluginBrowserSessionState {
+            session: Arc::clone(&session),
+            staging_uploads_dir: staging_uploads,
+            staged_downloads: StateMutex::new(HashMap::new()),
+            listener: StateMutex::new(None),
+        });
+        {
+            let mut receiver = session.subscribe();
+            let listener_state = Arc::clone(&state);
+            let listener = handle.0.runtime.spawn(async move {
+                let mut notified = HashSet::new();
+                loop {
+                    let event = match receiver.recv().await {
+                        Ok(event) => event,
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                    };
+                    match event {
+                        connectors::ManagedBrowserEvent::DownloadCompleted(record) => {
+                            if !notified.insert(record.download_id().as_str().to_owned()) {
+                                continue;
+                            }
+                            let Some(media_type) = media_type_from_mime(record.mime_type()) else {
+                                discard_staged_capture(record.staged_path());
+                                continue;
+                            };
+                            let Some(capture_lease) = plugin_handle
+                                .scope()
+                                .find_capture_lease_by_id(record.capture_id().as_str())
+                            else {
+                                discard_staged_capture(record.staged_path());
+                                continue;
+                            };
+                            let download_binding = plugins::DownloadBinding::new(
+                                record.download_id().as_str().to_owned(),
+                                record.capture_id().as_str().to_owned(),
+                                media_type,
+                                record.size_bytes(),
+                                record.sha256_hex().to_owned(),
+                                record.ambiguous(),
+                            );
+                            let Ok(download_handle) =
+                                plugin_handle.scope().issue_download(download_binding)
+                            else {
+                                discard_staged_capture(record.staged_path());
+                                continue;
+                            };
+                            listener_state
+                                .staged_downloads
+                                .lock()
+                                .unwrap_or_else(|error| error.into_inner())
+                                .insert(record.download_id().as_str().to_owned(), record.clone());
+                            let ready = plugins::DownloadReady::new(
+                                capture_lease,
+                                download_handle,
+                                media_type,
+                                record.size_bytes(),
+                            );
+                            if plugin_handle
+                                .notify_host_event(plugins::HostEvent::DownloadCompleted(ready))
+                                .await
+                                .is_err()
+                            {
+                                listener_state
+                                    .staged_downloads
+                                    .lock()
+                                    .unwrap_or_else(|error| error.into_inner())
+                                    .remove(record.download_id().as_str());
+                                discard_staged_capture(record.staged_path());
+                                logging::debug!("browser plugin download notification failed");
+                            }
+                        }
+                        connectors::ManagedBrowserEvent::BrowserClosed => {
+                            plugin_handle.scope().revoke_browser_handles();
+                            if plugin_handle
+                                .notify_host_event(plugins::HostEvent::BrowserClosed)
+                                .await
+                                .is_err()
+                            {
+                                logging::debug!("browser plugin close notification failed");
+                            }
+                            break;
+                        }
+                    }
+                }
+            });
+            *state
+                .listener
+                .lock()
+                .unwrap_or_else(|error| error.into_inner()) = Some(listener);
+        }
+        let previous = {
+            let mut sessions = self.browser_sessions.lock().await;
+            if let Some(existing) = sessions.get(&key)
+                && !existing.session.is_closed()
+            {
+                let existing = Arc::clone(existing);
+                drop(sessions);
+                if let Some(listener) = state
+                    .listener
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .take()
+                {
+                    listener.abort();
+                }
+                session.close().await;
+                return Ok(existing);
+            }
+            sessions.insert(key, Arc::clone(&state))
+        };
+        if let Some(previous) = previous {
+            abort_session_listener(&previous);
+            previous.session.close().await;
+            discard_session_downloads(&previous);
+        }
+        Ok(state)
     }
 
     pub(crate) async fn clear_node_status(
@@ -1979,6 +2870,8 @@ impl PluginCoordinator {
         if let Some(old_handle) = record.handle.take() {
             let events = self.invalidate_generation(plugin, record.generation, Some(&old_handle));
             emit_status_events(handle, events);
+            self.close_browser_session(plugin, old_handle.generation())
+                .await;
             if let Some(host) = self.host.get() {
                 unload_bounded(host, plugin, old_handle.generation()).await;
             }
@@ -2018,6 +2911,8 @@ impl PluginCoordinator {
         {
             let events = self.invalidate_generation(&plugin, old.generation, Some(&old_handle));
             emit_status_events(handle, events);
+            self.close_browser_session(&plugin, old_handle.generation())
+                .await;
             if let Some(host) = self.host.get() {
                 unload_bounded(host, &plugin, old_handle.generation()).await;
             }
@@ -3358,6 +4253,139 @@ impl AppHandle {
     pub fn cancel_plugin_node_status(&self, lease: &PluginNodeLease) -> Result<(), AppError> {
         self.0.plugins.cancel_action(self, lease)
     }
+
+    pub fn pending_plugin_capture_confirmations(
+        &self,
+        canvas: &WorkspacePath,
+    ) -> Vec<PluginCaptureConfirmation> {
+        self.0.plugins.pending_capture_confirmations(canvas)
+    }
+
+    pub async fn confirm_plugin_capture(
+        &self,
+        confirmation_id: &str,
+        cancel: CancellationToken,
+    ) -> Result<TransactionReceipt, AppError> {
+        self.0
+            .plugins
+            .confirm_capture(self, confirmation_id, cancel)
+            .await
+    }
+
+    pub fn dismiss_plugin_capture(&self, confirmation_id: &str) -> Result<(), AppError> {
+        self.0.plugins.dismiss_capture(self, confirmation_id)
+    }
+}
+
+fn slot_role_name(role: project_model::InputRole) -> &'static str {
+    match role {
+        project_model::InputRole::FirstFrame => "first-frame",
+        project_model::InputRole::LastFrame => "last-frame",
+        project_model::InputRole::StyleReference => "style-reference",
+        project_model::InputRole::ReferenceImage => "reference",
+        project_model::InputRole::ReferenceVideo => "reference-video",
+        project_model::InputRole::AudioReference => "reference-audio",
+        project_model::InputRole::VoiceReference => "voice-reference",
+        project_model::InputRole::BackgroundAudio => "background-audio",
+        project_model::InputRole::LipSyncAudio => "lip-sync-audio",
+        _ => "reference",
+    }
+}
+
+fn build_origin_policy(
+    grants: &plugins::PermissionGrants,
+) -> Result<connectors::ManagedBrowserOriginPolicy, plugins::PluginError> {
+    connectors::ManagedBrowserOriginPolicy::new(
+        grants.browser_control_origins().iter().cloned(),
+        grants.browser_external_origins().iter().cloned(),
+        grants.browser_signin_origins().iter().cloned(),
+    )
+    .map_err(|_| plugins::PluginError::new(plugins::PluginErrorCode::PermissionDenied))
+}
+
+fn discard_staged_capture(path: &std::path::Path) {
+    if std::fs::remove_file(path).is_err() {
+        logging::debug!("failed to remove an adopted browser capture");
+    }
+}
+
+fn discard_staged_captures(paths: &[PathBuf]) {
+    for path in paths {
+        discard_staged_capture(path);
+    }
+}
+
+struct StagedUploads(Vec<PathBuf>);
+
+impl Drop for StagedUploads {
+    fn drop(&mut self) {
+        discard_staged_captures(&self.0);
+    }
+}
+
+fn write_private_snapshot(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write as _;
+    #[cfg(unix)]
+    let mut file = {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path)?
+    };
+    #[cfg(not(unix))]
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)?;
+    if let Err(error) = file.write_all(bytes).and_then(|()| file.sync_all()) {
+        drop(file);
+        if std::fs::remove_file(path).is_err() {
+            logging::debug!("failed to remove a partially written upload snapshot");
+        }
+        return Err(error);
+    }
+    Ok(())
+}
+
+fn map_connector_error(error: connectors::ConnectorError) -> plugins::PluginError {
+    let code = match error.kind() {
+        connectors::ConnectorErrorCode::PermissionDenied => {
+            plugins::PluginErrorCode::PermissionDenied
+        }
+        connectors::ConnectorErrorCode::Cancelled => plugins::PluginErrorCode::Cancelled,
+        connectors::ConnectorErrorCode::Timeout => plugins::PluginErrorCode::Timeout,
+        connectors::ConnectorErrorCode::TooLarge => plugins::PluginErrorCode::ResourceLimit,
+        connectors::ConnectorErrorCode::BrowserTabUnavailable
+        | connectors::ConnectorErrorCode::BrowserInputStale
+        | connectors::ConnectorErrorCode::BrowserReferenceStale => {
+            plugins::PluginErrorCode::StaleHandle
+        }
+        _ => plugins::PluginErrorCode::CapabilityUnavailable,
+    };
+    plugins::PluginError::new(code)
+}
+
+fn media_type_from_mime(mime: &str) -> Option<plugins::PluginMediaType> {
+    if mime.starts_with("image/") {
+        return Some(plugins::PluginMediaType::Image);
+    }
+    if mime.starts_with("video/") {
+        return Some(plugins::PluginMediaType::Video);
+    }
+    if mime.starts_with("audio/") {
+        return Some(plugins::PluginMediaType::Audio);
+    }
+    None
+}
+
+fn plugin_capture_media_type(media_type: plugins::PluginMediaType) -> PluginNodeMediaType {
+    match media_type {
+        plugins::PluginMediaType::Image => PluginNodeMediaType::Image,
+        plugins::PluginMediaType::Video => PluginNodeMediaType::Video,
+        plugins::PluginMediaType::Audio => PluginNodeMediaType::Audio,
+    }
 }
 
 #[cfg(test)]
@@ -3398,6 +4426,23 @@ mod tests {
         let rejected = merge_config_json(&manifest, Some(r#"{"compact":true}"#), r#"{"nope":1}"#)
             .expect_err("undeclared");
         assert_eq!(rejected.code(), plugins::PluginErrorCode::InvalidPackage);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn private_snapshots_are_owner_only_and_not_overwritten() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let directory = tempfile::tempdir().expect("tempdir");
+        let path = directory.path().join("snapshot.bin");
+        write_private_snapshot(&path, b"first").expect("snapshot");
+        let mode = std::fs::metadata(&path)
+            .expect("metadata")
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
+        assert!(write_private_snapshot(&path, b"second").is_err());
+        assert_eq!(std::fs::read(&path).expect("read"), b"first");
     }
 
     #[test]
