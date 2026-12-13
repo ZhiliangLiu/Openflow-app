@@ -429,7 +429,7 @@ The provider catalog declares `auth { header, origin or originFromSetting, pathP
 
 `authorization` is a valid configured auth header; guest-supplied `Authorization` is always removed before the host injects the configured value. When `scheme` is declared, the injected value is `"<scheme> <secret>"`, for example `Bearer sk-...`; without a scheme the raw secret is sent. Stored keys may include a leading `Bearer ` even when the catalog declares the scheme; the host strips one such prefix before the key is used or hashed.
 
-A 1.2.0 package may use `originFromSetting` instead of a static `origin`. It names a catalog rule field, normally `baseUrl`, and the host reads the saved value when the provider registers. The value must be `http://127.0.0.1:<port>` with an explicit non-zero port, no user name, password, query, fragment, or path; a `localhost` host is normalized to `127.0.0.1`. The package must declare `loopback = true`, and the user must confirm that exact origin for this provider in its settings; the host stores the confirmation as `loopbackOrigin` next to `baseUrl` and re-confirms whenever `baseUrl` changes. The host rejects the provider with `providers.invalid_config` when the setting is not a canonical loopback origin, the permission was not approved, or the confirmed origin differs. Registration stays `Pending` while the setting is absent. At egress, loopback is allowed only for the exact origin and port, only with `use-bound-auth = true`, and only under a declared path prefix. The host never follows redirects and never sends credentials cross-origin. Plaintext HTTP to `127.0.0.1` cannot authenticate the peer: any local process that binds the granted port can receive the key, so keep the grant to the exact port the user started.
+A 1.2.0 package may use `originFromSetting` instead of a static `origin`. It must name the `baseUrl` catalog rule field, and the host reads the saved value when the provider registers. The value must be `http://127.0.0.1:<port>` with an explicit non-zero port, no user name, password, query, fragment, or path; a `localhost` host is normalized to `127.0.0.1`. The package must declare `loopback = true`, and the user must confirm that exact origin for this provider in its settings; the host stores the confirmation as `loopbackOrigin` next to `baseUrl` and re-confirms whenever `baseUrl` changes. The host rejects the provider with `providers.invalid_config` when the setting is not a canonical loopback origin, the permission was not approved, or the confirmed origin differs. Registration stays `Pending` while the setting is absent. At egress, loopback is allowed only for the exact origin and port, only with `use-bound-auth = true`, and only under a declared path prefix. The host never follows redirects and never sends credentials cross-origin. Plaintext HTTP to `127.0.0.1` cannot authenticate the peer: any local process that binds the granted port can receive the key, so keep the grant to the exact port the user started.
 
 #### Failure codes and timeouts
 
@@ -457,7 +457,7 @@ The host owns the call deadlines; a guest cannot extend them. Provider calls use
 | Call | Host deadline |
 | --- | --- |
 | `bind` | 15 s |
-| `generate` | 60 s; `generateMs` sets the call budget from 1 s to 20 minutes |
+| `generate` | 60 s; `generateMs` sets the call budget from 1 ms to 20 minutes |
 | readiness retries | No call of their own; `readinessMs` (default 0) caps the repeated `generate` attempts up to 60 minutes |
 | `resume` | 60 s |
 | `cancel` | 30 s |
@@ -491,7 +491,7 @@ variant submission {
 }
 ```
 
-`deferred(seconds)` promises that the request was not submitted and that calling `generate` again with the same request is safe. The optional value suggests a wait in seconds; the host clamps it to 1 through 30 and defaults to 5. While a catalog declares a non-zero `readinessMs`, the host keeps retrying `generate` until the readiness budget expires. When the budget expires without a submission, the task ends as not submitted and can be started again; nothing was charged. A restart during that wait also ends the task as not submitted because the request, including reference bytes, lives only in host memory. Once `generate` returns `pending`, the host checkpoints the remote id and never calls `generate` again for that task, so a later timeout or cancel keeps the remote id and resumes from it.
+`deferred(seconds)` promises that the request was not submitted and that calling `generate` again with the same request is safe. The optional value suggests a wait in seconds; the host clamps it to 1 through 30 and defaults to 5. While a catalog declares a non-zero `readinessMs`, the host keeps retrying `generate` until the readiness budget expires. When the budget expires without a submission, the task ends as not submitted and can be started again; nothing was charged. A restart during that wait ends the task as result unknown, because the host cannot tell whether the last `generate` call had already sent the request; the request and its reference bytes live only in host memory and are never replayed. Once `generate` returns `pending`, the host checkpoints the remote id and never calls `generate` again for that task, so a later timeout or cancel keeps the remote id and resumes from it.
 
 `host-media` adds:
 
@@ -516,7 +516,7 @@ The catalog may add these fields in 1.2.0. A 1.1.0 or 1.0.0 catalog that contain
 | Field | Where | Meaning |
 | --- | --- | --- |
 | `scheme` | `auth` | Auth scheme prefixed to the injected secret, such as `Bearer` |
-| `originFromSetting` | `auth` | Catalog rule field whose saved value supplies the auth origin; replaces `origin` |
+| `originFromSetting` | `auth` | Must name `baseUrl`; the saved value supplies the auth origin and replaces `origin` |
 | `generateMs` | `timeouts` | Generate call budget, default 60 s, capped at 20 minutes |
 | `readinessMs` | `timeouts` | Total readiness retry budget, default 0, capped at 60 minutes |
 

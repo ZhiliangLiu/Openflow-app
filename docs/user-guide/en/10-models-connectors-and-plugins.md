@@ -121,7 +121,7 @@ Disabling, revoking, or uninstalling a plugin removes its providers from new tas
 
 ### Audio Output
 
-Plugin media providers can return audio as WAV (`audio/wav`) or MP3 (`audio/mpeg`). MP3 output uses the FFmpeg and FFprobe tools available to Openflow, and the FFmpeg build must include the `libmp3lame` encoder. When FFmpeg or that encoder is unavailable, the task fails with a clear message and no file; install a compatible FFmpeg build or ask the provider for WAV instead. Openflow never returns WAV data labelled as MP3.
+Plugin media providers can return audio as WAV (`audio/wav`) or MP3 (`audio/mpeg`). MP3 output uses the FFmpeg available to Openflow (the path in settings, or the first `ffmpeg` on your system PATH), and the FFmpeg build must include the `libmp3lame` encoder. When FFmpeg or that encoder is unavailable, the task fails with a clear message and no file; install a compatible FFmpeg build or ask the provider for WAV instead. Openflow never returns WAV data labelled as MP3.
 
 Some plugin providers keep a video request open for several minutes instead of polling a job. Openflow allows that call to run up to the timeout the provider declares and never resubmits it; if the app closes before the result arrives, the task ends as **result unknown** and can be checked or started again according to the provider's recovery rules.
 
@@ -130,12 +130,12 @@ Some plugin providers keep a video request open for several minutes instead of p
 A plugin media provider can run against a service on this computer, such as a generation client that exposes a local address. This works only when all of the following hold:
 
 - The plugin asked for **Connect to services running on this computer** and you approved it at installation.
-- The provider is configured with an address in the form `http://127.0.0.1:<port>`. Only `127.0.0.1` is accepted; `localhost`, `::1`, other IP addresses and network names are not.
+- The provider is configured with an address in the form `http://127.0.0.1:<port>`. Only `127.0.0.1` and `localhost` are accepted; `localhost` is stored as `127.0.0.1`. `::1`, other IP addresses and network names are not.
 - You confirm that exact address for the provider in its configure dialog. Openflow stores the confirmation together with the address and asks again whenever the address changes. The previous address and port stop working immediately.
 
 The configure dialog for such a provider shows its own fields, typically a client address and a key. Enter the raw key without a `Bearer ` prefix; Openflow adds the authentication scheme the provider declares. After the first save, Openflow shows **This provider connects to http://127.0.0.1:{port}. Only allow this if you started that service yourself.** Turn on **Allow connection to this address** and save again to grant the connection. Local traffic uses plain HTTP, so only confirm an address whose service you started yourself; another local program that takes over the port can receive the key if your service is not running.
 
-While the local service is not ready, Openflow keeps retrying without submitting a job for up to the provider's readiness window. If you close Openflow during that wait, the task ends as not submitted: nothing was charged, and you can start it again.
+While the local service is not ready, Openflow keeps retrying without submitting a job for up to the provider's readiness window. If the readiness window runs out, the task ends as **not submitted** and nothing was charged. If you close Openflow during that wait, the task ends as **result unknown** instead, because the last retry may already have reached the provider; check the provider before starting the task again.
 
 ### Cleaning Up Legacy `.ts` Providers
 

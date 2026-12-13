@@ -173,16 +173,16 @@ Press `Cmd+P` (macOS) or `Ctrl+P` (Windows/Linux) to launch the palette pre-scop
 
 - **Symptoms**: A plugin media provider that connects to a service on this computer reports `The client address must be http://127.0.0.1 with an explicit port.`, `This provider connects to http://127.0.0.1:{port}. Confirm that you trust this address before saving.`, or its generation fails to connect.
 - **Resolution**:
-  1. Use an address in the form `http://127.0.0.1:<port>` with the exact port your service listens on. `localhost`, `::1`, other IP addresses and host names are rejected.
+  1. Use an address in the form `http://127.0.0.1:<port>` with the exact port your service listens on. `localhost` is accepted and stored as `127.0.0.1`; `::1`, other IP addresses and host names are rejected.
   2. If the provider asks for confirmation, review the address, turn on **Allow connection to this address**, and save again. Confirming again is required whenever the address or port changes.
   3. Check that the service is running and that the port is not used by another program. Openflow only permits the exact address you confirmed.
-  4. If you close Openflow while the provider was waiting for the service to become ready, nothing was submitted. Start the task again once the service is running.
+  4. If you close Openflow while the provider was waiting for the service to become ready, the task ends as **result unknown** because the last retry may already have reached the provider. Check the provider before starting the task again.
 
 ### MP3 Output Unavailable
 
 - **Symptoms**: An audio task fails with `MP3 output needs FFmpeg with the libmp3lame encoder. Set the FFmpeg path in settings, or choose WAV.`
 - **Resolution**:
-  1. Install an FFmpeg build that includes the `libmp3lame` encoder and make it available to Openflow with FFprobe, or configure its path in the application settings.
+  1. Install an FFmpeg build that includes the `libmp3lame` encoder and make it available on your PATH, or configure its path in the application settings.
   2. Choose WAV output for that model if your FFmpeg cannot encode MP3.
   3. Openflow never saves WAV data with an MP3 name; the task fails instead of returning a file in the wrong format.
 
