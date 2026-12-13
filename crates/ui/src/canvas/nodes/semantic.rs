@@ -4395,7 +4395,6 @@ impl SemanticCanvasPanel {
                                             .px(theme.style.space.control_gap)
                                             .child(
                                                 Label::new(label.clone())
-                                                    .text_xs()
                                                     .text_color(theme.colors.text.muted),
                                             ),
                                     )

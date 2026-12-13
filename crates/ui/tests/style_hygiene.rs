@@ -188,6 +188,11 @@ const ALLOW: &[Exception] = &[
     },
     Exception {
         check: CHECK_DURATION,
+        path: "src/workspace/semantic_inspector.rs",
+        reason: "Media duration facts arrive as stored milliseconds and are converted for display.",
+    },
+    Exception {
+        check: CHECK_DURATION,
         path: "src/settings/connectors.rs",
         reason: "Web Search and Web Fetch timeouts are stored configuration durations converted for display, not animation timing.",
     },
