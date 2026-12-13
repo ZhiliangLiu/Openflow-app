@@ -3288,7 +3288,7 @@ impl Render for SemanticInspector {
             let category_value =
                 EntityCategory::from_kind(row.entity_kind().map(|kind| kind.as_str()));
             action_button("semantic-inspector-category", !self.saving, cx)
-                .xsmall()
+                .with_size(theme.style.default_size)
                 .outline()
                 .dropdown_caret(true)
                 .label(category.clone())
@@ -5145,7 +5145,7 @@ impl SemanticInspector {
                 .min_w_0()
                 .flex()
                 .flex_col()
-                .h(theme.style.size_metrics(ComponentSize::Medium).input_height * 5.)
+                .h(theme.style.size_metrics(ComponentSize::Medium).input_height * 3.)
                 .rounded(theme.style.radius.md)
                 .bg(theme.colors.surface.sunken)
                 .border(theme.style.border.control_width)
@@ -6199,7 +6199,7 @@ fn no_selection(cx: &mut Context<SemanticInspector>) -> AnyElement {
         .child(
             EmptyState::new(
                 "semantic-inspector-empty",
-                Icon::new(concept(Concept::Projects)),
+                Icon::new(concept(Concept::Inspector)),
                 t!("workspace.inspector.empty_title"),
             )
             .variant(empty_state_variant(true))

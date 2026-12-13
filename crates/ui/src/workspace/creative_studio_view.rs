@@ -1412,9 +1412,9 @@ impl CreativeStudioPanel {
                     .outline()
                     .when(selected, |button| {
                         button
-                            .bg(theme.colors.text.primary)
-                            .text_color(theme.colors.surface.panel)
-                            .border_color(theme.colors.text.primary)
+                            .bg(theme.colors.state.selected)
+                            .text_color(theme.colors.accent.text)
+                            .border_color(theme.colors.accent.default)
                     })
                     .toggled(selected)
                     .selected(selected)
@@ -2844,7 +2844,7 @@ fn cut_side_block(
             SharedString::from(format!("{id_prefix}-{}", side.node_id)),
             media_source,
             asset_type,
-            MediaFit::Cover,
+            MediaFit::Contain,
             LIGHTBOX_CARD_MIN_WIDTH,
             cx,
         )))

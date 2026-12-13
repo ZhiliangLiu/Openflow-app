@@ -987,7 +987,6 @@ impl LogsDiagnosticsPage {
                     .justify_between()
                     .items_center()
                     .gap(theme.style.space.section_gap)
-                    .p(theme.style.space.panel_padding)
                     .child(
                         v_flex()
                             .min_w_0()
@@ -1072,8 +1071,9 @@ impl Render for LogsDiagnosticsPage {
             });
         let row_count = self.table.read(cx).delegate().rows.len();
         let metrics = theme.style.size_metrics(theme.style.default_size);
-        let body_height =
-            metrics.table_row_height * ((row_count + 1).min(VISIBLE_LOG_ROWS + 1) as f32);
+        let body_height = metrics.table_row_height
+            * ((row_count + 1).min(VISIBLE_LOG_ROWS + 1) as f32)
+            + theme.style.space.panel_padding * 2.;
         let body = if self.unavailable {
             div()
                 .p(theme.style.space.panel_padding)

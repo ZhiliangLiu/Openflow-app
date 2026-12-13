@@ -5,7 +5,6 @@ use std::time::Duration;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{h_flex, v_flex};
-use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenu};
@@ -683,7 +682,7 @@ impl LeftSidebarPanel {
                                     .child(
                                         icon_button(
                                             ElementId::Name(format!("template-edit-{id}").into()),
-                                            Icon::new(concept(Concept::Personalization)).xsmall(),
+                                            Icon::new(concept(Concept::Edit)).xsmall(),
                                             edit_tooltip,
                                             true,
                                             cx,
@@ -1113,7 +1112,7 @@ impl LeftSidebarPanel {
                     .child(
                         icon_button(
                             "file-tree-new-file",
-                            Icon::new(IconName::FilePlus),
+                            concept(Concept::NewFile),
                             new_file_label,
                             true,
                             cx,
@@ -1126,7 +1125,7 @@ impl LeftSidebarPanel {
                     .child(
                         icon_button(
                             "file-tree-new-folder",
-                            Icon::new(IconName::FolderPlus),
+                            concept(Concept::NewFolder),
                             new_folder_label,
                             true,
                             cx,
@@ -1150,7 +1149,7 @@ impl LeftSidebarPanel {
                     .child(
                         icon_button(
                             "file-tree-show-hidden",
-                            IconName::Eye,
+                            concept(Concept::ShowHidden),
                             t!("file_tree.action.show_hidden").into_owned(),
                             true,
                             cx,
@@ -1258,21 +1257,26 @@ impl Render for LeftSidebarPanel {
                     )
                     .into_any_element()
             }
-            LeftTab::Assets => {
-                let theme = cx.global::<AppTheme>();
-                typography(
-                    Label::new(t!("file_tree.assets.empty")),
-                    TypographyRole::Caption,
-                    theme.style.default_size,
-                    cx,
+            LeftTab::Assets => v_flex()
+                .flex_1()
+                .w_full()
+                .min_h_0()
+                .p(cx.global::<AppTheme>().style.space.panel_padding)
+                .child(
+                    EmptyState::new(
+                        "file-tree-assets-empty",
+                        Icon::new(concept(Concept::AssetLibrary)),
+                        t!("file_tree.assets.empty"),
+                    )
+                    .variant(EmptyStateVariant::Inline),
                 )
-                .text_color(theme.colors.text.muted)
-                .into_any_element()
-            }
+                .into_any_element(),
             LeftTab::Library => self.library.clone().cached(full_size()).into_any_element(),
             LeftTab::Templates => self.templates_tab(cx),
             LeftTab::Skills => {
-                let mut list = v_flex().w_full().gap_1();
+                let theme = cx.global::<AppTheme>().clone();
+                let size = control_size(cx);
+                let mut rows = Vec::new();
                 for skill in &self.skills {
                     if skill.name.starts_with("protocol/") {
                         continue;
@@ -1289,26 +1293,64 @@ impl Render for LeftSidebarPanel {
                     } else {
                         skill.description.clone().into()
                     };
-                    let tooltip = if description.is_empty() {
-                        label.clone()
-                    } else {
-                        description
-                    };
-                    list = list.child(
-                        action_button(format!("skill-{name}"), true, cx)
-                            .ghost()
-                            .with_size(control_size(cx))
-                            .w_full()
-                            .label(label)
-                            .tooltip(tooltip)
-                            .on_click(cx.listener(move |_, _, _, cx| {
-                                cx.emit(FileTreeEvent::InsertSkill(name.clone()));
-                            })),
-                    );
+                    let row = Row::new(SharedString::from(format!("skill-{name}")))
+                        .with_size(size)
+                        .multiline()
+                        .label(label.clone())
+                        .hide_label()
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .gap(px(2.))
+                                .child(
+                                    typography(div().truncate(), TypographyRole::Control, size, cx)
+                                        .text_color(theme.colors.text.primary)
+                                        .child(label),
+                                )
+                                .when(!description.is_empty(), |col| {
+                                    col.child(
+                                        typography(
+                                            div().truncate(),
+                                            TypographyRole::Caption,
+                                            size,
+                                            cx,
+                                        )
+                                        .text_color(theme.colors.text.muted)
+                                        .child(description),
+                                    )
+                                }),
+                        )
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            cx.emit(FileTreeEvent::InsertSkill(name.clone()));
+                        }));
+                    rows.push(row);
                 }
-                ScrollRegion::new("file-tree-skills-scroll")
-                    .child(list)
-                    .into_any_element()
+                if rows.is_empty() {
+                    v_flex()
+                        .flex_1()
+                        .w_full()
+                        .min_h_0()
+                        .p(theme.style.space.panel_padding)
+                        .child(
+                            EmptyState::new(
+                                "file-tree-skills-empty",
+                                Icon::new(concept(Concept::Generate)),
+                                t!("file_tree.tab.skills"),
+                            )
+                            .variant(EmptyStateVariant::Inline),
+                        )
+                        .into_any_element()
+                } else {
+                    ScrollRegion::new("file-tree-skills-scroll")
+                        .child(
+                            v_flex()
+                                .w_full()
+                                .gap(theme.style.space.control_gap)
+                                .children(rows),
+                        )
+                        .into_any_element()
+                }
             }
         };
         let theme = cx.global::<AppTheme>().clone();

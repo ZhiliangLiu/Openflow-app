@@ -3017,7 +3017,7 @@ Cut closer on @{linxiao} pushing the wooden door, continuing @{shot}.
                             .ghost()
                             .with_size(size)
                             .text_color(theme.colors.text.muted)
-                            .icon(Icon::new(IconName::ChevronLeft))
+                            .icon(Icon::new(concept(Concept::Back)))
                             .label(t!("workspace.tab.projects"))
                             .on_click(
                                 cx.listener(|_, _, _, cx| cx.emit(Navigate(Route::Projects))),
@@ -3051,13 +3051,13 @@ Cut closer on @{linxiao} pushing the wooden door, continuing @{shot}.
                             }),
                     )
                     .item(
-                        AppMenuItem::new(t!("workspace.tab.close_others")).on_select(
-                            move |_, _, cx| {
+                        AppMenuItem::new(t!("workspace.tab.close_others"))
+                            .disabled(context_targets.len() <= 1)
+                            .on_select(move |_, _, cx| {
                                 run_workspace_action(&close_others, cx, |this, window, cx| {
                                     this.close_others(close_others_target.clone(), window, cx)
                                 });
-                            },
-                        ),
+                            }),
                     )
                     .item(AppMenuItem::new(t!("workspace.tab.close_all")).on_select(
                         move |_, _, cx| {
@@ -5178,7 +5178,8 @@ impl Render for WorkspaceShell {
         let has_document_type = document_type.is_some();
         let theme = cx.global::<AppTheme>().clone();
         let run_active = self.run_active(cx);
-        let drawer_primary = self.history_open
+        let drawer_primary = self.show_search
+            || self.history_open
             || self.trash_open
             || self.template_preview_open
             || self.creative_studio.read(cx).is_drawer_open()
@@ -5325,7 +5326,7 @@ impl Render for WorkspaceShell {
                         row.child(
                             typography(
                                 Label::new(nodes_edges.clone()),
-                                TypographyRole::Caption,
+                                TypographyRole::Metadata,
                                 theme.style.default_size,
                                 cx,
                             )

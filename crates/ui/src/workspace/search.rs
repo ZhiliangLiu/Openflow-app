@@ -7,7 +7,7 @@ use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::label::Label;
-use gpui_kit::component::{Icon, Selectable as _, Sizable, Size};
+use gpui_kit::component::{Icon, Sizable, Size};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use rust_i18n::t;
@@ -398,13 +398,12 @@ fn result_row(row: &SearchRow, panel: Entity<ProjectSearchPanel>, cx: &mut App) 
                 .trailing(
                     typography(
                         Label::new(localize_count("doc.search.matches", *match_count)),
-                        TypographyRole::Caption,
+                        TypographyRole::Metadata,
                         theme.style.default_size,
                         cx,
                     )
                     .text_color(muted),
                 )
-                .selected(*selected)
                 .into_any_element()
         }
         SearchRow::Match {
@@ -419,6 +418,7 @@ fn result_row(row: &SearchRow, panel: Entity<ProjectSearchPanel>, cx: &mut App) 
             Row::new(SharedString::from(format!(
                 "search-match-row-{file_index}-{line}-{column}"
             )))
+            .depth(1)
             .on_click({
                 let panel = panel.clone();
                 move |_, _, cx| {
@@ -430,26 +430,57 @@ fn result_row(row: &SearchRow, panel: Entity<ProjectSearchPanel>, cx: &mut App) 
                     .w_full()
                     .min_w_0()
                     .items_center()
-                    .gap_2()
+                    .gap(theme.style.space.control_padding_x)
                     .child(
                         typography(
-                            Label::new(format!("{line}:{column}")),
+                            div().w(px(52.)).flex_shrink_0().text_right(),
                             TypographyRole::Metadata,
                             theme.style.default_size,
                             cx,
                         )
-                        .text_color(muted),
+                        .text_color(muted)
+                        .child(format!("{line}:{column}")),
                     )
                     .child(
-                        typography(
-                            Label::new(format!("{before}{matched}{after}")),
-                            TypographyRole::Control,
-                            theme.style.default_size,
-                            cx,
-                        )
-                        .truncate()
-                        .flex_1()
-                        .highlights(matched.clone()),
+                        h_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .items_center()
+                            .child(
+                                typography(
+                                    div().flex_shrink_0(),
+                                    TypographyRole::Code,
+                                    theme.style.default_size,
+                                    cx,
+                                )
+                                .text_color(theme.colors.text.secondary)
+                                .child(SharedString::from(before.trim_start().to_owned())),
+                            )
+                            .child(
+                                typography(
+                                    div()
+                                        .flex_shrink_0()
+                                        .px(px(2.))
+                                        .rounded(theme.style.radius.xs)
+                                        .bg(theme.colors.accent.subtle),
+                                    TypographyRole::Code,
+                                    theme.style.default_size,
+                                    cx,
+                                )
+                                .text_color(theme.colors.accent.text)
+                                .child(matched.clone()),
+                            )
+                            .child(
+                                typography(
+                                    div().flex_1().min_w_0().truncate(),
+                                    TypographyRole::Code,
+                                    theme.style.default_size,
+                                    cx,
+                                )
+                                .text_color(theme.colors.text.secondary)
+                                .child(after.clone()),
+                            ),
                     ),
             )
             .into_any_element()
@@ -561,7 +592,7 @@ impl Render for ProjectSearchPanel {
                             !self.replacing && !self.selected.is_empty(),
                             cx,
                         )
-                        .ghost()
+                        .outline()
                         .with_size(control_size(cx))
                         .label(if self.replacing {
                             t!("doc.search.replacing")

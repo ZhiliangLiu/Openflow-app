@@ -698,7 +698,7 @@ impl Render for WelcomeView {
                             .items_center()
                             .gap(theme.style.space.control_gap)
                             .child(
-                                typography(div(), TypographyRole::Caption, size, cx)
+                                typography(div(), TypographyRole::Metadata, size, cx)
                                     .text_color(theme.colors.text.muted)
                                     .child(self.step_label()),
                             )
@@ -713,7 +713,7 @@ impl Render for WelcomeView {
                                     .w(theme.style.size_metrics(size).button_height * 3.)
                                     .h(theme.style.focus_ring_width() * 2.)
                                     .rounded(theme.style.radius.full)
-                                    .bg(theme.colors.surface.sunken)
+                                    .bg(theme.colors.state.pressed)
                                     .overflow_hidden()
                                     .child(
                                         div()

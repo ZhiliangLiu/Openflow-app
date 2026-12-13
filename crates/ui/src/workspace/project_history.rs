@@ -1314,7 +1314,8 @@ impl Render for ProjectHistoryPanel {
                                     .w_full()
                                     .gap_2()
                                     .child(
-                                        typography(div(), TypographyRole::SectionTitle, size, cx)
+                                        typography(div(), TypographyRole::Control, size, cx)
+                                            .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(theme.colors.text.primary)
                                             .child(t!("project_history.history.preview_heading")),
                                     )
@@ -1403,21 +1404,33 @@ fn render_plan(plan: &RestorePlan, cx: &mut Context<ProjectHistoryPanel>) -> Any
                 .flex_wrap()
                 .child(
                     StatusBadge::new(
-                        StatusTone::Success,
+                        if added > 0 {
+                            StatusTone::Success
+                        } else {
+                            StatusTone::Neutral
+                        },
                         localize_count("project_history.history.summary.added", added),
                     )
                     .variant(StatusBadgeVariant::Soft),
                 )
                 .child(
                     StatusBadge::new(
-                        StatusTone::Info,
+                        if modified > 0 {
+                            StatusTone::Info
+                        } else {
+                            StatusTone::Neutral
+                        },
                         localize_count("project_history.history.summary.modified", modified),
                     )
                     .variant(StatusBadgeVariant::Soft),
                 )
                 .child(
                     StatusBadge::new(
-                        StatusTone::Danger,
+                        if deleted > 0 {
+                            StatusTone::Danger
+                        } else {
+                            StatusTone::Neutral
+                        },
                         localize_count("project_history.history.summary.deleted", deleted),
                     )
                     .variant(StatusBadgeVariant::Soft),
@@ -1492,7 +1505,7 @@ fn render_change_list(rows: Vec<AnyElement>, cx: &mut Context<ProjectHistoryPane
         .child(
             h_flex()
                 .w_full()
-                .px(theme.style.space.panel_padding)
+                .px(theme.style.space.control_padding_x)
                 .py(theme.style.space.control_gap)
                 .child(
                     typography(div(), TypographyRole::Caption, size, cx)
@@ -1763,6 +1776,7 @@ fn history_change_row(
                     this.confirm_restore_file(restore_path.clone(), window, cx);
                 })),
         )
+        .reserve_trailing_actions()
         .region_focused(region_focused)
         .selected(selected)
         .on_click(cx.listener(move |this, _, _, cx| {

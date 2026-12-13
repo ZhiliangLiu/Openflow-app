@@ -1562,12 +1562,12 @@ impl AppShell {
                             .when(!collapsed, |row| {
                                 row.child(
                                     typography(
-                                        Label::new(name),
+                                        div().min_w_0().truncate(),
                                         TypographyRole::Caption,
                                         ControlSize::Small,
                                         cx,
                                     )
-                                    .truncate(),
+                                    .child(name),
                                 )
                             }),
                     )
