@@ -21,7 +21,6 @@ use super::cache::ThumbnailPresentation;
 use super::extract::ScrubFrames;
 use super::frame::{MediaFit, MediaFrame, MediaItem, MediaMetadata, type_label};
 use super::waveform::Waveform;
-use crate::design::brand::card_media_radius;
 use crate::design::icons::{Concept, concept};
 use crate::design::typography;
 
@@ -425,7 +424,7 @@ impl RenderOnce for MediaCard {
         .asset_type(self.entry.asset_type())
         .fit(MediaFit::Cover)
         .aspect(Some(self.raster_aspect.unwrap_or_else(|| density.aspect())))
-        .corner_radius(card_media_radius(&theme))
+        .corner_radius((theme.style.radius.card - chrome.stroke - chrome.inset()).max(px(0.)))
         .focal(self.entry.focal_point())
         .show_state_icon(self.entry.asset_type() != app::AssetType::Audio);
         if self.entry.asset_type() != app::AssetType::Image {
@@ -791,19 +790,25 @@ mod tests {
             activate(window);
 
             let scale = window.update(|window, _| window.scale_factor());
-            let expected = card_media_radius(&theme).scale(scale);
+            let chrome = selection_chrome(&theme);
+            let inset = (chrome.stroke + chrome.inset()).scale(scale);
             let base = theme.media_checker_base();
             let quads = window.update(|window, _| window.painted_quads());
+            let card = quads
+                .iter()
+                .find(|quad| quad.corner_radii.top_left == theme.style.radius.card.scale(scale))
+                .expect("the card surface paints");
+            let inner_radius = (card.corner_radii.top_left.as_f32() - inset.as_f32()).max(0.);
             let raster = quads.iter().find(|quad| {
                 quad.background == base
-                    && quad.corner_radii.top_left == expected
-                    && quad.corner_radii.top_right == expected
-                    && quad.corner_radii.bottom_left == expected
-                    && quad.corner_radii.bottom_right == expected
+                    && quad.corner_radii.top_left.as_f32() == inner_radius
+                    && quad.corner_radii.top_right.as_f32() == inner_radius
+                    && quad.corner_radii.bottom_left.as_f32() == inner_radius
+                    && quad.corner_radii.bottom_right.as_f32() == inner_radius
             });
             assert!(
                 raster.is_some(),
-                "{style:?}: the card raster uses the card inner radius"
+                "{style:?}: the card raster follows the card inner edge"
             );
         }
     }
