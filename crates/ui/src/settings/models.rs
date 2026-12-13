@@ -2208,6 +2208,7 @@ struct ConfigureEditor {
     key: Entity<InputState>,
     error: Option<app::AppError>,
     submitting: bool,
+    dismissed: bool,
     window_handle: AnyWindowHandle,
 }
 
@@ -2343,6 +2344,7 @@ impl ConfigureEditor {
             key,
             error: None,
             submitting: false,
+            dismissed: false,
             window_handle: window.window_handle(),
         }
     }
@@ -2426,7 +2428,9 @@ impl ConfigureEditor {
                         cx.notify();
                     });
                 }
-                window.close_dialog(cx);
+                if !self.dismissed {
+                    window.close_dialog(cx);
+                }
             }
             Err(error) => {
                 self.error = Some(error);
@@ -2500,6 +2504,7 @@ struct AddProviderDialog {
     submit_error: Option<app::AppError>,
     local_error: Option<SharedString>,
     submitting: bool,
+    dismissed: bool,
     window_handle: AnyWindowHandle,
     _task: Option<Task<()>>,
 }
@@ -2521,6 +2526,7 @@ impl AddProviderDialog {
             submit_error: None,
             local_error: None,
             submitting: false,
+            dismissed: false,
             window_handle: window.window_handle(),
             _task: None,
         };
@@ -2661,15 +2667,17 @@ impl AddProviderDialog {
                         page.sync_selection();
                         cx.notify();
                     });
-                    window.close_dialog(cx);
-                    window.defer(cx, move |window, cx| {
-                        if let Some(page) = page_handle.upgrade() {
-                            page.update(cx, |page, cx| {
-                                page.open_configure_dialog(provider.clone(), window, cx)
-                            });
-                        }
-                    });
-                } else {
+                    if !self.dismissed {
+                        window.close_dialog(cx);
+                        window.defer(cx, move |window, cx| {
+                            if let Some(page) = page_handle.upgrade() {
+                                page.update(cx, |page, cx| {
+                                    page.open_configure_dialog(provider.clone(), window, cx)
+                                });
+                            }
+                        });
+                    }
+                } else if !self.dismissed {
                     window.close_dialog(cx);
                 }
             }
@@ -3315,6 +3323,7 @@ impl MediaModelsPage {
         let title = t!("models.media.configure_title_named", provider = label).into_owned();
         window.open_app_dialog(cx, move |_, _| {
             let confirm = editor.clone();
+            let cancel = editor.clone();
             AppDialog::new("media-provider-configure")
                 .variant(DialogVariant::Form)
                 .size(DialogSize::Large)
@@ -3328,6 +3337,9 @@ impl MediaModelsPage {
                 .on_confirm(move |_, window, cx| {
                     confirm.update(cx, |editor, cx| editor.submit(window, cx))
                 })
+                .on_cancel(move |_, _, cx| {
+                    cancel.update(cx, |editor, _| editor.dismissed = true);
+                })
         });
     }
 
@@ -3338,6 +3350,7 @@ impl MediaModelsPage {
         self.add_provider_dialog = Some(dialog.clone());
         window.open_app_dialog(cx, move |_, _| {
             let confirm = dialog.clone();
+            let cancel = dialog.clone();
             AppDialog::new("media-add-provider")
                 .variant(DialogVariant::Form)
                 .size(DialogSize::Large)
@@ -3351,6 +3364,9 @@ impl MediaModelsPage {
                 )
                 .on_confirm(move |_, window, cx| {
                     confirm.update(cx, |dialog, cx| dialog.submit(window, cx))
+                })
+                .on_cancel(move |_, _, cx| {
+                    cancel.update(cx, |dialog, _| dialog.dismissed = true);
                 })
         });
     }
