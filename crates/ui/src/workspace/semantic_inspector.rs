@@ -4970,7 +4970,7 @@ impl SemanticInspector {
             }
             menu
         });
-        let preview = match source {
+        let thumbnail = match source {
             Some(path) => MediaFrame::new(
                 SharedString::from(format!("semantic-inspector-frame-{}", media.id)),
                 MediaSource::ProjectFile(path),
@@ -5042,7 +5042,7 @@ impl SemanticInspector {
             .selected(selected)
             .min_w_0()
             .gap_1()
-            .child(preview)
+            .child(thumbnail)
             .child(
                 h_flex()
                     .w_full()
