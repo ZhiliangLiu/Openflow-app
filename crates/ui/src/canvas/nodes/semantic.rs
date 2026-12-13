@@ -4914,8 +4914,9 @@ fn card_content(card: &SemanticCard, generating: bool, metrics: &CardMetrics) ->
         .collect();
     CardContent {
         thumbnail: card_has_thumbnail(card, generating),
-        image: card_preview_media(card)
-            .is_some_and(|item| item.asset_type() == app::AssetType::Image),
+        image: card.generation() == Some(SemanticGenerationCategory::Image)
+            || card_preview_media(card)
+                .is_some_and(|item| item.asset_type() == app::AssetType::Image),
         address: card.address().is_some(),
         status: card.generation().is_some(),
         tag_widths,
