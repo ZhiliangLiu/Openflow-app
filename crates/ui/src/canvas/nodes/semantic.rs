@@ -2836,8 +2836,16 @@ impl SemanticCanvasPanel {
         let asset_type = item.asset_type();
         let dialog_id = format!("canvas-playback-preview-{}", node.as_str());
         let player_id = format!("canvas-preview-player-{}", node.as_str());
-        cx.spawn_in(window, async move |_this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let Some(path) = resolve_source_path(Some(&handle), &source).await else {
+                if let Some(this) = this.upgrade()
+                    && let Err(error) = this.update(cx, |panel, cx| {
+                        panel.notice = Some(t!("canvas.semantic.preview_unavailable").into());
+                        cx.notify();
+                    })
+                {
+                    logging::debug!(reason = %error, "canvas preview notice dropped");
+                }
                 return;
             };
             let result = cx.update(|window, cx| {
