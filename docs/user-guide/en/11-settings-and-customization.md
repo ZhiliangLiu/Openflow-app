@@ -137,6 +137,14 @@ Once unlocked, you can customize the **Assistant system prompt** (leave empty or
 - **Search logs**: Filter rows across **Time**, **Level**, **Source**, and **Event**.
 - **Event column**: Shows the registered event name, or the source file and line (for example `crates/ui/src/state/preferences.rs:126`) for an event without a registered name, so a row still points at the code that wrote it.
 
+### Canvas Performance Logs
+
+Canvas performance records use the `canvas.perf` event family.
+
+- **Detailed canvas performance logs**: off by default. Turn it on to record per-frame canvas timing, graph counts, card layout tiers, text-layout cache hits, thumbnail loads, hit testing, projection and spatial-index rebuilds, and minimap render cost at **Debug**/**Trace**; choose `All levels` (which includes `Trace`) or `Debug` in the level filter to see the detail records.
+- Gesture summaries, canvas open and save timings, undo/redo and paste/import timings, click-to-inspector and double-click-to-preview latency, and slow-frame or slow-operation warnings are always recorded. A diagnostics export from a normal session therefore still shows what was slow.
+- Enter `canvas.perf` in **Search logs** to list only canvas performance records.
+
 ### Exporting a Diagnostics Bundle
 
 1. Click **Export diagnostics…** to open the **Export diagnostics** dialog.

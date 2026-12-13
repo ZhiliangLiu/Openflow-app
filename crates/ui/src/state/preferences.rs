@@ -10,6 +10,21 @@ use crate::i18n::LocalePreference;
 
 const PREFERENCES_FLUSH_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(500);
 
+fn stored_canvas_perf_detailed(value: Option<&Value>) -> bool {
+    value.and_then(Value::as_bool).unwrap_or(false)
+}
+
+fn pending_canvas_perf_detailed(pending: &BTreeMap<Vec<String>, Value>) -> Option<bool> {
+    pending
+        .iter()
+        .find(|(path, _)| {
+            path.iter()
+                .map(String::as_str)
+                .eq(["settings", "logging", "canvas_perf_detailed"])
+        })
+        .and_then(|(_, value)| value.as_bool())
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct WorkspaceLayoutState {
     pub active_canvas: Option<String>,
@@ -47,6 +62,7 @@ pub struct UiPreferences {
     edge_color_mode: String,
     edge_color: String,
     autosave: bool,
+    canvas_perf_detailed: bool,
     rem_revision: u64,
     layouts: BTreeMap<String, WorkspaceLayoutState>,
     window: WindowGeometryState,
@@ -87,6 +103,7 @@ impl UiPreferences {
             edge_color_mode: "theme".to_owned(),
             edge_color: "#5b8cff".to_owned(),
             autosave: true,
+            canvas_perf_detailed: false,
             rem_revision: 0,
             layouts: BTreeMap::new(),
             window: WindowGeometryState {
@@ -220,6 +237,14 @@ impl UiPreferences {
             .and_then(|value| value.get("autosave"))
             .and_then(Value::as_bool)
             .unwrap_or(true);
+        self.canvas_perf_detailed =
+            pending_canvas_perf_detailed(&self.pending).unwrap_or_else(|| {
+                stored_canvas_perf_detailed(
+                    root.get("logging")
+                        .and_then(|value| value.get("canvas_perf_detailed")),
+                )
+            });
+        crate::canvas::perf::set_detailed(self.canvas_perf_detailed);
         self.projects_view = ui
             .and_then(|value| value.get("projects"))
             .and_then(|value| value.get("view"))
@@ -716,6 +741,25 @@ impl UiPreferences {
         );
     }
 
+    pub fn canvas_perf_detailed(&self) -> bool {
+        self.canvas_perf_detailed
+    }
+
+    pub fn set_canvas_perf_detailed(&mut self, enabled: bool, cx: &mut gpui_kit::Context<Self>) {
+        self.canvas_perf_detailed = enabled;
+        crate::canvas::perf::set_detailed(enabled);
+        self.queue(
+            vec![
+                "settings".to_owned(),
+                "logging".to_owned(),
+                "canvas_perf_detailed".to_owned(),
+            ],
+            Value::Bool(enabled),
+            cx,
+        );
+        cx.notify();
+    }
+
     pub fn set_developer_unlocked(&mut self, unlocked: bool, cx: &mut gpui_kit::Context<Self>) {
         self.developer_unlocked = unlocked;
         self.queue(
@@ -860,4 +904,19 @@ fn parse_hex(value: &str) -> Option<gpui_kit::Rgba> {
         return None;
     }
     u32::from_str_radix(value, 16).ok().map(gpui_kit::rgb)
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::stored_canvas_perf_detailed;
+
+    #[test]
+    fn canvas_perf_detail_setting_round_trips() {
+        assert!(stored_canvas_perf_detailed(Some(&json!(true))));
+        assert!(!stored_canvas_perf_detailed(Some(&json!(false))));
+        assert!(!stored_canvas_perf_detailed(None));
+        assert!(!stored_canvas_perf_detailed(Some(&json!("yes"))));
+    }
 }

@@ -27,7 +27,9 @@ use providers::{
 };
 use serde_json::{Map, Value};
 use types::CancellationToken;
-use workspace::{FileRevision, Workspace, WorkspaceError, WorkspacePath, WorkspaceRoot, WriteMode};
+use workspace::{
+    EntryType, FileRevision, Workspace, WorkspaceError, WorkspacePath, WorkspaceRoot, WriteMode,
+};
 
 use crate::adapters::{
     attachment_store, chat_image, dialogs, file_manager, project_clone, project_export, url_opener,
@@ -519,6 +521,105 @@ impl AppHandle {
                 Err(error) => return Err(error.into()),
             }
             Ok(Some(revision))
+        })
+        .await
+    }
+
+    pub async fn inspect_media_file(
+        &self,
+        path: &WorkspacePath,
+        known_revision: Option<FileRevision>,
+        cancel: CancellationToken,
+    ) -> Result<Option<MediaFileInfo>, AppError> {
+        let handle = self.clone();
+        let path = path.clone();
+        self.on_runtime(async move {
+            handle.state().available()?;
+            if cancel.is_cancelled() {
+                return Err(app_error("app.cancelled"));
+            }
+            let (workspace, root) = handle.current_project()?;
+            let info = match workspace.stat(&path).await {
+                Ok(Some(info)) if info.entry_type() == EntryType::File => info,
+                Ok(_) | Err(WorkspaceError::NotFound) => {
+                    return Ok(Some(
+                        MediaFileInfo::new().with_error(MediaFactError::Missing),
+                    ));
+                }
+                Err(error) => return Err(error.into()),
+            };
+            let semantic = handle.semantic_project().ok();
+            let revision = match semantic
+                .as_ref()
+                .and_then(|semantic| semantic.cached_file_revision(&path, &info))
+            {
+                Some(revision) => revision,
+                None => {
+                    let revision = match workspace.revision_file(&path, &cancel).await {
+                        Ok(revision) => revision,
+                        Err(WorkspaceError::NotFound) => {
+                            return Ok(Some(
+                                MediaFileInfo::new().with_error(MediaFactError::Missing),
+                            ));
+                        }
+                        Err(WorkspaceError::Cancelled) => return Err(app_error("app.cancelled")),
+                        Err(error) => return Err(error.into()),
+                    };
+                    if let Some(semantic) = semantic.as_ref() {
+                        match workspace.stat(&path).await {
+                            Ok(Some(after))
+                                if after.entry_type() == EntryType::File
+                                    && after.size() == info.size()
+                                    && after.modified() == info.modified()
+                                    && after.identity() == info.identity() =>
+                            {
+                                semantic.remember_file_revision(&path, &after, revision.clone());
+                            }
+                            Ok(_) | Err(WorkspaceError::NotFound) => {}
+                            Err(error) => return Err(error.into()),
+                        }
+                    }
+                    revision
+                }
+            };
+            if known_revision.as_ref() == Some(&revision) {
+                return Ok(None);
+            }
+            let modified = info
+                .modified()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|duration| u64::try_from(duration.as_millis()).unwrap_or(u64::MAX))
+                .unwrap_or_default();
+            let mut result = MediaFileInfo::new()
+                .with_revision(revision.clone())
+                .with_size_bytes(info.size())
+                .with_modified_milliseconds(modified);
+            let Some(backend) = handle.0.ports.semantic_media_facts().cloned() else {
+                return Ok(Some(result));
+            };
+            let request =
+                MediaProbeRequest::new(absolute_path(root.path(), &path), revision.to_string());
+            let probe = {
+                let cancel = cancel.clone();
+                tokio::task::spawn_blocking(move || backend.probe_facts(&request, &cancel))
+                    .await
+                    .map_err(join_error)?
+            };
+            match probe {
+                Ok(facts) => {
+                    if let Some(dimensions) = facts.dimensions() {
+                        result = result.with_dimensions(dimensions.0, dimensions.1);
+                    }
+                    if let Some(duration) = facts.presentation_duration() {
+                        result = result.with_duration_milliseconds(
+                            u64::try_from(duration.as_millis()).unwrap_or(u64::MAX),
+                        );
+                    }
+                    Ok(Some(result))
+                }
+                Err(media::playback::PlaybackError::Cancelled) => Err(app_error("app.cancelled")),
+                Err(error) => Ok(Some(result.with_error(fact_error(&error)))),
+            }
         })
         .await
     }

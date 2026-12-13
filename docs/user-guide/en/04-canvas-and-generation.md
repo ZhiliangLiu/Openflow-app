@@ -12,13 +12,38 @@ Because `canvases/*.json` stores only visual layout, card placement, notes, grou
 
 | Interaction | Behavior |
 | :--- | :--- |
-| Select / Marquee | Click a card to select it, or drag across empty canvas space to marquee-select multiple cards (`N selected`). |
+| Select / Marquee | Click a card to select it; `Reference`, `Media`, and `Previz` cards also show their details in the `Inspector` (a closed right panel opens), while `Note` and `Group` cards only select. Drag across empty canvas space to marquee-select multiple cards (`N selected`). |
+| Open a card preview | Double-click a card with a previewable image, video, or audio file to open the preview dialog over the canvas. |
 | Pan | Hold `Space` and drag, or use middle-mouse / trackpad pan to move across the infinite canvas. |
 | Zoom (`0.2x`–`8.0x`) | Scroll or pinch to zoom continuously from **0.2x** (macro overview) to **8.0x** (close inspection). |
-| Level of Detail (LOD) | At low zoom levels, cards automatically simplify visual chrome so large graphs stay fast and legible. |
+| Level of Detail (LOD) | Cards choose their layout from the on-screen card size, so zooming reveals or hides whole rows instead of squeezing text. |
 | Grid Snap | Optional grid snapping aligns dragged cards cleanly on spatial coordinates. |
 | Minimap | Displays a bird's-eye overview of all mounted cards and the active viewport rectangle for rapid panning. |
 | Auto-Layout (`Arrange on canvas`) | Automatically arranges selected or mounted cards in **Horizontal**, **Vertical**, or **Grid** layouts. |
+
+### Card Detail Tiers and Preview
+
+Cards choose a layout from their on-screen size, which is their canvas size multiplied by the zoom level. Zooming out therefore changes the layout, and text is drawn at the scaled font size instead of being clipped.
+
+| Tier | Card content |
+| :--- | :--- |
+| Full | Up to two title lines, thumbnail, id line, status, and every tag chip, wrapped onto extra lines when needed. |
+| Compact | Up to two title lines, thumbnail, status dot with its label, and the first tag plus a `+N` chip. The id line is hidden. |
+| Minimal | Type icon and up to two title lines. An image card shows its thumbnail with the title as an overlay. |
+| Glyph | A type-colored block with an icon, or the thumbnail for an image card. No text is drawn. |
+
+When a card runs out of room, rows drop in this order: id line, tags, status, thumbnail. The title stays. Hover a shortened title to read it in full, or open the `Inspector`.
+
+Double-click a `Media` card, or a `Reference` card with a previewable media file, to open the preview dialog over the canvas. The media fits the window at its aspect ratio; images keep their proportions, and video and audio play in the dialog. Use the `Close` button, `Escape`, or the backdrop to dismiss it. Double-clicking a card without previewable media keeps its existing behavior.
+
+### Card Details in the Inspector
+
+Single-clicking a card selects it and, for `Reference`, `Media`, and `Previz` cards, opens the right-panel `Inspector` when it is closed:
+
+- `Reference`: the entity, document, or generation node behind the card, with its usual editing fields.
+- `Media`: a preview thumbnail (click it to open the same preview dialog as a double-click), file name, project-relative path with `Copy path`, media type, file size, image or video dimensions, video or audio duration, and the generation source. Generated media shows `Generated` with the provider, model, prompt, parameters, and generation time; other media shows `Imported`. Missing metadata rows are omitted, and a missing or unreadable file shows a warning instead of failing.
+- `Previz`: the scene name, source path, and status, together with the `Scene editing is not available yet.` notice.
+- `Note` and `Group`: selection only.
 
 ## Canvas Node Types
 

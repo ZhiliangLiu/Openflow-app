@@ -3917,6 +3917,7 @@ impl ComponentGalleryView {
                         .item(SegmentedItem::text(DialogSize::Small, "Small"))
                         .item(SegmentedItem::text(DialogSize::Medium, "Medium"))
                         .item(SegmentedItem::text(DialogSize::Large, "Large"))
+                        .item(SegmentedItem::text(DialogSize::Preview, "Preview"))
                         .on_change(cx.listener(|this, value: &DialogSize, _, cx| {
                             this.props.dialog_size = *value;
                             cx.notify();

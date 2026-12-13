@@ -645,7 +645,12 @@ impl SettingsShell {
             crate::settings::connectors::ConnectorsPage::new(app_state.clone(), window, cx)
         });
         let logs = cx.new(|cx| {
-            crate::settings::logs::LogsDiagnosticsPage::new(app_state.clone(), window, cx)
+            crate::settings::logs::LogsDiagnosticsPage::new(
+                app_state.clone(),
+                prefs.clone(),
+                window,
+                cx,
+            )
         });
         let plugins_page = cx.new(|cx| {
             crate::settings::plugins::PluginsSettingsPage::new(app_state.clone(), window, cx)
@@ -3238,6 +3243,31 @@ mod tests {
             window.update(|_, cx| shell.read(cx).current_section()),
             SettingsSection::General
         );
+        runtime.block_on(harness.shutdown()).expect("shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn canvas_perf_switch_persists_and_applies_live(cx: &mut TestAppContext) {
+        crate::canvas::perf::set_detailed(false);
+        let (runtime, harness) = start_app();
+        let handle = harness.handle();
+        let settings = runtime.block_on(handle.settings()).expect("read settings");
+        cx.update(install_theme);
+        let (_shell, prefs, window) =
+            open_shell(cx, handle.clone(), settings, SettingsSection::Logs);
+        window.update(|window, cx| window.render_frame(cx));
+        assert!(!crate::canvas::perf::detailed());
+        focus_and_activate(window, "logs-canvas-perf");
+        wait_for_setting(
+            &runtime,
+            window,
+            &handle,
+            &["settings", "logging", "canvas_perf_detailed"],
+            json!(true),
+        );
+        assert!(crate::canvas::perf::detailed());
+        assert!(window.update(|_, cx| prefs.read(cx).canvas_perf_detailed()));
+        crate::canvas::perf::set_detailed(false);
         runtime.block_on(harness.shutdown()).expect("shutdown");
     }
 

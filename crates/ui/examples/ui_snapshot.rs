@@ -27,6 +27,7 @@ use serde_json::{Value, json};
 use theme::{AppTheme, AppearanceMode, PaletteId, ResolvedMode, StyleTheme};
 use ui::assets::{AppAssets, window_icon};
 use ui::bench_fixtures::{snapshot_media_items, snapshot_video_bytes, snapshot_wav};
+use ui::canvas::nodes::semantic::SemanticInspectorTarget;
 use ui::design::gallery::{GalleryPage, GalleryView};
 use ui::design::media::frame::{MediaItem, MediaMetadata, MediaSource};
 use ui::design::media::playback::PlaybackState;
@@ -397,6 +398,8 @@ enum FixtureState {
     ReferenceDocument,
     SemanticLibrary,
     SemanticInspector,
+    SemanticMediaInspector,
+    SemanticSceneInspector,
     SemanticCanvas,
     SemanticGeneration,
     AssistantPanel,
@@ -434,6 +437,8 @@ fn is_semantic_fixture(fixture: FixtureState) -> bool {
         fixture,
         FixtureState::SemanticLibrary
             | FixtureState::SemanticInspector
+            | FixtureState::SemanticMediaInspector
+            | FixtureState::SemanticSceneInspector
             | FixtureState::SemanticCanvas
             | FixtureState::SemanticGeneration
     )
@@ -456,6 +461,8 @@ fn workspace_fixture(fixture: FixtureState) -> Option<SnapshotFixture> {
         | FixtureState::ReferenceDocument
         | FixtureState::SemanticLibrary
         | FixtureState::SemanticInspector
+        | FixtureState::SemanticMediaInspector
+        | FixtureState::SemanticSceneInspector
         | FixtureState::SemanticCanvas
         | FixtureState::SemanticGeneration
         | FixtureState::PluginsInstalled => None,
@@ -666,7 +673,42 @@ const SEMANTIC_ROUTE_SPECS: &[RouteSpec] = &[
     },
     RouteSpec {
         route: Route::Workspace,
+        slug: "semantic-media-inspector",
+        aliases: &[],
+        fixture: FixtureState::SemanticMediaInspector,
+        window_height: None,
+    },
+    RouteSpec {
+        route: Route::Workspace,
+        slug: "semantic-scene-inspector",
+        aliases: &[],
+        fixture: FixtureState::SemanticSceneInspector,
+        window_height: None,
+    },
+    RouteSpec {
+        route: Route::Workspace,
         slug: "semantic-canvas",
+        aliases: &[],
+        fixture: FixtureState::SemanticCanvas,
+        window_height: None,
+    },
+    RouteSpec {
+        route: Route::Workspace,
+        slug: "semantic-canvas-200",
+        aliases: &[],
+        fixture: FixtureState::SemanticCanvas,
+        window_height: None,
+    },
+    RouteSpec {
+        route: Route::Workspace,
+        slug: "semantic-canvas-50",
+        aliases: &[],
+        fixture: FixtureState::SemanticCanvas,
+        window_height: None,
+    },
+    RouteSpec {
+        route: Route::Workspace,
+        slug: "semantic-canvas-25",
         aliases: &[],
         fixture: FixtureState::SemanticCanvas,
         window_height: None,
@@ -1826,6 +1868,38 @@ fn open_snapshot_canvas(
     }
 }
 
+fn semantic_canvas_zoom(slug: &str) -> Option<f32> {
+    match slug {
+        "semantic-canvas-200" => Some(2.0),
+        "semantic-canvas-50" => Some(0.5),
+        "semantic-canvas-25" => Some(0.25),
+        _ => None,
+    }
+}
+
+fn set_snapshot_canvas_zoom(
+    window_handle: AnyWindowHandle,
+    shell: &Entity<AppShell>,
+    zoom: f32,
+    cx: &mut HeadlessAppContext,
+) {
+    let result = cx.update_window(window_handle, |_, _, cx| {
+        shell.update(cx, |shell, cx| {
+            let Some(workspace) = shell.workspace().cloned() else {
+                return;
+            };
+            workspace.update(cx, |workspace, cx| {
+                if let Some(panel) = workspace.semantic_canvas_panel().cloned() {
+                    panel.update(cx, |panel, cx| panel.snapshot_set_zoom(zoom, cx));
+                }
+            });
+        });
+    });
+    if let Err(error) = result {
+        eprintln!("failed to set the snapshot canvas zoom: {error}");
+    }
+}
+
 fn resync_snapshot_state(shell: &Entity<AppShell>, cx: &mut HeadlessAppContext) {
     cx.update(|cx| {
         shell.update(cx, |shell, cx| shell.snapshot_resync(cx));
@@ -2034,6 +2108,31 @@ fn capture_route_inner(
                             workspace.open_inspector("linxiao", window, cx);
                         });
                     }
+                    FixtureState::SemanticMediaInspector => {
+                        workspace.update(cx, |workspace, cx| {
+                            workspace.open_inspector_target(
+                                SemanticInspectorTarget::Media {
+                                    node: "snapshot-media".to_owned(),
+                                    title: "linxiao-portrait.png".to_owned(),
+                                    path: "media/imports/linxiao-portrait.png".to_owned(),
+                                },
+                                window,
+                                cx,
+                            );
+                        });
+                    }
+                    FixtureState::SemanticSceneInspector => {
+                        workspace.update(cx, |workspace, cx| {
+                            workspace.open_inspector_target(
+                                SemanticInspectorTarget::Scene {
+                                    title: "雨夜客栈".to_owned(),
+                                    src: "scenes/inn/scene.json".to_owned(),
+                                },
+                                window,
+                                cx,
+                            );
+                        });
+                    }
                     FixtureState::SemanticGeneration => {
                         workspace.update(cx, |workspace, cx| {
                             workspace.open_inspector("shot01", window, cx);
@@ -2069,6 +2168,11 @@ fn capture_route_inner(
             });
         })
         .map_err(|error| format!("failed to open semantic panel: {error}"))?;
+        settle(cx, ROUTE_SETTLE_DELAY);
+        pump_frames(window_handle, POST_SETTLE_FRAMES, Some(POINTER_AWAY), cx)?;
+    }
+    if let Some(zoom) = semantic_canvas_zoom(slug) {
+        set_snapshot_canvas_zoom(window_handle, shell, zoom, cx);
         settle(cx, ROUTE_SETTLE_DELAY);
         pump_frames(window_handle, POST_SETTLE_FRAMES, Some(POINTER_AWAY), cx)?;
     }

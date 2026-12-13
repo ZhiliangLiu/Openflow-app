@@ -33,6 +33,7 @@ pub enum DialogSize {
     #[default]
     Medium,
     Large,
+    Preview,
 }
 
 #[derive(Default)]
@@ -561,6 +562,9 @@ fn clamp_dialog_width(
         DialogSize::Small => layout.dialog_sm,
         DialogSize::Medium => layout.dialog_md,
         DialogSize::Large => layout.dialog_lg,
+        DialogSize::Preview => {
+            (viewport_width - layout.overlay_edge_margin * 2.).min(layout.browse_max_width)
+        }
     });
     let available = (viewport_width - layout.overlay_edge_margin * 2.).max(Pixels::ZERO);
     preferred.min(available)

@@ -41,11 +41,11 @@ pub use plugins::{
 };
 pub use project_model::{
     CompilePlan, CompileResult, CreativeDefaults, Diagnostic, FileTextEdits, Freshness,
-    FreshnessInput, ManifestEdit, ManifestField, ManifestValue, ModelDefaults, ModelSchema,
-    ModelTask, NodeCompileState, OutputVerification, ProjectId, ProjectManifest, RenamePlan,
-    RenameSubject, ResolvedTarget, RunLayers, SkipReason, SkippedNode, SymbolCategory, SymbolId,
-    SymbolRow, Target, TextEdit, Usage, code_actions, complete, definition, escape_xml_attribute,
-    escape_xml_text, hover,
+    FreshnessInput, ManifestEdit, ManifestField, ManifestValue, MediaFactError, ModelDefaults,
+    ModelSchema, ModelTask, NodeCompileState, OutputVerification, ProjectId, ProjectManifest,
+    RenamePlan, RenameSubject, ResolvedTarget, RunLayers, SkipReason, SkippedNode, SymbolCategory,
+    SymbolId, SymbolRow, Target, TextEdit, Usage, code_actions, complete, definition,
+    escape_xml_attribute, escape_xml_text, hover,
 };
 pub use providers::{
     AudioReference, AudioRequest, DiscoveredModel, GeneratedMedia, ImageRequest, KeyBalance,
@@ -1633,6 +1633,77 @@ impl ProjectFileSource {
 
     pub fn revision(&self) -> Option<&FileRevision> {
         self.revision.as_ref()
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct MediaFileInfo {
+    revision: Option<FileRevision>,
+    size_bytes: Option<u64>,
+    modified_milliseconds: Option<u64>,
+    dimensions: Option<(u32, u32)>,
+    duration_milliseconds: Option<u64>,
+    error: Option<MediaFactError>,
+}
+
+impl MediaFileInfo {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn with_revision(mut self, revision: FileRevision) -> Self {
+        self.revision = Some(revision);
+        self
+    }
+
+    pub fn with_size_bytes(mut self, size: u64) -> Self {
+        self.size_bytes = Some(size);
+        self
+    }
+
+    pub fn with_modified_milliseconds(mut self, modified: u64) -> Self {
+        self.modified_milliseconds = Some(modified);
+        self
+    }
+
+    pub fn with_dimensions(mut self, width: u32, height: u32) -> Self {
+        self.dimensions = Some((width, height));
+        self
+    }
+
+    pub fn with_duration_milliseconds(mut self, duration: u64) -> Self {
+        self.duration_milliseconds = Some(duration);
+        self
+    }
+
+    pub fn with_error(mut self, error: MediaFactError) -> Self {
+        self.error = Some(error);
+        self
+    }
+
+    pub fn revision(&self) -> Option<&FileRevision> {
+        self.revision.as_ref()
+    }
+
+    pub fn size_bytes(&self) -> Option<u64> {
+        self.size_bytes
+    }
+
+    pub fn modified_milliseconds(&self) -> Option<u64> {
+        self.modified_milliseconds
+    }
+
+    pub fn dimensions(&self) -> Option<(u32, u32)> {
+        self.dimensions
+    }
+
+    pub fn duration_milliseconds(&self) -> Option<u64> {
+        self.duration_milliseconds
+    }
+
+    pub fn error(&self) -> Option<MediaFactError> {
+        self.error
     }
 }
 
