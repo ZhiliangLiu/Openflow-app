@@ -20,7 +20,7 @@ use crate::design::{
     ActionState, MENTION_WINDOW, MentionAcceptance, MentionCandidate, MentionCandidateKind,
     MentionPicker, MentionState, MultiStateButton, action_button, apply_mention, check_menu_item,
     completion, icon_button, insert_reference, reference_addresses, reference_catalog_for,
-    typography,
+    text_scale, typography,
 };
 use crate::format;
 use crate::motion::{self, MotionChannel, MotionDuration, MotionEasing};
@@ -1378,10 +1378,11 @@ impl Render for Composer {
         let empty = self.text(cx).trim().is_empty();
         let metrics = theme.style.size_metrics(Size::Small);
         let text_metrics = theme.style.typography(TypographyRole::Control, size);
+        let scale = text_scale(cx);
+        let line_height = text_metrics.line_height * scale;
         let minimum_height = metrics.input_height;
-        let vertical_padding = ((minimum_height - text_metrics.line_height) / 2.
-            - theme.style.border.width)
-            .max(Pixels::ZERO);
+        let vertical_padding =
+            ((minimum_height - line_height) / 2. - theme.style.border.width).max(Pixels::ZERO);
         let frame_chrome = vertical_padding * 2. + theme.style.border.width * 2.;
         let height = self.input_height.map(|measured| {
             motion::transition(
@@ -1438,8 +1439,8 @@ impl Render for Composer {
                     div()
                         .w_full()
                         .flex_shrink_0()
-                        .text_size(text_metrics.size)
-                        .line_height(text_metrics.line_height)
+                        .text_size(text_metrics.size * scale)
+                        .line_height(line_height)
                         .child(input),
                 )
             })
@@ -1452,7 +1453,7 @@ impl Render for Composer {
                         .top(vertical_padding)
                         .left(metrics.input_padding_x)
                         .right(metrics.input_padding_x)
-                        .h(text_metrics.line_height)
+                        .h(line_height)
                         .items_center()
                         .overflow_hidden()
                         .on_click(cx.listener(|composer, _, window, cx| composer.focus(window, cx)))
@@ -2107,13 +2108,13 @@ mod tests {
             let style = &cx.global::<AppTheme>().style;
             let metrics = style.size_metrics(Size::Small);
             let text = style.typography(TypographyRole::Control, style.default_size);
+            let line_height = text.line_height * crate::design::text_scale(cx);
             ComposerLineMetrics {
                 border: style.border.width,
                 padding_x: metrics.input_padding_x,
-                line_height: text.line_height,
+                line_height,
                 input_height: metrics.input_height,
-                vertical_padding: ((metrics.input_height - text.line_height) / 2.
-                    - style.border.width)
+                vertical_padding: ((metrics.input_height - line_height) / 2. - style.border.width)
                     .max(Pixels::ZERO),
             }
         })
