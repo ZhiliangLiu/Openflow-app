@@ -6,9 +6,9 @@ archive, so the values below are the digests the plugin system reports.
 
 | Package | Source | SHA-256 |
 | --- | --- | --- |
-| `example-media-provider-1.1.ofplugin` | `examples/plugins/mediaProviderV11` | `ae2f76a79b6c5faa942d00eae7f7834b795c9ce6d88dbd318352241c26f78bee` |
-| `example-media-provider-1.1-malformed.ofplugin` | `examples/plugins/mediaProviderV11`, feature `failure-malformed-catalog` | `bdbbb49609108156c18dfaa22d873fd24bc0e75153c7944fd96451169d9dd52a` |
-| `example-media-provider-1.1-unknown-staging.ofplugin` | `examples/plugins/mediaProviderV11`, feature `failure-unknown-staging` | `9890640769acd68b412a7d4c4395d34c9cc06b1ca7fd3e94a0421470b22dbcf1` |
+| `example-media-provider-1.1.ofplugin` | `examples/plugins/mediaProviderV11` | `6ba3620559f563b67847342b6a265e415fb0511ca60f6657ab1e55d66c25ec8c` |
+| `example-media-provider-1.1-malformed.ofplugin` | `examples/plugins/mediaProviderV11`, feature `failure-malformed-catalog` | `81da1e2b5c6e218ec5ba425568edeb00ee62872ff98f7d283e8f2c8047aa5ad2` |
+| `example-media-provider-1.1-unknown-staging.ofplugin` | `examples/plugins/mediaProviderV11`, feature `failure-unknown-staging` | `13cef4c9a901c2a448e0b9218bb571fe7b275e0a12ab4874a71b9f2cfb2453a5` |
 | `example-media-provider.ofplugin` | `examples/plugins/mediaProvider` | `d9bfd5e059957b3df37295652735a681eed48eb2172d92411eed4eed25b37666` |
 
 ## Rebuild

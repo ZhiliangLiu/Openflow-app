@@ -235,15 +235,14 @@ fn upload(settings: &Settings, reference: Option<MediaHandle>) -> Result<(), Fai
     let Some(url) = settings.endpoint(UPLOAD_PATH) else {
         return Ok(());
     };
-    let body = match reference {
-        Some(media) => Body::Media(media),
-        None => Body::Empty,
+    let Some(media) = reference else {
+        return Ok(());
     };
     let request = HttpRequest {
         method: Method::Post,
         url,
         headers: request_headers(settings),
-        body,
+        body: Body::Media(media),
         use_bound_auth: false,
     };
     let response = host_http::send(&request)?;
