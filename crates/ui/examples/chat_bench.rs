@@ -2,7 +2,7 @@ use std::cell::RefCell;
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use app::{AgentEvent, ToolCallView, ToolStatus};
 use gpui_kit::base::text::{CodeBlock, TextView as StreamingTextView, TextViewMotion};
@@ -12,7 +12,7 @@ use gpui_kit::component::{Sizable as _, Size};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use serde_json::json;
-use theme::{ThemePreference, ThemeRegistry};
+use theme::{AppTheme, ThemePreference, ThemeRegistry};
 use ui::agent::markdown_block::render_markdown_block;
 use ui::agent::{TranscriptModel, TranscriptRow};
 use ui::design::Disclosure;
@@ -25,8 +25,6 @@ const INTERLEAVE_EVERY_CHUNKS: usize = 16;
 const FIRST_FRAME_BUDGET_MS: f64 = 300.0;
 const FRAME_P95_BUDGET_MS: f64 = 16.7;
 const FRAME_P99_BUDGET_MS: f64 = 33.0;
-const STREAM_FADE: Duration = Duration::from_millis(280);
-const STREAM_FADE_STAGGER: Duration = Duration::from_millis(10);
 const EXPAND_TURNS: usize = 50;
 const THINKING_BYTES: usize = 20 * 1_024;
 const TOOL_OUTPUT_BYTES: usize = 60 * 1_024;
@@ -43,17 +41,16 @@ struct BenchView {
     scenario: Scenario,
     events: Arc<Vec<AgentEvent>>,
     next_event: usize,
-    completed: bool,
     expansion_step: u8,
     thinking_entry: Option<SharedString>,
     tool_id: Option<SharedString>,
 }
 
 impl BenchView {
-    fn advance(&mut self, cx: &mut Context<Self>) {
+    fn advance(&mut self, frame: usize, frames: usize, cx: &mut Context<Self>) {
         match self.scenario {
             Scenario::Stream => self.stream_frame(cx),
-            Scenario::Expand => self.expand_frame(cx),
+            Scenario::Expand | Scenario::Million => self.expand_frame(frame, frames, cx),
         }
         cx.notify();
     }
@@ -67,28 +64,37 @@ impl BenchView {
         }
     }
 
-    fn expand_frame(&mut self, cx: &mut Context<Self>) {
-        match self.expansion_step {
-            0 => {
-                if let Some(entry) = self.thinking_entry.clone() {
-                    self.transcript
-                        .update(cx, |model, cx| model.toggle_thinking(entry.as_ref(), cx));
-                }
-                self.expansion_step = 1;
-            }
-            1 => {
-                if let Some(id) = self.tool_id.clone() {
-                    self.transcript
-                        .update(cx, |model, cx| model.toggle_tool(id.as_ref(), cx));
-                }
-                self.expansion_step = 2;
-                self.completed = true;
-            }
-            _ => {}
+    fn expand_frame(&mut self, frame: usize, frames: usize, cx: &mut Context<Self>) {
+        let (Some(entry), Some(tool)) = (&self.thinking_entry, &self.tool_id) else {
+            return;
+        };
+        if self.scenario == Scenario::Expand && frame >= 2 {
+            return;
         }
+        if (4..frames.saturating_sub(2)).contains(&frame) {
+            let scroller = self.transcript.read(cx).scroller().clone();
+            scroller.update(cx, |state, cx| {
+                let target = scroll_target(frame - 4, frames - 6, state.item_count());
+                assert!(state.scroll_to_item(target, cx));
+            });
+            return;
+        }
+        self.transcript.update(cx, |model, cx| {
+            let before = model.rows().len();
+            match self.expansion_step {
+                0 | 5 => model.toggle_thinking(entry.as_ref(), cx),
+                1 | 4 => model.toggle_tool(tool.as_ref(), cx),
+                2 => model.show_more_thinking(entry.as_ref(), cx),
+                3 => model.show_more_tool(tool.as_ref(), cx),
+                _ => return,
+            }
+            assert_ne!(model.rows().len(), before);
+            self.expansion_step += 1;
+        });
     }
 
-    fn seed_expand_scenario(&mut self, cx: &mut App) {
+    fn seed_expand_scenario(&mut self, cx: &mut App) -> usize {
+        let mut chars = 0;
         let turns = if self.scenario == Scenario::Million {
             200
         } else {
@@ -100,14 +106,16 @@ impl BenchView {
             String::new()
         };
         for turn in 0..turns {
+            let reply = format!(
+                "Turn {turn} reply with a short paragraph.\n\n{turn_pad}Second paragraph."
+            );
+            chars += reply.chars().count();
             self.transcript.update(cx, |model, cx| {
                 model.push_stream_event(
                     AgentEvent::Text {
                         block_id: format!("bench-turn-{turn}"),
                         delta: None,
-                        content: Some(format!(
-                            "Turn {turn} reply with a short paragraph.\n\n{turn_pad}Second paragraph."
-                        )),
+                        content: Some(reply),
                         done: true,
                     },
                     cx,
@@ -119,7 +127,11 @@ impl BenchView {
         } else {
             THINKING_BYTES
         };
-        let thinking = "reasoning line\n".repeat(thinking_bytes / 15);
+        let mut thinking = String::with_capacity(thinking_bytes);
+        for line in 0..thinking_bytes / 15 {
+            thinking.push_str(&format!("reasoning {line:04}\n"));
+        }
+        chars += thinking.chars().count();
         self.transcript.update(cx, |model, cx| {
             model.push_stream_event(
                 AgentEvent::Thinking {
@@ -136,8 +148,12 @@ impl BenchView {
         } else {
             TOOL_OUTPUT_BYTES
         };
-        let output = "command output line\n".repeat(tool_bytes / 20);
+        let mut output = String::with_capacity(tool_bytes);
+        for line in 0..tool_bytes / 20 {
+            output.push_str(&format!("command line {line:06}\n"));
+        }
         let result = format!("exit_code: 0\nsandboxed: true\nstdout:\n{output}");
+        chars += result.chars().count();
         self.transcript.update(cx, |model, cx| {
             model.push_stream_event(
                 AgentEvent::Tool {
@@ -170,6 +186,8 @@ impl BenchView {
         };
         self.thinking_entry = thinking_entry;
         self.tool_id = tool_id;
+        assert!(self.scenario != Scenario::Million || chars >= 1_000_000);
+        chars
     }
 }
 
@@ -180,12 +198,12 @@ impl Render for BenchView {
             "chat-bench-transcript",
             self.transcript.read(cx).scroller().clone(),
             move |index, window, cx| {
-                let row = transcript.read(cx).rows().get(index).cloned();
+                let row = transcript.read(cx).rows().get(index);
                 let Some(row) = row else {
                     return div().into_any_element();
                 };
                 div()
-                    .child(transcript_row(&row, &transcript, window, cx))
+                    .child(transcript_row(row, &transcript, window, cx))
                     .into_any_element()
             },
         )
@@ -211,6 +229,7 @@ fn transcript_row(
     _window: &Window,
     cx: &App,
 ) -> AnyElement {
+    let motion = &cx.global::<AppTheme>().style.motion;
     match row {
         TranscriptRow::AssistantChunk {
             entry_id,
@@ -236,8 +255,8 @@ fn transcript_row(
                         .shared_code_block_highlighter(shared_empty_highlighter())
                         .motion(
                             TextViewMotion::default()
-                                .with_stream_fade(STREAM_FADE)
-                                .with_stream_fade_stagger(STREAM_FADE_STAGGER),
+                                .with_stream_fade(motion.normal)
+                                .with_stream_fade_stagger(motion.stagger_step),
                         )
                         .into_any_element(),
                     None => render_markdown_block(
@@ -316,6 +335,15 @@ fn transcript_row(
     }
 }
 
+fn scroll_target(frame: usize, frames: usize, rows: usize) -> usize {
+    let middle = frames / 2;
+    if frame <= middle {
+        (middle - frame) * (rows - 1) / middle
+    } else {
+        (frame - middle) * (rows - 1) / (frames - middle - 1)
+    }
+}
+
 struct BenchState {
     frames: usize,
     recorded: usize,
@@ -343,7 +371,7 @@ fn schedule_frame(
             .upgrade()
             .map(|view| view.read(cx).expansion_step)
             .unwrap_or(0);
-        let (finished, should_advance) = {
+        let (finished, should_advance, frame, frames) = {
             let mut state = state.borrow_mut();
             let delta = now.duration_since(state.last).as_secs_f64() * 1000.0;
             state.last = now;
@@ -371,14 +399,18 @@ fn schedule_frame(
                 })
             };
             let should_advance = state.scenario == Scenario::Stream || state.warmup == 0;
-            (finished, should_advance)
+            (finished, should_advance, state.recorded, state.frames)
         };
         if let Some((recorded, first_frame_ms, percentiles, check, expand_samples)) = finished {
             let budget =
                 BudgetResult::check(percentiles, FRAME_P95_BUDGET_MS, FRAME_P99_BUDGET_MS);
-            let expand_ok = expand_samples
-                .iter()
-                .all(|sample| *sample <= FRAME_P95_BUDGET_MS);
+            let expected_samples = match state.borrow().scenario {
+                Scenario::Stream => 0,
+                Scenario::Expand => 2,
+                Scenario::Million => 6,
+            };
+            let expand_ok = expand_samples.len() == expected_samples
+                && expand_samples.iter().all(|sample| *sample <= FRAME_P95_BUDGET_MS);
             let success = budget.passed && expand_ok && first_frame_ms <= FIRST_FRAME_BUDGET_MS;
             let rows = view
                 .upgrade()
@@ -404,7 +436,7 @@ fn schedule_frame(
             std::process::exit(1);
         };
         if should_advance {
-            upgraded.update(cx, |view, cx| view.advance(cx));
+            upgraded.update(cx, |view, cx| view.advance(frame, frames, cx));
         }
         schedule_frame(window, cx, state, view, counters);
     });
@@ -550,13 +582,19 @@ fn main() {
             _ => {}
         }
     }
-    let events = Arc::new(stream_events(chars, rate));
+    let events = Arc::new(if scenario == Scenario::Stream {
+        stream_events(chars, rate)
+    } else {
+        Vec::new()
+    });
     if frames == 0 {
         frames = match scenario {
             Scenario::Stream => events.len() + 30,
             Scenario::Expand => 40,
+            Scenario::Million => 127,
         };
     }
+    assert!(scenario != Scenario::Million || frames >= 9, "million needs at least 9 frames");
     let counters = Arc::new(WorkloadCounters::new());
     let counters_for_window = Arc::clone(&counters);
     let options = WindowOptions {
@@ -584,13 +622,17 @@ fn main() {
                     scenario,
                     events: events.clone(),
                     next_event: 0,
-                    completed: false,
                     expansion_step: 0,
                     thinking_entry: None,
                     tool_id: None,
                 };
-                if scenario == Scenario::Expand {
-                    view.seed_expand_scenario(cx);
+                let chars = if scenario == Scenario::Stream {
+                    chars
+                } else {
+                    view.seed_expand_scenario(cx)
+                };
+                if bench {
+                    println!("chat-bench chars={chars} rate={rate} frames={frames}");
                 }
                 cx.new(|_| view)
             });
@@ -599,9 +641,6 @@ fn main() {
                     logging::error!("failed to open benchmark window");
                     std::process::exit(1);
                 };
-                if bench {
-                    println!("chat-bench chars={chars} rate={rate} frames={frames}");
-                }
                 let state = Rc::new(RefCell::new(BenchState {
                     frames,
                     recorded: 0,
@@ -634,7 +673,13 @@ fn main() {
 mod tests {
     use app::AgentEvent;
 
-    use super::{stream_chunks, stream_events};
+    use super::{scroll_target, stream_chunks, stream_events};
+
+    #[test]
+    fn scrolls_from_the_tail_to_the_first_row_and_back() {
+        let targets = (0..5).map(|frame| scroll_target(frame, 5, 101)).collect::<Vec<_>>();
+        assert_eq!(targets, [100, 50, 0, 50, 100]);
+    }
 
     #[test]
     fn splits_the_stream_into_one_chunk_per_frame() {
