@@ -12,10 +12,10 @@ use gpui::{
 use rich_text::{BlockStyle, EditError, EditorCommand, EditorEvent, RichTextEditor, TextAlignment};
 use theme::{ThemePreference, ThemeRegistry};
 
-const README: &str = include_str!("fixtures/readme-mixed-html.md");
-const DOCS_README: &str = include_str!("fixtures/docs-readme.md");
-const TASK_LIST: &str = include_str!("fixtures/task-list-and-table.md");
-const COMPLEX_TABLE: &str = include_str!("fixtures/complex-html-table.md");
+const README: &str = include_str!("../fixtures/readme-mixed-html.md");
+const DOCS_README: &str = include_str!("../fixtures/docs-readme.md");
+const TASK_LIST: &str = include_str!("../fixtures/task-list-and-table.md");
+const COMPLEX_TABLE: &str = include_str!("../fixtures/complex-html-table.md");
 
 struct Host {
     editor: Entity<RichTextEditor>,

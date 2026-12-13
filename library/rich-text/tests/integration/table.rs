@@ -8,7 +8,7 @@ use gpui::{
 use rich_text::{EditError, EditorCommand, RichTextEditor, TableCommand};
 use theme::{ThemePreference, ThemeRegistry};
 
-const COMPLEX_TABLE: &str = include_str!("fixtures/complex-html-table.md");
+const COMPLEX_TABLE: &str = include_str!("../fixtures/complex-html-table.md");
 
 struct Host {
     editor: Entity<RichTextEditor>,

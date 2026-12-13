@@ -362,7 +362,7 @@ fn composition_shows_preedit_in_task_list_and_table(cx: &mut TestAppContext) {
         input.compose_text(None, "", None, cx);
     });
 
-    let (host, test_cx) = mount(cx, include_str!("fixtures/complex-html-table.md"));
+    let (host, test_cx) = mount(cx, include_str!("../fixtures/complex-html-table.md"));
     draw(test_cx);
     click_end(test_cx, "固定");
     with_input(test_cx, &host, |input, cx| {
