@@ -216,6 +216,7 @@ pub struct AgentPanel {
     default_selection: Option<app::ModelSelection>,
     history: Entity<HistoryView>,
     history_open: bool,
+    session_name_override: Option<(app::SessionFile, SharedString)>,
     session: Option<app::SessionHandle>,
     current_file: Option<app::SessionFile>,
     run: Option<app::TaskHandle<app::AgentOutput>>,
@@ -279,6 +280,7 @@ impl AgentPanel {
             default_selection: None,
             history,
             history_open: false,
+            session_name_override: None,
             session: None,
             current_file: None,
             run: None,
@@ -512,6 +514,34 @@ impl AgentPanel {
 
     pub(crate) fn current_file(&self) -> Option<app::SessionFile> {
         self.current_file.clone()
+    }
+
+    pub(crate) fn apply_session_rename(
+        &mut self,
+        file: &app::SessionFile,
+        name: SharedString,
+        cx: &mut Context<Self>,
+    ) {
+        if self.current_file.as_ref() == Some(file) {
+            self.session_name_override = Some((file.clone(), name));
+            cx.notify();
+        }
+    }
+
+    fn session_name<'a>(&'a self, cx: &'a App) -> Option<&'a SharedString> {
+        self.session_name_override
+            .as_ref()
+            .filter(|(file, _)| self.current_file.as_ref() == Some(file))
+            .map(|(_, name)| name)
+            .or_else(|| self.transcript.read(cx).session_name())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn session_name_override(&self) -> Option<&SharedString> {
+        self.session_name_override
+            .as_ref()
+            .filter(|(file, _)| self.current_file.as_ref() == Some(file))
+            .map(|(_, name)| name)
     }
 
     #[cfg(test)]
@@ -768,6 +798,13 @@ impl AgentPanel {
                 panel.session = Some(session.clone());
                 panel.current_file = Some(session.file().clone());
                 panel.sandboxed_auto_approve = handle.session_auto_approves_sandboxed(&session);
+                if panel
+                    .session_name_override
+                    .as_ref()
+                    .is_some_and(|(file, _)| file != session.file())
+                {
+                    panel.session_name_override = None;
+                }
                 let running = snapshot.running;
                 panel.session_running = running;
                 let context_usage = snapshot.context_usage.clone();
@@ -1521,7 +1558,7 @@ impl AgentPanel {
     }
 
     fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let name = header_title(self.transcript.read(cx).session_name());
+        let name = header_title(self.session_name(cx));
         let panel = cx.weak_entity();
         let new_chat_label = SharedString::from(t!("agent.new_chat"));
         let theme = cx.global::<AppTheme>();
@@ -3258,6 +3295,148 @@ mod tests {
                         .as_ref()
                         .is_some_and(|session| session.file() == &first_file)
             })
+        });
+        runtime.block_on(harness.shutdown()).expect("shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn history_renames_with_escape_restoring_and_enter_saving(cx: &mut TestAppContext) {
+        let (environment, _directory) = panel_environment();
+        let PanelEnvironment {
+            runtime,
+            harness,
+            provider,
+        } = environment;
+        let handle = harness.handle();
+        let (panel, window) = start_panel(cx, &handle);
+        let (other_file, current_file) = seed_two_sessions(&runtime, window, &panel, &provider);
+        open_history(&runtime, window, &panel);
+
+        let original = window.update(|_, cx| {
+            panel
+                .read(cx)
+                .history_view()
+                .read(cx)
+                .sessions()
+                .iter()
+                .find(|session| session.file == current_file)
+                .and_then(|session| session.name.clone())
+                .expect("the current session name")
+        });
+        let history_focus =
+            window.update(|_, cx| panel.read(cx).history_view().read(cx).focus_handle());
+        let search_focus = window.update(|_, cx| {
+            panel
+                .read(cx)
+                .history_view()
+                .read(cx)
+                .search_focus_handle(cx)
+        });
+        window.update(|window, cx| {
+            window.focus(&history_focus, cx);
+            window.press("down", cx);
+            window.focus(&search_focus, cx);
+            window.press("f2", cx);
+        });
+        window.run_until_parked();
+        window.update(|_, cx| {
+            assert!(
+                panel
+                    .read(cx)
+                    .history_view()
+                    .read(cx)
+                    .renaming_input()
+                    .is_none(),
+                "F2 belongs to the search field while it holds focus"
+            );
+        });
+        window.update(|window, cx| {
+            window.focus(&history_focus, cx);
+            window.press("f2", cx);
+        });
+        window.run_until_parked();
+        let input_id = format!("agent-history-rename-{current_file}");
+        window.update(|window, cx| {
+            let history = panel.read(cx).history_view().read(cx);
+            let input = history.renaming_input().expect("the rename input");
+            assert_eq!(input.read(cx).value().as_ref(), original.as_str());
+            assert_eq!(input.read(cx).selected_range(), 0..original.len());
+            assert!(window.try_find(input_id.clone()).is_some());
+        });
+
+        window.simulate_keystrokes("escape");
+        window.run_until_parked();
+        window.update(|window, cx| {
+            let panel = panel.read(cx);
+            let history = panel.history_view().read(cx);
+            assert!(history.renaming_input().is_none());
+            assert!(panel.history_open());
+            assert!(
+                history
+                    .sessions()
+                    .iter()
+                    .find(|session| session.file == current_file)
+                    .and_then(|session| session.name.as_deref())
+                    == Some(original.as_str())
+            );
+            assert!(window.try_find(input_id.clone()).is_none());
+        });
+
+        window.update(|window, cx| window.press("f2", cx));
+        window.update(|window, cx| window.render_frame(cx));
+        window.run_until_parked();
+        window.update(|window, cx| {
+            window.input("Renamed from F2", cx);
+            window.press("enter", cx);
+        });
+        wait_until(&runtime, window, "the renamed history row", |window| {
+            window.update(|_, cx| {
+                let history = panel.read(cx).history_view().read(cx);
+                history
+                    .sessions()
+                    .iter()
+                    .find(|session| session.file == current_file)
+                    .and_then(|session| session.name.as_deref())
+                    == Some("Renamed from F2")
+            })
+        });
+        window.update(|window, cx| {
+            let panel = panel.read(cx);
+            assert!(panel.history_open());
+            assert!(panel.history_view().read(cx).renaming_input().is_none());
+            assert_eq!(
+                panel.session_name_override().map(|name| name.as_ref()),
+                Some("Renamed from F2")
+            );
+            assert!(window.try_find(input_id.clone()).is_none());
+        });
+
+        window.update(|_, cx| {
+            let history = panel.read(cx).history_view().clone();
+            history.update(cx, |history, cx| {
+                let index = history
+                    .sessions()
+                    .iter()
+                    .position(|session| session.file == other_file)
+                    .expect("the other session row");
+                history.open_row(index, cx);
+            });
+        });
+        wait_until(&runtime, window, "the other session", |window| {
+            window.update(|_, cx| {
+                let panel = panel.read(cx);
+                !panel.history_open()
+                    && panel
+                        .session
+                        .as_ref()
+                        .is_some_and(|session| session.file() == &other_file)
+            })
+        });
+        window.update(|_, cx| {
+            assert!(
+                panel.read(cx).session_name_override().is_none(),
+                "a rename of the previous session does not title the new one"
+            );
         });
         runtime.block_on(harness.shutdown()).expect("shutdown");
     }

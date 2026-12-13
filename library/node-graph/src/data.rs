@@ -327,6 +327,12 @@ impl GraphData {
         true
     }
 
+    pub(crate) fn edges(&self) -> impl Iterator<Item = (&GraphEdge, Option<&Arc<EdgeGeometry>>)> {
+        self.edges
+            .iter()
+            .map(|record| (&record.edge, record.geometry.as_ref()))
+    }
+
     pub fn node(&self, id: &NodeId) -> Option<&GraphNode> {
         self.node_record(id).map(|record| &record.node)
     }
