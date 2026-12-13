@@ -1184,6 +1184,8 @@ impl AppShell {
                     })
                     .child(
                         h_flex()
+                            .w_full()
+                            .min_w_0()
                             .items_center()
                             .gap(cx.global::<AppTheme>().style.space.control_gap)
                             .child(
@@ -1193,12 +1195,14 @@ impl AppShell {
                                     ControlSize::Small,
                                     cx,
                                 )
+                                .min_w_0()
+                                .truncate()
                                 .text_color(cx.global::<AppTheme>().colors.text.muted),
                             )
-                            .child(error_copy_button(
+                            .child(div().flex_shrink_0().child(error_copy_button(
                                 format!("error-toast-copy-{key}"),
                                 report.clone(),
-                            )),
+                            ))),
                     )
                     .into_any_element()
             })

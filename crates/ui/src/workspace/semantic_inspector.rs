@@ -3848,6 +3848,7 @@ impl Render for SemanticInspector {
             .child(
                 div().flex_1().min_h_0().w_full().child(
                     ScrollRegion::new("semantic-inspector-scroll")
+                        .restore_key("semantic-inspector-scroll")
                         .scrollbar(true)
                         .child(
                             v_flex()
@@ -6771,7 +6772,7 @@ mod tests {
     };
     use crate::design::EmptyStateVariant;
     use gpui_kit::test::TestWindowExt as _;
-    use gpui_kit::{AppContext as _, Focusable as _, ScrollDelta, ScrollEvent, point, px, size};
+    use gpui_kit::{AppContext as _, Focusable as _, ScrollDelta, point, px, size};
     use std::collections::BTreeSet;
     use std::path::Path;
     use std::time::Duration;
@@ -7556,7 +7557,7 @@ mod tests {
     fn switching_entities_reloads_media_that_reuses_a_member_id(cx: &mut gpui_kit::TestAppContext) {
         let project = start_inspector_project(cx);
         let handle = project.harness.handle();
-        let media_directory = project._directory.path().join("media");
+        let media_directory = project._directory.path().join("media/imports");
         std::fs::create_dir_all(&media_directory).expect("media directory");
         image::RgbaImage::from_pixel(4, 4, image::Rgba([220, 40, 30, 255]))
             .save(media_directory.join("hero.png"))
@@ -7564,11 +7565,12 @@ mod tests {
         image::RgbaImage::from_pixel(4, 4, image::Rgba([30, 40, 220, 255]))
             .save(media_directory.join("other.png"))
             .expect("other image");
-        let hero = "<entity id=\"hero\" kind=\"character\" name=\"Hero\"><variant id=\"default\" name=\"Young\"><desc /><media id=\"portrait\" src=\"media/hero.png\" name=\"Hero\" /></variant></entity>";
-        let other = "<entity id=\"other\" kind=\"character\" name=\"Other\"><variant id=\"default\" name=\"Young\"><desc /><media id=\"portrait\" src=\"media/other.png\" name=\"Other\" /></variant></entity>";
+        let hero = "<entity id=\"hero\" kind=\"character\" name=\"Hero\"><variant id=\"default\" name=\"Young\"><desc /><media id=\"portrait\" src=\"media/imports/hero.png\" name=\"Hero\" /></variant></entity>";
+        let other = "<entity id=\"other\" kind=\"character\" name=\"Other\"><variant id=\"default\" name=\"Young\"><desc /><media id=\"portrait\" src=\"media/imports/other.png\" name=\"Other\" /></variant></entity>";
+        let hero_revision = app::FileRevision::from_bytes(HERO_ENTITY.as_bytes());
         project
             .runtime
-            .block_on(handle.write_project_file(&project.path, hero, None))
+            .block_on(handle.write_project_file(&project.path, hero, Some(hero_revision)))
             .expect("hero written");
         let other_path = WorkspacePath::parse("entities/other.xml").expect("entity path");
         project
@@ -7616,14 +7618,14 @@ mod tests {
         let source = format!(
             "<entity id=\"hero\" kind=\"character\" name=\"Hero\"><variant id=\"default\" name=\"Young\"><desc>{description}</desc></variant></entity>"
         );
+        let revision = app::FileRevision::from_bytes(HERO_ENTITY.as_bytes());
         project
             .runtime
-            .block_on(
-                project
-                    .harness
-                    .handle()
-                    .write_project_file(&project.path, &source, None),
-            )
+            .block_on(project.harness.handle().write_project_file(
+                &project.path,
+                &source,
+                Some(revision),
+            ))
             .expect("long entity written");
         project
             .runtime
@@ -7654,10 +7656,12 @@ mod tests {
             footer.top() >= scroll.bottom(),
             "the delete action should sit outside and below the scroll area"
         );
-        window.simulate_event(ScrollEvent {
-            position: scroll.origin + point(px(8.), px(8.)),
-            delta: ScrollDelta::Pixels(point(px(0.), px(-300.))),
-            ..Default::default()
+        window.update(|window, cx| {
+            window.scroll(
+                "semantic-inspector-scroll",
+                ScrollDelta::Pixels(point(px(0.), px(-300.))),
+                cx,
+            );
         });
         window.update(|window, cx| {
             window.draw(cx).clear(cx);
