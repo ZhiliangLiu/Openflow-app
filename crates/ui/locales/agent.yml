@@ -50,15 +50,21 @@ agent.retry.button:
 agent.retry.countdown:
   en: 'Retry in %{seconds} s'
   zh-CN: '%{seconds} 秒后可重试'
-agent.approval.patch_title:
-  en: 'Approval needed · Modify %{count} files'
-  zh-CN: '需要批准 · 修改 %{count} 个文件'
-agent.approval.patch_title_one:
-  en: 'Approval needed · Modify %{count} file'
-  zh-CN: '需要批准 · 修改 %{count} 个文件'
 agent.approval.unsandboxed:
-  en: 'Runs without sandbox'
-  zh-CN: '不带沙箱运行'
+  en: 'Runs outside sandbox'
+  zh-CN: '沙箱外执行'
+agent.approval.allow_all:
+  en: 'Allow all this session'
+  zh-CN: '本会话全部允许'
+agent.approval.sandboxed_auto_approve:
+  en: 'Sandboxed commands auto-approved for this session'
+  zh-CN: '本会话已自动允许沙箱内命令'
+agent.approval.revoke:
+  en: 'Revoke'
+  zh-CN: '撤销'
+agent.approval.abort_hint:
+  en: 'Stop the entire run'
+  zh-CN: '停止整个运行'
 agent.approval.approve:
   en: 'Approve'
   zh-CN: '批准'
@@ -216,23 +222,17 @@ agent.approval.runtime_probe:
   en: 'Probe the configured runtime?'
   zh-CN: '探测已配置的运行时？'
 agent.approval.command:
-  en: 'Run the requested command?'
-  zh-CN: '运行请求的命令？'
+  en: 'Run command'
+  zh-CN: '运行命令'
 agent.approval.patch:
-  en: 'Apply the requested patch?'
-  zh-CN: '应用请求的补丁？'
+  en: 'Edit files'
+  zh-CN: '修改文件'
 agent.approval.cost:
   en: 'Approve this generation cost?'
   zh-CN: '批准此生成费用？'
 agent.approval.generic:
   en: 'Approve this operation?'
   zh-CN: '批准此操作？'
-agent.approval.directory:
-  en: 'Working directory'
-  zh-CN: '工作目录'
-agent.approval.reason:
-  en: 'Reason'
-  zh-CN: '原因'
 agent.message.copy:
   en: 'Copy'
   zh-CN: '复制'

@@ -17,7 +17,7 @@ use crate::contracts::{
 };
 use crate::execution::SandboxedFiles;
 use crate::patch;
-use crate::runtime::{RuntimeInner, SessionState};
+use crate::runtime::{RuntimeInner, SandboxedCommandAutoApprove, SessionKey, SessionState};
 use crate::sandbox::{self, SandboxPolicy};
 use crate::session::now_iso;
 
@@ -101,6 +101,8 @@ pub(crate) struct ExecCommandTool {
     run_id: types::RunId,
     scope: ToolScope,
     sessions: CommandSessions,
+    auto_approve: SandboxedCommandAutoApprove,
+    auto_approve_session: Option<SessionKey>,
 }
 
 pub(crate) struct WriteStdinTool {
@@ -162,7 +164,19 @@ impl ExecCommandTool {
             run_id,
             scope,
             sessions,
+            auto_approve: SandboxedCommandAutoApprove::default(),
+            auto_approve_session: None,
         }
+    }
+
+    pub(crate) fn with_sandboxed_auto_approve(
+        mut self,
+        auto_approve: SandboxedCommandAutoApprove,
+        session: SessionKey,
+    ) -> Self {
+        self.auto_approve = auto_approve;
+        self.auto_approve_session = Some(session);
+        self
     }
 }
 
@@ -280,8 +294,18 @@ impl Tool for ExecCommandTool {
             } else {
                 SandboxPolicy::WorkspaceWrite
             };
-            let needs_approval = self.scope != ToolScope::Scheduled
-                && (unsandboxed || context.plan_active() || !known_safe(&argv));
+            let sandboxed_auto_approved = !unsandboxed
+                && self
+                    .auto_approve_session
+                    .as_ref()
+                    .is_some_and(|session| self.auto_approve.allows(session));
+            let needs_approval = command_needs_approval(
+                self.scope,
+                unsandboxed,
+                context.plan_active(),
+                &argv,
+                sandboxed_auto_approved,
+            );
             if needs_approval {
                 let approval = ApprovalRequest::Command(
                     CommandApproval::new(
@@ -919,6 +943,19 @@ fn workdir(arguments: &Value, root: &Path) -> Result<PathBuf, ToolError> {
     Ok(path)
 }
 
+fn command_needs_approval(
+    scope: ToolScope,
+    unsandboxed: bool,
+    plan_active: bool,
+    argv: &[String],
+    sandboxed_auto_approved: bool,
+) -> bool {
+    let auto_approved = !unsandboxed && sandboxed_auto_approved;
+    scope != ToolScope::Scheduled
+        && !auto_approved
+        && (unsandboxed || plan_active || !known_safe(argv))
+}
+
 fn known_safe(argv: &[String]) -> bool {
     let argv = if argv.len() == 3 && argv[0] == "/bin/sh" && argv[1] == "-c" {
         let command = &argv[2];
@@ -1380,10 +1417,10 @@ impl CommandApproval {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[cfg(target_os = "macos")]
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use crate::contracts::{AgentError, ChecklistStatus, ExecutionMode, ToolAccess};
+    use crate::runtime::{SandboxedCommandAutoApprove, SessionKey};
 
     #[test]
     fn command_strings_run_through_the_shell() {
@@ -1793,13 +1830,11 @@ mod tests {
         }
     }
 
-    #[cfg(target_os = "macos")]
     struct TestQuestions {
         decision: crate::contracts::ApprovalDecision,
         requests: AtomicUsize,
     }
 
-    #[cfg(target_os = "macos")]
     impl crate::contracts::QuestionSink for TestQuestions {
         fn ask(
             &self,
@@ -2093,6 +2128,189 @@ mod tests {
             .expect("execute");
         assert!(!output.failed);
         assert_eq!(questions.requests.load(Ordering::SeqCst), 0);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn allow_all_sandboxed_runs_the_next_command_without_asking() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let host = Arc::new(TestHost {
+            environment: crate::contracts::ExecutionEnvironment::new(
+                root.path().to_path_buf(),
+                Vec::new(),
+                root.path().to_path_buf(),
+            ),
+        });
+        let questions = Arc::new(TestQuestions {
+            decision: crate::contracts::ApprovalDecision::Approved,
+            requests: AtomicUsize::new(0),
+        });
+        let policy = SandboxedCommandAutoApprove::default();
+        let session = test_session_key("allowed.jsonl");
+        policy.allow(session.clone());
+        let tool = ExecCommandTool::new(
+            host,
+            questions.clone(),
+            crate::contracts::WorkspaceId::new(),
+            types::RunId::new(),
+            ToolScope::Main,
+            command_sessions(),
+        )
+        .with_sandboxed_auto_approve(policy.clone(), session.clone());
+        let output = tool
+            .execute(
+                ToolInvocation {
+                    call_id: "call".to_owned(),
+                    name: "exec_command".to_owned(),
+                    arguments: json!({"cmd": "printf hi"}),
+                },
+                test_context(questions.clone()),
+            )
+            .await
+            .expect("execute");
+        assert!(!output.failed);
+        assert_eq!(questions.requests.load(Ordering::SeqCst), 0);
+        let other = ExecCommandTool::new(
+            tool.host.clone(),
+            questions.clone(),
+            crate::contracts::WorkspaceId::new(),
+            types::RunId::new(),
+            ToolScope::Main,
+            command_sessions(),
+        )
+        .with_sandboxed_auto_approve(policy, test_session_key("other.jsonl"));
+        other
+            .execute(
+                ToolInvocation {
+                    call_id: "call".to_owned(),
+                    name: "exec_command".to_owned(),
+                    arguments: json!({"cmd": "printf hi"}),
+                },
+                test_context(questions.clone()),
+            )
+            .await
+            .expect("execute");
+        assert_eq!(questions.requests.load(Ordering::SeqCst), 1);
+    }
+
+    fn test_session_key(file: &str) -> SessionKey {
+        SessionKey::from_parts(
+            &crate::contracts::WorkspaceId::new(),
+            &crate::contracts::SessionFile::parse(file).expect("session file"),
+        )
+    }
+
+    #[test]
+    fn sandboxed_auto_approve_is_per_session_and_revocable() {
+        let policy = SandboxedCommandAutoApprove::default();
+        let session = test_session_key("current.jsonl");
+        let other = test_session_key("other.jsonl");
+        let unknown = vec!["/bin/sh".to_owned(), "-c".to_owned(), "make".to_owned()];
+        assert!(!policy.allows(&session));
+        assert!(command_needs_approval(
+            ToolScope::Main,
+            false,
+            false,
+            &unknown,
+            policy.allows(&session)
+        ));
+        policy.allow(session.clone());
+        assert!(policy.allows(&session));
+        assert!(!policy.allows(&other));
+        assert!(!command_needs_approval(
+            ToolScope::Main,
+            false,
+            false,
+            &unknown,
+            policy.allows(&session)
+        ));
+        policy.revoke(&session);
+        assert!(!policy.allows(&session));
+        assert!(command_needs_approval(
+            ToolScope::Main,
+            false,
+            false,
+            &unknown,
+            policy.allows(&session)
+        ));
+    }
+
+    #[test]
+    fn sandboxed_auto_approve_skips_only_sandboxed_commands() {
+        let safe = vec!["ls".to_owned()];
+        let unknown = vec!["/bin/sh".to_owned(), "-c".to_owned(), "make".to_owned()];
+        assert!(!command_needs_approval(
+            ToolScope::Main,
+            false,
+            false,
+            &safe,
+            false
+        ));
+        assert!(command_needs_approval(
+            ToolScope::Main,
+            false,
+            false,
+            &unknown,
+            false
+        ));
+        assert!(!command_needs_approval(
+            ToolScope::Main,
+            false,
+            false,
+            &unknown,
+            true
+        ));
+        assert!(!command_needs_approval(
+            ToolScope::Main,
+            false,
+            true,
+            &unknown,
+            true
+        ));
+        assert!(command_needs_approval(
+            ToolScope::Main,
+            true,
+            false,
+            &unknown,
+            true
+        ));
+        assert!(!command_needs_approval(
+            ToolScope::Scheduled,
+            false,
+            false,
+            &unknown,
+            false
+        ));
+    }
+
+    #[tokio::test]
+    async fn patch_approval_is_still_asked_when_sandboxed_commands_are_auto_approved() {
+        let questions = Arc::new(TestQuestions {
+            decision: crate::contracts::ApprovalDecision::Approved,
+            requests: AtomicUsize::new(0),
+        });
+        let tool = ApplyPatchTool::new(
+            Arc::new(UnusedHost),
+            questions.clone(),
+            crate::contracts::WorkspaceId::new(),
+            types::RunId::new(),
+            ToolScope::Main,
+        );
+        assert!(
+            tool.execute(
+                ToolInvocation {
+                    call_id: "patch".to_owned(),
+                    name: "apply_patch".to_owned(),
+                    arguments: json!({
+                        "patch": "*** Begin Patch\n*** Add File: note.txt\n+hello\n*** End Patch"
+                    }),
+                },
+                test_context(questions.clone()),
+            )
+            .await
+            .is_err()
+        );
+        assert_eq!(questions.requests.load(Ordering::SeqCst), 1);
     }
 
     struct UnusedHost;

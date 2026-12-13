@@ -146,11 +146,14 @@ struct ChatError {
 #[derive(Default)]
 struct ApprovalAnswers {
     answered: HashSet<app::ApprovalId>,
-    inactive: HashSet<app::ApprovalId>,
+    expired: HashSet<app::ApprovalId>,
 }
 
 impl ApprovalAnswers {
     fn begin(&mut self, id: &app::ApprovalId) -> bool {
+        if self.expired.contains(id) {
+            return false;
+        }
         self.answered.insert(id.clone())
     }
 
@@ -168,7 +171,8 @@ impl ApprovalAnswers {
                 ) =>
             {
                 logging::debug!(approval = %id, "approval answer already settled");
-                self.inactive.insert(id.clone());
+                self.answered.remove(id);
+                self.expired.insert(id.clone());
                 None
             }
             Err(error) => {
@@ -178,16 +182,26 @@ impl ApprovalAnswers {
         }
     }
 
-    fn inactive(&self, id: &app::ApprovalId) -> bool {
-        self.answered.contains(id) || self.inactive.contains(id)
+    fn answered(&self, id: &app::ApprovalId) -> bool {
+        self.answered.contains(id)
+    }
+
+    fn expired(&self, id: &app::ApprovalId) -> bool {
+        self.expired.contains(id)
     }
 
     fn retain(&mut self, approvals: &[app::PendingApproval]) {
         self.answered
             .retain(|id| approvals.iter().any(|approval| approval.id() == id));
-        self.inactive
+        self.expired
             .retain(|id| approvals.iter().any(|approval| approval.id() == id));
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ApprovalChoice {
+    Decide(app::ApprovalDecision),
+    AllowAllSandboxed,
 }
 
 pub struct AgentPanel {
@@ -198,6 +212,7 @@ pub struct AgentPanel {
     thumbnails: Entity<ThumbnailCache>,
     approvals: Vec<app::PendingApproval>,
     approval_answers: ApprovalAnswers,
+    sandboxed_auto_approve: bool,
     default_selection: Option<app::ModelSelection>,
     history: Entity<HistoryView>,
     history_open: bool,
@@ -260,6 +275,7 @@ impl AgentPanel {
             thumbnails: thumbnails.clone(),
             approvals,
             approval_answers: ApprovalAnswers::default(),
+            sandboxed_auto_approve: false,
             default_selection: None,
             history,
             history_open: false,
@@ -666,6 +682,7 @@ impl AgentPanel {
         self.session = None;
         self.run = None;
         self.session_running = false;
+        self.sandboxed_auto_approve = false;
         self.opening = true;
         let generation = self.generation;
         let project_generation = self.project_generation;
@@ -750,6 +767,7 @@ impl AgentPanel {
                 }
                 panel.session = Some(session.clone());
                 panel.current_file = Some(session.file().clone());
+                panel.sandboxed_auto_approve = handle.session_auto_approves_sandboxed(&session);
                 let running = snapshot.running;
                 panel.session_running = running;
                 let context_usage = snapshot.context_usage.clone();
@@ -1151,7 +1169,7 @@ impl AgentPanel {
     fn answer(
         &mut self,
         approval: app::PendingApproval,
-        decision: app::ApprovalDecision,
+        choice: ApprovalChoice,
         cx: &mut Context<Self>,
     ) {
         let id = approval.id().clone();
@@ -1161,10 +1179,15 @@ impl AgentPanel {
         cx.notify();
         let handle = self.app_state.read(cx).handle().clone();
         cx.spawn(async move |this, cx| {
-            let result = handle.answer_approval(id.clone(), decision);
+            let result = match choice {
+                ApprovalChoice::Decide(decision) => handle.answer_approval(id.clone(), decision),
+                ApprovalChoice::AllowAllSandboxed => {
+                    handle.approve_all_sandboxed_for_session(id.clone())
+                }
+            };
             if let Some(this) = this.upgrade() {
                 this.update(cx, |panel, cx| {
-                    panel.finish_approval_answer(&id, result, cx);
+                    panel.finish_approval_answer(&id, choice, result, cx);
                 });
             }
         })
@@ -1174,10 +1197,40 @@ impl AgentPanel {
     fn finish_approval_answer(
         &mut self,
         id: &app::ApprovalId,
+        choice: ApprovalChoice,
         result: Result<(), app::AppError>,
         cx: &mut Context<Self>,
     ) {
+        let succeeded = result.is_ok();
         if let Some(error) = self.approval_answers.finish(id, result) {
+            self.report_error(error, cx);
+        }
+        if succeeded {
+            match choice {
+                ApprovalChoice::Decide(_) => {}
+                ApprovalChoice::AllowAllSandboxed => {
+                    let active_session = self.session.clone();
+                    let auto_approved = active_session.is_some_and(|session| {
+                        self.app_state
+                            .read(cx)
+                            .handle()
+                            .session_auto_approves_sandboxed(&session)
+                    });
+                    self.sandboxed_auto_approve = auto_approved;
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    fn revoke_sandboxed_auto_approve(&mut self, cx: &mut Context<Self>) {
+        let Some(session) = self.session.clone() else {
+            return;
+        };
+        let handle = self.app_state.read(cx).handle().clone();
+        self.sandboxed_auto_approve = false;
+        if let Err(error) = handle.revoke_sandboxed_auto_approval(&session) {
+            self.sandboxed_auto_approve = true;
             self.report_error(error, cx);
         }
         cx.notify();
@@ -1545,23 +1598,65 @@ impl AgentPanel {
             )
     }
 
+    fn visible_approvals(&self) -> impl Iterator<Item = &app::PendingApproval> {
+        self.approvals
+            .iter()
+            .filter(|approval| !self.approval_answers.answered(approval.id()))
+    }
+
     fn render_approvals(&self, cx: &mut Context<Self>) -> impl IntoElement {
         v_flex()
             .gap_2()
             .px(cx.global::<AppTheme>().style.space.panel_padding)
             .pb_2()
-            .children(self.approvals.iter().map(|approval| {
+            .children(self.visible_approvals().map(|approval| {
                 let panel = cx.weak_entity();
                 let current = approval.clone();
-                let inactive = self.approval_answers.inactive(approval.id());
-                cards::render_approval(approval, inactive, cx, move |decision, _, cx| {
+                let expired = self.approval_answers.expired(approval.id());
+                cards::render_approval(approval, expired, cx, move |action, _, cx| {
+                    let choice = match action {
+                        cards::ApprovalAction::Decide(decision) => {
+                            ApprovalChoice::Decide(decision)
+                        }
+                        cards::ApprovalAction::AllowAllSandboxed => {
+                            ApprovalChoice::AllowAllSandboxed
+                        }
+                    };
                     if let Err(error) = panel.update(cx, |panel, cx| {
-                        panel.answer(current.clone(), decision, cx);
+                        panel.answer(current.clone(), choice, cx);
                     }) {
                         logging::warn!(reason = ?error, "agent panel released before decision");
                     }
                 })
             }))
+    }
+
+    fn render_sandboxed_auto_approve(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.sandboxed_auto_approve {
+            return None;
+        }
+        let revoke = action_button("agent-sandbox-auto-approve-revoke", true, cx)
+            .ghost()
+            .small()
+            .label(t!("agent.approval.revoke").into_owned())
+            .on_click(cx.listener(|panel, _, _, cx| {
+                panel.revoke_sandboxed_auto_approve(cx);
+            }));
+        let theme = cx.global::<AppTheme>();
+        Some(
+            div()
+                .px(theme.style.space.panel_padding)
+                .pb_2()
+                .child(
+                    InlineAlert::new(
+                        "agent-sandbox-auto-approve",
+                        t!("agent.approval.sandboxed_auto_approve").into_owned(),
+                    )
+                    .tone(StatusTone::Warning)
+                    .action(revoke),
+                )
+                .into_any_element(),
+        )
     }
 
     fn render_error(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -2477,10 +2572,11 @@ impl Render for AgentPanel {
             })
             .child(self.render_header(cx))
             .child(rows)
-            .when(!self.approvals.is_empty(), |view| {
+            .when(self.visible_approvals().next().is_some(), |view| {
                 view.child(self.render_approvals(cx))
             })
             .children(error)
+            .children(self.render_sandboxed_auto_approve(cx))
             .child(self.composer.clone())
             .child(self.reference_details.clone())
             .into_any_element()
@@ -2519,8 +2615,8 @@ mod tests {
     use theme::{AppTheme, ResolvedMode, StyleTheme, ThemePreference, ThemeRegistry};
 
     use super::{
-        AgentPanel, TranscriptRow, banner_scrim, error_tone, header_title, retry_seconds,
-        suggestion_affordance, tick_retry_remaining,
+        AgentPanel, ApprovalChoice, TranscriptRow, banner_scrim, error_tone, header_title,
+        retry_seconds, suggestion_affordance, tick_retry_remaining,
     };
     use crate::agent::history_and_auto::{can_delete, can_fork};
     use crate::design::StatusTone;
@@ -2825,11 +2921,26 @@ mod tests {
         let approval_id = approval.id().clone();
         window.update(|_, cx| {
             panel.update(cx, |panel, cx| {
-                panel.answer(approval.clone(), app::ApprovalDecision::Approve, cx);
-                panel.answer(approval, app::ApprovalDecision::Approve, cx);
+                panel.answer(
+                    approval.clone(),
+                    ApprovalChoice::Decide(app::ApprovalDecision::Approve),
+                    cx,
+                );
+                panel.answer(
+                    approval,
+                    ApprovalChoice::Decide(app::ApprovalDecision::Approve),
+                    cx,
+                );
             });
         });
-        assert!(window.update(|_, cx| { panel.read(cx).approval_answers.inactive(&approval_id) }));
+        assert!(
+            window.update(|_, cx| panel.read(cx).approval_answers.answered(&approval_id)),
+            "an answered approval is hidden at once"
+        );
+        assert!(
+            !window.update(|_, cx| panel.read(cx).approval_answers.expired(&approval_id)),
+            "an answered approval is not expired"
+        );
         wait_until(&runtime, window, "the patched file", |_| {
             std::fs::read_to_string(directory.path().join("notes.txt"))
                 .is_ok_and(|text| text.contains("patched line"))
@@ -2844,7 +2955,36 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn answering_an_expired_approval_marks_the_card_inactive_instead_of_an_error(
+    fn approving_removes_the_card_immediately(cx: &mut TestAppContext) {
+        let (environment, directory) = panel_environment();
+        let PanelEnvironment {
+            runtime, harness, ..
+        } = environment;
+        let handle = harness.handle();
+        harness.install_text_provider(patch_approval_provider());
+        let (panel, window) = start_panel(cx, &handle);
+        let approval = wait_for_patch_approval(&runtime, window, &panel, &directory);
+        window.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                assert_eq!(panel.visible_approvals().count(), 1);
+                panel.answer(
+                    approval.clone(),
+                    ApprovalChoice::Decide(app::ApprovalDecision::Approve),
+                    cx,
+                );
+                assert_eq!(panel.visible_approvals().count(), 0);
+                assert!(panel.approval_answers.answered(approval.id()));
+            });
+        });
+        wait_until(&runtime, window, "the patched file", |_| {
+            std::fs::read_to_string(directory.path().join("notes.txt"))
+                .is_ok_and(|text| text.contains("patched line"))
+        });
+        runtime.block_on(harness.shutdown()).expect("shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn answering_an_expired_approval_marks_the_card_expired_instead_of_an_error(
         cx: &mut TestAppContext,
     ) {
         let (environment, directory) = panel_environment();
@@ -2862,15 +3002,19 @@ mod tests {
         });
         window.update(|_, cx| {
             panel.update(cx, |panel, cx| {
-                panel.answer(approval, app::ApprovalDecision::Approve, cx);
+                panel.answer(
+                    approval,
+                    ApprovalChoice::Decide(app::ApprovalDecision::Approve),
+                    cx,
+                );
             });
         });
         wait_until(&runtime, window, "the late answer", |window| {
-            window.update(|_, cx| panel.read(cx).approval_answers.inactive(&approval_id))
+            window.update(|_, cx| panel.read(cx).approval_answers.expired(&approval_id))
         });
         assert!(
             window.update(|_, cx| panel.read(cx).error.is_none()),
-            "a late answer must show the card as inactive, not as a red error"
+            "a late answer must show the card as expired, not as a red error"
         );
         runtime.block_on(harness.shutdown()).expect("shutdown");
     }
@@ -3363,7 +3507,11 @@ mod tests {
 
         window.update(|_, cx| {
             panel.update(cx, |panel, cx| {
-                panel.answer(approval, app::ApprovalDecision::Deny, cx);
+                panel.answer(
+                    approval,
+                    ApprovalChoice::Decide(app::ApprovalDecision::Deny),
+                    cx,
+                );
             });
         });
         pump(&runtime);

@@ -74,11 +74,13 @@ Sensitive or cost-bearing actions pause execution and present an inline **Approv
 | Approval Category | Prompt / Safeguard |
 | :--- | :--- |
 | MCP & external runtimes | `Allow launching the configured MCP process?`, `Allow a non-loopback HTTP connection?`, `Install this MCP bundle?`, `Remove this MCP bundle?`, `Probe the configured runtime?` |
-| Shell commands | `Run the requested command?` — shows the `Working directory` and `Reason`. On macOS, commands run inside the **macOS Seatbelt** sandbox by default; any unsandboxed command is explicitly flagged `Runs without sandbox`. |
-| File patches | `Approval needed · Modify N files` / `Apply the requested patch?` — previews affected files before applying. |
+| Shell commands | `Run command` — shows the command in a monospace block with its working directory and, when the Assistant supplies one, its reason. On macOS, commands run inside the **macOS Seatbelt** sandbox by default; a command that asks to leave the sandbox carries the `Runs outside sandbox` badge. |
+| File patches | `Edit files` — lists the affected files with their added and removed line counts before the patch is applied. |
 | Generation cost | `Approve this generation cost?` — confirms estimated media spend before dispatching paid provider calls. |
 
-Every approval card offers `Approve`, `Reject`, or `Abort`. After you answer a card, its buttons are disabled and the card reads `This request is no longer active.` until the request settles and the card is removed from the chat; a request whose run ends or whose project changes is removed as well, and a repeated or late answer raises no error. Use `Node tool permissions…` in the Assistant menu to review tool permissions.
+Every approval card offers `Approve`, `Reject`, or `Abort`; `Abort` is the smaller action at the left of the action row and stops the whole run. Sandboxed command cards also offer `Allow all this session`: it approves the current command and automatically approves later sandboxed commands in the same conversation without showing a card. Its scope is sandboxed commands only — commands marked `Runs outside sandbox`, file patches, and connector approvals still ask, read-only commands in Plan Mode count as sandboxed, and scheduled automations keep their existing behavior. The permission lives in memory for the current conversation only: it clears when Openflow restarts or the conversation closes, can be revoked at any time with `Revoke` in the notice above the composer, and is never written to the session file. Auto-approved commands still appear in the transcript as ordinary command calls.
+
+When you answer a card, it disappears from the conversation immediately. A card shows `This request is no longer active.` only when the request really expired before it could be answered, for example because its run ended or the project changed; a repeated or late answer raises no error. Use `Node tool permissions…` in the Assistant menu to review tool permissions.
 
 When the Assistant needs a creative decision or clarification, it displays **The Assistant needs your input** with structured options or free-text fields and `Submit answer` / `Skip` actions.
 

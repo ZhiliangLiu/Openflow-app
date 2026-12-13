@@ -6,6 +6,8 @@ use gpui_kit::Size as GeometrySize;
 use gpui_kit::base::text::TextViewState;
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::tag::Tag;
+use gpui_kit::component::text::{TextView, TextViewStyle};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, Sizable as _, Size, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -24,10 +26,9 @@ use crate::design::media::cache::{
 use crate::design::media::frame::{MediaFit, MediaFrame, MediaItem, MediaSource, MediaState};
 use crate::design::media::viewer::{MediaViewer, ViewerOpenResult};
 use crate::design::{
-    Disclosure, IconButton, InlineAlert, StatusDot, StatusTone, Surface, SurfaceVariant,
-    action_button, typography,
+    Disclosure, IconButton, InlineAlert, StatusBadge, StatusBadgeVariant, StatusDot, StatusTone,
+    Surface, SurfaceVariant, action_button, typography,
 };
-use crate::i18n::localize_count;
 
 pub const COMMAND_OUTPUT_MAX_LINES: usize = 200;
 pub const MESSAGE_IMAGE_MAX_WIDTH: f32 = 320.;
@@ -851,184 +852,355 @@ pub fn render_approval(
     approval: &app::PendingApproval,
     expired: bool,
     cx: &App,
-    on_decision: impl Fn(app::ApprovalDecision, &mut Window, &mut App) + 'static,
+    on_action: impl Fn(ApprovalAction, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
-    let on_decision = Rc::new(on_decision);
+    let on_action = Rc::new(on_action);
     let theme = cx.global::<AppTheme>();
     let size = theme.style.default_size;
-    let (title, detail) = match approval.request() {
+    let warning = theme.colors.status.warning;
+    let muted = theme.colors.text.muted;
+    let (icon, title, detail) = match approval.request() {
         app::ApprovalRequest::AgentCommand { approval } => {
-            let unsandboxed = approval.unsandboxed;
             let reason = approval.reason.clone();
+            let directory = approval.working_directory.clone();
             let detail = v_flex()
-                .gap_1()
-                .child(
-                    typography(div(), TypographyRole::Code, size, cx)
-                        .child(SharedString::from(approval.command.join(" "))),
-                )
-                .child(field_row(
-                    t!("agent.approval.directory").into_owned(),
-                    approval.working_directory.clone(),
+                .gap_2()
+                .w_full()
+                .min_w_0()
+                .child(command_code_block(
+                    format!("agent-approval-command-{}", approval.call_id),
+                    &approval.command.join(" "),
                     cx,
                 ))
-                .when(unsandboxed, |detail| {
+                .when_some(reason, |detail, reason| {
                     detail.child(
-                        h_flex()
-                            .gap_1()
-                            .items_center()
-                            .child(
-                                Icon::new(status(StatusTone::Warning))
-                                    .xsmall()
-                                    .text_color(theme.colors.status.warning),
-                            )
-                            .child(
-                                typography(div(), TypographyRole::Caption, size, cx)
-                                    .text_color(theme.colors.status.warning)
-                                    .child(t!("agent.approval.unsandboxed").into_owned()),
-                            ),
+                        typography(div().min_w_0(), TypographyRole::Body, size, cx)
+                            .text_color(theme.colors.text.secondary)
+                            .child(SharedString::from(reason)),
                     )
                 })
-                .when_some(reason, |detail, reason| {
-                    detail.child(field_row(
-                        t!("agent.approval.reason").into_owned(),
-                        reason,
-                        cx,
-                    ))
-                })
+                .child(directory_row(directory, cx))
                 .into_any_element();
-            (t!("agent.approval.command").into_owned(), Some(detail))
+            (
+                Concept::Terminal,
+                t!("agent.approval.command").into_owned(),
+                Some(detail),
+            )
         }
         app::ApprovalRequest::AgentPatch { approval } => {
             let files = approval.files.clone();
             let reason = approval.reason.clone();
             let detail = v_flex()
-                .gap_1()
-                .children(files.into_iter().map(|file| {
-                    h_flex()
-                        .gap_2()
-                        .justify_between()
+                .gap_2()
+                .w_full()
+                .min_w_0()
+                .child(
+                    Surface::new()
+                        .variant(SurfaceVariant::Inset)
+                        .padding(theme.style.space.control_gap)
+                        .w_full()
+                        .min_w_0()
                         .child(
-                            typography(div().min_w_0(), TypographyRole::Code, size, cx)
-                                .truncate()
-                                .child(SharedString::from(file.path)),
-                        )
-                        .child(
-                            h_flex()
-                                .gap_1()
-                                .flex_shrink_0()
-                                .child(
-                                    typography(div(), TypographyRole::Metadata, size, cx)
-                                        .text_color(theme.colors.status.success)
-                                        .child(SharedString::from(format!("+{}", file.additions))),
-                                )
-                                .child(
-                                    typography(div(), TypographyRole::Metadata, size, cx)
-                                        .text_color(theme.colors.status.danger)
-                                        .child(SharedString::from(format!("−{}", file.deletions))),
-                                ),
-                        )
-                        .into_any_element()
-                }))
+                            v_flex()
+                                .gap(theme.style.space.control_gap)
+                                .w_full()
+                                .min_w_0()
+                                .children(files.into_iter().map(|file| {
+                                    h_flex()
+                                        .gap_2()
+                                        .justify_between()
+                                        .min_w_0()
+                                        .child(
+                                            typography(
+                                                div().min_w_0(),
+                                                TypographyRole::Code,
+                                                size,
+                                                cx,
+                                            )
+                                            .truncate()
+                                            .child(SharedString::from(file.path)),
+                                        )
+                                        .child(
+                                            h_flex()
+                                                .gap_1()
+                                                .flex_shrink_0()
+                                                .child(
+                                                    typography(
+                                                        div(),
+                                                        TypographyRole::Metadata,
+                                                        size,
+                                                        cx,
+                                                    )
+                                                    .text_color(theme.colors.status.success)
+                                                    .child(SharedString::from(format!(
+                                                        "+{}",
+                                                        file.additions
+                                                    ))),
+                                                )
+                                                .child(
+                                                    typography(
+                                                        div(),
+                                                        TypographyRole::Metadata,
+                                                        size,
+                                                        cx,
+                                                    )
+                                                    .text_color(theme.colors.status.danger)
+                                                    .child(SharedString::from(format!(
+                                                        "−{}",
+                                                        file.deletions
+                                                    ))),
+                                                ),
+                                        )
+                                        .into_any_element()
+                                })),
+                        ),
+                )
                 .when_some(reason, |detail, reason| {
-                    detail.child(field_row(
-                        t!("agent.approval.reason").into_owned(),
-                        reason,
-                        cx,
-                    ))
-                });
+                    detail.child(
+                        typography(div().min_w_0(), TypographyRole::Body, size, cx)
+                            .text_color(theme.colors.text.secondary)
+                            .child(SharedString::from(reason)),
+                    )
+                })
+                .into_any_element();
             (
-                localize_count("agent.approval.patch_title", approval.files.len()),
-                Some(detail.into_any_element()),
+                Concept::Document,
+                t!("agent.approval.patch").into_owned(),
+                Some(detail),
             )
         }
-        _ => (t!("agent.approval.generic").into_owned(), None),
+        _ => (
+            Concept::Logs,
+            t!("agent.approval.generic").into_owned(),
+            None,
+        ),
     };
-    let reject = {
-        let on_decision = on_decision.clone();
-        move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
-            on_decision(app::ApprovalDecision::Deny, window, cx);
+    let action = {
+        let on_action = on_action.clone();
+        move |action: ApprovalAction| {
+            let on_action = on_action.clone();
+            move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                on_action(action, window, cx);
+            }
         }
     };
-    let abort = {
-        let on_decision = on_decision.clone();
-        move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
-            on_decision(app::ApprovalDecision::Abort, window, cx);
-        }
-    };
-    let approve = {
-        let on_decision = on_decision.clone();
-        move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
-            on_decision(app::ApprovalDecision::Approve, window, cx);
-        }
-    };
+    let deny = action(ApprovalAction::Decide(app::ApprovalDecision::Deny));
+    let abort = action(ApprovalAction::Decide(app::ApprovalDecision::Abort));
+    let approve = action(ApprovalAction::Decide(app::ApprovalDecision::Approve));
+    let allow_all = action(ApprovalAction::AllowAllSandboxed);
+    let unsandboxed = matches!(
+        approval.request(),
+        app::ApprovalRequest::AgentCommand { approval } if approval.unsandboxed
+    );
+    let allow_all_available = allow_all_sandboxed_available(approval.request()) && !expired;
     let id = approval.id();
-    surface_inset(cx)
-        .gap_2()
+    Surface::new()
+        .variant(SurfaceVariant::Raised)
+        .padding(theme.style.space.panel_padding)
+        .w_full()
+        .min_w_0()
         .child(
-            h_flex()
-                .gap_2()
-                .items_center()
+            v_flex()
+                .gap(theme.style.space.control_gap)
+                .w_full()
+                .min_w_0()
                 .child(
-                    Icon::new(status(StatusTone::Warning))
-                        .xsmall()
-                        .text_color(theme.colors.status.warning),
+                    h_flex()
+                        .gap_2()
+                        .items_center()
+                        .w_full()
+                        .min_w_0()
+                        .child(Icon::new(concept(icon)).xsmall().text_color(warning))
+                        .child(
+                            typography(
+                                div().flex_1().min_w_0(),
+                                TypographyRole::Control,
+                                size,
+                                cx,
+                            )
+                            .truncate()
+                            .child(SharedString::from(title)),
+                        )
+                        .when(unsandboxed, |row| {
+                            row.child(
+                                StatusBadge::new(
+                                    StatusTone::Warning,
+                                    t!("agent.approval.unsandboxed").into_owned(),
+                                )
+                                .variant(StatusBadgeVariant::Soft),
+                            )
+                        }),
                 )
+                .when_some(detail, |card, detail| card.child(detail))
                 .child(
-                    typography(div().min_w_0(), TypographyRole::Body, size, cx)
-                        .child(SharedString::from(title)),
+                    h_flex()
+                        .gap_2()
+                        .items_center()
+                        .w_full()
+                        .flex_wrap()
+                        .child(
+                            action_button(format!("agent-approval-abort-{id}"), !expired, cx)
+                                .ghost()
+                                .small()
+                                .label(t!("agent.approval.abort").into_owned())
+                                .tooltip(t!("agent.approval.abort_hint").into_owned())
+                                .on_click(abort),
+                        )
+                        .child(div().flex_1())
+                        .child(
+                            h_flex()
+                                .gap_2()
+                                .flex_wrap()
+                                .justify_end()
+                                .child(
+                                    action_button(
+                                        format!("agent-approval-reject-{id}"),
+                                        !expired,
+                                        cx,
+                                    )
+                                    .ghost()
+                                    .label(t!("agent.approval.deny").into_owned())
+                                    .on_click(deny),
+                                )
+                                .when(allow_all_available, |row| {
+                                    row.child(
+                                        action_button(
+                                            format!("agent-approval-allow-all-{id}"),
+                                            true,
+                                            cx,
+                                        )
+                                        .outline()
+                                        .label(
+                                            t!("agent.approval.allow_all").into_owned(),
+                                        )
+                                        .on_click(allow_all),
+                                    )
+                                })
+                                .child(
+                                    action_button(
+                                        format!("agent-approval-approve-{id}"),
+                                        !expired,
+                                        cx,
+                                    )
+                                    .primary()
+                                    .label(t!("agent.approval.approve").into_owned())
+                                    .on_click(approve),
+                                ),
+                        ),
                 )
-                .when(expired, |row| {
-                    row.child(
+                .when(expired, |card| {
+                    card.child(
                         typography(div(), TypographyRole::Caption, size, cx)
-                            .text_color(theme.colors.text.muted)
+                            .text_color(muted)
                             .child(t!("agent.approval.expired").into_owned()),
                     )
                 }),
         )
-        .when_some(detail, |card, detail| card.child(detail))
+        .into_any_element()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ApprovalAction {
+    Decide(app::ApprovalDecision),
+    AllowAllSandboxed,
+}
+
+fn allow_all_sandboxed_available(request: &app::ApprovalRequest) -> bool {
+    match request {
+        app::ApprovalRequest::AgentCommand { approval } => !approval.unsandboxed,
+        _ => false,
+    }
+}
+
+fn command_text_view_style(cx: &App) -> TextViewStyle {
+    let theme = cx.global::<AppTheme>();
+    TextViewStyle::default()
+        .with_foreground(theme.colors.text.primary)
+        .with_muted_foreground(theme.colors.text.muted)
+        .with_selection(theme.colors.accent.subtle)
+        .with_code_background(theme.colors.surface.sunken)
+        .with_code_block(
+            StyleRefinement::default()
+                .p(Pixels::ZERO)
+                .bg(theme.transparent()),
+        )
+}
+
+fn fenced_markdown(text: &str) -> String {
+    let longest_run = text
+        .split(|character| character != '`')
+        .map(str::len)
+        .max()
+        .unwrap_or(0);
+    let fence = "`".repeat(longest_run.max(2) + 1);
+    format!("{fence}\n{text}\n{fence}")
+}
+
+fn command_code_block(id: impl Into<ElementId>, command: &str, cx: &App) -> AnyElement {
+    let theme = cx.global::<AppTheme>();
+    Surface::new()
+        .variant(SurfaceVariant::Inset)
+        .padding(theme.style.space.control_gap)
+        .w_full()
+        .min_w_0()
         .child(
-            h_flex()
-                .gap_2()
-                .flex_wrap()
-                .justify_end()
+            div()
+                .w_full()
+                .min_w_0()
+                .max_h(theme.style.space.panel_padding * 8.)
+                .overflow_y_scroll()
                 .child(
-                    action_button(format!("agent-approval-reject-{id}"), !expired, cx)
-                        .ghost()
-                        .label(t!("agent.approval.deny").into_owned())
-                        .on_click(reject),
-                )
-                .child(
-                    action_button(format!("agent-approval-abort-{id}"), !expired, cx)
-                        .ghost()
-                        .label(t!("agent.approval.abort").into_owned())
-                        .on_click(abort),
-                )
-                .child(
-                    action_button(format!("agent-approval-approve-{id}"), !expired, cx)
-                        .primary()
-                        .label(t!("agent.approval.approve").into_owned())
-                        .on_click(approve),
+                    TextView::markdown(id, fenced_markdown(command))
+                        .selectable(true)
+                        .style(command_text_view_style(cx))
+                        .w_full()
+                        .min_w_0(),
                 ),
         )
         .into_any_element()
 }
 
-fn field_row(label: String, value: String, cx: &App) -> AnyElement {
+const APPROVAL_PATH_MAX_CHARS: usize = 64;
+
+fn shortened_path(path: &str) -> String {
+    let characters = path.chars().count();
+    if characters <= APPROVAL_PATH_MAX_CHARS {
+        return path.to_owned();
+    }
+    let head_length = (APPROVAL_PATH_MAX_CHARS - 3) / 3;
+    let tail_length = APPROVAL_PATH_MAX_CHARS - 1 - head_length;
+    let head: String = path.chars().take(head_length).collect();
+    let tail: String = path
+        .chars()
+        .rev()
+        .take(tail_length)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    format!("{head}…{tail}")
+}
+
+fn directory_row(path: String, cx: &App) -> AnyElement {
     let theme = cx.global::<AppTheme>();
     let size = theme.style.default_size;
     h_flex()
-        .gap_2()
+        .gap_1()
         .items_center()
+        .min_w_0()
+        .w_full()
         .child(
-            typography(div(), TypographyRole::Caption, size, cx)
-                .text_color(theme.colors.text.muted)
-                .child(SharedString::from(label)),
+            Icon::new(concept(Concept::Folder))
+                .xsmall()
+                .text_color(theme.colors.text.muted),
         )
         .child(
-            typography(div().min_w_0(), TypographyRole::Metadata, size, cx)
+            typography(div().min_w_0(), TypographyRole::Caption, size, cx)
                 .truncate()
-                .child(SharedString::from(value)),
+                .text_color(theme.colors.text.muted)
+                .child(SharedString::from(shortened_path(&path))),
         )
+        .tooltip(move |window, cx| Tooltip::new(path.clone()).build(window, cx))
         .into_any_element()
 }
 
@@ -1037,8 +1209,9 @@ mod tests {
     use gpui_kit::SharedString;
 
     use super::{
-        COMMAND_OUTPUT_MAX_LINES, MESSAGE_IMAGE_MAX_HEIGHT, MESSAGE_IMAGE_MAX_WIDTH,
-        attachment_asset_type, fitted_frame, skill_summary, user_message_copy_payload,
+        APPROVAL_PATH_MAX_CHARS, COMMAND_OUTPUT_MAX_LINES, MESSAGE_IMAGE_MAX_HEIGHT,
+        MESSAGE_IMAGE_MAX_WIDTH, allow_all_sandboxed_available, attachment_asset_type,
+        fenced_markdown, fitted_frame, shortened_path, skill_summary, user_message_copy_payload,
         visible_tail,
     };
     use crate::agent::tool_details::{SkillRead, ToolPresentation};
@@ -1164,5 +1337,50 @@ mod tests {
             shown.last().map(|line| line.to_string()),
             Some("line 249".to_string())
         );
+    }
+
+    #[test]
+    fn allow_all_appears_only_for_sandboxed_commands() {
+        let sandboxed = app::ApprovalRequest::AgentCommand {
+            approval: app::CommandApproval::new(
+                "call",
+                vec!["make".to_owned()],
+                "/tmp/project",
+            ),
+        };
+        let unsandboxed = app::ApprovalRequest::AgentCommand {
+            approval: app::CommandApproval::new(
+                "call",
+                vec!["make".to_owned()],
+                "/tmp/project",
+            )
+            .with_unsandboxed(true),
+        };
+        let patch = app::ApprovalRequest::AgentPatch {
+            approval: app::PatchApproval::new("call", Vec::new()),
+        };
+        assert!(allow_all_sandboxed_available(&sandboxed));
+        assert!(!allow_all_sandboxed_available(&unsandboxed));
+        assert!(!allow_all_sandboxed_available(&patch));
+    }
+
+    #[test]
+    fn command_fence_outgrows_backtick_runs() {
+        assert_eq!(fenced_markdown("ls -la"), "```\nls -la\n```");
+        let command = "printf '```'";
+        let fenced = fenced_markdown(command);
+        assert!(fenced.starts_with("````\n"));
+        assert!(fenced.ends_with("\n````"));
+    }
+
+    #[test]
+    fn long_paths_shorten_in_the_middle() {
+        let path = "/Users/someone/Documents/Openflow/projects/a-very-long-project-name/canvas";
+        let shortened = shortened_path(path);
+        assert_eq!(shortened.chars().count(), APPROVAL_PATH_MAX_CHARS);
+        assert!(shortened.contains('…'));
+        assert!(shortened.starts_with("/Users/"));
+        assert!(shortened.ends_with("/canvas"));
+        assert_eq!(shortened_path("/tmp/a"), "/tmp/a");
     }
 }

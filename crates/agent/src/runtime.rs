@@ -148,6 +148,34 @@ impl SessionKey {
     }
 }
 
+#[derive(Clone, Default)]
+pub(crate) struct SandboxedCommandAutoApprove {
+    sessions: Arc<Mutex<HashSet<SessionKey>>>,
+}
+
+impl SandboxedCommandAutoApprove {
+    pub(crate) fn allow(&self, session: SessionKey) {
+        self.sessions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(session);
+    }
+
+    pub(crate) fn revoke(&self, session: &SessionKey) {
+        self.sessions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(session);
+    }
+
+    pub(crate) fn allows(&self, session: &SessionKey) -> bool {
+        self.sessions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .contains(session)
+    }
+}
+
 pub(crate) struct LoadedSession {
     pub(crate) document: SessionDocument,
     revision: crate::contracts::SessionRevision,
@@ -714,6 +742,7 @@ pub(crate) struct RuntimeInner {
     pub(crate) runs: Mutex<HashMap<types::RunId, RunSlot>>,
     pub(crate) automation: Mutex<crate::automation::AutomationManager>,
     pub(crate) command_sessions: crate::codex_tools::CommandSessions,
+    pub(crate) sandboxed_auto_approve: SandboxedCommandAutoApprove,
     pub(crate) finalizing_subagents: Mutex<HashSet<SessionKey>>,
 }
 
@@ -726,6 +755,7 @@ impl AgentRuntime {
                 runs: Mutex::new(HashMap::new()),
                 automation: Mutex::new(crate::automation::AutomationManager::default()),
                 command_sessions: crate::codex_tools::command_sessions(),
+                sandboxed_auto_approve: SandboxedCommandAutoApprove::default(),
                 finalizing_subagents: Mutex::new(HashSet::new()),
             }),
             temporary: Default::default(),
@@ -751,6 +781,24 @@ impl AgentRuntime {
     ) -> Result<SessionHandle, AgentError> {
         let inner = self.inner.clone();
         inner.open_session(workspace, SessionOpenRequest::New).await
+    }
+
+    pub fn allow_sandboxed_commands(&self, session: &SessionHandle) {
+        self.inner
+            .sandboxed_auto_approve
+            .allow(SessionKey::new(session));
+    }
+
+    pub fn revoke_sandboxed_commands(&self, session: &SessionHandle) {
+        self.inner
+            .sandboxed_auto_approve
+            .revoke(&SessionKey::new(session));
+    }
+
+    pub fn sandboxed_commands_allowed(&self, session: &SessionHandle) -> bool {
+        self.inner
+            .sandboxed_auto_approve
+            .allows(&SessionKey::new(session))
     }
 
     pub async fn fork_session(
@@ -871,6 +919,7 @@ impl AgentRuntime {
     pub async fn close_session(&self, session: &SessionHandle) -> Result<(), AgentError> {
         let started = Instant::now();
         let key = SessionKey::new(session);
+        self.inner.sandboxed_auto_approve.revoke(&key);
         let state = {
             let sessions = self
                 .inner
@@ -3240,14 +3289,20 @@ fn builtin_tool(
     let host = inner.dependencies.execution_host().cloned();
     match name {
         "exec_command" if cfg!(target_os = "macos") => host.map(|host| {
-            Arc::new(ExecCommandTool::new(
-                host,
-                inner.dependencies.questions.clone(),
-                state.handle.workspace().clone(),
-                run_id.clone(),
-                scope,
-                inner.command_sessions.clone(),
-            )) as Arc<dyn crate::contracts::Tool>
+            Arc::new(
+                ExecCommandTool::new(
+                    host,
+                    inner.dependencies.questions.clone(),
+                    state.handle.workspace().clone(),
+                    run_id.clone(),
+                    scope,
+                    inner.command_sessions.clone(),
+                )
+                .with_sandboxed_auto_approve(
+                    inner.sandboxed_auto_approve.clone(),
+                    SessionKey::new(&state.handle),
+                ),
+            ) as Arc<dyn crate::contracts::Tool>
         }),
         "write_stdin" if cfg!(target_os = "macos") => Some(Arc::new(WriteStdinTool::new(
             inner.command_sessions.clone(),
