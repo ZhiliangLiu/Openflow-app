@@ -1556,6 +1556,10 @@ mod app_tests {
             .expect("configured provider");
         assert!(entry.is_ready());
         assert!(entry.has_api_key());
+        assert_eq!(
+            entry.settings().get("baseUrl").and_then(Value::as_str),
+            Some("https://media.example.com")
+        );
         assert!(entry.settings().get("apiKey").is_none());
         assert!(
             entry
@@ -1597,6 +1601,92 @@ mod app_tests {
         let cleared = std::fs::read_to_string(handle.storage_paths().data().join("settings.json"))
             .expect("settings file");
         assert!(!cleared.contains("sk-test-secret"));
+    }
+
+    #[tokio::test]
+    async fn configure_restores_the_previous_key_when_the_settings_write_conflicts() {
+        let harness = harness_with_media_provider().await;
+        let handle = harness.handle();
+        let media = handle.media_provider_settings().await.expect("settings");
+        let mut rule_values = Map::new();
+        rule_values.insert("baseUrl".to_owned(), json!("https://media.example.com"));
+        handle
+            .apply_media_provider_settings(
+                media.revision().clone(),
+                configure_change(rule_values.clone(), Some("sk-first".to_owned())),
+            )
+            .await
+            .expect("first configure");
+        let current = handle.media_provider_settings().await.expect("settings");
+        let settings = handle.settings().await.expect("settings");
+        handle
+            .update_settings(
+                settings.revision().clone(),
+                SettingsPatch::new(Map::new()).with_value("rollbackProbe", json!(true)),
+            )
+            .await
+            .expect("settings write");
+        let error = handle
+            .apply_media_provider_settings(
+                current.revision().clone(),
+                configure_change(rule_values, Some("sk-second".to_owned())),
+            )
+            .await
+            .expect_err("stale revision");
+        assert_eq!(error.code().as_str(), "app.conflict");
+        assert_eq!(
+            harness.credentials().value("media-provider:scripted-media"),
+            Some("sk-first".to_owned())
+        );
+        let stored = std::fs::read_to_string(handle.storage_paths().data().join("settings.json"))
+            .expect("settings file");
+        assert!(!stored.contains("sk-second"));
+    }
+
+    #[tokio::test]
+    async fn clearing_a_configured_provider_deletes_its_stored_key() {
+        let harness = harness_with_media_provider().await;
+        let handle = harness.handle();
+        let media = handle.media_provider_settings().await.expect("settings");
+        let mut rule_values = Map::new();
+        rule_values.insert("baseUrl".to_owned(), json!("https://media.example.com"));
+        handle
+            .apply_media_provider_settings(
+                media.revision().clone(),
+                configure_change(rule_values, Some("sk-clear".to_owned())),
+            )
+            .await
+            .expect("configure");
+        assert_eq!(
+            harness.credentials().value("media-provider:scripted-media"),
+            Some("sk-clear".to_owned())
+        );
+        let current = handle.media_provider_settings().await.expect("settings");
+        let cleared = handle
+            .apply_media_provider_settings(
+                current.revision().clone(),
+                MediaProviderChange::Clear {
+                    provider: "scripted-media".to_owned(),
+                },
+            )
+            .await
+            .expect("clear");
+        let entry = cleared
+            .providers()
+            .iter()
+            .find(|entry| entry.descriptor().id == "scripted-media")
+            .expect("test provider remains registered");
+        assert!(!entry.has_api_key());
+        assert!(
+            harness
+                .credentials()
+                .value("media-provider:scripted-media")
+                .is_none()
+        );
+        let stored = std::fs::read_to_string(handle.storage_paths().data().join("settings.json"))
+            .expect("settings file");
+        assert!(!stored.contains("sk-clear"));
+        assert!(!stored.contains("scripted-media"));
     }
 
     #[tokio::test]
