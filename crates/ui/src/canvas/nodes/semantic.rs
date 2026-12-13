@@ -4934,10 +4934,12 @@ fn card_typography<T: Styled>(
         TypographyRole::Body => (metrics.em, metrics.title_line),
         _ => (metrics.caption_em, metrics.caption_line),
     };
+    let text_size = px(size);
+    let text_line_height = px(line_height);
     element
         .font_family(style.family)
-        .text_size(px(size))
-        .line_height(px(line_height))
+        .text_size(text_size)
+        .line_height(text_line_height)
         .font_weight(style.weight)
 }
 
@@ -5010,6 +5012,7 @@ fn semantic_card_element(
                 }
             } else {
                 let block_height = width * 9.0 / 16.0;
+                let block_radius = px(f32::from(theme.style.radius.md) * metrics.scale);
                 body = body.child(
                     div()
                         .w_full()
@@ -5017,7 +5020,7 @@ fn semantic_card_element(
                         .flex()
                         .items_center()
                         .justify_center()
-                        .rounded(px(f32::from(theme.style.radius.md) * metrics.scale))
+                        .rounded(block_radius)
                         .bg(color.opacity(0.18))
                         .child(
                             Icon::new(concept(card_concept(card)))
@@ -5155,6 +5158,7 @@ fn semantic_card_element(
         })
         .child(body)
         .when(plan.title_overlay, |card_element| {
+            let overlay_radius = px(f32::from(theme.style.radius.md) * metrics.scale);
             card_element.child(
                 div()
                     .absolute()
@@ -5163,7 +5167,7 @@ fn semantic_card_element(
                     .right_0()
                     .px(px(metrics.gap))
                     .py(px(metrics.gap))
-                    .rounded_b(px(f32::from(theme.style.radius.md) * metrics.scale))
+                    .rounded_b(overlay_radius)
                     .bg(theme.colors.surface.node.opacity(0.88))
                     .child(
                         card_typography(
