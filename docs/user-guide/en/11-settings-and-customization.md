@@ -141,7 +141,7 @@ Once unlocked, you can customize the **Assistant system prompt** (leave empty or
 
 Canvas performance records use the `canvas.perf` event family.
 
-- **Detailed canvas performance logs**: off by default. Turn it on to record per-frame canvas timing, graph counts, card layout tiers, text-layout cache hits, thumbnail loads, hit testing, projection and spatial-index rebuilds, and minimap render cost at **Debug**/**Trace**; select those levels in the level filter to see the detail records.
+- **Detailed canvas performance logs**: off by default. Turn it on to record per-frame canvas timing, graph counts, card layout tiers, text-layout cache hits, thumbnail loads, hit testing, projection and spatial-index rebuilds, and minimap render cost at **Debug**/**Trace**; choose `All levels` (which includes `Trace`) or `Debug` in the level filter to see the detail records.
 - Gesture summaries, canvas open and save timings, undo/redo and paste/import timings, click-to-inspector and double-click-to-preview latency, and slow-frame or slow-operation warnings are always recorded. A diagnostics export from a normal session therefore still shows what was slow.
 - Enter `canvas.perf` in **Search logs** to list only canvas performance records.
 
