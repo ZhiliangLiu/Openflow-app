@@ -449,6 +449,7 @@ struct ThumbnailState {
 #[derive(Default)]
 struct PerfState {
     frame_count: Cell<u64>,
+    frame_detail: Cell<bool>,
     frame_window: RefCell<FrameWindow>,
     counters: RefCell<FrameCounters>,
     gesture: RefCell<Option<GestureRun>>,
@@ -584,11 +585,17 @@ impl CanvasPerf {
     }
 
     pub(crate) fn tier_changed(&self) {
+        if !detailed() {
+            return;
+        }
         let mut counters = self.state.counters.borrow_mut();
         counters.tier_changes = counters.tier_changes.saturating_add(1);
     }
 
     pub(crate) fn text_layout(&self, cache_hit: bool) {
+        if !detailed() {
+            return;
+        }
         let mut counters = self.state.counters.borrow_mut();
         if cache_hit {
             counters.text_hits = counters.text_hits.saturating_add(1);
@@ -598,6 +605,9 @@ impl CanvasPerf {
     }
 
     pub(crate) fn thumbnail_painted(&self) {
+        if !detailed() {
+            return;
+        }
         let mut counters = self.state.counters.borrow_mut();
         counters.thumbnails = counters.thumbnails.saturating_add(1);
     }
@@ -707,18 +717,23 @@ impl CanvasPerf {
         presentation: Option<&ThumbnailPresentation>,
         state: &MediaState,
     ) {
-        let id = item.id().clone();
-        let source_kind = source_kind(item.source());
-        if matches!(state, MediaState::Ready)
-            && self.state.thumbnails.borrow().ready.contains_key(&id)
+        let id = item.id();
         {
-            return;
+            let mut thumbnails = self.state.thumbnails.borrow_mut();
+            if matches!(state, MediaState::Ready) {
+                if thumbnails.ready.contains_key(id) {
+                    return;
+                }
+            } else {
+                thumbnails.ready.remove(id);
+            }
         }
+        let source_kind = source_kind(item.source());
         if matches!(state, MediaState::Ready) {
             let now = Instant::now();
             let (duration, cache_hit) = {
                 let mut thumbnails = self.state.thumbnails.borrow_mut();
-                match thumbnails.active.remove(&id) {
+                match thumbnails.active.remove(id) {
                     Some(run) => (now.saturating_duration_since(run.started), 0),
                     None => {
                         let duration = presentation
@@ -752,28 +767,35 @@ impl CanvasPerf {
                 );
             }
             self.warn_operation(PerfOperation::Thumbnail, duration, 1);
-            self.state.thumbnails.borrow_mut().ready.insert(id, ());
+            let mut thumbnails = self.state.thumbnails.borrow_mut();
+            thumbnails.failed.remove(id);
+            thumbnails.ready.insert(id.clone(), ());
             return;
         }
         if matches!(state, MediaState::Loading) {
             let mut thumbnails = self.state.thumbnails.borrow_mut();
-            thumbnails.active.entry(id).or_insert_with(|| ThumbnailRun {
-                started: Instant::now(),
-            });
+            thumbnails
+                .active
+                .entry(id.clone())
+                .or_insert_with(|| ThumbnailRun {
+                    started: Instant::now(),
+                });
             return;
         }
         let mut thumbnails = self.state.thumbnails.borrow_mut();
-        if thumbnails.failed.contains_key(&id) {
+        if thumbnails.failed.contains_key(id) {
             return;
         }
-        logging::warn!(
-            target: "canvas::perf",
-            source_kind = source_kind,
-            reason = state_code(state),
-            "canvas.perf_thumbnail_failed"
-        );
-        thumbnails.active.remove(&id);
-        thumbnails.failed.insert(id, ());
+        if detailed() {
+            logging::warn!(
+                target: "canvas::perf",
+                source_kind = source_kind,
+                reason = state_code(state),
+                "canvas.perf_thumbnail_failed"
+            );
+        }
+        thumbnails.active.remove(id);
+        thumbnails.failed.insert(id.clone(), ());
     }
 
     pub fn slow_operation(&self, operation: PerfOperation, duration: Duration, count: u64) {
@@ -930,7 +952,12 @@ impl GraphPerfSink for CanvasPerf {
         if let Some(started) = self.state.open_started.take() {
             self.record_open(started.elapsed(), sample.nodes(), sample.edges());
         }
-        if detailed() {
+        let detailed = detailed();
+        if self.state.frame_detail.get() != detailed {
+            *self.state.frame_window.borrow_mut() = FrameWindow::default();
+            self.state.frame_detail.set(detailed);
+        }
+        if detailed {
             self.state
                 .frame_window
                 .borrow_mut()
@@ -964,8 +991,6 @@ impl GraphPerfSink for CanvasPerf {
                     "canvas.perf_frame_content"
                 );
             }
-        } else {
-            *self.state.frame_window.borrow_mut() = FrameWindow::default();
         }
     }
 

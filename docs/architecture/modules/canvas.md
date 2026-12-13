@@ -95,7 +95,7 @@ A normal page holds at most 52 KiB of data, a complete response at most 64 KiB, 
 
 ### Performance logging
 
-`ui` instruments the semantic canvas in `crates/ui/src/canvas/perf.rs` and registers the `canvas.perf_*` events with the `logging` vocabulary. Every record is emitted with the target `canvas::perf`; the logging layer stores it under the `canvas` module, and the event names carry the `canvas.perf` prefix for filtering. Always-on records cover gesture summaries, canvas lifecycle timings and rate-limited slow-operation warnings. The **Detailed canvas performance logs** setting (`settings.logging.canvas_perf_detailed`, off by default) adds per-frame samples and per-operation detail at `debug`/`trace`; it takes effect immediately. The hot path checks a cached flag and only increments counters when detail is off.
+`ui` instruments the semantic canvas in `crates/ui/src/canvas/perf.rs` and registers the `canvas.perf_*` events with the `logging` vocabulary. Every record is emitted with the target `canvas::perf`; the logging layer stores it under the `canvas` module, and the event names carry the `canvas.perf` prefix for filtering. Always-on records cover gesture summaries, canvas lifecycle timings and rate-limited slow-operation warnings. The **Detailed canvas performance logs** setting (`settings.logging.canvas_perf_detailed`, off by default) adds per-frame samples, card-layout counters and hit-test detail at `debug`/`trace`; it takes effect immediately. With detail off, the per-frame path pays a cached-flag check and does not accumulate the detailed-only counters.
 
 | Event | Level | Mode | Fields | Coverage |
 |---|---|---|---|---|
@@ -109,9 +109,9 @@ A normal page holds at most 52 KiB of data, a complete response at most 64 KiB, 
 | `canvas.perf_thumbnail_failed` | `warn` | detailed | `source_kind`, `reason` | Thumbnail failure; `reason` is 0 loading, 1 ready, 2 poster unavailable, 3 broken, 4 missing, 5 unsupported, 6 too large, 7 no permission, 8 remote blocked |
 | `canvas.perf_minimap` | `debug` | detailed | `prepaint_us`, `paint_us`, `nodes` | Minimap render |
 | `canvas.perf_open` | `info` | always | `duration_ms`, `nodes`, `edges` | Canvas panel open from construction to the first painted frame |
-| `canvas.perf_open_read` | `debug` | detailed | `duration_ms`, `bytes`, `nodes` | Canvas file read and parse |
+| `canvas.perf_open_read` | `debug` | always | `duration_ms`, `bytes`, `nodes` | Canvas file parse, with the byte and node counts read |
 | `canvas.perf_save` | `info` | always | `duration_ms`, `patches` | Canvas save round trip |
-| `canvas.perf_save_detail` | `debug` | detailed | `encode_us`, `write_us`, `bytes`, `patches` | Serialization and write split, with the written byte count |
+| `canvas.perf_save_detail` | `debug` | always | `encode_us`, `write_us`, `bytes`, `patches` | Serialization and write split, with the written byte count |
 | `canvas.perf_history` | `info` | always | `kind`, `duration_ms`, `nodes` | Undo (`kind` 0) and redo (`kind` 1) apply |
 | `canvas.perf_paste` | `info` | always | `duration_ms`, `nodes` | Structured paste |
 | `canvas.perf_import` | `info` | always | `duration_ms`, `count` | Image drop and entity import |

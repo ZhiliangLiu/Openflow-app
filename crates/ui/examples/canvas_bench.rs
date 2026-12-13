@@ -278,7 +278,11 @@ fn main() {
             std::process::exit(1);
         }
     };
-    let harness = match runtime.block_on(TestAppHarness::start()) {
+    let harness = match runtime.block_on(if perf_logs {
+        TestAppHarness::start_for_snapshot("trace")
+    } else {
+        TestAppHarness::start()
+    }) {
         Ok(harness) => harness,
         Err(error) => {
             logging::error!(reason = ?error, "benchmark app unavailable");
