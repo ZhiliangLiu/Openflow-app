@@ -693,12 +693,17 @@ pub(crate) fn render_tool_call(
             )
         })
         .when(!skill_read, |summary| {
+            let display_name = tool_display_name(&tool.name);
+            let target = presentation
+                .target
+                .clone()
+                .filter(|target| target.trim() != display_name.trim());
             summary
                 .child(
                     typography(div().flex_shrink_0(), TypographyRole::Control, size, cx)
-                        .child(tool_display_name(&tool.name)),
+                        .child(display_name),
                 )
-                .when_some(presentation.target.clone(), |summary, target| {
+                .when_some(target, |summary, target| {
                     summary.child(
                         typography(div().flex_1().min_w_0(), TypographyRole::Metadata, size, cx)
                             .truncate()
@@ -1015,14 +1020,9 @@ pub fn render_approval(
                         .min_w_0()
                         .child(Icon::new(concept(icon)).xsmall().text_color(warning))
                         .child(
-                            typography(
-                                div().flex_1().min_w_0(),
-                                TypographyRole::Control,
-                                size,
-                                cx,
-                            )
-                            .truncate()
-                            .child(SharedString::from(title)),
+                            typography(div().flex_1().min_w_0(), TypographyRole::Control, size, cx)
+                                .truncate()
+                                .child(SharedString::from(title)),
                         )
                         .when(unsandboxed, |row| {
                             row.child(
@@ -1044,7 +1044,6 @@ pub fn render_approval(
                         .child(
                             action_button(format!("agent-approval-abort-{id}"), !expired, cx)
                                 .ghost()
-                                .small()
                                 .label(t!("agent.approval.abort").into_owned())
                                 .tooltip(t!("agent.approval.abort_hint").into_owned())
                                 .on_click(abort),
@@ -1073,9 +1072,7 @@ pub fn render_approval(
                                             cx,
                                         )
                                         .outline()
-                                        .label(
-                                            t!("agent.approval.allow_all").into_owned(),
-                                        )
+                                        .label(t!("agent.approval.allow_all").into_owned())
                                         .on_click(allow_all),
                                     )
                                 })
@@ -1338,19 +1335,11 @@ mod tests {
     #[test]
     fn allow_all_appears_only_for_sandboxed_commands() {
         let sandboxed = app::ApprovalRequest::AgentCommand {
-            approval: app::CommandApproval::new(
-                "call",
-                vec!["make".to_owned()],
-                "/tmp/project",
-            ),
+            approval: app::CommandApproval::new("call", vec!["make".to_owned()], "/tmp/project"),
         };
         let unsandboxed = app::ApprovalRequest::AgentCommand {
-            approval: app::CommandApproval::new(
-                "call",
-                vec!["make".to_owned()],
-                "/tmp/project",
-            )
-            .with_unsandboxed(true),
+            approval: app::CommandApproval::new("call", vec!["make".to_owned()], "/tmp/project")
+                .with_unsandboxed(true),
         };
         let patch = app::ApprovalRequest::AgentPatch {
             approval: app::PatchApproval::new("call", Vec::new()),

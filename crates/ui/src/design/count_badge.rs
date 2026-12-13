@@ -45,7 +45,7 @@ impl RenderOnce for CountBadge {
         let padding = style.size_metrics(Size::XSmall).button_padding_x;
         let text_metrics = style.typography(TypographyRole::Metadata, Size::XSmall);
         let background = if self.attention {
-            colors.accent.default
+            colors.status.danger
         } else {
             colors.state.pressed
         };

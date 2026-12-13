@@ -366,6 +366,7 @@ fn render_row(row: Row, profile: RowProfile, window: &mut Window, cx: &mut App) 
     let mut element = div()
         .id(row.id.clone())
         .relative()
+        .w_full()
         .test_support()
         .group(group.clone())
         .flex()
@@ -430,7 +431,11 @@ fn render_row(row: Row, profile: RowProfile, window: &mut Window, cx: &mut App) 
                     .bottom_0()
                     .w(theme.style.focus_ring_width())
                     .rounded_l(radius)
-                    .bg(theme.colors.accent.default),
+                    .bg(if row.region_focused {
+                        theme.colors.accent.default
+                    } else {
+                        theme.colors.text.muted
+                    }),
             )
         })
         .when_some(row.leading, |this, leading| {
@@ -494,11 +499,12 @@ fn render_row(row: Row, profile: RowProfile, window: &mut Window, cx: &mut App) 
                             .rounded_r(radius)
                             .bg(action_backdrop)
                     })
-                    .opacity(if selected { 1. } else { 0. })
-                    .group_hover(group_for_actions, |style| style.opacity(1.))
+                    .when(!selected, |slot| slot.invisible().opacity(0.))
+                    .when(selected, |slot| slot.opacity(1.))
+                    .group_hover(group_for_actions, |style| style.visible().opacity(1.))
                     .when_some(actions_handle, |this, handle| {
                         this.track_focus(&handle)
-                            .in_focus(|style| style.opacity(1.))
+                            .in_focus(|style| style.visible().opacity(1.))
                     })
                     .on_click(|_, _, cx| cx.stop_propagation())
                     .child(actions),

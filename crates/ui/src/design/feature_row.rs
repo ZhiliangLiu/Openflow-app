@@ -56,7 +56,7 @@ impl RenderOnce for FeatureRow {
             let theme = cx.global::<AppTheme>();
             let layout = theme.style.layout;
             (
-                layout.reading_width + layout.grid_gutter_compact * 3.0,
+                layout.reading_width - layout.grid_gutter * 2.0,
                 if window_class == WindowClass::Compact {
                     layout.grid_gutter_compact
                 } else {
@@ -183,9 +183,9 @@ fn resolve_grid(
     {
         return GridLayout::Featured;
     }
-    GridLayout::Regular {
-        columns: REGULAR_COLUMNS,
-    }
+    let total = item_count + usize::from(has_feature);
+    let columns = (total as u16).clamp(COMPACT_COLUMNS, REGULAR_COLUMNS);
+    GridLayout::Regular { columns }
 }
 
 #[cfg(test)]
@@ -455,7 +455,7 @@ mod tests {
     #[test]
     fn incomplete_row_keeps_feature_and_available_cards() {
         let grid = resolve_grid(WindowClass::Regular, Some(px(400.)), true, 2, px(800.));
-        assert_eq!(grid, GridLayout::Regular { columns: 4 });
+        assert_eq!(grid, GridLayout::Regular { columns: 3 });
         let spans = cell_spans(&grid, true, 2);
         assert_eq!(spans.len(), 3);
         assert!(spans[0].feature);

@@ -15,6 +15,7 @@ use app::{
 };
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::Selectable as _;
+use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::input::{Redo, Undo};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::menu::PopupMenu;
@@ -4396,6 +4397,7 @@ impl SemanticCanvasPanel {
                 div().absolute().top(margin).left(margin).occlude().child(
                     FloatingToolbar::new("semantic-canvas-toolbar").child(
                         action_button("semantic-canvas-add", self.document.is_some(), cx)
+                            .ghost()
                             .label(t!("canvas.semantic.add_node"))
                             .icon(Icon::new(concept(Concept::Add)).xsmall())
                             .on_click(cx.listener(|this, _, window, cx| {
@@ -4444,7 +4446,7 @@ impl SemanticCanvasPanel {
                                             .child(
                                                 typography(
                                                     Label::new(label.clone()),
-                                                    TypographyRole::Caption,
+                                                    TypographyRole::Metadata,
                                                     Size::XSmall,
                                                     cx,
                                                 )
@@ -4504,18 +4506,29 @@ impl SemanticCanvasPanel {
                                     ),
                             ),
                     )
-                    .child(
-                        div()
-                            .absolute()
-                            .bottom(margin)
-                            .right(margin)
-                            .w(px(MINIMAP_WIDTH))
-                            .h(px(MINIMAP_HEIGHT))
-                            .child(
-                                MiniMap::new("semantic-minimap", self.graph.clone(), &controller)
-                                    .hide_when_fitted()
-                                    .perf_sink(perf.clone()),
-                            ),
+                    .when(
+                        self.surface_size
+                            .get()
+                            .is_none_or(|(width, _)| width >= 640.0),
+                        |surface| {
+                            surface.child(
+                                div()
+                                    .absolute()
+                                    .bottom(margin)
+                                    .right(margin)
+                                    .w(px(MINIMAP_WIDTH))
+                                    .h(px(MINIMAP_HEIGHT))
+                                    .child(
+                                        MiniMap::new(
+                                            "semantic-minimap",
+                                            self.graph.clone(),
+                                            &controller,
+                                        )
+                                        .hide_when_fitted()
+                                        .perf_sink(perf.clone()),
+                                    ),
+                            )
+                        },
                     )
                     .child(
                         div()
@@ -5516,6 +5529,7 @@ fn node_menu(
         }),
     ) {
         menu = menu.submenu(t!("canvas.semantic.plugin_actions"), plugin_menu);
+        leading = true;
     }
     if leading {
         menu = menu.separator();

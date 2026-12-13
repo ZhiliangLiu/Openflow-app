@@ -1419,9 +1419,11 @@ impl Composer {
                 .variant(ButtonVariant::Secondary)
                 .outline()
                 .into_any_element(),
-            SendButtonStyle::Primary | SendButtonStyle::Stop => {
-                button.variant(ButtonVariant::Primary).into_any_element()
-            }
+            SendButtonStyle::Stop => button
+                .variant(ButtonVariant::Danger)
+                .outline()
+                .into_any_element(),
+            SendButtonStyle::Primary => button.variant(ButtonVariant::Primary).into_any_element(),
         }
     }
 }
@@ -1483,7 +1485,9 @@ impl Render for Composer {
         });
         let pending_mentions = self.render_pending_mentions(cx);
         let measured = self.input_height;
-        let overflowing = self.input_height.is_some_and(|measured| measured > max_height);
+        let overflowing = self
+            .input_height
+            .is_some_and(|measured| measured > max_height);
         let scroll = self.input_scroll.clone();
         let composer = cx.weak_entity();
         let frame = v_flex()
@@ -1659,8 +1663,8 @@ mod tests {
     use gpui_kit::test::{TestInput, TestWindowExt as _};
     use gpui_kit::{
         AppContext, Bounds, ClipboardItem, Context, ElementInputHandler, Entity, IntoElement,
-        ParentElement as _, Pixels, Render, ScrollDelta, ScrollEvent, Styled as _,
-        Subscription, TestAppContext, VisualTestContext, Window, div, point, px,
+        ParentElement as _, Pixels, Render, ScrollDelta, ScrollEvent, Styled as _, Subscription,
+        TestAppContext, VisualTestContext, Window, div, point, px,
     };
 
     use theme::{AppTheme, ThemePreference, ThemeRegistry, TypographyRole};
@@ -2537,7 +2541,8 @@ mod tests {
             ..Default::default()
         });
         draw(window);
-        let scrolled_top = window.update(|window, _| window.find("rich-text-editor").bounds().top());
+        let scrolled_top =
+            window.update(|window, _| window.find("rich-text-editor").bounds().top());
         assert!(
             scrolled_top < editor_top,
             "the capped composer scrolls its content: {scrolled_top:?} vs {editor_top:?}"

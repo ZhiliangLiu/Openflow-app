@@ -21,9 +21,9 @@ use crate::design::reference_details::AttachedOverlay;
 use crate::design::{
     AppDialog, DialogActions, DialogSize, DialogVariant, InlineAlert, MentionAcceptance,
     MentionPicker, MentionState, ReferenceAnchor, ReferenceDetails, ReferenceDetailsEvent,
-    SegmentedControl, SegmentedItem, StatusTone, ToolbarSeparator, action_button,
-    apply_reference_edit, check_menu_item, completion, icon_button, insert_reference,
-    reference_addresses, reference_catalog_for, typography,
+    SegmentedControl, SegmentedItem, StatusTone, action_button, apply_reference_edit,
+    check_menu_item, completion, icon_button, insert_reference, reference_addresses,
+    reference_catalog_for, typography,
 };
 use crate::state::{AppState, AppStateEvent, ErrorCenter, UiPreferences};
 use crate::workspace::semantic_library::SemanticLibraryDrag;
@@ -750,8 +750,16 @@ impl DocumentPanel {
             return;
         }
         let text = self.editor_text(cx);
+        let rendered = {
+            let snapshot = self
+                .app_state
+                .read(cx)
+                .semantic_snapshot()
+                .map(|snapshot| snapshot.core());
+            crate::agent::transcript::readable_references_markdown(&text, snapshot)
+        };
         self.preview
-            .update(cx, |preview, cx| preview.set_text(&text, cx));
+            .update(cx, |preview, cx| preview.set_text(&rendered, cx));
     }
 
     fn schedule_autosave(&mut self, cx: &mut Context<Self>) {
@@ -1134,9 +1142,7 @@ impl DocumentPanel {
         let left = h_flex()
             .items_center()
             .gap(gap)
-            .when(!modes_overflow, |row| {
-                row.child(mode_control).child(ToolbarSeparator::new())
-            })
+            .when(!modes_overflow, |row| row.child(mode_control))
             .when(modes_overflow, |row| row.child(more))
             .when(!modes_overflow, |row| {
                 row.on_prepaint(width_recorder(measured.clone(), ToolbarWidth::InlineLeft))

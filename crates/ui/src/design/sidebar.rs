@@ -201,7 +201,6 @@ impl NavSection {
         }
         let title = self.title;
         let title_id = ElementId::from((id.clone(), "title"));
-        let metrics = theme.style.size_metrics(Size::Medium);
         v_flex()
             .id(id)
             .role(Role::Group)
@@ -218,7 +217,7 @@ impl NavSection {
                             cx,
                         )
                         .text_color(theme.colors.text.muted)
-                        .ml(profile.label_inset() - metrics.icon - metrics.gap)
+                        .ml(profile.label_inset())
                         .child(title),
                     )
                 })

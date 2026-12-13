@@ -614,13 +614,18 @@ impl Render for CandidateStrip {
                         .child(t!("node.candidate.loading")),
                 )
             })
-            .when(self.candidates.is_empty(), |strip| {
-                strip.child(
-                    typography(div(), TypographyRole::Caption, ComponentSize::Small, cx)
-                        .text_color(theme.colors.text.muted)
-                        .child(t!(self.phase.label_key())),
-                )
-            })
+            .when(
+                self.candidates.is_empty()
+                    && !self.loading
+                    && self.phase != CandidateStripPhase::Idle,
+                |strip| {
+                    strip.child(
+                        typography(div(), TypographyRole::Caption, ComponentSize::Small, cx)
+                            .text_color(theme.colors.text.muted)
+                            .child(t!(self.phase.label_key())),
+                    )
+                },
+            )
             .when(!self.candidates.is_empty(), |strip| {
                 strip.child(
                     HorizontalScroller::new(ElementId::Name(

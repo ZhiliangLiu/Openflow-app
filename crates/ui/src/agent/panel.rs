@@ -8,7 +8,6 @@ use gpui_kit::assets::IconName;
 use gpui_kit::base::text::{TextView as StreamingTextView, TextViewMotion};
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::button::ButtonVariants as _;
-use gpui_kit::component::menu::DropdownMenu;
 use gpui_kit::component::message_scroller::MessageScroller;
 use gpui_kit::component::{Disableable as _, Icon, Sizable as _, Size};
 use gpui_kit::prelude::FluentBuilder;
@@ -28,9 +27,9 @@ use crate::design::icons::{Concept, concept, status};
 use crate::design::media::cache::{ThumbnailCache, ThumbnailRequest};
 use crate::design::mention_picker::reference_display_name;
 use crate::design::{
-    AppMenu, AppMenuItem, ArtTone, IconButton, InlineAlert, ReferenceAnchor, ReferenceDetails,
-    ReferenceDetailsEvent, StageProgress, StatusTone, Surface, SurfaceVariant, action_button,
-    apply_reference_edit, diagnostic_message, icon_button, reference_chips, typography,
+    ArtTone, IconButton, InlineAlert, ReferenceAnchor, ReferenceDetails, ReferenceDetailsEvent,
+    StageProgress, StatusTone, Surface, SurfaceVariant, action_button, apply_reference_edit,
+    diagnostic_message, icon_button, reference_chips, typography,
 };
 use crate::i18n::localize_error;
 use crate::perf::WorkloadCounters;
@@ -1676,8 +1675,6 @@ impl AgentPanel {
 
     fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let name = header_title(self.session_name(cx));
-        let panel = cx.weak_entity();
-        let new_chat_label = SharedString::from(t!("agent.new_chat"));
         let theme = cx.global::<AppTheme>();
         h_flex()
             .min_h(rems(2.75))
@@ -1722,32 +1719,6 @@ impl AgentPanel {
                         .on_click(
                             cx.listener(|panel, _, window, cx| panel.open_history(window, cx)),
                         ),
-                    )
-                    .child(
-                        icon_button(
-                            "agent-session-menu",
-                            concept(Concept::More),
-                            t!("agent.transcript.menu"),
-                            true,
-                            cx,
-                        )
-                        .dropdown_menu(move |menu, window, cx| {
-                            let panel = panel.clone();
-                            AppMenu::new()
-                                .item(AppMenuItem::new(new_chat_label.clone()).on_select(
-                                    move |_, window, cx| {
-                                        if let Err(error) = panel.update(cx, |panel, cx| {
-                                            panel.new_chat(window, cx);
-                                        }) {
-                                            logging::warn!(
-                                                reason = ?error,
-                                                "agent panel released before new session"
-                                            );
-                                        }
-                                    },
-                                ))
-                                .build_in(menu, window, cx)
-                        }),
                     ),
             )
     }
@@ -1769,9 +1740,7 @@ impl AgentPanel {
                 let expired = self.approval_answers.expired(approval.id());
                 cards::render_approval(approval, expired, cx, move |action, _, cx| {
                     let choice = match action {
-                        cards::ApprovalAction::Decide(decision) => {
-                            ApprovalChoice::Decide(decision)
-                        }
+                        cards::ApprovalAction::Decide(decision) => ApprovalChoice::Decide(decision),
                         cards::ApprovalAction::AllowAllSandboxed => {
                             ApprovalChoice::AllowAllSandboxed
                         }
@@ -2043,6 +2012,7 @@ fn fork_point_for(row: &TranscriptRow) -> Option<app::ForkPoint> {
 fn row_spacing(row: &TranscriptRow, cx: &App) -> (Pixels, Pixels) {
     let space = &cx.global::<AppTheme>().style.space;
     match row {
+        TranscriptRow::Welcome => (Pixels::ZERO, Pixels::ZERO),
         TranscriptRow::ThinkingCard { .. } | TranscriptRow::ToolCall { .. } => {
             (space.control_gap, Pixels::ZERO)
         }
@@ -2595,7 +2565,7 @@ impl Render for AgentPanel {
         let unread = self.transcript.read(cx).unread_while_scrolled_up();
         let panel = cx.weak_entity();
         let theme = cx.global::<AppTheme>();
-        let surface = theme.colors.surface.sunken;
+        let surface = theme.colors.surface.panel;
         if self.history_open {
             return v_flex()
                 .size_full()
@@ -2662,12 +2632,17 @@ impl Render for AgentPanel {
                     };
                     let (opacity, offset) = row.entrance(window, cx);
                     let (top, bottom) = row_spacing(&row, cx);
+                    let horizontal = if matches!(row, TranscriptRow::Welcome) {
+                        Pixels::ZERO
+                    } else {
+                        padding
+                    };
                     div()
                         .id(row_element_id(&row))
                         .relative()
                         .top(offset)
                         .opacity(opacity)
-                        .px(padding)
+                        .px(horizontal)
                         .pt(top)
                         .pb(bottom)
                         .min_w_0()
