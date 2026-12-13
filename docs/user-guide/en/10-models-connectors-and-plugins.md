@@ -66,7 +66,7 @@ Plugin packages can contribute media providers. Install and enable the package o
 3. If no plugin provides a media provider, the empty state explains why and offers **Open plugin settings**, which closes the dialog and opens **Settings > Plugins**.
 4. If loading the list fails, the dialog shows the localized error with **Retry**; a load failure does not change any setting.
 
-The provider's **Source** badge in the details pane is read-only: **Built-in**, **Template · {digest}**, **Plugin · {name} {version}**, **Source disabled**, or **Unavailable** when the provider cannot be used for another reason. Switching a provider between sources is not available on this page.
+The provider's **Source** badge in the details pane is read-only: **Built-in**, **Template · {digest}**, **Plugin · {name} {version}**, **Source disabled**, or **Unavailable** when the provider cannot be used for another reason. For plugin sources, the details pane also shows the configured **Plugin ID**. Switching a provider between sources is not available on this page.
 
 > **[Screenshot Placeholder: `settings-media-add-provider`]**
 >

@@ -339,6 +339,9 @@ models.media.source_template:
 models.media.source_plugin:
   en: 'Plugin · %{name} %{version}'
   zh-CN: '插件 · %{name} %{version}'
+models.media.source_plugin_id:
+  en: 'Plugin ID'
+  zh-CN: '插件 ID'
 models.media.source_disabled:
   en: 'Source disabled'
   zh-CN: '来源已停用'

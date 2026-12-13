@@ -324,6 +324,14 @@ fn source_disabled(source: &app::MediaProviderSource) -> bool {
     )
 }
 
+fn source_plugin_id(settings: &serde_json::Map<String, serde_json::Value>) -> Option<&str> {
+    settings
+        .get("source")
+        .and_then(serde_json::Value::as_object)
+        .and_then(|source| source.get("plugin"))
+        .and_then(serde_json::Value::as_str)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum AddProviderBody {
     Loading,
@@ -3783,6 +3791,13 @@ impl MediaModelsPage {
                         .flex_1(),
                     ),
             );
+        if let Some(plugin) = source_plugin_id(entry.settings()) {
+            detail = detail.child(detail_item(
+                t!("models.media.source_plugin_id"),
+                detail_text_value(plugin.to_owned(), TypographyRole::Code, false, cx),
+                cx,
+            ));
+        }
         if !missing.is_empty() {
             detail = detail.child(caption(
                 t!("models.media.missing_fields", fields = missing),
@@ -3967,6 +3982,13 @@ impl MediaModelsPage {
                         .flex_1(),
                     ),
             );
+        if let Some(plugin) = source_plugin_id(entry.settings()) {
+            detail = detail.child(detail_item(
+                t!("models.media.source_plugin_id"),
+                detail_text_value(plugin.to_owned(), TypographyRole::Code, false, cx),
+                cx,
+            ));
+        }
         if let Some((message, external)) = reason {
             let mut alert =
                 InlineAlert::new("media-source-reason", message).tone(StatusTone::Warning);
@@ -4220,11 +4242,13 @@ impl Render for MediaModelsPage {
 mod tests {
     use std::collections::BTreeSet;
 
+    use serde_json::json;
+
     use super::{
         AddProviderBody, HeaderProblem, MediaAvailability, RuleNumberError, add_provider_body,
         media_availability, model_availability, parse_request_headers, parse_rule_number,
         reserved_rule_field, selected_discovered_count, short_digest, source_disabled,
-        valid_api_key_header,
+        source_plugin_id, valid_api_key_header,
     };
 
     #[test]
@@ -4363,6 +4387,19 @@ mod tests {
         };
         assert!(!source_disabled(&failed));
         assert!(!source_disabled(&app::MediaProviderSource::Builtin));
+    }
+
+    #[test]
+    fn plugin_source_ids_come_from_the_stored_source() {
+        let mut settings = serde_json::Map::new();
+        assert_eq!(source_plugin_id(&settings), None);
+        settings.insert(
+            "source".to_owned(),
+            json!({ "kind": "plugin", "plugin": "example.media", "provider": "example" }),
+        );
+        assert_eq!(source_plugin_id(&settings), Some("example.media"));
+        settings.insert("source".to_owned(), json!({ "kind": "template" }));
+        assert_eq!(source_plugin_id(&settings), None);
     }
 
     #[test]
