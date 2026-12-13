@@ -8,7 +8,7 @@ Open the `Assistant` tab in the Workspace right panel (`Cmd/Ctrl+J` toggles the 
 
 ![Assistant conversation in the right panel](../assets/screenshots/en/assistant-panel.png)
 
-Automatic context appears in the tray above the input. On its own it leaves the outlined `Send` button disabled. Type a message to highlight `Send`. During a run use `Stop` to interrupt it. Themed Markdown shows resolved `@{…}` references as names and keeps code literal. Each message has an action row below it: `Copy` and `Fork from here`. The row is visible under the latest assistant reply and appears on hover or keyboard focus elsewhere. Copying your message preserves the original addresses.
+Automatic context appears in the tray above the input. On its own it leaves the outlined `Send` button disabled. Type a message to highlight `Send`. During a run use `Stop` to interrupt it. Themed Markdown shows resolved `@{…}` references as names and keeps code literal. Each message has an action row below it: `Copy` and `Fork from here`. The row is visible under the latest assistant reply and appears on hover or keyboard focus elsewhere. Copying your message preserves the original addresses. Use `Copy` below a long reply to copy all its text, including the original reference addresses. Thinking and tool details are excluded.
 
 ### Model and Reasoning Level Selector
 

@@ -247,7 +247,6 @@ pub struct AgentPanel {
     viewport: Entity<TranscriptViewportView>,
     composer: Entity<Composer>,
     reference_details: Entity<ReferenceDetails>,
-    thumbnails: Entity<ThumbnailCache>,
     approvals: Vec<app::PendingApproval>,
     approval_answers: ApprovalAnswers,
     sandboxed_auto_approve: bool,
@@ -323,7 +322,6 @@ impl AgentPanel {
             viewport,
             composer: composer.clone(),
             reference_details,
-            thumbnails: thumbnails.clone(),
             approvals,
             approval_answers: ApprovalAnswers::default(),
             sandboxed_auto_approve: false,
@@ -2025,7 +2023,7 @@ fn message_group_id(entry_id: &SharedString) -> SharedString {
 fn render_message_actions(
     group: SharedString,
     copy_id: ElementId,
-    copy_text: SharedString,
+    copy_text: impl Fn(&App) -> String + 'static,
     entry_id: SharedString,
     point: app::ForkPoint,
     align_end: bool,
@@ -2071,6 +2069,18 @@ fn render_message_actions(
         .into_any_element()
 }
 
+fn assistant_copy_payload(rows: &[TranscriptRow], entry: &SharedString) -> String {
+    let mut text = String::new();
+    for row in rows {
+        if let TranscriptRow::AssistantChunk { entry_id, source, sealed: true, .. } = row
+            && entry_id == entry
+        {
+            text.push_str(source);
+        }
+    }
+    text
+}
+
 fn fork_point_for(row: &TranscriptRow) -> Option<app::ForkPoint> {
     match row {
         TranscriptRow::UserMessage { .. } => Some(app::ForkPoint::Before),
@@ -2092,14 +2102,17 @@ fn fork_point_for(row: &TranscriptRow) -> Option<app::ForkPoint> {
     }
 }
 
-fn row_spacing(row: &TranscriptRow, cx: &App) -> (Pixels, Pixels) {
+fn row_spacing(row: &TranscriptRow, next: Option<&TranscriptRow>, cx: &App) -> (Pixels, Pixels) {
     let space = &cx.global::<AppTheme>().style.space;
     match row {
         TranscriptRow::ThinkingCard { .. } | TranscriptRow::ToolCall { .. } => {
             (space.control_gap, Pixels::ZERO)
         }
         TranscriptRow::ThinkingDetailChunk { .. } | TranscriptRow::ToolDetailChunk { .. } => {
-            (Pixels::ZERO, space.control_gap)
+            let continues = matches!(next,
+                Some(TranscriptRow::ThinkingDetailChunk { .. } | TranscriptRow::ToolDetailChunk { .. })
+            );
+            (Pixels::ZERO, if continues { Pixels::ZERO } else { space.control_gap })
         }
         _ => (space.panel_padding, space.panel_padding),
     }
@@ -2386,7 +2399,10 @@ fn render_row(row: &TranscriptRow, context: &RowRenderContext<'_>, cx: &App) -> 
                 column.child(render_message_actions(
                     message_group_id(entry_id),
                     ElementId::Name(format!("agent-copy-{}", view.id).into()),
-                    cards::user_message_copy_payload(view),
+                    {
+                        let text = cards::user_message_copy_payload(view);
+                        move |_| text.to_string()
+                    },
                     entry_id.clone(),
                     fork_point.unwrap_or(app::ForkPoint::Before),
                     true,
@@ -2416,7 +2432,6 @@ fn render_row(row: &TranscriptRow, context: &RowRenderContext<'_>, cx: &App) -> 
             chunk_ix,
             display,
             text_view,
-            source,
             sealed,
             ..
         } => {
@@ -2461,7 +2476,11 @@ fn render_row(row: &TranscriptRow, context: &RowRenderContext<'_>, cx: &App) -> 
                     column.child(render_message_actions(
                         copy_group,
                         ElementId::named_usize(entry_id.clone(), *chunk_ix),
-                        source.clone(),
+                        {
+                            let transcript = transcript.clone();
+                            let entry_id = entry_id.clone();
+                            move |cx| assistant_copy_payload(transcript.read(cx).rows(), &entry_id)
+                        },
                         entry_id.clone(),
                         fork_point.unwrap_or(app::ForkPoint::Through),
                         false,
@@ -2802,7 +2821,7 @@ impl Render for TranscriptViewportView {
                             _ => None,
                         };
                         let element_id = row_element_id(row);
-                        let (top, bottom) = row_spacing(row, cx);
+                        let (top, bottom) = row_spacing(row, model.rows().get(index + 1), cx);
                         let rendered = render_row(
                             row,
                             &RowRenderContext {
@@ -2937,7 +2956,6 @@ mod tests {
         AppError, AppHandle, FinishReason, ModelConfig, ModelSelection, NewSemanticProject,
         ProjectLocation, Protocol, ProviderConfig, TextProviderChange,
     };
-    use gpui_kit::base::text::TextViewState;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{AppContext as _, SharedString, TestAppContext, VisualTestContext};
     use theme::{AppTheme, ResolvedMode, StyleTheme, ThemePreference, ThemeRegistry};
@@ -4478,9 +4496,28 @@ mod tests {
         runtime.block_on(harness.shutdown()).expect("shutdown");
     }
 
-    #[gpui_kit::test]
-    fn user_messages_fork_before_and_assistant_replies_through(cx: &mut TestAppContext) {
-        let text_view = cx.update(|cx| cx.new(|cx| TextViewState::markdown("reply", cx)));
+    #[test]
+    fn assistant_copy_joins_only_the_requested_reply() {
+        let chunk = |id: &str, index, source: &str| super::TranscriptRow::AssistantChunk {
+            entry_id: id.to_owned().into(),
+            chunk_ix: index,
+            display: Arc::from("display"),
+            text_view: None,
+            source: source.to_owned().into(),
+            sealed: true,
+            entered_at: None,
+        };
+        let rows = [
+            chunk("other", 0, "unrelated"),
+            chunk("reply", 0, "@{name}\n"),
+            super::TranscriptRow::Welcome,
+            chunk("reply", 1, "正文"),
+        ];
+        assert_eq!(super::assistant_copy_payload(&rows, &"reply".into()), "@{name}\n正文");
+    }
+
+    #[test]
+    fn user_messages_fork_before_and_assistant_replies_through() {
         let user = super::TranscriptRow::UserMessage {
             entry_id: SharedString::from("user-1"),
             view: app::UserMessageView {
@@ -4496,11 +4533,10 @@ mod tests {
             from_automation: false,
         };
         let assistant = super::TranscriptRow::AssistantChunk {
-            pool_id: 1,
             entry_id: SharedString::from("assistant-1"),
             chunk_ix: 0,
             display: Arc::from("reply"),
-            text_view: Some(text_view),
+            text_view: None,
             source: SharedString::from("reply"),
             sealed: true,
             entered_at: None,

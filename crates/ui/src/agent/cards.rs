@@ -134,7 +134,10 @@ fn surface_inset(cx: &App) -> Surface {
         .padding(theme.style.space.panel_padding)
 }
 
-pub(crate) fn copy_action(id: impl Into<ElementId>, text: SharedString) -> IconButton {
+pub(crate) fn copy_action(
+    id: impl Into<ElementId>,
+    text: impl Fn(&App) -> String + 'static,
+) -> IconButton {
     IconButton::new(
         id,
         concept(Concept::Copy),
@@ -143,7 +146,7 @@ pub(crate) fn copy_action(id: impl Into<ElementId>, text: SharedString) -> IconB
     .with_size(Size::XSmall)
     .confirming(concept(Concept::Copied))
     .on_click(move |_, _, cx| {
-        cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()));
+        cx.write_to_clipboard(ClipboardItem::new_string(text(cx)));
     })
 }
 
@@ -412,10 +415,6 @@ pub fn render_thinking_pulse(entry_id: &SharedString, cx: &App, window: &Window)
         .into_any_element()
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "The thinking row threads its cached detail, transcript callback and theme through one render."
-)]
 pub(crate) fn render_thinking_row(
     entry_id: &SharedString,
     elapsed_seconds: u32,

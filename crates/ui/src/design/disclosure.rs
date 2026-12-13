@@ -155,8 +155,9 @@ impl RenderOnce for Disclosure {
             if bordered {
                 root = root
                     .rounded(theme.style.radius.md)
-                    .border_1()
-                    .border_color(theme.colors.border.subtle);
+                    .border(theme.style.border.width)
+                    .border_color(theme.colors.border.subtle)
+                    .p(theme.style.space.panel_padding);
             }
             return root.child(summary_button);
         }

@@ -550,7 +550,7 @@ mod tests {
             let clicked = self.clicked.clone();
             div().size_full().when(self.mounted, |root| {
                 let button = if self.copy_message {
-                    copy_action("confirming-button", "Example message".into())
+                    copy_action("confirming-button", |_| "Example message".to_owned())
                 } else {
                     IconButton::new("confirming-button", concept(Concept::Copy), "Copy")
                         .on_click_with_confirmation(
