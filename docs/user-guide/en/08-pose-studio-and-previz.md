@@ -104,6 +104,8 @@ The Previz view displays the interface layout for upcoming scene previsualizatio
 
 For active 3D staging, character blocking, and control-map generation today, use the embedded **3D Pose Studio** inside any image generation node's Inspector.
 
+On the semantic canvas, single-clicking a `Previz` card opens its scene details in the `Inspector`; scene editing remains unavailable.
+
 ---
 
 **Navigation:** [Previous: Creative Studio Workflows](07-creative-studio-workflows.md) · [Index](README.md) · [Next: Assets and Media Viewer](09-assets-and-media-viewer.md)

@@ -27,6 +27,7 @@ use serde_json::{Value, json};
 use theme::{AppTheme, AppearanceMode, PaletteId, ResolvedMode, StyleTheme};
 use ui::assets::{AppAssets, window_icon};
 use ui::bench_fixtures::{snapshot_media_items, snapshot_video_bytes, snapshot_wav};
+use ui::canvas::nodes::semantic::SemanticInspectorTarget;
 use ui::design::gallery::{GalleryPage, GalleryView};
 use ui::design::media::frame::{MediaItem, MediaMetadata, MediaSource};
 use ui::design::media::playback::PlaybackState;
@@ -397,6 +398,8 @@ enum FixtureState {
     ReferenceDocument,
     SemanticLibrary,
     SemanticInspector,
+    SemanticMediaInspector,
+    SemanticSceneInspector,
     SemanticCanvas,
     SemanticGeneration,
     AssistantPanel,
@@ -433,6 +436,8 @@ fn is_semantic_fixture(fixture: FixtureState) -> bool {
         fixture,
         FixtureState::SemanticLibrary
             | FixtureState::SemanticInspector
+            | FixtureState::SemanticMediaInspector
+            | FixtureState::SemanticSceneInspector
             | FixtureState::SemanticCanvas
             | FixtureState::SemanticGeneration
     )
@@ -454,6 +459,8 @@ fn workspace_fixture(fixture: FixtureState) -> Option<SnapshotFixture> {
         | FixtureState::ReferenceDocument
         | FixtureState::SemanticLibrary
         | FixtureState::SemanticInspector
+        | FixtureState::SemanticMediaInspector
+        | FixtureState::SemanticSceneInspector
         | FixtureState::SemanticCanvas
         | FixtureState::SemanticGeneration
         | FixtureState::PluginsInstalled => None,
@@ -660,6 +667,20 @@ const SEMANTIC_ROUTE_SPECS: &[RouteSpec] = &[
         slug: "semantic-inspector",
         aliases: &[],
         fixture: FixtureState::SemanticInspector,
+        window_height: None,
+    },
+    RouteSpec {
+        route: Route::Workspace,
+        slug: "semantic-media-inspector",
+        aliases: &[],
+        fixture: FixtureState::SemanticMediaInspector,
+        window_height: None,
+    },
+    RouteSpec {
+        route: Route::Workspace,
+        slug: "semantic-scene-inspector",
+        aliases: &[],
+        fixture: FixtureState::SemanticSceneInspector,
         window_height: None,
     },
     RouteSpec {
@@ -2075,6 +2096,31 @@ fn capture_route_inner(
                     FixtureState::SemanticInspector => {
                         workspace.update(cx, |workspace, cx| {
                             workspace.open_inspector("linxiao", window, cx);
+                        });
+                    }
+                    FixtureState::SemanticMediaInspector => {
+                        workspace.update(cx, |workspace, cx| {
+                            workspace.open_inspector_target(
+                                SemanticInspectorTarget::Media {
+                                    node: "snapshot-media".to_owned(),
+                                    title: "linxiao-portrait.png".to_owned(),
+                                    path: "media/imports/linxiao-portrait.png".to_owned(),
+                                },
+                                window,
+                                cx,
+                            );
+                        });
+                    }
+                    FixtureState::SemanticSceneInspector => {
+                        workspace.update(cx, |workspace, cx| {
+                            workspace.open_inspector_target(
+                                SemanticInspectorTarget::Scene {
+                                    title: "雨夜客栈".to_owned(),
+                                    src: "scenes/inn/scene.json".to_owned(),
+                                },
+                                window,
+                                cx,
+                            );
                         });
                     }
                     FixtureState::SemanticGeneration => {

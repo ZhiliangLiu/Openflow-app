@@ -800,6 +800,27 @@ fn group_bounds(cards: &[(NodeId, Point)]) -> Option<(Point, app::Size)> {
     Some((position, size))
 }
 
+fn inspector_target(card: &SemanticCard) -> Option<SemanticInspectorTarget> {
+    match card.card_type() {
+        SemanticCardType::Reference => card
+            .address()
+            .map(|address| SemanticInspectorTarget::Address(address.to_owned())),
+        SemanticCardType::Media => {
+            let (path, _) = media_preview_path(card.address()?)?;
+            Some(SemanticInspectorTarget::Media {
+                node: card.id().as_str().to_owned(),
+                title: card.title().to_string(),
+                path: path.as_str().to_owned(),
+            })
+        }
+        SemanticCardType::Previz => Some(SemanticInspectorTarget::Scene {
+            title: card.title().to_string(),
+            src: card.address()?.to_owned(),
+        }),
+        SemanticCardType::Note | SemanticCardType::Group => None,
+    }
+}
+
 fn media_preview_path(address: &str) -> Option<(WorkspacePath, String)> {
     let target = Target::parse(address).ok()?;
     let media_path = target.media_path()?.to_owned();
@@ -847,7 +868,7 @@ fn card_has_thumbnail(card: &SemanticCard, generating: bool) -> bool {
     generation_preview(card.generation(), generating, result.is_some()) != GenerationPreview::Hidden
 }
 
-fn media_asset_type(path: &str) -> app::AssetType {
+pub(crate) fn media_asset_type(path: &str) -> app::AssetType {
     let extension = path
         .rsplit('.')
         .next()
@@ -1281,8 +1302,22 @@ pub fn scene_tools(generation: SemanticGenerationCategory) -> Vec<SceneTool> {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SemanticInspectorTarget {
+    Address(String),
+    Media {
+        node: String,
+        title: String,
+        path: String,
+    },
+    Scene {
+        title: String,
+        src: String,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SemanticCanvasEvent {
-    OpenInspector(String),
+    OpenInspector(SemanticInspectorTarget),
 }
 
 impl gpui_kit::EventEmitter<SemanticCanvasEvent> for SemanticCanvasPanel {}
@@ -1900,6 +1935,26 @@ impl SemanticCanvasPanel {
         self.edit_base = Some(base);
         self.sync_generation_targets(cx);
         cx.notify();
+    }
+
+    pub fn preview_card(
+        &mut self,
+        node: &app::NodeId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(card) = self.projection.card(node).cloned() else {
+            return;
+        };
+        let Some(item) = card_preview_media(&card) else {
+            return;
+        };
+        let origin_rect = self
+            .thumbnails
+            .borrow()
+            .get(node)
+            .map(|thumbnail| thumbnail.bounds);
+        self.open_media_preview(node, item, origin_rect, window, cx);
     }
 
     pub fn selected_node_ids(&self) -> Vec<app::NodeId> {
@@ -3872,14 +3927,12 @@ impl SemanticCanvasPanel {
                 let Some(card) = self.projection.card(&node_id) else {
                     return;
                 };
-                if card.card_type() != SemanticCardType::Reference {
+                let Some(target) = inspector_target(card) else {
                     return;
-                }
-                if let Some(address) = card.address() {
-                    cx.emit(SemanticCanvasEvent::OpenInspector(address.to_owned()));
-                    if let Some(started) = started {
-                        self.log_interaction(InteractionKind::Inspector, started, 1, window, cx);
-                    }
+                };
+                cx.emit(SemanticCanvasEvent::OpenInspector(target));
+                if let Some(started) = started {
+                    self.log_interaction(InteractionKind::Inspector, started, 1, window, cx);
                 }
             }
             GraphEvent::NodeActivated(node) => {
@@ -3909,7 +3962,9 @@ impl SemanticCanvasPanel {
                     }
                     SemanticCardType::Reference => {
                         if let Some(address) = card.address() {
-                            cx.emit(SemanticCanvasEvent::OpenInspector(address.to_owned()));
+                            cx.emit(SemanticCanvasEvent::OpenInspector(
+                                SemanticInspectorTarget::Address(address.to_owned()),
+                            ));
                             if let Some(started) = started {
                                 self.log_interaction(
                                     InteractionKind::Inspector,
@@ -5423,15 +5478,16 @@ fn role_menu(panel: WeakEntity<SemanticCanvasPanel>, options: &[RoleOption]) -> 
 mod tests {
     use super::{
         GROUP_PADDING, GenerationPreview, LoadSequence, Selection, SemanticCanvasEvent,
-        SemanticCanvasPanel, SemanticCardType, SemanticGenerationCategory, card_category,
-        card_metrics, card_size, card_title_lines, generation_preview, group_bounds,
+        SemanticCanvasPanel, SemanticCardType, SemanticGenerationCategory, SemanticInspectorTarget,
+        card_category, card_metrics, card_size, card_title_lines, generation_preview, group_bounds,
         local_position, media_preview_path, menu_anchor, selection_roots, stepped_zoom,
         world_positions,
     };
     use crate::state::AppState;
     use app::{
         CanvasDocumentV2, CanvasNode, CanvasNodeData, CreativeDefaults, GroupContent, MediaContent,
-        NewSemanticProject, NodeId, NoteContent, Point, ReferenceView, WorkspacePath,
+        NewSemanticProject, NodeId, NoteContent, Point, PrevizContent, ReferenceView,
+        WorkspacePath,
     };
     use gpui_kit::component::WindowExt as _;
     use gpui_kit::{AppContext as _, Entity, TestAppContext};
@@ -5842,7 +5898,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn clicking_a_reference_card_opens_the_inspector_and_image_activation_previews_in_a_dialog(
+    fn clicking_cards_opens_the_matching_inspector_and_only_media_activation_previews(
         cx: &mut TestAppContext,
     ) {
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -5889,6 +5945,24 @@ mod tests {
                             .expect("media content"),
                     ),
                     Point::new(400.0, 20.0).expect("point"),
+                ),
+                CanvasNode::new(
+                    NodeId::parse("previz-card").expect("previz id"),
+                    CanvasNodeData::Previz(
+                        PrevizContent::new("scenes/street/scene.json".to_owned())
+                            .expect("previz content"),
+                    ),
+                    Point::new(10.0, 300.0).expect("point"),
+                ),
+                CanvasNode::new(
+                    NodeId::parse("note-card").expect("note id"),
+                    CanvasNodeData::Note(NoteContent::new("note".to_owned())),
+                    Point::new(400.0, 300.0).expect("point"),
+                ),
+                CanvasNode::new(
+                    NodeId::parse("group-card").expect("group id"),
+                    CanvasNodeData::Group(GroupContent::new()),
+                    Point::new(700.0, 300.0).expect("point"),
                 ),
             ])
             .expect("nodes");
@@ -5976,12 +6050,14 @@ mod tests {
         });
         assert!(events.borrow().iter().any(|event| matches!(
             event,
-            SemanticCanvasEvent::OpenInspector(address) if address == "hero"
+            SemanticCanvasEvent::OpenInspector(SemanticInspectorTarget::Address(address))
+                if address == "hero"
         )));
         cx.update(|cx| {
             assert!(probe.read(cx).events.borrow().iter().any(|event| matches!(
                 event,
-                SemanticCanvasEvent::OpenInspector(address) if address == "hero"
+                SemanticCanvasEvent::OpenInspector(SemanticInspectorTarget::Address(address))
+                    if address == "hero"
             )));
         });
         events.borrow_mut().clear();
@@ -6002,10 +6078,69 @@ mod tests {
                 );
             });
         });
-        assert!(events.borrow().is_empty());
+        assert!(events.borrow().iter().any(|event| matches!(
+            event,
+            SemanticCanvasEvent::OpenInspector(SemanticInspectorTarget::Media {
+                node,
+                path,
+                ..
+            }) if node == "media-card" && path == "media/imports/portrait.png"
+        )));
+        events.borrow_mut().clear();
+        window.update(|window, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.handle_event(
+                    &node_graph::GraphEvent::SelectionChanged(Selection::new(
+                        vec![node_graph::NodeId::new("previz-card")],
+                        Vec::new(),
+                    )),
+                    window,
+                    cx,
+                );
+                panel.handle_event(
+                    &node_graph::GraphEvent::NodeClicked(node_graph::NodeId::new("previz-card")),
+                    window,
+                    cx,
+                );
+            });
+        });
+        assert!(events.borrow().iter().any(|event| matches!(
+            event,
+            SemanticCanvasEvent::OpenInspector(SemanticInspectorTarget::Scene { src, .. })
+                if src == "scenes/street/scene.json"
+        )));
+        events.borrow_mut().clear();
+        for node in ["note-card", "group-card"] {
+            window.update(|window, cx| {
+                panel.update(cx, |panel, cx| {
+                    panel.handle_event(
+                        &node_graph::GraphEvent::SelectionChanged(Selection::new(
+                            vec![node_graph::NodeId::new(node)],
+                            Vec::new(),
+                        )),
+                        window,
+                        cx,
+                    );
+                    panel.handle_event(
+                        &node_graph::GraphEvent::NodeClicked(node_graph::NodeId::new(node)),
+                        window,
+                        cx,
+                    );
+                });
+            });
+            assert!(events.borrow().is_empty());
+        }
         window.update(|window, cx| {
             assert!(!window.has_active_dialog(cx));
             panel.update(cx, |panel, cx| {
+                panel.handle_event(
+                    &node_graph::GraphEvent::SelectionChanged(Selection::new(
+                        vec![node_graph::NodeId::new("media-card")],
+                        Vec::new(),
+                    )),
+                    window,
+                    cx,
+                );
                 panel.handle_event(
                     &node_graph::GraphEvent::NodeActivated(node_graph::NodeId::new("media-card")),
                     window,

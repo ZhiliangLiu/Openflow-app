@@ -575,7 +575,9 @@ fn activating_a_canvas_node_opens_the_inspector(cx: &mut TestAppContext) {
         panel.update(cx, |_, cx| {
             cx.emit(
                 ui::canvas::nodes::semantic::SemanticCanvasEvent::OpenInspector(
-                    "linxiao".to_owned(),
+                    ui::canvas::nodes::semantic::SemanticInspectorTarget::Address(
+                        "linxiao".to_owned(),
+                    ),
                 ),
             );
         });

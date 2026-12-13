@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use gpui_kit::base::{Selectable as _, h_flex, v_flex};
 use gpui_kit::component::button::ButtonVariants as _;
+use gpui_kit::component::description_list::{DescriptionItem, DescriptionList};
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::menu::DropdownMenu;
 use gpui_kit::component::tab::{Tab, TabBar};
@@ -18,10 +19,14 @@ use theme::{AppTheme, Elevation, FocusRingPlacement, TypographyRole};
 
 use app::{escape_xml_attribute, escape_xml_text};
 
-use crate::canvas::nodes::semantic::SemanticCardStatus;
+use crate::canvas::nodes::semantic::{
+    SemanticCardStatus, SemanticInspectorTarget, media_asset_type,
+};
 use crate::design::icons::{Concept, concept};
 use crate::design::media::cache::{DecodeTier, ThumbnailCache, ThumbnailRequest};
-use crate::design::media::frame::{MediaFit, MediaFrame, MediaItem, MediaSource, MediaState};
+use crate::design::media::frame::{
+    MediaFit, MediaFrame, MediaItem, MediaSource, MediaState, type_label,
+};
 use crate::design::toast::Toast;
 use crate::design::{
     Disclosure, EmptyState, EmptyStateVariant, Field, HoldToConfirmButton, IconButton, InlineAlert,
@@ -43,12 +48,15 @@ const DESCRIPTION_DEBOUNCE: Duration = Duration::from_millis(300);
 const THUMBNAIL_BUDGET: usize = 33_554_432;
 const MEDIA_THUMBNAIL_WIDTH: f32 = 144.;
 const MEDIA_THUMBNAIL_ASPECT: f32 = 1.4;
+const CARD_PREVIEW_WIDTH: f32 = 288.;
+const CARD_PREVIEW_ASPECT: f32 = 1.4;
 const SHORT_ENUMERATION_CHARS: usize = 12;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SemanticInspectorEvent {
     SendToAssistant { reference: String },
     JumpToReference { source: String },
+    PreviewMedia { node: String },
 }
 
 enum PendingEdit {
@@ -76,6 +84,92 @@ enum PendingEdit {
         variant: String,
         order: Vec<String>,
     },
+}
+
+#[derive(Clone, Debug)]
+enum CanvasCardSelection {
+    Media(Box<MediaCardSelection>),
+    Scene(SceneCardSelection),
+}
+
+#[derive(Clone, Debug)]
+struct MediaCardSelection {
+    node: String,
+    title: String,
+    path: String,
+    workspace_path: Option<app::WorkspacePath>,
+    asset_type: app::AssetType,
+    details: Option<app::MediaFileInfo>,
+    loading: bool,
+    error: Option<SharedString>,
+    prompt_expanded: bool,
+    generation: Option<MediaGenerationSource>,
+}
+
+#[derive(Clone, Debug)]
+struct SceneCardSelection {
+    title: String,
+    src: String,
+}
+
+#[derive(Clone, Debug)]
+struct MediaGenerationSource {
+    provider: Option<String>,
+    model: Option<String>,
+    prompt: Option<String>,
+    parameters: Vec<(String, String)>,
+    generated_milliseconds: Option<u64>,
+}
+
+struct MediaInfoRow {
+    label: &'static str,
+    value: String,
+}
+
+fn media_info_rows(
+    details: Option<&app::MediaFileInfo>,
+    asset_type: app::AssetType,
+    decoded_dimensions: Option<(u32, u32)>,
+) -> Vec<MediaInfoRow> {
+    let mut rows = vec![MediaInfoRow {
+        label: "media.grid.type",
+        value: type_label(asset_type).to_string(),
+    }];
+    let Some(details) = details else {
+        return rows;
+    };
+    if let Some(size) = details.size_bytes() {
+        rows.push(MediaInfoRow {
+            label: "media.grid.size",
+            value: crate::format::size(size),
+        });
+    }
+    if matches!(asset_type, app::AssetType::Image | app::AssetType::Video)
+        && let Some((width, height)) = details.dimensions().or(decoded_dimensions)
+    {
+        rows.push(MediaInfoRow {
+            label: "media.info.dimensions",
+            value: crate::format::dimensions(width, height),
+        });
+    }
+    if matches!(asset_type, app::AssetType::Video | app::AssetType::Audio)
+        && let Some(duration) = details.duration_milliseconds()
+    {
+        rows.push(MediaInfoRow {
+            label: "media.info.duration",
+            value: crate::format::media_duration(Duration::from_millis(duration)),
+        });
+    }
+    rows
+}
+
+fn media_warning(details: Option<&app::MediaFileInfo>) -> Option<SharedString> {
+    let details = details?;
+    Some(match details.error()? {
+        app::MediaFactError::Missing => t!("workspace.inspector.media_missing").into(),
+        app::MediaFactError::Unsupported => t!("media.frame.unsupported").into(),
+        _ => t!("workspace.inspector.media_unreadable").into(),
+    })
 }
 
 struct ConflictState {
@@ -134,6 +228,10 @@ fn line_diff(before: &str, after: &str) -> Vec<DiffLine> {
 pub struct SemanticInspector {
     app_state: Entity<AppState>,
     selected: Option<String>,
+    canvas_card: Option<CanvasCardSelection>,
+    pending_card: Option<SemanticInspectorTarget>,
+    media_cache: BTreeMap<String, app::MediaFileInfo>,
+    card_load: u64,
     selected_variant: Option<String>,
     selected_media: BTreeSet<String>,
     name_input: Entity<InputState>,
@@ -352,11 +450,13 @@ impl SemanticInspector {
                     this.reset_thumbnails(cx);
                     this.sync_from_snapshot(window, cx);
                 }
+                crate::state::AppStateEvent::ExternalChange { path, .. } => {
+                    this.media_file_changed(path.as_str(), window, cx);
+                }
                 crate::state::AppStateEvent::ProjectsListChanged
                 | crate::state::AppStateEvent::DocumentChanged
                 | crate::state::AppStateEvent::TasksUpdated
                 | crate::state::AppStateEvent::PendingInteractionsUpdated
-                | crate::state::AppStateEvent::ExternalChange { .. }
                 | crate::state::AppStateEvent::CapabilitiesChanged
                 | crate::state::AppStateEvent::LocalModelsChanged
                 | crate::state::AppStateEvent::SettingsChanged
@@ -381,6 +481,10 @@ impl SemanticInspector {
         Self {
             app_state,
             selected: None,
+            canvas_card: None,
+            pending_card: None,
+            media_cache: BTreeMap::new(),
+            card_load: 0,
             selected_variant: None,
             selected_media: BTreeSet::new(),
             name_input,
@@ -457,6 +561,8 @@ impl SemanticInspector {
         cx: &mut Context<Self>,
     ) {
         let address = address.into();
+        self.canvas_card = None;
+        self.pending_card = None;
         if self.selected.as_deref() == Some(address.as_str()) {
             return;
         }
@@ -471,7 +577,215 @@ impl SemanticInspector {
         self.select_now(address, window, cx);
     }
 
+    pub fn select_target(
+        &mut self,
+        target: SemanticInspectorTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match target {
+            SemanticInspectorTarget::Address(address) => self.select(address, window, cx),
+            target => self.select_card(target, window, cx),
+        }
+    }
+
+    fn select_card(
+        &mut self,
+        target: SemanticInspectorTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.conflict.is_some() {
+            return;
+        }
+        if self.description_dirty(cx) {
+            self.pending_card = Some(target);
+            self.commit_description(window, cx);
+            return;
+        }
+        self.select_card_now(target, window, cx);
+    }
+
+    fn select_card_now(
+        &mut self,
+        target: SemanticInspectorTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.pending_card = None;
+        self.pending_selection = None;
+        self.selected = None;
+        self.selected_variant = None;
+        self.selected_media.clear();
+        self.relinking = None;
+        self.relink_group = None;
+        self.relink_target = None;
+        self.conflict = None;
+        self.conflict_compare = false;
+        self.error = None;
+        self.renaming = false;
+        self.rename_error = None;
+        self.pose_studio = None;
+        self.pose_studio_open = false;
+        self.pose_studio_target = None;
+        self.last_saved_name.clear();
+        self.last_saved_aliases.clear();
+        self.last_saved_description.clear();
+        self.last_saved_variant_name.clear();
+        self.name_input.update(cx, |input, cx| {
+            input.set_value("", window, cx);
+        });
+        self.alias_input.update(cx, |input, cx| {
+            input.set_value("", window, cx);
+        });
+        self.rename_input.update(cx, |input, cx| {
+            input.set_value("", window, cx);
+        });
+        self.set_description("", window, cx);
+        match target {
+            SemanticInspectorTarget::Media { node, title, path } => {
+                let workspace_path = app::WorkspacePath::parse(&path).ok();
+                let asset_type = media_asset_type(&path);
+                let generation = workspace_path
+                    .as_ref()
+                    .and_then(|path| generation_source_for_media(self.app_state.read(cx), path));
+                let cached = self.media_cache.get(&path).cloned();
+                let card = MediaCardSelection {
+                    node,
+                    title,
+                    path,
+                    workspace_path: workspace_path.clone(),
+                    asset_type,
+                    details: cached.clone(),
+                    loading: workspace_path.is_some() && cached.is_none(),
+                    error: None,
+                    prompt_expanded: false,
+                    generation,
+                };
+                self.canvas_card = Some(CanvasCardSelection::Media(Box::new(card)));
+                if let Some(path) = workspace_path {
+                    self.load_media_details(path, cached, window, cx);
+                }
+            }
+            SemanticInspectorTarget::Scene { title, src } => {
+                self.canvas_card = Some(CanvasCardSelection::Scene(SceneCardSelection {
+                    title,
+                    src,
+                }));
+                self.card_load = self.card_load.wrapping_add(1);
+            }
+            SemanticInspectorTarget::Address(address) => {
+                self.select_now(address, window, cx);
+                return;
+            }
+        }
+        cx.notify();
+    }
+
+    fn load_media_details(
+        &mut self,
+        path: app::WorkspacePath,
+        cached: Option<app::MediaFileInfo>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.card_load = self.card_load.wrapping_add(1);
+        let token = self.card_load;
+        let handle = self.app_state.read(cx).handle().clone();
+        cx.spawn_in(window, async move |this, cx| {
+            if let Some(cached) = cached.as_ref()
+                && let Ok(Some(current)) = handle.project_file_revision(&path).await
+                && cached.revision() == Some(&current)
+            {
+                return;
+            }
+            let result = handle.inspect_media_file(&path).await;
+            let Some(this) = this.upgrade() else {
+                return;
+            };
+            if let Err(error) = this.update_in(cx, |inspector, window, cx| {
+                if inspector.card_load != token {
+                    return;
+                }
+                let Some(CanvasCardSelection::Media(card)) = &mut inspector.canvas_card else {
+                    return;
+                };
+                if card.path != path.as_str() {
+                    return;
+                }
+                match result {
+                    Ok(info) => {
+                        inspector
+                            .media_cache
+                            .insert(card.path.clone(), info.clone());
+                        card.details = Some(info);
+                        card.loading = false;
+                        card.error = None;
+                    }
+                    Err(error) => {
+                        card.loading = false;
+                        card.error = Some(crate::i18n::localize_error(&error).message.into());
+                    }
+                }
+                window.refresh();
+                cx.notify();
+            }) {
+                logging::warn!(reason = ?error, "inspector media details update failed");
+            }
+        })
+        .detach();
+    }
+
+    fn media_file_changed(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(CanvasCardSelection::Media(card)) = &self.canvas_card else {
+            return;
+        };
+        if card.path != path {
+            return;
+        }
+        let Some(workspace_path) = card.workspace_path.clone() else {
+            return;
+        };
+        self.media_cache.remove(path);
+        if let Some(CanvasCardSelection::Media(card)) = &mut self.canvas_card {
+            card.loading = true;
+            card.error = None;
+        }
+        self.load_media_details(workspace_path, None, window, cx);
+    }
+
+    fn reveal_selected_media(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(CanvasCardSelection::Media(card)) = &self.canvas_card else {
+            return;
+        };
+        let Some(path) = card.workspace_path.clone() else {
+            return;
+        };
+        let handle = self.app_state.read(cx).handle().clone();
+        cx.spawn_in(window, async move |_this, cx| {
+            if let Err(error) = handle.reveal_project_entry(&path).await {
+                if let Err(report) = cx.update(|_, cx| {
+                    ErrorCenter::report("workspace.inspector.reveal_media", error, cx);
+                }) {
+                    logging::warn!(reason = ?report, "media reveal error window unavailable");
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn preview_selected_media(&mut self, cx: &mut Context<Self>) {
+        let Some(CanvasCardSelection::Media(card)) = &self.canvas_card else {
+            return;
+        };
+        cx.emit(SemanticInspectorEvent::PreviewMedia {
+            node: card.node.clone(),
+        });
+    }
+
     fn select_now(&mut self, address: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.canvas_card = None;
+        self.pending_card = None;
         let variant = self
             .app_state
             .read(cx)
@@ -509,6 +823,10 @@ impl SemanticInspector {
 
     pub fn clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.selected = None;
+        self.canvas_card = None;
+        self.pending_card = None;
+        self.media_cache.clear();
+        self.card_load = self.card_load.wrapping_add(1);
         self.selected_variant = None;
         self.selected_media.clear();
         self.broken_references.clear();
@@ -567,6 +885,10 @@ impl SemanticInspector {
 
     pub fn selected_address(&self) -> Option<&str> {
         self.selected.as_deref()
+    }
+
+    pub fn has_selection(&self) -> bool {
+        self.selected.is_some() || self.canvas_card.is_some()
     }
 
     pub fn selected_variant(&self) -> Option<&str> {
@@ -1256,6 +1578,15 @@ impl SemanticInspector {
     fn sync_from_snapshot(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let snapshot = self.app_state.read(cx).semantic_snapshot().cloned();
         self.snapshot_version = snapshot.as_ref().map(|snapshot| snapshot.version());
+        if let Some(CanvasCardSelection::Media(card)) = &mut self.canvas_card {
+            let app_state = self.app_state.clone();
+            card.generation = card
+                .workspace_path
+                .as_ref()
+                .and_then(|path| generation_source_for_media(app_state.read(cx), path));
+            cx.notify();
+            return;
+        }
         let Some(address) = self.selected.clone() else {
             return;
         };
@@ -1782,6 +2113,7 @@ impl SemanticInspector {
                         }
                         None => {
                             inspector.pending_selection = None;
+                            inspector.pending_card = None;
                             inspector.error =
                                 Some(crate::i18n::localize_error(&error).message.into());
                         }
@@ -1831,6 +2163,8 @@ impl SemanticInspector {
         }
         if let Some(address) = self.pending_selection.take() {
             self.select_now(address, window, cx);
+        } else if let Some(target) = self.pending_card.take() {
+            self.select_card_now(target, window, cx);
         }
     }
 
@@ -1875,6 +2209,7 @@ impl SemanticInspector {
         self.conflict = None;
         self.conflict_compare = false;
         self.pending_selection = None;
+        self.pending_card = None;
         let handle = self.app_state.read(cx).handle().clone();
         cx.spawn_in(window, async move |this, cx| {
             let result = handle.refresh_semantic_snapshot().await;
@@ -2275,12 +2610,65 @@ fn reference_count(snapshot: &app::SemanticSnapshot, address: &str) -> usize {
         .unwrap_or_default()
 }
 
+fn generation_source_for_media(
+    app_state: &AppState,
+    path: &app::WorkspacePath,
+) -> Option<MediaGenerationSource> {
+    let snapshot = app_state.semantic_snapshot()?;
+    let target = path
+        .as_str()
+        .strip_prefix("media/")
+        .unwrap_or(path.as_str());
+    for row in snapshot.core().generation_nodes() {
+        let Some((output, _)) = snapshot.core().output_media(row.root()) else {
+            continue;
+        };
+        let output = output.strip_prefix("media/").unwrap_or(output);
+        if output != target {
+            continue;
+        }
+        let params = row.generation_params();
+        let provider = params
+            .and_then(|params| params.provider())
+            .map(str::to_owned);
+        let model = params.and_then(|params| params.model()).map(str::to_owned);
+        let parameters = params
+            .map(|params| {
+                params
+                    .attributes()
+                    .iter()
+                    .filter(|(name, _)| name.as_str() != "provider" && name.as_str() != "model")
+                    .map(|(name, value)| (name.clone(), value.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let generated_milliseconds = app_state.semantic_candidates(row.root()).and_then(|takes| {
+            takes.iter().find_map(|take| {
+                let candidate = take.media_path()?;
+                let candidate = candidate.strip_prefix("media/").unwrap_or(candidate);
+                (candidate == target).then(|| take.created_at_milliseconds())
+            })
+        });
+        return Some(MediaGenerationSource {
+            provider,
+            model,
+            prompt: row.generation_prompt().map(str::to_owned),
+            parameters,
+            generated_milliseconds,
+        });
+    }
+    None
+}
+
 impl gpui_kit::EventEmitter<SemanticInspectorEvent> for SemanticInspector {}
 
 impl Render for SemanticInspector {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.global::<AppTheme>().clone();
         let size = theme.style.default_size;
+        if let Some(card) = self.canvas_card.clone() {
+            return self.render_canvas_card(card, window, cx);
+        }
         let snapshot = self.app_state.read(cx).semantic_snapshot().cloned();
         let Some(snapshot) = snapshot else {
             return no_selection(cx);
@@ -5913,6 +6301,532 @@ impl GenerationPreview {
     }
 }
 
+fn card_info_label(text: impl Into<SharedString>, size: Size, cx: &App) -> AnyElement {
+    let theme = cx.global::<AppTheme>();
+    typography(div(), TypographyRole::Caption, size, cx)
+        .text_color(theme.colors.text.secondary)
+        .child(text.into())
+        .into_any_element()
+}
+
+fn card_info_value(text: impl Into<SharedString>, size: Size, cx: &App) -> AnyElement {
+    typography(div().min_w_0(), TypographyRole::Metadata, size, cx)
+        .text_color(cx.global::<AppTheme>().colors.text.primary)
+        .child(text.into())
+        .into_any_element()
+}
+
+fn card_copyable_value(path: SharedString, id: ElementId, size: Size, cx: &App) -> AnyElement {
+    let tooltip = path.clone();
+    let copy = IconButton::new(
+        ElementId::NamedChild(std::sync::Arc::new(id.clone()), "copy".into()),
+        concept(Concept::Copy),
+        t!("workspace.inspector.copy_path").into_owned(),
+    )
+    .xsmall()
+    .confirming(concept(Concept::Copied))
+    .on_click({
+        let path = path.clone();
+        move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(path.to_string()))
+    });
+    h_flex()
+        .w_full()
+        .min_w_0()
+        .gap(cx.global::<AppTheme>().style.space.control_gap)
+        .child(
+            div()
+                .id(ElementId::NamedChild(
+                    std::sync::Arc::new(id),
+                    "value".into(),
+                ))
+                .flex_1()
+                .min_w_0()
+                .tooltip(move |window, cx| {
+                    gpui_kit::component::tooltip::Tooltip::new(tooltip.clone()).build(window, cx)
+                })
+                .child(card_info_value(path, size, cx)),
+        )
+        .child(copy)
+        .into_any_element()
+}
+
+impl SemanticInspector {
+    fn render_canvas_card(
+        &mut self,
+        card: CanvasCardSelection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        match card {
+            CanvasCardSelection::Media(card) => self.render_media_card(*card, window, cx),
+            CanvasCardSelection::Scene(card) => Self::render_scene_card(card, cx),
+        }
+    }
+
+    fn card_media_request(
+        &self,
+        card: &MediaCardSelection,
+        window: &Window,
+    ) -> Option<ThumbnailRequest> {
+        let path = card.workspace_path.clone()?;
+        let item = MediaItem::new(
+            SharedString::from(format!("semantic-inspector-card-{}", card.node)),
+            card.title.clone(),
+            card.asset_type,
+            MediaSource::ProjectFile(path),
+        )
+        .revision(self.card_load);
+        Some(ThumbnailRequest::new(
+            item,
+            gpui_kit::Size {
+                width: px(CARD_PREVIEW_WIDTH),
+                height: px(CARD_PREVIEW_WIDTH / CARD_PREVIEW_ASPECT),
+            },
+            window.scale_factor(),
+            MediaFit::Contain,
+            DecodeTier::Thumbnail,
+        ))
+    }
+
+    fn render_media_card(
+        &mut self,
+        card: MediaCardSelection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.global::<AppTheme>().clone();
+        let size = theme.style.default_size;
+        let request = self.card_media_request(&card, window);
+        let presentation = request
+            .as_ref()
+            .and_then(|request| self.thumbnails.read(cx).presentation(request));
+        let decoded_dimensions = presentation
+            .as_ref()
+            .and_then(|presentation| presentation.image_metadata())
+            .map(|metadata| metadata.dimensions());
+        let state = card
+            .details
+            .as_ref()
+            .and_then(app::MediaFileInfo::error)
+            .map(|error| match error {
+                app::MediaFactError::Missing => MediaState::Missing,
+                _ => MediaState::Broken,
+            });
+        let source = card.workspace_path.clone().map_or_else(
+            || MediaSource::Placeholder(MediaState::Missing),
+            MediaSource::ProjectFile,
+        );
+        let preview = div()
+            .id("semantic-inspector-card-preview")
+            .w_full()
+            .when(card.workspace_path.is_some(), |preview| {
+                preview
+                    .role(Role::Button)
+                    .aria_label(t!("assets.action.preview").into_owned())
+                    .on_click(cx.listener(|this, _, _, cx| this.preview_selected_media(cx)))
+            })
+            .child(
+                MediaFrame::new(
+                    SharedString::from(format!("semantic-inspector-card-frame-{}", card.node)),
+                    source,
+                )
+                .asset_type(card.asset_type)
+                .fit(MediaFit::Contain)
+                .aspect(Some(CARD_PREVIEW_ASPECT))
+                .when_some(presentation, |frame, presentation| {
+                    frame.presentation(presentation)
+                })
+                .when_some(state, |frame, state| frame.state(state)),
+            );
+        let mut rows = vec![
+            DescriptionItem::new(card_info_label(t!("media.info.filename"), size, cx)).value(
+                card_info_value(
+                    card.path
+                        .rsplit('/')
+                        .next()
+                        .map_or_else(|| card.title.to_string(), str::to_owned),
+                    size,
+                    cx,
+                ),
+            ),
+            DescriptionItem::new(card_info_label(t!("media.info.path"), size, cx)).value(
+                card_copyable_value(
+                    SharedString::from(card.path.clone()),
+                    ElementId::Name("semantic-inspector-media-path".into()),
+                    size,
+                    cx,
+                ),
+            ),
+        ];
+        for row in media_info_rows(card.details.as_ref(), card.asset_type, decoded_dimensions) {
+            rows.push(
+                DescriptionItem::new(card_info_label(t!(row.label), size, cx))
+                    .value(card_info_value(row.value, size, cx)),
+            );
+        }
+        rows.push(
+            DescriptionItem::new(card_info_label(
+                t!("workspace.inspector.media.source"),
+                size,
+                cx,
+            ))
+            .value(card_info_value(
+                if card.generation.is_some() {
+                    t!("workspace.inspector.media.generated").into_owned()
+                } else {
+                    t!("workspace.inspector.media.imported").into_owned()
+                },
+                size,
+                cx,
+            )),
+        );
+        if let Some(generation) = card.generation.as_ref() {
+            if let Some(provider) = generation.provider.as_deref() {
+                rows.push(
+                    DescriptionItem::new(card_info_label(
+                        t!("workspace.inspector.media.provider"),
+                        size,
+                        cx,
+                    ))
+                    .value(card_info_value(provider, size, cx)),
+                );
+            }
+            if let Some(model) = generation.model.as_deref() {
+                rows.push(
+                    DescriptionItem::new(card_info_label(t!("media.info.model"), size, cx))
+                        .value(card_info_value(model, size, cx)),
+                );
+            }
+            if let Some(prompt) = generation.prompt.as_deref() {
+                rows.push(Self::media_prompt_row(
+                    SharedString::from(prompt),
+                    card.prompt_expanded,
+                    size,
+                    cx,
+                ));
+            }
+            if !generation.parameters.is_empty() {
+                let parameters = generation
+                    .parameters
+                    .iter()
+                    .map(|(name, value)| format!("{name}: {value}"))
+                    .collect::<Vec<_>>()
+                    .join(" · ");
+                rows.push(
+                    DescriptionItem::new(card_info_label(t!("media.info.parameters"), size, cx))
+                        .value(card_info_value(parameters, size, cx)),
+                );
+            }
+            let generated = generation.generated_milliseconds.or_else(|| {
+                card.details
+                    .as_ref()
+                    .and_then(app::MediaFileInfo::modified_milliseconds)
+            });
+            if let Some(generated) = generated {
+                rows.push(
+                    DescriptionItem::new(card_info_label(t!("media.info.generated"), size, cx))
+                        .value(card_info_value(
+                            crate::format::date_time(
+                                generated,
+                                crate::snapshot::snapshot_now_millis(),
+                            ),
+                            size,
+                            cx,
+                        )),
+                );
+            }
+        }
+        let warning = media_warning(card.details.as_ref())
+            .or_else(|| {
+                presentation
+                    .as_ref()
+                    .and_then(|presentation| match presentation.state() {
+                        MediaState::Missing => Some(t!("workspace.inspector.media_missing").into()),
+                        MediaState::Broken | MediaState::Unsupported(_) => {
+                            Some(t!("workspace.inspector.media_unreadable").into())
+                        }
+                        MediaState::Loading
+                        | MediaState::Ready
+                        | MediaState::PosterUnavailable
+                        | MediaState::TooLarge
+                        | MediaState::NoPermission
+                        | MediaState::RemoteBlocked => None,
+                    })
+            })
+            .or_else(|| {
+                card.workspace_path
+                    .is_none()
+                    .then(|| t!("workspace.inspector.media_missing").into())
+            });
+        let reveal = card.workspace_path.is_some()
+            && card
+                .details
+                .as_ref()
+                .is_none_or(|details| details.error().is_none());
+        let interests = request.into_iter().collect::<Vec<_>>();
+        let cache = self.thumbnails.clone();
+        let cache_id = cache.entity_id();
+        let inspector = cx.weak_entity();
+        let panel = v_flex()
+            .id("semantic-inspector")
+            .test_support()
+            .w_full()
+            .min_w_0()
+            .gap(theme.style.space.section_gap)
+            .on_children_prepainted(move |_, window, cx| {
+                let cache = cache.clone();
+                let interests = interests.clone();
+                let inspector = inspector.clone();
+                window.defer(cx, move |window, cx| {
+                    let still_current = inspector
+                        .read_with(cx, |inspector, _| {
+                            inspector.thumbnails.entity_id() == cache_id
+                        })
+                        .unwrap_or(false);
+                    if !still_current {
+                        return;
+                    }
+                    cache.update(cx, |cache, cx| {
+                        cache.replace_interest(interests, Vec::new(), window, cx);
+                    });
+                });
+            })
+            .child(
+                h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        Icon::new(concept(match card.asset_type {
+                            app::AssetType::Image => Concept::Image,
+                            app::AssetType::Video => Concept::Video,
+                            app::AssetType::Audio => Concept::Audio,
+                            _ => Concept::Document,
+                        }))
+                        .with_size(Size::Small)
+                        .text_color(theme.colors.text.secondary)
+                        .flex_shrink_0(),
+                    )
+                    .child(
+                        typography(
+                            div().flex_1().min_w_0().truncate(),
+                            TypographyRole::PanelTitle,
+                            size,
+                            cx,
+                        )
+                        .text_color(theme.colors.text.primary)
+                        .child(card.title.clone()),
+                    ),
+            )
+            .child(preview)
+            .child(
+                DescriptionList::horizontal()
+                    .columns(1)
+                    .bordered(false)
+                    .label_width(px(88.))
+                    .with_size(size)
+                    .children(rows),
+            )
+            .when_some(warning, |panel, warning| {
+                panel.child(
+                    InlineAlert::new("semantic-inspector-media-warning", warning)
+                        .tone(StatusTone::Warning)
+                        .detail(card.path.clone()),
+                )
+            })
+            .when_some(card.error.clone(), |panel, error| {
+                panel.child(
+                    InlineAlert::new("semantic-inspector-media-error", error)
+                        .tone(StatusTone::Danger),
+                )
+            })
+            .when(card.loading, |panel| {
+                panel.child(
+                    typography(div(), TypographyRole::Caption, size, cx)
+                        .text_color(theme.colors.text.muted)
+                        .child(t!("workspace.inspector.media.loading")),
+                )
+            })
+            .when(reveal, |panel| {
+                panel.child(
+                    action_button("semantic-inspector-reveal-media", true, cx)
+                        .xsmall()
+                        .outline()
+                        .label(t!("media.viewer.reveal"))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.reveal_selected_media(window, cx);
+                        })),
+                )
+            });
+        v_flex()
+            .size_full()
+            .min_h_0()
+            .bg(theme.colors.surface.panel)
+            .child(
+                ScrollRegion::new("semantic-inspector-scroll").child(
+                    v_flex()
+                        .w_full()
+                        .min_w_0()
+                        .px(theme.style.layout.inspector_padding)
+                        .pt(theme.style.layout.inspector_padding)
+                        .pb(theme.style.layout.section_gap)
+                        .child(panel),
+                ),
+            )
+            .into_any_element()
+    }
+
+    fn media_prompt_row(
+        prompt: SharedString,
+        expanded: bool,
+        size: Size,
+        cx: &mut Context<Self>,
+    ) -> DescriptionItem {
+        let theme = cx.global::<AppTheme>().clone();
+        let wrapped = crate::design::wrap_text(
+            &prompt,
+            TypographyRole::Body,
+            size,
+            px(CARD_PREVIEW_WIDTH),
+            cx,
+        );
+        let limit = if expanded { usize::MAX } else { 4 };
+        let (text, clipped) = crate::design::media::info::clip_lines(&wrapped, limit);
+        let content = typography(div().min_w_0(), TypographyRole::Body, size, cx)
+            .text_color(theme.colors.text.primary)
+            .child(SharedString::from(text))
+            .into_any_element();
+        let copy = IconButton::new(
+            "semantic-inspector-copy-prompt",
+            concept(Concept::Copy),
+            t!("media.info.copy").into_owned(),
+        )
+        .xsmall()
+        .confirming(concept(Concept::Copied))
+        .on_click({
+            let prompt = prompt.clone();
+            move |_, _, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(prompt.to_string()));
+            }
+        });
+        let toggle = (clipped || expanded).then(|| {
+            action_button("semantic-inspector-toggle-prompt", true, cx)
+                .xsmall()
+                .ghost()
+                .label(if expanded {
+                    t!("media.info.collapse").into_owned()
+                } else {
+                    t!("media.info.expand").into_owned()
+                })
+                .on_click(cx.listener(|this, _, _, cx| {
+                    if let Some(CanvasCardSelection::Media(card)) = &mut this.canvas_card {
+                        card.prompt_expanded = !card.prompt_expanded;
+                    }
+                    cx.notify();
+                }))
+        });
+        DescriptionItem::new(card_info_label(t!("media.info.prompt"), size, cx)).value(
+            v_flex()
+                .w_full()
+                .min_w_0()
+                .gap(theme.style.space.control_gap)
+                .child(content)
+                .child(
+                    h_flex()
+                        .w_full()
+                        .gap(theme.style.space.control_gap)
+                        .child(copy)
+                        .when_some(toggle, |row, toggle| row.child(toggle)),
+                )
+                .into_any_element(),
+        )
+    }
+
+    fn render_scene_card(card: SceneCardSelection, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.global::<AppTheme>().clone();
+        let size = theme.style.default_size;
+        let rows = vec![
+            DescriptionItem::new(card_info_label(t!("workspace.inspector.name"), size, cx))
+                .value(card_info_value(card.title.clone(), size, cx)),
+            DescriptionItem::new(card_info_label(t!("media.info.path"), size, cx)).value(
+                card_copyable_value(
+                    SharedString::from(card.src.clone()),
+                    ElementId::Name("semantic-inspector-scene-path".into()),
+                    size,
+                    cx,
+                ),
+            ),
+            DescriptionItem::new(card_info_label(
+                t!("workspace.inspector.scene.status"),
+                size,
+                cx,
+            ))
+            .value(card_info_value(
+                t!("workspace.inspector.scene.status_unavailable").into_owned(),
+                size,
+                cx,
+            )),
+        ];
+        v_flex()
+            .size_full()
+            .min_h_0()
+            .bg(theme.colors.surface.panel)
+            .child(
+                ScrollRegion::new("semantic-inspector-scroll").child(
+                    v_flex()
+                        .id("semantic-inspector")
+                        .test_support()
+                        .w_full()
+                        .min_w_0()
+                        .px(theme.style.layout.inspector_padding)
+                        .pt(theme.style.layout.inspector_padding)
+                        .pb(theme.style.layout.section_gap)
+                        .gap(theme.style.space.section_gap)
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .min_w_0()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    Icon::new(concept(Concept::Scene))
+                                        .with_size(Size::Small)
+                                        .text_color(theme.colors.text.secondary)
+                                        .flex_shrink_0(),
+                                )
+                                .child(
+                                    typography(
+                                        div().flex_1().min_w_0().truncate(),
+                                        TypographyRole::PanelTitle,
+                                        size,
+                                        cx,
+                                    )
+                                    .text_color(theme.colors.text.primary)
+                                    .child(card.title.clone()),
+                                ),
+                        )
+                        .child(
+                            DescriptionList::horizontal()
+                                .columns(1)
+                                .bordered(false)
+                                .label_width(px(88.))
+                                .with_size(size)
+                                .children(rows),
+                        )
+                        .child(
+                            InlineAlert::new(
+                                "semantic-inspector-scene-unavailable",
+                                t!("canvas.semantic.scene_unavailable"),
+                            )
+                            .tone(StatusTone::Warning),
+                        ),
+                ),
+            )
+            .into_any_element()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;
@@ -5921,11 +6835,13 @@ mod tests {
     use app::SemanticModelParameterType;
 
     use super::{
-        AppState, DiffLine, ParameterControl, PendingEdit, SemanticInspector,
-        SemanticInspectorEvent, alias_replacement, description_replacement, empty_state_variant,
-        entity_name_value_range, line_diff, media_reorder_replacement, parameter_control,
+        AppState, CanvasCardSelection, DiffLine, MediaCardSelection, ParameterControl, PendingEdit,
+        SceneCardSelection, SemanticInspector, SemanticInspectorEvent, alias_replacement,
+        description_replacement, empty_state_variant, entity_name_value_range, line_diff,
+        media_info_rows, media_reorder_replacement, media_warning, parameter_control,
         parse_parameter_lines, pending_replacement, variant_element_range, variant_name_attribute,
     };
+    use crate::canvas::nodes::semantic::SemanticInspectorTarget;
     use crate::design::EmptyStateVariant;
     use gpui_kit::AppContext as _;
     use gpui_kit::Focusable as _;
@@ -6462,6 +7378,195 @@ mod tests {
         let text = String::from_utf8(bytes).expect("utf8");
         assert!(text.contains("model=\"next-model\""));
         drop(subscription);
+        project
+            .runtime
+            .block_on(project.harness.shutdown())
+            .expect("test shutdown");
+    }
+    fn media_card(inspector: &SemanticInspector) -> &MediaCardSelection {
+        match inspector.canvas_card.as_ref() {
+            Some(CanvasCardSelection::Media(card)) => card.as_ref(),
+            _ => panic!("media card expected"),
+        }
+    }
+
+    fn write_media_fixture(project: &InspectorProject, relative: &str, bytes: &[u8]) {
+        let path = project._directory.path().join(relative);
+        std::fs::create_dir_all(path.parent().expect("media parent")).expect("media directory");
+        std::fs::write(path, bytes).expect("media written");
+    }
+
+    #[gpui_kit::test]
+    fn media_cards_show_imported_metadata_and_warn_when_the_file_is_missing(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let project = start_inspector_project(cx);
+        let bytes = crate::bench_fixtures::generated_png(3, 320, 200);
+        write_media_fixture(&project, "media/imports/photo.png", bytes.as_ref());
+        let (inspector, window) = cx.add_window_view(|window, cx| {
+            SemanticInspector::new(project.state.clone(), window, cx)
+        });
+        window.update(|window, cx| {
+            inspector.update(cx, |inspector, cx| {
+                inspector.select_target(
+                    SemanticInspectorTarget::Media {
+                        node: "media-card".to_owned(),
+                        title: "photo.png".to_owned(),
+                        path: "media/imports/photo.png".to_owned(),
+                    },
+                    window,
+                    cx,
+                );
+            });
+        });
+        window.update(|_, cx| {
+            let inspector = inspector.read(cx);
+            let card = media_card(inspector);
+            assert!(card.loading);
+            assert!(card.details.is_none());
+            assert!(card.generation.is_none());
+            assert!(inspector.has_selection());
+            assert_eq!(inspector.selected_address(), None);
+        });
+        wait_for_inspector(window, &project.runtime, &inspector, |inspector| {
+            !media_card(inspector).loading
+        });
+        window.update(|_, cx| {
+            let card = media_card(inspector.read(cx));
+            let details = card.details.as_ref().expect("media details");
+            assert_eq!(details.error(), None);
+            assert_eq!(details.size_bytes(), Some(bytes.len() as u64));
+            let labels = media_info_rows(Some(details), card.asset_type, None)
+                .into_iter()
+                .map(|row| row.label)
+                .collect::<Vec<_>>();
+            assert!(labels.contains(&"media.grid.type"));
+            assert!(labels.contains(&"media.grid.size"));
+            assert!(!labels.contains(&"media.info.duration"));
+            assert!(media_warning(Some(details)).is_none());
+        });
+        window.update(|window, cx| {
+            inspector.update(cx, |inspector, cx| {
+                inspector.select_target(
+                    SemanticInspectorTarget::Media {
+                        node: "missing-card".to_owned(),
+                        title: "gone.png".to_owned(),
+                        path: "media/imports/gone.png".to_owned(),
+                    },
+                    window,
+                    cx,
+                );
+            });
+        });
+        wait_for_inspector(window, &project.runtime, &inspector, |inspector| {
+            !media_card(inspector).loading
+        });
+        window.update(|_, cx| {
+            let card = media_card(inspector.read(cx));
+            let details = card.details.as_ref().expect("missing details");
+            assert_eq!(details.error(), Some(app::MediaFactError::Missing));
+            assert!(media_warning(Some(details)).is_some());
+            let labels = media_info_rows(Some(details), card.asset_type, None)
+                .into_iter()
+                .map(|row| row.label)
+                .collect::<Vec<_>>();
+            assert_eq!(labels, vec!["media.grid.type"]);
+        });
+        window.update(|window, cx| {
+            inspector.update(cx, |inspector, cx| {
+                inspector.select_target(
+                    SemanticInspectorTarget::Scene {
+                        title: "雨夜客栈".to_owned(),
+                        src: "scenes/inn/scene.json".to_owned(),
+                    },
+                    window,
+                    cx,
+                );
+            });
+        });
+        window.update(|_, cx| {
+            let inspector = inspector.read(cx);
+            match inspector.canvas_card.as_ref() {
+                Some(CanvasCardSelection::Scene(card)) => {
+                    assert_eq!(card.title, "雨夜客栈");
+                    assert_eq!(card.src, "scenes/inn/scene.json");
+                }
+                _ => panic!("scene card expected"),
+            }
+            assert!(inspector.has_selection());
+            assert_eq!(inspector.selected_address(), None);
+        });
+        project
+            .runtime
+            .block_on(project.harness.shutdown())
+            .expect("test shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn generated_media_cards_expose_generation_provenance(cx: &mut gpui_kit::TestAppContext) {
+        let project = start_inspector_project(cx);
+        let bytes = crate::bench_fixtures::generated_png(5, 320, 200);
+        write_media_fixture(&project, "media/outputs/painting.png", bytes.as_ref());
+        let handle = project.harness.handle();
+        let node_path = app::WorkspacePath::parse("nodes/painting.xml").expect("node path");
+        project
+            .runtime
+            .block_on(handle.write_project_file(
+                &node_path,
+                "<image-gen id=\"painting\" name=\"Painting\">\n  <params provider=\"studio\" model=\"image-preview\" seed=\"42\" ratio=\"16:9\" />\n  <prompt>paint a doorway</prompt>\n</image-gen>\n",
+                None,
+            ))
+            .expect("node written");
+        let result_path = app::WorkspacePath::parse("results/painting.json").expect("result path");
+        project
+            .runtime
+            .block_on(handle.write_project_file(
+                &result_path,
+                "{\"version\":2,\"node\":\"painting\",\"src\":\"media/outputs/painting.png\"}",
+                None,
+            ))
+            .expect("result written");
+        project
+            .runtime
+            .block_on(handle.refresh_semantic_snapshot())
+            .expect("snapshot refreshed");
+        cx.update(|cx| {
+            project.state.update(cx, |state, cx| state.resync(cx));
+        });
+        let (inspector, window) = cx.add_window_view(|window, cx| {
+            SemanticInspector::new(project.state.clone(), window, cx)
+        });
+        window.update(|window, cx| {
+            inspector.update(cx, |inspector, cx| {
+                inspector.select_target(
+                    SemanticInspectorTarget::Media {
+                        node: "painting-card".to_owned(),
+                        title: "painting.png".to_owned(),
+                        path: "media/outputs/painting.png".to_owned(),
+                    },
+                    window,
+                    cx,
+                );
+            });
+        });
+        wait_for_inspector(window, &project.runtime, &inspector, |inspector| {
+            !media_card(inspector).loading
+        });
+        window.update(|_, cx| {
+            let card = media_card(inspector.read(cx));
+            let generation = card.generation.as_ref().expect("generation source");
+            assert_eq!(generation.provider.as_deref(), Some("studio"));
+            assert_eq!(generation.model.as_deref(), Some("image-preview"));
+            assert_eq!(generation.prompt.as_deref(), Some("paint a doorway"));
+            assert!(
+                generation
+                    .parameters
+                    .iter()
+                    .any(|(name, value)| name == "seed" && value == "42")
+            );
+            let details = card.details.as_ref().expect("media details");
+            assert_eq!(details.error(), None);
+        });
         project
             .runtime
             .block_on(project.harness.shutdown())

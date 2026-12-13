@@ -25,7 +25,9 @@ use theme::{AppTheme, TypographyRole};
 
 use crate::agent::panel::{AgentPanel, LocateMention, LocateReference};
 use crate::assets::{EmptyArtScene, empty_art_path};
-use crate::canvas::nodes::semantic::{SemanticCanvasEvent, SemanticCanvasPanel};
+use crate::canvas::nodes::semantic::{
+    SemanticCanvasEvent, SemanticCanvasPanel, SemanticInspectorTarget,
+};
 use crate::canvas::run_bar::RunBarPhase;
 use crate::design::icons::{Concept, concept};
 use crate::design::media::audio::MiniPlayer;
@@ -533,6 +535,16 @@ impl WorkspaceShell {
                         );
                     }
                 }
+                SemanticInspectorEvent::PreviewMedia { node } => {
+                    let Ok(node) = app::NodeId::parse(node) else {
+                        return;
+                    };
+                    if let Some(canvas) = &this.semantic_canvas {
+                        canvas.update(cx, |panel, cx| {
+                            panel.preview_card(&node, window, cx);
+                        });
+                    }
+                }
             },
         );
         shell._subscriptions.push(inspector_subscription);
@@ -951,7 +963,7 @@ impl WorkspaceShell {
     }
 
     fn apply_compact_widths(&mut self, cx: &App) {
-        let inspector_selected = self.inspector.read(cx).selected_address().is_some();
+        let inspector_selected = self.inspector.read(cx).has_selection();
         if self.is_compact() && self.right_tab == WorkspaceRightTab::Inspector && inspector_selected
         {
             self.left_auto_collapsed = true;
@@ -1024,7 +1036,7 @@ impl WorkspaceShell {
     fn inspector_active(&self, cx: &App) -> bool {
         self.right_tab == WorkspaceRightTab::Inspector
             && !self.layout.right_collapsed
-            && self.inspector.read(cx).selected_address().is_some()
+            && self.inspector.read(cx).has_selection()
     }
 
     pub fn local_layout(&self, cx: &App) -> WorkspaceLocalLayout {
@@ -1303,7 +1315,15 @@ impl WorkspaceShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let address = address.into();
+        self.open_inspector_target(SemanticInspectorTarget::Address(address.into()), window, cx);
+    }
+
+    pub fn open_inspector_target(
+        &mut self,
+        target: SemanticInspectorTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.right_tab = WorkspaceRightTab::Inspector;
         self.layout.right_collapsed = false;
         self.library_overlay = false;
@@ -1313,8 +1333,9 @@ impl WorkspaceShell {
         self.trash_open = false;
         self.deactivate_history(cx);
         self.deactivate_trash(cx);
-        self.inspector
-            .update(cx, |inspector, cx| inspector.select(address, window, cx));
+        self.inspector.update(cx, |inspector, cx| {
+            inspector.select_target(target, window, cx)
+        });
         if self.is_compact() || self.needs_left_collapse(cx) {
             self.left_auto_collapsed = true;
         }
@@ -4502,8 +4523,8 @@ fn subscribe_canvas_events(
     cx: &mut Context<WorkspaceShell>,
 ) -> Subscription {
     cx.subscribe(panel, |_this, _, event: &SemanticCanvasEvent, cx| {
-        let SemanticCanvasEvent::OpenInspector(address) = event;
-        let address = address.clone();
+        let SemanticCanvasEvent::OpenInspector(target) = event;
+        let target = target.clone();
         let workspace = cx.weak_entity();
         cx.spawn(async move |_this, cx| {
             let Some(window) = cx.update(|cx| cx.active_window()) else {
@@ -4514,7 +4535,7 @@ fn subscribe_canvas_events(
             };
             if let Err(error) = window.update(cx, |_, window, cx| {
                 workspace.update(cx, |workspace, cx| {
-                    workspace.open_inspector(address.clone(), window, cx);
+                    workspace.open_inspector_target(target.clone(), window, cx);
                 });
             }) {
                 logging::warn!(reason = ?error, "canvas inspector open failed");
