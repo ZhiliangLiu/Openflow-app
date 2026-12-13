@@ -7,10 +7,22 @@ struct CanvasUniforms {
     show_grid: u32,
     background_color: vec4<f32>,
     grid_color: vec4<f32>,
+    scale_params: vec4<f32>,
 }
 
 @group(0) @binding(0)
 var<uniform> uniforms: CanvasUniforms;
+
+fn world_to_screen_px(world_pos: vec2<f32>) -> vec2<f32> {
+    return world_pos * uniforms.zoom + uniforms.camera_origin;
+}
+
+fn screen_to_ndc(screen_pos: vec2<f32>) -> vec2<f32> {
+    return vec2<f32>(
+        (screen_pos.x / uniforms.viewport_size.x) * 2.0 - 1.0,
+        1.0 - (screen_pos.y / uniforms.viewport_size.y) * 2.0,
+    );
+}
 
 struct GridVertexOut {
     @builtin(position) clip_position: vec4<f32>,
@@ -34,17 +46,11 @@ fn vs_grid(@builtin(vertex_index) vertex_index: u32) -> GridVertexOut {
 
 @fragment
 fn fs_grid(input: GridVertexOut) -> @location(0) vec4<f32> {
-    var color = uniforms.background_color;
+    let color = uniforms.background_color;
     if uniforms.show_grid == 0u || uniforms.grid_spacing <= 0.0 || uniforms.zoom <= 0.0 {
         return color;
     }
-    var spacing = uniforms.grid_spacing;
-    for (var step: u32 = 0u; step < 12u; step = step + 1u) {
-        if spacing * uniforms.zoom >= 12.0 {
-            break;
-        }
-        spacing = spacing * 2.0;
-    }
+    let spacing = uniforms.grid_spacing;
     let world_position = (input.screen_position - uniforms.camera_origin) / uniforms.zoom;
     let nearest = round(world_position / spacing) * spacing;
     let delta_screen = (world_position - nearest) * uniforms.zoom;
@@ -85,25 +91,75 @@ fn vs_edge(@builtin(vertex_index) vertex_index: u32, instance: EdgeInstance) -> 
         vec2<f32>(1.0, 0.0),
         vec2<f32>(1.0, 1.0),
     );
-    let min_xy = min(min(instance.point0, instance.point1), min(instance.point2, instance.point3));
-    let max_xy = max(max(instance.point0, instance.point1), max(instance.point2, instance.point3));
-    let pad = instance.width_and_style.x * 0.5 + 2.5;
-    let origin = min_xy - vec2<f32>(pad, pad);
-    let extent = (max_xy - min_xy) + vec2<f32>(pad * 2.0, pad * 2.0);
-    let screen_position = origin + corners[vertex_index] * extent;
-    let ndc = vec2<f32>(
-        (screen_position.x / uniforms.viewport_size.x) * 2.0 - 1.0,
-        1.0 - (screen_position.y / uniforms.viewport_size.y) * 2.0,
-    );
+    let p0 = world_to_screen_px(instance.point0);
+    let p1 = world_to_screen_px(instance.point1);
+    let p2 = world_to_screen_px(instance.point2);
+    let p3 = world_to_screen_px(instance.point3);
+    let stroke_width = instance.width_and_style.x * uniforms.scale_params.x;
+    let style = instance.width_and_style.y;
+    let pad = stroke_width * 0.5 + 2.5;
+
+    let min_xy = min(min(p0, p1), min(p2, p3)) - vec2<f32>(pad, pad);
+    let max_xy = max(max(p0, p1), max(p2, p3)) + vec2<f32>(pad, pad);
+
     var out: EdgeVertexOut;
-    out.clip_position = vec4<f32>(ndc, 0.0, 1.0);
-    out.screen_position = screen_position;
-    out.point0 = instance.point0;
-    out.point1 = instance.point1;
-    out.point2 = instance.point2;
-    out.point3 = instance.point3;
+    out.point0 = p0;
+    out.point1 = p1;
+    out.point2 = p2;
+    out.point3 = p3;
     out.color = instance.color;
-    out.width_and_style = instance.width_and_style;
+    out.width_and_style = vec2<f32>(stroke_width, style);
+
+    if max_xy.x < 0.0
+        || max_xy.y < 0.0
+        || min_xy.x > uniforms.viewport_size.x
+        || min_xy.y > uniforms.viewport_size.y
+    {
+        out.clip_position = vec4<f32>(2.0, 2.0, 0.0, 1.0);
+        out.screen_position = vec2<f32>(0.0, 0.0);
+        return out;
+    }
+
+    let corner = corners[vertex_index];
+    let chord = p3 - p0;
+    let chord_len = length(chord);
+    var screen_position: vec2<f32>;
+    if chord_len > 0.001 {
+        let axis_u = chord / chord_len;
+        let axis_v = vec2<f32>(-axis_u.y, axis_u.x);
+        var u_min: f32;
+        var u_max: f32;
+        var v_min: f32;
+        var v_max: f32;
+        if style < 0.5 {
+            let u0 = dot(p0, axis_u);
+            let u3 = dot(p3, axis_u);
+            let v0 = dot(p0, axis_v);
+            u_min = min(u0, u3) - pad;
+            u_max = max(u0, u3) + pad;
+            v_min = v0 - pad;
+            v_max = v0 + pad;
+        } else {
+            let u0 = dot(p0, axis_u);
+            let u1 = dot(p1, axis_u);
+            let u2 = dot(p2, axis_u);
+            let u3 = dot(p3, axis_u);
+            let v0 = dot(p0, axis_v);
+            let v1 = dot(p1, axis_v);
+            let v2 = dot(p2, axis_v);
+            let v3 = dot(p3, axis_v);
+            u_min = min(min(u0, u1), min(u2, u3)) - pad;
+            u_max = max(max(u0, u1), max(u2, u3)) + pad;
+            v_min = min(min(v0, v1), min(v2, v3)) - pad;
+            v_max = max(max(v0, v1), max(v2, v3)) + pad;
+        }
+        screen_position = axis_u * mix(u_min, u_max, corner.x) + axis_v * mix(v_min, v_max, corner.y);
+    } else {
+        screen_position = min_xy + corner * (max_xy - min_xy);
+    }
+
+    out.clip_position = vec4<f32>(screen_to_ndc(screen_position), 0.0, 1.0);
+    out.screen_position = screen_position;
     return out;
 }
 
@@ -176,24 +232,44 @@ fn vs_card(@builtin(vertex_index) vertex_index: u32, instance: CardInstance) -> 
         vec2<f32>(1.0, 0.0),
         vec2<f32>(1.0, 1.0),
     );
-    let shadow_pad = instance.params.z;
-    let card_origin = instance.bounds.xy;
-    let card_size = instance.bounds.zw;
+    let card_origin = world_to_screen_px(instance.bounds.xy);
+    let card_size = instance.bounds.zw * uniforms.zoom;
+    let raw_radius = instance.params.x;
+    let radius = select(
+        raw_radius * uniforms.zoom,
+        max(-raw_radius * uniforms.zoom, 1.0),
+        raw_radius < 0.0,
+    );
+    let border_width = instance.params.y * uniforms.scale_params.x;
+    let shadow_pad = instance.params.z * uniforms.scale_params.x * uniforms.scale_params.z;
+    let strip_height = instance.params.w * uniforms.scale_params.x;
+
     let expanded_origin = card_origin - vec2<f32>(shadow_pad, shadow_pad);
     let expanded_size = card_size + vec2<f32>(shadow_pad * 2.0, shadow_pad * 2.0);
-    let screen_position = expanded_origin + corners[vertex_index] * expanded_size;
-    let ndc = vec2<f32>(
-        (screen_position.x / uniforms.viewport_size.x) * 2.0 - 1.0,
-        1.0 - (screen_position.y / uniforms.viewport_size.y) * 2.0,
-    );
+    let expanded_max = expanded_origin + expanded_size;
+
     var out: CardVertexOut;
-    out.clip_position = vec4<f32>(ndc, 0.0, 1.0);
-    out.local_position = screen_position - card_origin;
     out.card_size = card_size;
     out.fill_color = instance.fill_color;
     out.border_color = instance.border_color;
     out.strip_color = instance.strip_color;
-    out.params = instance.params;
+    out.params = vec4<f32>(radius, border_width, shadow_pad, strip_height);
+
+    if card_size.x <= 0.0
+        || card_size.y <= 0.0
+        || expanded_max.x < 0.0
+        || expanded_max.y < 0.0
+        || expanded_origin.x > uniforms.viewport_size.x
+        || expanded_origin.y > uniforms.viewport_size.y
+    {
+        out.clip_position = vec4<f32>(2.0, 2.0, 0.0, 1.0);
+        out.local_position = vec2<f32>(0.0, 0.0);
+        return out;
+    }
+
+    let screen_position = expanded_origin + corners[vertex_index] * expanded_size;
+    out.clip_position = vec4<f32>(screen_to_ndc(screen_position), 0.0, 1.0);
+    out.local_position = screen_position - card_origin;
     return out;
 }
 
@@ -224,17 +300,21 @@ fn fs_card(input: CardVertexOut) -> @location(0) vec4<f32> {
 
     let body_mask = 1.0 - smoothstep(-aa * 0.5, aa * 0.5, distance);
     if body_mask > 0.001 {
-        var surface = input.fill_color;
+        var surface_rgb = input.fill_color.rgb * input.fill_color.a;
+        var surface_a = input.fill_color.a;
         if strip_height > 0.0 && input.strip_color.a > 0.001 {
             let strip_mask = 1.0 - smoothstep(strip_height - aa * 0.5, strip_height + aa * 0.5, input.local_position.y);
-            surface = mix(surface, input.strip_color, strip_mask * input.strip_color.a);
+            let strip_a = strip_mask * input.strip_color.a;
+            surface_rgb = input.strip_color.rgb * strip_a + surface_rgb * (1.0 - strip_a);
+            surface_a = strip_a + surface_a * (1.0 - strip_a);
         }
         if border_width > 0.0 && input.border_color.a > 0.001 {
             let inner_mask = 1.0 - smoothstep(-border_width - aa * 0.5, -border_width + aa * 0.5, distance);
-            let border_factor = clamp(1.0 - inner_mask, 0.0, 1.0) * input.border_color.a;
-            surface = vec4<f32>(mix(surface.rgb, input.border_color.rgb, border_factor), max(surface.a, input.border_color.a));
+            let border_a = clamp(1.0 - inner_mask, 0.0, 1.0) * input.border_color.a;
+            surface_rgb = input.border_color.rgb * border_a + surface_rgb * (1.0 - border_a);
+            surface_a = border_a + surface_a * (1.0 - border_a);
         }
-        let premul = vec4<f32>(surface.rgb * surface.a * body_mask, surface.a * body_mask);
+        let premul = vec4<f32>(surface_rgb * body_mask, surface_a * body_mask);
         output = premul + output * (1.0 - premul.a);
     }
 
@@ -269,21 +349,38 @@ fn vs_circle(@builtin(vertex_index) vertex_index: u32, instance: CircleInstance)
         vec2<f32>(1.0, -1.0),
         vec2<f32>(1.0, 1.0),
     );
-    let radius = instance.center_and_radius.z;
-    let pad = radius + 2.0;
-    let offset = corners[vertex_index] * pad;
-    let screen_position = instance.center_and_radius.xy + offset;
-    let ndc = vec2<f32>(
-        (screen_position.x / uniforms.viewport_size.x) * 2.0 - 1.0,
-        1.0 - (screen_position.y / uniforms.viewport_size.y) * 2.0,
+    let raw_radius = instance.center_and_radius.z;
+    let center = world_to_screen_px(instance.center_and_radius.xy);
+    let radius = select(
+        raw_radius * uniforms.scale_params.x,
+        uniforms.scale_params.y,
+        raw_radius < 0.0,
     );
+    let border_width = instance.center_and_radius.w * uniforms.scale_params.x;
+    let pad = radius + 2.0;
+
     var out: CircleVertexOut;
-    out.clip_position = vec4<f32>(ndc, 0.0, 1.0);
-    out.offset = offset;
     out.radius = radius;
-    out.border_width = instance.center_and_radius.w;
+    out.border_width = border_width;
     out.fill_color = instance.fill_color;
     out.border_color = instance.border_color;
+
+    if (raw_radius < -1.5 && uniforms.scale_params.w < 0.5)
+        || radius <= 0.0
+        || center.x + pad < 0.0
+        || center.y + pad < 0.0
+        || center.x - pad > uniforms.viewport_size.x
+        || center.y - pad > uniforms.viewport_size.y
+    {
+        out.clip_position = vec4<f32>(2.0, 2.0, 0.0, 1.0);
+        out.offset = vec2<f32>(0.0, 0.0);
+        return out;
+    }
+
+    let offset = corners[vertex_index] * pad;
+    let screen_position = center + offset;
+    out.clip_position = vec4<f32>(screen_to_ndc(screen_position), 0.0, 1.0);
+    out.offset = offset;
     return out;
 }
 
@@ -295,12 +392,17 @@ fn fs_circle(input: CircleVertexOut) -> @location(0) vec4<f32> {
     if outer_mask <= 0.001 {
         discard;
     }
-    var color = input.fill_color;
+    var surface_rgb = input.fill_color.rgb * input.fill_color.a;
+    var surface_a = input.fill_color.a;
     if input.border_width > 0.0 && input.border_color.a > 0.001 {
         let inner_mask = 1.0 - smoothstep(-input.border_width - aa * 0.5, -input.border_width + aa * 0.5, distance);
-        let border_factor = clamp(1.0 - inner_mask, 0.0, 1.0) * input.border_color.a;
-        color = vec4<f32>(mix(color.rgb, input.border_color.rgb, border_factor), max(color.a, input.border_color.a));
+        let border_a = clamp(1.0 - inner_mask, 0.0, 1.0) * input.border_color.a;
+        surface_rgb = input.border_color.rgb * border_a + surface_rgb * (1.0 - border_a);
+        surface_a = border_a + surface_a * (1.0 - border_a);
     }
-    let alpha = color.a * outer_mask;
-    return vec4<f32>(color.rgb * alpha, alpha);
+    let alpha = surface_a * outer_mask;
+    if alpha <= 0.001 {
+        discard;
+    }
+    return vec4<f32>(surface_rgb * outer_mask, alpha);
 }
