@@ -598,7 +598,7 @@ async fn damaged_session_files_are_listed_read_only_and_foreign_files_are_ignore
         session_bytes(&[future_header("future", cwd), item("h", "user", "future")]),
         1,
     );
-    let pi = include_bytes!("fixtures/sessions/pi-tree-v3.jsonl").to_vec();
+    let pi = include_bytes!("../fixtures/sessions/pi-tree-v3.jsonl").to_vec();
     sessions.insert(&workspace, "pi.jsonl", pi.clone(), 1);
     sessions.insert(
         &workspace,
@@ -1583,7 +1583,7 @@ async fn copied_project_cwd_stays_header_data() {
 async fn foreign_sessions_are_refused_and_future_sessions_open_read_only_without_rewriting_bytes() {
     let workspace = WorkspaceId::parse("/tmp/agent-foreign-session-test").unwrap();
     let sessions = Arc::new(FakeSessions::new(Arc::new(Counters::default())));
-    let pi = include_bytes!("fixtures/sessions/pi-tree-v3.jsonl").to_vec();
+    let pi = include_bytes!("../fixtures/sessions/pi-tree-v3.jsonl").to_vec();
     let future = session_bytes(&[
         future_header("future", workspace.as_str()),
         item("a", "user", "future"),

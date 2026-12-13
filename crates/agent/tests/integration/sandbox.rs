@@ -3,8 +3,9 @@
 use std::path::Path;
 use std::process::Command;
 
-const BASE: &str = include_str!("../src/codex/sandboxing/seatbelt_base_policy.sbpl");
-const PREFERENCES: &str = include_str!("../src/codex/sandboxing/seatbelt_preferences_policy.sbpl");
+const BASE: &str = include_str!("../../src/codex/sandboxing/seatbelt_base_policy.sbpl");
+const PREFERENCES: &str =
+    include_str!("../../src/codex/sandboxing/seatbelt_preferences_policy.sbpl");
 
 fn profile(root: &Path, writable: bool, protected: &[&Path]) -> String {
     let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
