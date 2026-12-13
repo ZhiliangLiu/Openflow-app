@@ -713,6 +713,8 @@ fn session_row(
     .dropdown_menu(move |menu, window, cx| {
         let open_view = open_view.clone();
         let open_file = open_file.clone();
+        let rename_view = rename_view.clone();
+        let rename_file = rename_file.clone();
         let fork_view = fork_view.clone();
         let fork_file = fork_file.clone();
         let delete_view = delete_view.clone();

@@ -512,7 +512,7 @@ impl AgentPanel {
         }
     }
 
-    fn session_name(&self, cx: &App) -> Option<&SharedString> {
+    fn session_name<'a>(&'a self, cx: &'a App) -> Option<&'a SharedString> {
         self.session_name_override
             .as_ref()
             .filter(|(file, _)| self.current_file.as_ref() == Some(file))
