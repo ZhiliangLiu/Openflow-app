@@ -1,6 +1,7 @@
+use std::cell::Cell;
 use std::collections::{HashSet, VecDeque};
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use app::AppHandle;
 use app::ContextUsage;
@@ -19,11 +20,12 @@ use theme::{AppTheme, ResolvedMode, TypographyRole};
 use crate::agent::cards;
 use crate::agent::composer::{Composer, ComposerEvent, ComposerModel, PendingMention};
 use crate::agent::history_and_auto::HistoryView;
-use crate::agent::transcript::{LIVE_ENTRY_ID, TranscriptModel, TranscriptRow};
+use crate::agent::markdown_block::render_markdown_block;
+use crate::agent::transcript::{LIVE_ENTRY_ID, TranscriptEvent, TranscriptModel, TranscriptRow};
 use crate::assets::{EmptyArtScene, empty_art_path};
 use crate::design::brand::{BrandBackdrop, card_media_radius};
 use crate::design::generative_art::art_fallback;
-use crate::design::icon_button::markdown_with_code_copy;
+use crate::design::icon_button::empty_code_block_highlighter;
 use crate::design::icons::{Concept, concept, status};
 use crate::design::media::cache::{ThumbnailCache, ThumbnailRequest};
 use crate::design::mention_picker::reference_display_name;
@@ -205,9 +207,44 @@ enum ApprovalChoice {
     AllowAllSandboxed,
 }
 
+struct TranscriptViewportView {
+    app_state: Entity<AppState>,
+    transcript: Entity<TranscriptModel>,
+    composer: Entity<Composer>,
+    thumbnails: Entity<ThumbnailCache>,
+    panel: WeakEntity<AgentPanel>,
+    last_image_state: Rc<Cell<(u64, u32)>>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl TranscriptViewportView {
+    fn new(
+        app_state: Entity<AppState>,
+        transcript: Entity<TranscriptModel>,
+        composer: Entity<Composer>,
+        thumbnails: Entity<ThumbnailCache>,
+        panel: WeakEntity<AgentPanel>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut subscriptions = Vec::new();
+        subscriptions.push(cx.observe(&transcript, |_, _, cx| cx.notify()));
+        subscriptions.push(cx.observe(&thumbnails, |_, _, cx| cx.notify()));
+        Self {
+            app_state,
+            transcript,
+            composer,
+            thumbnails,
+            panel,
+            last_image_state: Rc::new(Cell::new((u64::MAX, 0))),
+            _subscriptions: subscriptions,
+        }
+    }
+}
+
 pub struct AgentPanel {
     app_state: Entity<AppState>,
     transcript: Entity<TranscriptModel>,
+    viewport: Entity<TranscriptViewportView>,
     composer: Entity<Composer>,
     reference_details: Entity<ReferenceDetails>,
     thumbnails: Entity<ThumbnailCache>,
@@ -254,6 +291,17 @@ impl AgentPanel {
         let approvals = app_state.read(cx).approvals().to_vec();
         let window_handle = window.window_handle();
         let history_panel = cx.weak_entity();
+        let viewport_panel = cx.weak_entity();
+        let viewport = cx.new(|cx| {
+            TranscriptViewportView::new(
+                app_state.clone(),
+                transcript.clone(),
+                composer.clone(),
+                thumbnails.clone(),
+                viewport_panel,
+                cx,
+            )
+        });
         let history = cx.new(|cx| HistoryView::new(app_state.clone(), history_panel, window, cx));
         let panel_context = Rc::new(KeyBindingContextPredicate::Identifier("AgentPanel".into()));
         match KeyBinding::load(
@@ -272,6 +320,7 @@ impl AgentPanel {
         let mut panel = Self {
             app_state: app_state.clone(),
             transcript,
+            viewport,
             composer: composer.clone(),
             reference_details,
             thumbnails: thumbnails.clone(),
@@ -446,9 +495,12 @@ impl AgentPanel {
             },
         );
         panel._subscriptions.push(details_subscription);
-        let thumbnails_subscription = cx.observe(&thumbnails, |_, _, cx| cx.notify());
-        panel._subscriptions.push(thumbnails_subscription);
-        let transcript_subscription = cx.observe(&panel.transcript, |_, _, cx| cx.notify());
+        let transcript_subscription = cx.subscribe(
+            &panel.transcript,
+            |_, _, event: &TranscriptEvent, cx| match event {
+                TranscriptEvent::HeaderChanged => cx.notify(),
+            },
+        );
         panel._subscriptions.push(transcript_subscription);
         let activation_subscription = cx.observe_window_activation(window, |panel, window, cx| {
             if !window.is_window_active() {
@@ -1769,9 +1821,7 @@ impl AgentPanel {
                 let expired = self.approval_answers.expired(approval.id());
                 cards::render_approval(approval, expired, cx, move |action, _, cx| {
                     let choice = match action {
-                        cards::ApprovalAction::Decide(decision) => {
-                            ApprovalChoice::Decide(decision)
-                        }
+                        cards::ApprovalAction::Decide(decision) => ApprovalChoice::Decide(decision),
                         cards::ApprovalAction::AllowAllSandboxed => {
                             ApprovalChoice::AllowAllSandboxed
                         }
@@ -2029,7 +2079,9 @@ fn fork_point_for(row: &TranscriptRow) -> Option<app::ForkPoint> {
         | TranscriptRow::Welcome
         | TranscriptRow::AssistantReferences { .. }
         | TranscriptRow::ThinkingCard { .. }
+        | TranscriptRow::ThinkingDetailChunk { .. }
         | TranscriptRow::ToolCall { .. }
+        | TranscriptRow::ToolDetailChunk { .. }
         | TranscriptRow::BrowserTurn { .. }
         | TranscriptRow::CommandCall { .. }
         | TranscriptRow::Approval { .. }
@@ -2046,6 +2098,9 @@ fn row_spacing(row: &TranscriptRow, cx: &App) -> (Pixels, Pixels) {
         TranscriptRow::ThinkingCard { .. } | TranscriptRow::ToolCall { .. } => {
             (space.control_gap, Pixels::ZERO)
         }
+        TranscriptRow::ThinkingDetailChunk { .. } | TranscriptRow::ToolDetailChunk { .. } => {
+            (Pixels::ZERO, space.control_gap)
+        }
         _ => (space.panel_padding, space.panel_padding),
     }
 }
@@ -2061,9 +2116,25 @@ fn row_element_id(row: &TranscriptRow) -> ElementId {
             ElementId::Name(SharedString::from(format!("{message_id}-references")))
         }
         TranscriptRow::ThinkingCard { entry_id, .. } => ElementId::Name(entry_id.clone()),
+        TranscriptRow::ThinkingDetailChunk {
+            parent_entry_id,
+            chunk_ix,
+            ..
+        } => ElementId::named_usize(
+            SharedString::from(format!("{parent_entry_id}-thinking-detail")),
+            *chunk_ix,
+        ),
         TranscriptRow::ToolCall { entry_id, row, .. } => ElementId::Name(SharedString::from(
             format!("{entry_id}-tool-{}", row.call().id),
         )),
+        TranscriptRow::ToolDetailChunk {
+            parent_tool_id,
+            chunk_ix,
+            ..
+        } => ElementId::named_usize(
+            SharedString::from(format!("{parent_tool_id}-tool-detail")),
+            *chunk_ix,
+        ),
         TranscriptRow::BrowserTurn { turn_id, .. } => {
             ElementId::Name(SharedString::from(format!("agent-browser-{turn_id}")))
         }
@@ -2343,22 +2414,42 @@ fn render_row(row: &TranscriptRow, context: &RowRenderContext<'_>, cx: &App) -> 
         TranscriptRow::AssistantChunk {
             entry_id,
             chunk_ix,
+            display,
             text_view,
             source,
             sealed,
             ..
         } => {
             let body = if *sealed {
-                markdown_with_code_copy(text_view, cx).into_any_element()
+                render_markdown_block(
+                    ElementId::named_usize(
+                        SharedString::from(format!("agent-md-{entry_id}")),
+                        *chunk_ix,
+                    ),
+                    display,
+                    false,
+                    cx,
+                )
             } else {
-                StreamingTextView::new(text_view)
-                    .code_block_highlighter(|_| Vec::new())
-                    .motion(
-                        TextViewMotion::default()
-                            .with_stream_fade(stream_fade)
-                            .with_stream_fade_stagger(stream_stagger),
-                    )
-                    .into_any_element()
+                match text_view {
+                    Some(view) => StreamingTextView::new(view)
+                        .shared_code_block_highlighter(empty_code_block_highlighter())
+                        .motion(
+                            TextViewMotion::default()
+                                .with_stream_fade(stream_fade)
+                                .with_stream_fade_stagger(stream_stagger),
+                        )
+                        .into_any_element(),
+                    None => render_markdown_block(
+                        ElementId::named_usize(
+                            SharedString::from(format!("agent-stream-md-{entry_id}")),
+                            *chunk_ix,
+                        ),
+                        display,
+                        false,
+                        cx,
+                    ),
+                }
             };
             let copy_group = message_group_id(entry_id);
             v_flex()
@@ -2434,9 +2525,6 @@ fn render_row(row: &TranscriptRow, context: &RowRenderContext<'_>, cx: &App) -> 
             elapsed_seconds,
             streaming,
             expanded,
-            truncated,
-            full,
-            detail,
             ..
         } => {
             let weak = transcript.downgrade();
@@ -2445,11 +2533,25 @@ fn render_row(row: &TranscriptRow, context: &RowRenderContext<'_>, cx: &App) -> 
                 *elapsed_seconds,
                 *streaming,
                 *expanded,
-                *truncated,
-                *full,
-                detail.as_ref(),
                 &weak,
                 window,
+                cx,
+            )
+        }
+        TranscriptRow::ThinkingDetailChunk {
+            parent_entry_id,
+            chunk_ix,
+            content,
+            show_more,
+            ..
+        } => {
+            let weak = transcript.downgrade();
+            cards::render_thinking_detail_chunk(
+                parent_entry_id,
+                *chunk_ix,
+                content,
+                *show_more,
+                &weak,
                 cx,
             )
         }
@@ -2467,10 +2569,25 @@ fn render_row(row: &TranscriptRow, context: &RowRenderContext<'_>, cx: &App) -> 
                 call,
                 row.presentation(),
                 expanded,
-                row.detail(),
-                row.full(),
                 &weak,
                 Some(open_skill),
+                cx,
+            )
+        }
+        TranscriptRow::ToolDetailChunk {
+            parent_tool_id,
+            chunk_ix,
+            content,
+            show_more,
+            ..
+        } => {
+            let weak = transcript.downgrade();
+            cards::render_tool_detail_chunk(
+                parent_tool_id,
+                *chunk_ix,
+                content,
+                *show_more,
+                &weak,
                 cx,
             )
         }
@@ -2571,11 +2688,12 @@ fn render_row(row: &TranscriptRow, context: &RowRenderContext<'_>, cx: &App) -> 
 }
 
 fn image_requests(transcript: &TranscriptModel, scale: f32) -> Vec<ThumbnailRequest> {
+    let rows = transcript.rows();
     transcript
-        .rows()
+        .image_user_indices()
         .iter()
-        .filter_map(|row| match row {
-            TranscriptRow::UserMessage { view, .. } => Some(view),
+        .filter_map(|&index| match rows.get(index) {
+            Some(TranscriptRow::UserMessage { view, .. }) => Some(view),
             _ => None,
         })
         .flat_map(|view| {
@@ -2586,27 +2704,53 @@ fn image_requests(transcript: &TranscriptModel, scale: f32) -> Vec<ThumbnailRequ
         .collect()
 }
 
-impl Render for AgentPanel {
+fn sample_row_entrance(
+    spec: Option<(SharedString, usize, Instant)>,
+    window: &mut Window,
+    cx: &mut App,
+) -> (f32, Pixels) {
+    let Some((entry_id, chunk_ix, start)) = spec else {
+        return (1., Pixels::ZERO);
+    };
+    let motion = cx.global::<AppTheme>().style.motion;
+    if !window.is_window_active()
+        || cx
+            .background_executor()
+            .now()
+            .saturating_duration_since(start)
+            >= motion.fast
+    {
+        return (1., Pixels::ZERO);
+    }
+    let progress =
+        gpui_kit::base::motion::Presence::new((entry_id, format!("entrance-{chunk_ix}")), true)
+            .transition(crate::motion::transition_policy(
+                crate::motion::MotionDuration::Fast,
+                crate::motion::MotionEasing::Enter,
+                crate::motion::MotionChannel::Opacity,
+                cx,
+            ))
+            .sample(window, cx)
+            .progress
+            .clamp(0., 1.);
+    (progress, motion.distance_short * (1. - progress))
+}
+
+impl Render for TranscriptViewportView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let transcript = self.transcript.clone();
         let composer = self.composer.clone();
         let thumbnails = self.thumbnails.clone();
         let handle = self.app_state.read(cx).handle().clone();
         let unread = self.transcript.read(cx).unread_while_scrolled_up();
-        let panel = cx.weak_entity();
+        let panel = self.panel.clone();
+        let running = panel.upgrade().is_some_and(|panel| {
+            let state = panel.read(cx);
+            state.opening || state.run.is_some() || state.session_running
+        });
         let theme = cx.global::<AppTheme>();
         let surface = theme.colors.surface.sunken;
-        if self.history_open {
-            return v_flex()
-                .size_full()
-                .min_h_0()
-                .min_w_0()
-                .bg(surface)
-                .child(self.history.clone())
-                .into_any_element();
-        }
         let padding = theme.style.space.panel_padding;
-        let running = self.opening || self.run.is_some() || self.session_running;
         let jump_label = if unread > 0 {
             SharedString::from(t!("agent.transcript.new_content", count = unread))
         } else {
@@ -2622,30 +2766,23 @@ impl Render for AgentPanel {
                 let handle = handle.clone();
                 let panel = panel.clone();
                 move |index, window, cx| {
-                    let (row, show_actions, actions_always) = {
+                    let (element_id, top, bottom, entrance_spec, rendered) = {
                         let model = transcript.read(cx);
-                        let rows = model.rows();
-                        let Some(row) = rows.get(index).cloned() else {
+                        let Some(row) = model.rows().get(index) else {
                             return div().into_any_element();
                         };
-                        let show_actions = match &row {
+                        let show_actions = match row {
                             TranscriptRow::UserMessage { .. } => true,
-                            TranscriptRow::AssistantChunk {
-                                entry_id: row_entry,
-                                sealed: true,
-                                ..
-                            } => !rows[index.saturating_add(1)..].iter().any(|row| {
-                                matches!(
-                                    row,
-                                    TranscriptRow::AssistantChunk { entry_id, .. }
-                                        if entry_id == row_entry
-                                )
-                            }),
-                            TranscriptRow::AssistantChunk { .. }
+                            TranscriptRow::AssistantChunk { sealed: true, .. } => {
+                                model.is_assistant_turn_tail(index)
+                            }
+                            TranscriptRow::AssistantChunk { sealed: false, .. }
                             | TranscriptRow::Welcome
                             | TranscriptRow::AssistantReferences { .. }
                             | TranscriptRow::ThinkingCard { .. }
+                            | TranscriptRow::ThinkingDetailChunk { .. }
                             | TranscriptRow::ToolCall { .. }
+                            | TranscriptRow::ToolDetailChunk { .. }
                             | TranscriptRow::BrowserTurn { .. }
                             | TranscriptRow::CommandCall { .. }
                             | TranscriptRow::Approval { .. }
@@ -2654,25 +2791,20 @@ impl Render for AgentPanel {
                             | TranscriptRow::SubAgent { .. }
                             | TranscriptRow::StatusNotice { .. } => false,
                         };
-                        let latest_assistant = rows
-                            .iter()
-                            .rposition(|row| matches!(row, TranscriptRow::AssistantChunk { .. }))
-                            == Some(index);
-                        (row, show_actions, latest_assistant)
-                    };
-                    let (opacity, offset) = row.entrance(window, cx);
-                    let (top, bottom) = row_spacing(&row, cx);
-                    div()
-                        .id(row_element_id(&row))
-                        .relative()
-                        .top(offset)
-                        .opacity(opacity)
-                        .px(padding)
-                        .pt(top)
-                        .pb(bottom)
-                        .min_w_0()
-                        .child(render_row(
-                            &row,
+                        let actions_always = model.is_last_assistant_chunk(index);
+                        let entrance_spec = match row {
+                            TranscriptRow::AssistantChunk {
+                                entry_id,
+                                chunk_ix,
+                                entered_at: Some(start),
+                                ..
+                            } => Some((entry_id.clone(), *chunk_ix, *start)),
+                            _ => None,
+                        };
+                        let element_id = row_element_id(row);
+                        let (top, bottom) = row_spacing(row, cx);
+                        let rendered = render_row(
+                            row,
                             &RowRenderContext {
                                 transcript: &transcript,
                                 composer: &composer,
@@ -2685,7 +2817,20 @@ impl Render for AgentPanel {
                                 streaming: running,
                             },
                             cx,
-                        ))
+                        );
+                        (element_id, top, bottom, entrance_spec, rendered)
+                    };
+                    let (opacity, offset) = sample_row_entrance(entrance_spec, window, cx);
+                    div()
+                        .id(element_id)
+                        .relative()
+                        .top(offset)
+                        .opacity(opacity)
+                        .px(padding)
+                        .pt(top)
+                        .pb(bottom)
+                        .min_w_0()
+                        .child(rendered)
                         .into_any_element()
                 }
             },
@@ -2706,6 +2851,44 @@ impl Render for AgentPanel {
 
         let interest_transcript = self.transcript.clone();
         let interest_cache = self.thumbnails.clone();
+        let last_image_state = self.last_image_state.clone();
+        v_flex()
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .on_children_prepainted(move |_, window, cx| {
+                let model = interest_transcript.read(cx);
+                let scale = window.scale_factor();
+                let key = (model.image_generation(), scale.to_bits());
+                if last_image_state.get() == key {
+                    return;
+                }
+                last_image_state.set(key);
+                let requests = image_requests(model, scale);
+                let cache = interest_cache.clone();
+                window.defer(cx, move |window, cx| {
+                    cache.update(cx, |cache, cx| {
+                        cache.replace_interest(requests, Vec::new(), window, cx);
+                    });
+                });
+            })
+            .child(rows)
+    }
+}
+
+impl Render for AgentPanel {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.global::<AppTheme>();
+        let surface = theme.colors.surface.sunken;
+        if self.history_open {
+            return v_flex()
+                .size_full()
+                .min_h_0()
+                .min_w_0()
+                .bg(surface)
+                .child(self.history.clone())
+                .into_any_element();
+        }
         let error = self.render_error(cx);
 
         v_flex()
@@ -2715,17 +2898,8 @@ impl Render for AgentPanel {
             .bg(surface)
             .key_context("AgentPanel")
             .on_action(cx.listener(|panel, _: &NewChat, window, cx| panel.new_chat(window, cx)))
-            .on_children_prepainted(move |_, window, cx| {
-                let requests = image_requests(interest_transcript.read(cx), window.scale_factor());
-                let cache = interest_cache.clone();
-                window.defer(cx, move |window, cx| {
-                    cache.update(cx, |cache, cx| {
-                        cache.replace_interest(requests, Vec::new(), window, cx);
-                    });
-                });
-            })
             .child(self.render_header(cx))
-            .child(rows)
+            .child(self.viewport.clone())
             .when(self.visible_approvals().next().is_some(), |view| {
                 view.child(self.render_approvals(cx))
             })
@@ -4322,9 +4496,11 @@ mod tests {
             from_automation: false,
         };
         let assistant = super::TranscriptRow::AssistantChunk {
+            pool_id: 1,
             entry_id: SharedString::from("assistant-1"),
             chunk_ix: 0,
-            text_view,
+            display: Arc::from("reply"),
+            text_view: Some(text_view),
             source: SharedString::from("reply"),
             sealed: true,
             entered_at: None,

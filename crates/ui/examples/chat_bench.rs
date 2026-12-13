@@ -1,18 +1,19 @@
 use std::cell::RefCell;
+use std::ops::Range;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use app::{AgentEvent, ToolCallView, ToolStatus};
-use gpui_kit::base::text::{TextView as StreamingTextView, TextViewMotion};
+use gpui_kit::base::text::{CodeBlock, TextView as StreamingTextView, TextViewMotion};
 use gpui_kit::base::v_flex;
 use gpui_kit::component::message_scroller::MessageScroller;
-use gpui_kit::component::text::TextView;
 use gpui_kit::component::{Sizable as _, Size};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use serde_json::json;
 use theme::{ThemePreference, ThemeRegistry};
+use ui::agent::markdown_block::render_markdown_block;
 use ui::agent::{TranscriptModel, TranscriptRow};
 use ui::design::Disclosure;
 use ui::perf::{BudgetResult, FrameTimer, WorkloadCounters};
@@ -34,6 +35,7 @@ const TOOL_OUTPUT_BYTES: usize = 60 * 1_024;
 enum Scenario {
     Stream,
     Expand,
+    Million,
 }
 
 struct BenchView {
@@ -87,14 +89,24 @@ impl BenchView {
     }
 
     fn seed_expand_scenario(&mut self, cx: &mut App) {
-        for turn in 0..EXPAND_TURNS {
+        let turns = if self.scenario == Scenario::Million {
+            200
+        } else {
+            EXPAND_TURNS
+        };
+        let turn_pad = if self.scenario == Scenario::Million {
+            "Detailed production architecture note for virtualized transcript stress verification.\n".repeat(40)
+        } else {
+            String::new()
+        };
+        for turn in 0..turns {
             self.transcript.update(cx, |model, cx| {
                 model.push_stream_event(
                     AgentEvent::Text {
                         block_id: format!("bench-turn-{turn}"),
                         delta: None,
                         content: Some(format!(
-                            "Turn {turn} reply with a short paragraph.\n\nSecond paragraph."
+                            "Turn {turn} reply with a short paragraph.\n\n{turn_pad}Second paragraph."
                         )),
                         done: true,
                     },
@@ -102,7 +114,12 @@ impl BenchView {
                 );
             });
         }
-        let thinking = "reasoning line\n".repeat(THINKING_BYTES / 15);
+        let thinking_bytes = if self.scenario == Scenario::Million {
+            120 * 1_024
+        } else {
+            THINKING_BYTES
+        };
+        let thinking = "reasoning line\n".repeat(thinking_bytes / 15);
         self.transcript.update(cx, |model, cx| {
             model.push_stream_event(
                 AgentEvent::Thinking {
@@ -114,7 +131,12 @@ impl BenchView {
                 cx,
             );
         });
-        let output = "command output line\n".repeat(TOOL_OUTPUT_BYTES / 20);
+        let tool_bytes = if self.scenario == Scenario::Million {
+            200 * 1_024
+        } else {
+            TOOL_OUTPUT_BYTES
+        };
+        let output = "command output line\n".repeat(tool_bytes / 20);
         let result = format!("exit_code: 0\nsandboxed: true\nstdout:\n{output}");
         self.transcript.update(cx, |model, cx| {
             model.push_stream_event(
@@ -175,6 +197,14 @@ impl Render for BenchView {
     }
 }
 
+fn shared_empty_highlighter()
+-> Arc<dyn Fn(&CodeBlock) -> Vec<(Range<usize>, HighlightStyle)> + Send + Sync> {
+    static HIGHLIGHTER: OnceLock<
+        Arc<dyn Fn(&CodeBlock) -> Vec<(Range<usize>, HighlightStyle)> + Send + Sync>,
+    > = OnceLock::new();
+    HIGHLIGHTER.get_or_init(|| Arc::new(|_| Vec::new())).clone()
+}
+
 fn transcript_row(
     row: &TranscriptRow,
     transcript: &Entity<TranscriptModel>,
@@ -183,43 +213,82 @@ fn transcript_row(
 ) -> AnyElement {
     match row {
         TranscriptRow::AssistantChunk {
-            text_view, sealed, ..
+            entry_id,
+            chunk_ix,
+            display,
+            text_view,
+            sealed,
+            ..
         } => {
             if *sealed {
-                TextView::new(text_view).into_any_element()
+                render_markdown_block(
+                    ElementId::named_usize(
+                        SharedString::from(format!("bench-md-{entry_id}")),
+                        *chunk_ix,
+                    ),
+                    display,
+                    false,
+                    cx,
+                )
             } else {
-                StreamingTextView::new(text_view)
-                    .code_block_highlighter(|_| Vec::new())
-                    .motion(
-                        TextViewMotion::default()
-                            .with_stream_fade(STREAM_FADE)
-                            .with_stream_fade_stagger(STREAM_FADE_STAGGER),
-                    )
-                    .into_any_element()
+                match text_view {
+                    Some(view) => StreamingTextView::new(view)
+                        .shared_code_block_highlighter(shared_empty_highlighter())
+                        .motion(
+                            TextViewMotion::default()
+                                .with_stream_fade(STREAM_FADE)
+                                .with_stream_fade_stagger(STREAM_FADE_STAGGER),
+                        )
+                        .into_any_element(),
+                    None => render_markdown_block(
+                        ElementId::named_usize(
+                            SharedString::from(format!("bench-stream-md-{entry_id}")),
+                            *chunk_ix,
+                        ),
+                        display,
+                        false,
+                        cx,
+                    ),
+                }
             }
         }
         TranscriptRow::ThinkingCard {
             entry_id,
             elapsed_seconds,
             expanded,
-            detail,
             ..
         } => {
             let summary = div().child(SharedString::from(format!(
                 "Thought for {elapsed_seconds} s"
             )));
-            let disclosure =
-                Disclosure::new(ElementId::Name(format!("bench-thinking-{entry_id}").into()))
-                    .with_size(Size::Small)
-                    .expanded(*expanded)
-                    .summary(summary);
-            v_flex()
-                .child(disclosure)
-                .when_some(detail.as_ref().filter(|_| *expanded), |column, detail| {
-                    column.child(TextView::new(detail))
-                })
+            Disclosure::new(ElementId::Name(format!("bench-thinking-{entry_id}").into()))
+                .with_size(Size::Small)
+                .expanded(*expanded)
+                .summary(summary)
                 .into_any_element()
         }
+        TranscriptRow::ThinkingDetailChunk {
+            parent_entry_id,
+            chunk_ix,
+            content,
+            ..
+        } => render_markdown_block(
+            ElementId::Name(format!("bench-thinking-md-{parent_entry_id}-{chunk_ix}").into()),
+            content,
+            true,
+            cx,
+        ),
+        TranscriptRow::ToolDetailChunk {
+            parent_tool_id,
+            chunk_ix,
+            content,
+            ..
+        } => render_markdown_block(
+            ElementId::Name(format!("bench-tool-md-{parent_tool_id}-{chunk_ix}").into()),
+            content,
+            false,
+            cx,
+        ),
         TranscriptRow::ToolCall { row, .. } => {
             let call = row.call();
             let expanded = transcript.read(cx).tool_expanded(&call.id);
@@ -228,17 +297,10 @@ fn transcript_row(
                 call.name,
                 if expanded { "open" } else { "closed" }
             )));
-            let disclosure =
-                Disclosure::new(ElementId::Name(format!("bench-tool-{}", call.id).into()))
-                    .with_size(Size::Small)
-                    .expanded(expanded)
-                    .summary(summary);
-            v_flex()
-                .child(disclosure)
-                .when_some(
-                    expanded.then(|| row.detail()).flatten(),
-                    |column, detail| column.child(TextView::new(detail)),
-                )
+            Disclosure::new(ElementId::Name(format!("bench-tool-{}", call.id).into()))
+                .with_size(Size::Small)
+                .expanded(expanded)
+                .summary(summary)
                 .into_any_element()
         }
         TranscriptRow::Welcome
@@ -476,6 +538,7 @@ fn main() {
             "--scenario" => {
                 scenario = match arguments.next().as_deref() {
                     Some("expand") => Scenario::Expand,
+                    Some("million") => Scenario::Million,
                     _ => Scenario::Stream,
                 };
             }

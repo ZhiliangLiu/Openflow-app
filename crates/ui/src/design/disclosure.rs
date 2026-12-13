@@ -109,6 +109,57 @@ impl Disableable for Disclosure {
 
 impl RenderOnce for Disclosure {
     fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        if self.children.is_empty() {
+            let theme = cx.global::<AppTheme>();
+            let size = self.size.unwrap_or(theme.style.default_size);
+            let metrics = theme.style.size_metrics(size);
+            let icon_size = scaled(metrics.icon, cx);
+            let gap = scaled(metrics.gap, cx);
+            let focus_shadow =
+                theme.focus_ring(FocusRingPlacement::Inset, theme.colors.surface.raised);
+            let expanded = self.expanded;
+            let disabled = self.disabled;
+            let bordered = self.bordered;
+            let (_, chevron_target) = expansion_targets(expanded);
+            let summary = self.summary.take();
+            let on_change = self.on_change.clone();
+            let summary_button = Button::new(self.id.clone())
+                .ghost()
+                .with_size(size)
+                .disabled(disabled)
+                .focus_ring(false)
+                .aria_expanded(expanded)
+                .w_full()
+                .justify_start()
+                .when(!bordered, |button| button.px_0())
+                .when(!disabled, |button| {
+                    button.focus_visible(move |style| style.shadow(focus_shadow))
+                })
+                .when_some(on_change, |button, handler| {
+                    button.on_click(move |_, window, cx| handler(&!expanded, window, cx))
+                })
+                .child(
+                    h_flex()
+                        .w_full()
+                        .min_w_0()
+                        .items_center()
+                        .gap(gap)
+                        .child(
+                            Icon::new(KitIcon::ChevronRight)
+                                .with_size(Size::Size(icon_size))
+                                .rotate(radians(chevron_target)),
+                        )
+                        .when_some(summary, |row, summary| row.child(summary)),
+                );
+            let mut root = v_flex().w_full().min_w_0();
+            if bordered {
+                root = root
+                    .rounded(theme.style.radius.md)
+                    .border_1()
+                    .border_color(theme.colors.border.subtle);
+            }
+            return root.child(summary_button);
+        }
         let state = window.use_keyed_state(
             ElementId::NamedChild(Arc::new(self.id.clone()), "disclosure-state".into()),
             cx,

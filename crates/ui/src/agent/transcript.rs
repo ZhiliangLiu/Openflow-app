@@ -13,7 +13,13 @@ use gpui_kit::*;
 use project_model::{SemanticSnapshot, scan_references};
 use theme::AppTheme;
 
+use crate::agent::markdown_block::parse_markdown_blocks_cached;
 use crate::agent::tool_details::{self, ToolPresentation};
+use crate::agent::virtual_index::{
+    BlockMetrics, DETAIL_CHUNK_BYTES, DETAIL_CHUNK_MAX_LINES, ESTIMATED_ROW_HEIGHT_PX,
+    HeightFenwickTree, MAX_RESIDENT_TEXT_VIEWS, PooledRowKey, STREAM_SEAL_BYTES, TextViewSlotPool,
+    TranscriptIndex, VIEWPORT_OVERSCAN_AFTER, VIEWPORT_OVERSCAN_BEFORE, split_detail_chunks,
+};
 use crate::design::mention_picker::reference_display_name;
 use crate::design::reference_addresses;
 use crate::motion::{self, MotionChannel, MotionDuration, MotionEasing};
@@ -23,8 +29,15 @@ pub const MARKDOWN_CHUNK_BYTES: usize = 8_192;
 
 const STREAM_FLUSH_INTERVAL: Duration = Duration::from_millis(16);
 const THINKING_TICK: Duration = Duration::from_secs(1);
-const INITIAL_SCREEN_ROWS: usize = 24;
+const DEFAULT_ESTIMATE_WIDTH_PX: f32 = 640.0;
+const DEFAULT_LINE_HEIGHT_PX: f32 = 21.0;
+const DEFAULT_ROW_PADDING_PX: f32 = 20.0;
 pub(crate) const LIVE_ENTRY_ID: &str = "live";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TranscriptEvent {
+    HeaderChanged,
+}
 
 #[derive(Clone)]
 pub enum TranscriptRow {
@@ -36,9 +49,11 @@ pub enum TranscriptRow {
         from_automation: bool,
     },
     AssistantChunk {
+        pool_id: u64,
         entry_id: SharedString,
         chunk_ix: usize,
-        text_view: Entity<TextViewState>,
+        display: Arc<str>,
+        text_view: Option<Entity<TextViewState>>,
         source: SharedString,
         sealed: bool,
         entered_at: Option<Instant>,
@@ -56,11 +71,26 @@ pub enum TranscriptRow {
         full_text: Arc<str>,
         truncated: bool,
         full: bool,
-        detail: Option<Entity<TextViewState>>,
+    },
+    ThinkingDetailChunk {
+        pool_id: u64,
+        parent_entry_id: SharedString,
+        chunk_ix: usize,
+        content: Arc<str>,
+        text_view: Option<Entity<TextViewState>>,
+        show_more: bool,
     },
     ToolCall {
         entry_id: SharedString,
         row: ToolRow,
+    },
+    ToolDetailChunk {
+        pool_id: u64,
+        parent_tool_id: SharedString,
+        chunk_ix: usize,
+        content: Arc<str>,
+        text_view: Option<Entity<TextViewState>>,
+        show_more: bool,
     },
     BrowserTurn {
         turn_id: SharedString,
@@ -97,7 +127,6 @@ pub enum TranscriptRow {
 pub struct ToolRow {
     call: Arc<app::ToolCallView>,
     presentation: Arc<ToolPresentation>,
-    detail: Option<Entity<TextViewState>>,
     full: bool,
 }
 
@@ -108,10 +137,6 @@ impl ToolRow {
 
     pub(crate) fn presentation(&self) -> &ToolPresentation {
         &self.presentation
-    }
-
-    pub fn detail(&self) -> Option<&Entity<TextViewState>> {
-        self.detail.as_ref()
     }
 
     pub fn full(&self) -> bool {
@@ -156,6 +181,93 @@ impl TranscriptRow {
     fn clear_entrance(&mut self) {
         if let Self::AssistantChunk { entered_at, .. } = self {
             *entered_at = None;
+        }
+    }
+
+    fn pooled_key(&self) -> Option<PooledRowKey> {
+        match self {
+            Self::AssistantChunk {
+                pool_id,
+                sealed: true,
+                ..
+            } => Some(PooledRowKey::AssistantChunk(*pool_id)),
+            Self::ThinkingDetailChunk { pool_id, .. } => {
+                Some(PooledRowKey::ThinkingDetail(*pool_id))
+            }
+            Self::ToolDetailChunk { pool_id, .. } => Some(PooledRowKey::ToolDetail(*pool_id)),
+            Self::AssistantChunk { sealed: false, .. }
+            | Self::Welcome
+            | Self::UserMessage { .. }
+            | Self::AssistantReferences { .. }
+            | Self::ThinkingCard { .. }
+            | Self::ToolCall { .. }
+            | Self::BrowserTurn { .. }
+            | Self::CommandCall { .. }
+            | Self::Approval { .. }
+            | Self::Question { .. }
+            | Self::PlanChecklist { .. }
+            | Self::SubAgent { .. }
+            | Self::StatusNotice { .. } => None,
+        }
+    }
+
+    fn estimated_height_px(&self) -> f32 {
+        match self {
+            Self::Welcome => 220.0,
+            Self::UserMessage { view, .. } => {
+                BlockMetrics::estimate_markdown(
+                    &view.content,
+                    DEFAULT_ESTIMATE_WIDTH_PX,
+                    DEFAULT_LINE_HEIGHT_PX,
+                    DEFAULT_ROW_PADDING_PX + 24.0,
+                    false,
+                )
+                .height_px
+            }
+            Self::AssistantChunk { display, .. } => {
+                BlockMetrics::estimate_markdown(
+                    display,
+                    DEFAULT_ESTIMATE_WIDTH_PX,
+                    DEFAULT_LINE_HEIGHT_PX,
+                    DEFAULT_ROW_PADDING_PX,
+                    false,
+                )
+                .height_px
+            }
+            Self::ThinkingDetailChunk { content, .. } => {
+                BlockMetrics::estimate_markdown(
+                    content,
+                    DEFAULT_ESTIMATE_WIDTH_PX,
+                    DEFAULT_LINE_HEIGHT_PX,
+                    12.0,
+                    false,
+                )
+                .height_px
+            }
+            Self::ToolDetailChunk { content, .. } => {
+                BlockMetrics::estimate_markdown(
+                    content,
+                    DEFAULT_ESTIMATE_WIDTH_PX,
+                    DEFAULT_LINE_HEIGHT_PX,
+                    12.0,
+                    true,
+                )
+                .height_px
+            }
+            Self::ThinkingCard { .. }
+            | Self::ToolCall { .. }
+            | Self::BrowserTurn { .. }
+            | Self::Approval { .. }
+            | Self::Question { .. }
+            | Self::SubAgent { .. }
+            | Self::StatusNotice { .. } => BlockMetrics::fixed(36.0).height_px,
+            Self::AssistantReferences { .. } => BlockMetrics::fixed(48.0).height_px,
+            Self::CommandCall { tail_lines, .. } => {
+                BlockMetrics::fixed(44.0 + (tail_lines.len() as f32) * 18.0).height_px
+            }
+            Self::PlanChecklist { checklist } => {
+                BlockMetrics::fixed(44.0 + (checklist.items.len() as f32) * 24.0).height_px
+            }
         }
     }
 }
@@ -558,7 +670,7 @@ fn build_prepared_row(
     row: PreparedRow,
     snapshot: Option<&SemanticSnapshot>,
     skills: &[app::SkillEntry],
-    cx: &mut Context<TranscriptModel>,
+    next_pool_id: &mut u64,
 ) -> TranscriptRow {
     match row.content {
         PreparedContent::User {
@@ -571,12 +683,15 @@ fn build_prepared_row(
             from_automation,
         },
         PreparedContent::Text(text) => {
-            let display = readable_references_markdown(&text, snapshot);
-            let text_view = cx.new(|cx| TextViewState::markdown(&display, cx));
+            let display = Arc::<str>::from(readable_references_markdown(&text, snapshot));
+            let pool_id = *next_pool_id;
+            *next_pool_id = next_pool_id.wrapping_add(1);
             TranscriptRow::AssistantChunk {
+                pool_id,
                 entry_id: row.entry_id,
                 chunk_ix: row.chunk_ix,
-                text_view,
+                display,
+                text_view: None,
                 source: SharedString::from(text),
                 sealed: true,
                 entered_at: None,
@@ -593,7 +708,6 @@ fn build_prepared_row(
                 full_text: Arc::from(content),
                 truncated,
                 full: false,
-                detail: None,
             }
         }
         PreparedContent::Tool(call) => {
@@ -603,7 +717,6 @@ fn build_prepared_row(
                 row: ToolRow {
                     call: Arc::new(call),
                     presentation: Arc::new(presentation),
-                    detail: None,
                     full: false,
                 },
             }
@@ -621,6 +734,12 @@ fn build_prepared_row(
 pub struct TranscriptModel {
     counters: Arc<WorkloadCounters>,
     rows: Vec<TranscriptRow>,
+    index: TranscriptIndex,
+    height_tree: HeightFenwickTree,
+    text_pool: TextViewSlotPool,
+    pool_row_map: HashMap<PooledRowKey, usize>,
+    next_pool_id: u64,
+    image_generation: u64,
     expanded_tools: HashSet<SharedString>,
     scroller: Entity<MessageScrollerState>,
     session_name: Option<SharedString>,
@@ -631,6 +750,7 @@ pub struct TranscriptModel {
     text_entered: bool,
     active_text: String,
     active_display: String,
+    active_has_references: bool,
     text_stream: TextStream,
     pending_text: String,
     flush_gate: FlushGate,
@@ -640,25 +760,41 @@ pub struct TranscriptModel {
     thinking_stream: TextStream,
     pending_thinking: String,
     thinking_ticker: u64,
-    deferred_rows: Vec<PreparedRow>,
     skills: Vec<app::SkillEntry>,
     semantic_snapshot: Option<Arc<app::SemanticSnapshot>>,
     reply_diagnostics: HashMap<SharedString, Vec<app::SemanticAgentDiagnostic>>,
     _scroller_subscription: Subscription,
 }
 
+impl EventEmitter<TranscriptEvent> for TranscriptModel {}
+
 impl TranscriptModel {
     pub fn new(counters: Arc<WorkloadCounters>, cx: &mut Context<Self>) -> Self {
-        let scroller = cx.new(|cx| MessageScrollerState::new(0, cx));
+        let scroller = cx.new(|cx| {
+            MessageScrollerState::new(0, cx).with_uniform_item_height(px(ESTIMATED_ROW_HEIGHT_PX))
+        });
         let subscription = cx.observe(&scroller, |this, scroller, cx| {
+            let mut changed = false;
             if this.unread > 0 && !scroller.read(cx).is_scrolled_up() {
                 this.unread = 0;
+                changed = true;
+            }
+            if this.sync_viewport_window(cx) {
+                changed = true;
+            }
+            if changed {
                 cx.notify();
             }
         });
-        Self {
+        let mut model = Self {
             counters,
             rows: vec![TranscriptRow::Welcome],
+            index: TranscriptIndex::default(),
+            height_tree: HeightFenwickTree::new(),
+            text_pool: TextViewSlotPool::new(MAX_RESIDENT_TEXT_VIEWS),
+            pool_row_map: HashMap::new(),
+            next_pool_id: 1,
+            image_generation: 0,
             expanded_tools: HashSet::new(),
             scroller,
             session_name: None,
@@ -669,6 +805,7 @@ impl TranscriptModel {
             text_entered: false,
             active_text: String::new(),
             active_display: String::new(),
+            active_has_references: false,
             text_stream: TextStream::default(),
             pending_text: String::new(),
             flush_gate: FlushGate::default(),
@@ -678,12 +815,205 @@ impl TranscriptModel {
             thinking_stream: TextStream::default(),
             pending_thinking: String::new(),
             thinking_ticker: 0,
-            deferred_rows: Vec::new(),
             skills: Vec::new(),
             semantic_snapshot: None,
             reply_diagnostics: HashMap::new(),
             _scroller_subscription: subscription,
+        };
+        model.rebuild_indices();
+        model
+    }
+
+    fn alloc_pool_id(&mut self) -> u64 {
+        let id = self.next_pool_id;
+        self.next_pool_id = self.next_pool_id.wrapping_add(1);
+        id
+    }
+
+    fn set_session_name(&mut self, name: Option<SharedString>, cx: &mut Context<Self>) {
+        if self.session_name != name {
+            self.session_name = name;
+            cx.emit(TranscriptEvent::HeaderChanged);
         }
+    }
+
+    fn rebuild_indices(&mut self) {
+        self.index.clear();
+        self.pool_row_map.clear();
+        let mut heights = Vec::with_capacity(self.rows.len());
+        for (index, row) in self.rows.iter().enumerate() {
+            heights.push(row.estimated_height_px());
+            if let Some(key) = row.pooled_key() {
+                self.pool_row_map.insert(key, index);
+            }
+            match row {
+                TranscriptRow::UserMessage { view, .. } => {
+                    self.index
+                        .user_index
+                        .insert(SharedString::from(view.id.clone()), index);
+                    if !view.attachments.is_empty() || !view.mentions.is_empty() {
+                        self.index.image_user_indices.push(index);
+                    }
+                }
+                TranscriptRow::AssistantChunk { entry_id, .. } => {
+                    self.index
+                        .assistant_turn_tail
+                        .insert(entry_id.clone(), index);
+                    self.index.last_assistant_chunk = Some(index);
+                }
+                TranscriptRow::ThinkingCard { entry_id, .. } => {
+                    self.index.thinking_index.insert(entry_id.clone(), index);
+                }
+                TranscriptRow::ThinkingDetailChunk {
+                    parent_entry_id, ..
+                } => {
+                    let count = self
+                        .index
+                        .thinking_detail_counts
+                        .entry(parent_entry_id.clone())
+                        .or_insert(0);
+                    *count = count.saturating_add(1);
+                }
+                TranscriptRow::ToolCall { row, .. } => {
+                    self.index
+                        .tool_index
+                        .insert(SharedString::from(row.call.id.clone()), index);
+                }
+                TranscriptRow::ToolDetailChunk { parent_tool_id, .. } => {
+                    let count = self
+                        .index
+                        .tool_detail_counts
+                        .entry(parent_tool_id.clone())
+                        .or_insert(0);
+                    *count = count.saturating_add(1);
+                }
+                TranscriptRow::Welcome
+                | TranscriptRow::AssistantReferences { .. }
+                | TranscriptRow::BrowserTurn { .. }
+                | TranscriptRow::CommandCall { .. }
+                | TranscriptRow::Approval { .. }
+                | TranscriptRow::Question { .. }
+                | TranscriptRow::PlanChecklist { .. }
+                | TranscriptRow::SubAgent { .. }
+                | TranscriptRow::StatusNotice { .. } => {}
+            }
+        }
+        self.height_tree.rebuild_from(&heights);
+    }
+
+    fn viewport_window_range(&self, cx: &App) -> Range<usize> {
+        let len = self.rows.len();
+        if len == 0 {
+            return 0..0;
+        }
+        let scroller = self.scroller.read(cx);
+        let anchor = if scroller.is_following_tail() {
+            len.saturating_sub(1)
+        } else {
+            scroller
+                .logical_scroll_top()
+                .item_ix
+                .min(len.saturating_sub(1))
+        };
+        let start = anchor.saturating_sub(VIEWPORT_OVERSCAN_BEFORE);
+        let end = anchor.saturating_add(VIEWPORT_OVERSCAN_AFTER).min(len);
+        start..end
+    }
+
+    pub fn sync_viewport_window(&mut self, cx: &mut Context<Self>) -> bool {
+        let window = self.viewport_window_range(cx);
+        if window.is_empty() {
+            return false;
+        }
+        for index in window {
+            let Some(row) = self.rows.get(index) else {
+                continue;
+            };
+            match row {
+                TranscriptRow::AssistantChunk {
+                    display,
+                    sealed: true,
+                    ..
+                } => {
+                    let parsed = parse_markdown_blocks_cached(display);
+                    std::hint::black_box(parsed.len());
+                }
+                TranscriptRow::ThinkingDetailChunk { content, .. }
+                | TranscriptRow::ToolDetailChunk { content, .. } => {
+                    let parsed = parse_markdown_blocks_cached(content);
+                    std::hint::black_box(parsed.len());
+                }
+                TranscriptRow::AssistantChunk { sealed: false, .. }
+                | TranscriptRow::Welcome
+                | TranscriptRow::UserMessage { .. }
+                | TranscriptRow::AssistantReferences { .. }
+                | TranscriptRow::ThinkingCard { .. }
+                | TranscriptRow::ToolCall { .. }
+                | TranscriptRow::BrowserTurn { .. }
+                | TranscriptRow::CommandCall { .. }
+                | TranscriptRow::Approval { .. }
+                | TranscriptRow::Question { .. }
+                | TranscriptRow::PlanChecklist { .. }
+                | TranscriptRow::SubAgent { .. }
+                | TranscriptRow::StatusNotice { .. } => {}
+            }
+        }
+        false
+    }
+
+    pub fn is_assistant_turn_tail(&self, index: usize) -> bool {
+        let Some(TranscriptRow::AssistantChunk {
+            entry_id,
+            sealed: true,
+            ..
+        }) = self.rows.get(index)
+        else {
+            return false;
+        };
+        self.index.assistant_turn_tail.get(entry_id) == Some(&index)
+    }
+
+    pub fn is_last_assistant_chunk(&self, index: usize) -> bool {
+        self.index.last_assistant_chunk == Some(index)
+    }
+
+    pub fn image_user_indices(&self) -> &[usize] {
+        &self.index.image_user_indices
+    }
+
+    pub fn image_generation(&self) -> u64 {
+        self.image_generation
+    }
+
+    pub fn resident_text_view_count(&self) -> usize {
+        self.rows
+            .iter()
+            .filter(|row| match row {
+                TranscriptRow::AssistantChunk { text_view, .. }
+                | TranscriptRow::ThinkingDetailChunk { text_view, .. }
+                | TranscriptRow::ToolDetailChunk { text_view, .. } => text_view.is_some(),
+                TranscriptRow::Welcome
+                | TranscriptRow::UserMessage { .. }
+                | TranscriptRow::AssistantReferences { .. }
+                | TranscriptRow::ThinkingCard { .. }
+                | TranscriptRow::ToolCall { .. }
+                | TranscriptRow::BrowserTurn { .. }
+                | TranscriptRow::CommandCall { .. }
+                | TranscriptRow::Approval { .. }
+                | TranscriptRow::Question { .. }
+                | TranscriptRow::PlanChecklist { .. }
+                | TranscriptRow::SubAgent { .. }
+                | TranscriptRow::StatusNotice { .. } => false,
+            })
+            .count()
+    }
+
+    pub fn total_text_view_slots(&self) -> usize {
+        self.text_pool.total_slots()
+    }
+
+    pub fn estimated_total_height(&self) -> f64 {
+        self.height_tree.total_height()
     }
 
     pub fn set_semantic_snapshot(
@@ -757,45 +1087,123 @@ impl TranscriptModel {
         self.expanded_tools.contains(tool_id)
     }
 
+    fn splice_detail_rows(
+        &mut self,
+        header_index: usize,
+        old_count: usize,
+        new_rows: Vec<TranscriptRow>,
+        cx: &mut Context<Self>,
+    ) {
+        let start = header_index.saturating_add(1);
+        let end = start.saturating_add(old_count).min(self.rows.len());
+        for row in self.rows.get(start..end).unwrap_or(&[]) {
+            if let Some(key) = row.pooled_key() {
+                self.text_pool.release(key);
+            }
+        }
+        let new_count = new_rows.len();
+        self.rows.splice(start..end, new_rows);
+        if let Some(active) = self.active_text_row {
+            if active >= end {
+                self.active_text_row = Some(active - (end - start) + new_count);
+            }
+        }
+        if let Some(active) = self.active_thinking_row {
+            if active >= end {
+                self.active_thinking_row = Some(active - (end - start) + new_count);
+            }
+        }
+        self.rebuild_indices();
+        self.scroller.update(cx, |scroller, cx| {
+            scroller.splice(start..end, new_count, cx);
+            scroller.remeasure_items(header_index..header_index + 1, cx);
+        });
+        self.sync_viewport_window(cx);
+    }
+
+    fn build_thinking_detail_rows(
+        &mut self,
+        parent_entry_id: &SharedString,
+        source: &str,
+        show_more_on_last: bool,
+    ) -> Vec<TranscriptRow> {
+        let chunks = split_detail_chunks(source, DETAIL_CHUNK_BYTES, DETAIL_CHUNK_MAX_LINES);
+        let last_index = chunks.len().saturating_sub(1);
+        let mut rows = Vec::with_capacity(chunks.len());
+        for (chunk_ix, content) in chunks.into_iter().enumerate() {
+            let pool_id = self.alloc_pool_id();
+            rows.push(TranscriptRow::ThinkingDetailChunk {
+                pool_id,
+                parent_entry_id: parent_entry_id.clone(),
+                chunk_ix,
+                content,
+                text_view: None,
+                show_more: show_more_on_last && chunk_ix == last_index,
+            });
+        }
+        rows
+    }
+
+    fn build_tool_detail_rows(
+        &mut self,
+        parent_tool_id: &SharedString,
+        source: &str,
+        show_more_on_last: bool,
+    ) -> Vec<TranscriptRow> {
+        let chunks = split_detail_chunks(source, DETAIL_CHUNK_BYTES, DETAIL_CHUNK_MAX_LINES);
+        let last_index = chunks.len().saturating_sub(1);
+        let mut rows = Vec::with_capacity(chunks.len());
+        for (chunk_ix, content) in chunks.into_iter().enumerate() {
+            let pool_id = self.alloc_pool_id();
+            rows.push(TranscriptRow::ToolDetailChunk {
+                pool_id,
+                parent_tool_id: parent_tool_id.clone(),
+                chunk_ix,
+                content,
+                text_view: None,
+                show_more: show_more_on_last && chunk_ix == last_index,
+            });
+        }
+        rows
+    }
+
     pub fn toggle_tool(&mut self, tool_id: &str, cx: &mut Context<Self>) {
         let tool_id = SharedString::from(tool_id);
-        let row_index = self.rows.iter().position(|row| {
-            matches!(row, TranscriptRow::ToolCall { row, .. } if row.call.id.as_str() == tool_id.as_ref())
-        });
+        let row_index = self.index.tool_index.get(&tool_id).copied();
         let expanding = if self.expanded_tools.remove(&tool_id) {
             false
         } else {
             self.expanded_tools.insert(tool_id.clone());
             true
         };
+        let Some(index) = row_index else {
+            cx.notify();
+            return;
+        };
+        let old_count = self
+            .index
+            .tool_detail_counts
+            .get(&tool_id)
+            .copied()
+            .unwrap_or(0);
         if expanding {
-            let mut markdown = None;
-            for row in self.rows.iter_mut() {
-                if let TranscriptRow::ToolCall { row: tool_row, .. } = row
-                    && tool_row.call.id.as_str() == tool_id.as_ref()
-                {
-                    if tool_row.detail.is_none() && tool_row.presentation.skills.is_empty() {
-                        markdown = Some(tool_row.presentation.body_markdown(tool_row.full));
-                    }
-                    break;
+            let body_spec = match self.rows.get(index) {
+                Some(TranscriptRow::ToolCall { row, .. }) if row.presentation.skills.is_empty() => {
+                    let markdown = row.presentation.body_markdown(row.full);
+                    let show_more = row.presentation.truncated() && !row.full;
+                    Some((markdown, show_more))
                 }
-            }
-            if let Some(markdown) = markdown {
-                let detail = cx.new(|cx| TextViewState::markdown(&markdown, cx));
-                for row in self.rows.iter_mut() {
-                    if let TranscriptRow::ToolCall { row: tool_row, .. } = row
-                        && tool_row.call.id.as_str() == tool_id.as_ref()
-                    {
-                        tool_row.detail = Some(detail);
-                        break;
-                    }
+                _ => None,
+            };
+            let new_rows = match body_spec {
+                Some((markdown, show_more)) if !markdown.is_empty() => {
+                    self.build_tool_detail_rows(&tool_id, &markdown, show_more)
                 }
-            }
-        }
-        if let Some(index) = row_index {
-            self.scroller.update(cx, |scroller, cx| {
-                scroller.remeasure_items(index..index + 1, cx);
-            });
+                _ => Vec::new(),
+            };
+            self.splice_detail_rows(index, old_count, new_rows, cx);
+        } else {
+            self.splice_detail_rows(index, old_count, Vec::new(), cx);
         }
         cx.notify();
     }
@@ -808,11 +1216,10 @@ impl TranscriptModel {
     ) {
         self.load_generation = self.load_generation.saturating_add(1);
         let generation = self.load_generation;
-        self.deferred_rows.clear();
         self.expanded_tools.clear();
         self.reply_diagnostics.clear();
         self.reset_streaming_state();
-        self.session_name = Some(SharedString::from("雨夜推门分镜"));
+        self.set_session_name(Some(SharedString::from("雨夜推门分镜")), cx);
         let view = UserMessageView {
             id: "snapshot-user-1".to_owned(),
             queue_id: None,
@@ -847,15 +1254,17 @@ impl TranscriptModel {
         let zh = rust_i18n::locale().starts_with("zh");
         self.load_generation = self.load_generation.saturating_add(1);
         let generation = self.load_generation;
-        self.deferred_rows.clear();
         self.expanded_tools.clear();
         self.reply_diagnostics.clear();
         self.reset_streaming_state();
-        self.session_name = Some(SharedString::from(if zh {
-            "雨夜分镜与工具调用"
-        } else {
-            "Rainy Night Storyboard & Tools"
-        }));
+        self.set_session_name(
+            Some(SharedString::from(if zh {
+                "雨夜分镜与工具调用"
+            } else {
+                "Rainy Night Storyboard & Tools"
+            })),
+            cx,
+        );
         let user_text = if zh {
             "检查 @{linxiao} 和 @{inn} 的设定，更新 `nodes/shot.xml` 并验证镜头连贯性。"
         } else {
@@ -995,6 +1404,7 @@ impl TranscriptModel {
             .insert(insert_at + 1, TranscriptRow::PlanChecklist { checklist });
         self.rows
             .insert(insert_at + 2, TranscriptRow::SubAgent { view: sub_agent });
+        self.rebuild_indices();
         let count = self.rows.len();
         self.scroller.update(cx, |scroller, cx| {
             scroller.reset(count, cx);
@@ -1006,6 +1416,7 @@ impl TranscriptModel {
                 scroller.scroll_to_end(cx);
             }
         });
+        self.sync_viewport_window(cx);
         cx.notify();
     }
 
@@ -1013,15 +1424,17 @@ impl TranscriptModel {
         let zh = rust_i18n::locale().starts_with("zh");
         self.load_generation = self.load_generation.saturating_add(1);
         let generation = self.load_generation;
-        self.deferred_rows.clear();
         self.expanded_tools.clear();
         self.reply_diagnostics.clear();
         self.reset_streaming_state();
-        self.session_name = Some(SharedString::from(if zh {
-            "审批与交互确认"
-        } else {
-            "Approvals & Confirmation"
-        }));
+        self.set_session_name(
+            Some(SharedString::from(if zh {
+                "审批与交互确认"
+            } else {
+                "Approvals & Confirmation"
+            })),
+            cx,
+        );
         let user_text = if zh {
             "把 @{linxiao} 的雨夜分镜改动写回 `nodes/shot.xml` 和 `docs/script.md`，并运行导出校验脚本。"
         } else {
@@ -1068,23 +1481,24 @@ impl TranscriptModel {
         self.rows.push(TranscriptRow::Question {
             id: app::QuestionId::from_host("snapshot-question-1"),
         });
+        self.rebuild_indices();
         let count = self.rows.len();
         self.scroller.update(cx, |scroller, cx| {
             scroller.reset(count, cx);
             scroller.scroll_to_end(cx);
         });
+        self.sync_viewport_window(cx);
         cx.notify();
     }
 
     pub fn load_snapshot(&mut self, snapshot: SessionSnapshot, cx: &mut Context<Self>) -> Task<()> {
         self.load_generation = self.load_generation.saturating_add(1);
         let generation = self.load_generation;
-        self.deferred_rows.clear();
         self.expanded_tools.clear();
         self.reply_diagnostics.clear();
         self.clear_entrances(cx);
         self.reset_streaming_state();
-        self.session_name = snapshot.name.map(SharedString::from);
+        self.set_session_name(snapshot.name.map(SharedString::from), cx);
         let messages = snapshot.messages;
         logging::debug!(
             total_chars = snapshot.stats.total,
@@ -1116,6 +1530,7 @@ impl TranscriptModel {
         self.text_entered = false;
         self.active_text.clear();
         self.active_display.clear();
+        self.active_has_references = false;
         self.text_stream.reset();
         self.pending_text.clear();
         self.flush_gate.take();
@@ -1137,68 +1552,29 @@ impl TranscriptModel {
             return;
         }
         self.rows.clear();
-        let mut prepared = prepared;
-        let start = prepared.len().saturating_sub(INITIAL_SCREEN_ROWS);
-        let tail = prepared.split_off(start);
+        self.text_pool.clear_bindings();
         let snapshot = self.semantic_snapshot.clone();
-        let tail_rows = tail
+        let snapshot_core = snapshot.as_deref().map(|snapshot| snapshot.core());
+        let skills = &self.skills;
+        let mut next_pool_id = self.next_pool_id;
+        let built = prepared
             .into_iter()
-            .map(|row| {
-                build_prepared_row(
-                    row,
-                    snapshot.as_deref().map(|snapshot| snapshot.core()),
-                    &self.skills,
-                    cx,
-                )
-            })
+            .map(|row| build_prepared_row(row, snapshot_core, skills, &mut next_pool_id))
             .collect::<Vec<_>>();
-        self.rows.extend(tail_rows);
+        self.next_pool_id = next_pool_id;
+        self.rows.extend(built);
         if self.rows.is_empty() {
             self.rows.push(TranscriptRow::Welcome);
         }
+        self.image_generation = self.image_generation.wrapping_add(1);
+        self.rebuild_indices();
         let count = self.rows.len();
         self.unread = 0;
         self.scroller.update(cx, |scroller, cx| {
             scroller.reset(count, cx);
             scroller.scroll_to_end(cx);
         });
-        self.deferred_rows = prepared;
-        if self.deferred_rows.is_empty() {
-            cx.notify();
-        } else {
-            let this = cx.weak_entity();
-            cx.defer(move |cx| {
-                if let Err(error) = this.update(cx, |model, cx| model.splice_deferred_rows(cx)) {
-                    logging::warn!(reason = ?error, "transcript released before deferred rows");
-                }
-            });
-        }
-    }
-
-    fn splice_deferred_rows(&mut self, cx: &mut Context<Self>) {
-        let deferred = std::mem::take(&mut self.deferred_rows);
-        if deferred.is_empty() {
-            return;
-        }
-        let count = deferred.len();
-        let snapshot = self.semantic_snapshot.clone();
-        let built = deferred
-            .into_iter()
-            .map(|row| {
-                build_prepared_row(
-                    row,
-                    snapshot.as_deref().map(|snapshot| snapshot.core()),
-                    &self.skills,
-                    cx,
-                )
-            })
-            .collect::<Vec<_>>();
-        self.rows.splice(0..0, built);
-        self.active_text_row = self.active_text_row.map(|index| index + count);
-        self.active_thinking_row = self.active_thinking_row.map(|index| index + count);
-        self.scroller.update(cx, |scroller, cx| {
-            scroller.splice(0..0, count, cx);
-        });
+        self.sync_viewport_window(cx);
         cx.notify();
     }
 
@@ -1293,15 +1669,12 @@ impl TranscriptModel {
         self.flush_frame(cx);
         self.seal_active_text(cx);
         self.finish_thinking(cx);
-        if self.rows.iter().any(|row| {
-            matches!(
-                row,
-                TranscriptRow::UserMessage { view: existing, .. } if existing.id == view.id
-            )
-        }) {
+        let user_key = SharedString::from(view.id.clone());
+        if self.index.user_index.contains_key(&user_key) {
             return;
         }
-        let entry_id = SharedString::from(view.id.clone());
+        let has_media = !view.attachments.is_empty() || !view.mentions.is_empty();
+        let entry_id = user_key.clone();
         let from_automation = view.automation.is_some();
         self.note_new_row(cx);
         self.rows.push(TranscriptRow::UserMessage {
@@ -1311,6 +1684,11 @@ impl TranscriptModel {
             from_automation,
         });
         let index = self.rows.len().saturating_sub(1);
+        self.index.user_index.insert(user_key, index);
+        if has_media {
+            self.index.image_user_indices.push(index);
+            self.image_generation = self.image_generation.wrapping_add(1);
+        }
         self.scroller.update(cx, |scroller, cx| {
             scroller.append(1, cx);
             scroller.remeasure_items(index..index + 1, cx);
@@ -1351,6 +1729,7 @@ impl TranscriptModel {
             }
         }
         if changed {
+            self.rebuild_indices();
             cx.notify();
         }
     }
@@ -1360,9 +1739,8 @@ impl TranscriptModel {
         self.seal_active_text(cx);
         self.finish_thinking(cx);
         let call = Arc::new(call);
-        if let Some(index) = self.rows.iter().position(
-            |row| matches!(row, TranscriptRow::ToolCall { row, .. } if row.call.id == call.id),
-        ) {
+        let tool_key = SharedString::from(call.id.clone());
+        if let Some(&index) = self.index.tool_index.get(&tool_key) {
             let unchanged = matches!(
                 self.rows.get(index),
                 Some(TranscriptRow::ToolCall { row, .. }) if row.call.as_ref() == call.as_ref()
@@ -1371,17 +1749,35 @@ impl TranscriptModel {
                 return;
             }
             let presentation = Arc::new(tool_details::format_tool(&call, &self.skills));
+            let expanded = self.expanded_tools.contains(&tool_key);
+            let mut updated_body = None;
             if let Some(TranscriptRow::ToolCall { row, .. }) = self.rows.get_mut(index) {
                 row.call = call;
                 row.presentation = presentation;
-                if let Some(detail) = row.detail.as_ref() {
+                if expanded && row.presentation.skills.is_empty() {
                     let markdown = row.presentation.body_markdown(row.full);
-                    detail.update(cx, |state, cx| state.set_text(&markdown, cx));
+                    let show_more = row.presentation.truncated() && !row.full;
+                    updated_body = Some((markdown, show_more));
                 }
             }
-            self.scroller.update(cx, |scroller, cx| {
-                scroller.remeasure_items(index..index + 1, cx);
-            });
+            if let Some((markdown, show_more)) = updated_body {
+                let old_count = self
+                    .index
+                    .tool_detail_counts
+                    .get(&tool_key)
+                    .copied()
+                    .unwrap_or(0);
+                let new_rows = if markdown.is_empty() {
+                    Vec::new()
+                } else {
+                    self.build_tool_detail_rows(&tool_key, &markdown, show_more)
+                };
+                self.splice_detail_rows(index, old_count, new_rows, cx);
+            } else {
+                self.scroller.update(cx, |scroller, cx| {
+                    scroller.remeasure_items(index..index + 1, cx);
+                });
+            }
             cx.notify();
             return;
         }
@@ -1392,11 +1788,11 @@ impl TranscriptModel {
             row: ToolRow {
                 call,
                 presentation,
-                detail: None,
                 full: false,
             },
         });
         let index = self.rows.len().saturating_sub(1);
+        self.index.tool_index.insert(tool_key, index);
         self.scroller.update(cx, |scroller, cx| {
             scroller.append(1, cx);
             scroller.remeasure_items(index..index + 1, cx);
@@ -1435,14 +1831,14 @@ impl TranscriptModel {
         let pending = std::mem::take(&mut self.pending_text);
         let mut rest = pending.as_str();
         while !rest.is_empty() {
-            if self.active_text.len().saturating_add(rest.len()) <= MARKDOWN_CHUNK_BYTES {
+            if self.active_text.len().saturating_add(rest.len()) <= STREAM_SEAL_BYTES {
                 self.append_active_text(rest, cx);
                 break;
             }
             let mut combined = String::with_capacity(self.active_text.len() + rest.len());
             combined.push_str(&self.active_text);
             combined.push_str(rest);
-            let Some(offset) = markdown_seal_offset(&combined, MARKDOWN_CHUNK_BYTES) else {
+            let Some(offset) = markdown_seal_offset(&combined, STREAM_SEAL_BYTES) else {
                 self.append_active_text(rest, cx);
                 break;
             };
@@ -1477,23 +1873,34 @@ impl TranscriptModel {
         if text.is_empty() {
             return;
         }
+        if !self.active_has_references && text.contains("@{") {
+            self.active_has_references = true;
+        }
         self.active_text.push_str(text);
         let created = self.active_text_row.is_none();
         if created {
             let text_view = cx.new(|cx| TextViewState::markdown("", cx));
             let chunk_ix = self.stream_chunk_ix;
             self.stream_chunk_ix = self.stream_chunk_ix.saturating_add(1);
+            let pool_id = self.alloc_pool_id();
             self.note_new_row(cx);
             self.rows.push(TranscriptRow::AssistantChunk {
+                pool_id,
                 entry_id: SharedString::from(LIVE_ENTRY_ID),
                 chunk_ix,
-                text_view,
+                display: Arc::from(""),
+                text_view: Some(text_view),
                 source: SharedString::default(),
                 sealed: false,
                 entered_at: (!self.text_entered).then(|| cx.background_executor().now()),
             });
             self.text_entered = true;
-            self.active_text_row = Some(self.rows.len().saturating_sub(1));
+            let row_index = self.rows.len().saturating_sub(1);
+            self.active_text_row = Some(row_index);
+            self.index
+                .assistant_turn_tail
+                .insert(SharedString::from(LIVE_ENTRY_ID), row_index);
+            self.index.last_assistant_chunk = Some(row_index);
             self.scroller.update(cx, |scroller, cx| {
                 scroller.append(1, cx);
             });
@@ -1501,16 +1908,31 @@ impl TranscriptModel {
         let Some(index) = self.active_text_row else {
             return;
         };
-        let display = self.readable_active_text();
-        let display_changed = display != self.active_display;
-        if let Some(TranscriptRow::AssistantChunk { text_view, .. }) = self.rows.get(index) {
-            if display_changed {
-                text_view.update(cx, |state, cx| state.set_text(&display, cx));
-            } else {
+        if !self.active_has_references || self.semantic_snapshot.is_none() {
+            self.active_display.push_str(text);
+            if let Some(TranscriptRow::AssistantChunk {
+                text_view: Some(text_view),
+                ..
+            }) = self.rows.get(index)
+            {
                 text_view.update(cx, |state, cx| state.push_str(text, cx));
             }
+        } else {
+            let display = self.readable_active_text();
+            let display_changed = display != self.active_display;
+            if let Some(TranscriptRow::AssistantChunk {
+                text_view: Some(text_view),
+                ..
+            }) = self.rows.get(index)
+            {
+                if display_changed {
+                    text_view.update(cx, |state, cx| state.set_text(&display, cx));
+                } else {
+                    text_view.update(cx, |state, cx| state.push_str(text, cx));
+                }
+            }
+            self.active_display = display;
         }
-        self.active_display = display;
         self.counters.transcript_row_remeasured();
         self.scroller.update(cx, |scroller, cx| {
             scroller.remeasure_items(index..index + 1, cx);
@@ -1522,28 +1944,45 @@ impl TranscriptModel {
             return;
         };
         let raw = std::mem::take(&mut self.active_text);
-        let display = readable_references_markdown(
-            &raw,
-            self.semantic_snapshot
-                .as_deref()
-                .map(|snapshot| snapshot.core()),
-        );
+        let display = if !self.active_has_references || self.semantic_snapshot.is_none() {
+            raw.clone()
+        } else {
+            readable_references_markdown(
+                &raw,
+                self.semantic_snapshot
+                    .as_deref()
+                    .map(|snapshot| snapshot.core()),
+            )
+        };
         let display_changed = display != self.active_display;
+        let display_arc = Arc::<str>::from(display.as_str());
         let source = SharedString::from(raw);
+        let mut sealed_pool_id = None;
         if let Some(TranscriptRow::AssistantChunk {
+            pool_id,
+            display: row_display,
             text_view,
             sealed,
             source: row_source,
             ..
         }) = self.rows.get_mut(index)
         {
-            if display_changed {
-                text_view.update(cx, |state, cx| state.set_text(&display, cx));
+            if display_changed && let Some(view) = text_view.as_ref() {
+                view.update(cx, |state, cx| state.set_text(&display, cx));
             }
+            *row_display = display_arc;
             *sealed = true;
             *row_source = source;
+            *text_view = None;
+            sealed_pool_id = Some(*pool_id);
+        }
+        if let Some(pool_id) = sealed_pool_id {
+            self.pool_row_map
+                .insert(PooledRowKey::AssistantChunk(pool_id), index);
         }
         self.active_display.clear();
+        self.active_has_references = false;
+        self.sync_viewport_window(cx);
         self.scroller.update(cx, |scroller, cx| {
             scroller.remeasure_items(index..index + 1, cx);
         });
@@ -1561,7 +2000,7 @@ impl TranscriptModel {
             self.stream_chunk_ix = self.stream_chunk_ix.saturating_add(1);
             self.note_new_row(cx);
             self.rows.push(TranscriptRow::ThinkingCard {
-                entry_id,
+                entry_id: entry_id.clone(),
                 elapsed_seconds: 0,
                 streaming: true,
                 expanded: false,
@@ -1569,9 +2008,10 @@ impl TranscriptModel {
                 full_text: Arc::from(""),
                 truncated: false,
                 full: false,
-                detail: None,
             });
-            self.active_thinking_row = Some(self.rows.len().saturating_sub(1));
+            let row_index = self.rows.len().saturating_sub(1);
+            self.active_thinking_row = Some(row_index);
+            self.index.thinking_index.insert(entry_id, row_index);
             self.ensure_thinking_ticker(cx);
             self.scroller.update(cx, |scroller, cx| {
                 scroller.append(1, cx);
@@ -1582,10 +2022,12 @@ impl TranscriptModel {
         };
         let elapsed_seconds = self.thinking_elapsed_seconds(cx.background_executor().now());
         let over_preview = self.thinking_text.len() > tool_details::PREVIEW_MAX_BYTES;
+        let mut expanded_entry = None;
         if let Some(TranscriptRow::ThinkingCard {
+            entry_id,
             elapsed_seconds: row_elapsed,
             streaming,
-            detail,
+            expanded,
             truncated,
             ..
         }) = self.rows.get_mut(index)
@@ -1595,11 +2037,20 @@ impl TranscriptModel {
             if over_preview {
                 *truncated = true;
             }
-            if let Some(detail) = detail.as_ref()
-                && !*truncated
-            {
-                detail.update(cx, |state, cx| state.push_str(&text, cx));
+            if *expanded && !*truncated {
+                expanded_entry = Some(entry_id.clone());
             }
+        }
+        if let Some(entry_id) = expanded_entry {
+            let old_count = self
+                .index
+                .thinking_detail_counts
+                .get(&entry_id)
+                .copied()
+                .unwrap_or(0);
+            let preview = self.thinking_text.clone();
+            let new_rows = self.build_thinking_detail_rows(&entry_id, &preview, false);
+            self.splice_detail_rows(index, old_count, new_rows, cx);
         }
         self.counters.transcript_row_remeasured();
         self.scroller.update(cx, |scroller, cx| {
@@ -1671,13 +2122,15 @@ impl TranscriptModel {
         let (preview, truncated) = tool_details::markdown_preview(&text);
         let full_text = Arc::<str>::from(text.as_str());
         let preview = Arc::<str>::from(preview);
+        let mut expanded_refresh = None;
         if let Some(TranscriptRow::ThinkingCard {
+            entry_id,
             streaming,
             elapsed_seconds: row_elapsed,
+            expanded,
             preview: row_preview,
             full_text: row_text,
             truncated: row_truncated,
-            detail,
             full,
             ..
         }) = self.rows.get_mut(index)
@@ -1687,24 +2140,36 @@ impl TranscriptModel {
             *row_preview = preview;
             *row_text = full_text;
             *row_truncated = truncated;
-            if let Some(detail) = detail.as_ref() {
+            if *expanded {
                 let source = if *full {
                     row_text.clone()
                 } else {
                     row_preview.clone()
                 };
-                detail.update(cx, |state, cx| state.set_text(&source, cx));
+                expanded_refresh = Some((entry_id.clone(), source, *row_truncated && !*full));
             }
         }
-        self.scroller.update(cx, |scroller, cx| {
-            scroller.remeasure_items(index..index + 1, cx);
-        });
+        if let Some((entry_id, source, show_more)) = expanded_refresh {
+            let old_count = self
+                .index
+                .thinking_detail_counts
+                .get(&entry_id)
+                .copied()
+                .unwrap_or(0);
+            let new_rows = self.build_thinking_detail_rows(&entry_id, &source, show_more);
+            self.splice_detail_rows(index, old_count, new_rows, cx);
+        } else {
+            self.scroller.update(cx, |scroller, cx| {
+                scroller.remeasure_items(index..index + 1, cx);
+            });
+        }
         cx.notify();
     }
 
     fn note_new_row(&mut self, cx: &mut Context<Self>) {
         if matches!(self.rows.first(), Some(TranscriptRow::Welcome)) {
             self.rows.remove(0);
+            self.rebuild_indices();
             self.scroller.update(cx, |scroller, cx| {
                 scroller.splice(0..1, 0, cx);
             });
@@ -1715,135 +2180,102 @@ impl TranscriptModel {
     }
 
     pub fn toggle_thinking(&mut self, entry_id: &str, cx: &mut Context<Self>) {
-        let row_index = self.rows.iter().position(|row| {
-            matches!(
-                row,
-                TranscriptRow::ThinkingCard { entry_id: row_entry, .. }
-                    if row_entry.as_ref() == entry_id
-            )
-        });
-        let active = row_index
-            .filter(|index| self.active_thinking_row == Some(*index))
-            .map(|_| tool_details::markdown_preview(&self.thinking_text).0);
-        let mut source = None;
-        if let Some(index) = row_index
-            && let Some(TranscriptRow::ThinkingCard {
-                expanded,
-                preview,
-                full_text,
-                full,
-                detail,
-                ..
-            }) = self.rows.get_mut(index)
+        let entry_key = SharedString::from(entry_id);
+        let Some(&index) = self.index.thinking_index.get(&entry_key) else {
+            return;
+        };
+        let active_preview = (self.active_thinking_row == Some(index))
+            .then(|| tool_details::markdown_preview(&self.thinking_text).0);
+        let mut expand_spec = None;
+        if let Some(TranscriptRow::ThinkingCard {
+            expanded,
+            preview,
+            full_text,
+            truncated,
+            full,
+            ..
+        }) = self.rows.get_mut(index)
         {
             *expanded = !*expanded;
-            if *expanded && detail.is_none() {
-                source = Some(if *full {
+            if *expanded {
+                let source = if *full {
                     full_text.clone()
-                } else if let Some(active) = active.as_ref() {
+                } else if let Some(active) = active_preview.as_ref() {
                     Arc::<str>::from(active.as_str())
                 } else {
                     preview.clone()
-                });
+                };
+                expand_spec = Some((source, *truncated && !*full));
             }
         }
-        if let Some(source) = source {
-            let detail = cx.new(|cx| TextViewState::markdown(&source, cx));
-            if let Some(index) = row_index
-                && let Some(TranscriptRow::ThinkingCard {
-                    detail: row_detail, ..
-                }) = self.rows.get_mut(index)
-            {
-                *row_detail = Some(detail);
-            }
-        }
-        if let Some(index) = row_index {
-            self.scroller.update(cx, |scroller, cx| {
-                scroller.remeasure_items(index..index + 1, cx);
-            });
+        let old_count = self
+            .index
+            .thinking_detail_counts
+            .get(&entry_key)
+            .copied()
+            .unwrap_or(0);
+        if let Some((source, show_more)) = expand_spec {
+            let new_rows = self.build_thinking_detail_rows(&entry_key, &source, show_more);
+            self.splice_detail_rows(index, old_count, new_rows, cx);
+        } else {
+            self.splice_detail_rows(index, old_count, Vec::new(), cx);
         }
         cx.notify();
     }
 
     pub fn show_more_thinking(&mut self, entry_id: &str, cx: &mut Context<Self>) {
-        let row_index = self.rows.iter().position(|row| {
-            matches!(
-                row,
-                TranscriptRow::ThinkingCard { entry_id: row_entry, .. }
-                    if row_entry.as_ref() == entry_id
-            )
-        });
-        let mut source = None;
-        if let Some(index) = row_index
-            && let Some(TranscriptRow::ThinkingCard {
-                full,
-                full_text,
-                expanded,
-                detail,
-                ..
-            }) = self.rows.get_mut(index)
+        let entry_key = SharedString::from(entry_id);
+        let Some(&index) = self.index.thinking_index.get(&entry_key) else {
+            return;
+        };
+        let mut expand_source = None;
+        if let Some(TranscriptRow::ThinkingCard {
+            full,
+            full_text,
+            expanded,
+            ..
+        }) = self.rows.get_mut(index)
         {
             *full = true;
             if *expanded {
-                if let Some(detail) = detail.as_ref() {
-                    detail.update(cx, |state, cx| state.set_text(full_text.as_ref(), cx));
-                } else {
-                    source = Some(full_text.clone());
-                }
+                expand_source = Some(full_text.clone());
             }
         }
-        if let Some(source) = source {
-            let detail = cx.new(|cx| TextViewState::markdown(&source, cx));
-            if let Some(index) = row_index
-                && let Some(TranscriptRow::ThinkingCard {
-                    detail: row_detail, ..
-                }) = self.rows.get_mut(index)
-            {
-                *row_detail = Some(detail);
-            }
-        }
-        if let Some(index) = row_index {
-            self.scroller.update(cx, |scroller, cx| {
-                scroller.remeasure_items(index..index + 1, cx);
-            });
+        if let Some(source) = expand_source {
+            let old_count = self
+                .index
+                .thinking_detail_counts
+                .get(&entry_key)
+                .copied()
+                .unwrap_or(0);
+            let new_rows = self.build_thinking_detail_rows(&entry_key, &source, false);
+            self.splice_detail_rows(index, old_count, new_rows, cx);
         }
         cx.notify();
     }
 
     pub fn show_more_tool(&mut self, tool_id: &str, cx: &mut Context<Self>) {
-        let row_index = self.rows.iter().position(|row| {
-            matches!(row, TranscriptRow::ToolCall { row, .. } if row.call.id.as_str() == tool_id)
-        });
+        let tool_key = SharedString::from(tool_id);
+        let Some(&index) = self.index.tool_index.get(&tool_key) else {
+            return;
+        };
+        let expanded = self.expanded_tools.contains(&tool_key);
         let mut markdown = None;
-        for row in self.rows.iter_mut() {
-            if let TranscriptRow::ToolCall { row, .. } = row
-                && row.call.id.as_str() == tool_id
-            {
-                row.full = true;
-                let body = row.presentation.body_markdown(true);
-                if let Some(detail) = row.detail.as_ref() {
-                    detail.update(cx, |state, cx| state.set_text(&body, cx));
-                } else {
-                    markdown = Some(body);
-                }
-                break;
+        if let Some(TranscriptRow::ToolCall { row, .. }) = self.rows.get_mut(index) {
+            row.full = true;
+            if expanded && row.presentation.skills.is_empty() {
+                markdown = Some(row.presentation.body_markdown(true));
             }
         }
         if let Some(markdown) = markdown {
-            let detail = cx.new(|cx| TextViewState::markdown(&markdown, cx));
-            for row in self.rows.iter_mut() {
-                if let TranscriptRow::ToolCall { row: tool_row, .. } = row
-                    && tool_row.call.id.as_str() == tool_id
-                {
-                    tool_row.detail = Some(detail);
-                    break;
-                }
-            }
-        }
-        if let Some(index) = row_index {
-            self.scroller.update(cx, |scroller, cx| {
-                scroller.remeasure_items(index..index + 1, cx);
-            });
+            let old_count = self
+                .index
+                .tool_detail_counts
+                .get(&tool_key)
+                .copied()
+                .unwrap_or(0);
+            let new_rows = self.build_tool_detail_rows(&tool_key, &markdown, false);
+            self.splice_detail_rows(index, old_count, new_rows, cx);
         }
         cx.notify();
     }
@@ -1853,6 +2285,7 @@ impl TranscriptModel {
         self.scroller.update(cx, |scroller, cx| {
             scroller.scroll_to_end(cx);
         });
+        self.sync_viewport_window(cx);
         cx.notify();
     }
 }
@@ -1964,7 +2397,8 @@ mod tests {
         let raw = "见 @{linxiao} 与 `@{linxiao}`";
         cx.update(|cx| {
             let model = cx.new(|cx| TranscriptModel::new(Arc::new(WorkloadCounters::new()), cx));
-            model.update(cx, |_, cx| {
+            model.update(cx, |_, _| {
+                let mut next_pool_id = 1;
                 let row = build_prepared_row(
                     PreparedRow {
                         entry_id: SharedString::from("assistant-1"),
@@ -1973,7 +2407,7 @@ mod tests {
                     },
                     Some(&snapshot),
                     &[],
-                    cx,
+                    &mut next_pool_id,
                 );
                 match row {
                     TranscriptRow::AssistantChunk { source, sealed, .. } => {
@@ -2321,9 +2755,114 @@ mod tests {
         }));
         cx.update(|cx| model.update(cx, |model, cx| model.show_more_tool("call-1", cx)));
         assert!(cx.update(|cx| {
-            model.read(cx).rows().iter().any(|row| {
-                matches!(row, TranscriptRow::ToolCall { row, .. } if row.full && row.detail.is_some())
-            })
+            let rows = model.read(cx).rows();
+            let marked_full = rows
+                .iter()
+                .any(|row| matches!(row, TranscriptRow::ToolCall { row, .. } if row.full));
+            let detail_chunks = rows
+                .iter()
+                .filter(|row| matches!(row, TranscriptRow::ToolDetailChunk { .. }))
+                .count();
+            marked_full && detail_chunks >= 1
         }));
+    }
+
+    #[gpui_kit::test]
+    fn million_char_session_caps_resident_text_views_and_virtualizes_details(
+        cx: &mut TestAppContext,
+    ) {
+        let counters = Arc::new(WorkloadCounters::new());
+        let model = cx.update(|cx| cx.new(|cx| TranscriptModel::new(counters, cx)));
+        let mut messages = Vec::new();
+        let paragraph =
+            "这是一段用于百万字性能测试的中文与代码混合段落，包含场景描述与台词约束。\n\n";
+        let turn_body = paragraph.repeat(24);
+        for index in 0..250 {
+            messages.push(SessionMessage {
+                id: format!("assistant-{index}"),
+                entry_id: format!("assistant-{index}"),
+                role: SessionMessageRole::Assistant,
+                content: turn_body.clone(),
+                parts: vec![
+                    app::MessagePart::Thinking {
+                        content: "推理步骤分析与镜头校验记录\n".repeat(300),
+                    },
+                    app::MessagePart::Text {
+                        content: turn_body.clone(),
+                    },
+                ],
+                reply_to: None,
+                error: None,
+                streaming: false,
+                attachments: Vec::new(),
+                mentions: Vec::new(),
+                automation: None,
+                queue_id: None,
+                delivery: None,
+                report: None,
+                peer_message: None,
+            });
+        }
+        let prepared = prepare_rows(messages);
+        let prepared_count = prepared.len();
+        assert!(prepared_count > 400);
+        cx.update(|cx| {
+            model.update(cx, |model, cx| {
+                let generation = model.load_generation;
+                model.install_prepared(prepared, generation, cx);
+            });
+        });
+        cx.update(|cx| {
+            let state = model.read(cx);
+            assert_eq!(state.rows().len(), prepared_count);
+            assert!(
+                state.resident_text_view_count() == 0,
+                "resident text views exceeded pool cap: {}",
+                state.resident_text_view_count()
+            );
+            assert!(state.estimated_total_height() > 10_000.0);
+        });
+        let thinking_id = cx.update(|cx| {
+            model
+                .read(cx)
+                .rows()
+                .iter()
+                .rev()
+                .find_map(|row| match row {
+                    TranscriptRow::ThinkingCard { entry_id, .. } => Some(entry_id.clone()),
+                    _ => None,
+                })
+        });
+        let thinking_id = thinking_id.expect("thinking card present");
+        cx.update(|cx| {
+            model.update(cx, |model, cx| {
+                model.toggle_thinking(thinking_id.as_ref(), cx);
+                model.show_more_thinking(thinking_id.as_ref(), cx);
+            });
+        });
+        cx.update(|cx| {
+            let state = model.read(cx);
+            let detail_chunks = state
+                .rows()
+                .iter()
+                .filter(|row| matches!(row, TranscriptRow::ThinkingDetailChunk { .. }))
+                .count();
+            assert!(detail_chunks > 2);
+            assert_eq!(state.resident_text_view_count(), 0);
+        });
+        cx.update(|cx| {
+            model.update(cx, |model, cx| {
+                model.toggle_thinking(thinking_id.as_ref(), cx);
+            });
+        });
+        cx.update(|cx| {
+            let detail_chunks = model
+                .read(cx)
+                .rows()
+                .iter()
+                .filter(|row| matches!(row, TranscriptRow::ThinkingDetailChunk { .. }))
+                .count();
+            assert_eq!(detail_chunks, 0);
+        });
     }
 }

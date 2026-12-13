@@ -4,7 +4,6 @@ use std::sync::Arc;
 
 use app::{AppHandle, AssetType, WorkspacePath};
 use gpui_kit::Size as GeometrySize;
-use gpui_kit::base::text::TextViewState;
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::tag::Tag;
 use gpui_kit::component::text::{TextView, TextViewStyle};
@@ -15,10 +14,10 @@ use gpui_kit::*;
 use rust_i18n::t;
 use theme::{AppTheme, FocusRingPlacement, TypographyRole};
 
+use crate::agent::markdown_block::render_markdown_block;
 use crate::agent::tool_details::{SkillRead, ToolPresentation, fence_for};
 use crate::agent::transcript::{TranscriptModel, readable_references_text};
 use crate::builtin_names::{builtin_skill_description, builtin_skill_name};
-use crate::design::icon_button::{markdown_with_code_copy, muted_markdown_with_code_copy};
 use crate::design::icons::{Concept, concept, status};
 use crate::design::media::attachment::AttachmentChip;
 use crate::design::media::cache::{
@@ -422,9 +421,6 @@ pub(crate) fn render_thinking_row(
     elapsed_seconds: u32,
     streaming: bool,
     expanded: bool,
-    truncated: bool,
-    full: bool,
-    detail: Option<&Entity<TextViewState>>,
     transcript: &WeakEntity<TranscriptModel>,
     window: &Window,
     cx: &App,
@@ -457,58 +453,65 @@ pub(crate) fn render_thinking_row(
         );
     let toggle_transcript = transcript.clone();
     let toggle_entry = entry_id.clone();
+    Disclosure::new(ElementId::Name(format!("agent-thinking-{entry_id}").into()))
+        .with_size(Size::Small)
+        .expanded(expanded)
+        .on_change(move |_, _, cx| {
+            if let Err(error) = toggle_transcript.update(cx, |model, cx| {
+                model.toggle_thinking(toggle_entry.as_ref(), cx);
+            }) {
+                logging::warn!(reason = ?error, "transcript released before thinking toggle");
+            }
+        })
+        .summary(summary)
+        .into_any_element()
+}
+
+pub(crate) fn render_thinking_detail_chunk(
+    parent_entry_id: &SharedString,
+    chunk_ix: usize,
+    content: &Arc<str>,
+    show_more: bool,
+    transcript: &WeakEntity<TranscriptModel>,
+    cx: &App,
+) -> AnyElement {
+    let theme = cx.global::<AppTheme>();
     let more_transcript = transcript.clone();
-    let more_entry = entry_id.clone();
+    let more_entry = parent_entry_id.clone();
+    let body = render_markdown_block(
+        ElementId::Name(format!("agent-thinking-md-{parent_entry_id}-{chunk_ix}").into()),
+        content,
+        true,
+        cx,
+    );
     v_flex()
         .w_full()
         .min_w_0()
-        .child(
-            Disclosure::new(ElementId::Name(
-                format!("agent-thinking-{entry_id}").into(),
-            ))
-            .with_size(Size::Small)
-            .expanded(expanded)
-            .on_change(move |_, _, cx| {
-                if let Err(error) = toggle_transcript.update(cx, |model, cx| {
-                    model.toggle_thinking(toggle_entry.as_ref(), cx);
-                }) {
-                    logging::warn!(reason = ?error, "transcript released before thinking toggle");
-                }
-            })
-            .summary(summary),
-        )
-        .when(expanded, |column| {
+        .gap_2()
+        .pl(theme.style.space.panel_padding)
+        .border_l_1()
+        .border_color(theme.colors.border.subtle)
+        .child(body)
+        .when(show_more, |column| {
             column.child(
-                v_flex()
-                    .w_full()
-                    .min_w_0()
-                    .gap_2()
-                    .pt(theme.style.space.control_gap)
-                    .when_some(detail.cloned(), |body, detail| {
-                        body.child(muted_markdown_with_code_copy(&detail, cx))
-                    })
-                    .when(truncated && !full, |body| {
-                        body.child(
-                            action_button(
-                                ElementId::Name(format!("agent-thinking-more-{entry_id}").into()),
-                                true,
-                                cx,
-                            )
-                            .ghost()
-                            .xsmall()
-                            .label(t!("agent.tool.show_more").into_owned())
-                            .on_click(move |_, _, cx| {
-                                if let Err(error) = more_transcript.update(cx, |model, cx| {
-                                    model.show_more_thinking(more_entry.as_ref(), cx);
-                                }) {
-                                    logging::warn!(
-                                        reason = ?error,
-                                        "transcript released before thinking expand"
-                                    );
-                                }
-                            }),
-                        )
-                    }),
+                action_button(
+                    ElementId::Name(format!("agent-thinking-more-{parent_entry_id}").into()),
+                    true,
+                    cx,
+                )
+                .ghost()
+                .xsmall()
+                .label(t!("agent.tool.show_more").into_owned())
+                .on_click(move |_, _, cx| {
+                    if let Err(error) = more_transcript.update(cx, |model, cx| {
+                        model.show_more_thinking(more_entry.as_ref(), cx);
+                    }) {
+                        logging::warn!(
+                            reason = ?error,
+                            "transcript released before thinking expand"
+                        );
+                    }
+                }),
             )
         })
         .into_any_element()
@@ -659,16 +662,10 @@ fn render_skill_cards(
         .into_any_element()
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "The tool row threads its cached detail, transcript callback, open action and theme through one render."
-)]
 pub(crate) fn render_tool_call(
     tool: &app::ToolCallView,
     presentation: &ToolPresentation,
     expanded: bool,
-    detail: Option<&Entity<TextViewState>>,
-    full: bool,
     transcript: &WeakEntity<TranscriptModel>,
     on_open_skill: Option<SkillOpenHandler>,
     cx: &App,
@@ -712,54 +709,14 @@ pub(crate) fn render_tool_call(
                 .text_color(theme.colors.text.secondary)
                 .child(status_label),
         );
-    let show_more = presentation.truncated() && !full;
-    let more_id = SharedString::from(tool.id.clone());
-    let more_transcript = transcript.clone();
     let error_key = if matches!(tool.status, app::ToolStatus::Interrupted) {
         "agent.tool.interrupted"
     } else {
         "agent.tool.error"
     };
+    let has_inline_body = presentation.error.is_some() || skill_read;
     let skill_cards =
         skill_read.then(|| render_skill_cards(&tool.id, presentation, on_open_skill.as_ref(), cx));
-    let body = v_flex()
-        .w_full()
-        .min_w_0()
-        .gap_2()
-        .pt(theme.style.space.control_gap)
-        .when_some(presentation.error.clone(), |body, error| {
-            body.child(
-                InlineAlert::new(
-                    ElementId::Name(format!("agent-tool-error-{}", tool.id).into()),
-                    SharedString::from(crate::i18n::localize_key(error_key)),
-                )
-                .tone(StatusTone::Danger)
-                .detail(SharedString::from(error)),
-            )
-        })
-        .when_some(skill_cards, |body, cards| body.child(cards))
-        .when_some(detail.cloned(), |body, detail| {
-            body.child(markdown_with_code_copy(&detail, cx))
-        })
-        .when(show_more, |body| {
-            body.child(
-                action_button(
-                    ElementId::Name(format!("agent-tool-more-{}", tool.id).into()),
-                    true,
-                    cx,
-                )
-                .ghost()
-                .xsmall()
-                .label(t!("agent.tool.show_more").into_owned())
-                .on_click(move |_, _, cx| {
-                    if let Err(error) = more_transcript.update(cx, |model, cx| {
-                        model.show_more_tool(more_id.as_ref(), cx);
-                    }) {
-                        logging::warn!(reason = ?error, "transcript released before tool expand");
-                    }
-                }),
-            )
-        });
     v_flex()
         .w_full()
         .min_w_0()
@@ -776,7 +733,73 @@ pub(crate) fn render_tool_call(
                 })
                 .summary(summary),
         )
-        .when(expanded, |column| column.child(body))
+        .when(expanded && has_inline_body, |column| {
+            column.child(
+                v_flex()
+                    .w_full()
+                    .min_w_0()
+                    .gap_2()
+                    .pt(theme.style.space.control_gap)
+                    .when_some(presentation.error.clone(), |body, error| {
+                        body.child(
+                            InlineAlert::new(
+                                ElementId::Name(format!("agent-tool-error-{}", tool.id).into()),
+                                SharedString::from(crate::i18n::localize_key(error_key)),
+                            )
+                            .tone(StatusTone::Danger)
+                            .detail(SharedString::from(error)),
+                        )
+                    })
+                    .when_some(skill_cards, |body, cards| body.child(cards)),
+            )
+        })
+        .into_any_element()
+}
+
+pub(crate) fn render_tool_detail_chunk(
+    parent_tool_id: &SharedString,
+    chunk_ix: usize,
+    content: &Arc<str>,
+    show_more: bool,
+    transcript: &WeakEntity<TranscriptModel>,
+    cx: &App,
+) -> AnyElement {
+    let theme = cx.global::<AppTheme>();
+    let more_id = parent_tool_id.clone();
+    let more_transcript = transcript.clone();
+    let body = render_markdown_block(
+        ElementId::Name(format!("agent-tool-md-{parent_tool_id}-{chunk_ix}").into()),
+        content,
+        false,
+        cx,
+    );
+    v_flex()
+        .w_full()
+        .min_w_0()
+        .gap_2()
+        .pl(theme.style.space.panel_padding)
+        .border_l_1()
+        .border_color(theme.colors.border.subtle)
+        .child(body)
+        .when(show_more, |column| {
+            column.child(
+                action_button(
+                    ElementId::Name(format!("agent-tool-more-{parent_tool_id}").into()),
+                    true,
+                    cx,
+                )
+                .ghost()
+                .xsmall()
+                .label(t!("agent.tool.show_more").into_owned())
+                .on_click(move |_, _, cx| {
+                    if let Err(error) = more_transcript.update(cx, |model, cx| {
+                        model.show_more_tool(more_id.as_ref(), cx);
+                    }) {
+                        logging::warn!(reason = ?error, "transcript released before tool expand");
+                    }
+                }),
+            )
+        })
         .into_any_element()
 }
 
@@ -1015,14 +1038,9 @@ pub fn render_approval(
                         .min_w_0()
                         .child(Icon::new(concept(icon)).xsmall().text_color(warning))
                         .child(
-                            typography(
-                                div().flex_1().min_w_0(),
-                                TypographyRole::Control,
-                                size,
-                                cx,
-                            )
-                            .truncate()
-                            .child(SharedString::from(title)),
+                            typography(div().flex_1().min_w_0(), TypographyRole::Control, size, cx)
+                                .truncate()
+                                .child(SharedString::from(title)),
                         )
                         .when(unsandboxed, |row| {
                             row.child(
@@ -1073,9 +1091,7 @@ pub fn render_approval(
                                             cx,
                                         )
                                         .outline()
-                                        .label(
-                                            t!("agent.approval.allow_all").into_owned(),
-                                        )
+                                        .label(t!("agent.approval.allow_all").into_owned())
                                         .on_click(allow_all),
                                     )
                                 })
@@ -1338,19 +1354,11 @@ mod tests {
     #[test]
     fn allow_all_appears_only_for_sandboxed_commands() {
         let sandboxed = app::ApprovalRequest::AgentCommand {
-            approval: app::CommandApproval::new(
-                "call",
-                vec!["make".to_owned()],
-                "/tmp/project",
-            ),
+            approval: app::CommandApproval::new("call", vec!["make".to_owned()], "/tmp/project"),
         };
         let unsandboxed = app::ApprovalRequest::AgentCommand {
-            approval: app::CommandApproval::new(
-                "call",
-                vec!["make".to_owned()],
-                "/tmp/project",
-            )
-            .with_unsandboxed(true),
+            approval: app::CommandApproval::new("call", vec!["make".to_owned()], "/tmp/project")
+                .with_unsandboxed(true),
         };
         let patch = app::ApprovalRequest::AgentPatch {
             approval: app::PatchApproval::new("call", Vec::new()),
