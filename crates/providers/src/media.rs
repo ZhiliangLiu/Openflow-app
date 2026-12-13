@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -343,8 +343,7 @@ pub(crate) fn resume(
             }
         }
         if let Some(count) = checkpoint.asset_count
-            && (checkpoint.assets.len() + checkpoint.files.len() > count
-                || checkpoint.assets.iter().any(|asset| asset.index >= count)
+            && (checkpoint.assets.iter().any(|asset| asset.index >= count)
                 || checkpoint.files.iter().any(|file| file.index >= count))
         {
             yield failed(&task_id, ProviderError::invalid_config(
@@ -799,27 +798,30 @@ fn checkpoint_files(assets: &[GeneratedMedia]) -> Vec<CheckpointFile> {
 }
 
 fn assets_from_checkpoint(checkpoint: &MediaCheckpoint) -> Vec<GeneratedMedia> {
-    let mut assets = checkpoint
-        .assets
-        .iter()
-        .map(|asset| {
-            let kind = asset
-                .media_type
-                .or_else(|| media_type_from_mime(&asset.mime_type))
-                .unwrap_or(MediaType::Image);
+    let mut assets = BTreeMap::new();
+    for asset in &checkpoint.assets {
+        let kind = asset
+            .media_type
+            .or_else(|| media_type_from_mime(&asset.mime_type))
+            .unwrap_or(MediaType::Image);
+        assets.insert(
+            asset.index,
             GeneratedMedia::new(
                 asset.index,
                 kind,
                 MediaSource::Url(asset.url.clone()),
                 asset.mime_type.clone(),
             )
-            .with_expiry(asset.expires_at)
-        })
-        .chain(checkpoint.files.iter().map(|file| {
-            let kind = file
-                .media_type
-                .or_else(|| media_type_from_mime(&file.mime_type))
-                .unwrap_or(MediaType::Image);
+            .with_expiry(asset.expires_at),
+        );
+    }
+    for file in &checkpoint.files {
+        let kind = file
+            .media_type
+            .or_else(|| media_type_from_mime(&file.mime_type))
+            .unwrap_or(MediaType::Image);
+        assets.insert(
+            file.index,
             GeneratedMedia::new(
                 file.index,
                 kind,
@@ -829,11 +831,10 @@ fn assets_from_checkpoint(checkpoint: &MediaCheckpoint) -> Vec<GeneratedMedia> {
                     size: file.bytes,
                 },
                 file.mime_type.clone(),
-            )
-        }))
-        .collect::<Vec<_>>();
-    assets.sort_by_key(|asset| asset.index);
-    assets
+            ),
+        );
+    }
+    assets.into_values().collect()
 }
 
 fn downloads_needed(assets: &[GeneratedMedia], verified_indices: &BTreeSet<usize>) -> bool {
