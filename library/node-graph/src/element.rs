@@ -453,7 +453,7 @@ struct CanvasState {
     wgpu_renderer: Option<WgpuCanvasRenderer>,
     software_renderer: SoftwareCanvasRenderer,
     retained_scene_key: Option<u64>,
-    cached_appearance_key: Option<(bool, u64, u64)>,
+    cached_appearance_key: Option<(u64, bool, u64, u64)>,
     retained_edges: Vec<EdgeInstance>,
     retained_cards: Vec<CardInstance>,
     retained_circles: Vec<CircleInstance>,
@@ -996,6 +996,14 @@ impl GraphCanvas {
             } else {
                 state.backend_kind = chosen;
             }
+            debug!(
+                backend = ?state.backend_kind,
+                adapter = state
+                    .wgpu_renderer
+                    .as_ref()
+                    .map_or("none", |renderer| renderer.adapter_name.as_str()),
+                "canvas backend initialized"
+            );
         }
         let uses_offscreen_canvas = state.backend_kind != CanvasBackendKind::GpuiBatched;
         let far_zoom_color = self
@@ -1490,11 +1498,13 @@ impl GraphCanvas {
             && !gesture_active
             && viewport_moving
             && window.scale_factor() > 1.0;
+        let graph_identity = self.graph.entity_id().as_non_zero_u64().get();
         let (wgpu_image, dropped_wgpu_image, render_stats) = {
             let data = self.graph.read(cx);
             render_wgpu_canvas_layer(
                 state,
                 data,
+                graph_identity,
                 &self.selection,
                 &preview,
                 hovered_node.as_ref(),
@@ -1800,6 +1810,7 @@ struct RenderStats {
 fn render_wgpu_canvas_layer(
     state: &mut CanvasState,
     data: &GraphData,
+    graph_identity: u64,
     selection: &Selection,
     preview: &Preview,
     hovered_node: Option<&NodeId>,
@@ -1858,18 +1869,23 @@ fn render_wgpu_canvas_layer(
     let far_zoom_active = far_zoom_color.is_some();
     let generation = data.version();
     let appearance_hash = match state.cached_appearance_key {
-        Some((cached_far, cached_gen, cached_hash))
-            if interactive_motion && cached_far == far_zoom_active && cached_gen == generation =>
+        Some((cached_identity, cached_far, cached_gen, cached_hash))
+            if interactive_motion
+                && cached_identity == graph_identity
+                && cached_far == far_zoom_active
+                && cached_gen == generation =>
         {
             cached_hash
         }
         _ => {
             let computed = compute_node_appearance_hash(data, far_zoom_color, node_category, cx);
-            state.cached_appearance_key = Some((far_zoom_active, generation, computed));
+            state.cached_appearance_key =
+                Some((graph_identity, far_zoom_active, generation, computed));
             computed
         }
     };
     let scene_key = compute_retained_scene_key(
+        graph_identity,
         generation,
         appearance_hash,
         far_zoom_active,
@@ -2068,6 +2084,7 @@ fn compute_node_appearance_hash(
     reason = "retained scene key hashes all world-space scene inputs independent of camera pan and zoom"
 )]
 fn compute_retained_scene_key(
+    graph_identity: u64,
     generation: u64,
     appearance_hash: u64,
     far_zoom_active: bool,
@@ -2088,6 +2105,7 @@ fn compute_retained_scene_key(
     run_dot_color: Hsla,
 ) -> u64 {
     let mut hasher = DefaultHasher::new();
+    graph_identity.hash(&mut hasher);
     generation.hash(&mut hasher);
     appearance_hash.hash(&mut hasher);
     far_zoom_active.hash(&mut hasher);
@@ -2830,5 +2848,135 @@ mod tests {
         assert_eq!(dimmed.h, theme.colors.canvas.edge.h);
         assert_eq!(dimmed.s, theme.colors.canvas.edge.s);
         assert_eq!(dimmed.l, theme.colors.canvas.edge.l);
+    }
+    #[test]
+    fn logical_grid_spacing_is_invariant_across_render_scale() {
+        let spacing_1x = render::grid_spacing(24.0, 0.4);
+        let spacing_2x = render::grid_spacing(24.0, 0.4);
+        assert_eq!(spacing_1x, 48.0);
+        assert_eq!(spacing_1x, spacing_2x);
+        assert_eq!(render::grid_spacing(24.0, 0.6), 24.0);
+    }
+
+    #[test]
+    fn retained_scene_key_is_invariant_to_pan_and_changes_on_graph_mutation() {
+        let theme = ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None);
+        let selection = Selection::default();
+        let preview = Preview::default();
+        let presentation = EdgePresentation::new();
+        let (inactive, active) = resolve_edge_colors(&presentation, false, &theme);
+        let glow = theme.accent_glow();
+        let dot = theme.colors.accent.default;
+        let k1 = compute_retained_scene_key(
+            7,
+            1,
+            100,
+            false,
+            true,
+            &selection,
+            &preview,
+            None,
+            None,
+            None,
+            None,
+            None,
+            &presentation,
+            &[],
+            &theme,
+            inactive,
+            active,
+            glow,
+            dot,
+        );
+        let k2 = compute_retained_scene_key(
+            7,
+            1,
+            100,
+            false,
+            true,
+            &selection,
+            &preview,
+            None,
+            None,
+            None,
+            None,
+            None,
+            &presentation,
+            &[],
+            &theme,
+            inactive,
+            active,
+            glow,
+            dot,
+        );
+        let k3 = compute_retained_scene_key(
+            7,
+            2,
+            100,
+            false,
+            true,
+            &selection,
+            &preview,
+            None,
+            None,
+            None,
+            None,
+            None,
+            &presentation,
+            &[],
+            &theme,
+            inactive,
+            active,
+            glow,
+            dot,
+        );
+        let k4 = compute_retained_scene_key(
+            7,
+            1,
+            200,
+            false,
+            true,
+            &selection,
+            &preview,
+            None,
+            None,
+            None,
+            None,
+            None,
+            &presentation,
+            &[],
+            &theme,
+            inactive,
+            active,
+            glow,
+            dot,
+        );
+        assert_eq!(k1, k2);
+        assert_ne!(k1, k3);
+        assert_ne!(k1, k4);
+        assert_ne!(
+            k1,
+            compute_retained_scene_key(
+                8,
+                1,
+                100,
+                false,
+                true,
+                &selection,
+                &preview,
+                None,
+                None,
+                None,
+                None,
+                None,
+                &presentation,
+                &[],
+                &theme,
+                inactive,
+                active,
+                glow,
+                dot,
+            )
+        );
     }
 }

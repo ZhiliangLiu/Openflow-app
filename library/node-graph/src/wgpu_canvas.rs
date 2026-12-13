@@ -231,6 +231,7 @@ pub(crate) fn choose_adapter_index(
 }
 
 pub(crate) struct WgpuCanvasRenderer {
+    pub(crate) adapter_name: String,
     device: wgpu::Device,
     queue: wgpu::Queue,
     uniform_buffer: wgpu::Buffer,
@@ -490,6 +491,7 @@ impl WgpuCanvasRenderer {
         );
 
         Some(Self {
+            adapter_name: info.name.clone(),
             device,
             queue,
             uniform_buffer,
@@ -1896,10 +1898,13 @@ mod tests {
         }
         full_times.sort_by(f64::total_cmp);
         blit_times.sort_by(f64::total_cmp);
+        let p95 = |values: &[f64]| values[(values.len() * 95 / 100).min(values.len() - 1)];
         eprintln!(
-            "software_full_redraw_p50={:.2}ms software_scroll_blit_p50={:.2}ms scroll_blits={}",
+            "software_full_redraw_p50={:.2}ms software_full_redraw_p95={:.2}ms software_scroll_blit_p50={:.2}ms software_scroll_blit_p95={:.2}ms scroll_blits={}",
             full_times[full_times.len() / 2],
+            p95(&full_times),
             blit_times[blit_times.len() / 2],
+            p95(&blit_times),
             sw.scroll_blit_count
         );
     }
