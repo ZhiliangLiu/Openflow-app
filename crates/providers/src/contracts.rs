@@ -3318,6 +3318,11 @@ fn validate_slot_references(request: &MediaRequest, diagnostics: &mut Vec<Schema
 pub enum MediaSource {
     Url(Url),
     Bytes(Vec<u8>),
+    Staged {
+        path: String,
+        hash: String,
+        size: u64,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -3716,6 +3721,7 @@ pub struct ProviderDescriptor {
     pub rules: Vec<Value>,
     pub supports_price: bool,
     pub supports_balance: bool,
+    pub requires_secret: bool,
     pub timeouts: MediaTimeouts,
 }
 
@@ -3735,6 +3741,7 @@ impl ProviderDescriptor {
             rules: Vec::new(),
             supports_price: false,
             supports_balance: false,
+            requires_secret: true,
             timeouts: MediaTimeouts::default(),
         }
     }
@@ -4030,8 +4037,15 @@ impl MediaClient {
         registry: ProviderRegistry,
         checkpoints: std::sync::Arc<dyn TaskCheckpointSink>,
     ) -> Result<Self, ProviderError> {
+        Self::from_registry(std::sync::Arc::new(registry), checkpoints)
+    }
+
+    pub fn from_registry(
+        registry: std::sync::Arc<ProviderRegistry>,
+        checkpoints: std::sync::Arc<dyn TaskCheckpointSink>,
+    ) -> Result<Self, ProviderError> {
         Ok(Self {
-            registry: std::sync::Arc::new(registry),
+            registry,
             checkpoints,
             inline_assets: None,
             http: crate::media::http_client()?,
