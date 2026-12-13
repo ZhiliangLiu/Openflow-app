@@ -57,7 +57,7 @@ Workspace members are `crates/*` and `library/*`. Crate names carry no `openflow
    * Generate media: `app` calls `providers`, hands the result bytes to `workspace`, then tells `canvas` to update the node.
 5. **Business crates do not produce UI strings.** They return typed errors and events; all text and localization live in `ui`.
 6. **`library/` packages** must still make sense after removing every Openflow name, data format and product concept. They must not depend on any crate under `crates/` or on `types`; they define the types they need and `app` converts them. Old data formats stay in business crates. Adding a library package requires stating the reason in `MIGRATION_PLAN.md` §2 (which mainstream implementation is missing).
-7. To add a dependency edge between workspace crates, first update the affected module documents and `MIGRATION_PLAN.md` §2. CI checks the dependency graph with `cargo metadata`.
+7. To add a dependency edge between workspace crates, first update the affected module documents and `MIGRATION_PLAN.md` §2. Keep the graph within the rules above; review it with `cargo metadata` when the edge changes.
 
 ## Logging
 
@@ -74,7 +74,7 @@ Workspace members are `crates/*` and `library/*`. Crate names carry no `openflow
 
 * One agent owns one module. Modify only your crate, your `modules/<name>.md`, and fixtures under the crate's `tests/`. Do not modify other modules' code or documents; propose a contract change instead (see below).
 * A module document or work order that fails the scope check is corrected before implementation.
-* Every module must build, test, lint and be reviewable on its own: `cargo build -p <name>`, `cargo test -p <name>`, `cargo clippy -p <name> --all-targets -- --deny warnings`.
+* Every module must build and be reviewable on its own: `cargo build -p <name>`. Add tests for the behavior it owns; run them only when the user asks.
 * Keep the module document current; it changes together with the code.
 
 ## Contract first
@@ -93,8 +93,8 @@ A module's **contract** is the public API other modules see: public types, trait
 A module is delivered when all of the following hold, without needing code from any other module:
 
 1. The contract in the module document matches the code.
-2. `cargo fmt --check`, `cargo clippy -p <name> --all-targets -- --deny warnings` and `cargo test -p <name>` pass.
-3. The module passes its acceptance cases, including supported-format round trips and behavior comparisons against `master`. Modules at the project boundary verify zero-write legacy refusal and the recorded AI migration using sanitized fixtures.
+2. The module builds with `cargo build -p <name>`.
+3. The module's acceptance cases are covered by its code and tests, including supported-format round trips and behavior comparisons against `master`. Modules at the project boundary cover zero-write legacy refusal and the recorded AI migration using sanitized fixtures.
 4. Dependency edges follow the rules above.
 5. Cancellation, failure and progress paths are covered, not only the success path.
 6. The module document honestly lists the remaining open questions; known gaps are recorded only in `issues/`, not duplicated in module documents and work orders; skipped tests are explained.

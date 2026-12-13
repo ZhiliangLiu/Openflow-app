@@ -12,10 +12,16 @@ UI work (anything that changes what the app looks like or how it is operated) re
 
 * Do all code changes in a git worktree, never in the primary checkout.
 * After a worktree's branch is merged into its target branch, remove the worktree. Remove with `--force` only when the user confirms discarding uncommitted or untracked files.
-* Build output fills the disk fast: one worktree's `target/` reaches 50–70 GB. Delete `target/debug` as soon as that worktree's builds, tests and screenshots have been checked, remove merged worktrees right away instead of at the end of a run, and check free disk space before starting a build.
+* Build output fills the disk fast: one worktree's `target/` reaches 50–70 GB. Delete `target/debug` as soon as that worktree's builds and screenshots have been checked, remove merged worktrees right away instead of at the end of a run, and check free disk space before starting a build.
 * Split independent work across subagents instead of doing it sequentially; keep work that touches the same files in one agent.
 * After every code change, run the `code-review-skill` skill on the diff and address its findings before reporting back.
 * Whenever a new user-facing feature is added or an existing feature, UI flow, shortcut, or setting is modified, update the bilingual product user guide under `docs/user-guide/` (`en/` and `zh-CN/`) in the same change, following [docs/user-guide/AGENTS.md](docs/user-guide/AGENTS.md).
+
+# Build and verification
+
+* The only required local automated check is `./scripts/build.sh` (`cargo build --workspace --locked`); a successful build clears the automated merge gate. Do not routinely run tests, `cargo fmt` or Clippy, and do not wait for CI; run them only when the user asks.
+* Keep tests for behavior changes and update the tests your change breaks; keep the code review and user guide rules above. A successful build is not a test pass: never report it as one.
+* `.github/workflows/rust-tests.yaml` is not a merge gate: it runs `cargo test --workspace --locked --no-fail-fast` on a schedule at 00:00 and 12:00 UTC only after the default branch contains the file, and it does not run Clippy.
 
 # Asking questions
 
