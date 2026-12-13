@@ -181,6 +181,6 @@ To add a story:
 2. Add the preview arm to `render_active_preview`.
 3. Add the property rows to `render_active_controls` and any needed fields to `PlaygroundProps` and its `Default`.
 4. Keep visible copy and layout on shared components and theme tokens; callbacks update props and call `cx.notify()`.
-5. Run `cargo test -p ui --features playground design::playground`, `cargo test -p ui --test style_hygiene --test i18n` and `cargo clippy -p ui --features playground --example component_gallery --tests -- --deny warnings`.
+5. Run `cargo test -p ui --features playground design::playground`, `cargo test -p ui --test integration -- style_hygiene:: i18n::` and `cargo clippy -p ui --features playground --example component_gallery --tests -- --deny warnings`.
 
 The smoke test renders every catalog story with default and stress props, all style/appearance/palette combinations, reduced motion and a sidebar filter. The gallery is a developer example, not an app route, so it is not part of `ui_snapshot`; its copy stays in English. Static regression coverage of every variant and state remains in the `design-gallery` snapshots above.

@@ -22,7 +22,7 @@ Without scope-based registration, a subagent may make its own plan, change goals
 1. [AG-1](../../docs/migration/tasks/remediation.md#ag-1) adds `ToolProvider`, `ToolRequest`, `ToolScope` and `ToolContext::plan_active` to the contract, replacing `AgentDependencies::tools` with `tool_provider`.
 2. [AG-7](../../docs/migration/tasks/remediation.md#ag-7) implements scope-based registration and sub-session command rejection, and enforces the plan-mode restriction uniformly at the dispatch entry point, with sub-runs inheriting it.
 3. `app` implements `ToolProvider`, combining the `connectors` tool catalog with its own tools.
-4. Closing condition: `cargo test -p agent --locked --test lifecycle tool_scope` passes, asserting that the built-in tool sets of the four scopes match the specification table.
+4. Closing condition: `cargo test -p agent --locked --test integration lifecycle::tool_scope` passes, asserting that the built-in tool sets of the four scopes match the specification table.
 
 ## Related
 

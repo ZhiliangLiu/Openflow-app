@@ -24,7 +24,7 @@ Providers using redirecting CDNs cannot download results; hanging downloads are 
 
 1. In [PRV-2](../../docs/migration/tasks/remediation.md#prv-2), implement the download rules: at most 5 redirects with per-hop validation, no credentials across hosts, the `download` deadline, magic-number detection and whitelist, and progress codes.
 2. Use `wiremock` to cover successful and rejected redirects, deadline timeout, disguised MIME, over 100 MiB, and progress code order.
-3. Closing condition: `cargo test -p providers --locked --test media_download` passes.
+3. Closing condition: `cargo test -p providers --locked --test integration media_download::` passes.
 
 ## Related
 

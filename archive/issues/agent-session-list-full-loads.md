@@ -23,7 +23,7 @@ The history panel in a large workspace shows noticeable latency and memory spike
 1. [AG-1](../../docs/migration/tasks/remediation.md#ag-1) makes `SessionStore::list` return `SessionListing` (file, revision, modification time, size); [AG-4](../../docs/migration/tasks/remediation.md#ag-4) makes `list_sessions` cache parsed summaries by (file, revision), call `load` only for files that are not cached or whose revision changed, and reuse the revision already read when opening a session.
 2. Keep `SessionFile` validation and subagent filtering; for corrupted files see [agent-corrupted-session-projection](agent-corrupted-session-projection.md).
 3. In a temporary directory with a large history, corrupted files and child sessions, measure list time and memory on the first call and on a cache hit, and record a comparison with an old-version sample of the same scale; the old version also does full-file parsing, so the target is to be no worse than it; `readonly` summaries also use the cache.
-4. Closing condition: `cargo test -p agent --locked --test session_files` passes, asserting that the second list does not call `load` and that only the changed file is re-read after a revision change.
+4. Closing condition: `cargo test -p agent --locked --test integration session_files::` passes, asserting that the second list does not call `load` and that only the changed file is re-read after a revision change.
 
 ## Related
 

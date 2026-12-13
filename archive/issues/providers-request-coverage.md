@@ -24,7 +24,7 @@ Nodes in legacy projects that use multi-reference video cannot submit; users see
 
 1. [PRV-1](../../docs/migration/tasks/remediation.md#prv-1) adds `VideoMode`, `ReferenceSlot`, `MessageBlock::Video` and `MessageBlock::Document`, the new `RequestTooLarge` fields, and `TextRequestLimits`.
 2. [PRV-3](../../docs/migration/tasks/remediation.md#prv-3) implements schema stripping, limit validation, 413 mapping and video/document block serialization on the text side; [PRV-5](../../docs/migration/tasks/remediation.md#prv-5) makes built-in adapters handle the new `mode` and `reference_order`.
-3. Closing condition: `cargo test -p providers --locked --test text_protocols --test text_config --test builtin_adapter` passes, including cases for each field and limit.
+3. Closing condition: `cargo test -p providers --locked --test integration -- text_protocols:: text_config:: builtin_adapter::` passes, including cases for each field and limit.
 
 ## Related
 

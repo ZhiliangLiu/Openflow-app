@@ -97,7 +97,7 @@
 
 - **Cautions** Do not reopen a verified object by path string between the check and the operation. The legality of an absolute root is validated by `WorkspaceRoot::open`, and `app` validates that the application installation directory cannot be used as a project. A successful root open emits `debug` with fields `state = "success"` and `duration_ms`, inheriting the caller's span. Project opening is logged by `app` after acquiring the lease. Direct errors are logged by the caller. i18n uses `workspace.invalid_path`, `workspace.outside_root`, `workspace.symlink_rejected`, `workspace.unsupported_entry`, `workspace.unsupported_filesystem`, `workspace.permission_denied`, `workspace.not_found` and `workspace.io`.
 - **Tests** Add `portable_paths_and_root_semantics`, `opens_root_by_identity` and `rejects_linked_components` in `tests/paths.rs`, including valid Chinese paths, reserved device names, root and path aliases, and macOS symbolic link rejection.
-- **Done criteria** `cargo test -p workspace --test paths --locked` exits 0.
+- **Done criteria** `cargo test -p workspace --test integration paths:: --locked` exits 0.
 
 ### T3 Permit queue and errors
 
@@ -130,7 +130,7 @@
 
 - **Cautions** Permit release and staging reclamation cover early-return paths. A regular save is awaited by `app` for the actual result after dispatch. A successful file publish emits `debug` with fields `state = "success"`, `bytes` and `duration_ms`. A cleanup or sync failure after publishing emits `warn` with fields `state = "degraded"` and `error.code = "workspace.io"`. Inherit the caller's span. i18n adds `workspace.revision_conflict`, `workspace.already_exists` and `workspace.invalid_range`.
 - **Tests** Add `snapshot_uses_master_sha256`, `range_stops_at_eof`, `alias_key_survives_overwrite`, `external_edit_or_move_conflicts`, `exclusive_publish_has_one_winner` and `listing_skips_unrepresentable_entries` in `tests/files.rs`. In the private tests in `files.rs`, inject failures into staging writes, syncs and before and after commit.
-- **Done criteria** `cargo test -p workspace --test files --locked` and `cargo test -p workspace --lib --locked` exit 0.
+- **Done criteria** `cargo test -p workspace --test integration files:: --locked` and `cargo test -p workspace --lib --locked` exit 0.
 
 ### T5 Editing lease and watch
 
@@ -146,7 +146,7 @@
 
 - **Cautions** The existence of a lock file does not prove a process still holds the lock. Temporary scan events do not trigger file writes. Watch degradation emits one `warn` at the workspace, with fields `state = "degraded"` and `error.code = "workspace.io"`, in the project session span. i18n uses `workspace.project_in_use`; watch status text is reported by `app` to `ui`.
 - **Tests** Add `same_root_excludes_two_processes_with_different_data_roots` and `lease_reacquired_after_process_exit` in `tests/lease.rs`. Verify with the child process's locked signal and a normal exit and kill. Add `outside_write_and_rename_are_hints` and `replaced_root_closes_watcher` in `tests/watch.rs`. Inject overflow events in the private tests in `watch.rs` to verify `RescanRequired`.
-- **Done criteria** `cargo test -p workspace --test lease --test watch --locked` and `cargo test -p workspace --lib --locked` exit 0.
+- **Done criteria** `cargo test -p workspace --test integration --locked -- lease:: watch::` and `cargo test -p workspace --lib --locked` exit 0.
 
 ### T6 Other file operations
 
@@ -163,7 +163,7 @@
 
 - **Cautions** Protecting the last openable canvas is orchestrated by `app`. A successful operation emits `debug` with fields `state = "success"` and `duration_ms`. Import adds `bytes` when a byte count exists. The caller handles and logs errors. i18n uses the error codes such as `workspace.protected`, `workspace.copy_incomplete`, `workspace.cancelled` and `workspace.file_too_large` as appropriate.
 - **Tests** Add `copy_rejects_descendant_and_retains_published_files`, `rename_does_not_overwrite_target`, `deletion_approval_rejects_other_root_and_replaced_entry`, `import_is_exclusive_and_cancel_leaves_destination` and `import_rejects_oversize_source` in `tests/operations.rs`.
-- **Done criteria** `cargo test -p workspace --test operations --locked` exits 0.
+- **Done criteria** `cargo test -p workspace --test integration operations:: --locked` exits 0.
 
 ### T7 Settings and project registration
 
@@ -180,7 +180,7 @@
 
 - **Cautions** The cache lock only protects snapshot assembly and replacement; an independent awaitable serial lock is held during writes. New settings files and replacements follow `0600` or the equivalent Windows ACL. A successful update emits `debug` with fields `state = "success"` and `duration_ms`, inheriting the caller's span. i18n uses `workspace.settings_corrupt`, `workspace.invalid_settings_value`, `workspace.revision_conflict` and the IO error codes.
 - **Tests** Add `legacy_settings_round_trip_preserves_unknown_fields`, `corrupt_settings_remain_untouched`, `missing_settings_use_exclusive_create`, `concurrent_setting_updates_and_external_conflict` and `permissions_and_io_are_distinct_from_corruption` in `tests/settings.rs`.
-- **Done criteria** `cargo test -p workspace --test settings --locked` exits 0.
+- **Done criteria** `cargo test -p workspace --test integration settings:: --locked` exits 0.
 
 ### T8 ZIP staging and exclusive publishing
 
@@ -197,7 +197,7 @@
 
 - **Cautions** Stage on the destination volume, and publish using only the exclusive directory rename. `workspace` interprets no canvas structure. A successful publish emits `debug` with fields `state = "success"`, `count` and `duration_ms`. A reclaim failure emits `warn` with fields `state = "degraded"` and `error.code = "workspace.io"`. Correlate with the caller's span. i18n uses `workspace.invalid_archive`, `workspace.archive_limit`, `workspace.already_exists` and `workspace.cancelled`.
 - **Tests** Add `legacy_archive_is_published_as_a_complete_tree`, `archive_rejects_traversal_links_and_alias_collisions`, `archive_counts_actual_bytes` and `discard_cancel_and_conflict_keep_target_intact` in `tests/archive.rs`. The tests accept by reading the `StagedProject` content directly; canvas rules are proven in `app` integration tests.
-- **Done criteria** `cargo test -p workspace --test archive --locked` exits 0.
+- **Done criteria** `cargo test -p workspace --test integration archive:: --locked` exits 0.
 
 ### T9 Merge acceptance
 

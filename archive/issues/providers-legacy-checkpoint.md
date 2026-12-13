@@ -19,7 +19,7 @@ In-flight media tasks in old projects may not recover correctly, especially task
 1. First complete the recovery semantics of [PRV-2](../../docs/migration/tasks/remediation.md#prv-2) (recover even when identity is missing or changed, and `legacy_task_data`).
 2. Per [PRV-6](../../docs/migration/tasks/remediation.md#prv-6), put redacted old `MediaGenerationCheckpoint` and task records in `crates/providers/tests/fixtures/legacy/`, covering complete artifacts, partial artifacts, expired URLs, changed identity and missing remote identifiers.
 3. The `app` integration test uses the same fixtures to verify the lease, task record merging and artifact attachment.
-4. Closing condition: `cargo test -p providers --locked --test legacy_checkpoint` passes, and the `app` integration test passes on the same fixtures.
+4. Closing condition: `cargo test -p providers --locked --test integration legacy_checkpoint::` passes, and the `app` integration test passes on the same fixtures.
 
 ## Related
 

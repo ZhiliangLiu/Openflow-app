@@ -18,7 +18,7 @@ After an app restart or a network interruption longer than the URL lifetime, rec
 
 1. In [PRV-2](../../docs/migration/tasks/remediation.md#prv-2), implement download error classification and a single refresh: replace addresses by their original index, abort if the count changes, and keep published files and verified indexes.
 2. Use `wiremock` to cover: a successful refresh after expiry, a count change after refresh, `ResultUnknown` without a remote ID, and only one refresh per task.
-3. Closing condition: `cargo test -p providers --locked --test media_download` passes.
+3. Closing condition: `cargo test -p providers --locked --test integration media_download::` passes.
 
 ## Related
 

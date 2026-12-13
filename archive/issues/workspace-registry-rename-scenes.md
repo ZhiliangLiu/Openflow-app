@@ -19,7 +19,7 @@ The old `useWorkspaceStore` provided `renameProject`, `addScene`, `renameScene` 
 
 1. [WS-7](../../docs/migration/tasks/remediation.md#ws-7) implements it, depending on [WS-1](../../docs/migration/tasks/remediation.md#ws-1).
 2. Cover the acceptance row "project and scene registration".
-3. Closing condition: `cargo test -p workspace --locked --test settings` passes.
+3. Closing condition: `cargo test -p workspace --locked --test integration settings::` passes.
 
 ## Related
 

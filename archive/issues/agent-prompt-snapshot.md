@@ -22,7 +22,7 @@ Prompt drift or wrong template conditions will not be caught by CI, and may chan
 
 1. After the [agent work order](../../docs/migration/tasks/agent.md) is complete, call `build_system_prompt` (which lives in `crates/agent/src/context.rs` after the split) in `crates/agent/tests/prompt.rs`, and use `insta` snapshots to fix the output for default, no tools, with skills, plan mode, scheduled tasks and host-environment priority.
 2. Cover the 50,000-character limit, an empty custom prompt and the resource append order.
-3. Closing condition: `cargo test -p agent --locked --test prompt` passes, and the new snapshots are reviewed by hand.
+3. Closing condition: `cargo test -p agent --locked --test integration prompt::` passes, and the new snapshots are reviewed by hand.
 
 ## Related
 

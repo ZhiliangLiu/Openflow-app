@@ -18,7 +18,7 @@ Legacy users' connector configuration loses visibility and must be re-entered by
 ## Suggested next steps
 
 1. Per [legacy connector settings import](../../docs/architecture/modules/app.md#legacy-connector-settings-import), implemented by [remediation `APP-9`](../../docs/migration/tasks/remediation.md#app-9), depending on `McpImportOutcome` from [`CN-2`](../../docs/migration/tasks/remediation.md#cn-2).
-2. Closing condition: `cargo test -p app --locked --test connectors_integration imports_legacy_settings_with_report` passes with redacted legacy settings fixtures, and the legacy keys are still preserved as-is after the import.
+2. Closing condition: `cargo test -p app --locked --test integration connectors_integration::imports_legacy_settings_with_report` passes with redacted legacy settings fixtures, and the legacy keys are still preserved as-is after the import.
 
 ## Related
 

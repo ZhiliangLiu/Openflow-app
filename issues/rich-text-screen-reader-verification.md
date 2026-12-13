@@ -20,7 +20,7 @@ Users who rely on screen readers may be unable to locate table cells, confirm se
 
 1. Per M6 in [rich-text work order task 12](../docs/migration/tasks/rich-text.md#task-12-examples-manual-acceptance-and-final-acceptance), run the example on macOS/Windows/Linux.
 2. Record: focus and paragraph announcement after entering the editor, table Tab/arrow navigation, row and column position, selection announcement and task checkbox state.
-3. Closing condition: records are complete on all three platforms; when rows and columns are not announced, adjust table semantics or add accessible elements in this fix per the [issues rules](AGENTS.md), and rerun `cargo test -p rich-text --test editor` and `--test table`.
+3. Closing condition: records are complete on all three platforms; when rows and columns are not announced, adjust table semantics or add accessible elements in this fix per the [issues rules](AGENTS.md), and rerun `cargo test -p rich-text --test integration editor::` and `--test integration table::`.
 
 ## Related
 

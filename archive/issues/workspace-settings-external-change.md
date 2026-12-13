@@ -20,7 +20,7 @@ After the user edits `settings.json` externally, the interface shows old values 
 
 1. [WS-1](../../docs/migration/tasks/remediation.md#ws-1) declares `preserve_order` for `serde_json` in the `workspace` manifest (`notify` is already in the manifest), and [WS-7](../../docs/migration/tasks/remediation.md#ws-7) implements the methods and watching.
 2. Cover the acceptance row "settings revision and external changes", including key order when built alone.
-3. Closing condition: `cargo test -p workspace --locked --test settings` passes, and `cargo tree -p workspace -e features -i serde_json` shows `preserve_order`.
+3. Closing condition: `cargo test -p workspace --locked --test integration settings::` passes, and `cargo tree -p workspace -e features -i serde_json` shows `preserve_order`.
 
 ## Related
 

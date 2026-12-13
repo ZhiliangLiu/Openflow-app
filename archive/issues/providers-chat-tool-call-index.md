@@ -22,7 +22,7 @@ Only OpenAI-compatible services or gateways that omit `index` are affected. When
 
 1. Owned by `providers`; change `chat_stream` and `ChatState` in `crates/providers/src/text.rs`: when `index` is present, associate by index; when `index` is absent but a non-empty `id` is present, find or create the call by `id`; when neither is present, assign to the most recently started call; when different `id`s appear on one index, terminate with `BadResponse` instead of silently rewriting.
 2. Match the lookup order of the old `ensureToolCallBlock`, and add synthetic SSE samples constructed from the specification without network access.
-3. Closing condition: `cargo test -p providers --locked --test text_protocols` passes, with new `chat_completions_separates_tool_calls_without_index` (two calls without `index` and with different `id`s arrive interleaved; assert two `ToolCallStarted` events and two `ToolCallFinished` events with correct arguments), and `chat_completions_rejects_conflicting_ids_on_one_index`.
+3. Closing condition: `cargo test -p providers --locked --test integration text_protocols::` passes, with new `chat_completions_separates_tool_calls_without_index` (two calls without `index` and with different `id`s arrive interleaved; assert two `ToolCallStarted` events and two `ToolCallFinished` events with correct arguments), and `chat_completions_rejects_conflicting_ids_on_one_index`.
 
 ## Related
 

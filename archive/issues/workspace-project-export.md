@@ -20,7 +20,7 @@ Users cannot export projects; cloned project directory names may be illegal or c
 
 1. [WS-8](../../docs/migration/tasks/remediation.md#ws-8) implements both, depending on types from [WS-1](../../docs/migration/tasks/remediation.md#ws-1) and the staging name filter from [WS-2](../../docs/migration/tasks/remediation.md#ws-2).
 2. Cover the acceptance rows "project export" and "clone naming".
-3. Closing condition: `cargo test -p workspace --locked --test export` passes.
+3. Closing condition: `cargo test -p workspace --locked --test integration export::` passes.
 
 ## Related
 

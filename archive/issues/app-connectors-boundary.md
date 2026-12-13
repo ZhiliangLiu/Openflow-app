@@ -19,7 +19,7 @@ Plugins have no usable capability when they need HTTP or project package downloa
 ## Suggested next steps
 
 1. Complete [`CN-5`](../../docs/migration/tasks/remediation.md#cn-5) first, then implement [`APP-6`](../../docs/migration/tasks/remediation.md#app-6) (download and import) and [`APP-8`](../../docs/migration/tasks/remediation.md#app-8) (plugin HTTP).
-2. Closing condition: the clone and chat image cases in `cargo test -p app --locked --test route_entrypoints` and the plugin HTTP cases in `cargo test -p app --locked --test connectors_integration` pass.
+2. Closing condition: the clone and chat image cases in `cargo test -p app --locked --test integration route_entrypoints::` and the plugin HTTP cases in `cargo test -p app --locked --test integration connectors_integration::` pass.
 
 ## Related
 

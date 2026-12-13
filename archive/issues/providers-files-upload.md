@@ -19,7 +19,7 @@ Conversations using DeepSeek with many or large images hit the request body budg
 1. [PRV-1](../../docs/migration/tasks/remediation.md#prv-1) defines `FileCache`, `FileCacheKey`, `CachedFile` and `TextClient::with_file_cache`.
 2. [PRV-3](../../docs/migration/tasks/remediation.md#prv-3) implements origin recognition, upload (`Connection: close`, 7-day expiry, expiry time validation), reference replacement, one invalid-ID retry and limits; `app` provides the on-disk cache.
 3. Use `wiremock` to cover uploads for the three protocols, cache hits, expiry, invalid-ID retry and exceeding limits.
-4. Closing condition: `cargo test -p providers --locked --test text_files` passes.
+4. Closing condition: `cargo test -p providers --locked --test integration text_files::` passes.
 
 ## Related
 

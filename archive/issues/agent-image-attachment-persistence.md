@@ -25,7 +25,7 @@ Sessions containing tool images or user images may reload duplicates, be billed 
 2. Follow the image budget rules in the specification: when a request exceeds the budget, offload starting from the oldest image block, append `openflowImageOffload { images, thinking }` before rebuilding the request, rebuild at most 4 times for the same request, and still return `agent.context_overflow` if the budget is still exceeded.
 3. Make the thinking hashes in `openflowImageOffload` match the assistant message content hashes, and keep filtering them in `build_context`.
 4. Cover first save, cache reuse, budget offload, rebuild limit, reopen recovery, hash mismatch and out-of-range references with an in-memory attachment port and a scripted model.
-5. Closing condition: `cargo test -p agent --locked --test context` passes, and references are identical before and after reopening.
+5. Closing condition: `cargo test -p agent --locked --test integration context::` passes, and references are identical before and after reopening.
 
 ## Related
 

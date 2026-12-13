@@ -22,7 +22,7 @@ Users cannot configure or use connectors, and the agent cannot obtain MCP, searc
 
 1. Prerequisites: (1) `workspace`'s `stage_executable_archive`, `inspect_executable_archive`, `SettingsStore::set_if` and private temporary root ([workspace executable archive issue](workspace-executable-archive.md)); (2) `agent`'s per-run `ToolProvider`, `ModelResolver` and remote team port; (3) the [`APP-1`](../../docs/migration/tasks/remediation.md#app-1) scaffolding and [`APP-2`](../../docs/migration/tasks/remediation.md#app-2) runtime bridge; (4) the `app` task center ([app work order I1](../../docs/migration/tasks/app.md#i1-wire-in-application-tasks-and-approvals)); (5) the connector contracts of [`CN-2`](../../docs/migration/tasks/remediation.md#cn-2), [`CN-3`](../../docs/migration/tasks/remediation.md#cn-3) and [`CN-5`](../../docs/migration/tasks/remediation.md#cn-5).
 2. Implement in order [`APP-7`](../../docs/migration/tasks/remediation.md#app-7) (settings and approvals), [`APP-8`](../../docs/migration/tasks/remediation.md#app-8) (tools, remote teams, browser views, closing), [`APP-9`](../../docs/migration/tasks/remediation.md#app-9) (old settings import).
-3. Closing condition: `cargo test -p app --locked --test connectors_integration --test save_chain` exits 0, and `cargo test -p connectors --locked` still passes.
+3. Closing condition: `cargo test -p app --locked --test integration -- connectors_integration::` exits 0, and `cargo test -p connectors --locked` still passes.
 
 ## Related
 

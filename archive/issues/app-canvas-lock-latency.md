@@ -19,7 +19,7 @@ Editing, undoing, switching or subscribing to a snapshot of a large canvas may b
 ## Suggested next steps
 
 1. Rely on canvas's `Arc<CanvasDocument>` snapshot contract; rework per [runtime and canvas slots](../../docs/architecture/modules/app.md#runtime-and-canvas-slots), implemented by [remediation `APP-2`](../../docs/migration/tasks/remediation.md#app-2).
-2. Closing condition: in `cargo test -p app --locked --test runtime_bridge`, the cases "`subscribe`, `canvas_view` and other canvas commands are not blocked during a long command" and `Arc::ptr_eq` pass, and the change description records command and view timings for 2k/5k canvases.
+2. Closing condition: in `cargo test -p app --locked --test integration runtime_bridge::`, the cases "`subscribe`, `canvas_view` and other canvas commands are not blocked during a long command" and `Arc::ptr_eq` pass, and the change description records command and view timings for 2k/5k canvases.
 
 ## Related
 

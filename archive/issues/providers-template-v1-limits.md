@@ -18,7 +18,7 @@ Providers that need POST polling, signing algorithms, query-parameter authentica
 
 1. In [PRV-4](../../docs/migration/tasks/remediation.md#prv-4), add a rejection case for every row of the boundary table, with the error `InvalidConfig`.
 2. The owner decides whether a new template version is needed based on an inventory of actual providers; if so, add a design then, without extending within version 1.
-3. Closing condition: `cargo test -p providers --locked --test template_adapter` passes, with one corresponding rejection case for each boundary item.
+3. Closing condition: `cargo test -p providers --locked --test integration template_adapter::` passes, with one corresponding rejection case for each boundary item.
 
 ## Related
 

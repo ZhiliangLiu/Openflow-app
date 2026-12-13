@@ -19,7 +19,7 @@ CDP failures caused by an abnormal page affect all sessions; the impact is limit
 ## Suggested next steps
 
 1. Per [browser and live view](../../docs/architecture/modules/connectors.md#browser-and-live-view), change `RealBackend` to one process per owner, implemented by [remediation `CN-7`](../../docs/migration/tasks/remediation.md#cn-7).
-2. Closing condition: `cargo test -p connectors --locked --test browser owners_use_separate_processes` passes; `cargo test -p connectors --locked --test browser -- --ignored` passes on macOS.
+2. Closing condition: `cargo test -p connectors --locked --test integration browser::owners_use_separate_processes` passes; `cargo test -p connectors --locked --test integration browser:: -- --ignored` passes on macOS.
 
 ## Related
 

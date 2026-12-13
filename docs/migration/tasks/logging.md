@@ -4921,7 +4921,7 @@ mod tests {
   3. Run §7.
 - **Caveats** Callers specify filtering by target and level. Invalid directives do not replace the previous filter configuration. The precedence of initial filter directives and `FilterPinned` are in [module specification › Filter rule precedence](../../architecture/modules/logging.md#filter-rule-precedence). `record_startup_failure` lives in `handle.rs` together with `init`; see [startup failure file](../../architecture/modules/logging.md#startup-failure-file). For an existing log directory, verify its type and permissions first, then use the canonical path. The guard releases in the background and waits at most 3 seconds. No recursive logging. Callers localize through the stable keys below.
 - **Tests** The public API child processes cover global state, the clean bridge path and conflicts, in-place preservation of the old app.log, safe fields, database/WAL/live/export/stderr/fallback privacy, concurrent processes, and normal-exit precedence. On Unix, verify that report links are not copied.
-- **Completion criteria** `cargo test -p logging --locked --test logging` passes 7 tests, then run final acceptance.
+- **Completion criteria** `cargo test -p logging --locked --test integration logging::` passes 7 tests, then run final acceptance.
 
 **Code**
 

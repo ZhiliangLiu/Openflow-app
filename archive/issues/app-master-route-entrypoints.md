@@ -19,7 +19,7 @@ The UI cannot export projects, clone project bundles, import chat images, copy f
 ## Suggested next steps
 
 1. Per [remediation `APP-6`](../../docs/migration/tasks/remediation.md#app-6); depends on `WebClient::download` from [`CN-5`](../../docs/migration/tasks/remediation.md#cn-5) and the workspace project export ZIP.
-2. Closing condition: `cargo test -p app --locked --test route_entrypoints` covers success, out-of-bounds paths, cancellation and failure for every entry point.
+2. Closing condition: `cargo test -p app --locked --test integration route_entrypoints::` covers success, out-of-bounds paths, cancellation and failure for every entry point.
 
 ## Related
 

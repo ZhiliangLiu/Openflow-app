@@ -22,7 +22,7 @@ A model generating the full syntax per the Codex documentation may be rejected; 
 1. In `crates/agent/src/patch.rs`, add parsing for `*** End of File`, environment IDs and line-numbered hunk headers.
 2. Add forward searching equivalent to `apply-patch/src/seek_sequence.rs` for context matching, preserving in-order application semantics.
 3. Add corresponding cases in `crates/agent/tests/patch.rs`, and use real file fixtures to verify that the original file is unchanged on failure.
-4. Closing condition: `cargo test -p agent --locked --test patch` covers the syntax above and passes.
+4. Closing condition: `cargo test -p agent --locked --test integration patch::` covers the syntax above and passes.
 
 ## Related
 

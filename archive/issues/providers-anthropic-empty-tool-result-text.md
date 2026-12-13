@@ -22,7 +22,7 @@ If the API rejects empty text blocks, the tool loop over the Anthropic protocol 
 
 1. Confirm empty-text-block handling against the Anthropic Messages API and tool-use documentation; when a real endpoint is available, record a tool result that returns only images once, following [real provider protocol recordings and manual integration testing](../../issues/providers-real-protocol-fixtures.md).
 2. Whether or not it is rejected, project it the way the old version does: in `anthropic_messages`, do not write a text block when the text is empty; when there is neither text nor image, use an empty string as `content`; when there are only images, add a placeholder text or send only image blocks as the old version does (per the conclusion from step 1). `anthropic_content` skips empty text blocks.
-3. Closing condition: `cargo test -p providers --locked --test text_protocols` passes, with new `anthropic_tool_result_omits_empty_text_block` (capture the request body and assert that none of the three tool results — no text, images only, text plus images — contains an empty text block) and `anthropic_assistant_skips_empty_text`.
+3. Closing condition: `cargo test -p providers --locked --test integration text_protocols::` passes, with new `anthropic_tool_result_omits_empty_text_block` (capture the request body and assert that none of the three tool results — no text, images only, text plus images — contains an empty text block) and `anthropic_assistant_skips_empty_text`.
 
 ## Related
 

@@ -18,7 +18,7 @@ Old projects using other model IDs require the user to override them manually; w
 
 1. Have the project owner confirm the actually provisioned models and endpoint list, and write the conclusion into the module specification's open questions (turning it into design).
 2. Per the list, add model entries and capability fields in `builtin.rs`, keep the list overridable in settings, and do not hardcode one account's endpoint ID.
-3. Closing condition: `cargo test -p providers --locked --test builtin_adapter` passes, covering the descriptor fields of each new model and the override settings; the owner confirms the list in the module specification.
+3. Closing condition: `cargo test -p providers --locked --test integration builtin_adapter::` passes, covering the descriptor fields of each new model and the override settings; the owner confirms the list in the module specification.
 
 ## Related
 

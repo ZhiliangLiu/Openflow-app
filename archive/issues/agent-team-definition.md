@@ -22,7 +22,7 @@ A team can only be used as a one-off single-task subagent; member division of la
 1. [AG-1](../../docs/migration/tasks/remediation.md#ag-1) extends `TeamDefinition`, `TeamSummary`, `TeamCatalog::{list, write_resource}`, `RemoteTeamPort`, `ToolUpdate`, `ToolOutput::{details, usage}` and `ToolContext::progress`.
 2. Implement AGX-10 in the [agent work order](../../docs/migration/tasks/agent.md): the `team` parameter of `spawn_agent`, mapping team members to Agent roles, member tools, local team runs, remote team continuation and progress/usage aggregation.
 3. `app` adapts `TeamCatalog` (reading and writing team files) and `RemoteTeamPort` (A2A through `connectors`).
-4. Closing condition: `cargo test -p agent --locked --test team` passes, using the `storyboardTeam` `team.json` fixture to cover entry delegation, rejection of access to materials outside the authorized scope, remote team `inputRequired` continuation and usage aggregation.
+4. Closing condition: `cargo test -p agent --locked --test integration team::` passes, using the `storyboardTeam` `team.json` fixture to cover entry delegation, rejection of access to materials outside the authorized scope, remote team `inputRequired` continuation and usage aggregation.
 
 ## Related
 

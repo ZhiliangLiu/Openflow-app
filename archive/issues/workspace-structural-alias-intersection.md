@@ -18,7 +18,7 @@ Copy, rename or delete on the same directory entry may execute concurrently, byp
 
 1. Per the specification, add an "ancestor directory identity + uncreated segment" key to the structural permits in `access.rs`, and make `resolve_lock_path` in `files.rs` return the identity of the deepest existing ancestor ([WS-3](../../docs/migration/tasks/remediation.md#ws-3)).
 2. Add concurrency tests: two tasks perform conflicting structural operations on `Assets/New.txt` and `assets/new.txt` respectively, and the second returns `Busy`; on case-sensitive volumes, two new distinct-named leaves under different parent directories do not conflict.
-3. Closing condition: `cargo test -p workspace --locked --test operations --lib` passes on a case-insensitive volume; validation on case-sensitive volumes is performed by [WS-9](../../docs/migration/tasks/remediation.md#ws-9).
+3. Closing condition: `cargo test -p workspace --locked --test integration operations:: --lib` passes on a case-insensitive volume; validation on case-sensitive volumes is performed by [WS-9](../../docs/migration/tasks/remediation.md#ws-9).
 
 ## Related
 

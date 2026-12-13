@@ -21,7 +21,7 @@ When several child agents must explore in parallel or modify different files, th
 1. In `crates/agent/src/builtin_tools.rs`, change `SpawnAgentTool` execution to create the child session, register the run and immediately return `{file, status: running}`, with the terminal state and usage projected from child session records and events.
 2. Make `wait_agent` also accept running targets, reusing the existing `peer_running` polling and cancellation logic.
 3. Restore the concurrent generation case in `tests/team.rs`, assert that the model requests of both child runs have started before the first one finishes, and keep the `interrupt_agent`/`stop_agent` closing cases.
-4. Closing condition: concurrent generation, waiting, interruption and usage aggregation all pass in `cargo test -p agent --locked --test team`.
+4. Closing condition: concurrent generation, waiting, interruption and usage aggregation all pass in `cargo test -p agent --locked --test integration team::`.
 
 ## Related
 

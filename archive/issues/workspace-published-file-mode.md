@@ -22,7 +22,7 @@ Overwrite writes not preserving the old mode is the specified behavior, but it h
 
 1. [WS-1](../../docs/migration/tasks/remediation.md#ws-1) declares `WriteOptions`; [WS-2](../../docs/migration/tasks/remediation.md#ws-2) unifies the mode and implements `owner_only` (implemented on Unix, returning `UnsupportedFilesystem` on Windows).
 2. Cover the permission part of the "temporary names and permissions" acceptance row.
-3. Closing condition: `cargo test -p workspace --locked --test files --test archive` passes on macOS and Linux; the Windows approach is accepted separately after the owner question is decided.
+3. Closing condition: `cargo test -p workspace --locked --test integration -- files:: archive::` passes on macOS and Linux; the Windows approach is accepted separately after the owner question is decided.
 
 ## Related
 

@@ -22,7 +22,7 @@ When using an Anthropic model that returns `redacted_thinking` with thinking ena
 
 1. Owned by `providers`. Handle `redacted_thinking` in the Anthropic stream in `crates/providers/src/text.rs`: create a thinking block (without emitting text deltas), emit `ReasoningReplay` at `content_block_stop`, and preserve `data` verbatim as `{"type":"redacted_thinking","data":...}`.
 2. `anthropic_content` branches on the replay data's `type`: write `redacted_thinking` back verbatim and keep the existing signature logic for `thinking`; both are replayed only when provider and protocol match.
-3. Closing condition: `cargo test -p providers --locked --test text_protocols` passes, with new `anthropic_redacted_thinking_round_trips` (a synthetic stream containing `redacted_thinking`, `thinking` and `tool_use`; assert that the corresponding `ReasoningReplay` appears in the events, and that sending the turn again as history produces a request body containing the unmodified `redacted_thinking` block in its original order).
+3. Closing condition: `cargo test -p providers --locked --test integration text_protocols::` passes, with new `anthropic_redacted_thinking_round_trips` (a synthetic stream containing `redacted_thinking`, `thinking` and `tool_use`; assert that the corresponding `ReasoningReplay` appears in the events, and that sending the turn again as history produces a request body containing the unmodified `redacted_thinking` block in its original order).
 
 ## Related
 
