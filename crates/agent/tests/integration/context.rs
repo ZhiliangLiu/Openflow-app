@@ -1038,6 +1038,47 @@ async fn mention_validation_rejects_invalid_uuid_unknown_marker_and_type_mismatc
         Err(AgentError::MentionInvalid)
     ));
 
+    let mut unterminated_marker = UserMessage::new(format!("check {{{{mention:{valid_id}}}"));
+    unterminated_marker.mentions = vec![AgentMention {
+        id: valid_id.clone(),
+        label: "Node".to_owned(),
+        source: MentionSource::Asset {
+            path: "a.txt".to_owned(),
+        },
+        data_type: "STRING".to_owned(),
+        value: Value::String("hello".to_owned()),
+    }];
+    assert!(matches!(
+        runtime
+            .send(
+                &session,
+                unterminated_marker,
+                RunOptions::new(selection.clone()),
+            )
+            .await,
+        Err(AgentError::MentionInvalid)
+    ));
+
+    let duplicate_mention = AgentMention {
+        id: valid_id.clone(),
+        label: "Node".to_owned(),
+        source: MentionSource::Asset {
+            path: "a.txt".to_owned(),
+        },
+        data_type: "STRING".to_owned(),
+        value: Value::String("hello".to_owned()),
+    };
+    let duplicate_ids = UserMessage::new("check").with_mentions(vec![
+        duplicate_mention.clone(),
+        duplicate_mention,
+    ]);
+    assert!(matches!(
+        runtime
+            .send(&session, duplicate_ids, RunOptions::new(selection.clone()))
+            .await,
+        Err(AgentError::MentionInvalid)
+    ));
+
     let mut type_mismatch = UserMessage::new(format!("check {{{{mention:{valid_id}}}}}"));
     type_mismatch.mentions = vec![AgentMention {
         id: valid_id,
@@ -1107,6 +1148,65 @@ async fn template_mention_without_marker_reaches_model_context() {
             .any(|text| text.contains("<template id=\"character/profile\" kind=\"drafting\">"))
     );
     assert!(texts.iter().any(|text| text.contains("按模板写一段开场")));
+    assert!(!texts.join("\n").contains("{{mention:"));
+}
+
+#[tokio::test]
+async fn canvas_mention_without_marker_or_text_reaches_model_reference_block() {
+    let model = Arc::new(ScriptedModel::new(vec![]));
+    let selection = default_selection(providers::Protocol::OpenAiCompletions);
+    let sessions = Arc::new(MemorySessions::new());
+    let attachments = Arc::new(RecordingAttachments::default());
+    let files = Arc::new(MemoryWorkspaceFiles::default());
+
+    let runtime = build_runtime(
+        model.clone(),
+        Arc::new(FixedResolver {
+            selection: selection.clone(),
+        }),
+        sessions,
+        attachments,
+        files,
+        Vec::new(),
+        None,
+    );
+    let session = runtime.create_session(test_workspace()).await.unwrap();
+
+    let mut message = UserMessage::new("");
+    message.mentions = vec![AgentMention {
+        id: "77777777-7777-4777-8777-777777777777".to_owned(),
+        label: "雨夜分镜".to_owned(),
+        source: MentionSource::Canvas {
+            canvas_id: "canvases/story.json".to_owned(),
+            canvas_name: "story".to_owned(),
+            node_id: "node-1".to_owned(),
+            node_name: "雨夜分镜".to_owned(),
+            output_id: None,
+            output_name: None,
+        },
+        data_type: "STRING".to_owned(),
+        value: Value::String("雨落在客栈门口".to_owned()),
+    }];
+    let SendOutcome::Prepared(run) = runtime
+        .send(&session, message, RunOptions::new(selection))
+        .await
+        .unwrap()
+    else {
+        panic!("expected prepared run");
+    };
+    run.start().unwrap();
+    assert_eq!(run.completion().await, RunOutcome::Completed);
+
+    let requests = model.requests();
+    assert_eq!(requests.len(), 1);
+    let texts = collect_text_blocks(&requests[0]);
+    let reference_block = texts
+        .iter()
+        .find(|text| text.contains("<mentions note="))
+        .expect("mention reference block");
+    assert!(reference_block.contains("\"label\":\"雨夜分镜\""));
+    assert!(reference_block.contains("\"kind\":\"canvas\""));
+    assert!(reference_block.contains("\"nodeId\":\"node-1\""));
     assert!(!texts.join("\n").contains("{{mention:"));
 }
 
