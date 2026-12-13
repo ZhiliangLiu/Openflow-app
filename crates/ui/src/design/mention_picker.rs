@@ -787,6 +787,7 @@ impl RenderOnce for MentionPicker {
                     .text_color(muted),
             )
             .selected(index == selected)
+            .instant_selection()
             .label(candidate.accessibility_label())
             .hide_label()
             .child(
