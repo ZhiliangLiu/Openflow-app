@@ -48,11 +48,42 @@ fn canvas_perf_events_survive_the_log_vocabulary() {
         ));
     }
     let mut quiet_messages = HashSet::new();
+    let mut quiet_summary = None;
     while let Some(record) = stream.try_next() {
+        if record.message() == "canvas.perf_frame" {
+            quiet_summary = Some(
+                record
+                    .fields()
+                    .iter()
+                    .map(|(name, _)| name.clone())
+                    .collect::<HashSet<_>>(),
+            );
+        }
         quiet_messages.insert(record.message().to_owned());
     }
-    assert!(!quiet_messages.contains("canvas.perf_frame"));
+    assert!(quiet_messages.contains("canvas.perf_frame"));
+    assert!(!quiet_messages.contains("canvas.perf_frame_detail"));
     assert!(!quiet_messages.contains("canvas.perf_frame_content"));
+    let summary_fields = quiet_summary.expect("always-on frame summary");
+    for field in [
+        "frame_p50_us",
+        "frame_p95_us",
+        "frame_max_us",
+        "visible_nodes",
+        "culled_nodes",
+        "frames_hardware",
+        "frames_software",
+        "frames_gpui",
+        "cache_hit_pct",
+        "rtree_queries",
+        "layout_us",
+        "measures",
+    ] {
+        assert!(
+            summary_fields.contains(field),
+            "{field} missing from {summary_fields:?}"
+        );
+    }
 
     set_detailed(true);
     let perf = CanvasPerf::new();
@@ -105,6 +136,7 @@ fn canvas_perf_events_survive_the_log_vocabulary() {
     }
     for event in [
         "canvas.perf_frame",
+        "canvas.perf_frame_detail",
         "canvas.perf_frame_content",
         "canvas.perf_gesture",
         "canvas.perf_hit_test",

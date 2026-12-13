@@ -16,6 +16,7 @@ use crate::design::media::frame::{MediaItem, MediaSource, MediaState};
 
 pub const LOG_EVENTS: LogEvents = LogEvents::new(&[
     "canvas.perf_frame",
+    "canvas.perf_frame_detail",
     "canvas.perf_frame_content",
     "canvas.perf_gesture",
     "canvas.perf_hit_test",
@@ -63,6 +64,11 @@ pub const LOG_EVENTS: LogEvents = LogEvents::new(&[
     "text_misses",
     "gesture_kind",
     "frames",
+    "frame_p50_us",
+    "frame_p95_us",
+    "frame_max_us",
+    "cache_hit_pct",
+    "render_backend",
     "p50_us",
     "p95_us",
     "max_us",
@@ -340,6 +346,8 @@ impl FrameCounters {
 
 #[derive(Default)]
 struct FrameWindow {
+    frames: u64,
+    frame_us: Vec<u64>,
     layout_us: u64,
     prepaint_us: u64,
     paint_us: u64,
@@ -351,17 +359,19 @@ struct FrameWindow {
     frames_software: u64,
     frames_gpui: u64,
     nodes: u64,
-    edges: u64,
     visible_nodes: u64,
-    visible_edges: u64,
     culled_nodes: u64,
-    zoom_milli: u64,
     measures: u64,
     counters: FrameCounters,
 }
 
 impl FrameWindow {
     fn record(&mut self, sample: &FrameSample, counters: &FrameCounters) {
+        self.frames = self.frames.saturating_add(1);
+        if self.frame_us.len() < SAMPLE_FRAMES as usize {
+            self.frame_us
+                .push(sample.prepaint_us().saturating_add(sample.paint_us()));
+        }
         self.layout_us = self.layout_us.max(sample.layout_us());
         self.prepaint_us = self.prepaint_us.max(sample.prepaint_us());
         self.paint_us = self.paint_us.max(sample.paint_us());
@@ -386,13 +396,27 @@ impl FrameWindow {
             _ => {}
         }
         self.nodes = sample.nodes() as u64;
-        self.edges = sample.edges() as u64;
         self.visible_nodes = sample.visible_nodes() as u64;
-        self.visible_edges = sample.visible_edges() as u64;
         self.culled_nodes = self.nodes.saturating_sub(self.visible_nodes);
-        self.zoom_milli = milli(sample.zoom());
         self.measures = sample.measures() as u64;
         self.counters.add(counters);
+    }
+
+    fn cache_hit_pct(&self) -> u64 {
+        self.frames_cached
+            .saturating_mul(100)
+            .checked_div(self.frames)
+            .unwrap_or(0)
+    }
+}
+
+fn backend_code(backend: node_graph::RenderBackend) -> u64 {
+    match backend {
+        node_graph::RenderBackend::Cached => 0,
+        node_graph::RenderBackend::Hardware => 1,
+        node_graph::RenderBackend::Software => 2,
+        node_graph::RenderBackend::Gpui => 3,
+        _ => 4,
     }
 }
 
@@ -988,40 +1012,60 @@ impl GraphPerfSink for CanvasPerf {
             *self.state.frame_window.borrow_mut() = FrameWindow::default();
             self.state.frame_detail.set(detailed);
         }
+        self.state
+            .frame_window
+            .borrow_mut()
+            .record(&sample, &counters);
         if detailed {
-            self.state
-                .frame_window
-                .borrow_mut()
-                .record(&sample, &counters);
-            if frame_count.is_multiple_of(SAMPLE_FRAMES) {
-                let window = std::mem::take(&mut *self.state.frame_window.borrow_mut());
+            logging::trace!(
+                target: "canvas::perf",
+                duration_us = sample.prepaint_us().saturating_add(sample.paint_us()),
+                layout_us = sample.layout_us(),
+                prepaint_us = sample.prepaint_us(),
+                paint_us = sample.paint_us(),
+                render_us = sample.render_us(),
+                render_backend = backend_code(sample.render_backend()),
+                rtree_queries = u64::from(sample.rtree_queries()),
+                rtree_us = sample.rtree_us(),
+                nodes = sample.nodes() as u64,
+                visible_nodes = sample.visible_nodes() as u64,
+                culled_nodes = (sample.nodes() as u64)
+                    .saturating_sub(sample.visible_nodes() as u64),
+                measures = sample.measures() as u64,
+                "canvas.perf_frame_detail"
+            );
+        }
+        if frame_count.is_multiple_of(SAMPLE_FRAMES) {
+            let window = std::mem::take(&mut *self.state.frame_window.borrow_mut());
+            let frames = percentiles(&window.frame_us);
+            logging::info!(
+                target: "canvas::perf",
+                frame_p50_us = frames.p50,
+                frame_p95_us = frames.p95,
+                frame_max_us = frames.max,
+                visible_nodes = window.visible_nodes,
+                culled_nodes = window.culled_nodes,
+                frames_hardware = window.frames_hardware,
+                frames_software = window.frames_software,
+                frames_gpui = window.frames_gpui,
+                cache_hit_pct = window.cache_hit_pct(),
+                rtree_queries = window.rtree_queries,
+                layout_us = window.layout_us,
+                measures = window.measures,
+                "canvas.perf_frame"
+            );
+            if detailed {
+                let tier_mix = TierMix::from_counters(&window.counters);
                 logging::trace!(
                     target: "canvas::perf",
-                    layout_us = window.layout_us,
+                    cards_full = tier_mix.full,
+                    cards_compact = tier_mix.compact,
+                    cards_minimal = tier_mix.minimal,
+                    cards_glyph = tier_mix.glyph,
                     prepaint_us = window.prepaint_us,
                     paint_us = window.paint_us,
                     render_us = window.render_us,
-                    rtree_queries = window.rtree_queries,
                     rtree_us = window.rtree_us,
-                    frames_cached = window.frames_cached,
-                    frames_hardware = window.frames_hardware,
-                    frames_software = window.frames_software,
-                    frames_gpui = window.frames_gpui,
-                    nodes = window.nodes,
-                    edges = window.edges,
-                    visible_nodes = window.visible_nodes,
-                    visible_edges = window.visible_edges,
-                    culled_nodes = window.culled_nodes,
-                    zoom_milli = window.zoom_milli,
-                    measures = window.measures,
-                    "canvas.perf_frame"
-                );
-                logging::trace!(
-                    target: "canvas::perf",
-                    cards_full = window.counters.cards_full,
-                    cards_compact = window.counters.cards_compact,
-                    cards_minimal = window.counters.cards_minimal,
-                    cards_glyph = window.counters.cards_glyph,
                     thumbnails = window.counters.thumbnails,
                     tier_changes = window.counters.tier_changes,
                     text_hits = window.counters.text_hits,
@@ -1223,6 +1267,31 @@ mod tests {
     #[test]
     fn empty_series_has_zero_percentiles() {
         assert_eq!(percentiles(&[]), Percentiles::default());
+    }
+
+    #[test]
+    fn frame_window_reports_cache_hit_rate_and_backend_mix() {
+        let mut window = FrameWindow::default();
+        let counters = FrameCounters::default();
+        for backend in [
+            node_graph::RenderBackend::Cached,
+            node_graph::RenderBackend::Cached,
+            node_graph::RenderBackend::Hardware,
+            node_graph::RenderBackend::Software,
+        ] {
+            window.record(
+                &node_graph::FrameSample::new(
+                    200, 1_000, 500, 0, backend, 2, 300, 10, 20, 6, 8, 0, 0, 0, 1.0, None,
+                ),
+                &counters,
+            );
+        }
+        assert_eq!(window.frames, 4);
+        assert_eq!(window.frames_cached, 2);
+        assert_eq!(window.frames_hardware, 1);
+        assert_eq!(window.frames_software, 1);
+        assert_eq!(window.cache_hit_pct(), 50);
+        assert_eq!(window.frame_us, vec![1_500, 1_500, 1_500, 1_500]);
     }
 
     #[test]
