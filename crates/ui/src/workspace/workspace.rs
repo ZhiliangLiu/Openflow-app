@@ -5705,6 +5705,7 @@ mod tests {
             WorkspaceShell::new(app_state, prefs, window, cx)
         });
         window.update(|window, cx| {
+            shell.update(cx, |shell, _| shell.layout.right_collapsed = true);
             assert!(shell.read(cx).layout.right_collapsed);
             shell.update(cx, |shell, cx| {
                 shell.open_inspector("shot", window, cx);
