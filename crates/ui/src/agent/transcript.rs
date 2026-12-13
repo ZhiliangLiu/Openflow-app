@@ -13,6 +13,7 @@ use gpui_kit::*;
 use project_model::{SemanticSnapshot, scan_references};
 use theme::AppTheme;
 
+use crate::agent::tool_details::{self, ToolPresentation};
 use crate::design::mention_picker::reference_display_name;
 use crate::design::reference_addresses;
 use crate::motion::{self, MotionChannel, MotionDuration, MotionEasing};
@@ -21,8 +22,9 @@ use crate::perf::WorkloadCounters;
 pub const MARKDOWN_CHUNK_BYTES: usize = 8_192;
 
 const STREAM_FLUSH_INTERVAL: Duration = Duration::from_millis(16);
+const THINKING_TICK: Duration = Duration::from_secs(1);
 const INITIAL_SCREEN_ROWS: usize = 24;
-const LIVE_ENTRY_ID: &str = "live";
+pub(crate) const LIVE_ENTRY_ID: &str = "live";
 
 #[derive(Clone)]
 pub enum TranscriptRow {
@@ -50,12 +52,15 @@ pub enum TranscriptRow {
         elapsed_seconds: u32,
         streaming: bool,
         expanded: bool,
+        preview: Arc<str>,
         full_text: Arc<str>,
+        truncated: bool,
+        full: bool,
         detail: Option<Entity<TextViewState>>,
     },
     ToolCall {
         entry_id: SharedString,
-        tool: app::ToolCallView,
+        row: ToolRow,
     },
     BrowserTurn {
         turn_id: SharedString,
@@ -86,6 +91,32 @@ pub enum TranscriptRow {
         code: SharedString,
         retryable: bool,
     },
+}
+
+#[derive(Clone)]
+pub struct ToolRow {
+    call: Arc<app::ToolCallView>,
+    presentation: Arc<ToolPresentation>,
+    detail: Option<Entity<TextViewState>>,
+    full: bool,
+}
+
+impl ToolRow {
+    pub fn call(&self) -> &app::ToolCallView {
+        &self.call
+    }
+
+    pub(crate) fn presentation(&self) -> &ToolPresentation {
+        &self.presentation
+    }
+
+    pub fn detail(&self) -> Option<&Entity<TextViewState>> {
+        self.detail.as_ref()
+    }
+
+    pub fn full(&self) -> bool {
+        self.full
+    }
 }
 
 impl TranscriptRow {
@@ -526,6 +557,7 @@ fn prepare_rows(messages: Vec<SessionMessage>) -> Vec<PreparedRow> {
 fn build_prepared_row(
     row: PreparedRow,
     snapshot: Option<&SemanticSnapshot>,
+    skills: &[app::SkillEntry],
     cx: &mut Context<TranscriptModel>,
 ) -> TranscriptRow {
     match row.content {
@@ -550,18 +582,32 @@ fn build_prepared_row(
                 entered_at: None,
             }
         }
-        PreparedContent::Thinking(content) => TranscriptRow::ThinkingCard {
-            entry_id: row.entry_id,
-            elapsed_seconds: 0,
-            streaming: false,
-            expanded: false,
-            full_text: Arc::from(content),
-            detail: None,
-        },
-        PreparedContent::Tool(call) => TranscriptRow::ToolCall {
-            entry_id: row.entry_id,
-            tool: call,
-        },
+        PreparedContent::Thinking(content) => {
+            let (preview, truncated) = tool_details::markdown_preview(&content);
+            TranscriptRow::ThinkingCard {
+                entry_id: row.entry_id,
+                elapsed_seconds: 0,
+                streaming: false,
+                expanded: false,
+                preview: Arc::from(preview),
+                full_text: Arc::from(content),
+                truncated,
+                full: false,
+                detail: None,
+            }
+        }
+        PreparedContent::Tool(call) => {
+            let presentation = tool_details::format_tool(&call, skills);
+            TranscriptRow::ToolCall {
+                entry_id: row.entry_id,
+                row: ToolRow {
+                    call: Arc::new(call),
+                    presentation: Arc::new(presentation),
+                    detail: None,
+                    full: false,
+                },
+            }
+        }
         PreparedContent::References {
             message_id,
             references,
@@ -593,7 +639,9 @@ pub struct TranscriptModel {
     thinking_text: String,
     thinking_stream: TextStream,
     pending_thinking: String,
+    thinking_ticker: u64,
     deferred_rows: Vec<PreparedRow>,
+    skills: Vec<app::SkillEntry>,
     semantic_snapshot: Option<Arc<app::SemanticSnapshot>>,
     reply_diagnostics: HashMap<SharedString, Vec<app::SemanticAgentDiagnostic>>,
     _scroller_subscription: Subscription,
@@ -629,7 +677,9 @@ impl TranscriptModel {
             thinking_text: String::new(),
             thinking_stream: TextStream::default(),
             pending_thinking: String::new(),
+            thinking_ticker: 0,
             deferred_rows: Vec::new(),
+            skills: Vec::new(),
             semantic_snapshot: None,
             reply_diagnostics: HashMap::new(),
             _scroller_subscription: subscription,
@@ -642,6 +692,28 @@ impl TranscriptModel {
         cx: &mut Context<Self>,
     ) {
         self.semantic_snapshot = snapshot;
+        cx.notify();
+    }
+
+    pub fn set_skills(&mut self, skills: Vec<app::SkillEntry>, cx: &mut Context<Self>) {
+        self.skills = skills;
+        let mut changed = Vec::new();
+        for (index, row) in self.rows.iter_mut().enumerate() {
+            if let TranscriptRow::ToolCall { row, .. } = row
+                && row.call.name == "read_skill"
+            {
+                let presentation = Arc::new(tool_details::format_tool(&row.call, &self.skills));
+                if presentation != row.presentation {
+                    row.presentation = presentation;
+                    changed.push(index);
+                }
+            }
+        }
+        for index in changed {
+            self.scroller.update(cx, |scroller, cx| {
+                scroller.remeasure_items(index..index + 1, cx);
+            });
+        }
         cx.notify();
     }
 
@@ -687,8 +759,43 @@ impl TranscriptModel {
 
     pub fn toggle_tool(&mut self, tool_id: &str, cx: &mut Context<Self>) {
         let tool_id = SharedString::from(tool_id);
-        if !self.expanded_tools.remove(&tool_id) {
-            self.expanded_tools.insert(tool_id);
+        let row_index = self.rows.iter().position(|row| {
+            matches!(row, TranscriptRow::ToolCall { row, .. } if row.call.id.as_str() == tool_id.as_ref())
+        });
+        let expanding = if self.expanded_tools.remove(&tool_id) {
+            false
+        } else {
+            self.expanded_tools.insert(tool_id.clone());
+            true
+        };
+        if expanding {
+            let mut markdown = None;
+            for row in self.rows.iter_mut() {
+                if let TranscriptRow::ToolCall { row: tool_row, .. } = row
+                    && tool_row.call.id.as_str() == tool_id.as_ref()
+                {
+                    if tool_row.detail.is_none() && tool_row.presentation.skills.is_empty() {
+                        markdown = Some(tool_row.presentation.body_markdown(tool_row.full));
+                    }
+                    break;
+                }
+            }
+            if let Some(markdown) = markdown {
+                let detail = cx.new(|cx| TextViewState::markdown(&markdown, cx));
+                for row in self.rows.iter_mut() {
+                    if let TranscriptRow::ToolCall { row: tool_row, .. } = row
+                        && tool_row.call.id.as_str() == tool_id.as_ref()
+                    {
+                        tool_row.detail = Some(detail);
+                        break;
+                    }
+                }
+            }
+        }
+        if let Some(index) = row_index {
+            self.scroller.update(cx, |scroller, cx| {
+                scroller.remeasure_items(index..index + 1, cx);
+            });
         }
         cx.notify();
     }
@@ -784,6 +891,7 @@ impl TranscriptModel {
         self.thinking_text.clear();
         self.thinking_stream.reset();
         self.pending_thinking.clear();
+        self.thinking_ticker = self.thinking_ticker.wrapping_add(1);
     }
 
     fn install_prepared(
@@ -803,7 +911,12 @@ impl TranscriptModel {
         let tail_rows = tail
             .into_iter()
             .map(|row| {
-                build_prepared_row(row, snapshot.as_deref().map(|snapshot| snapshot.core()), cx)
+                build_prepared_row(
+                    row,
+                    snapshot.as_deref().map(|snapshot| snapshot.core()),
+                    &self.skills,
+                    cx,
+                )
             })
             .collect::<Vec<_>>();
         self.rows.extend(tail_rows);
@@ -839,7 +952,12 @@ impl TranscriptModel {
         let built = deferred
             .into_iter()
             .map(|row| {
-                build_prepared_row(row, snapshot.as_deref().map(|snapshot| snapshot.core()), cx)
+                build_prepared_row(
+                    row,
+                    snapshot.as_deref().map(|snapshot| snapshot.core()),
+                    &self.skills,
+                    cx,
+                )
             })
             .collect::<Vec<_>>();
         self.rows.splice(0..0, built);
@@ -865,10 +983,8 @@ impl TranscriptModel {
                 content,
                 done,
             } => self.apply_thinking(block_id, delta, content, done, cx),
-            AgentEvent::Tool { block_id, call } => {
-                self.apply_tool(block_id, call, cx);
-                return;
-            }
+            AgentEvent::Tool { call, .. } => self.apply_tool(call, cx),
+            AgentEvent::UserMessage(view) => self.apply_user_message(view, cx),
             _ => return,
         }
         self.schedule_flush(cx);
@@ -885,6 +1001,7 @@ impl TranscriptModel {
         if self.text_stream.starts_block(&block_id) {
             self.flush_frame(cx);
             self.seal_active_text(cx);
+            self.finish_thinking(cx);
             self.text_entered = false;
         }
         if let Some(delta) = delta
@@ -918,6 +1035,7 @@ impl TranscriptModel {
         if self.thinking_stream.starts_block(&block_id) {
             self.flush_frame(cx);
             self.finish_thinking(cx);
+            self.thinking_started = Some(cx.background_executor().now());
         }
         if let Some(delta) = delta
             && !delta.is_empty()
@@ -936,6 +1054,121 @@ impl TranscriptModel {
             self.finish_thinking(cx);
             self.thinking_stream.reset();
         }
+    }
+
+    fn apply_user_message(&mut self, view: app::UserMessageView, cx: &mut Context<Self>) {
+        self.flush_frame(cx);
+        self.seal_active_text(cx);
+        self.finish_thinking(cx);
+        if self.rows.iter().any(|row| {
+            matches!(
+                row,
+                TranscriptRow::UserMessage { view: existing, .. } if existing.id == view.id
+            )
+        }) {
+            return;
+        }
+        let entry_id = SharedString::from(view.id.clone());
+        let from_automation = view.automation.is_some();
+        self.note_new_row(cx);
+        self.rows.push(TranscriptRow::UserMessage {
+            entry_id,
+            view,
+            steered: false,
+            from_automation,
+        });
+        let index = self.rows.len().saturating_sub(1);
+        self.scroller.update(cx, |scroller, cx| {
+            scroller.append(1, cx);
+            scroller.remeasure_items(index..index + 1, cx);
+        });
+        cx.notify();
+    }
+
+    pub fn rebind_fork_entry_ids(&mut self, snapshot: &SessionSnapshot, cx: &mut Context<Self>) {
+        let replies = snapshot
+            .messages
+            .iter()
+            .filter(|message| message.role == SessionMessageRole::Assistant)
+            .filter_map(|message| {
+                message
+                    .reply_to
+                    .as_ref()
+                    .map(|reply_to| (reply_to.as_str(), message.entry_id.as_str()))
+            })
+            .collect::<HashMap<_, _>>();
+        let mut current_user = None;
+        let mut changed = false;
+        for row in &mut self.rows {
+            match row {
+                TranscriptRow::UserMessage { entry_id, .. } => {
+                    current_user = Some(entry_id.to_string());
+                }
+                TranscriptRow::AssistantChunk { entry_id, .. }
+                    if entry_id.as_ref() == LIVE_ENTRY_ID =>
+                {
+                    if let Some(user) = current_user.as_deref()
+                        && let Some(reply) = replies.get(user)
+                    {
+                        *entry_id = SharedString::from((*reply).to_owned());
+                        changed = true;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if changed {
+            cx.notify();
+        }
+    }
+
+    fn apply_tool(&mut self, call: app::ToolCallView, cx: &mut Context<Self>) {
+        self.flush_frame(cx);
+        self.seal_active_text(cx);
+        self.finish_thinking(cx);
+        let call = Arc::new(call);
+        if let Some(index) = self.rows.iter().position(
+            |row| matches!(row, TranscriptRow::ToolCall { row, .. } if row.call.id == call.id),
+        ) {
+            let unchanged = matches!(
+                self.rows.get(index),
+                Some(TranscriptRow::ToolCall { row, .. }) if row.call.as_ref() == call.as_ref()
+            );
+            if unchanged {
+                return;
+            }
+            let presentation = Arc::new(tool_details::format_tool(&call, &self.skills));
+            if let Some(TranscriptRow::ToolCall { row, .. }) = self.rows.get_mut(index) {
+                row.call = call;
+                row.presentation = presentation;
+                if let Some(detail) = row.detail.as_ref() {
+                    let markdown = row.presentation.body_markdown(row.full);
+                    detail.update(cx, |state, cx| state.set_text(&markdown, cx));
+                }
+            }
+            self.scroller.update(cx, |scroller, cx| {
+                scroller.remeasure_items(index..index + 1, cx);
+            });
+            cx.notify();
+            return;
+        }
+        let presentation = Arc::new(tool_details::format_tool(&call, &self.skills));
+        self.note_new_row(cx);
+        self.rows.push(TranscriptRow::ToolCall {
+            entry_id: SharedString::from(LIVE_ENTRY_ID),
+            row: ToolRow {
+                call,
+                presentation,
+                detail: None,
+                full: false,
+            },
+        });
+        let index = self.rows.len().saturating_sub(1);
+        self.scroller.update(cx, |scroller, cx| {
+            scroller.append(1, cx);
+            scroller.remeasure_items(index..index + 1, cx);
+        });
+        cx.notify();
     }
 
     pub fn flush_frame(&mut self, cx: &mut Context<Self>) {
@@ -1099,11 +1332,14 @@ impl TranscriptModel {
                 elapsed_seconds: 0,
                 streaming: true,
                 expanded: false,
+                preview: Arc::from(""),
                 full_text: Arc::from(""),
+                truncated: false,
+                full: false,
                 detail: None,
             });
             self.active_thinking_row = Some(self.rows.len().saturating_sub(1));
-            self.thinking_started = Some(Instant::now());
+            self.ensure_thinking_ticker(cx);
             self.scroller.update(cx, |scroller, cx| {
                 scroller.append(1, cx);
             });
@@ -1111,20 +1347,24 @@ impl TranscriptModel {
         let Some(index) = self.active_thinking_row else {
             return;
         };
-        let elapsed_seconds = self
-            .thinking_started
-            .map(|started| started.elapsed().as_secs().min(u64::from(u32::MAX)) as u32)
-            .unwrap_or(0);
+        let elapsed_seconds = self.thinking_elapsed_seconds(cx.background_executor().now());
+        let over_preview = self.thinking_text.len() > tool_details::PREVIEW_MAX_BYTES;
         if let Some(TranscriptRow::ThinkingCard {
             elapsed_seconds: row_elapsed,
             streaming,
             detail,
+            truncated,
             ..
         }) = self.rows.get_mut(index)
         {
             *row_elapsed = elapsed_seconds;
             *streaming = true;
-            if let Some(detail) = detail {
+            if over_preview {
+                *truncated = true;
+            }
+            if let Some(detail) = detail.as_ref()
+                && !*truncated
+            {
                 detail.update(cx, |state, cx| state.push_str(&text, cx));
             }
         }
@@ -1134,91 +1374,245 @@ impl TranscriptModel {
         });
     }
 
+    fn thinking_elapsed_seconds(&self, now: Instant) -> u32 {
+        self.thinking_started
+            .map(|started| {
+                now.saturating_duration_since(started)
+                    .as_secs()
+                    .min(u64::from(u32::MAX)) as u32
+            })
+            .unwrap_or(0)
+    }
+
+    fn ensure_thinking_ticker(&mut self, cx: &mut Context<Self>) {
+        if self.active_thinking_row.is_none() && self.thinking_started.is_none() {
+            return;
+        }
+        self.thinking_ticker = self.thinking_ticker.wrapping_add(1);
+        let ticker = self.thinking_ticker;
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(THINKING_TICK).await;
+                let keep_going = this.update(cx, |model, cx| {
+                    if model.thinking_ticker != ticker {
+                        return false;
+                    }
+                    let Some(index) = model.active_thinking_row else {
+                        return false;
+                    };
+                    model.refresh_thinking_elapsed(index, cx);
+                    true
+                });
+                match keep_going {
+                    Ok(true) => {}
+                    Ok(false) | Err(_) => return,
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn refresh_thinking_elapsed(&mut self, index: usize, cx: &mut Context<Self>) {
+        let elapsed_seconds = self.thinking_elapsed_seconds(cx.background_executor().now());
+        if let Some(TranscriptRow::ThinkingCard {
+            elapsed_seconds: row_elapsed,
+            ..
+        }) = self.rows.get_mut(index)
+        {
+            if *row_elapsed == elapsed_seconds {
+                return;
+            }
+            *row_elapsed = elapsed_seconds;
+            cx.notify();
+        }
+    }
+
     fn finish_thinking(&mut self, cx: &mut Context<Self>) {
         let Some(index) = self.active_thinking_row.take() else {
             return;
         };
-        let elapsed_seconds = self
-            .thinking_started
-            .take()
-            .map(|started| started.elapsed().as_secs().min(u64::from(u32::MAX)) as u32)
-            .unwrap_or(0);
+        self.thinking_ticker = self.thinking_ticker.wrapping_add(1);
+        let elapsed_seconds = self.thinking_elapsed_seconds(cx.background_executor().now());
+        self.thinking_started = None;
         let text = std::mem::take(&mut self.thinking_text);
+        let (preview, truncated) = tool_details::markdown_preview(&text);
         let full_text = Arc::<str>::from(text.as_str());
+        let preview = Arc::<str>::from(preview);
         if let Some(TranscriptRow::ThinkingCard {
             streaming,
-            expanded,
             elapsed_seconds: row_elapsed,
+            preview: row_preview,
             full_text: row_text,
+            truncated: row_truncated,
+            detail,
+            full,
             ..
         }) = self.rows.get_mut(index)
         {
             *streaming = false;
-            *expanded = false;
             *row_elapsed = elapsed_seconds;
+            *row_preview = preview;
             *row_text = full_text;
+            *row_truncated = truncated;
+            if let Some(detail) = detail.as_ref() {
+                let source = if *full {
+                    row_text.clone()
+                } else {
+                    row_preview.clone()
+                };
+                detail.update(cx, |state, cx| state.set_text(&source, cx));
+            }
         }
         self.scroller.update(cx, |scroller, cx| {
             scroller.remeasure_items(index..index + 1, cx);
         });
-    }
-
-    fn apply_tool(&mut self, block_id: String, call: app::ToolCallView, cx: &mut Context<Self>) {
-        for (index, row) in self.rows.iter_mut().enumerate().rev() {
-            if let TranscriptRow::ToolCall { tool, .. } = row
-                && tool.id == call.id
-            {
-                *tool = call;
-                self.counters.transcript_row_remeasured();
-                self.scroller.update(cx, |scroller, cx| {
-                    scroller.remeasure_items(index..index + 1, cx);
-                });
-                cx.notify();
-                return;
-            }
-        }
-        let entry_id = SharedString::from(format!("{LIVE_ENTRY_ID}-tool-{block_id}-{}", call.id));
-        self.note_new_row(cx);
-        self.rows.push(TranscriptRow::ToolCall {
-            entry_id,
-            tool: call,
-        });
-        self.scroller.update(cx, |scroller, cx| {
-            scroller.append(1, cx);
-        });
         cx.notify();
     }
 
-    fn note_new_row(&mut self, cx: &Context<Self>) {
+    fn note_new_row(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.rows.first(), Some(TranscriptRow::Welcome)) {
+            self.rows.remove(0);
+            self.scroller.update(cx, |scroller, cx| {
+                scroller.splice(0..1, 0, cx);
+            });
+        }
         if self.scroller.read(cx).is_scrolled_up() {
             self.unread = self.unread.saturating_add(1);
         }
     }
 
     pub fn toggle_thinking(&mut self, entry_id: &str, cx: &mut Context<Self>) {
-        for (index, row) in self.rows.iter_mut().enumerate() {
-            if let TranscriptRow::ThinkingCard {
-                entry_id: row_entry,
+        let row_index = self.rows.iter().position(|row| {
+            matches!(
+                row,
+                TranscriptRow::ThinkingCard { entry_id: row_entry, .. }
+                    if row_entry.as_ref() == entry_id
+            )
+        });
+        let active = row_index
+            .filter(|index| self.active_thinking_row == Some(*index))
+            .map(|_| tool_details::markdown_preview(&self.thinking_text).0);
+        let mut source = None;
+        if let Some(index) = row_index
+            && let Some(TranscriptRow::ThinkingCard {
                 expanded,
+                preview,
                 full_text,
+                full,
                 detail,
                 ..
-            } = row
-                && row_entry.as_ref() == entry_id
-            {
-                *expanded = !*expanded;
-                if *expanded && detail.is_none() {
-                    let source = if self.active_thinking_row == Some(index) {
-                        self.thinking_text.as_str()
-                    } else {
-                        full_text.as_ref()
-                    };
-                    *detail = Some(cx.new(|cx| TextViewState::markdown(source, cx)));
-                }
-                cx.notify();
-                return;
+            }) = self.rows.get_mut(index)
+        {
+            *expanded = !*expanded;
+            if *expanded && detail.is_none() {
+                source = Some(if *full {
+                    full_text.clone()
+                } else if let Some(active) = active.as_ref() {
+                    Arc::<str>::from(active.as_str())
+                } else {
+                    preview.clone()
+                });
             }
         }
+        if let Some(source) = source {
+            let detail = cx.new(|cx| TextViewState::markdown(&source, cx));
+            if let Some(index) = row_index
+                && let Some(TranscriptRow::ThinkingCard {
+                    detail: row_detail, ..
+                }) = self.rows.get_mut(index)
+            {
+                *row_detail = Some(detail);
+            }
+        }
+        if let Some(index) = row_index {
+            self.scroller.update(cx, |scroller, cx| {
+                scroller.remeasure_items(index..index + 1, cx);
+            });
+        }
+        cx.notify();
+    }
+
+    pub fn show_more_thinking(&mut self, entry_id: &str, cx: &mut Context<Self>) {
+        let row_index = self.rows.iter().position(|row| {
+            matches!(
+                row,
+                TranscriptRow::ThinkingCard { entry_id: row_entry, .. }
+                    if row_entry.as_ref() == entry_id
+            )
+        });
+        let mut source = None;
+        if let Some(index) = row_index
+            && let Some(TranscriptRow::ThinkingCard {
+                full,
+                full_text,
+                expanded,
+                detail,
+                ..
+            }) = self.rows.get_mut(index)
+        {
+            *full = true;
+            if *expanded {
+                if let Some(detail) = detail.as_ref() {
+                    detail.update(cx, |state, cx| state.set_text(full_text.as_ref(), cx));
+                } else {
+                    source = Some(full_text.clone());
+                }
+            }
+        }
+        if let Some(source) = source {
+            let detail = cx.new(|cx| TextViewState::markdown(&source, cx));
+            if let Some(index) = row_index
+                && let Some(TranscriptRow::ThinkingCard {
+                    detail: row_detail, ..
+                }) = self.rows.get_mut(index)
+            {
+                *row_detail = Some(detail);
+            }
+        }
+        if let Some(index) = row_index {
+            self.scroller.update(cx, |scroller, cx| {
+                scroller.remeasure_items(index..index + 1, cx);
+            });
+        }
+        cx.notify();
+    }
+
+    pub fn show_more_tool(&mut self, tool_id: &str, cx: &mut Context<Self>) {
+        let row_index = self.rows.iter().position(|row| {
+            matches!(row, TranscriptRow::ToolCall { row, .. } if row.call.id.as_str() == tool_id)
+        });
+        let mut markdown = None;
+        for row in self.rows.iter_mut() {
+            if let TranscriptRow::ToolCall { row, .. } = row
+                && row.call.id.as_str() == tool_id
+            {
+                row.full = true;
+                let body = row.presentation.body_markdown(true);
+                if let Some(detail) = row.detail.as_ref() {
+                    detail.update(cx, |state, cx| state.set_text(&body, cx));
+                } else {
+                    markdown = Some(body);
+                }
+                break;
+            }
+        }
+        if let Some(markdown) = markdown {
+            let detail = cx.new(|cx| TextViewState::markdown(&markdown, cx));
+            for row in self.rows.iter_mut() {
+                if let TranscriptRow::ToolCall { row: tool_row, .. } = row
+                    && tool_row.call.id.as_str() == tool_id
+                {
+                    tool_row.detail = Some(detail);
+                    break;
+                }
+            }
+        }
+        if let Some(index) = row_index {
+            self.scroller.update(cx, |scroller, cx| {
+                scroller.remeasure_items(index..index + 1, cx);
+            });
+        }
+        cx.notify();
     }
 
     pub fn jump_to_latest(&mut self, cx: &mut Context<Self>) {
@@ -1233,6 +1627,7 @@ impl TranscriptModel {
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
+    use std::time::Duration;
 
     use app::{AgentEvent, SessionMessage, SessionMessageRole};
     use gpui_kit::{AppContext, SharedString, TestAppContext};
@@ -1247,7 +1642,6 @@ mod tests {
         readable_references_markdown, readable_references_text, split_markdown_chunks,
     };
     use crate::perf::WorkloadCounters;
-
     const LINXIAO: &str = r#"<entity id="linxiao" kind="character" name="林霄">
   <variant id="default" name="少年">
     <desc>黑发微乱，穿青色布衣。</desc>
@@ -1345,6 +1739,7 @@ mod tests {
                         content: PreparedContent::Text(raw.to_owned()),
                     },
                     Some(&snapshot),
+                    &[],
                     cx,
                 );
                 match row {
@@ -1526,5 +1921,176 @@ mod tests {
         let chunks = split_markdown_chunks(&source, 1024);
         assert!(chunks.len() > 1);
         assert!(chunks[1..].iter().all(|chunk| chunk.contains("[id]:")));
+    }
+
+    fn tool_call(
+        id: &str,
+        name: &str,
+        status: app::ToolStatus,
+        result: Option<&str>,
+    ) -> app::ToolCallView {
+        app::ToolCallView {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            arguments: serde_json::json!({"names": ["workflow"]}),
+            status,
+            result: result.map(str::to_owned),
+            question: None,
+        }
+    }
+
+    #[gpui_kit::test]
+    fn streamed_tool_events_update_one_row_in_place(cx: &mut TestAppContext) {
+        let model = cx
+            .update(|cx| cx.new(|cx| TranscriptModel::new(Arc::new(WorkloadCounters::new()), cx)));
+        cx.update(|cx| {
+            model.update(cx, |model, cx| {
+                model.push_stream_event(
+                    AgentEvent::Tool {
+                        block_id: "call-1".to_owned(),
+                        call: tool_call("call-1", "read_skill", app::ToolStatus::Running, None),
+                    },
+                    cx,
+                );
+                model.push_stream_event(
+                    AgentEvent::Tool {
+                        block_id: "call-1".to_owned(),
+                        call: tool_call(
+                            "call-1",
+                            "read_skill",
+                            app::ToolStatus::Success,
+                            Some(
+                                "{\"skills\":[{\"name\":\"workflow\",\"location\":\"builtin\",\"content\":\"# Workflow\"}],\"missing\":[]}",
+                            ),
+                        ),
+                    },
+                    cx,
+                );
+            });
+        });
+        let rows = cx.update(|cx| model.read(cx).rows().to_vec());
+        let tools = rows
+            .iter()
+            .filter_map(|row| match row {
+                TranscriptRow::ToolCall { row, .. } => {
+                    Some((row.call.clone(), row.presentation.clone()))
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(tools.len(), 1);
+        assert_eq!(tools[0].0.status, app::ToolStatus::Success);
+        assert_eq!(tools[0].1.skills.len(), 1);
+        assert!(tools[0].1.sections.is_empty());
+        assert_eq!(tools[0].1.skills[0].name, "workflow");
+    }
+
+    #[gpui_kit::test]
+    fn a_streamed_user_message_appears_with_its_entry_id(cx: &mut TestAppContext) {
+        let model = cx
+            .update(|cx| cx.new(|cx| TranscriptModel::new(Arc::new(WorkloadCounters::new()), cx)));
+        cx.update(|cx| {
+            model.update(cx, |model, cx| {
+                model.push_stream_event(
+                    AgentEvent::UserMessage(app::UserMessageView {
+                        id: "user-9".to_owned(),
+                        queue_id: None,
+                        content: "hello".to_owned(),
+                        attachments: Vec::new(),
+                        mentions: Vec::new(),
+                        delivery: None,
+                        automation: None,
+                    }),
+                    cx,
+                );
+            });
+        });
+        let rows = cx.update(|cx| model.read(cx).rows().to_vec());
+        assert!(rows.iter().any(|row| matches!(
+            row,
+            TranscriptRow::UserMessage { entry_id, view, .. }
+                if entry_id.as_ref() == "user-9" && view.id == "user-9"
+        )));
+    }
+
+    #[gpui_kit::test]
+    fn timed_thinking_keeps_the_real_elapsed_time(cx: &mut TestAppContext) {
+        let model = cx
+            .update(|cx| cx.new(|cx| TranscriptModel::new(Arc::new(WorkloadCounters::new()), cx)));
+        cx.update(|cx| {
+            model.update(cx, |model, cx| {
+                model.push_stream_event(
+                    AgentEvent::Thinking {
+                        block_id: "think-1".to_owned(),
+                        delta: Some("first thought".to_owned()),
+                        content: None,
+                        done: false,
+                    },
+                    cx,
+                );
+            });
+        });
+        cx.executor().advance_clock(Duration::from_secs(3));
+        cx.run_until_parked();
+        cx.update(|cx| {
+            model.update(cx, |model, cx| {
+                model.push_stream_event(
+                    AgentEvent::Thinking {
+                        block_id: "think-1".to_owned(),
+                        delta: None,
+                        content: Some("first thought".to_owned()),
+                        done: true,
+                    },
+                    cx,
+                );
+            });
+        });
+        let elapsed = cx.update(|cx| {
+            model.read(cx).rows().iter().find_map(|row| match row {
+                TranscriptRow::ThinkingCard {
+                    elapsed_seconds, ..
+                } => Some(*elapsed_seconds),
+                _ => None,
+            })
+        });
+        assert_eq!(elapsed, Some(3));
+    }
+
+    #[gpui_kit::test]
+    fn show_more_reveals_the_full_tool_body(cx: &mut TestAppContext) {
+        let content = "line\n".repeat(400);
+        let result = format!("exit_code: 0\nsandboxed: true\nstdout:\n{content}");
+        let model = cx
+            .update(|cx| cx.new(|cx| TranscriptModel::new(Arc::new(WorkloadCounters::new()), cx)));
+        cx.update(|cx| {
+            model.update(cx, |model, cx| {
+                model.push_stream_event(
+                    AgentEvent::Tool {
+                        block_id: "call-1".to_owned(),
+                        call: tool_call(
+                            "call-1",
+                            "exec_command",
+                            app::ToolStatus::Success,
+                            Some(&result),
+                        ),
+                    },
+                    cx,
+                );
+                model.toggle_tool("call-1", cx);
+            });
+        });
+        assert!(cx.update(|cx| {
+            model
+                .read(cx)
+                .rows()
+                .iter()
+                .any(|row| matches!(row, TranscriptRow::ToolCall { row, .. } if row.presentation.truncated()))
+        }));
+        cx.update(|cx| model.update(cx, |model, cx| model.show_more_tool("call-1", cx)));
+        assert!(cx.update(|cx| {
+            model.read(cx).rows().iter().any(|row| {
+                matches!(row, TranscriptRow::ToolCall { row, .. } if row.full && row.detail.is_some())
+            })
+        }));
     }
 }

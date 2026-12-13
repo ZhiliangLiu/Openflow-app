@@ -20,6 +20,7 @@ gpui_kit::assets::icon_assets!(
         Focus,
         FolderPlus,
         GitBranch,
+        GitFork,
         GitCommitHorizontal,
         Hand,
         House,

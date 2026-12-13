@@ -1889,7 +1889,7 @@ impl AgentPanel {
 | `agent.new_chat` | New chat | 新对话 | 新对话 |
 | `agent.branch` | Branch conversation | 分支当前会话 | 从此消息创建分支 |
 | `agent.compact` | Compact context | 压缩上下文 | 压缩上下文 |
-| `agent.history` | Conversation history | 历史对话 | 历史对话 |
+| `agent.history` | Conversation history | 会话历史 | 历史对话 |
 | `agent.automations` | Automations | 自动化 | 自动化任务 |
 | `agent.node_tools` | Node tool permissions… | 节点工具控制… | 节点工具控制 |
 | `agent.subagent.back` | Back to parent Agent | 返回父 Agent | 返回父 Agent |

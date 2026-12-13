@@ -55,6 +55,7 @@ pub(crate) fn snapshot_log_time(time: SystemTime) -> String {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SnapshotFixture {
     AssistantPanel,
+    AssistantHistory,
     TemplatesPreview,
     CreativeStudioRoughCut,
     CreativeStudioLightbox,
@@ -67,6 +68,7 @@ impl SnapshotFixture {
     pub fn slug(self) -> &'static str {
         match self {
             SnapshotFixture::AssistantPanel => "assistant-panel",
+            SnapshotFixture::AssistantHistory => "assistant-history",
             SnapshotFixture::TemplatesPreview => "templates-tab-preview",
             SnapshotFixture::CreativeStudioRoughCut => "creative-studio-rough-cut",
             SnapshotFixture::CreativeStudioLightbox => "creative-studio-lightbox",

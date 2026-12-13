@@ -23,7 +23,7 @@ use project_model::{
 use rust_i18n::t;
 use theme::{AppTheme, TypographyRole};
 
-use crate::agent::panel::{AgentPanel, LocateMention, LocateReference};
+use crate::agent::panel::{AgentPanel, LocateMention, LocateReference, OpenSkill};
 use crate::assets::{EmptyArtScene, empty_art_path};
 use crate::canvas::nodes::semantic::{SemanticCanvasEvent, SemanticCanvasPanel};
 use crate::canvas::run_bar::RunBarPhase;
@@ -246,7 +246,7 @@ impl WorkspaceMoreAction {
 
     fn icon(self) -> IconName {
         match self {
-            WorkspaceMoreAction::VersionHistory => IconName::Clock,
+            WorkspaceMoreAction::VersionHistory => concept(Concept::History),
             WorkspaceMoreAction::Trash => concept(Concept::Delete),
             WorkspaceMoreAction::CreativeStudio => concept(Concept::Video),
         }
@@ -572,6 +572,18 @@ impl WorkspaceShell {
             },
         );
         shell._subscriptions.push(reference_subscription);
+        let skill_subscription = cx.subscribe_in(
+            &shell.agent,
+            window,
+            |this, _, event: &OpenSkill, window, cx| match app::WorkspacePath::parse(event.path()) {
+                Ok(path) => this.open_target(WorkspaceTabTarget::Document(path), false, window, cx),
+                Err(error) => logging::debug!(
+                    reason = ?error,
+                    "agent skill document path rejected"
+                ),
+            },
+        );
+        shell._subscriptions.push(skill_subscription);
         let studio_subscription = cx.subscribe_in(
             &shell.creative_studio,
             window,
@@ -1338,6 +1350,14 @@ impl WorkspaceShell {
                 cx.notify();
                 Ok(true)
             }
+            SnapshotFixture::AssistantHistory => {
+                self.right_tab = WorkspaceRightTab::Assistant;
+                self.layout.right_collapsed = false;
+                self.agent
+                    .update(cx, |agent, cx| agent.snapshot_show_history(cx));
+                cx.notify();
+                Ok(true)
+            }
             SnapshotFixture::TemplatesPreview => {
                 let id = self
                     .left
@@ -1532,6 +1552,7 @@ impl WorkspaceShell {
     pub fn snapshot_fixture_ready(&self, fixture: SnapshotFixture, cx: &App) -> bool {
         match fixture {
             SnapshotFixture::AssistantPanel => self.agent.read(cx).snapshot_conversation_ready(cx),
+            SnapshotFixture::AssistantHistory => self.agent.read(cx).snapshot_history_ready(),
             SnapshotFixture::TemplatesPreview => self.template_preview.read(cx).snapshot_ready(),
             SnapshotFixture::CreativeStudioRoughCut
             | SnapshotFixture::CreativeStudioLightbox

@@ -368,7 +368,7 @@ fn markdown_text_view_style(cx: &App) -> TextViewStyle {
     style
 }
 
-pub(crate) fn markdown_with_code_copy(state: &Entity<TextViewState>, cx: &App) -> TextView {
+fn markdown_with_code_copy_style(state: &Entity<TextViewState>, cx: &App, muted: bool) -> TextView {
     let theme = cx.global::<AppTheme>();
     let style = &theme.style;
     let height = style.size_metrics(Size::XSmall).button_height;
@@ -381,7 +381,7 @@ pub(crate) fn markdown_with_code_copy(state: &Entity<TextViewState>, cx: &App) -
         .text_color(theme.colors.text.primary);
     code_block.padding.top = Some(top_padding.into());
 
-    TextView::new(state)
+    let view = TextView::new(state)
         .style(markdown_text_view_style(cx).code_block(code_block))
         .code_block_actions(|block, _, cx| {
             let code = block.code();
@@ -402,7 +402,20 @@ pub(crate) fn markdown_with_code_copy(state: &Entity<TextViewState>, cx: &App) -
                             cx.write_to_clipboard(ClipboardItem::new_string(code.to_string()));
                         }),
                 )
-        })
+        });
+    if muted {
+        view.text_color(theme.colors.text.secondary)
+    } else {
+        view
+    }
+}
+
+pub(crate) fn markdown_with_code_copy(state: &Entity<TextViewState>, cx: &App) -> TextView {
+    markdown_with_code_copy_style(state, cx, false)
+}
+
+pub(crate) fn muted_markdown_with_code_copy(state: &Entity<TextViewState>, cx: &App) -> TextView {
+    markdown_with_code_copy_style(state, cx, true)
 }
 
 fn confirmation_frame(phase: f32) -> (bool, f32) {

@@ -16,7 +16,7 @@ agent.compact:
   zh-CN: '压缩上下文'
 agent.history:
   en: 'Conversation history'
-  zh-CN: '历史对话'
+  zh-CN: '会话历史'
 agent.automations:
   en: 'Automations'
   zh-CN: '自动化'
@@ -69,8 +69,8 @@ agent.approval.abort:
   en: 'Abort'
   zh-CN: '中止'
 agent.approval.expired:
-  en: 'Expired'
-  zh-CN: '已失效'
+  en: 'This request is no longer active.'
+  zh-CN: '此请求已不再有效。'
 agent.plan_review.title:
   en: 'Plan review'
   zh-CN: '计划评审'
@@ -119,9 +119,69 @@ agent.mention.insert:
 agent.history.readonly:
   en: 'Readonly'
   zh-CN: '只读'
+agent.history.running:
+  en: 'Running'
+  zh-CN: '运行中'
+agent.history.current:
+  en: 'Current'
+  zh-CN: '当前'
+agent.history.untitled:
+  en: 'Untitled conversation'
+  zh-CN: '未命名对话'
+agent.history.search:
+  en: 'Search conversations'
+  zh-CN: '搜索对话'
+agent.history.back:
+  en: 'Back to chat'
+  zh-CN: '返回对话'
+agent.history.menu:
+  en: 'Conversation menu'
+  zh-CN: '对话菜单'
+agent.history.open:
+  en: 'Open'
+  zh-CN: '打开'
+agent.history.fork:
+  en: 'Fork'
+  zh-CN: '分叉'
+agent.history.delete:
+  en: 'Delete'
+  zh-CN: '删除'
 agent.history.delete_title:
   en: 'Delete conversation "%{name}"?'
   zh-CN: '删除对话“%{name}”？'
+agent.history.delete_body:
+  en: 'This permanently deletes the conversation and cannot be undone.'
+  zh-CN: '此操作将永久删除该对话，且无法撤销。'
+agent.history.messages:
+  en: 'Messages: %{count}'
+  zh-CN: '消息：%{count}'
+agent.history.empty:
+  en: 'No conversations yet'
+  zh-CN: '暂无对话'
+agent.history.empty_body:
+  en: 'Start a chat and it will appear here.'
+  zh-CN: '开始一次对话后，它会出现在这里。'
+agent.history.no_results:
+  en: 'No conversations match your search'
+  zh-CN: '没有匹配的对话'
+agent.history.clear_search:
+  en: 'Clear search'
+  zh-CN: '清除搜索'
+agent.history.loading:
+  en: 'Loading conversations…'
+  zh-CN: '正在加载对话…'
+agent.history.group.today:
+  en: 'Today'
+  zh-CN: '今天'
+agent.history.group.yesterday:
+  en: 'Yesterday'
+  zh-CN: '昨天'
+agent.history.group.last_seven_days:
+  en: 'Last 7 days'
+  zh-CN: '最近 7 天'
+agent.history.group.older:
+  en: 'Older'
+  zh-CN: '更早'
 agent.question.submit:
   en: 'Submit answer'
   zh-CN: '提交回答'
@@ -194,6 +254,120 @@ agent.tool.result:
 agent.tool.truncated:
   en: 'Output truncated'
   zh-CN: '输出已截断'
+agent.tool.show_more:
+  en: 'Show more'
+  zh-CN: '显示更多'
+agent.tool.files:
+  en: 'Files'
+  zh-CN: '文件'
+agent.tool.added:
+  en: 'Added'
+  zh-CN: '新增'
+agent.tool.updated:
+  en: 'Changed'
+  zh-CN: '修改'
+agent.tool.deleted:
+  en: 'Deleted'
+  zh-CN: '删除'
+agent.tool.content:
+  en: 'Content'
+  zh-CN: '内容'
+agent.tool.arguments:
+  en: 'Arguments'
+  zh-CN: '参数'
+agent.tool.output:
+  en: 'Output'
+  zh-CN: '输出'
+agent.tool.stdout:
+  en: 'Standard output'
+  zh-CN: '标准输出'
+agent.tool.stderr:
+  en: 'Error output'
+  zh-CN: '错误输出'
+agent.tool.diff:
+  en: 'Diff'
+  zh-CN: '差异'
+agent.tool.exit_status:
+  en: 'Exit status: %{status}'
+  zh-CN: '退出状态：%{status}'
+agent.tool.name.read_skill:
+  en: 'Read skill'
+  zh-CN: '读取技能'
+agent.tool.read_skill.many:
+  en: 'Read skills'
+  zh-CN: '读取技能'
+agent.tool.read_skill.reference:
+  en: 'Read skill reference'
+  zh-CN: '读取技能资料'
+agent.tool.read_skill.builtin:
+  en: 'Built-in'
+  zh-CN: '内置'
+agent.tool.read_skill.source:
+  en: 'Source: %{source}'
+  zh-CN: '来源：%{source}'
+agent.tool.read_skill.open:
+  en: 'Open'
+  zh-CN: '打开'
+agent.tool.name.exec_command:
+  en: 'Run command'
+  zh-CN: '运行命令'
+agent.tool.name.write_stdin:
+  en: 'Send command input'
+  zh-CN: '写入命令输入'
+agent.tool.name.ls:
+  en: 'List folder'
+  zh-CN: '列出目录'
+agent.tool.name.shell:
+  en: 'Run command'
+  zh-CN: '运行命令'
+agent.tool.name.apply_patch:
+  en: 'Apply patch'
+  zh-CN: '应用补丁'
+agent.tool.name.write:
+  en: 'Write file'
+  zh-CN: '写入文件'
+agent.tool.name.read:
+  en: 'Read file'
+  zh-CN: '读取文件'
+agent.tool.name.edit:
+  en: 'Edit file'
+  zh-CN: '编辑文件'
+agent.tool.name.grep:
+  en: 'Search content'
+  zh-CN: '搜索内容'
+agent.tool.name.find:
+  en: 'Find files'
+  zh-CN: '查找文件'
+agent.tool.name.web_search:
+  en: 'Search the web'
+  zh-CN: '搜索网页'
+agent.tool.name.web_fetch:
+  en: 'Fetch page'
+  zh-CN: '获取网页'
+agent.tool.name.browser:
+  en: 'Browse the web'
+  zh-CN: '浏览网页'
+agent.tool.name.spawn_agent:
+  en: 'Start subagent'
+  zh-CN: '启动子代理'
+agent.tool.name.wait_agent:
+  en: 'Wait for subagent'
+  zh-CN: '等待子代理'
+agent.tool.name.report:
+  en: 'Report'
+  zh-CN: '上报'
+agent.tool.name.update_plan:
+  en: 'Update plan'
+  zh-CN: '更新计划'
+agent.tool.name.exit_plan_mode:
+  en: 'Submit plan'
+  zh-CN: '提交计划'
+agent.message.fork:
+  en: 'Fork from here'
+  zh-CN: '从这里分叉'
+agent.fork.note:
+  en: 'Forked from %{title}'
+  zh-CN: '分叉自 %{title}'
 agent.command.more:
   en: 'Showing the last %{shown} of %{total} lines'
   zh-CN: '显示最后 %{shown} 行，共 %{total} 行'

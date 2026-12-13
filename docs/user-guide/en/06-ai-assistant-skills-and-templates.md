@@ -8,7 +8,7 @@ Open the `Assistant` tab in the Workspace right panel (`Cmd/Ctrl+J` toggles the 
 
 ![Assistant conversation in the right panel](../assets/screenshots/en/assistant-panel.png)
 
-Automatic context appears in the tray above the input. On its own it leaves the outlined `Send` button disabled. Type a message to highlight `Send`. During a run use `Stop` to interrupt it. Themed Markdown shows resolved `@{…}` references as names and keeps code literal. Hover to reveal `Copy`. Copying your message preserves the original addresses.
+Automatic context appears in the tray above the input. On its own it leaves the outlined `Send` button disabled. Type a message to highlight `Send`. During a run use `Stop` to interrupt it. Themed Markdown shows resolved `@{…}` references as names and keeps code literal. Each message has an action row below it: `Copy` and `Fork from here`. The row is visible under the latest assistant reply and appears on hover or keyboard focus elsewhere. Copying your message preserves the original addresses.
 
 ### Model and Reasoning Level Selector
 
@@ -26,7 +26,22 @@ For models that support extended reasoning (`Long thinking`), choose a reasoning
 | Extra High | `Extra high reasoning` |
 | Maximum | `Maximum reasoning` |
 
-Active reasoning blocks show elapsed duration (`Thinking · N s` / `Thought for N s`) and can be collapsed or expanded.
+Active reasoning blocks show a live elapsed time (`Thinking · N s` / `Thought for N s`) and collapse to one compact line. Expanding one renders the reasoning as muted Markdown. The first part of a long block renders immediately; `Show more` reveals the rest without blocking the transcript.
+
+### Thinking and Tool Rows
+
+Thinking and tool-use rows form one compact list in the transcript and update while the assistant is still running: new tool rows appear as the call starts, and status changes (`Running`, `Done`, `Failed`, `Interrupted`) appear when the call finishes. Expanding a row shows a tool-specific view:
+
+| Tool | Expanded content |
+| :--- | :--- |
+| `Read skill` | One card per skill with its localized name, description, and source (`Built-in` or the project-relative `SKILL.md` path), plus `Open` for project skills |
+| `Run command`, `List folder` | The command line, standard output, error output, and exit status |
+| `Apply patch` | Changed files with `Added` / `Changed` / `Deleted` and line counts, then the annotated diff |
+| `Write file` | The target path and the file content |
+| Other tools | Arguments and result in separate labeled sections, with string values shown as readable text |
+
+A batched skill read shows `Read skills` with up to three names and a `+N` count for the rest; a single skill with a relative reference shows `Read skill reference` and the reference path. Skill rows never show the skill body. A failed tool shows the failure reason first, followed by its details. Long command, patch, and JSON results render the first part only and offer `Show more`.
+
 
 ### Composer: `@` Mentions, `/` Skills, Context Chips, and Attachments
 
@@ -40,7 +55,8 @@ The composer (`Continue… @ to mention nodes or files, / for skills`) supports 
 ### Message Queue, Branching, Editing, and Compaction
 
 - **Message queue (`Steer` vs `Queue` / Follow-up)**: While the Assistant is actively running, you can submit another message as `Steer` (immediately redirects the in-flight turn) or `Queue` (queues a follow-up turn to run automatically once the current turn completes).
-- **Conversation controls**: Start a `New chat`, open `Conversation history` (past sessions may show `Readonly` if archived; delete with confirmation), copy messages (`Copy`), resend or delete messages, or click `Branch conversation` to fork the conversation from the current point and explore an alternate creative direction.
+- **Conversation controls**: Use the header `New chat` button (`Cmd/Ctrl+Shift+N`), the `New chat` button at the top of the history view, or the ⋯ menu to start an empty conversation with the composer focused; a previous reply keeps running in the background. Open `Conversation history` from the header to browse every conversation in the project, newest first, grouped by `Today`, `Yesterday`, `Last 7 days` and `Older`. Use `Search conversations` to filter by title; each row shows its relative time, message count and any `Running`, `Readonly` or `Current` state. Open a conversation, `Fork` it into a new copy, or `Delete` it after confirmation; running conversations cannot be forked or deleted. Use the back arrow or Escape to return to the chat. You can also copy messages (`Copy`), resend or delete messages, or click `Branch conversation` to fork the conversation from the current point and explore an alternate creative direction.
+- **Fork from here**: Hover any message and click `Fork from here`. Forking an assistant reply starts a new session that keeps every turn up to and including that reply. Forking your own message starts a new session before that message and puts the original text back in the composer for editing and resending. The action is disabled while a reply is still streaming. The new session becomes the current conversation.
 - **Session compaction (`Compact context`)**: Summarizes older turns into a compact checkpoint when approaching the model's context limit while preserving essential project decisions.
 
 ## Plan Mode and Goal Mode
@@ -62,7 +78,7 @@ Sensitive or cost-bearing actions pause execution and present an inline **Approv
 | File patches | `Approval needed · Modify N files` / `Apply the requested patch?` — previews affected files before applying. |
 | Generation cost | `Approve this generation cost?` — confirms estimated media spend before dispatching paid provider calls. |
 
-Every approval card offers `Approve`, `Reject`, or `Abort` (timed-out requests display `Expired`). Use `Node tool permissions…` in the Assistant menu to review tool permissions.
+Every approval card offers `Approve`, `Reject`, or `Abort`. After you answer a card, its buttons are disabled and the card reads `This request is no longer active.` until the request settles and the card is removed from the chat; a request whose run ends or whose project changes is removed as well, and a repeated or late answer raises no error. Use `Node tool permissions…` in the Assistant menu to review tool permissions.
 
 When the Assistant needs a creative decision or clarification, it displays **The Assistant needs your input** with structured options or free-text fields and `Submit answer` / `Skip` actions.
 
