@@ -54,6 +54,7 @@ Open **Settings > Media models** to configure image, video, and audio generation
 ### Built-In Providers
 
 - **Built-in Volcengine provider**: Ships pre-configured with **Seedream 5.5** (**Image**) and **Seedance 2.5** (**Video**). Click **Configure provider…** to enter your **API key** and activate the provider (status changes from **Needs configuration** to **Ready**).
+- **Template HTTP providers**: Providers backed by a declarative template in your data directory appear with a **Template · {digest}** source badge. This page does not create or switch template providers.
 - Filter the model catalog by **All providers** or a specific provider, and by **Media type** (**All**, **Image**, **Video**, **Audio**). Select any model to inspect its **Model details**, **Status**, **Media type**, and read-only **Source** badge.
 
 ### Adding a Provider Installed by a Plugin
@@ -65,7 +66,7 @@ Plugin packages can contribute media providers. Install and enable the package o
 3. If no plugin provides a media provider, the empty state explains why and offers **Open plugin settings**, which closes the dialog and opens **Settings > Plugins**.
 4. If loading the list fails, the dialog shows the localized error with **Retry**; a load failure does not change any setting.
 
-The provider's **Source** badge in the details pane is read-only: **Built-in**, **Template · {digest}**, **Plugin · {name} {version}**, or **Source disabled**. Switching a provider between sources is not available on this page.
+The provider's **Source** badge in the details pane is read-only: **Built-in**, **Template · {digest}**, **Plugin · {name} {version}**, **Source disabled**, or **Unavailable** when the provider cannot be used for another reason. Switching a provider between sources is not available on this page.
 
 > **[Screenshot Placeholder: `settings-media-add-provider`]**
 >
@@ -76,7 +77,7 @@ The provider's **Source** badge in the details pane is read-only: **Built-in**, 
 
 ### Configuring a Provider
 
-Click **Configure provider…** on a model row and fill the fields declared by the provider:
+Click **Configure provider…** in the details pane and fill the fields declared by the provider:
 
 - **Text fields** accept the provider value, for example an endpoint URL.
 - **Number fields** accept a number inside the shown range.

@@ -389,7 +389,7 @@ models.media.clear_credential_title:
   zh-CN: '清除“%{provider}”已保存的密钥？'
 models.media.clear_credential_body:
   en: 'Generations that need this provider stop until you save a new key.'
-  zh-CN: '在保存新密钥之前，需要此供应商的生成将无法进行。'
+  zh-CN: '在保存新密钥之前，使用该供应商的生成将无法进行。'
 models.media.clear_credential_action:
   en: 'Clear key'
   zh-CN: '清除密钥'
