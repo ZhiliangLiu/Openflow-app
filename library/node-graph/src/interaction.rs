@@ -711,6 +711,9 @@ fn handle_mouse_up(
             if let Some(selection) = click_selection(inputs, &pressed.target, event.modifiers) {
                 events.push(GraphEvent::SelectionChanged(selection));
             }
+            if let PressTarget::Node(node) = pressed.target {
+                events.push(GraphEvent::NodeClicked(node));
+            }
         }
         (GestureState::DraggingNodes(dragging), ReleaseAction::DragNodes) => {
             let world = pointer_world(inputs, event.position);
@@ -1472,6 +1475,7 @@ pub(crate) fn event_name(event: &GraphEvent) -> &'static str {
         GraphEvent::SelectionChanged(_) => "selection_changed",
         GraphEvent::ViewportPreview(_) => "viewport_preview",
         GraphEvent::ViewportChanged(_) => "viewport_changed",
+        GraphEvent::NodeClicked(_) => "node_clicked",
         GraphEvent::NodeActivated(_) => "node_activated",
         GraphEvent::EdgeActivated(_) => "edge_activated",
         GraphEvent::NodeHovered(_) => "node_hovered",
@@ -1496,6 +1500,7 @@ pub(crate) fn event_count(event: &GraphEvent) -> usize {
             selection.nodes().len() + selection.edges().len()
         }
         GraphEvent::ViewportPreview(_) | GraphEvent::ViewportChanged(_) => 0,
+        GraphEvent::NodeClicked(_) => 1,
         GraphEvent::NodeActivated(_) => 1,
         GraphEvent::EdgeActivated(_) => 1,
         GraphEvent::NodeHovered(node) => usize::from(node.is_some()),

@@ -5683,4 +5683,38 @@ mod tests {
         assert!(!super::rich_text_editor_focused(&canvas));
         assert!(!super::rich_text_editor_focused(&[]));
     }
+
+    #[gpui_kit::test]
+    fn opening_the_canvas_inspector_reveals_and_selects_the_node(cx: &mut TestAppContext) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime");
+        let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::install(
+                ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None),
+                cx,
+            );
+        });
+        let handle = harness.handle();
+        let (shell, window) = cx.add_window_view(|window, cx| {
+            let app_state = cx.new(|cx| AppState::new(handle.clone(), cx));
+            let prefs = cx.new(|cx| UiPreferences::new(handle, None, cx));
+            WorkspaceShell::new(app_state, prefs, window, cx)
+        });
+        window.update(|window, cx| {
+            assert!(shell.read(cx).layout.right_collapsed);
+            shell.update(cx, |shell, cx| {
+                shell.open_inspector("shot", window, cx);
+            });
+            assert!(!shell.read(cx).layout.right_collapsed);
+            assert_eq!(
+                shell.read(cx).inspector_selection(cx).as_deref(),
+                Some("shot")
+            );
+        });
+        runtime.block_on(harness.shutdown()).expect("test shutdown");
+    }
 }

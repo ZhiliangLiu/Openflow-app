@@ -296,6 +296,28 @@ fn drag_snaps_each_node_to_grid(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn click_without_drag_reports_node_clicked(cx: &mut TestAppContext) {
+    let (nodes, edges) = fixture();
+    let (host, cx) = open_host(cx, nodes, edges);
+    click(cx, 100.0, 50.0);
+    let clicked: Vec<NodeId> = events(&host, cx)
+        .into_iter()
+        .filter_map(|event| match event {
+            GraphEvent::NodeClicked(node) => Some(node),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(clicked, vec![NodeId::new("a")]);
+    clear_events(&host, cx);
+    drag(cx, (100.0, 50.0), (140.0, 90.0), 6);
+    assert!(
+        !events(&host, cx)
+            .iter()
+            .any(|event| matches!(event, GraphEvent::NodeClicked(_)))
+    );
+}
+
+#[gpui_kit::test]
 fn click_node_selects_it(cx: &mut TestAppContext) {
     let (nodes, edges) = fixture();
     let (host, cx) = open_host(cx, nodes, edges);
@@ -537,6 +559,11 @@ fn double_click_activates_node_and_edge(cx: &mut TestAppContext) {
             GraphEvent::NodeActivated(NodeId::new("a")),
             GraphEvent::EdgeActivated(EdgeId::new("e")),
         ]
+    );
+    assert!(
+        !events(&host, cx)
+            .iter()
+            .any(|event| matches!(event, GraphEvent::NodeClicked(_)))
     );
 }
 
