@@ -212,17 +212,17 @@ fn read_references(references: &[Reference]) -> Result<(u64, Option<MediaHandle>
     let mut total = 0_u64;
     for reference in references {
         let info = host_media::info(&reference.media)?;
-        total = total.saturating_add(info.size_bytes);
         let mut offset = 0_u64;
         while offset < info.size_bytes {
             let remaining = info.size_bytes - offset;
             let length = u32::try_from(remaining.min(u64::from(READ_CHUNK_BYTES)))
                 .map_err(|_| failure("providers.bad_response"))?;
             let chunk = host_media::read(&reference.media, offset, length)?;
-            offset = offset.saturating_add(chunk.len() as u64);
             if chunk.is_empty() {
-                break;
+                return Err(failure("providers.bad_response"));
             }
+            offset = offset.saturating_add(chunk.len() as u64);
+            total = total.saturating_add(chunk.len() as u64);
         }
     }
     Ok((
