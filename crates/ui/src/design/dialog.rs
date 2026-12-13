@@ -175,6 +175,7 @@ pub struct AppDialog {
     id: ElementId,
     variant: DialogVariant,
     size: DialogSize,
+    width: Option<Pixels>,
     title: Option<SharedString>,
     subtitle: Option<SharedString>,
     actions: DialogActions,
@@ -192,6 +193,7 @@ impl AppDialog {
             id: id.into(),
             variant: DialogVariant::Form,
             size: DialogSize::Medium,
+            width: None,
             title: None,
             subtitle: None,
             actions: DialogActions::new(),
@@ -211,6 +213,11 @@ impl AppDialog {
 
     pub fn size(mut self, size: DialogSize) -> Self {
         self.size = size;
+        self
+    }
+
+    pub fn width(mut self, width: impl Into<Pixels>) -> Self {
+        self.width = Some(width.into());
         self
     }
 
@@ -272,6 +279,7 @@ impl AppDialog {
             id,
             variant: _,
             size,
+            width,
             title,
             subtitle,
             actions,
@@ -328,7 +336,7 @@ impl AppDialog {
                 )
         });
         let dialog = dialog
-            .width(clamp_dialog_width(&theme, size, viewport.width))
+            .width(clamp_dialog_width(&theme, size, width, viewport.width))
             .margin_top(dialog_top_margin(&theme, viewport.height))
             .entrance(DialogEntrance::FadeSlide)
             .overlay_closable(!dirty)
@@ -382,6 +390,7 @@ impl AppDialog {
             id,
             variant,
             size,
+            width,
             title,
             subtitle,
             actions,
@@ -412,7 +421,7 @@ impl AppDialog {
                 )
         });
         alert
-            .width(clamp_dialog_width(&theme, size, viewport.width))
+            .width(clamp_dialog_width(&theme, size, width, viewport.width))
             .margin_top(dialog_top_margin(&theme, viewport.height))
             .entrance(DialogEntrance::FadeSlide)
             .bg(theme.colors.surface.raised)
@@ -541,15 +550,34 @@ fn open_discard_dialog(
     });
 }
 
-fn clamp_dialog_width(theme: &AppTheme, size: DialogSize, viewport_width: Pixels) -> Pixels {
+fn clamp_dialog_width(
+    theme: &AppTheme,
+    size: DialogSize,
+    custom_width: Option<Pixels>,
+    viewport_width: Pixels,
+) -> Pixels {
     let layout = &theme.style.layout;
-    let preferred = match size {
+    let preferred = custom_width.unwrap_or(match size {
         DialogSize::Small => layout.dialog_sm,
         DialogSize::Medium => layout.dialog_md,
         DialogSize::Large => layout.dialog_lg,
-    };
+    });
     let available = (viewport_width - layout.overlay_edge_margin * 2.).max(Pixels::ZERO);
     preferred.min(available)
+}
+
+pub(crate) fn dialog_chrome_size(theme: &AppTheme) -> gpui_kit::Size<Pixels> {
+    let size = theme.style.default_size;
+    let padding = theme.style.space.panel_padding;
+    let title = theme
+        .style
+        .typography(TypographyRole::ModalTitle, size)
+        .line_height;
+    let footer = theme.style.size_metrics(size).button_height + padding * 2.;
+    gpui_kit::Size {
+        width: padding * 2.,
+        height: padding * 3. + title + footer,
+    }
 }
 
 fn dialog_top_margin(theme: &AppTheme, viewport_height: Pixels) -> Pixels {
@@ -567,23 +595,16 @@ fn dialog_max_height(theme: &AppTheme, viewport_height: Pixels) -> Pixels {
         .max(Pixels::ZERO)
 }
 
-fn dialog_body_max_height_within(
+pub(crate) fn dialog_body_max_height_within(
     theme: &AppTheme,
     viewport_height: Pixels,
     max_height: Option<Pixels>,
 ) -> Pixels {
-    let size = theme.style.default_size;
-    let padding = theme.style.space.panel_padding;
-    let title = theme
-        .style
-        .typography(TypographyRole::ModalTitle, size)
-        .line_height;
-    let footer = theme.style.size_metrics(size).button_height + padding * 2.;
     let available = match max_height {
         Some(max_height) => dialog_max_height(theme, viewport_height).min(max_height),
         None => dialog_max_height(theme, viewport_height),
     };
-    (available - padding * 3. - title - footer).max(Pixels::ZERO)
+    (available - dialog_chrome_size(theme).height).max(Pixels::ZERO)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -644,11 +665,19 @@ mod tests {
         let theme = theme();
         let margin = theme.style.layout.overlay_edge_margin;
         assert_eq!(
-            clamp_dialog_width(&theme, DialogSize::Small, px(960.)),
+            clamp_dialog_width(&theme, DialogSize::Small, None, px(960.)),
             theme.style.layout.dialog_sm.min(px(960.) - margin * 2.)
         );
         assert_eq!(
-            clamp_dialog_width(&theme, DialogSize::Large, px(400.)),
+            clamp_dialog_width(&theme, DialogSize::Large, None, px(400.)),
+            px(400.) - margin * 2.
+        );
+        assert_eq!(
+            clamp_dialog_width(&theme, DialogSize::Medium, Some(px(720.)), px(960.)),
+            px(720.)
+        );
+        assert_eq!(
+            clamp_dialog_width(&theme, DialogSize::Medium, Some(px(720.)), px(400.)),
             px(400.) - margin * 2.
         );
     }
