@@ -486,7 +486,8 @@ impl CommandPalette {
                 | AppStateEvent::PluginsChanged
                 | AppStateEvent::PluginSettingsChanged { .. }
                 | AppStateEvent::PluginNodeStatusChanged { .. }
-                | AppStateEvent::UpdateChanged => {}
+                | AppStateEvent::UpdateChanged
+                | AppStateEvent::SessionOpenRequested => {}
             },
         );
         let entries = build_entries(app_state.read(cx));

@@ -37,8 +37,12 @@ fn cover_fallback_seed(seed: u64) -> u64 {
     COVER_FALLBACK_SEEDS[(seed % 4) as usize]
 }
 
-fn card_cover_radius(theme: &AppTheme) -> Pixels {
+pub(crate) fn card_media_radius(theme: &AppTheme) -> Pixels {
     (theme.style.radius.card - theme.style.border.width).max(px(0.))
+}
+
+fn card_cover_radius(theme: &AppTheme) -> Pixels {
+    card_media_radius(theme)
 }
 
 fn cover_art_fallback(seed: u64, radius: Pixels, base: Hsla) -> AnyElement {

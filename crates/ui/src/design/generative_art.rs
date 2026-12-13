@@ -50,10 +50,11 @@ impl Styled for GenerativeArt {
     }
 }
 
-pub(crate) fn art_fallback(seed: u64, tone: ArtTone) -> AnyElement {
+pub(crate) fn art_fallback(seed: u64, tone: ArtTone, radius: Pixels) -> AnyElement {
     GenerativeArt::new(seed)
         .tone(tone)
         .size_full()
+        .rounded(radius)
         .into_any_element()
 }
 
@@ -88,6 +89,7 @@ impl RenderOnce for GenerativeArt {
             .map(|element| {
                 let mut element = element;
                 element.style().aspect_ratio = style.aspect_ratio;
+                element.style().corner_radii = style.corner_radii;
                 element
             })
             .child(

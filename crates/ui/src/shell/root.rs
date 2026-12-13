@@ -464,7 +464,8 @@ impl AppShell {
                 | AppStateEvent::UpdateChanged
                 | AppStateEvent::PluginsChanged
                 | AppStateEvent::PluginSettingsChanged { .. }
-                | AppStateEvent::PluginNodeStatusChanged { .. } => {}
+                | AppStateEvent::PluginNodeStatusChanged { .. }
+                | AppStateEvent::SessionOpenRequested => {}
             },
         ));
         let mini_player = cx.new(MiniPlayer::new);

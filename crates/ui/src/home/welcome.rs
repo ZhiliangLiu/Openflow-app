@@ -12,6 +12,7 @@ use rust_i18n::t;
 use theme::{AppTheme, LayoutTokens, ResolvedMode, StyleTokens, TypographyRole};
 
 use crate::assets::{EmptyArtScene, empty_art_path, logo_mark, welcome_art_path};
+use crate::design::brand::card_media_radius;
 use crate::design::generative_art::art_fallback;
 use crate::design::icons::{Concept, concept};
 use crate::design::{
@@ -234,7 +235,8 @@ impl WelcomeView {
                 | AppStateEvent::PluginsChanged
                 | AppStateEvent::PluginSettingsChanged { .. }
                 | AppStateEvent::PluginNodeStatusChanged { .. }
-                | AppStateEvent::UpdateChanged => {}
+                | AppStateEvent::UpdateChanged
+                | AppStateEvent::SessionOpenRequested => {}
             },
         );
         let activation = cx.observe_window_activation(window, |_, _, cx| cx.notify());
@@ -484,6 +486,7 @@ impl WelcomeView {
         let theme = cx.global::<AppTheme>().clone();
         let layout = theme.style.layout;
         let size = theme.style.default_size;
+        let banner_radius = card_media_radius(&theme);
         let banner = div()
             .w_full()
             .aspect_ratio(WELCOME_BANNER_ASPECT)
@@ -497,8 +500,13 @@ impl WelcomeView {
                 img(empty_art_path(EmptyArtScene::Agent, theme.mode))
                     .object_fit(ObjectFit::Cover)
                     .size_full()
-                    .with_loading(move || art_fallback(AGENT_BANNER_ART_SEED, ArtTone::Soft))
-                    .with_fallback(move || art_fallback(AGENT_BANNER_ART_SEED, ArtTone::Soft))
+                    .rounded(banner_radius)
+                    .with_loading(move || {
+                        art_fallback(AGENT_BANNER_ART_SEED, ArtTone::Soft, banner_radius)
+                    })
+                    .with_fallback(move || {
+                        art_fallback(AGENT_BANNER_ART_SEED, ArtTone::Soft, banner_radius)
+                    })
                     .id("welcome-model-banner"),
             );
         let mut body = v_flex()
@@ -570,6 +578,7 @@ impl WelcomeView {
         let theme = cx.global::<AppTheme>().clone();
         let layout = theme.style.layout;
         let size = theme.style.default_size;
+        let banner_radius = card_media_radius(&theme);
         let banner = div()
             .w_full()
             .aspect_ratio(WELCOME_BANNER_ASPECT)
@@ -583,8 +592,13 @@ impl WelcomeView {
                 img(empty_art_path(EmptyArtScene::Projects, theme.mode))
                     .object_fit(ObjectFit::Cover)
                     .size_full()
-                    .with_loading(move || art_fallback(PROJECT_BANNER_ART_SEED, ArtTone::Soft))
-                    .with_fallback(move || art_fallback(PROJECT_BANNER_ART_SEED, ArtTone::Soft))
+                    .rounded(banner_radius)
+                    .with_loading(move || {
+                        art_fallback(PROJECT_BANNER_ART_SEED, ArtTone::Soft, banner_radius)
+                    })
+                    .with_fallback(move || {
+                        art_fallback(PROJECT_BANNER_ART_SEED, ArtTone::Soft, banner_radius)
+                    })
                     .id("welcome-project-banner"),
             );
         v_flex()
@@ -831,14 +845,18 @@ fn welcome_art_slot(theme: &AppTheme, max_width: Pixels) -> impl IntoElement {
         .border(card.border_width)
         .border_color(card.border_color)
         .when(card.clips_overflow, |slot| slot.overflow_hidden())
-        .child(welcome_photo(theme.mode, card.image_fit))
+        .child(welcome_photo(
+            theme.mode,
+            card.image_fit,
+            card_media_radius(theme),
+        ))
 }
 
 fn compact_welcome_background(theme: &AppTheme) -> impl IntoElement {
     div()
         .absolute()
         .inset_0()
-        .child(welcome_photo(theme.mode, ObjectFit::Cover))
+        .child(welcome_photo(theme.mode, ObjectFit::Cover, Pixels::ZERO))
         .child(div().absolute().inset_0().bg(theme.colors.surface.scrim))
         .child(
             div()
@@ -851,12 +869,13 @@ fn compact_welcome_background(theme: &AppTheme) -> impl IntoElement {
         )
 }
 
-fn welcome_photo(mode: ResolvedMode, fit: ObjectFit) -> impl IntoElement {
+fn welcome_photo(mode: ResolvedMode, fit: ObjectFit, radius: Pixels) -> impl IntoElement {
     img(welcome_art_path(mode))
         .object_fit(fit)
         .size_full()
-        .with_loading(move || art_fallback(WELCOME_ART_SEED, ArtTone::Vivid))
-        .with_fallback(move || art_fallback(WELCOME_ART_SEED, ArtTone::Vivid))
+        .rounded(radius)
+        .with_loading(move || art_fallback(WELCOME_ART_SEED, ArtTone::Vivid, radius))
+        .with_fallback(move || art_fallback(WELCOME_ART_SEED, ArtTone::Vivid, radius))
         .id("welcome-art-photo")
 }
 

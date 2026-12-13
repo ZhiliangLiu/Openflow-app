@@ -3235,7 +3235,7 @@ impl RuntimeInner {
         }
     }
 
-    async fn compact_run(
+    pub(crate) async fn compact_run(
         &self,
         state: &Arc<SessionState>,
         selection: &ModelSelection,

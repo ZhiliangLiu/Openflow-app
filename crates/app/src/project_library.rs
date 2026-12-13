@@ -785,7 +785,20 @@ impl AppHandle {
             return Err(app_error("app.migration_incomplete"));
         }
         let task = self.checkpoint_project("Legacy migration".to_owned())?;
-        task.result().await
+        let commit = task.result().await?;
+        if let Err(error) = self
+            .update_local_project_state(|state| {
+                state.set_migration(None, None);
+                Ok(())
+            })
+            .await
+        {
+            logging::warn!(
+                error.code = %error.code(),
+                "migration session state clear failed"
+            );
+        }
+        Ok(commit)
     }
 
     pub async fn adopt_legacy_migration_output(

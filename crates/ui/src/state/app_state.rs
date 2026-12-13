@@ -27,6 +27,7 @@ pub enum PluginAvailability {
 pub enum AppStateEvent {
     SnapshotReplaced,
     ProjectChanged,
+    SessionOpenRequested,
     ProjectsListChanged,
     DocumentChanged,
     TasksUpdated,
@@ -64,6 +65,7 @@ pub struct AppState {
     semantic_snapshot: Option<Arc<SemanticSnapshot>>,
     semantic_candidates: HashMap<app::SymbolId, Vec<app::CandidateTake>>,
     active_canvas: Option<WorkspacePath>,
+    pending_agent_session: Option<app::SessionFile>,
     resync_count: u64,
     update_status: UpdateStatus,
     queue: Vec<AppEventDelivery>,
@@ -103,6 +105,7 @@ impl AppState {
             semantic_snapshot: handle.semantic_snapshot().ok(),
             semantic_candidates: HashMap::new(),
             active_canvas: local_state_canvas(&handle),
+            pending_agent_session: None,
             resync_count: 0,
             update_status: handle.update_status(),
             snapshot,
@@ -366,6 +369,15 @@ impl AppState {
 
     pub fn set_active_canvas(&mut self, canvas: Option<WorkspacePath>) {
         self.active_canvas = canvas;
+    }
+
+    pub fn open_agent_session(&mut self, file: app::SessionFile, cx: &mut gpui_kit::Context<Self>) {
+        self.pending_agent_session = Some(file);
+        cx.emit(AppStateEvent::SessionOpenRequested);
+    }
+
+    pub fn take_pending_agent_session(&mut self) -> Option<app::SessionFile> {
+        self.pending_agent_session.take()
     }
 
     pub fn semantic_snapshot_version(&self) -> Option<u64> {

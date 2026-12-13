@@ -449,7 +449,7 @@ pub(crate) fn show_legacy_migration_dialog(
                         return;
                     };
                     let started = handle.start_legacy_migration(&source, &target).await;
-                    let (project, _session, task) = match started {
+                    let (project, session, task) = match started {
                         Ok(migration) => migration.into_parts(),
                         Err(error) => {
                             cx.update(|cx| ErrorCenter::report("projects.migration", error, cx));
@@ -457,7 +457,11 @@ pub(crate) fn show_legacy_migration_dialog(
                         }
                     };
                     drop(project);
+                    let session_file = session.file().clone();
                     open_in_active_window(cx, &on_started);
+                    app_state.update(cx, |state, cx| {
+                        state.open_agent_session(session_file, cx);
+                    });
                     match task.result().await {
                         Ok(outcome) => {
                             cx.update(|cx| {

@@ -1187,6 +1187,7 @@ impl PoseStudioPanel {
     fn viewport(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.global::<AppTheme>().clone();
         let size = theme.style.default_size;
+        let media_radius = (theme.style.radius.md - theme.style.border.width).max(px(0.));
         let projection = self.state.latest_projection();
         let viewport_width = projection.viewport_width.max(1) as f32;
         let viewport_height = projection.viewport_height.max(1) as f32;
@@ -1329,6 +1330,7 @@ impl PoseStudioPanel {
                     .top_0()
                     .left_0()
                     .size_full()
+                    .rounded(media_radius)
                     .object_fit(ObjectFit::Fill),
             ),
             None => surface.child(

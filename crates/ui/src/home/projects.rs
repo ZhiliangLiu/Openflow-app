@@ -454,7 +454,8 @@ impl ProjectsView {
                     | AppStateEvent::PluginsChanged
                     | AppStateEvent::PluginSettingsChanged { .. }
                     | AppStateEvent::PluginNodeStatusChanged { .. }
-                    | AppStateEvent::UpdateChanged => {}
+                    | AppStateEvent::UpdateChanged
+                    | AppStateEvent::SessionOpenRequested => {}
                 },
             ),
             cx.observe(&thumbnails, |_, _, cx| cx.notify()),

@@ -77,6 +77,7 @@ impl RuntimeInner {
     ) -> Result<Turn, AgentError> {
         let mut attempt = 0usize;
         let mut retry_message: Option<String> = None;
+        let mut context_compacted = false;
         loop {
             if cancel.is_cancelled() {
                 return Err(AgentError::Cancelled);
@@ -89,6 +90,28 @@ impl RuntimeInner {
             {
                 Ok(stream) => stream,
                 Err(error) => {
+                    if !context_compacted && is_context_overflow(&error) {
+                        context_compacted = true;
+                        self.publish_retry(state, turn_index, logical.current());
+                        log_context_compaction(selection, &error);
+                        match self.compact_run(state, selection, None, cancel).await {
+                            Ok(true) => {
+                                request = self
+                                    .build_request(
+                                        state,
+                                        selection,
+                                        tools,
+                                        logical.current(),
+                                        cancel,
+                                    )
+                                    .await?;
+                                continue;
+                            }
+                            Ok(false) => {}
+                            Err(AgentError::Cancelled) => return Err(AgentError::Cancelled),
+                            Err(error) => return Err(error),
+                        }
+                    }
                     if attempt < RETRY_DELAYS_MS.len()
                         && error.retryable()
                         && let Some(delay) = retry_delay(attempt, provider_retry_after(&error))
@@ -97,7 +120,11 @@ impl RuntimeInner {
                         logging::debug!(
                             attempt,
                             wait_ms = delay.as_millis(),
+                            provider_id = %selection.provider_id,
+                            model_id = %selection.model_id,
                             error.code = error.code(),
+                            status_code = provider_status(&error),
+                            error.message = error.message().unwrap_or(""),
                             "agent request retry"
                         );
                         if !self
@@ -120,7 +147,11 @@ impl RuntimeInner {
                     }
                     logging::warn!(
                         attempt,
+                        provider_id = %selection.provider_id,
+                        model_id = %selection.model_id,
                         error.code = error.code(),
+                        status_code = provider_status(&error),
+                        error.message = error.message().unwrap_or(""),
                         "agent request retry abandoned"
                     );
                     return Err(AgentError::from(error));
@@ -141,46 +172,86 @@ impl RuntimeInner {
                 .await
             {
                 Ok(()) => return Ok(turn),
-                Err(AgentError::Provider(error)) if error.retryable() => {
-                    let timestamp = now_iso(self.dependencies.clock.as_ref());
-                    let persisted = self
-                        .persist_assistant(state, selection, &turn, &timestamp, true, cancel)
-                        .await?;
-                    if let Some(message_id) = persisted {
-                        retry_message = Some(message_id);
-                        self.publish_stats(state, selection);
-                    }
-                    if attempt < RETRY_DELAYS_MS.len()
-                        && let Some(delay) = retry_delay(attempt, provider_retry_after(&error))
-                    {
-                        self.publish_retry(state, turn_index, logical.current());
-                        logging::debug!(
-                            attempt,
-                            wait_ms = delay.as_millis(),
-                            error.code = error.code(),
-                            "agent request retry"
-                        );
-                        if !self
-                            .wake_after_retry(
-                                state,
-                                run_id,
-                                selection,
-                                tools,
-                                delay,
-                                cancel,
-                                &mut request,
-                                logical,
-                            )
-                            .await?
-                        {
-                            return Err(AgentError::Cancelled);
+                Err(AgentError::Provider(error)) => {
+                    if !context_compacted && is_context_overflow(&error) {
+                        context_compacted = true;
+                        let timestamp = now_iso(self.dependencies.clock.as_ref());
+                        let persisted = self
+                            .persist_assistant(state, selection, &turn, &timestamp, true, cancel)
+                            .await?;
+                        if let Some(message_id) = persisted {
+                            retry_message = Some(message_id);
+                            self.publish_stats(state, selection);
                         }
-                        attempt += 1;
-                        continue;
+                        self.publish_retry(state, turn_index, logical.current());
+                        log_context_compaction(selection, &error);
+                        match self.compact_run(state, selection, None, cancel).await {
+                            Ok(true) => {
+                                request = self
+                                    .build_request(
+                                        state,
+                                        selection,
+                                        tools,
+                                        logical.current(),
+                                        cancel,
+                                    )
+                                    .await?;
+                                continue;
+                            }
+                            Ok(false) => {}
+                            Err(AgentError::Cancelled) => return Err(AgentError::Cancelled),
+                            Err(error) => return Err(error),
+                        }
+                    }
+                    if error.retryable() {
+                        let timestamp = now_iso(self.dependencies.clock.as_ref());
+                        let persisted = self
+                            .persist_assistant(state, selection, &turn, &timestamp, true, cancel)
+                            .await?;
+                        if let Some(message_id) = persisted {
+                            retry_message = Some(message_id);
+                            self.publish_stats(state, selection);
+                        }
+                        if attempt < RETRY_DELAYS_MS.len()
+                            && let Some(delay) = retry_delay(attempt, provider_retry_after(&error))
+                        {
+                            self.publish_retry(state, turn_index, logical.current());
+                            logging::debug!(
+                                attempt,
+                                wait_ms = delay.as_millis(),
+                                provider_id = %selection.provider_id,
+                                model_id = %selection.model_id,
+                                error.code = error.code(),
+                                status_code = provider_status(&error),
+                                error.message = error.message().unwrap_or(""),
+                                "agent request retry"
+                            );
+                            if !self
+                                .wake_after_retry(
+                                    state,
+                                    run_id,
+                                    selection,
+                                    tools,
+                                    delay,
+                                    cancel,
+                                    &mut request,
+                                    logical,
+                                )
+                                .await?
+                            {
+                                return Err(AgentError::Cancelled);
+                            }
+                            attempt += 1;
+                            continue;
+                        }
                     }
                     logging::warn!(
                         attempt,
+                        provider_id = %selection.provider_id,
+                        model_id = %selection.model_id,
                         error.code = error.code(),
+                        status_code = provider_status(&error),
+                        error.message = error.message().unwrap_or(""),
                         "agent request retry abandoned"
                     );
                     return Err(AgentError::Provider(error));
@@ -496,9 +567,9 @@ impl RuntimeInner {
             }
         }
         if turn.reason.is_none() {
-            return Err(AgentError::Provider(
-                providers::ProviderError::bad_response("incomplete text stream"),
-            ));
+            return Err(AgentError::Provider(providers::ProviderError::Network {
+                message: "incomplete text stream".to_owned(),
+            }));
         }
         if matches!(turn.reason, Some(providers::FinishReason::ToolCalls))
             && !turn.all_calls_complete()
@@ -877,4 +948,33 @@ fn provider_retry_after(error: &providers::ProviderError) -> Option<Duration> {
         } => Some(Duration::from_secs(*seconds)),
         _ => None,
     }
+}
+
+fn is_context_overflow(error: &providers::ProviderError) -> bool {
+    matches!(
+        error,
+        providers::ProviderError::RequestTooLarge {
+            budget: providers::RequestBudget::Upstream,
+            ..
+        }
+    )
+}
+
+fn provider_status(error: &providers::ProviderError) -> Option<u16> {
+    match error {
+        providers::ProviderError::Unauthorized { status }
+        | providers::ProviderError::InsufficientBalance { status }
+        | providers::ProviderError::Server { status } => Some(*status),
+        _ => None,
+    }
+}
+
+fn log_context_compaction(selection: &ModelSelection, error: &providers::ProviderError) {
+    logging::warn!(
+        provider_id = %selection.provider_id,
+        model_id = %selection.model_id,
+        error.code = error.code(),
+        error.message = error.message().unwrap_or(""),
+        "agent context compaction started"
+    );
 }
