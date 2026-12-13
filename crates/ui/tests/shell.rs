@@ -2,7 +2,10 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use app::test_support::TestAppHarness;
-use app::{AppHandle, CreativeDefaults, NewSemanticProject, SettingsPatch, WorkspacePath};
+use app::{
+    AppError, AppHandle, CreativeDefaults, ErrorCode, NewSemanticProject, SettingsPatch,
+    WorkspacePath,
+};
 use gpui_kit::component::{Root, WindowExt as _};
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AppContext as _, Entity, TestAppContext, VisualTestContext, px, size};
@@ -772,5 +775,77 @@ fn window_close_confirms_a_document_save_conflict(cx: &mut TestAppContext) {
     });
     pump(&runtime, window, 5);
     assert!(!window.update(|window, cx| window.has_active_dialog(cx)));
+    runtime.block_on(harness.shutdown()).expect("test shutdown");
+}
+
+#[gpui_kit::test]
+fn blocking_error_dialog_copies_the_full_report(cx: &mut TestAppContext) {
+    let runtime = start_runtime();
+    let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+    let handle = harness.handle();
+    let (_app_state, errors, _shell, window) = open_shell(cx, &handle, None, None);
+    let error = AppError::builder(ErrorCode::from_static("workspace.settings_corrupt")).build();
+    let localized = ui::i18n::localize_error(&error);
+    let expected = format!(
+        "{}\n{}\n{}",
+        localized.message, localized.code, localized.error_id
+    );
+    window.update(|_, cx| ErrorCenter::report("test.startup", error, cx));
+    let key = window.update(|_, cx| {
+        errors
+            .read(cx)
+            .items()
+            .iter()
+            .find(|item| item.blocking)
+            .expect("blocking error")
+            .key
+    });
+    window.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(window.has_active_dialog(cx));
+        window.click(format!("error-copy-{key}"), cx);
+    });
+    assert_eq!(
+        window.read_from_clipboard().and_then(|item| item.text()),
+        Some(expected)
+    );
+    runtime.block_on(harness.shutdown()).expect("test shutdown");
+}
+
+#[gpui_kit::test]
+fn error_toast_copies_the_full_report(cx: &mut TestAppContext) {
+    let runtime = start_runtime();
+    let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+    let handle = harness.handle();
+    let (_app_state, errors, _shell, window) = open_shell(cx, &handle, None, None);
+    let error = AppError::builder(ErrorCode::from_static("app.io")).build();
+    let localized = ui::i18n::localize_error(&error);
+    let expected = format!(
+        "{}\n{}\n{}",
+        localized.message, localized.code, localized.error_id
+    );
+    window.update(|_, cx| ErrorCenter::report("test.toast", error, cx));
+    let key = window.update(|_, cx| {
+        errors
+            .read(cx)
+            .items()
+            .iter()
+            .find(|item| item.error.code().as_str() == "app.io")
+            .expect("toast error")
+            .key
+    });
+    window.update(|window, cx| window.render_frame(cx));
+    window
+        .background_executor
+        .advance_clock(Duration::from_millis(450));
+    window.run_until_parked();
+    window.update(|window, cx| {
+        window.render_frame(cx);
+        window.click(format!("error-toast-copy-{key}"), cx);
+    });
+    assert_eq!(
+        window.read_from_clipboard().and_then(|item| item.text()),
+        Some(expected)
+    );
     runtime.block_on(harness.shutdown()).expect("test shutdown");
 }

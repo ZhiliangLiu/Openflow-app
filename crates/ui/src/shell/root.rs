@@ -313,6 +313,19 @@ fn search_shortcut_label() -> &'static str {
     }
 }
 
+fn error_copy_report(message: &str, code: &str, id: &str) -> String {
+    format!("{message}\n{code}\n{id}")
+}
+
+fn error_copy_button(id: impl Into<ElementId>, report: String) -> IconButton {
+    IconButton::new(id, concept(Concept::Copy), t!("shell.action.copy"))
+        .xsmall()
+        .confirming(concept(Concept::Copied))
+        .on_click(move |_, _, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string(report.clone()));
+        })
+}
+
 pub struct AppShell {
     app_state: Entity<AppState>,
     prefs: Entity<UiPreferences>,
@@ -1095,12 +1108,34 @@ impl AppShell {
         let localized = crate::i18n::localize_error(&item.error);
         if item.blocking {
             let errors = self.errors.clone();
-            window.open_app_dialog(cx, move |_, _| {
+            let report =
+                error_copy_report(&localized.message, &localized.code, &localized.error_id);
+            let error_id = t!("shell.error.id", id = localized.error_id.clone()).into_owned();
+            window.open_app_dialog(cx, move |_, cx| {
                 let dismiss_errors = errors.clone();
                 AppDialog::new(SharedString::from(format!("error-{key}")))
                     .variant(DialogVariant::Confirm)
                     .title(localized.message.clone())
-                    .subtitle(t!("shell.error.id", id = localized.error_id.clone()).into_owned())
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .min_w_0()
+                            .items_center()
+                            .gap(cx.global::<AppTheme>().style.space.control_gap)
+                            .child(
+                                typography(
+                                    Label::new(error_id.clone()),
+                                    TypographyRole::Body,
+                                    control_size(cx),
+                                    cx,
+                                )
+                                .text_color(cx.global::<AppTheme>().colors.text.secondary),
+                            )
+                            .child(error_copy_button(
+                                format!("error-copy-{key}"),
+                                report.clone(),
+                            )),
+                    )
                     .actions(DialogActions::new().cancel(t!("shell.action.close").into_owned()))
                     .on_cancel(move |_, _, cx| {
                         dismiss_errors.update(cx, |errors, cx| {
@@ -1125,6 +1160,7 @@ impl AppShell {
             localized.message.clone()
         };
         let details = localized.clone();
+        let report = error_copy_report(&details.message, &details.code, &details.error_id);
         let errors = self.errors.clone();
         let shell = cx.weak_entity();
         let action = item.action;
@@ -1147,13 +1183,22 @@ impl AppShell {
                         )
                     })
                     .child(
-                        typography(
-                            Label::new(t!("shell.error.id", id = details.error_id.clone())),
-                            TypographyRole::Caption,
-                            ControlSize::Small,
-                            cx,
-                        )
-                        .text_color(cx.global::<AppTheme>().colors.text.muted),
+                        h_flex()
+                            .items_center()
+                            .gap(cx.global::<AppTheme>().style.space.control_gap)
+                            .child(
+                                typography(
+                                    Label::new(t!("shell.error.id", id = details.error_id.clone())),
+                                    TypographyRole::Caption,
+                                    ControlSize::Small,
+                                    cx,
+                                )
+                                .text_color(cx.global::<AppTheme>().colors.text.muted),
+                            )
+                            .child(error_copy_button(
+                                format!("error-toast-copy-{key}"),
+                                report.clone(),
+                            )),
                     )
                     .into_any_element()
             })
@@ -1784,10 +1829,22 @@ mod tests {
 
     use super::{
         AppShell, Route, RouteTransitionDirection, SettingsSection, ShellRegion, adjacent_region,
-        back_target, previous_route_after, resolved_mode, route_transition_direction,
-        search_shortcut_label,
+        back_target, error_copy_report, previous_route_after, resolved_mode,
+        route_transition_direction, search_shortcut_label,
     };
     use crate::state::{AppState, ErrorCenter, UiPreferences};
+
+    #[test]
+    fn error_copy_report_puts_message_code_and_id_on_separate_lines() {
+        assert_eq!(
+            error_copy_report(
+                "Project cannot be opened",
+                "app.project_not_empty",
+                "err_7f3a"
+            ),
+            "Project cannot be opened\napp.project_not_empty\nerr_7f3a"
+        );
+    }
 
     #[test]
     fn route_transition_direction_classifies_sibling_and_hierarchy() {
