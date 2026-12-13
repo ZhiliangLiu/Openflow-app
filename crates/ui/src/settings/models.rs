@@ -3524,7 +3524,13 @@ impl MediaModelsPage {
         let Some((provider, supports_price, reminder)) = self
             .settings
             .as_ref()
-            .and_then(|settings| settings.providers().first())
+            .and_then(|settings| {
+                settings
+                    .providers()
+                    .iter()
+                    .find(|entry| entry.descriptor().supports_price)
+                    .or_else(|| settings.providers().first())
+            })
             .map(|entry| {
                 (
                     entry.descriptor().id.clone(),
