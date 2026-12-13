@@ -3718,19 +3718,23 @@ impl MediaModelsPage {
                     ));
                 }
                 let row = TableRow::new(format!("media-provider-row-{provider}"))
-                    .cell(MISSING_VALUE)
+                    .cell(MISSING_VALUE.to_owned())
                     .cell(entry.descriptor().label.clone())
-                    .cell(MISSING_VALUE)
+                    .cell(MISSING_VALUE.to_owned())
                     .cell(status_cell)
                     .selected(selected)
                     .on_click(cx.listener({
                         let provider = provider.clone();
-                        move |this, _, _, cx| {
+                        move |this, _, window, cx| {
                             if this.selected_provider.as_deref() != Some(provider.as_str())
                                 || this.selected_model.is_some()
                             {
                                 this.selected_provider = Some(provider.clone());
                                 this.selected_model = None;
+                                let index = this.provider_index();
+                                this.provider_select.update(cx, |select, cx| {
+                                    select.set_selected_index(index, window, cx);
+                                });
                                 this.detail_transition = detail_transition(true, cx);
                                 cx.notify();
                             }
