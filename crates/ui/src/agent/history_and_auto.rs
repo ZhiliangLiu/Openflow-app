@@ -946,10 +946,14 @@ fn history_session_row_height(theme: &AppTheme, size: ControlSize, cx: &App) -> 
     let caption = theme
         .style
         .typography(TypographyRole::Caption, size)
-        .line_height
-        * scale;
+        .line_height;
+    let tag = theme
+        .style
+        .typography(TypographyRole::Tag, size)
+        .line_height;
+    let meta = caption.max(tag) * scale;
     let spacing = theme.style.space.control_gap;
-    let content = title + caption + spacing * 3.;
+    let content = title + meta + spacing * 3.;
     let minimum = theme.style.size_metrics(size).list_row_height;
     if content > minimum {
         content
