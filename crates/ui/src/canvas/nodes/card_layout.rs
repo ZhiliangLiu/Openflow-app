@@ -11,6 +11,7 @@ pub enum CardTier {
 pub struct CardMetrics {
     pub title_line: f32,
     pub caption_line: f32,
+    pub reference_line: f32,
     pub caption_em: f32,
     pub em: f32,
     pub glyph: f32,
@@ -25,6 +26,7 @@ impl CardMetrics {
         CardMetrics {
             title_line: self.title_line * scale,
             caption_line: self.caption_line * scale,
+            reference_line: self.reference_line,
             caption_em: self.caption_em * scale,
             em: self.em * scale,
             glyph: self.glyph * scale,
@@ -98,14 +100,14 @@ impl CardPlan {
     }
 }
 
-const FULL_MIN_EM: f32 = 9.5;
-const COMPACT_MIN_EM: f32 = 6.0;
-const MINIMAL_MIN_EM: f32 = 4.0;
+const FULL_MIN_LINE_RATIO: f32 = 0.72;
+const COMPACT_MIN_LINE_RATIO: f32 = 0.45;
+const MINIMAL_MIN_LINE_RATIO: f32 = 0.30;
 const FULL_MIN_GLYPHS: f32 = 18.0;
 const COMPACT_MIN_GLYPHS: f32 = 9.0;
 const MINIMAL_MIN_GLYPHS: f32 = 4.0;
 const TIER_HYSTERESIS_PX: f32 = 4.0;
-const TIER_HYSTERESIS_EM: f32 = 0.25;
+const TIER_HYSTERESIS_LINE_PX: f32 = 1.5;
 const THUMBNAIL_ASPECT: f32 = 16. / 9.;
 const TITLE_MAX_LINES: usize = 2;
 
@@ -121,7 +123,7 @@ pub fn select_tier(width: f32, metrics: &CardMetrics, previous: Option<CardTier>
         if qualifies(
             previous,
             width + TIER_HYSTERESIS_PX,
-            metrics.em + TIER_HYSTERESIS_EM,
+            metrics.caption_line + TIER_HYSTERESIS_LINE_PX,
             metrics,
         ) {
             previous
@@ -131,7 +133,7 @@ pub fn select_tier(width: f32, metrics: &CardMetrics, previous: Option<CardTier>
     } else if qualifies(
         strict,
         width - TIER_HYSTERESIS_PX,
-        metrics.em - TIER_HYSTERESIS_EM,
+        metrics.caption_line - TIER_HYSTERESIS_LINE_PX,
         metrics,
     ) {
         strict
@@ -145,21 +147,21 @@ fn strict_tier(width: f32, metrics: &CardMetrics) -> CardTier {
         return CardTier::Glyph;
     }
     for tier in [CardTier::Full, CardTier::Compact, CardTier::Minimal] {
-        if qualifies(tier, width, metrics.em, metrics) {
+        if qualifies(tier, width, metrics.caption_line, metrics) {
             return tier;
         }
     }
     CardTier::Glyph
 }
 
-fn qualifies(tier: CardTier, width: f32, em: f32, metrics: &CardMetrics) -> bool {
-    let (minimum_em, minimum_glyphs) = match tier {
-        CardTier::Full => (FULL_MIN_EM, FULL_MIN_GLYPHS),
-        CardTier::Compact => (COMPACT_MIN_EM, COMPACT_MIN_GLYPHS),
-        CardTier::Minimal => (MINIMAL_MIN_EM, MINIMAL_MIN_GLYPHS),
+fn qualifies(tier: CardTier, width: f32, line: f32, metrics: &CardMetrics) -> bool {
+    let (minimum_ratio, minimum_glyphs) = match tier {
+        CardTier::Full => (FULL_MIN_LINE_RATIO, FULL_MIN_GLYPHS),
+        CardTier::Compact => (COMPACT_MIN_LINE_RATIO, COMPACT_MIN_GLYPHS),
+        CardTier::Minimal => (MINIMAL_MIN_LINE_RATIO, MINIMAL_MIN_GLYPHS),
         CardTier::Glyph => return true,
     };
-    em >= minimum_em && width >= minimum_glyphs * metrics.glyph
+    line >= minimum_ratio * metrics.reference_line && width >= minimum_glyphs * metrics.glyph
 }
 
 pub fn plan_card(
@@ -363,6 +365,7 @@ mod tests {
         CardMetrics {
             title_line: 20.0,
             caption_line: 17.0,
+            reference_line: 17.0,
             caption_em: 11.0,
             em: 13.0,
             glyph: 13.0 * 0.55,
@@ -431,7 +434,7 @@ mod tests {
     }
 
     #[test]
-    fn font_size_thresholds_hold_with_enough_width() {
+    fn line_height_thresholds_hold_with_enough_width() {
         let metrics = metrics();
         let wide = 4_000.0;
         assert_eq!(
@@ -443,11 +446,11 @@ mod tests {
             CardTier::Minimal
         );
         assert_eq!(
-            select_tier(wide, &metrics.scaled(0.47), None),
+            select_tier(wide, &metrics.scaled(0.46), None),
             CardTier::Compact
         );
         assert_eq!(
-            select_tier(wide, &metrics.scaled(0.74), None),
+            select_tier(wide, &metrics.scaled(0.73), None),
             CardTier::Full
         );
     }

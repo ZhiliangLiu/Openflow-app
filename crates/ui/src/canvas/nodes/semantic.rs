@@ -4554,6 +4554,7 @@ fn card_metrics(theme: &AppTheme, text_scale: f32) -> CardMetrics {
     CardMetrics {
         title_line: f32::from(body.line_height) * text_scale,
         caption_line: f32::from(caption.line_height) * text_scale,
+        reference_line: f32::from(caption.line_height),
         caption_em: f32::from(caption.size) * text_scale,
         em,
         glyph: em * 0.55,
