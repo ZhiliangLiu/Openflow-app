@@ -1,4 +1,4 @@
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -99,6 +99,53 @@ struct ChatError {
     retry_remaining: Option<u64>,
 }
 
+#[derive(Default)]
+struct ApprovalAnswers {
+    answered: HashSet<app::ApprovalId>,
+    inactive: HashSet<app::ApprovalId>,
+}
+
+impl ApprovalAnswers {
+    fn begin(&mut self, id: &app::ApprovalId) -> bool {
+        self.answered.insert(id.clone())
+    }
+
+    fn finish(
+        &mut self,
+        id: &app::ApprovalId,
+        result: Result<(), app::AppError>,
+    ) -> Option<app::AppError> {
+        match result {
+            Ok(()) => None,
+            Err(error)
+                if matches!(
+                    error.code().as_str(),
+                    "agent.approval_invalid" | "app.request_expired" | "app.approval_not_found"
+                ) =>
+            {
+                logging::debug!(approval = %id, "approval answer already settled");
+                self.inactive.insert(id.clone());
+                None
+            }
+            Err(error) => {
+                self.answered.remove(id);
+                Some(error)
+            }
+        }
+    }
+
+    fn inactive(&self, id: &app::ApprovalId) -> bool {
+        self.answered.contains(id) || self.inactive.contains(id)
+    }
+
+    fn retain(&mut self, approvals: &[app::PendingApproval]) {
+        self.answered
+            .retain(|id| approvals.iter().any(|approval| approval.id() == id));
+        self.inactive
+            .retain(|id| approvals.iter().any(|approval| approval.id() == id));
+    }
+}
+
 pub struct AgentPanel {
     app_state: Entity<AppState>,
     transcript: Entity<TranscriptModel>,
@@ -106,6 +153,7 @@ pub struct AgentPanel {
     reference_details: Entity<ReferenceDetails>,
     thumbnails: Entity<ThumbnailCache>,
     approvals: Vec<app::PendingApproval>,
+    approval_answers: ApprovalAnswers,
     default_selection: Option<app::ModelSelection>,
     session: Option<app::SessionHandle>,
     current_file: Option<app::SessionFile>,
@@ -148,6 +196,7 @@ impl AgentPanel {
             reference_details,
             thumbnails: thumbnails.clone(),
             approvals,
+            approval_answers: ApprovalAnswers::default(),
             default_selection: None,
             session: None,
             current_file: None,
@@ -185,6 +234,7 @@ impl AgentPanel {
                         this.error = None;
                         this.retry_task = None;
                         this.templates.clear();
+                        this.refresh_approvals(cx);
                         this.composer.update(cx, |composer, cx| {
                             composer.set_templates(Vec::new(), cx);
                             composer.clear_pending_mentions(cx);
@@ -193,6 +243,7 @@ impl AgentPanel {
                         this.load_templates(cx);
                     }
                     AppStateEvent::SnapshotReplaced => {
+                        this.refresh_approvals(cx);
                         this.open_session(cx);
                         this.load_templates(cx);
                     }
@@ -209,7 +260,7 @@ impl AgentPanel {
                         }
                     }
                     AppStateEvent::PendingInteractionsUpdated => {
-                        this.approvals = this.app_state.read(cx).approvals().to_vec();
+                        this.refresh_approvals(cx);
                         cx.notify();
                     }
                     AppStateEvent::SettingsChanged => this.load_models(cx),
@@ -794,23 +845,46 @@ impl AgentPanel {
 
     pub fn jump_to_approval(&mut self, _approval_id: &app::ApprovalId, _cx: &mut Context<Self>) {}
 
+    fn refresh_approvals(&mut self, cx: &mut Context<Self>) {
+        self.approvals = self.app_state.read(cx).approvals().to_vec();
+        self.approval_answers.retain(&self.approvals);
+    }
+
     fn answer(
         &mut self,
         approval: app::PendingApproval,
         decision: app::ApprovalDecision,
         cx: &mut Context<Self>,
     ) {
+        let id = approval.id().clone();
+        if !self.approval_answers.begin(&id) {
+            return;
+        }
+        cx.notify();
         let handle = self.app_state.read(cx).handle().clone();
         cx.spawn(async move |this, cx| {
-            if let Err(error) = handle.answer_approval(approval.id().clone(), decision)
-                && let Some(this) = this.upgrade()
+            let result = handle.answer_approval(id.clone(), decision);
+            if let Some(this) = this.upgrade()
+                && let Err(error) = this.update(cx, |panel, cx| {
+                    panel.finish_approval_answer(&id, result, cx);
+                })
             {
-                this.update(cx, |panel, cx| {
-                    panel.report_error(error, cx);
-                });
+                logging::warn!(reason = ?error, "agent panel released before approval answer");
             }
         })
         .detach();
+    }
+
+    fn finish_approval_answer(
+        &mut self,
+        id: &app::ApprovalId,
+        result: Result<(), app::AppError>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(error) = self.approval_answers.finish(id, result) {
+            self.report_error(error, cx);
+        }
+        cx.notify();
     }
 
     fn report_error(&mut self, error: app::AppError, cx: &mut Context<Self>) {
@@ -1150,7 +1224,8 @@ impl AgentPanel {
             .children(self.approvals.iter().map(|approval| {
                 let panel = cx.weak_entity();
                 let current = approval.clone();
-                cards::render_approval(approval, false, cx, move |decision, _, cx| {
+                let inactive = self.approval_answers.inactive(approval.id());
+                cards::render_approval(approval, inactive, cx, move |decision, _, cx| {
                     if let Err(error) = panel.update(cx, |panel, cx| {
                         panel.answer(current.clone(), decision, cx);
                     }) {
@@ -2242,6 +2317,133 @@ mod tests {
             let error = AppError::builder(app::ErrorCode::from_static(code)).build();
             assert_eq!(error_tone(&error), StatusTone::Danger, "{code}");
         }
+    }
+
+    fn patch_approval_provider() -> Arc<ScriptedTextProvider> {
+        let patch = "*** Begin Patch\n*** Update File: notes.txt\n@@\n-initial line\n+patched line\n*** End Patch";
+        let provider = Arc::new(ScriptedTextProvider::new());
+        provider.push_step(ScriptedTextStep::events(vec![
+            TextEvent::ToolCallStarted {
+                block_id: "call-1".to_owned(),
+                call_id: "call-1".to_owned(),
+                name: "apply_patch".to_owned(),
+            },
+            TextEvent::ToolCallArguments {
+                block_id: "call-1".to_owned(),
+                delta: serde_json::json!({ "patch": patch }).to_string(),
+            },
+            TextEvent::ToolCallFinished {
+                block_id: "call-1".to_owned(),
+                call_id: "call-1".to_owned(),
+                arguments: serde_json::json!({ "patch": patch }),
+            },
+            TextEvent::Finished {
+                reason: FinishReason::ToolCalls,
+            },
+        ]));
+        provider.push_step(ScriptedTextStep::events(vec![
+            TextEvent::TextDelta {
+                block_id: "block-2".to_owned(),
+                text: "patched".to_owned(),
+            },
+            TextEvent::Finished {
+                reason: FinishReason::Stop,
+            },
+        ]));
+        provider
+    }
+
+    fn wait_for_patch_approval(
+        runtime: &tokio::runtime::Runtime,
+        window: &mut VisualTestContext,
+        panel: &gpui_kit::Entity<AgentPanel>,
+        directory: &tempfile::TempDir,
+    ) -> app::PendingApproval {
+        std::fs::write(directory.path().join("notes.txt"), "initial line\n").expect("notes");
+        wait_until(runtime, window, "the initial session", |window| {
+            window.update(|_, cx| panel.read(cx).session.is_some())
+        });
+        window.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.send(
+                    "patch notes".to_owned(),
+                    Vec::new(),
+                    Some(test_selection()),
+                    cx,
+                );
+            });
+        });
+        wait_until(runtime, window, "the approval card", |window| {
+            window.update(|_, cx| !panel.read(cx).approvals.is_empty())
+        });
+        window
+            .update(|_, cx| panel.read(cx).approvals.first().cloned())
+            .expect("pending approval")
+    }
+
+    #[gpui_kit::test]
+    fn answering_the_same_approval_twice_settles_the_card_without_an_error(
+        cx: &mut TestAppContext,
+    ) {
+        let (environment, directory) = panel_environment();
+        let PanelEnvironment {
+            runtime, harness, ..
+        } = environment;
+        let handle = harness.handle();
+        harness.install_text_provider(patch_approval_provider());
+        let (panel, window) = start_panel(cx, &handle);
+        let approval = wait_for_patch_approval(&runtime, window, &panel, &directory);
+        let approval_id = approval.id().clone();
+        window.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.answer(approval.clone(), app::ApprovalDecision::Approve, cx);
+                panel.answer(approval, app::ApprovalDecision::Approve, cx);
+            });
+        });
+        assert!(window.update(|_, cx| { panel.read(cx).approval_answers.inactive(&approval_id) }));
+        wait_until(&runtime, window, "the patched file", |_| {
+            std::fs::read_to_string(directory.path().join("notes.txt"))
+                .is_ok_and(|text| text.contains("patched line"))
+        });
+        pump(&runtime);
+        window.run_until_parked();
+        assert!(
+            window.update(|_, cx| panel.read(cx).error.is_none()),
+            "a repeated answer must not surface agent.approval_invalid"
+        );
+        runtime.block_on(harness.shutdown()).expect("shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn answering_an_expired_approval_marks_the_card_inactive_instead_of_an_error(
+        cx: &mut TestAppContext,
+    ) {
+        let (environment, directory) = panel_environment();
+        let PanelEnvironment {
+            runtime, harness, ..
+        } = environment;
+        let handle = harness.handle();
+        harness.install_text_provider(patch_approval_provider());
+        let (panel, window) = start_panel(cx, &handle);
+        let approval = wait_for_patch_approval(&runtime, window, &panel, &directory);
+        let approval_id = approval.id().clone();
+        window.update(|_, cx| panel.update(cx, |panel, cx| panel.stop(cx)));
+        wait_until(&runtime, window, "the cancelled approval", |window| {
+            window.update(|_, cx| panel.read(cx).approvals.is_empty())
+        });
+        window.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.answer(approval, app::ApprovalDecision::Approve, cx);
+            });
+        });
+        wait_until(&runtime, window, "the late answer", |window| {
+            window.update(|_, cx| panel.read(cx).approval_answers.inactive(&approval_id))
+        });
+        assert!(
+            window.update(|_, cx| panel.read(cx).error.is_none()),
+            "a late answer must show the card as inactive, not as a red error"
+        );
+        runtime.block_on(harness.shutdown()).expect("shutdown");
     }
 
     #[gpui_kit::test]
