@@ -41,7 +41,7 @@ Double-click a `Media` card, or a `Reference` card with a previewable media file
 Single-clicking a card selects it and, for `Reference`, `Media`, and `Previz` cards, opens the right-panel `Inspector` when it is closed:
 
 - `Reference`: the entity, document, or generation node behind the card, with its usual editing fields.
-- `Media`: a preview thumbnail (click it to open the same preview dialog as a double-click), file name, project-relative path with `Copy path`, media type, file size, image or video dimensions, video or audio duration, and the generation source. Generated media shows `Generated` with the provider, model, prompt, parameters, and generation time; other media shows `Imported`. Missing metadata rows are omitted, and a missing or unreadable file shows a warning instead of failing.
+- `Media`: a preview thumbnail (click it to open the same preview dialog as a double-click), file name, project-relative path with `Copy path`, media type, format (MIME type), file size, image or video dimensions, video or audio duration, the generation source, and a `Show in file manager` action for a readable file. Generated media shows `Generated` with the provider, model, prompt, parameters, and generation time; other media shows `Imported`. Missing metadata rows are omitted, and a missing or unreadable file shows a warning instead of failing.
 - `Previz`: the scene name, source path, and status, together with the `Scene editing is not available yet.` notice.
 - `Note` and `Group`: selection only.
 

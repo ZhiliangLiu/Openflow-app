@@ -1655,6 +1655,7 @@ pub struct MediaFileInfo {
     modified_milliseconds: Option<u64>,
     dimensions: Option<(u32, u32)>,
     duration_milliseconds: Option<u64>,
+    mime_type: Option<String>,
     error: Option<MediaFactError>,
 }
 
@@ -1688,6 +1689,11 @@ impl MediaFileInfo {
         self
     }
 
+    pub fn with_mime_type(mut self, mime_type: impl Into<String>) -> Self {
+        self.mime_type = Some(mime_type.into());
+        self
+    }
+
     pub fn with_error(mut self, error: MediaFactError) -> Self {
         self.error = Some(error);
         self
@@ -1711,6 +1717,10 @@ impl MediaFileInfo {
 
     pub fn duration_milliseconds(&self) -> Option<u64> {
         self.duration_milliseconds
+    }
+
+    pub fn mime_type(&self) -> Option<&str> {
+        self.mime_type.as_deref()
     }
 
     pub fn error(&self) -> Option<MediaFactError> {

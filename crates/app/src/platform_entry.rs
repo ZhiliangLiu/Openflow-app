@@ -615,6 +615,9 @@ impl AppHandle {
                             u64::try_from(duration.as_millis()).unwrap_or(u64::MAX),
                         );
                     }
+                    if let Some(mime_type) = facts.mime_type() {
+                        result = result.with_mime_type(mime_type);
+                    }
                     Ok(Some(result))
                 }
                 Err(media::playback::PlaybackError::Cancelled) => Err(app_error("app.cancelled")),

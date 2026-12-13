@@ -145,6 +145,12 @@ fn media_info_rows(
     let Some(details) = details else {
         return rows;
     };
+    if let Some(mime_type) = details.mime_type() {
+        rows.push(MediaInfoRow {
+            label: "media.info.format",
+            value: mime_type.to_owned(),
+        });
+    }
     if let Some(size) = details.size_bytes() {
         rows.push(MediaInfoRow {
             label: "media.grid.size",
@@ -8706,6 +8712,14 @@ mod tests {
             assert!(labels.contains(&"media.grid.type"));
             assert!(labels.contains(&"media.grid.size"));
             assert!(!labels.contains(&"media.info.duration"));
+            let formatted = app::MediaFileInfo::new()
+                .with_size_bytes(9)
+                .with_mime_type("image/png");
+            assert!(
+                media_info_rows(Some(&formatted), app::AssetType::Image, None)
+                    .iter()
+                    .any(|row| row.label == "media.info.format" && row.value == "image/png")
+            );
             assert!(media_warning(Some(details)).is_none());
         });
         window.update(|window, cx| {
