@@ -2,8 +2,12 @@ use std::cell::Cell;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::collections::HashSet;
+use std::collections::hash_map::DefaultHasher;
+use std::hash::Hash;
+use std::hash::Hasher;
 use std::panic::Location;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
 use gpui_kit::AnyElement;
@@ -11,6 +15,7 @@ use gpui_kit::App;
 use gpui_kit::AvailableSpace;
 use gpui_kit::Bounds;
 use gpui_kit::ContentMask;
+use gpui_kit::Corners;
 use gpui_kit::CursorStyle;
 use gpui_kit::Div;
 use gpui_kit::Element;
@@ -27,6 +32,7 @@ use gpui_kit::IntoElement;
 use gpui_kit::LayoutId;
 use gpui_kit::ParentElement;
 use gpui_kit::Pixels;
+use gpui_kit::RenderImage;
 use gpui_kit::Size as PixelSize;
 use gpui_kit::Stateful;
 use gpui_kit::Styled;
@@ -81,6 +87,18 @@ use crate::viewport::sanitize_viewport;
 use crate::viewport::screen_to_world;
 use crate::viewport::visible_world_rect;
 use crate::viewport::world_to_screen;
+use crate::wgpu_canvas::CanvasBackendKind;
+use crate::wgpu_canvas::CanvasUniforms;
+use crate::wgpu_canvas::CardInstance;
+use crate::wgpu_canvas::CircleInstance;
+use crate::wgpu_canvas::EdgeInstance;
+use crate::wgpu_canvas::MAX_OFFSCREEN_DIMENSION;
+use crate::wgpu_canvas::WgpuCanvasFrameInput;
+use crate::wgpu_canvas::WgpuCanvasRenderer;
+use crate::wgpu_canvas::hsla_to_rgba_array;
+use crate::wgpu_canvas::render_software_canvas;
+use crate::wgpu_canvas::resolve_env_backend_override;
+use crate::wgpu_canvas::select_canvas_backend;
 
 pub(crate) type EventHandler = Rc<dyn Fn(GraphEvent, &mut Window, &mut App)>;
 pub(crate) type ConnectionValidator = Rc<dyn Fn(&PortRef, &PortRef) -> bool>;
@@ -91,7 +109,7 @@ type NodeColorResolver = Rc<dyn Fn(&NodeId, &App) -> Hsla>;
 type NodeCategoryResolver = Rc<dyn Fn(&NodeId, &App) -> Option<Category>>;
 type VisibleNodesHandler = Rc<dyn Fn(&[NodeId], &[NodeId], f32, &mut Window, &mut App)>;
 
-const PADDING_TOLERANCE: f32 = 0.5;
+const PADDING_TOLERANCE: f32 = 1.5;
 pub(crate) const FULL_DETAIL_MIN_ZOOM: f32 = 0.5;
 
 type PixelPoint = gpui_kit::Point<Pixels>;
@@ -314,6 +332,9 @@ pub(crate) struct CanvasFrame {
     run_dot_color: Hsla,
     focus_glow: Option<(Bounds<Pixels>, Hsla)>,
     request_frame: bool,
+    software_mode: bool,
+    wgpu_image: Option<Arc<RenderImage>>,
+    dropped_wgpu_image: Option<Arc<RenderImage>>,
 }
 
 struct PaintedNode {
@@ -324,7 +345,7 @@ struct PaintedNode {
     resizable: bool,
     category: Option<Category>,
     block: Option<Hsla>,
-    element: AnyElement,
+    element: Option<AnyElement>,
 }
 
 struct PaintedEdge {
@@ -350,6 +371,10 @@ struct CanvasState {
     last_viewport: Option<Viewport>,
     consumed_run_starts: HashSet<EdgeId>,
     window_active: bool,
+    backend_initialized: bool,
+    backend_kind: CanvasBackendKind,
+    wgpu_renderer: Option<WgpuCanvasRenderer>,
+    cached_wgpu_image: Option<(u64, Arc<RenderImage>)>,
 }
 
 impl Default for CanvasState {
@@ -369,6 +394,10 @@ impl Default for CanvasState {
             last_viewport: None,
             consumed_run_starts: HashSet::new(),
             window_active: true,
+            backend_initialized: false,
+            backend_kind: CanvasBackendKind::SoftwareRaster,
+            wgpu_renderer: None,
+            cached_wgpu_image: None,
         }
     }
 }
@@ -451,60 +480,80 @@ impl Element for GraphCanvas {
         let zoom = inputs.viewport.zoom;
         let edge_width = px(f32::from(frame.theme.style.canvas.edge_width));
         let active_width = px(f32::from(frame.theme.style.canvas.edge_active_width));
+        if let Some(dropped) = frame.dropped_wgpu_image.take()
+            && let Err(error) = window.drop_image(dropped)
+        {
+            debug!(?error, "failed to drop previous wgpu canvas image");
+        }
         window.with_content_mask(
             Some(ContentMask {
                 bounds: frame.bounds,
             }),
             |window| {
-                if !render::paint_background(
-                    frame.bounds,
-                    inputs.viewport,
-                    inputs.config.grid,
-                    &frame.theme,
-                    window,
-                ) && !frame.edge_skip_warned.replace(true)
-                {
-                    warn!(count = 1, "grid path skipped, painted dots individually");
-                }
-                paint_inactive_edges(frame, edge_width, window);
-                for edge in frame.edges.iter().filter(|edge| edge.running) {
-                    if !render::paint_edge_glow(
-                        &edge.geometry,
+                let painted_with_wgpu = match frame.wgpu_image.clone() {
+                    Some(image) => window
+                        .paint_image(
+                            frame.bounds,
+                            frame.bounds,
+                            Corners::all(px(0.0)),
+                            image,
+                            0,
+                            false,
+                        )
+                        .is_ok(),
+                    None => false,
+                };
+                if !painted_with_wgpu {
+                    if !render::paint_background(
+                        frame.bounds,
                         inputs.viewport,
-                        frame.bounds.origin,
-                        frame.run_glow_color,
+                        inputs.config.grid,
+                        &frame.theme,
                         window,
                     ) && !frame.edge_skip_warned.replace(true)
                     {
-                        warn!(count = 1, "edge glow path skipped");
+                        warn!(count = 1, "grid path skipped, painted dots individually");
                     }
-                }
-                for edge in frame.edges.iter().filter(|edge| edge.active) {
-                    if !render::paint_edge(
-                        &edge.geometry,
-                        inputs.viewport,
-                        frame.bounds.origin,
-                        active_width,
-                        frame.active_edge_color,
-                        window,
-                    ) && !frame.edge_skip_warned.replace(true)
-                    {
-                        warn!(count = 1, "edge path skipped");
+                    paint_inactive_edges(frame, edge_width, window);
+                    for edge in frame.edges.iter().filter(|edge| edge.running) {
+                        if !render::paint_edge_glow(
+                            &edge.geometry,
+                            inputs.viewport,
+                            frame.bounds.origin,
+                            frame.run_glow_color,
+                            window,
+                        ) && !frame.edge_skip_warned.replace(true)
+                        {
+                            warn!(count = 1, "edge glow path skipped");
+                        }
                     }
-                }
-                for edge in frame.edges.iter().filter(|edge| edge.active) {
-                    let Some(progress) = edge.progress else {
-                        continue;
-                    };
-                    if !render::paint_run_dot(
-                        &edge.geometry,
-                        progress,
-                        inputs.viewport,
-                        frame.bounds.origin,
-                        frame.run_dot_color,
-                        window,
-                    ) {
-                        continue;
+                    for edge in frame.edges.iter().filter(|edge| edge.active) {
+                        if !render::paint_edge(
+                            &edge.geometry,
+                            inputs.viewport,
+                            frame.bounds.origin,
+                            active_width,
+                            frame.active_edge_color,
+                            window,
+                        ) && !frame.edge_skip_warned.replace(true)
+                        {
+                            warn!(count = 1, "edge path skipped");
+                        }
+                    }
+                    for edge in frame.edges.iter().filter(|edge| edge.active) {
+                        let Some(progress) = edge.progress else {
+                            continue;
+                        };
+                        if !render::paint_run_dot(
+                            &edge.geometry,
+                            progress,
+                            inputs.viewport,
+                            frame.bounds.origin,
+                            frame.run_dot_color,
+                            window,
+                        ) {
+                            continue;
+                        }
                     }
                 }
                 if let Some(connection) = &frame.preview.connection {
@@ -565,43 +614,56 @@ impl Element for GraphCanvas {
                         window,
                     );
                 }
-                if !render::paint_node_batches(
-                    &frame.batched_frames,
-                    &frame.batched_ports,
-                    zoom,
-                    &frame.theme,
-                    window,
-                ) && !frame.node_batch_warned.replace(true)
-                {
-                    warn!("node path skipped, painted the affected batch individually");
+                if !painted_with_wgpu {
+                    if !render::paint_node_batches(
+                        &frame.batched_frames,
+                        &frame.batched_ports,
+                        zoom,
+                        &frame.theme,
+                        window,
+                    ) && !frame.node_batch_warned.replace(true)
+                    {
+                        warn!("node path skipped, painted the affected batch individually");
+                    }
+                    let mut card_frames = Vec::with_capacity(frame.nodes.len());
+                    for node in &frame.nodes {
+                        if let Some(color) = node.block {
+                            render::paint_block(
+                                node.frame,
+                                color,
+                                node.selected,
+                                zoom,
+                                &frame.theme,
+                                window,
+                            );
+                        } else {
+                            card_frames.push((
+                                node.frame,
+                                NodeFrameStyle {
+                                    selected: node.selected,
+                                    hovered: node.hovered,
+                                    category: node.category,
+                                },
+                            ));
+                        }
+                    }
+                    render::paint_node_frames_batched(&card_frames, zoom, &frame.theme, window);
                 }
                 for node in &mut frame.nodes {
-                    if let Some(color) = node.block {
-                        render::paint_block(
-                            node.frame,
-                            color,
-                            node.selected,
-                            zoom,
-                            &frame.theme,
-                            window,
-                        );
-                    } else {
-                        render::paint_node_frame(
-                            node.frame,
-                            zoom,
-                            NodeFrameStyle {
-                                selected: node.selected,
-                                hovered: node.hovered,
-                                category: node.category,
-                            },
-                            &frame.theme,
-                            window,
-                        );
+                    if let Some(element) = &mut node.element {
                         window.with_rem_size(Some(frame.rem_size), |window| {
-                            node.element.paint(window, cx)
+                            element.paint(window, cx)
                         });
                     }
-                    render::paint_ports(&node.ports, zoom, &frame.theme, window);
+                }
+                if !painted_with_wgpu {
+                    for node in &frame.nodes {
+                        if !node.ports.is_empty() {
+                            render::paint_ports(&node.ports, zoom, &frame.theme, window);
+                        }
+                    }
+                }
+                for node in &frame.nodes {
                     if node.selected && node.resizable {
                         paint_resize_handle(node.frame, &frame.theme, window);
                     }
@@ -632,6 +694,24 @@ fn paint_inactive_edges(frame: &CanvasFrame, width: Pixels, window: &mut Window)
         return;
     }
     let viewport = frame.inputs.viewport;
+    let inactive_count = frame.edges.iter().filter(|edge| !edge.active).count();
+    if viewport.zoom < render::FAR_ZOOM_SHADOW_THRESHOLD
+        || (frame.software_mode && inactive_count > render::FAST_EDGE_COUNT_THRESHOLD)
+    {
+        render::paint_edge_batch_fast(
+            frame
+                .edges
+                .iter()
+                .filter(|edge| !edge.active)
+                .map(|edge| &edge.geometry),
+            viewport,
+            frame.bounds.origin,
+            width,
+            frame.inactive_edge_color,
+            window,
+        );
+        return;
+    }
     if render::paint_edge_batch(
         frame
             .edges
@@ -772,22 +852,32 @@ impl GraphCanvas {
         let (node_data, painted_edges, visible_nodes, actual_ids, overscan_ids) = {
             let data = self.graph.read(cx);
             let mut node_ids = data.nodes_in(overscan);
-            let mut actual_ids = data.nodes_in(visible);
+            let mut actual_set: HashSet<NodeId> = HashSet::with_capacity(node_ids.len());
+            let mut actual_ids = Vec::with_capacity(node_ids.len());
+            for id in &node_ids {
+                if data
+                    .node_rect(id)
+                    .is_some_and(|rect| rect.intersects(&visible))
+                    && actual_set.insert(id.clone())
+                {
+                    actual_ids.push(id.clone());
+                }
+            }
             let visible_node_count = actual_ids.len();
             for id in preview.moved.keys() {
-                if !actual_ids.contains(id) {
+                if actual_set.insert(id.clone()) {
                     actual_ids.push(id.clone());
                 }
             }
             if let Some((id, _)) = &preview.resized
-                && !actual_ids.contains(id)
+                && actual_set.insert(id.clone())
             {
                 actual_ids.push(id.clone());
             }
             data.draw_order(&mut actual_ids, &self.selection);
             let mut overscan_ids = node_ids
                 .iter()
-                .filter(|id| !actual_ids.contains(id))
+                .filter(|id| !actual_set.contains(*id))
                 .cloned()
                 .collect::<Vec<_>>();
             data.draw_order(&mut overscan_ids, &self.selection);
@@ -795,24 +885,27 @@ impl GraphCanvas {
                 let (per_node, batched) =
                     partition_visible_nodes(node_ids, &self.selection, &preview);
                 node_ids = per_node;
+                let collect_ports = viewport.zoom >= render::FAR_ZOOM_PORT_THRESHOLD;
                 batched_frames = render::group_frames_by_color(batched.iter().filter_map(|id| {
                     let node = data.node(id)?;
                     let frame = node_bounds(bounds.origin, viewport, node.position, node.size);
-                    batched_ports.extend(node.ports.iter().map(|port| PortPaint {
-                        position: port_screen(
-                            node.position,
-                            node.size,
-                            port,
-                            bounds.origin,
-                            viewport,
-                        ),
-                        port: PortRef {
-                            node: node.id.clone(),
-                            port: port.id.clone(),
-                        },
-                        category: port.category(),
-                        emphasis: PortEmphasis::Idle,
-                    }));
+                    if collect_ports {
+                        batched_ports.extend(node.ports.iter().map(|port| PortPaint {
+                            position: port_screen(
+                                node.position,
+                                node.size,
+                                port,
+                                bounds.origin,
+                                viewport,
+                            ),
+                            port: PortRef {
+                                node: node.id.clone(),
+                                port: port.id.clone(),
+                            },
+                            category: port.category(),
+                            emphasis: PortEmphasis::Idle,
+                        }));
+                    }
                     Some((color_of(id, cx), frame))
                 }));
             }
@@ -935,6 +1028,13 @@ impl GraphCanvas {
             resolve_edge_colors(&self.edge_presentation, focus_active, &theme);
 
         let rem_size = window.rem_size();
+        let effective_zoom = if gesture_active || viewport_moving {
+            ((viewport.zoom * 20.0).round() / 20.0).max(0.05)
+        } else {
+            viewport.zoom
+        };
+        let scaled_rem_size = rem_size * effective_zoom;
+        let mut needs_measure_settle = false;
         let detail_level = self.detail_level.clone();
         let node_renderer = self.node_renderer.clone();
         let show_blocks = far_zoom_color.is_some();
@@ -968,64 +1068,72 @@ impl GraphCanvas {
                 Some(resolver) => resolver(viewport.zoom),
                 None => DetailLevel::Full,
             };
-            let mut element = match &node_renderer {
-                Some(renderer) if !show_blocks => renderer(
-                    &node.id,
-                    level,
-                    viewport.zoom,
-                    hovered,
-                    selected,
-                    window,
-                    cx,
-                ),
-                Some(_) | None => div().size_full().into_any_element(),
-            };
-            let layout_size = size.filter(|_| preview_resized || !node.size_is_provisional);
-            let available = match layout_size {
-                Some(size) => PixelSize::new(
-                    AvailableSpace::Definite(px(
-                        (size.width - padding * 2.0).max(0.0) * viewport.zoom
-                    )),
-                    AvailableSpace::Definite(px(
-                        (size.height - padding * 2.0).max(0.0) * viewport.zoom
-                    )),
-                ),
-                None => PixelSize::new(AvailableSpace::MinContent, AvailableSpace::MinContent),
-            };
-            let content_size = window.with_rem_size(Some(rem_size * viewport.zoom), |window| {
-                element.layout_as_root(available, window, cx)
-            });
-            let _focus_handle = window.with_rem_size(Some(rem_size * viewport.zoom), |window| {
-                element.prepaint_at(content_origin, window, cx)
-            });
-            let measured = Size::new(
-                f32::from(content_size.width) / viewport.zoom + padding * 2.0,
-                f32::from(content_size.height) / viewport.zoom + padding * 2.0,
-            );
-            let resolved_size = size.unwrap_or_default();
-            let size_differs = (measured.width - resolved_size.width).abs() > PADDING_TOLERANCE
-                || (measured.height - resolved_size.height).abs() > PADDING_TOLERANCE;
-            let last_reported = state.measured.get(&node.id);
-            let report_differs = last_reported.is_none_or(|last| {
-                (last.width - measured.width).abs() > PADDING_TOLERANCE
-                    || (last.height - measured.height).abs() > PADDING_TOLERANCE
-            });
-            let detail_allows = !self.measure_full_detail_only || level == DetailLevel::Full;
-            let provisional = node.size_is_provisional;
-            if detail_allows
-                && !preview_resized
-                && !node.fixed_size()
-                && (provisional || (layout_size.is_none() || size_differs) && report_differs)
-            {
-                state.measured.insert(node.id.clone(), measured);
-                let handler = self.on_event.clone();
-                let id = node.id.clone();
-                window.defer(cx, move |window, cx| {
-                    if let Some(handler) = handler {
-                        handler(GraphEvent::NodeMeasured(id.clone(), measured), window, cx);
-                    }
+            let element = if show_blocks {
+                None
+            } else {
+                let mut element = match &node_renderer {
+                    Some(renderer) => renderer(
+                        &node.id,
+                        level,
+                        viewport.zoom,
+                        hovered,
+                        selected,
+                        window,
+                        cx,
+                    ),
+                    None => div().size_full().into_any_element(),
+                };
+                let layout_size = size.filter(|_| preview_resized || !node.size_is_provisional);
+                let available = match layout_size {
+                    Some(size) => PixelSize::new(
+                        AvailableSpace::Definite(px(
+                            (size.width - padding * 2.0).max(0.0) * viewport.zoom
+                        )),
+                        AvailableSpace::Definite(px(
+                            (size.height - padding * 2.0).max(0.0) * viewport.zoom
+                        )),
+                    ),
+                    None => PixelSize::new(AvailableSpace::MinContent, AvailableSpace::MinContent),
+                };
+                let content_size = window.with_rem_size(Some(scaled_rem_size), |window| {
+                    element.layout_as_root(available, window, cx)
                 });
-            }
+                let _focus_handle = window.with_rem_size(Some(scaled_rem_size), |window| {
+                    element.prepaint_at(content_origin, window, cx)
+                });
+                let measured = Size::new(
+                    f32::from(content_size.width) / viewport.zoom + padding * 2.0,
+                    f32::from(content_size.height) / viewport.zoom + padding * 2.0,
+                );
+                let resolved_size = size.unwrap_or_default();
+                let size_differs = (measured.width - resolved_size.width).abs() > PADDING_TOLERANCE
+                    || (measured.height - resolved_size.height).abs() > PADDING_TOLERANCE;
+                let last_reported = state.measured.get(&node.id);
+                let report_differs = last_reported.is_none_or(|last| {
+                    (last.width - measured.width).abs() > PADDING_TOLERANCE
+                        || (last.height - measured.height).abs() > PADDING_TOLERANCE
+                });
+                let detail_allows = !self.measure_full_detail_only || level == DetailLevel::Full;
+                let provisional = node.size_is_provisional;
+                let wants_measure = detail_allows
+                    && !preview_resized
+                    && !node.fixed_size()
+                    && (provisional || (layout_size.is_none() || size_differs) && report_differs);
+                if wants_measure && !gesture_active && viewport_moving {
+                    needs_measure_settle = true;
+                }
+                if wants_measure && !gesture_active && !viewport_moving {
+                    state.measured.insert(node.id.clone(), measured);
+                    let handler = self.on_event.clone();
+                    let id = node.id.clone();
+                    window.defer(cx, move |window, cx| {
+                        if let Some(handler) = handler {
+                            handler(GraphEvent::NodeMeasured(id.clone(), measured), window, cx);
+                        }
+                    });
+                }
+                Some(element)
+            };
             painted_nodes.push(PaintedNode {
                 frame,
                 ports,
@@ -1042,6 +1150,7 @@ impl GraphCanvas {
             });
         }
 
+        let grid_config = config.grid;
         let inputs = Rc::new(FrameInputs {
             graph: self.graph.clone(),
             selection: self.selection.clone(),
@@ -1102,6 +1211,50 @@ impl GraphCanvas {
         });
         let run_glow_color = theme.accent_glow();
         let run_dot_color = theme.colors.accent.default;
+        let gpu_specs = window.gpu_specs();
+        let software_mode = gpu_specs
+            .as_ref()
+            .is_some_and(|specs| specs.is_software_emulated);
+        if !state.backend_initialized {
+            state.backend_initialized = true;
+            let env_override = resolve_env_backend_override();
+            let chosen = select_canvas_backend(gpu_specs.as_ref(), env_override.as_deref());
+            if chosen == CanvasBackendKind::WgpuHardware {
+                state.wgpu_renderer = WgpuCanvasRenderer::try_new_hardware();
+                state.backend_kind = if state.wgpu_renderer.is_some() {
+                    CanvasBackendKind::WgpuHardware
+                } else {
+                    CanvasBackendKind::SoftwareRaster
+                };
+            } else {
+                state.backend_kind = chosen;
+            }
+        }
+        let needs_hidpi_settle = state.backend_kind == CanvasBackendKind::WgpuHardware
+            && !gesture_active
+            && viewport_moving
+            && window.scale_factor() > 1.0;
+        let (wgpu_image, dropped_wgpu_image) = render_wgpu_canvas_layer(
+            state,
+            bounds,
+            viewport,
+            grid_config,
+            &theme,
+            self.edge_presentation.visible(),
+            inactive_edge_color,
+            active_edge_color,
+            run_glow_color,
+            run_dot_color,
+            &painted_edges,
+            &batched_frames,
+            &batched_ports,
+            &painted_nodes,
+            if gesture_active || viewport_moving {
+                1.0
+            } else {
+                window.scale_factor()
+            },
+        );
         CanvasFrame {
             bounds,
             hitbox,
@@ -1113,7 +1266,7 @@ impl GraphCanvas {
             batched_frames,
             batched_ports,
             edges: painted_edges,
-            rem_size,
+            rem_size: scaled_rem_size,
             edge_skip_warned: state.edge_skip_warned.clone(),
             edge_batch_warned: state.edge_batch_warned.clone(),
             node_batch_warned: state.node_batch_warned.clone(),
@@ -1123,7 +1276,13 @@ impl GraphCanvas {
             run_glow_color,
             run_dot_color,
             focus_glow,
-            request_frame: request_frame || focus_glow.is_some(),
+            request_frame: request_frame
+                || focus_glow.is_some()
+                || needs_measure_settle
+                || needs_hidpi_settle,
+            software_mode,
+            wgpu_image,
+            dropped_wgpu_image,
         }
     }
 }
@@ -1338,6 +1497,420 @@ fn paint_resize_handle(bounds: Bounds<Pixels>, theme: &AppTheme, window: &mut Wi
         fill(handle, theme.colors.canvas.edge_active)
             .corner_radii(px(f32::from(theme.style.radius.xs))),
     );
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "offscreen canvas frame builder collects viewport, theme, and retained primitives for a single submission"
+)]
+fn render_wgpu_canvas_layer(
+    state: &mut CanvasState,
+    bounds: Bounds<Pixels>,
+    viewport: Viewport,
+    grid: crate::contracts::GridStyle,
+    theme: &AppTheme,
+    edge_visible: bool,
+    inactive_edge_color: Hsla,
+    active_edge_color: Hsla,
+    run_glow_color: Hsla,
+    run_dot_color: Hsla,
+    edges: &[PaintedEdge],
+    batched_frames: &render::FrameBatches,
+    batched_ports: &[PortPaint],
+    nodes: &[PaintedNode],
+    render_scale: f32,
+) -> (Option<Arc<RenderImage>>, Option<Arc<RenderImage>>) {
+    if state.backend_kind == CanvasBackendKind::GpuiBatched {
+        return (None, None);
+    }
+    let use_hardware = state.wgpu_renderer.is_some();
+    let logical_width = f32::from(bounds.size.width).max(1.0);
+    let logical_height = f32::from(bounds.size.height).max(1.0);
+    let max_dim = MAX_OFFSCREEN_DIMENSION as f32;
+    let desired_scale = if use_hardware {
+        render_scale.clamp(1.0, 2.0)
+    } else {
+        1.0
+    };
+    let scale = desired_scale
+        .min(max_dim / logical_width)
+        .min(max_dim / logical_height)
+        .max(0.1);
+    let pixel_width = (logical_width * scale).round().clamp(1.0, max_dim) as u32;
+    let pixel_height = (logical_height * scale).round().clamp(1.0, max_dim) as u32;
+
+    let hash_hsla = |color: Hsla, hasher: &mut DefaultHasher| {
+        color.h.to_bits().hash(hasher);
+        color.s.to_bits().hash(hasher);
+        color.l.to_bits().hash(hasher);
+        color.a.to_bits().hash(hasher);
+    };
+    let hash_port = |port: &PortPaint, hasher: &mut DefaultHasher| {
+        f32::from(port.position.x).to_bits().hash(hasher);
+        f32::from(port.position.y).to_bits().hash(hasher);
+        if let Some(category) = port.category {
+            1u8.hash(hasher);
+            hash_hsla(theme.category(category), hasher);
+        } else {
+            0u8.hash(hasher);
+        }
+        port.emphasis.hash(hasher);
+    };
+
+    let mut hasher = DefaultHasher::new();
+    pixel_width.hash(&mut hasher);
+    pixel_height.hash(&mut hasher);
+    scale.to_bits().hash(&mut hasher);
+    f32::from(bounds.origin.x).to_bits().hash(&mut hasher);
+    f32::from(bounds.origin.y).to_bits().hash(&mut hasher);
+    viewport.offset.x.to_bits().hash(&mut hasher);
+    viewport.offset.y.to_bits().hash(&mut hasher);
+    viewport.zoom.to_bits().hash(&mut hasher);
+    (grid == crate::contracts::GridStyle::Hidden).hash(&mut hasher);
+    hash_hsla(theme.colors.surface.canvas, &mut hasher);
+    hash_hsla(theme.colors.surface.node, &mut hasher);
+    hash_hsla(theme.colors.canvas.grid, &mut hasher);
+    hash_hsla(theme.colors.border.default, &mut hasher);
+    hash_hsla(theme.colors.accent.default, &mut hasher);
+    hash_hsla(inactive_edge_color, &mut hasher);
+    hash_hsla(active_edge_color, &mut hasher);
+    hash_hsla(run_glow_color, &mut hasher);
+    hash_hsla(run_dot_color, &mut hasher);
+    edge_visible.hash(&mut hasher);
+    edges.len().hash(&mut hasher);
+    nodes.len().hash(&mut hasher);
+    batched_frames.len().hash(&mut hasher);
+    batched_ports.len().hash(&mut hasher);
+    for edge in edges {
+        edge.active.hash(&mut hasher);
+        edge.running.hash(&mut hasher);
+        edge.progress.map(f32::to_bits).hash(&mut hasher);
+        (edge.geometry.style == crate::contracts::EdgeStyle::Bezier).hash(&mut hasher);
+        edge.geometry.points.len().hash(&mut hasher);
+        for point in &edge.geometry.points {
+            point.x.to_bits().hash(&mut hasher);
+            point.y.to_bits().hash(&mut hasher);
+        }
+    }
+    for (color, rects) in batched_frames {
+        hash_hsla(*color, &mut hasher);
+        rects.len().hash(&mut hasher);
+        for rect in rects {
+            f32::from(rect.origin.x).to_bits().hash(&mut hasher);
+            f32::from(rect.origin.y).to_bits().hash(&mut hasher);
+            f32::from(rect.size.width).to_bits().hash(&mut hasher);
+            f32::from(rect.size.height).to_bits().hash(&mut hasher);
+        }
+    }
+    if viewport.zoom >= render::FAR_ZOOM_PORT_THRESHOLD {
+        for port in batched_ports {
+            hash_port(port, &mut hasher);
+        }
+    }
+    for node in nodes {
+        f32::from(node.frame.origin.x).to_bits().hash(&mut hasher);
+        f32::from(node.frame.origin.y).to_bits().hash(&mut hasher);
+        f32::from(node.frame.size.width).to_bits().hash(&mut hasher);
+        f32::from(node.frame.size.height)
+            .to_bits()
+            .hash(&mut hasher);
+        node.selected.hash(&mut hasher);
+        node.hovered.hash(&mut hasher);
+        if let Some(category) = node.category {
+            1u8.hash(&mut hasher);
+            hash_hsla(theme.category(category), &mut hasher);
+        } else {
+            0u8.hash(&mut hasher);
+        }
+        if let Some(block_color) = node.block {
+            1u8.hash(&mut hasher);
+            hash_hsla(block_color, &mut hasher);
+        } else {
+            0u8.hash(&mut hasher);
+        }
+        node.ports.len().hash(&mut hasher);
+        for port in &node.ports {
+            hash_port(port, &mut hasher);
+        }
+    }
+    let key = hasher.finish();
+    if let Some((cached_key, cached_image)) = &state.cached_wgpu_image
+        && *cached_key == key
+    {
+        return (Some(cached_image.clone()), None);
+    }
+
+    let uniforms = CanvasUniforms {
+        viewport_size: [pixel_width as f32, pixel_height as f32],
+        camera_origin: [viewport.offset.x * scale, viewport.offset.y * scale],
+        zoom: viewport.zoom * scale,
+        grid_spacing: f32::from(theme.style.canvas.grid_size),
+        grid_radius: f32::from(theme.style.canvas.grid_dot) * 0.5 * scale,
+        show_grid: u32::from(grid != crate::contracts::GridStyle::Hidden),
+        background_color: hsla_to_rgba_array(theme.colors.surface.canvas),
+        grid_color: hsla_to_rgba_array(theme.colors.canvas.grid),
+    };
+
+    let mut edge_instances = Vec::with_capacity(edges.len());
+    let mut circle_instances = Vec::with_capacity(batched_ports.len() + nodes.len() * 2);
+    let base_edge_width = f32::from(theme.style.canvas.edge_width) * scale;
+    let active_edge_width = f32::from(theme.style.canvas.edge_active_width) * scale;
+    let to_local = |world_point: Point| -> [f32; 2] {
+        let screen = world_to_screen(viewport, world_point);
+        [screen.x * scale, screen.y * scale]
+    };
+    if edge_visible {
+        for edge in edges {
+            let color = if edge.active {
+                hsla_to_rgba_array(active_edge_color)
+            } else {
+                hsla_to_rgba_array(inactive_edge_color)
+            };
+            let width = if edge.active {
+                active_edge_width
+            } else {
+                base_edge_width
+            };
+            push_edge_instances(&mut edge_instances, &edge.geometry, to_local, color, width);
+            if edge.running {
+                push_edge_instances(
+                    &mut edge_instances,
+                    &edge.geometry,
+                    to_local,
+                    hsla_to_rgba_array(run_glow_color),
+                    render::RUN_GLOW_WIDTH_PX * scale,
+                );
+            }
+            if edge.active
+                && let Some(progress) = edge.progress
+                && let Some(sample) = sample_edge_progress(&edge.geometry.samples, progress)
+            {
+                let center = to_local(sample);
+                circle_instances.push(CircleInstance {
+                    center_and_radius: [
+                        center[0],
+                        center[1],
+                        render::RUN_DOT_DIAMETER_PX * 0.5 * scale,
+                        0.0,
+                    ],
+                    fill_color: hsla_to_rgba_array(run_dot_color),
+                    border_color: [0.0, 0.0, 0.0, 0.0],
+                });
+            }
+        }
+    }
+
+    let mut card_instances = Vec::with_capacity(nodes.len() + batched_frames.len() * 8);
+    let radius = f32::from(theme.style.radius.md) * viewport.zoom * scale;
+    for (&color, rects) in batched_frames {
+        let fill_color = hsla_to_rgba_array(color);
+        for rect in rects {
+            card_instances.push(CardInstance {
+                bounds: [
+                    f32::from(rect.origin.x - bounds.origin.x) * scale,
+                    f32::from(rect.origin.y - bounds.origin.y) * scale,
+                    f32::from(rect.size.width) * scale,
+                    f32::from(rect.size.height) * scale,
+                ],
+                fill_color,
+                border_color: [0.0, 0.0, 0.0, 0.0],
+                strip_color: [0.0, 0.0, 0.0, 0.0],
+                params: [radius.max(1.0), 0.0, 0.0, 0.0],
+            });
+        }
+    }
+    let shadow_blur = if viewport.zoom >= render::FAR_ZOOM_SHADOW_THRESHOLD {
+        f32::from(theme.style.elevation.node_blur) * scale
+    } else {
+        0.0
+    };
+    for node in nodes {
+        let x = f32::from(node.frame.origin.x - bounds.origin.x) * scale;
+        let y = f32::from(node.frame.origin.y - bounds.origin.y) * scale;
+        let width = f32::from(node.frame.size.width) * scale;
+        let height = f32::from(node.frame.size.height) * scale;
+        if let Some(color) = node.block {
+            let border_color = if node.selected {
+                hsla_to_rgba_array(theme.colors.accent.default)
+            } else {
+                [0.0, 0.0, 0.0, 0.0]
+            };
+            card_instances.push(CardInstance {
+                bounds: [x, y, width, height],
+                fill_color: hsla_to_rgba_array(color),
+                border_color,
+                strip_color: [0.0, 0.0, 0.0, 0.0],
+                params: [
+                    radius.max(1.0),
+                    if node.selected {
+                        render::SELECTION_OUTLINE_PX * scale
+                    } else {
+                        0.0
+                    },
+                    0.0,
+                    0.0,
+                ],
+            });
+        } else {
+            let border_color = if node.selected {
+                hsla_to_rgba_array(theme.colors.accent.default)
+            } else if node.hovered {
+                hsla_to_rgba_array(theme.border_strong())
+            } else {
+                hsla_to_rgba_array(theme.colors.border.default)
+            };
+            let border_width = if node.selected {
+                render::SELECTION_OUTLINE_PX * scale
+            } else {
+                f32::from(theme.style.border.width) * scale
+            };
+            let strip_color = node
+                .category
+                .map(|category| hsla_to_rgba_array(theme.category(category)))
+                .unwrap_or([0.0, 0.0, 0.0, 0.0]);
+            let strip_height = if node.category.is_some() {
+                render::NODE_STRIP_HEIGHT_PX * scale
+            } else {
+                0.0
+            };
+            card_instances.push(CardInstance {
+                bounds: [x, y, width, height],
+                fill_color: hsla_to_rgba_array(theme.colors.surface.node),
+                border_color,
+                strip_color,
+                params: [radius, border_width, shadow_blur, strip_height],
+            });
+        }
+    }
+
+    let idle_port_radius = render::port_diameter(viewport.zoom) * 0.5 * scale;
+    let push_port = |circles: &mut Vec<CircleInstance>, port: &PortPaint| {
+        let base_color = port
+            .category
+            .map(|category| theme.category(category))
+            .unwrap_or(theme.colors.canvas.edge);
+        let (highlight_diameter, stroke, opacity) = render::port_drag_style(port.emphasis);
+        let cx = f32::from(port.position.x - bounds.origin.x) * scale;
+        let cy = f32::from(port.position.y - bounds.origin.y) * scale;
+        if highlight_diameter == 0.0 {
+            circles.push(CircleInstance {
+                center_and_radius: [cx, cy, idle_port_radius, 0.0],
+                fill_color: hsla_to_rgba_array(base_color.opacity(render::PORT_IDLE_OPACITY)),
+                border_color: [0.0, 0.0, 0.0, 0.0],
+            });
+        } else {
+            let fill_color = if port.emphasis == PortEmphasis::Incompatible {
+                [0.0, 0.0, 0.0, 0.0]
+            } else {
+                hsla_to_rgba_array(theme.colors.surface.node)
+            };
+            circles.push(CircleInstance {
+                center_and_radius: [cx, cy, highlight_diameter * 0.5 * scale, stroke * scale],
+                fill_color,
+                border_color: hsla_to_rgba_array(base_color.opacity(opacity)),
+            });
+        }
+    };
+    if viewport.zoom >= render::FAR_ZOOM_PORT_THRESHOLD {
+        for port in batched_ports {
+            push_port(&mut circle_instances, port);
+        }
+    }
+    for node in nodes {
+        for port in &node.ports {
+            push_port(&mut circle_instances, port);
+        }
+    }
+
+    let frame_input = WgpuCanvasFrameInput {
+        width: pixel_width,
+        height: pixel_height,
+        uniforms,
+        edges: &edge_instances,
+        cards: &card_instances,
+        circles: &circle_instances,
+    };
+    let rendered = match state.wgpu_renderer.as_mut() {
+        Some(renderer) => renderer.render(&frame_input),
+        None => render_software_canvas(&frame_input),
+    };
+    let Some(new_image) = rendered else {
+        return (None, None);
+    };
+    let dropped = state
+        .cached_wgpu_image
+        .replace((key, new_image.clone()))
+        .map(|(_, previous)| previous);
+    (Some(new_image), dropped)
+}
+
+fn push_edge_instances(
+    out: &mut Vec<EdgeInstance>,
+    geometry: &EdgeGeometry,
+    to_local: impl Fn(Point) -> [f32; 2],
+    color: [f32; 4],
+    width: f32,
+) {
+    match geometry.style {
+        crate::contracts::EdgeStyle::Bezier => {
+            let Some(mut start) = geometry.points.first().copied() else {
+                return;
+            };
+            let mut index = 1;
+            while geometry.points.len() >= index + 3 {
+                if let (Some(&control_a), Some(&control_b), Some(&end)) = (
+                    geometry.points.get(index),
+                    geometry.points.get(index + 1),
+                    geometry.points.get(index + 2),
+                ) {
+                    out.push(EdgeInstance {
+                        point0: to_local(start),
+                        point1: to_local(control_a),
+                        point2: to_local(control_b),
+                        point3: to_local(end),
+                        color,
+                        width_and_style: [width, 1.0],
+                    });
+                    start = end;
+                }
+                index += 3;
+            }
+        }
+        crate::contracts::EdgeStyle::Polyline => {
+            for pair in geometry.points.windows(2) {
+                if let [start, end] = pair {
+                    let p0 = to_local(*start);
+                    let p3 = to_local(*end);
+                    out.push(EdgeInstance {
+                        point0: p0,
+                        point1: p0,
+                        point2: p3,
+                        point3: p3,
+                        color,
+                        width_and_style: [width, 0.0],
+                    });
+                }
+            }
+        }
+    }
+}
+
+fn sample_edge_progress(samples: &[Point], progress: f32) -> Option<Point> {
+    if samples.is_empty() {
+        return None;
+    }
+    let clamped = progress.clamp(0.0, 1.0);
+    let max_index = samples.len().saturating_sub(1);
+    let scaled = clamped * max_index as f32;
+    let index = (scaled.floor() as usize).min(max_index);
+    let next_index = (index + 1).min(max_index);
+    let fraction = scaled - index as f32;
+    let start = samples.get(index)?;
+    let end = samples.get(next_index)?;
+    Some(Point::new(
+        start.x + (end.x - start.x) * fraction,
+        start.y + (end.y - start.y) * fraction,
+    ))
 }
 
 #[cfg(test)]
