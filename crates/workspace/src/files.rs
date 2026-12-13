@@ -1096,7 +1096,7 @@ impl Workspace {
                     logging::warn!(
                         state = "degraded",
                         "error.code" = %cleanup.code(),
-                        "staged input cleanup failed"
+                        "workspace.staged_input_cleanup_failed"
                     );
                 }
                 Err(error)
@@ -1179,7 +1179,7 @@ impl Workspace {
             logging::warn!(
                 state = "degraded",
                 "error.code" = "workspace.io",
-                "file publish sync failed"
+                "workspace.file_publish_sync_failed"
             );
         }
         let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
@@ -1187,7 +1187,7 @@ impl Workspace {
             state = "success",
             bytes = bytes.len(),
             duration_ms,
-            "file published"
+            "workspace.file_published"
         );
         Ok(revision)
     }
@@ -1630,7 +1630,7 @@ fn cleanup_temp(parent: &DirectoryHandle, temp: &str, identity: EntryIdentity) {
         logging::warn!(
             state = "degraded",
             "error.code" = %error.code(),
-            "temporary file cleanup failed"
+            "workspace.temporary_file_cleanup_failed"
         );
     }
 }

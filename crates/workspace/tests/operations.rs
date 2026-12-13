@@ -1,4 +1,6 @@
 use std::io::Write as _;
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::fs::symlink;
 use std::time::Duration;
 use std::time::SystemTime;
@@ -8,6 +10,7 @@ use workspace::Workspace;
 use workspace::WorkspaceError;
 use workspace::WorkspacePath;
 use workspace::WorkspaceRoot;
+use workspace::WriteMode;
 
 async fn temporary_workspace() -> (tempfile::TempDir, Workspace) {
     let directory = tempfile::tempdir().expect("tempdir");
@@ -73,7 +76,17 @@ async fn copy_skips_temporary_names() {
         .copy(&path("source"), &path("target"))
         .await
         .expect("copy");
-    assert!(directory.path().join("target/visible").is_file());
+    let copied_visible = directory.path().join("target/visible");
+    assert!(copied_visible.is_file());
+    #[cfg(unix)]
+    assert_eq!(
+        std::fs::metadata(&copied_visible)
+            .expect("metadata")
+            .permissions()
+            .mode()
+            & 0o777,
+        0o600
+    );
     assert!(
         directory
             .path()
@@ -341,9 +354,16 @@ async fn import_is_exclusive_and_cancel_leaves_destination() {
         .await
         .expect("import");
     assert_eq!(info.size(), 5);
+    let imported_disk = directory.path().join("assets/image.bin");
+    assert_eq!(std::fs::read(&imported_disk).expect("read"), b"image");
+    #[cfg(unix)]
     assert_eq!(
-        std::fs::read(directory.path().join("assets/image.bin")).expect("read"),
-        b"image"
+        std::fs::metadata(&imported_disk)
+            .expect("metadata")
+            .permissions()
+            .mode()
+            & 0o777,
+        0o600
     );
     assert!(matches!(
         workspace
@@ -495,4 +515,74 @@ async fn create_directory_creates_missing_parents() {
         workspace.create_directory(&path("file/child")).await,
         Err(WorkspaceError::AlreadyExists | WorkspaceError::UnsupportedEntry)
     ));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn copy_import_and_overwrite_publish_owner_only_mode() {
+    let (directory, workspace) = temporary_workspace().await;
+    let source_disk = directory.path().join("source.txt");
+    std::fs::write(&source_disk, b"source").expect("source");
+    std::fs::set_permissions(&source_disk, std::fs::Permissions::from_mode(0o644))
+        .expect("source mode");
+
+    workspace
+        .copy(&path("source.txt"), &path("copied.txt"))
+        .await
+        .expect("copy");
+    assert_eq!(
+        std::fs::metadata(directory.path().join("copied.txt"))
+            .expect("copied metadata")
+            .permissions()
+            .mode()
+            & 0o777,
+        0o600
+    );
+
+    workspace
+        .create_directory(&path("assets"))
+        .await
+        .expect("assets");
+    let external_directory = tempfile::tempdir().expect("external");
+    let external_source = external_directory.path().join("asset.bin");
+    std::fs::write(&external_source, b"external").expect("external write");
+    std::fs::set_permissions(&external_source, std::fs::Permissions::from_mode(0o644))
+        .expect("external mode");
+    workspace
+        .import_external(
+            &external_source,
+            &path("assets/asset.bin"),
+            &CancellationToken::new(),
+        )
+        .await
+        .expect("import");
+    assert_eq!(
+        std::fs::metadata(directory.path().join("assets/asset.bin"))
+            .expect("imported metadata")
+            .permissions()
+            .mode()
+            & 0o777,
+        0o600
+    );
+
+    let overwrite_disk = directory.path().join("overwrite.txt");
+    std::fs::write(&overwrite_disk, b"old").expect("old");
+    std::fs::set_permissions(&overwrite_disk, std::fs::Permissions::from_mode(0o644))
+        .expect("overwrite mode");
+    workspace
+        .write(
+            &path("overwrite.txt"),
+            b"new",
+            WriteMode::Overwrite { expected: None },
+        )
+        .await
+        .expect("overwrite");
+    assert_eq!(
+        std::fs::metadata(&overwrite_disk)
+            .expect("overwritten metadata")
+            .permissions()
+            .mode()
+            & 0o777,
+        0o600
+    );
 }

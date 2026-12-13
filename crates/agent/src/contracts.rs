@@ -14,6 +14,10 @@ pub use types::AppError;
 use types::{CancellationToken, ErrorCode, RunId, SessionId};
 
 pub const MAX_ATTACHMENTS: usize = 20;
+pub const MAX_TEXT_ATTACHMENT_BYTES: usize = 400_000;
+pub const MAX_TEXT_ATTACHMENT_CHARS: usize = 100_000;
+pub const DEFAULT_EVENT_CAPACITY: usize = 256;
+pub const DEFAULT_MAX_REQUEST_IMAGE_BYTES: u64 = 20 * 1024 * 1024;
 pub const MAX_SYSTEM_PROMPT_LENGTH: usize = 50000;
 pub const MAX_PLAN_LENGTH: usize = 64000;
 pub const DEFAULT_MAX_GOAL_ROUNDS: u32 = 256;
@@ -525,6 +529,18 @@ pub struct Attachment {
 }
 
 impl Attachment {
+    pub fn new(
+        name: impl Into<String>,
+        path: impl Into<String>,
+        mime_type: impl Into<String>,
+    ) -> Self {
+        Self {
+            name: name.into(),
+            path: path.into(),
+            mime_type: mime_type.into(),
+        }
+    }
+
     pub fn name(&self) -> &str {
         &self.name
     }
@@ -2302,6 +2318,15 @@ pub trait SkillCatalog: Send + Sync {
         workspace: WorkspaceId,
         cancel: CancellationToken,
     ) -> BoxFuture<'_, Result<PromptResources, AgentError>>;
+
+    fn read(
+        &self,
+        _workspace: WorkspaceId,
+        _name: String,
+        _cancel: CancellationToken,
+    ) -> BoxFuture<'_, Result<Option<String>, AgentError>> {
+        Box::pin(async { Ok(None) })
+    }
 }
 
 pub trait TeamCatalog: Send + Sync {
@@ -2585,6 +2610,8 @@ pub struct AgentDependencies {
     execution_host: Option<Arc<dyn ExecutionHost>>,
     project_context: Option<Arc<dyn ProjectAgentContext>>,
     memory_store: Option<Arc<dyn MemoryStore>>,
+    event_capacity: usize,
+    max_request_image_bytes: u64,
 }
 
 impl AgentDependencies {
@@ -2623,6 +2650,8 @@ impl AgentDependencies {
             execution_host: None,
             project_context: None,
             memory_store: None,
+            event_capacity: DEFAULT_EVENT_CAPACITY,
+            max_request_image_bytes: DEFAULT_MAX_REQUEST_IMAGE_BYTES,
         }
     }
 
@@ -2656,6 +2685,24 @@ impl AgentDependencies {
 
     pub fn memory_store(&self) -> Option<&Arc<dyn MemoryStore>> {
         self.memory_store.as_ref()
+    }
+
+    pub fn with_event_capacity(mut self, capacity: usize) -> Self {
+        self.event_capacity = capacity.max(1);
+        self
+    }
+
+    pub fn event_capacity(&self) -> usize {
+        self.event_capacity
+    }
+
+    pub fn with_max_request_image_bytes(mut self, bytes: u64) -> Self {
+        self.max_request_image_bytes = bytes.max(1);
+        self
+    }
+
+    pub fn max_request_image_bytes(&self) -> u64 {
+        self.max_request_image_bytes
     }
 }
 

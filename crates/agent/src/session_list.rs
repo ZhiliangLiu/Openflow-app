@@ -13,9 +13,12 @@ struct CacheKey {
 }
 
 #[derive(Clone)]
-struct CachedSummary {
-    summary: SessionSummary,
-    child: bool,
+enum CachedSummary {
+    Entry {
+        summary: SessionSummary,
+        child: bool,
+    },
+    Ignored,
 }
 
 static CACHE: LazyLock<Mutex<HashMap<CacheKey, CachedSummary>>> =
@@ -61,18 +64,20 @@ pub(crate) async fn list(
             }
             None => {
                 reloads += 1;
-                let Some((summary, child)) = load_summary(inner, workspace, &listing).await else {
-                    continue;
+                let cached = match load_summary(inner, workspace, &listing).await {
+                    Some((summary, child)) => CachedSummary::Entry { summary, child },
+                    None => CachedSummary::Ignored,
                 };
-                let cached = CachedSummary { summary, child };
                 cache().insert(key, cached.clone());
                 cached
             }
         };
-        if cached.child {
+        let CachedSummary::Entry { summary, child } = cached else {
+            continue;
+        };
+        if child {
             continue;
         }
-        let summary = cached.summary;
         let (running, run_id) = session_state(inner, workspace, &summary.file);
         summaries.push(SessionSummary {
             running,
@@ -80,7 +85,7 @@ pub(crate) async fn list(
             ..summary
         });
     }
-    logging::debug!(cache_hits, reloads, "agent session summaries listed");
+    logging::debug!(cache_hits, reloads, "agent.session_summaries_listed");
     summaries.sort_by_key(|summary| std::cmp::Reverse(summary.modified_ms));
     Ok(summaries)
 }
@@ -96,7 +101,7 @@ async fn load_summary(
         .strip_suffix(".jsonl")
         .unwrap_or(file.as_str());
     let Some(fallback_id) = types::SessionId::parse(stem).ok() else {
-        logging::warn!(file = %file, error.code = AgentError::SessionInvalid.code(), "agent session file ignored");
+        logging::warn!(file = %file, error.code = AgentError::SessionInvalid.code(), "agent.session_file_ignored");
         return None;
     };
     let stored = match inner
@@ -107,7 +112,7 @@ async fn load_summary(
     {
         Ok(stored) => stored,
         Err(error) => {
-            logging::warn!(file = %file, error.code = error.code(), "agent session read failed");
+            logging::warn!(file = %file, error.code = error.code(), "agent.session_read_failed");
             return Some((
                 SessionSummary {
                     file,
@@ -129,7 +134,7 @@ async fn load_summary(
         logging::warn!(
             file = %file,
             error.code = AgentError::SessionInvalid.code(),
-            "foreign agent session file ignored"
+            "agent.foreign_agent_session_file_ignored"
         );
         return None;
     }
@@ -141,7 +146,7 @@ async fn load_summary(
             error.code = AgentError::SessionInvalid.code(),
             line = error.line,
             bytes = confirmed.bytes().len(),
-            "agent session file is damaged"
+            "agent.session_file_is_damaged"
         );
     }
     let modified_ms = {

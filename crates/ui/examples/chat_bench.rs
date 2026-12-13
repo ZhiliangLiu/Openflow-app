@@ -3,18 +3,24 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use app::AgentEvent;
+use app::{AgentEvent, ToolCallView, ToolStatus};
 use gpui_kit::base::text::{TextView as StreamingTextView, TextViewMotion};
-use gpui_kit::base::v_flex;
+use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::message_scroller::MessageScroller;
 use gpui_kit::component::text::TextView;
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
+use serde_json::json;
+use theme::{AppTheme, ThemePreference, ThemeRegistry, TypographyRole};
+use ui::agent::cards::render_tool_call;
 use ui::agent::{TranscriptModel, TranscriptRow};
+use ui::design::{Surface, typography};
 use ui::perf::{BudgetResult, FrameTimer, WorkloadCounters};
 
 const WINDOW_WIDTH: f32 = 1280.0;
 const WINDOW_HEIGHT: f32 = 800.0;
 const STREAM_BLOCK_ID: &str = "bench-stream";
+const INTERLEAVE_EVERY_CHUNKS: usize = 16;
 const FIRST_FRAME_BUDGET_MS: f64 = 300.0;
 const FRAME_P95_BUDGET_MS: f64 = 16.7;
 const FRAME_P99_BUDGET_MS: f64 = 33.0;
@@ -23,39 +29,16 @@ const STREAM_FADE_STAGGER: Duration = Duration::from_millis(10);
 
 struct BenchView {
     transcript: Entity<TranscriptModel>,
-    chunks: Arc<Vec<String>>,
-    next_chunk: usize,
-    completed: bool,
+    events: Arc<Vec<AgentEvent>>,
+    next_event: usize,
 }
 
 impl BenchView {
     fn stream_frame(&mut self, cx: &mut Context<Self>) {
-        if let Some(delta) = self.chunks.get(self.next_chunk).cloned() {
-            self.next_chunk += 1;
+        if let Some(event) = self.events.get(self.next_event).cloned() {
+            self.next_event += 1;
             self.transcript.update(cx, |model, cx| {
-                model.push_stream_event(
-                    AgentEvent::Text {
-                        block_id: STREAM_BLOCK_ID.to_owned(),
-                        delta: Some(delta),
-                        content: None,
-                        done: false,
-                    },
-                    cx,
-                );
-            });
-        }
-        if self.next_chunk >= self.chunks.len() && !self.completed {
-            self.completed = true;
-            self.transcript.update(cx, |model, cx| {
-                model.push_stream_event(
-                    AgentEvent::Text {
-                        block_id: STREAM_BLOCK_ID.to_owned(),
-                        delta: None,
-                        content: None,
-                        done: true,
-                    },
-                    cx,
-                );
+                model.push_stream_event(event, cx);
             });
         }
         cx.notify();
@@ -73,7 +56,9 @@ impl Render for BenchView {
                 let Some(row) = row else {
                     return div().into_any_element();
                 };
-                div().child(transcript_row(&row)).into_any_element()
+                div()
+                    .child(transcript_row(&row, &transcript, cx))
+                    .into_any_element()
             },
         )
         .scrollbar(true)
@@ -83,7 +68,11 @@ impl Render for BenchView {
     }
 }
 
-fn transcript_row(row: &TranscriptRow) -> AnyElement {
+fn transcript_row(
+    row: &TranscriptRow,
+    transcript: &Entity<TranscriptModel>,
+    cx: &App,
+) -> AnyElement {
     match row {
         TranscriptRow::AssistantChunk {
             text_view, sealed, ..
@@ -101,10 +90,53 @@ fn transcript_row(row: &TranscriptRow) -> AnyElement {
                     .into_any_element()
             }
         }
+        TranscriptRow::ThinkingCard {
+            elapsed_seconds,
+            streaming,
+            full_text,
+            detail,
+            ..
+        } => {
+            let theme = cx.global::<AppTheme>();
+            let size = theme.style.default_size;
+            let status = if *streaming {
+                format!("Thinking ({elapsed_seconds}s)")
+            } else {
+                format!("Thought for {elapsed_seconds}s")
+            };
+            let fallback_text = detail
+                .is_none()
+                .then(|| full_text.as_ref())
+                .filter(|text| !text.is_empty())
+                .map(|text| SharedString::from(text.to_owned()));
+            Surface::new()
+                .padding(theme.style.space.control_gap)
+                .child(
+                    h_flex().w_full().min_w_0().items_center().child(
+                        typography(div(), TypographyRole::Metadata, size, cx)
+                            .text_color(theme.colors.text.muted)
+                            .child(SharedString::from(status)),
+                    ),
+                )
+                .when_some(detail.clone(), |card, detail| {
+                    card.child(TextView::new(&detail))
+                })
+                .when_some(fallback_text, |card, text| {
+                    card.child(
+                        typography(div(), TypographyRole::Caption, size, cx)
+                            .text_color(theme.colors.text.secondary)
+                            .child(text),
+                    )
+                })
+                .into_any_element()
+        }
+        TranscriptRow::ToolCall { tool, .. } => {
+            let expanded = transcript.read(cx).tool_expanded(&tool.id);
+            let weak = transcript.downgrade();
+            render_tool_call(tool, expanded, &weak, cx)
+        }
         TranscriptRow::Welcome
         | TranscriptRow::UserMessage { .. }
-        | TranscriptRow::ThinkingCard { .. }
-        | TranscriptRow::ToolCall { .. }
         | TranscriptRow::BrowserTurn { .. }
         | TranscriptRow::CommandCall { .. }
         | TranscriptRow::Approval { .. }
@@ -200,6 +232,89 @@ fn stream_chunks(chars: usize, rate: usize) -> Vec<String> {
         .collect()
 }
 
+fn stream_events(chars: usize, rate: usize) -> Vec<AgentEvent> {
+    let chunks = stream_chunks(chars, rate);
+    let mut events =
+        Vec::with_capacity(chunks.len() + (chunks.len() / INTERLEAVE_EVERY_CHUNKS + 1) * 5);
+    let mut turn = 0usize;
+    let mut current_text_block: Option<String> = None;
+    for (index, chunk) in chunks.into_iter().enumerate() {
+        if index.is_multiple_of(INTERLEAVE_EVERY_CHUNKS) {
+            if let Some(block_id) = current_text_block.take() {
+                events.push(AgentEvent::Text {
+                    block_id,
+                    delta: None,
+                    content: None,
+                    done: true,
+                });
+            }
+            turn += 1;
+            let thinking_id = format!("bench-thinking-{turn}");
+            events.push(AgentEvent::Thinking {
+                block_id: thinking_id.clone(),
+                delta: Some(format!(
+                    "Evaluating transcript turn {turn} layout, chunking thresholds, and tool call results."
+                )),
+                content: None,
+                done: false,
+            });
+            events.push(AgentEvent::Thinking {
+                block_id: thinking_id,
+                delta: None,
+                content: None,
+                done: true,
+            });
+            let tool_block_id = format!("bench-tool-block-{turn}");
+            let tool_id = format!("bench-tool-{turn}");
+            let arguments = json!({
+                "path": format!("crates/ui/src/section_{turn}.rs"),
+                "lines": 120,
+            });
+            events.push(AgentEvent::Tool {
+                block_id: tool_block_id.clone(),
+                call: ToolCallView {
+                    id: tool_id.clone(),
+                    name: "read_file".to_owned(),
+                    arguments: arguments.clone(),
+                    status: ToolStatus::Running,
+                    result: None,
+                    question: None,
+                },
+            });
+            events.push(AgentEvent::Tool {
+                block_id: tool_block_id,
+                call: ToolCallView {
+                    id: tool_id,
+                    name: "read_file".to_owned(),
+                    arguments,
+                    status: ToolStatus::Success,
+                    result: Some(format!("Read 120 lines from section_{turn}.rs")),
+                    question: None,
+                },
+            });
+            current_text_block = Some(format!("{STREAM_BLOCK_ID}-{turn}"));
+        }
+        let block_id = current_text_block
+            .clone()
+            .unwrap_or_else(|| STREAM_BLOCK_ID.to_owned());
+        events.push(AgentEvent::Text {
+            block_id,
+            delta: Some(chunk),
+            content: None,
+            done: false,
+        });
+    }
+    if let Some(block_id) = current_text_block {
+        events.push(AgentEvent::Text {
+            block_id,
+            delta: None,
+            content: None,
+            done: true,
+        });
+    }
+    events
+}
+
 fn main() {
     let mut chars = 1_000_000usize;
     let mut rate = 6000usize;
@@ -235,10 +350,10 @@ fn main() {
             _ => {}
         }
     }
+    let events = Arc::new(stream_events(chars, rate));
     if frames == 0 {
-        frames = chars.div_ceil(rate.max(1)) + 30;
+        frames = events.len() + 30;
     }
-    let chunks = Arc::new(stream_chunks(chars, rate));
     let counters = Arc::new(WorkloadCounters::new());
     let counters_for_window = Arc::clone(&counters);
     let options = WindowOptions {
@@ -252,6 +367,10 @@ fn main() {
         .with_assets(ui::assets::AppAssets)
         .run(move |cx| {
             gpui_kit::init(cx);
+            theme::install(
+                ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None),
+                cx,
+            );
             cx.activate(true);
             let counters = counters_for_window.clone();
             let started = Instant::now();
@@ -259,9 +378,8 @@ fn main() {
                 let transcript = cx.new(|cx| TranscriptModel::new(counters.clone(), cx));
                 cx.new(|_| BenchView {
                     transcript,
-                    chunks: chunks.clone(),
-                    next_chunk: 0,
-                    completed: false,
+                    events: events.clone(),
+                    next_event: 0,
                 })
             });
             let Ok((handle, view)) = opened else {
@@ -293,7 +411,9 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::stream_chunks;
+    use app::AgentEvent;
+
+    use super::{stream_chunks, stream_events};
 
     #[test]
     fn splits_the_stream_into_one_chunk_per_frame() {
@@ -313,5 +433,25 @@ mod tests {
                 .sum::<usize>(),
             150
         );
+    }
+
+    #[test]
+    fn interleaves_thinking_and_tool_events_with_text() {
+        let events = stream_events(2_000, 100);
+        let thinking = events
+            .iter()
+            .filter(|event| matches!(event, AgentEvent::Thinking { .. }))
+            .count();
+        let tools = events
+            .iter()
+            .filter(|event| matches!(event, AgentEvent::Tool { .. }))
+            .count();
+        let text = events
+            .iter()
+            .filter(|event| matches!(event, AgentEvent::Text { .. }))
+            .count();
+        assert!(thinking >= 4);
+        assert!(tools >= 4);
+        assert!(text >= 20);
     }
 }

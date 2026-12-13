@@ -1,0 +1,11 @@
+---
+source: crates/agent/tests/prompt.rs
+expression: prompt
+---
+Resource template
+Tools:
+- read: 读取文件
+Env:
+{"date":"2026-01-01","platform":"linux","timeZone":"Asia/Shanghai"}
+
+对话回复沿用用户本轮发言的语言和字形（包括中文简繁），用户指定的回复语言优先。

@@ -11,8 +11,7 @@ use crate::builtin_assets::{
 };
 use crate::{AppHandle, PortFuture, Shared};
 
-const PROJECT_INSTRUCTIONS_PATHS: [&str; 3] =
-    [".agents/AGENTS.md", ".agent/AGENTS.md", "AGENTS.md"];
+const PROJECT_INSTRUCTIONS_PATHS: [&str; 1] = ["AGENTS.md"];
 const PROJECT_SKILLS_ROOTS: [&str; 2] = [".agents/skills", ".agent/skills"];
 const GLOBAL_SKILLS_ROOT: &str = "skills";
 const MAX_SKILL_BYTES: u64 = 256 * 1024;
@@ -53,6 +52,7 @@ impl SkillCatalog for AppSkillCatalog {
             let mut resources = PromptResources {
                 platform: std::env::consts::OS.to_owned(),
                 time_zone: "UTC".to_owned(),
+                system_prompt: agent_system_prompt(&handle),
                 ..PromptResources::default()
             };
             let mut seen_skills = HashSet::new();
@@ -110,7 +110,7 @@ impl SkillCatalog for AppSkillCatalog {
                 Err(error) => logging::warn!(
                     error.code = %error.code(),
                     target = "agents",
-                    "personalization document unavailable"
+                    "app.personalization_document_unavailable"
                 ),
             }
             if memory_enabled(&handle) {
@@ -125,7 +125,7 @@ impl SkillCatalog for AppSkillCatalog {
                     Err(error) => logging::warn!(
                         error.code = %error.code(),
                         target = "memory",
-                        "personalization document unavailable"
+                        "app.personalization_document_unavailable"
                     ),
                 }
             }
@@ -154,6 +154,27 @@ impl SkillCatalog for AppSkillCatalog {
                 }
             }
             Ok(resources)
+        })
+    }
+
+    fn read(
+        &self,
+        workspace: WorkspaceId,
+        name: String,
+        cancel: CancellationToken,
+    ) -> PortFuture<'_, Result<Option<String>, AgentError>> {
+        Box::pin(async move {
+            if cancel.is_cancelled() {
+                return Err(AgentError::Cancelled);
+            }
+            let Some(handle) = self.handle.upgrade().map(AppHandle) else {
+                return Err(AgentError::Cancelled);
+            };
+            Ok(
+                read_skill_content(&handle, &workspace, &name, None, &cancel)
+                    .await?
+                    .map(|document| document.content),
+            )
         })
     }
 }
@@ -295,7 +316,7 @@ async fn read_skill_from_workspace(
         }
         Err(WorkspaceError::Cancelled) => return Err(AgentError::Cancelled),
         Err(error) => {
-            logging::debug!(error = %error, "skill directory unavailable");
+            logging::debug!(error = %error, "app.skill_directory_unavailable");
             return Ok(SkillLookup::Missing);
         }
     };
@@ -320,7 +341,7 @@ async fn read_skill_from_workspace(
             },
             Err(WorkspaceError::Cancelled) => return Err(AgentError::Cancelled),
             Err(error) => {
-                logging::debug!(error = %error, "skill file unavailable");
+                logging::debug!(error = %error, "app.skill_file_unavailable");
                 continue;
             }
         };
@@ -361,7 +382,7 @@ async fn read_skill_from_workspace(
             )),
             Err(WorkspaceError::Cancelled) => Err(AgentError::Cancelled),
             Err(error) => {
-                logging::debug!(error = %error, "skill reference unavailable");
+                logging::debug!(error = %error, "app.skill_reference_unavailable");
                 Ok(SkillLookup::Resolved(None))
             }
         };
@@ -379,6 +400,22 @@ fn project_workspace_for_id(handle: &AppHandle, workspace: &WorkspaceId) -> Opti
             None
         }
     })
+}
+
+pub(crate) fn agent_system_prompt(handle: &AppHandle) -> Option<String> {
+    let store = handle.0.settings.as_ref()?;
+    let snapshot = store.snapshot();
+    let value = snapshot
+        .get("settings")
+        .and_then(|settings| settings.get("agentSystemPrompt"))
+        .or_else(|| snapshot.get("agentSystemPrompt"))
+        .and_then(serde_json::Value::as_str)?;
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_owned())
+    }
 }
 
 pub(crate) fn memory_enabled(handle: &AppHandle) -> bool {
@@ -417,8 +454,12 @@ async fn read_first_text(
             Ok(bytes) => {
                 return Ok(Some(String::from_utf8_lossy(&bytes).into_owned()));
             }
+            Err(WorkspaceError::NotFound) => {}
             Err(WorkspaceError::Cancelled) => return Err(AgentError::Cancelled),
-            Err(error) => logging::debug!(error = %error, "instructions file unavailable"),
+            Err(error) => {
+                logging::warn!(error.code = %error.code(), "app.instructions_file_read_failed");
+                return Err(AgentError::SessionStoreIo);
+            }
         }
     }
     Ok(None)
@@ -442,7 +483,7 @@ async fn collect_skills(
         Err(WorkspaceError::NotFound | WorkspaceError::UnsupportedEntry) => return Ok(()),
         Err(WorkspaceError::Cancelled) => return Err(AgentError::Cancelled),
         Err(error) => {
-            logging::debug!(error = %error, "skill directory unavailable");
+            logging::debug!(error = %error, "app.skill_directory_unavailable");
             return Ok(());
         }
     };
@@ -464,7 +505,7 @@ async fn collect_skills(
             Ok(content) => content.into_parts().0,
             Err(WorkspaceError::Cancelled) => return Err(AgentError::Cancelled),
             Err(error) => {
-                logging::debug!(error = %error, "skill file unavailable");
+                logging::debug!(error = %error, "app.skill_file_unavailable");
                 continue;
             }
         };

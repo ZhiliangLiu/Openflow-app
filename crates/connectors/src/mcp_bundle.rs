@@ -82,7 +82,7 @@ fn log_failure(
         phase = phase,
         duration_ms = elapsed_millis(started),
         code = %error.code(),
-        "MCP bundle operation failed"
+        "connectors.mcp_bundle_operation_failed"
     );
 }
 
@@ -370,7 +370,7 @@ impl McpBundleRuntime {
             duration_ms = elapsed_millis(started),
             status = status,
             code = code,
-            "MCP bundle runtime probed"
+            "connectors.mcp_bundle_runtime_probed"
         );
         result
     }
@@ -408,7 +408,7 @@ async fn probe_runtime(
                 logging::debug!(
                     error.code = %ConnectorErrorCode::McpBundleRuntimeMissing.code(),
                     status = "failed",
-                    "MCP bundle runtime probe cleanup failed"
+                    "connectors.mcp_bundle_runtime_probe_cleanup_failed"
                 );
             }
             match tokio::time::timeout(Duration::from_secs(2), child.wait()).await {
@@ -2993,7 +2993,7 @@ fn read_archive(
         bundle_id = %bundle_id,
         bytes = bytes.len(),
         step = "archive",
-        "MCP bundle step"
+        "connectors.mcp_bundle_step"
     );
     let archive_digest = McpBundleDigest::from_bytes(bytes);
     let mut archive = ZipArchive::new(Cursor::new(bytes)).map_err(|_| invalid_bundle())?;
@@ -3120,7 +3120,7 @@ fn read_archive(
         entries = entry_count,
         files = tree.len(),
         step = "entries",
-        "MCP bundle step"
+        "connectors.mcp_bundle_step"
     );
     Ok(ArchiveContents {
         archive_digest,
@@ -3147,7 +3147,7 @@ fn parse_bundle(
     logging::debug!(
         bundle_id = %bundle_id,
         step = "manifest",
-        "MCP bundle step"
+        "connectors.mcp_bundle_step"
     );
     validate_manifest_text(&raw)?;
     let format_version = manifest_format_version(&raw)?;
@@ -3456,7 +3456,7 @@ impl McpBundle {
                     phase = "inspecting",
                     duration_ms = elapsed_millis(started),
                     code = "ok",
-                    "MCP bundle inspected"
+                    "connectors.mcp_bundle_inspected"
                 );
                 Ok(parsed.preview)
             }
@@ -3502,7 +3502,7 @@ impl McpBundle {
                     phase = "planning",
                     duration_ms = elapsed_millis(started),
                     code = "ok",
-                    "MCP bundle install planned"
+                    "connectors.mcp_bundle_install_planned"
                 );
                 Ok(plan)
             }

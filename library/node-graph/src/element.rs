@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::collections::HashSet;
 use std::panic::Location;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
 use gpui_kit::AnyElement;
@@ -26,6 +27,7 @@ use gpui_kit::InteractiveElement;
 use gpui_kit::IntoElement;
 use gpui_kit::LayoutId;
 use gpui_kit::ParentElement;
+use gpui_kit::Path;
 use gpui_kit::Pixels;
 use gpui_kit::Size as PixelSize;
 use gpui_kit::Stateful;
@@ -303,6 +305,8 @@ pub(crate) struct CanvasFrame {
     batched_frames: render::FrameBatches,
     batched_ports: Vec<PortPaint>,
     edges: Vec<PaintedEdge>,
+    graph_version: u64,
+    inactive_edge_cache: Rc<RefCell<Option<CachedInactiveEdgePath>>>,
     rem_size: Pixels,
     edge_skip_warned: Rc<Cell<bool>>,
     edge_batch_warned: Rc<Cell<bool>>,
@@ -329,10 +333,55 @@ struct PaintedNode {
 
 struct PaintedEdge {
     id: EdgeId,
-    geometry: EdgeGeometry,
+    geometry: Arc<EdgeGeometry>,
     active: bool,
     running: bool,
     progress: Option<f32>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct InactiveEdgeCacheKey {
+    viewport_offset_x: u32,
+    viewport_offset_y: u32,
+    viewport_zoom: u32,
+    origin_x: u32,
+    origin_y: u32,
+    width: u32,
+    height: u32,
+    graph_version: u64,
+    edge_width: u32,
+    color: Hsla,
+    active_edges: Vec<EdgeId>,
+}
+
+impl InactiveEdgeCacheKey {
+    fn from_frame(frame: &CanvasFrame, width: Pixels) -> Self {
+        let viewport = frame.inputs.viewport;
+        let active_edges = frame
+            .edges
+            .iter()
+            .filter(|edge| edge.active)
+            .map(|edge| edge.id.clone())
+            .collect();
+        Self {
+            viewport_offset_x: viewport.offset.x.to_bits(),
+            viewport_offset_y: viewport.offset.y.to_bits(),
+            viewport_zoom: viewport.zoom.to_bits(),
+            origin_x: f32::from(frame.bounds.origin.x).to_bits(),
+            origin_y: f32::from(frame.bounds.origin.y).to_bits(),
+            width: f32::from(frame.bounds.size.width).to_bits(),
+            height: f32::from(frame.bounds.size.height).to_bits(),
+            graph_version: frame.graph_version,
+            edge_width: f32::from(width).to_bits(),
+            color: frame.inactive_edge_color,
+            active_edges,
+        }
+    }
+}
+
+struct CachedInactiveEdgePath {
+    key: InactiveEdgeCacheKey,
+    path: Option<Path>,
 }
 
 struct CanvasState {
@@ -345,6 +394,7 @@ struct CanvasState {
     edge_skip_warned: Rc<Cell<bool>>,
     edge_batch_warned: Rc<Cell<bool>>,
     node_batch_warned: Rc<Cell<bool>>,
+    inactive_edge_cache: Rc<RefCell<Option<CachedInactiveEdgePath>>>,
     key_inputs: KeyInputs,
     key_subscription: Option<Subscription>,
     last_viewport: Option<Viewport>,
@@ -364,6 +414,7 @@ impl Default for CanvasState {
             edge_skip_warned: Rc::new(Cell::new(false)),
             edge_batch_warned: Rc::new(Cell::new(false)),
             node_batch_warned: Rc::new(Cell::new(false)),
+            inactive_edge_cache: Rc::new(RefCell::new(None)),
             key_inputs: Rc::new(RefCell::new(None)),
             key_subscription: None,
             last_viewport: None,
@@ -631,20 +682,41 @@ fn paint_inactive_edges(frame: &CanvasFrame, width: Pixels, window: &mut Window)
     if !frame.edge_visible {
         return;
     }
+    let key = InactiveEdgeCacheKey::from_frame(frame, width);
+    if let Some(cached) = frame
+        .inactive_edge_cache
+        .borrow()
+        .as_ref()
+        .filter(|cached| cached.key == key)
+    {
+        if let Some(path) = &cached.path {
+            window.paint_path(path.clone(), frame.inactive_edge_color);
+        }
+        return;
+    }
     let viewport = frame.inputs.viewport;
-    if render::paint_edge_batch(
+    let simplify_beziers = viewport.zoom < render::SIMPLIFY_BEZIER_MAX_ZOOM;
+    match render::build_edge_batch(
         frame
             .edges
             .iter()
             .filter(|edge| !edge.active)
-            .map(|edge| &edge.geometry),
+            .map(|edge| edge.geometry.as_ref()),
         viewport,
         frame.bounds.origin,
         width,
-        frame.inactive_edge_color,
-        window,
+        simplify_beziers,
     ) {
-        return;
+        Ok(path) => {
+            if let Some(built) = &path {
+                window.paint_path(built.clone(), frame.inactive_edge_color);
+            }
+            *frame.inactive_edge_cache.borrow_mut() = Some(CachedInactiveEdgePath { key, path });
+            return;
+        }
+        Err(()) => {
+            *frame.inactive_edge_cache.borrow_mut() = None;
+        }
     }
     let mut skipped = 0;
     for edge in frame.edges.iter().filter(|edge| !edge.active) {
@@ -769,7 +841,7 @@ impl GraphCanvas {
         let node_category = self.node_category.clone();
         let mut batched_ports: Vec<PortPaint> = Vec::new();
         let mut batched_frames = render::FrameBatches::new();
-        let (node_data, painted_edges, visible_nodes, actual_ids, overscan_ids) = {
+        let (node_data, painted_edges, visible_nodes, actual_ids, overscan_ids, graph_version) = {
             let data = self.graph.read(cx);
             let mut node_ids = data.nodes_in(overscan);
             let mut actual_ids = data.nodes_in(visible);
@@ -854,7 +926,7 @@ impl GraphCanvas {
                         return None;
                     }
                     let geometry = preview_edge_geometry(data, edge, &preview)
-                        .or_else(|| data.edge_geometry(id).cloned())?;
+                        .or_else(|| data.edge_geometry(id))?;
                     Some(PaintedEdge {
                         id: id.clone(),
                         geometry,
@@ -864,7 +936,14 @@ impl GraphCanvas {
                     })
                 })
                 .collect();
-            (nodes, edges, visible_node_count, actual_ids, overscan_ids)
+            (
+                nodes,
+                edges,
+                visible_node_count,
+                actual_ids,
+                overscan_ids,
+                data.version(),
+            )
         };
 
         let now = cx.background_executor().now();
@@ -1113,6 +1192,8 @@ impl GraphCanvas {
             batched_frames,
             batched_ports,
             edges: painted_edges,
+            graph_version,
+            inactive_edge_cache: state.inactive_edge_cache.clone(),
             rem_size,
             edge_skip_warned: state.edge_skip_warned.clone(),
             edge_batch_warned: state.edge_batch_warned.clone(),
@@ -1212,7 +1293,7 @@ fn preview_edge_geometry(
     data: &GraphData,
     edge: &crate::contracts::GraphEdge,
     preview: &Preview,
-) -> Option<EdgeGeometry> {
+) -> Option<Arc<EdgeGeometry>> {
     let from_moved = preview.moved.get(&edge.from.node);
     let to_moved = preview.moved.get(&edge.to.node);
     let from_resized = match &preview.resized {
@@ -1238,7 +1319,7 @@ fn preview_edge_geometry(
         .iter()
         .find(|port| port.id == edge.from.port)?;
     let to_port = to_node.ports.iter().find(|port| port.id == edge.to.port)?;
-    Some(EdgeGeometry::compute_between(
+    Some(Arc::new(EdgeGeometry::compute_between(
         edge.style,
         port_anchor(from_position, from_size, from_port),
         from_port.side,
@@ -1246,7 +1327,7 @@ fn preview_edge_geometry(
         to_port.side,
         Some(Rect::new(from_position, from_size)),
         Some(Rect::new(to_position, to_size)),
-    ))
+    )))
 }
 
 fn port_screen(
@@ -1494,7 +1575,6 @@ mod tests {
         let data = GraphData::new(nodes.clone(), edges.clone());
         let before = data
             .edge_geometry(&EdgeId::new("e"))
-            .cloned()
             .expect("cached geometry");
         let moved_position = Point::new(120.0, 180.0);
         let preview = Preview {
@@ -1508,7 +1588,6 @@ mod tests {
         let committed = GraphData::new(moved_nodes, edges);
         let after = committed
             .edge_geometry(&EdgeId::new("e"))
-            .cloned()
             .expect("committed geometry");
         assert_eq!(preview_geometry.points, after.points);
         assert_eq!(preview_geometry.samples, after.samples);

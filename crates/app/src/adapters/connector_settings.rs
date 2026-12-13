@@ -1,17 +1,28 @@
 use super::attachment_store::sha256_hex;
+use super::connector_tools::{connect_config, revision_number};
+use super::remote_team::{endpoint_for, record_for};
 use crate::*;
 use connectors::{
-    A2aEndpoint, A2aTeamRecord, FetchOptions, McpBundleRecord, McpBundleState, McpServerDraft,
-    McpServerRecord, McpTransport, SearchOptions,
+    A2aClient, A2aEndpoint, A2aTeamRecord, ConnectorError, ConnectorErrorCode, FetchOptions,
+    McpBundle, McpBundleDestination, McpBundleDigest, McpBundleEnvironment, McpBundlePlatform,
+    McpBundleRecord, McpBundleRuntime, McpBundleRuntimeKind, McpBundleState, McpBundleTreeDigest,
+    McpBundleTreeEntry, McpBundleValues, McpClient, McpServerDraft, McpServerRecord, McpTransport,
+    RequestContext, SearchOptions,
 };
 use serde::Deserialize;
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, HashSet};
+use std::future::Future;
 use std::hash::{Hash, Hasher};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::pin::Pin;
+use std::sync::{Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
-use workspace::SettingsStore;
+use types::CancellationToken;
+use workspace::{
+    ArchiveLimits, SettingsStore, Workspace, WorkspaceError, WorkspacePath, WorkspaceRoot,
+};
 
 pub(crate) const CONNECTORS_KEY: &str = "connectors";
 const SETTINGS_VERSION: u64 = 1;
@@ -19,6 +30,30 @@ const MAX_MCP_SERVERS: usize = 128;
 const MAX_MCP_BUNDLES: usize = 128;
 const MAX_REMOTE_TEAMS: usize = 128;
 const MAX_SECRET_CHARS: usize = 4096;
+const MAX_BUNDLE_ARCHIVE_BYTES: u64 = 100 * 1024 * 1024;
+const MAX_INSPECTED_BUNDLES: usize = 16;
+const CONNECTOR_OPERATION_TIMEOUT: Duration = Duration::from_secs(60);
+const MCPB_DIRECTORY: &str = "connector-mcpb";
+
+#[derive(Clone)]
+struct InspectedBundle {
+    path: PathBuf,
+    file_name: String,
+    digest: McpBundleDigest,
+}
+
+struct ConnectorOperationOwnerState {
+    owner: Weak<Shared>,
+    inspected_bundles: Vec<InspectedBundle>,
+    probed_runtimes: Vec<McpBundleRuntime>,
+}
+
+static CONNECTOR_OPERATION_STATES: OnceLock<Mutex<Vec<ConnectorOperationOwnerState>>> =
+    OnceLock::new();
+
+fn connector_operation_states() -> &'static Mutex<Vec<ConnectorOperationOwnerState>> {
+    CONNECTOR_OPERATION_STATES.get_or_init(|| Mutex::new(Vec::new()))
+}
 
 #[derive(Deserialize)]
 struct McpSection {
@@ -110,10 +145,6 @@ fn invalid_settings() -> AppError {
 
 fn conflict() -> AppError {
     app_error("app.conflict")
-}
-
-fn unavailable_operation() -> AppError {
-    app_error("app.connector_operation_unavailable")
 }
 
 pub(crate) fn default_connectors() -> Value {
@@ -235,7 +266,7 @@ impl AppHandle {
         let file_revision = store.revision();
         let current = read_connectors(store)?;
         if connectors_revision(&current)? != expected {
-            logging::warn!(code = "app.conflict", "connector settings conflict");
+            logging::warn!(code = "app.conflict", "app.connector_settings_conflict");
             return Err(conflict());
         }
         let change_value = build_change(&current)?;
@@ -277,7 +308,7 @@ impl AppHandle {
         logging::info!(
             servers,
             duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
-            "connector settings applied"
+            "app.connector_settings_applied"
         );
         let settings = project_settings(&updated);
         let view = connector_settings_view(&settings);
@@ -479,27 +510,467 @@ impl AppHandle {
         &self,
         operation: ConnectorOperation,
     ) -> Result<TaskHandle<ConnectorOperationResult>, AppError> {
-        match operation {
-            ConnectorOperation::ImportLegacySettings => {
-                let handle = self.clone();
-                Ok(TaskHandle {
-                    id: TaskId::new(),
-                    cancel: None,
-                    result: Some(Box::pin(async move {
-                        handle
-                            .import_legacy_connector_settings()
+        let handle = self.clone();
+        let cancel = CancellationToken::new();
+        let cancel_trigger = cancel.clone();
+        let id = TaskId::new();
+        let result: Pin<
+            Box<dyn Future<Output = Result<ConnectorOperationResult, AppError>> + Send>,
+        > = match operation {
+            ConnectorOperation::ImportLegacySettings => Box::pin(async move {
+                handle
+                    .import_legacy_connector_settings()
+                    .await
+                    .map(ConnectorOperationResult::LegacyImport)
+            }),
+            ConnectorOperation::McpTest { server } => Box::pin(async move {
+                let runner = handle.clone();
+                handle
+                    .on_runtime(async move {
+                        runner
+                            .run_mcp_test(server, cancel)
                             .await
-                            .map(ConnectorOperationResult::LegacyImport)
-                    })),
-                })
+                            .map(ConnectorOperationResult::McpTest)
+                    })
+                    .await
+            }),
+            ConnectorOperation::BundleInspect { path } => Box::pin(async move {
+                let runner = handle.clone();
+                handle
+                    .on_runtime(async move {
+                        runner
+                            .run_bundle_inspect(path, cancel)
+                            .await
+                            .map(ConnectorOperationResult::McpBundlePreview)
+                    })
+                    .await
+            }),
+            ConnectorOperation::BundleInstall { plan } => Box::pin(async move {
+                let runner = handle.clone();
+                handle
+                    .on_runtime(async move {
+                        runner
+                            .run_bundle_install(plan, cancel)
+                            .await
+                            .map(ConnectorOperationResult::Settings)
+                    })
+                    .await
+            }),
+            ConnectorOperation::BundleRemove { bundle } => Box::pin(async move {
+                let runner = handle.clone();
+                handle
+                    .on_runtime(async move {
+                        runner
+                            .run_bundle_remove(bundle, cancel)
+                            .await
+                            .map(ConnectorOperationResult::Settings)
+                    })
+                    .await
+            }),
+            ConnectorOperation::RuntimeProbe { kind, path } => Box::pin(async move {
+                let runner = handle.clone();
+                handle
+                    .on_runtime(async move {
+                        runner
+                            .run_runtime_probe(kind, path, cancel)
+                            .await
+                            .map(ConnectorOperationResult::McpRuntime)
+                    })
+                    .await
+            }),
+            ConnectorOperation::A2aCard { team } => Box::pin(async move {
+                let runner = handle.clone();
+                handle
+                    .on_runtime(async move {
+                        runner
+                            .run_a2a_card(team, cancel)
+                            .await
+                            .map(ConnectorOperationResult::A2aCard)
+                    })
+                    .await
+            }),
+        };
+        Ok(TaskHandle {
+            id,
+            cancel: Some(Arc::new(move || cancel_trigger.cancel())),
+            result: Some(result),
+        })
+    }
+
+    fn bundle_environment(&self) -> McpBundleEnvironment {
+        let mut environment = McpBundleEnvironment::new(McpBundlePlatform::current());
+        let owner = Arc::downgrade(&self.0);
+        let states = connector_operation_states()
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if let Some(entry) = states
+            .iter()
+            .find(|entry| Weak::ptr_eq(&entry.owner, &owner))
+        {
+            for runtime in &entry.probed_runtimes {
+                environment = environment.with_runtime(runtime.clone());
             }
-            ConnectorOperation::BundleInspect { .. }
-            | ConnectorOperation::McpTest { .. }
-            | ConnectorOperation::BundleInstall { .. }
-            | ConnectorOperation::BundleRemove { .. }
-            | ConnectorOperation::RuntimeProbe { .. }
-            | ConnectorOperation::A2aCard { .. } => Err(unavailable_operation()),
         }
+        environment
+    }
+
+    fn remember_probed_runtime(&self, runtime: McpBundleRuntime) {
+        let owner = Arc::downgrade(&self.0);
+        let mut states = connector_operation_states()
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        states.retain(|entry| entry.owner.strong_count() > 0);
+        if let Some(entry) = states
+            .iter_mut()
+            .find(|entry| Weak::ptr_eq(&entry.owner, &owner))
+        {
+            entry
+                .probed_runtimes
+                .retain(|existing| existing.kind() != runtime.kind());
+            entry.probed_runtimes.push(runtime);
+        } else {
+            states.push(ConnectorOperationOwnerState {
+                owner,
+                inspected_bundles: Vec::new(),
+                probed_runtimes: vec![runtime],
+            });
+        }
+    }
+
+    fn remember_inspected_bundle(&self, inspected: InspectedBundle) {
+        let owner = Arc::downgrade(&self.0);
+        let mut states = connector_operation_states()
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        states.retain(|entry| entry.owner.strong_count() > 0);
+        if let Some(entry) = states
+            .iter_mut()
+            .find(|entry| Weak::ptr_eq(&entry.owner, &owner))
+        {
+            entry
+                .inspected_bundles
+                .retain(|existing| existing.digest != inspected.digest);
+            entry.inspected_bundles.push(inspected);
+            if entry.inspected_bundles.len() > MAX_INSPECTED_BUNDLES {
+                let excess = entry.inspected_bundles.len() - MAX_INSPECTED_BUNDLES;
+                entry.inspected_bundles.drain(0..excess);
+            }
+        } else {
+            states.push(ConnectorOperationOwnerState {
+                owner,
+                inspected_bundles: vec![inspected],
+                probed_runtimes: Vec::new(),
+            });
+        }
+    }
+
+    fn lookup_inspected_bundle(&self, digest: McpBundleDigest) -> Option<InspectedBundle> {
+        let owner = Arc::downgrade(&self.0);
+        let states = connector_operation_states()
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        states
+            .iter()
+            .find(|entry| Weak::ptr_eq(&entry.owner, &owner))
+            .and_then(|entry| {
+                entry
+                    .inspected_bundles
+                    .iter()
+                    .find(|bundle| bundle.digest == digest)
+                    .cloned()
+            })
+    }
+
+    async fn run_mcp_test(
+        &self,
+        server: McpServerId,
+        cancel: CancellationToken,
+    ) -> Result<connectors::McpTestReport, AppError> {
+        if cancel.is_cancelled() {
+            return Err(app_error("connectors.cancelled"));
+        }
+        let (value, revision) = self.connector_settings_value()?;
+        let record = server_record(&value, &server)?.ok_or_else(|| app_error("app.not_found"))?;
+        let authorized = match record.transport() {
+            McpTransport::Stdio { .. } => {
+                self.connector_server_authorized(&server, ConnectorGrantScope::ProcessLaunch)?
+            }
+            McpTransport::StreamableHttp { .. } => {
+                if requires_non_loopback_approval(record.transport()) {
+                    self.connector_server_authorized(&server, ConnectorGrantScope::NonLoopbackHttp)?
+                } else {
+                    true
+                }
+            }
+            _ => false,
+        };
+        if !authorized {
+            return Err(app_error("connectors.permission_denied"));
+        }
+        let config = connect_config(self, &record, revision_number(&revision))?;
+        let client = McpClient::new().map_err(AppError::from)?;
+        let context = RequestContext::new(Instant::now() + CONNECTOR_OPERATION_TIMEOUT, cancel);
+        client.test(config, &context).await.map_err(AppError::from)
+    }
+
+    async fn run_runtime_probe(
+        &self,
+        kind: McpBundleRuntimeKind,
+        path: PathBuf,
+        cancel: CancellationToken,
+    ) -> Result<McpBundleRuntime, AppError> {
+        if cancel.is_cancelled() {
+            return Err(app_error("connectors.cancelled"));
+        }
+        let runtime = McpBundleRuntime::probe(kind, &path)
+            .await
+            .map_err(AppError::from)?;
+        self.remember_probed_runtime(runtime.clone());
+        Ok(runtime)
+    }
+
+    async fn run_bundle_inspect(
+        &self,
+        path: PathBuf,
+        cancel: CancellationToken,
+    ) -> Result<connectors::McpBundlePreview, AppError> {
+        if cancel.is_cancelled() {
+            return Err(app_error("connectors.cancelled"));
+        }
+        let bytes = read_bundle_archive_bytes(&path).await?;
+        let file_name = bundle_file_name(&path);
+        let environment = self.bundle_environment();
+        let context = RequestContext::new(Instant::now() + CONNECTOR_OPERATION_TIMEOUT, cancel);
+        let preview = McpBundle::inspect(&file_name, &bytes, &environment, &context)
+            .map_err(AppError::from)?;
+        self.remember_inspected_bundle(InspectedBundle {
+            path,
+            file_name,
+            digest: *preview.digest(),
+        });
+        Ok(preview)
+    }
+
+    async fn run_bundle_install(
+        &self,
+        plan: McpBundleDigest,
+        cancel: CancellationToken,
+    ) -> Result<ConnectorSettingsSnapshot, AppError> {
+        if cancel.is_cancelled() {
+            return Err(app_error("connectors.cancelled"));
+        }
+        let inspected = self.lookup_inspected_bundle(plan).ok_or_else(|| {
+            AppError::from(ConnectorError::new(
+                ConnectorErrorCode::McpBundleDigestChanged,
+            ))
+        })?;
+        let bytes = read_bundle_archive_bytes(&inspected.path).await?;
+        if McpBundleDigest::from_bytes(&bytes) != plan {
+            return Err(ConnectorError::new(ConnectorErrorCode::McpBundleDigestChanged).into());
+        }
+        let bundle_id = uuid::Uuid::new_v4();
+        let server_id = McpServerId::new();
+        let relative_directory = format!("{MCPB_DIRECTORY}/{bundle_id}");
+        let target_path = WorkspacePath::parse(&relative_directory)?;
+        let destination_path = self
+            .0
+            .data_directory
+            .join(MCPB_DIRECTORY)
+            .join(bundle_id.to_string());
+        let destination =
+            McpBundleDestination::new(bundle_id, &destination_path).map_err(AppError::from)?;
+        let environment = self.bundle_environment();
+        let context =
+            RequestContext::new(Instant::now() + CONNECTOR_OPERATION_TIMEOUT, cancel.clone());
+        let install_plan = McpBundle::plan_install(
+            &inspected.file_name,
+            &bytes,
+            &plan,
+            &destination,
+            &McpBundleValues::new(),
+            &environment,
+            &context,
+        )
+        .map_err(AppError::from)?;
+        let mut executable_entries = Vec::with_capacity(install_plan.executable_entries().len());
+        for entry in install_plan.executable_entries() {
+            executable_entries.push(WorkspacePath::parse(entry)?);
+        }
+        let data_root = WorkspaceRoot::open(&self.0.data_directory).await?;
+        let data_workspace = Workspace::new(data_root);
+        data_workspace
+            .create_directory(&WorkspacePath::parse(MCPB_DIRECTORY)?)
+            .await?;
+        let staged = data_workspace
+            .stage_executable_archive(
+                &bytes,
+                &target_path,
+                ArchiveLimits::default(),
+                &executable_entries,
+                &cancel,
+            )
+            .await?;
+        staged.publish(&cancel).await?;
+        let inspection = match data_workspace
+            .inspect_executable_archive(
+                &target_path,
+                ArchiveLimits::default(),
+                &executable_entries,
+                &cancel,
+            )
+            .await
+        {
+            Ok(inspection) => inspection,
+            Err(error) => {
+                cleanup_bundle_directory(&data_workspace, &target_path).await;
+                return Err(error.into());
+            }
+        };
+        let mut tree_entries = Vec::with_capacity(inspection.entries().len());
+        for entry in inspection.entries() {
+            match McpBundleTreeEntry::new(
+                entry.path().as_str(),
+                McpBundleDigest::from_sha256(*entry.sha256()),
+                entry.executable(),
+            ) {
+                Ok(tree_entry) => tree_entries.push(tree_entry),
+                Err(error) => {
+                    cleanup_bundle_directory(&data_workspace, &target_path).await;
+                    return Err(error.into());
+                }
+            }
+        }
+        let verified_tree = match McpBundleTreeDigest::from_entries(&tree_entries) {
+            Ok(digest) => digest,
+            Err(error) => {
+                cleanup_bundle_directory(&data_workspace, &target_path).await;
+                return Err(error.into());
+            }
+        };
+        if verified_tree != *install_plan.tree_digest() {
+            cleanup_bundle_directory(&data_workspace, &target_path).await;
+            return Err(ConnectorError::new(ConnectorErrorCode::McpBundleDigestChanged).into());
+        }
+        let bundle_record = match McpBundleRecord::new(&install_plan, server_id, relative_directory)
+            .and_then(|record| record.mark_available(inspection.identity().as_str()))
+        {
+            Ok(record) => record,
+            Err(error) => {
+                cleanup_bundle_directory(&data_workspace, &target_path).await;
+                return Err(error.into());
+            }
+        };
+        let transport = McpTransport::stdio(install_plan.command())
+            .with_args(install_plan.args().to_vec())
+            .with_env(install_plan.env().clone())
+            .with_cwd(install_plan.cwd().to_path_buf());
+        let draft = McpServerDraft::new(install_plan.display_name(), transport);
+        let server_record = McpServerRecord::new(server_id, draft, Some(bundle_id));
+        let (current, revision) = match self.connector_settings_value() {
+            Ok(pair) => pair,
+            Err(error) => {
+                cleanup_bundle_directory(&data_workspace, &target_path).await;
+                return Err(error);
+            }
+        };
+        let mut bundles = match bundles_from(&current) {
+            Ok(bundles) => bundles,
+            Err(error) => {
+                cleanup_bundle_directory(&data_workspace, &target_path).await;
+                return Err(error);
+            }
+        };
+        bundles.push(bundle_record);
+        let server_value = match serde_json::to_value(&server_record) {
+            Ok(value) => value,
+            Err(_) => {
+                cleanup_bundle_directory(&data_workspace, &target_path).await;
+                return Err(invalid_settings());
+            }
+        };
+        let bundles_value = match serde_json::to_value(&bundles) {
+            Ok(value) => value,
+            Err(_) => {
+                cleanup_bundle_directory(&data_workspace, &target_path).await;
+                return Err(invalid_settings());
+            }
+        };
+        let change = ConnectorSettingsChange::new(Value::Array(vec![
+            json!({"action": "upsert_mcp_server", "server": server_value}),
+            json!({"action": "replace_mcp_bundles", "bundles": bundles_value}),
+        ]));
+        match self.apply_connector_settings_inner(revision, change).await {
+            Ok(snapshot) => Ok(snapshot),
+            Err(error) => {
+                cleanup_bundle_directory(&data_workspace, &target_path).await;
+                Err(error)
+            }
+        }
+    }
+
+    async fn run_bundle_remove(
+        &self,
+        bundle: String,
+        cancel: CancellationToken,
+    ) -> Result<ConnectorSettingsSnapshot, AppError> {
+        if cancel.is_cancelled() {
+            return Err(app_error("connectors.cancelled"));
+        }
+        let (current, revision) = self.connector_settings_value()?;
+        let bundles = bundles_from(&current)?;
+        let removed = bundles
+            .iter()
+            .find(|entry| entry.bundle_id().to_string() == bundle)
+            .cloned()
+            .ok_or_else(|| app_error("app.not_found"))?;
+        let data_root = WorkspaceRoot::open(&self.0.data_directory).await?;
+        let data_workspace = Workspace::new(data_root);
+        let target_path = WorkspacePath::parse(removed.directory())?;
+        match data_workspace.prepare_deletion(&target_path, true).await {
+            Ok(target) => {
+                if let Err(error) = data_workspace.remove(target.confirmed_by_user()).await
+                    && !matches!(error, WorkspaceError::NotFound)
+                {
+                    return Err(error.into());
+                }
+            }
+            Err(WorkspaceError::NotFound) => {}
+            Err(error) => return Err(error.into()),
+        }
+        let remaining_bundles: Vec<McpBundleRecord> = bundles
+            .into_iter()
+            .filter(|entry| entry.bundle_id() != removed.bundle_id())
+            .collect();
+        let bundles_value =
+            serde_json::to_value(&remaining_bundles).map_err(|_| invalid_settings())?;
+        let change = ConnectorSettingsChange::new(Value::Array(vec![
+            json!({"action": "replace_mcp_bundles", "bundles": bundles_value}),
+            json!({
+                "action": "remove_mcp_server",
+                "server": removed.server_id().as_uuid().to_string(),
+            }),
+        ]));
+        self.apply_connector_settings_inner(revision, change).await
+    }
+
+    async fn run_a2a_card(
+        &self,
+        team: String,
+        cancel: CancellationToken,
+    ) -> Result<connectors::A2aCardSummary, AppError> {
+        if cancel.is_cancelled() {
+            return Err(app_error("connectors.cancelled"));
+        }
+        let (value, _) = self.connector_settings_value()?;
+        let record = record_for(&value, &team)?;
+        let endpoint = endpoint_for(self, &record)?;
+        let client = A2aClient::new().map_err(AppError::from)?;
+        let context = RequestContext::new(Instant::now() + CONNECTOR_OPERATION_TIMEOUT, cancel);
+        let connection = client
+            .connect(&endpoint, context)
+            .await
+            .map_err(AppError::from)?;
+        Ok(connection.card().clone())
     }
 
     pub fn connector_operation_result(
@@ -1599,4 +2070,49 @@ pub(crate) fn grant_now_ms() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|duration| u64::try_from(duration.as_millis()).unwrap_or(u64::MAX))
         .unwrap_or(0)
+}
+
+async fn read_bundle_archive_bytes(path: &Path) -> Result<Vec<u8>, AppError> {
+    let metadata = tokio::fs::metadata(path).await.map_err(|error| {
+        ConnectorError::new(ConnectorErrorCode::McpBundleStorageFailed).with_source(error)
+    })?;
+    if !metadata.is_file() {
+        return Err(ConnectorError::new(ConnectorErrorCode::McpBundleInvalidBundle).into());
+    }
+    if metadata.len() > MAX_BUNDLE_ARCHIVE_BYTES {
+        return Err(ConnectorError::too_large().into());
+    }
+    tokio::fs::read(path).await.map_err(|error| {
+        ConnectorError::new(ConnectorErrorCode::McpBundleStorageFailed)
+            .with_source(error)
+            .into()
+    })
+}
+
+fn bundle_file_name(path: &Path) -> String {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .filter(|name| !name.is_empty())
+        .unwrap_or("bundle.mcpb")
+        .to_owned()
+}
+
+async fn cleanup_bundle_directory(workspace: &Workspace, path: &WorkspacePath) {
+    match workspace.prepare_deletion(path, true).await {
+        Ok(target) => {
+            if let Err(error) = workspace.remove(target.confirmed_by_user()).await {
+                logging::warn!(
+                    error.code = %error.code(),
+                    "app.failed_to_remove_staged_bundle_directory_after_error"
+                );
+            }
+        }
+        Err(WorkspaceError::NotFound) => {}
+        Err(error) => {
+            logging::warn!(
+                error.code = %error.code(),
+                "app.failed_to_prepare_staged_bundle_cleanup"
+            );
+        }
+    }
 }

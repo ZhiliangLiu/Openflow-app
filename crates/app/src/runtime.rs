@@ -118,7 +118,7 @@ impl State {
         logging::warn!(
             error.code = %error.code(),
             error.id = %error.id(),
-            "application capability unavailable"
+            "app.capability_unavailable"
         );
         self.unavailable
             .retain(|existing| existing.code() != error.code());

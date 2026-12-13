@@ -598,7 +598,7 @@ pub(crate) async fn refresh_project_after_command(handle: &AppHandle, project_id
     {
         logging::warn!(
             error.code = %error.code(),
-            "semantic rescan after command failed"
+            "app.semantic_rescan_after_command_failed"
         );
     }
 }

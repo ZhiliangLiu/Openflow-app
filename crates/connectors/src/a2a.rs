@@ -512,7 +512,7 @@ impl A2aConnection {
             if let Some(outcome) = execute(spec, &sender).await
                 && sender.send(A2aEvent::Finished(outcome)).await.is_err()
             {
-                logging::debug!("a2a run receiver dropped before final event");
+                logging::debug!("connectors.a2a_run_receiver_dropped_before_final_event");
             }
         });
         Ok(A2aRun {
@@ -582,12 +582,12 @@ impl A2aClient {
             duration_ms = millis(started.elapsed()),
             status = "completed",
             operation = "card",
-            "a2a card fetched"
+            "connectors.a2a_card_fetched"
         );
         logging::info!(
             count = card.supported_interfaces.len(),
             binding = selected.binding.label(),
-            "a2a connection ready"
+            "connectors.a2a_connection_ready"
         );
         Ok(A2aConnection {
             http: self.http.clone(),
@@ -713,7 +713,7 @@ impl BoundedA2aTransport {
             error.code = %ConnectorErrorCode::TooLarge,
             event,
             bytes,
-            "a2a response limit exceeded"
+            "connectors.a2a_response_limit_exceeded"
         );
     }
 
@@ -875,7 +875,7 @@ fn mark_event_oversized(flag: &AtomicBool, event: usize, bytes: usize) {
         error.code = %ConnectorErrorCode::TooLarge,
         event,
         bytes,
-        "a2a event limit exceeded"
+        "connectors.a2a_event_limit_exceeded"
     );
 }
 
@@ -1440,7 +1440,7 @@ async fn wait<F: Future>(
 
 fn note_degradation(flag: &AtomicBool, code: ConnectorErrorCode) {
     if !flag.swap(true, Ordering::Relaxed) {
-        logging::warn!(error.code = %code, "a2a degraded");
+        logging::warn!(error.code = %code, "connectors.a2a_degraded");
     }
 }
 
@@ -1935,7 +1935,7 @@ async fn execute(spec: RunSpec, sender: &mpsc::Sender<A2aEvent>) -> Option<A2aOu
         binding = spec.binding.label(),
         status = "running",
         operation = "send",
-        "a2a run started"
+        "connectors.a2a_run_started"
     );
     if spec.streaming {
         let request = build_send_request(&spec);
@@ -1988,7 +1988,7 @@ async fn execute(spec: RunSpec, sender: &mpsc::Sender<A2aEvent>) -> Option<A2aOu
             duration_ms = millis(started.elapsed()),
             status = "running",
             operation = "stream",
-            "a2a stream opened"
+            "connectors.a2a_stream_opened"
         );
         loop {
             match wait(stream.next(), deadline, &cancel).await {
@@ -2067,7 +2067,7 @@ async fn execute(spec: RunSpec, sender: &mpsc::Sender<A2aEvent>) -> Option<A2aOu
                         duration_ms = millis(started.elapsed()),
                         status = "completed",
                         operation = "send",
-                        "a2a response received"
+                        "connectors.a2a_response_received"
                     );
                     match handle_event(event, &mut projection, sender).await {
                         Ok(Some(outcome)) => Some(outcome),
@@ -2288,7 +2288,7 @@ async fn finish_after_break(
         count = 1,
         status = status_label(outcome.status()),
         operation = "query",
-        "a2a task query finished"
+        "connectors.a2a_task_query_finished"
     );
     outcome
 }
@@ -2317,7 +2317,7 @@ async fn finish_cancelled(
                 logging::debug!(
                     binding = spec.binding.label(),
                     code = %error.code(),
-                    "a2a cancel task projection failed"
+                    "connectors.a2a_cancel_task_projection_failed"
                 );
             }
             true
@@ -2336,7 +2336,7 @@ async fn finish_cancelled(
         count = 1,
         status = status_label(outcome.status()),
         operation = "cancel",
-        "a2a task cancel finished"
+        "connectors.a2a_task_cancel_finished"
     );
     outcome
 }

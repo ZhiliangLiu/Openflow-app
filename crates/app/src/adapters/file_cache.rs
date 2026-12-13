@@ -57,7 +57,7 @@ impl WorkspaceFileCache {
             Ok(content) => content,
             Err(WorkspaceError::NotFound) => return None,
             Err(error) => {
-                logging::warn!(error.code = %error.code(), "file cache read failed");
+                logging::warn!(error.code = %error.code(), "app.file_cache_read_failed");
                 return None;
             }
         };
@@ -65,7 +65,7 @@ impl WorkspaceFileCache {
         let record: CacheRecord = match serde_json::from_slice(&bytes) {
             Ok(record) => record,
             Err(_) => {
-                logging::warn!("file cache record is invalid");
+                logging::warn!("app.file_cache_record_is_invalid");
                 return None;
             }
         };
@@ -80,12 +80,12 @@ impl WorkspaceFileCache {
             Ok(target) => target,
             Err(WorkspaceError::NotFound) => return,
             Err(error) => {
-                logging::warn!(error.code = %error.code(), "file cache delete failed");
+                logging::warn!(error.code = %error.code(), "app.file_cache_delete_failed");
                 return;
             }
         };
         if let Err(error) = self.workspace.remove(target.confirmed_by_user()).await {
-            logging::warn!(error.code = %error.code(), "file cache delete failed");
+            logging::warn!(error.code = %error.code(), "app.file_cache_delete_failed");
         }
     }
 }
@@ -107,11 +107,11 @@ impl FileCache for WorkspaceFileCache {
     fn put<'a>(&'a self, key: &'a FileCacheKey, file: CachedFile) -> PortFuture<'a, ()> {
         Box::pin(async move {
             let Some(path) = self.path(key) else {
-                logging::warn!("file cache key is invalid");
+                logging::warn!("app.file_cache_key_is_invalid");
                 return;
             };
             if let Err(error) = self.ensure_directory().await {
-                logging::warn!(error.code = %error.code(), "file cache directory failed");
+                logging::warn!(error.code = %error.code(), "app.file_cache_directory_failed");
                 return;
             }
             let record = CacheRecord {
@@ -123,7 +123,7 @@ impl FileCache for WorkspaceFileCache {
             let bytes = match serde_json::to_vec(&record) {
                 Ok(bytes) => bytes,
                 Err(_) => {
-                    logging::warn!("file cache record could not be encoded");
+                    logging::warn!("app.file_cache_record_could_not_be_encoded");
                     return;
                 }
             };
@@ -132,7 +132,7 @@ impl FileCache for WorkspaceFileCache {
                 .write(&path, &bytes, WriteMode::Overwrite { expected: None })
                 .await
             {
-                logging::warn!(error.code = %error.code(), "file cache write failed");
+                logging::warn!(error.code = %error.code(), "app.file_cache_write_failed");
             }
         })
     }

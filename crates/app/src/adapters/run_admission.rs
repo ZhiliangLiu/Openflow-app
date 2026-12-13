@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Weak};
+use std::time::Duration;
 
 use agent::{
     AgentCommand, AgentDependencies, AgentError, AgentEvent, AgentRuntime, Attachment,
@@ -25,7 +26,7 @@ use crate::adapters::memory_store::AppMemoryStore;
 use crate::adapters::model_stream::{AppModelResolver, AppModelStream};
 use crate::adapters::question_sink::AppQuestionSink;
 use crate::adapters::session_store::{AgentLifecycle, WorkspaceSessionStore};
-use crate::adapters::skill_catalog::AppSkillCatalog;
+use crate::adapters::skill_catalog::{AppSkillCatalog, agent_system_prompt};
 use crate::adapters::team_catalog::WorkspaceTeamCatalog;
 use crate::adapters::tool_provider::AppToolProvider;
 use crate::project_library::LegacyMigrationSource;
@@ -384,7 +385,7 @@ impl ToolProvider for GracefulConnectorToolProvider {
                 Err(error) => {
                     logging::debug!(
                         error.code = %error.code(),
-                        "connector tools skipped for agent run"
+                        "app.connector_tools_skipped_for_agent_run"
                     );
                     Ok(Vec::new())
                 }
@@ -622,7 +623,7 @@ impl AgentManager {
             .with_environment(HostEnvironment {
                 platform: std::env::consts::OS.to_owned(),
                 time_zone: "UTC".to_owned(),
-                system_prompt: None,
+                system_prompt: agent_system_prompt(handle),
             });
             if let Some(host) = build_execution_host(
                 Weak::clone(&weak),
@@ -763,7 +764,7 @@ impl AgentManager {
                 let run_id = run_id.clone();
                 runtime_handle.spawn(async move {
                     if let Err(error) = runtime.stop(&run_id).await {
-                        logging::debug!(error.code = error.code(), "agent run stop skipped");
+                        logging::debug!(error.code = error.code(), "app.agent_run_stop_skipped");
                     }
                 });
             }) as Arc<dyn Fn() + Send + Sync>
@@ -814,7 +815,7 @@ impl AgentManager {
             if let Err(error) = self.runtime.stop(&run_id).await {
                 logging::debug!(
                     error.code = error.code(),
-                    "pre-start agent run stop skipped"
+                    "app.pre_start_agent_run_stop_skipped"
                 );
             }
             self.runs.remove(&run_id);
@@ -897,7 +898,10 @@ impl AgentLifecycle for AgentManager {
             let run_ids = self.runs.runs_for_project(project_id);
             for run_id in run_ids {
                 if let Err(error) = self.runtime.stop(&run_id).await {
-                    logging::debug!(error.code = error.code(), "agent run stop on close skipped");
+                    logging::debug!(
+                        error.code = error.code(),
+                        "app.agent_run_stop_on_close_skipped"
+                    );
                 }
                 self.runs.remove(&run_id);
                 self.temporaries.remove_run(&run_id);
@@ -916,7 +920,7 @@ impl AgentLifecycle for AgentManager {
                 if let Err(error) = self.runtime.close_session(&session).await {
                     logging::debug!(
                         error.code = error.code(),
-                        "agent session close on project close skipped"
+                        "app.agent_session_close_on_project_close_skipped"
                     );
                 }
             }
@@ -925,12 +929,15 @@ impl AgentLifecycle for AgentManager {
 
     fn on_shutdown(&self) -> PortFuture<'_, ()> {
         Box::pin(async move {
+            if let Err(error) = self.runtime.stop_automations(Duration::from_secs(2)).await {
+                logging::debug!(error.code = error.code(), "app.automation_shutdown_skipped");
+            }
             let run_ids = self.runs.all_run_ids();
             for run_id in run_ids {
                 if let Err(error) = self.runtime.stop(&run_id).await {
                     logging::debug!(
                         error.code = error.code(),
-                        "agent run stop on shutdown skipped"
+                        "app.agent_run_stop_on_shutdown_skipped"
                     );
                 }
                 self.runs.remove(&run_id);
@@ -950,7 +957,7 @@ impl AgentLifecycle for AgentManager {
                 if let Err(error) = self.runtime.close_session(&session).await {
                     logging::debug!(
                         error.code = error.code(),
-                        "agent session close on shutdown skipped"
+                        "app.agent_session_close_on_shutdown_skipped"
                     );
                 }
             }

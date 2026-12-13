@@ -26,5 +26,5 @@ Users behind Fake-IP or a required proxy cannot fetch web pages; project cloning
 - [connectors module specification](../../docs/architecture/modules/connectors.md#page-reading)
 - [connectors work order](../../docs/migration/tasks/connectors.md#t6-web-search-and-page-reading)
 - [remediation CN-5](../../docs/migration/tasks/remediation.md#cn-5)
-- [app-connectors-boundary](../../issues/app-connectors-boundary.md)
+- [app-connectors-boundary](app-connectors-boundary.md)
 - `crates/connectors/src/web.rs`

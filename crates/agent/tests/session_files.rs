@@ -691,12 +691,12 @@ async fn damaged_session_files_are_listed_read_only_and_foreign_files_are_ignore
 
     let listed = runtime.list_sessions(&workspace).await.unwrap();
     let second_loads = counters.loads.load(Ordering::SeqCst);
-    assert_eq!(second_loads, first_loads + 1);
+    assert_eq!(second_loads, first_loads);
     assert_eq!(listed.len(), 11);
 
     sessions.set_revision(&workspace, "good-one.jsonl", 2);
     let listed = runtime.list_sessions(&workspace).await.unwrap();
-    assert_eq!(counters.loads.load(Ordering::SeqCst), second_loads + 2);
+    assert_eq!(counters.loads.load(Ordering::SeqCst), second_loads + 1);
     assert_eq!(listed.len(), 11);
 
     assert_eq!(sessions.bytes(&workspace, "truncated.jsonl"), truncated);

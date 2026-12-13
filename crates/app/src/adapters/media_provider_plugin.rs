@@ -282,7 +282,7 @@ pub(crate) async fn assemble_media_registry(
                 logging::warn!(
                     provider_id = %provider_id,
                     error.code = error.code(),
-                    "media plugin registration skipped"
+                    "app.media_plugin_registration_skipped"
                 );
             }
         }
@@ -324,7 +324,7 @@ pub(crate) async fn assemble_media_registry(
                     logging::warn!(
                         provider_id = %provider_id,
                         error.code = error.code(),
-                        "media template provider registration skipped"
+                        "app.media_template_provider_registration_skipped"
                     );
                 }
             }
@@ -351,7 +351,7 @@ pub(crate) async fn assemble_media_registry(
                 logging::debug!(
                     provider_id = %provider_id,
                     error.code = error.code(),
-                    "media builtin provider registration skipped"
+                    "app.media_builtin_provider_registration_skipped"
                 );
             }
         }

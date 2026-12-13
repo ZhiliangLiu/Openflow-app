@@ -1,13 +1,172 @@
+use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use serde_json::{Map, Value, json};
 
-use crate::contracts::{AgentError, ImageInput, ToolContent, ToolOutput};
+use crate::contracts::{
+    AgentError, Attachment, ImageInput, ImageReference, MAX_TEXT_ATTACHMENT_BYTES,
+    MAX_TEXT_ATTACHMENT_CHARS, ToolContent, ToolOutput, WorkspaceId,
+};
 use crate::runtime::{RuntimeInner, SessionState};
 use crate::session::now_iso;
 use crate::turn::TurnCall;
 
+const MAX_TOOL_DETAILS_TEXT_BYTES: usize = 16_384;
+const MAX_IMAGE_SEND_BYTES: u64 = 4 * 1024 * 1024;
+
+pub(crate) fn is_plain_text_mime(mime_type: &str) -> bool {
+    let base = mime_type.split(';').next().unwrap_or(mime_type).trim();
+    base.eq_ignore_ascii_case("text/plain")
+}
+
+pub(crate) fn is_image_mime(mime_type: &str) -> bool {
+    let base = mime_type.split(';').next().unwrap_or(mime_type).trim();
+    base.to_ascii_lowercase().starts_with("image/")
+}
+
+pub(crate) fn is_video_mime(mime_type: &str) -> bool {
+    let base = mime_type.split(';').next().unwrap_or(mime_type).trim();
+    base.to_ascii_lowercase().starts_with("video/")
+}
+
+pub(crate) fn decode_text_attachment(bytes: &[u8]) -> Result<String, AgentError> {
+    if bytes.is_empty() || bytes.len() > MAX_TEXT_ATTACHMENT_BYTES {
+        return Err(AgentError::AttachmentInvalid);
+    }
+    let text = std::str::from_utf8(bytes).map_err(|_| AgentError::AttachmentInvalid)?;
+    let stripped = text.strip_prefix('\u{feff}').unwrap_or(text);
+    if stripped.chars().count() > MAX_TEXT_ATTACHMENT_CHARS {
+        return Err(AgentError::AttachmentInvalid);
+    }
+    Ok(stripped.to_owned())
+}
+
 impl RuntimeInner {
+    pub(crate) async fn read_attachment_bytes(
+        &self,
+        workspace: &WorkspaceId,
+        path: &str,
+        mime_type: &str,
+        cancel: &types::CancellationToken,
+    ) -> Result<Vec<u8>, AgentError> {
+        if cancel.is_cancelled() {
+            return Err(AgentError::Cancelled);
+        }
+        if is_plain_text_mime(mime_type)
+            && let Some(host) = self.dependencies.execution_host()
+        {
+            let files = host
+                .files(workspace.clone(), cancel.clone())
+                .await
+                .map_err(|error| match error {
+                    AgentError::Cancelled | AgentError::AttachmentInvalid => error,
+                    _ => AgentError::AttachmentReadFailed,
+                })?;
+            return files
+                .read(PathBuf::from(path))
+                .await
+                .map_err(|error| match error {
+                    AgentError::Cancelled | AgentError::AttachmentInvalid => error,
+                    _ => AgentError::AttachmentReadFailed,
+                });
+        }
+        let reference = ImageReference {
+            id: format!("attachment:{path}"),
+            path: path.to_owned(),
+            source_path: path.to_owned(),
+            mime_type: mime_type.to_owned(),
+            bytes: 0,
+            note: None,
+        };
+        match self
+            .dependencies
+            .attachments
+            .read(workspace.clone(), reference, cancel.clone())
+            .await
+        {
+            Ok(bytes) => Ok(bytes),
+            Err(AgentError::Cancelled) => Err(AgentError::Cancelled),
+            Err(AgentError::AttachmentInvalid) => Err(AgentError::AttachmentInvalid),
+            Err(_) => {
+                let Some(host) = self.dependencies.execution_host() else {
+                    return Err(AgentError::AttachmentReadFailed);
+                };
+                let files = host
+                    .files(workspace.clone(), cancel.clone())
+                    .await
+                    .map_err(|error| match error {
+                        AgentError::Cancelled | AgentError::AttachmentInvalid => error,
+                        _ => AgentError::AttachmentReadFailed,
+                    })?;
+                files
+                    .read(PathBuf::from(path))
+                    .await
+                    .map_err(|error| match error {
+                        AgentError::Cancelled | AgentError::AttachmentInvalid => error,
+                        _ => AgentError::AttachmentReadFailed,
+                    })
+            }
+        }
+    }
+
+    pub(crate) async fn inline_text_attachments(
+        &self,
+        workspace: &WorkspaceId,
+        attachments: &[Attachment],
+        cancel: &types::CancellationToken,
+    ) -> Result<BTreeMap<String, String>, AgentError> {
+        let mut inlined = BTreeMap::new();
+        for attachment in attachments {
+            if !is_plain_text_mime(attachment.mime_type()) {
+                continue;
+            }
+            let bytes = self
+                .read_attachment_bytes(workspace, attachment.path(), attachment.mime_type(), cancel)
+                .await?;
+            let decoded = decode_text_attachment(&bytes)?;
+            inlined.insert(attachment.path().to_owned(), decoded);
+        }
+        Ok(inlined)
+    }
+
+    pub(crate) async fn publish_user_images(
+        &self,
+        workspace: &WorkspaceId,
+        attachments: &[Attachment],
+        cancel: &types::CancellationToken,
+    ) -> Result<Vec<(Attachment, ImageReference)>, AgentError> {
+        let mut references = Vec::new();
+        for (index, attachment) in attachments.iter().enumerate() {
+            if !is_image_mime(attachment.mime_type()) {
+                continue;
+            }
+            let bytes = self
+                .read_attachment_bytes(workspace, attachment.path(), attachment.mime_type(), cancel)
+                .await?;
+            let image_id = format!("user:{}:{index}", uuid::Uuid::new_v4());
+            let mut reference = self
+                .dependencies
+                .attachments
+                .publish(
+                    workspace.clone(),
+                    ImageInput {
+                        id: image_id,
+                        bytes,
+                        mime_type: attachment.mime_type().to_owned(),
+                        max_send_bytes: Some(MAX_IMAGE_SEND_BYTES),
+                    },
+                    cancel.clone(),
+                )
+                .await?;
+            if reference.source_path.is_empty() {
+                reference.source_path = attachment.path().to_owned();
+            }
+            references.push((attachment.clone(), reference));
+        }
+        Ok(references)
+    }
+
     pub(crate) async fn persist_tool_result(
         &self,
         state: &Arc<SessionState>,
@@ -18,6 +177,7 @@ impl RuntimeInner {
         cancel: &types::CancellationToken,
     ) -> Result<(), AgentError> {
         let mut content = Vec::new();
+        let mut published_images = Vec::new();
         for part in &output.content {
             match part {
                 ToolContent::Text(text) => {
@@ -33,11 +193,12 @@ impl RuntimeInner {
                                 id: format!("tool:{}:{}", call.id, content.len()),
                                 bytes: bytes.clone(),
                                 mime_type: mime_type.clone(),
-                                max_send_bytes: None,
+                                max_send_bytes: Some(MAX_IMAGE_SEND_BYTES),
                             },
                             cancel.clone(),
                         )
                         .await?;
+                    published_images.push(reference.clone());
                     content.push(json!({
                         "type": "text",
                         "text": format!("[图片附件：{}]", reference.source_path),
@@ -70,13 +231,16 @@ impl RuntimeInner {
                 message.insert("details".to_owned(), details);
             }
             document.append_message_map(message, &timestamp)?;
+            for reference in &published_images {
+                let data =
+                    serde_json::to_value(reference).map_err(|_| AgentError::SessionInvalid)?;
+                document.append_custom("openflowImageAttachment", data, &timestamp)?;
+            }
             Ok(())
         })
         .await
     }
 }
-
-const MAX_TOOL_DETAILS_TEXT_BYTES: usize = 16_384;
 
 fn merge_interrupted(details: Option<Value>, interrupted: bool) -> Option<Value> {
     if !interrupted {
@@ -137,6 +301,33 @@ mod tests {
             )
             .unwrap_or_default()
             .contains("project_model.broken_ref")
+        );
+    }
+
+    #[test]
+    fn text_attachment_decoder_strips_bom_and_enforces_limits() {
+        let with_bom = "\u{feff}hello world".to_owned();
+        assert_eq!(
+            decode_text_attachment(with_bom.as_bytes()).expect("bom decoded"),
+            "hello world"
+        );
+        assert_eq!(
+            decode_text_attachment(&[]),
+            Err(AgentError::AttachmentInvalid)
+        );
+        assert_eq!(
+            decode_text_attachment(&[0xff, 0xfe]),
+            Err(AgentError::AttachmentInvalid)
+        );
+        let too_many_chars = "a".repeat(MAX_TEXT_ATTACHMENT_CHARS + 1);
+        assert_eq!(
+            decode_text_attachment(too_many_chars.as_bytes()),
+            Err(AgentError::AttachmentInvalid)
+        );
+        let too_many_bytes = "中".repeat((MAX_TEXT_ATTACHMENT_BYTES / 3) + 2);
+        assert_eq!(
+            decode_text_attachment(too_many_bytes.as_bytes()),
+            Err(AgentError::AttachmentInvalid)
         );
     }
 }

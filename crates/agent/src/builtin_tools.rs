@@ -910,7 +910,7 @@ async fn run_child(
     logging::info!(
         parent_run_id = %parent_run_id,
         child_run_id = %child_run_id,
-        "agent subagent started"
+        "agent.subagent_started"
     );
     let run = ChildRun {
         inner: inner.clone(),
@@ -940,7 +940,7 @@ async fn run_child(
             let outcome = finalize_child(run, outcome).await;
             logging::debug!(
                 status = subagent_status_name(outcome.status),
-                "agent background subagent finished"
+                "agent.background_subagent_finished"
             );
         });
         return Ok(TaskOutcome {
@@ -978,7 +978,7 @@ async fn run_child(
                 let outcome = finalize_child(run, outcome).await;
                 logging::debug!(
                     status = subagent_status_name(outcome.status),
-                    "agent subagent finished while input was required"
+                    "agent.subagent_finished_while_input_was_required"
                 );
             });
             Ok(TaskOutcome {
@@ -1019,7 +1019,7 @@ async fn mark_child_failed(
     {
         logging::warn!(
             code = commit_error.code(),
-            "agent subagent failure not saved"
+            "agent.subagent_failure_not_saved"
         );
     }
     publish_subagent(parent_state, &failed, status, failed.result.clone(), None);
@@ -1058,7 +1058,7 @@ async fn finalize_child(run: ChildRun, outcome: RunOutcome) -> TaskOutcome {
         })
         .await
     {
-        logging::warn!(code = error.code(), "agent subagent result not saved");
+        logging::warn!(code = error.code(), "agent.subagent_result_not_saved");
     }
     publish_subagent(
         &run.parent_state,
@@ -1078,7 +1078,7 @@ async fn finalize_child(run: ChildRun, outcome: RunOutcome) -> TaskOutcome {
         child_run_id = %run.child_run_id,
         status = subagent_status_name(status),
         elapsed_ms,
-        "agent subagent finished"
+        "agent.subagent_finished"
     );
     TaskOutcome {
         name: run.result_name,
@@ -1191,7 +1191,7 @@ impl crate::contracts::Tool for ReportTool {
             )
             .await
             .map_err(|error| {
-                logging::warn!(code = error.code(), "agent report authorization denied");
+                logging::warn!(code = error.code(), "agent.report_authorization_denied");
                 ToolError::Failed(error.code().to_owned())
             })?;
             let Some(member) = peers
@@ -1241,8 +1241,8 @@ impl crate::contracts::Tool for ReportTool {
                 content: content.clone(),
             }));
             logging::info!(
-                run_id = %self.run_id,
-                "agent subagent report delivered"
+                agent_run_id = %self.run_id,
+                "agent.subagent_report_delivered"
             );
             Ok(ToolOutput::text("已上报"))
         })
@@ -1286,7 +1286,7 @@ impl crate::contracts::Tool for ListAgentsTool {
             )
             .await
             .map_err(|error| {
-                logging::warn!(code = error.code(), "agent team listing denied");
+                logging::warn!(code = error.code(), "agent.team_listing_denied");
                 ToolError::Failed(error.code().to_owned())
             })?;
             let members = peers
@@ -1404,7 +1404,7 @@ impl crate::contracts::Tool for AgentMessageTool {
             )
             .await
             .map_err(|error| {
-                logging::warn!(code = error.code(), "agent peer message denied");
+                logging::warn!(code = error.code(), "agent.peer_message_denied");
                 ToolError::Failed(error.code().to_owned())
             })?;
             let Some(sender) = peers
@@ -1562,7 +1562,7 @@ impl crate::contracts::Tool for WaitAgentTool {
     fn definition(&self) -> crate::contracts::ToolDefinition {
         crate::contracts::ToolDefinition::new(
             "wait_agent",
-            "等待同一主会话中的子 Agent 结束或超时。省略 targets 时等待全部直接子 Agent；返回每个目标的 file 与状态。",
+            "等待同一主会话中的子 Agent 结束或超时。省略 targets 时等待全部直接子 Agent；返回每个目标的 file、状态、结果摘要与用量。",
             json!({
                 "type": "object",
                 "properties": {
@@ -1576,7 +1576,7 @@ impl crate::contracts::Tool for WaitAgentTool {
                 "additionalProperties": false
             }),
         )
-        .with_guideline("wait_agent 只等待状态，不返回子 Agent 的完整结果；需要结果时读取子会话或等待其上报。")
+        .with_guideline("wait_agent 等待目标子 Agent 结束并返回状态、结果摘要与用量；需要完整上下文时再读取子会话或等待其上报。")
         .with_execution_mode(crate::contracts::ExecutionMode::Sequential)
         .with_access(crate::contracts::ToolAccess::ReadOnly)
     }
@@ -1630,6 +1630,7 @@ impl crate::contracts::Tool for WaitAgentTool {
                 context.cancel.clone(),
             )
             .await?;
+            let mut total_usage = providers::TokenUsage::default();
             let entries = selected
                 .iter()
                 .map(|peer| {
@@ -1638,10 +1639,19 @@ impl crate::contracts::Tool for WaitAgentTool {
                         .iter()
                         .find(|member| member.file == peer.file)
                         .unwrap_or(peer);
+                    let status = peer_status(&inner, &workspace, current);
+                    let (result, usage) = if status == "running" {
+                        (String::new(), providers::TokenUsage::default())
+                    } else {
+                        peer_outcome(&inner, &workspace, &self.state, current)
+                    };
+                    team::add_usage(&mut total_usage, usage.clone());
                     json!({
                         "file": current.file,
                         "name": current.name,
-                        "status": peer_status(&inner, &workspace, current),
+                        "status": status,
+                        "result": result,
+                        "usage": usage_to_value(&usage),
                     })
                 })
                 .collect::<Vec<_>>();
@@ -1649,8 +1659,14 @@ impl crate::contracts::Tool for WaitAgentTool {
                 .iter()
                 .any(|entry| entry["status"].as_str() == Some("running"));
             Ok(ToolOutput::text(
-                json!({"targets": entries, "timedOut": timed_out}).to_string(),
-            ))
+                json!({
+                    "targets": entries,
+                    "timedOut": timed_out,
+                    "usage": usage_to_value(&total_usage),
+                })
+                .to_string(),
+            )
+            .with_usage(total_usage))
         })
     }
 }
@@ -1890,6 +1906,56 @@ fn member_status(peer: &team::TeamPeer) -> String {
     }
 }
 
+fn session_usage(state: &SessionState) -> providers::TokenUsage {
+    let mut usage = providers::TokenUsage::default();
+    for entry in lock(&state.document).document.branch() {
+        if let Some(parsed) = entry
+            .message()
+            .and_then(|message| message.get("usage"))
+            .and_then(usage_from_value)
+        {
+            team::add_usage(&mut usage, parsed);
+        }
+    }
+    usage
+}
+
+fn peer_outcome(
+    inner: &Arc<RuntimeInner>,
+    workspace: &WorkspaceId,
+    parent_state: &SessionState,
+    peer: &team::TeamPeer,
+) -> (String, providers::TokenUsage) {
+    let (mut result, usage) = match peer_state(inner, workspace, peer) {
+        Some(state) => {
+            let usage = session_usage(&state);
+            let snapshot = build_snapshot(&state);
+            let answer = snapshot
+                .messages
+                .iter()
+                .rev()
+                .find(|message| message.role == SessionMessageRole::Assistant)
+                .map(|message| message.content.clone())
+                .unwrap_or_default();
+            (answer, usage)
+        }
+        None => (String::new(), providers::TokenUsage::default()),
+    };
+    if result.trim().is_empty() {
+        let parent_snapshot = build_snapshot(parent_state);
+        if let Some(recorded) = parent_snapshot
+            .sub_agents
+            .iter()
+            .rev()
+            .find(|agent| agent.file == peer.file)
+            .and_then(|agent| agent.result.clone())
+        {
+            result = recorded;
+        }
+    }
+    (limit_result(result), usage)
+}
+
 async fn mark_stopped(
     inner: &Arc<RuntimeInner>,
     workspace: &WorkspaceId,
@@ -1909,7 +1975,7 @@ async fn mark_stopped(
     {
         Ok(handle) => handle,
         Err(error) => {
-            logging::warn!(code = error.code(), "agent stop not recorded");
+            logging::warn!(code = error.code(), "agent.stop_not_recorded");
             return;
         }
     };
@@ -1935,7 +2001,7 @@ async fn mark_stopped(
         })
         .await
     {
-        logging::warn!(code = error.code(), "agent stop not recorded");
+        logging::warn!(code = error.code(), "agent.stop_not_recorded");
         return;
     }
     publish_subagent(

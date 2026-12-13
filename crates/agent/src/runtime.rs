@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
@@ -37,7 +37,6 @@ use crate::session::{
     SessionDocument, SessionEntry, SubAgentRecord, new_session_document, now_iso,
 };
 
-const EVENT_CAPACITY: usize = 256;
 const MAX_TURNS_PER_RUN: usize = 64;
 const MAX_REPEATED_TOOL_FAILURES: u8 = 3;
 const MAX_COMPACTION_TRANSCRIPT_CHARS: usize = 120_000;
@@ -238,8 +237,9 @@ impl SessionState {
         handle: SessionHandle,
         document: SessionDocument,
         revision: crate::contracts::SessionRevision,
+        event_capacity: usize,
     ) -> Self {
-        let (events, _) = broadcast::channel(EVENT_CAPACITY);
+        let (events, _) = broadcast::channel(event_capacity.max(1));
         Self {
             handle,
             document: Mutex::new(LoadedSession { document, revision }),
@@ -275,7 +275,7 @@ impl SessionState {
         let sequence = self.sequence.fetch_add(1, Ordering::SeqCst) + 1;
         match self.events.send(SessionDelivery::Event { sequence, event }) {
             Ok(_) => {}
-            Err(_) => logging::trace!("no agent session subscribers"),
+            Err(_) => logging::trace!("agent.no_agent_session_subscribers"),
         }
     }
 
@@ -447,7 +447,7 @@ impl RunControl {
             observer.run_finished(&self.id, &outcome);
         }
         if self.outcome_tx.send(Some(outcome)).is_err() {
-            logging::trace!("no agent run completion observer");
+            logging::trace!("agent.no_agent_run_completion_observer");
         }
     }
 
@@ -514,6 +514,7 @@ struct PreparedRun {
     control: Arc<RunControl>,
     internal: InternalRun,
     message: UserMessage,
+    text_attachments: BTreeMap<String, String>,
     options: RunOptions,
     kind: RunKind,
     frozen: Option<FrozenProjectContext>,
@@ -573,7 +574,7 @@ impl TurnState {
         {
             logging::warn!(
                 error.code = error.code(),
-                "agent project turn finalization failed"
+                "agent.project_turn_finalization_failed"
             );
         }
         self.last_finished = Some(message_id);
@@ -794,9 +795,9 @@ impl AgentRuntime {
             session_id = %session.session_id(),
             elapsed_ms = started.elapsed().as_millis() as u64,
             released_runs = released,
-            "agent session closed"
+            "agent.session_closed"
         );
-        logging::debug!(released_runs = released, "agent session state released");
+        logging::debug!(released_runs = released, "agent.session_state_released");
         Ok(())
     }
 
@@ -836,23 +837,13 @@ impl AgentRuntime {
     pub async fn send(
         &self,
         session: &SessionHandle,
-        message: UserMessage,
+        mut message: UserMessage,
         options: RunOptions,
     ) -> Result<SendOutcome, AgentError> {
         let state = self.session_state(session)?;
         message.validate()?;
+        crate::mentions::validate_mentions(&message.content, &message.mentions)?;
         let cancel = types::CancellationToken::new();
-        let frozen = if message.content.trim().is_empty()
-            && message.attachments.is_empty()
-            && message.mentions.is_empty()
-            && message.automation.is_none()
-        {
-            None
-        } else {
-            self.inner
-                .freeze_project_context(&state, &message, &cancel)
-                .await?
-        };
         if let Some(active_run) = state.active_run_id() {
             let Some(delivery) = options.delivery else {
                 return Err(AgentError::RunActive);
@@ -860,6 +851,13 @@ impl AgentRuntime {
             if !message.attachments.is_empty() || !message.mentions.is_empty() {
                 return Err(AgentError::InvalidCommand("queued_message".to_owned()));
             }
+            let frozen = if message.content.trim().is_empty() && message.automation.is_none() {
+                None
+            } else {
+                self.inner
+                    .freeze_project_context(&state, &message, &cancel)
+                    .await?
+            };
             let message_id = uuid::Uuid::new_v4().to_string();
             let mut queue = state
                 .queue
@@ -909,14 +907,47 @@ impl AgentRuntime {
             .selection
             .clone()
             .ok_or(AgentError::ModelUnavailable)?;
-        selection.validate()?;
+        self.inner.validate_selection(&selection, &cancel).await?;
+        message.mentions = crate::mentions::prepare_mentions(
+            session.workspace(),
+            &message.content,
+            &message.mentions,
+            self.inner.dependencies.attachments.as_ref(),
+            self.inner.dependencies.execution_host(),
+            &cancel,
+        )
+        .await?;
+        let text_attachments = self
+            .inner
+            .inline_text_attachments(session.workspace(), &message.attachments, &cancel)
+            .await?;
+        let frozen = if message.content.trim().is_empty()
+            && message.attachments.is_empty()
+            && message.mentions.is_empty()
+            && message.automation.is_none()
+        {
+            None
+        } else {
+            self.inner
+                .freeze_project_context(&state, &message, &cancel)
+                .await?
+        };
         let internal = InternalRun {
             run_id: types::RunId::new(),
             workspace: session.workspace().clone(),
             session: session.clone(),
             source: RunSource::User,
         };
-        self.prepare(state, internal, message, options, RunKind::Chat, frozen)
+        self.inner
+            .prepare_with_text_attachments(
+                state,
+                internal,
+                message,
+                text_attachments,
+                options,
+                RunKind::Chat,
+                frozen,
+            )
             .map(SendOutcome::Prepared)
     }
 
@@ -1134,8 +1165,9 @@ impl AgentRuntime {
                     .selection
                     .clone()
                     .ok_or(AgentError::ModelUnavailable)?;
-                selection.validate()?;
-                let (content, attachments, mentions, stored) = {
+                let cancel = types::CancellationToken::new();
+                self.inner.validate_selection(&selection, &cancel).await?;
+                let (content, attachments, text_attachments, mentions, stored) = {
                     let document = state
                         .document
                         .lock()
@@ -1165,6 +1197,10 @@ impl AgentRuntime {
                             .unwrap_or_default(),
                         metadata
                             .as_ref()
+                            .map(|metadata| metadata.text_attachments.clone())
+                            .unwrap_or_default(),
+                        metadata
+                            .as_ref()
                             .map(|metadata| metadata.mentions.clone())
                             .unwrap_or_default(),
                         stored,
@@ -1179,7 +1215,6 @@ impl AgentRuntime {
                 let frozen = match stored {
                     Some(frozen) => Some(frozen),
                     None => {
-                        let cancel = types::CancellationToken::new();
                         self.inner
                             .freeze_project_context(&state, &message, &cancel)
                             .await?
@@ -1191,17 +1226,19 @@ impl AgentRuntime {
                     session: session.clone(),
                     source: RunSource::User,
                 };
-                self.prepare(
-                    state,
-                    internal,
-                    message,
-                    options,
-                    RunKind::Resend {
-                        original_id: message_id,
-                    },
-                    frozen,
-                )
-                .map(CommandOutcome::Prepared)
+                self.inner
+                    .prepare_with_text_attachments(
+                        state,
+                        internal,
+                        message,
+                        text_attachments,
+                        options,
+                        RunKind::Resend {
+                            original_id: message_id,
+                        },
+                        frozen,
+                    )
+                    .map(CommandOutcome::Prepared)
             }
             AgentCommand::DeleteMessages {
                 entry_ids,
@@ -1237,7 +1274,8 @@ impl AgentRuntime {
                     .selection
                     .clone()
                     .ok_or(AgentError::ModelUnavailable)?;
-                selection.validate()?;
+                let cancel = types::CancellationToken::new();
+                self.inner.validate_selection(&selection, &cancel).await?;
                 let internal = InternalRun {
                     run_id: types::RunId::new(),
                     workspace: session.workspace().clone(),
@@ -1304,7 +1342,8 @@ impl AgentRuntime {
                     .selection
                     .clone()
                     .ok_or(AgentError::ModelUnavailable)?;
-                selection.validate()?;
+                let cancel = types::CancellationToken::new();
+                self.inner.validate_selection(&selection, &cancel).await?;
                 let (content, goal_id) = {
                     let document = state
                         .document
@@ -1506,14 +1545,14 @@ impl RuntimeInner {
                         logging::warn!(
                             file = %file,
                             error.code = AgentError::SessionInvalid.code(),
-                            "foreign agent session refused"
+                            "agent.foreign_agent_session_refused"
                         );
                         return Err(AgentError::SessionInvalid);
                     }
                     logging::warn!(
                         file = %file,
                         error.code = error.code(),
-                        "agent session opened read only"
+                        "agent.session_opened_read_only"
                     );
                     confirmed.document()
                 }
@@ -1531,7 +1570,12 @@ impl RuntimeInner {
             }
         };
         let handle = SessionHandle::new(workspace, file.clone(), session_id);
-        let state = Arc::new(SessionState::new(handle.clone(), document, revision));
+        let state = Arc::new(SessionState::new(
+            handle.clone(),
+            document,
+            revision,
+            self.dependencies.event_capacity(),
+        ));
         let key = SessionKey::new(&handle);
         {
             let mut sessions = self
@@ -1556,7 +1600,7 @@ impl RuntimeInner {
             session_id = %handle.session_id(),
             file = %handle.file(),
             elapsed_ms = started.elapsed().as_millis() as u64,
-            "agent session opened"
+            "agent.session_opened"
         );
         Ok(handle)
     }
@@ -1571,11 +1615,63 @@ impl RuntimeInner {
             .cloned()
     }
 
+    pub(crate) async fn validate_selection(
+        &self,
+        selection: &ModelSelection,
+        cancel: &types::CancellationToken,
+    ) -> Result<(), AgentError> {
+        selection.validate()?;
+        let request = crate::contracts::ModelResolveRequest {
+            provider_id: selection.provider_id.clone(),
+            model_id: selection.model_id.clone(),
+            thinking_level: reasoning_level(selection.thinking_level),
+            protocol: Some(selection.protocol),
+        };
+        match self
+            .dependencies
+            .model_resolver
+            .resolve(request, cancel.clone())
+            .await
+        {
+            Ok(_) => Ok(()),
+            Err(AgentError::UnsupportedReasoningEffort) => {
+                Err(AgentError::UnsupportedReasoningEffort)
+            }
+            Err(AgentError::Cancelled) => Err(AgentError::Cancelled),
+            Err(_) => Ok(()),
+        }
+    }
+
     pub(crate) fn prepare(
         self: &Arc<Self>,
         state: Arc<SessionState>,
         internal: InternalRun,
         message: UserMessage,
+        options: RunOptions,
+        kind: RunKind,
+        frozen: Option<FrozenProjectContext>,
+    ) -> Result<RunHandle, AgentError> {
+        self.prepare_with_text_attachments(
+            state,
+            internal,
+            message,
+            BTreeMap::new(),
+            options,
+            kind,
+            frozen,
+        )
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "run preparation carries explicit message metadata"
+    )]
+    pub(crate) fn prepare_with_text_attachments(
+        self: &Arc<Self>,
+        state: Arc<SessionState>,
+        internal: InternalRun,
+        message: UserMessage,
+        text_attachments: BTreeMap<String, String>,
         options: RunOptions,
         kind: RunKind,
         frozen: Option<FrozenProjectContext>,
@@ -1632,6 +1728,7 @@ impl RuntimeInner {
             control: control.clone(),
             internal,
             message,
+            text_attachments,
             options,
             kind,
             frozen,
@@ -1812,6 +1909,8 @@ pub(crate) struct UserMetadata {
     pub(crate) content: Option<String>,
     #[serde(default)]
     pub(crate) attachments: Vec<Attachment>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) text_attachments: BTreeMap<String, String>,
     #[serde(default)]
     pub(crate) mentions: Vec<crate::contracts::AgentMention>,
     delivery: Option<DeliveryMode>,
@@ -1823,35 +1922,35 @@ impl RuntimeInner {
     async fn execute_run(self: Arc<Self>, prepared: PreparedRun) -> RunOutcome {
         let run_id = prepared.internal.run_id.clone();
         let session_id = prepared.state.handle.session_id().clone();
-        logging::info!(run_id = %run_id, session_id = %session_id, "agent run started");
+        logging::info!(agent_run_id = %run_id, session_id = %session_id, "agent.run_started");
         let result = self.clone().execute_run_inner(prepared).await;
         match &result {
             RunOutcome::Completed => {
-                logging::info!(run_id = %run_id, session_id = %session_id, "agent run completed")
+                logging::info!(agent_run_id = %run_id, session_id = %session_id, "agent.run_completed")
             }
             RunOutcome::Cancelled => {
-                logging::info!(run_id = %run_id, session_id = %session_id, "agent run cancelled")
+                logging::info!(agent_run_id = %run_id, session_id = %session_id, "agent.run_cancelled")
             }
             RunOutcome::Failed(error) => logging::error!(
-                run_id = %run_id,
+                agent_run_id = %run_id,
                 session_id = %session_id,
                 error.code = error.code(),
-                "agent run failed"
+                "agent.run_failed"
             ),
             RunOutcome::Limited(error) => logging::warn!(
-                run_id = %run_id,
+                agent_run_id = %run_id,
                 session_id = %session_id,
                 error.code = error.code(),
-                "agent run limited"
+                "agent.run_limited"
             ),
             RunOutcome::Interrupted => {
-                logging::warn!(run_id = %run_id, session_id = %session_id, "agent run interrupted")
+                logging::warn!(agent_run_id = %run_id, session_id = %session_id, "agent.run_interrupted")
             }
             RunOutcome::ResultUnknown(error) => logging::error!(
-                run_id = %run_id,
+                agent_run_id = %run_id,
                 session_id = %session_id,
                 error.code = error.code(),
-                "agent run result unknown"
+                "agent.run_result_unknown"
             ),
         }
         crate::codex_tools::kill_sessions_for_run(&self.command_sessions, &run_id).await;
@@ -1877,6 +1976,7 @@ impl RuntimeInner {
             control,
             internal,
             message,
+            text_attachments,
             options,
             kind,
             frozen,
@@ -1885,12 +1985,9 @@ impl RuntimeInner {
         let Some(selection) = options.selection.clone() else {
             return RunOutcome::Failed(AgentError::ModelUnavailable);
         };
-        if let Err(error) = selection.validate() {
-            return RunOutcome::Failed(error);
-        }
+        let cancel = control.cancel.clone();
         let scope = Self::run_scope(&state, &internal.source);
         let reasoning = reasoning_level(selection.thinking_level);
-        let cancel = control.cancel.clone();
         let timestamp = now_iso(self.dependencies.clock.as_ref());
         if matches!(kind, RunKind::Compact { .. }) {
             let RunKind::Compact { instructions } = kind else {
@@ -1994,10 +2091,12 @@ impl RuntimeInner {
                 .append_user(
                     &state,
                     message.clone(),
+                    text_attachments,
                     RunKind::delivery(&kind),
                     message.automation.clone(),
                     frozen,
                     None,
+                    &cancel,
                 )
                 .await
             {
@@ -2061,7 +2160,7 @@ impl RuntimeInner {
                 })
                 .await
             {
-                logging::warn!(error.code = error.code(), "goal finish commit failed");
+                logging::warn!(error.code = error.code(), "agent.goal_finish_commit_failed");
             }
             state.publish(AgentEvent::Goal(modes::read_goal(
                 &state
@@ -2095,7 +2194,7 @@ impl RuntimeInner {
         let mut repeated_failures: u8 = 0;
         loop {
             if turn_index >= MAX_TURNS_PER_RUN {
-                logging::warn!(turns = turn_index, "agent run reached maximum turn limit");
+                logging::warn!(turns = turn_index, "agent.run_reached_maximum_turn_limit");
                 return RunOutcome::Limited(AgentError::RunFailed);
             }
             if cancel.is_cancelled() {
@@ -2183,7 +2282,7 @@ impl RuntimeInner {
                             if repeated_failures >= MAX_REPEATED_TOOL_FAILURES {
                                 logging::warn!(
                                     repeated_failures,
-                                    "agent loop guard stopped repeated failing tool calls"
+                                    "agent.loop_guard_stopped_repeated_failing_tool_calls"
                                 );
                                 return RunOutcome::Limited(AgentError::RunFailed);
                             }
@@ -2250,7 +2349,7 @@ impl RuntimeInner {
                         return RunOutcome::Failed(AgentError::RunFailed);
                     }
                     providers::FinishReason::Other(reason) => {
-                        logging::warn!(reason = %reason, "agent finish reason unknown");
+                        logging::warn!(reason = %reason, "agent.finish_reason_unknown");
                         return RunOutcome::Failed(AgentError::RunFailed);
                     }
                     providers::FinishReason::Stop | providers::FinishReason::ToolCalls => {}
@@ -2303,24 +2402,60 @@ impl RuntimeInner {
         }
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "user message persistence carries explicit metadata and cancellation"
+    )]
     async fn append_user(
         &self,
         state: &Arc<SessionState>,
         message: UserMessage,
+        text_attachments: BTreeMap<String, String>,
         delivery: Option<DeliveryMode>,
         automation: Option<crate::contracts::AutomationSource>,
         frozen: Option<FrozenProjectContext>,
         queue_id: Option<String>,
+        cancel: &types::CancellationToken,
     ) -> Result<(String, UserMessageView), AgentError> {
         let timestamp = now_iso(self.dependencies.clock.as_ref());
         let content = message.content.clone();
         let attachments = message.attachments.clone();
         let mentions = message.mentions.clone();
         let session_id = state.handle.session_id().as_str().to_owned();
+        let published_images = self
+            .publish_user_images(state.handle.workspace(), &attachments, cancel)
+            .await?;
+        let message_content = if published_images.is_empty() {
+            Value::String(content.clone())
+        } else {
+            let mut parts = Vec::new();
+            if !content.is_empty() {
+                parts.push(serde_json::json!({
+                    "type": "text",
+                    "text": content,
+                }));
+            }
+            for (attachment, reference) in &published_images {
+                let label = if attachment.name.trim().is_empty() {
+                    attachment.path.clone()
+                } else {
+                    attachment.name.clone()
+                };
+                let reference_value =
+                    serde_json::to_value(reference).map_err(|_| AgentError::SessionInvalid)?;
+                parts.push(serde_json::json!({
+                    "type": "text",
+                    "text": format!("[图片附件：{label}]"),
+                    "openflowImage": reference_value,
+                }));
+            }
+            Value::Array(parts)
+        };
         let metadata = UserMetadata {
             message_id: String::new(),
             content: Some(content.clone()),
             attachments: attachments.clone(),
+            text_attachments,
             mentions: mentions.clone(),
             delivery,
             automation: automation.clone(),
@@ -2339,16 +2474,28 @@ impl RuntimeInner {
                     document.append_session_info(&name, &timestamp)?;
                 }
                 let entry_id =
-                    document.append_message("user", Value::String(content.clone()), &timestamp)?;
+                    document.append_message("user", message_content.clone(), &timestamp)?;
                 let metadata = UserMetadata {
                     message_id: entry_id.clone(),
-                    ..metadata
+                    ..metadata.clone()
                 };
                 document.append_custom(
                     "openflowUserMessage",
                     serde_json::to_value(&metadata).map_err(|_| AgentError::SessionInvalid)?,
                     &timestamp,
                 )?;
+                for (_, reference) in &published_images {
+                    let reference_value =
+                        serde_json::to_value(reference).map_err(|_| AgentError::SessionInvalid)?;
+                    document.append_custom(
+                        "openflowImageAttachment",
+                        serde_json::json!({
+                            "messageId": entry_id,
+                            "image": reference_value,
+                        }),
+                        &timestamp,
+                    )?;
+                }
                 if let Some(frozen) = &frozen {
                     crate::context::append_project_context(
                         document,
@@ -2413,7 +2560,7 @@ impl RuntimeInner {
         {
             Ok(frozen) => frozen,
             Err(error) => {
-                logging::warn!(error.code = error.code(), "agent goal context unavailable");
+                logging::warn!(error.code = error.code(), "agent.goal_context_unavailable");
                 None
             }
         };
@@ -2433,7 +2580,7 @@ impl RuntimeInner {
             if let Err(error) = committed {
                 logging::warn!(
                     error.code = error.code(),
-                    "agent goal context was not persisted"
+                    "agent.goal_context_was_not_persisted"
                 );
             }
         }
@@ -2675,7 +2822,7 @@ impl RuntimeInner {
             Err(ToolError::Cancelled) => ToolExecution::Cancelled,
             Err(ToolError::ResultUnknown(message)) => ToolExecution::Unknown(message),
             Err(error) => {
-                logging::debug!(tool = %call.name, "agent tool failed");
+                logging::debug!(tool = %call.name, "agent.tool_failed");
                 ToolExecution::Output(ToolOutput::failure(error.to_string()))
             }
         }
@@ -2710,7 +2857,7 @@ impl RuntimeInner {
                 {
                     logging::warn!(
                         error.code = error.code(),
-                        "cancelled tool result was not persisted"
+                        "agent.cancelled_tool_result_was_not_persisted"
                     );
                 }
                 self.publish_tool_result(state, call, &output, true, true);
@@ -2724,7 +2871,7 @@ impl RuntimeInner {
                 {
                     logging::warn!(
                         error.code = error.code(),
-                        "unknown tool result was not persisted"
+                        "agent.unknown_tool_result_was_not_persisted"
                     );
                 }
                 self.publish_tool_result(state, call, &output, true, false);
@@ -2830,14 +2977,17 @@ impl RuntimeInner {
         while let Some(item) = items.next() {
             logical.finish_active(self, state, run_id).await;
             let message = UserMessage::new(item.content.clone());
+            let cancel = types::CancellationToken::new();
             match self
                 .append_user(
                     state,
                     message,
+                    BTreeMap::new(),
                     Some(mode),
                     None,
                     item.frozen.clone(),
                     Some(item.id.clone()),
+                    &cancel,
                 )
                 .await
             {
@@ -3325,7 +3475,7 @@ impl RuntimeInner {
                 if cancel.is_cancelled() {
                     return Err(AgentError::Cancelled);
                 }
-                logging::warn!(error.code = error.code(), "agent compaction failed");
+                logging::warn!(error.code = error.code(), "agent.compaction_failed");
                 return Ok(false);
             }
         };
@@ -3350,7 +3500,7 @@ impl RuntimeInner {
                     if cancel.is_cancelled() {
                         return Err(AgentError::Cancelled);
                     }
-                    logging::warn!(error.code = error.code(), "agent compaction failed");
+                    logging::warn!(error.code = error.code(), "agent.compaction_failed");
                     return Ok(false);
                 }
             }
@@ -3502,20 +3652,29 @@ pub(crate) fn build_snapshot(state: &SessionState) -> SessionSnapshot {
         .document
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let document = &loaded.document;
-    let mut messages = project_messages(document);
-    if let Some(streaming) = state
+    let streaming = state
         .streaming
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .as_ref()
-    {
-        messages.push(partial_message(streaming));
-    }
-    let (running, run_id, scheduled, context_window) = state
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let queue = state
+        .queue
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let active = state
         .active
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let terminal = state
+        .terminal
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let sequence = state.current_sequence();
+    let document = &loaded.document;
+    let mut messages = project_messages(document);
+    if let Some(streaming_message) = streaming.as_ref() {
+        messages.push(partial_message(streaming_message));
+    }
+    let (running, run_id, scheduled, context_window) = active
         .as_ref()
         .map(|active| {
             (
@@ -3545,7 +3704,7 @@ pub(crate) fn build_snapshot(state: &SessionState) -> SessionSnapshot {
         None
     };
     SessionSnapshot {
-        sequence: state.current_sequence(),
+        sequence,
         file: state.handle.file().clone(),
         session_id: state.handle.session_id().clone(),
         name: summary_name(document),
@@ -3560,11 +3719,7 @@ pub(crate) fn build_snapshot(state: &SessionState) -> SessionSnapshot {
         running,
         scheduled,
         run_id,
-        queue: state
-            .queue
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .view(),
+        queue: queue.view(),
         stats: compute_stats(document),
         context_usage: compute_context(document, context_window),
         checklist: document
@@ -3575,11 +3730,7 @@ pub(crate) fn build_snapshot(state: &SessionState) -> SessionSnapshot {
             .and_then(|entry| entry.data())
             .and_then(|data| serde_json::from_value(data.clone()).ok()),
         readonly: document.readonly(),
-        terminal: state
-            .terminal
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone(),
+        terminal: terminal.clone(),
     }
 }
 
@@ -4239,6 +4390,7 @@ mod run_control_tests {
             handle,
             document,
             SessionRevision::from_host("revision-1"),
+            crate::contracts::DEFAULT_EVENT_CAPACITY,
         ));
         let old_id = types::RunId::new();
         let new_id = types::RunId::new();

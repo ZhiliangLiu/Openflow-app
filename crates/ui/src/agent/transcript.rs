@@ -865,6 +865,10 @@ impl TranscriptModel {
                 content,
                 done,
             } => self.apply_thinking(block_id, delta, content, done, cx),
+            AgentEvent::Tool { block_id, call } => {
+                self.apply_tool(block_id, call, cx);
+                return;
+            }
             _ => return,
         }
         self.schedule_flush(cx);
@@ -1157,6 +1161,32 @@ impl TranscriptModel {
         self.scroller.update(cx, |scroller, cx| {
             scroller.remeasure_items(index..index + 1, cx);
         });
+    }
+
+    fn apply_tool(&mut self, block_id: String, call: app::ToolCallView, cx: &mut Context<Self>) {
+        for (index, row) in self.rows.iter_mut().enumerate().rev() {
+            if let TranscriptRow::ToolCall { tool, .. } = row
+                && tool.id == call.id
+            {
+                *tool = call;
+                self.counters.transcript_row_remeasured();
+                self.scroller.update(cx, |scroller, cx| {
+                    scroller.remeasure_items(index..index + 1, cx);
+                });
+                cx.notify();
+                return;
+            }
+        }
+        let entry_id = SharedString::from(format!("{LIVE_ENTRY_ID}-tool-{block_id}-{}", call.id));
+        self.note_new_row(cx);
+        self.rows.push(TranscriptRow::ToolCall {
+            entry_id,
+            tool: call,
+        });
+        self.scroller.update(cx, |scroller, cx| {
+            scroller.append(1, cx);
+        });
+        cx.notify();
     }
 
     fn note_new_row(&mut self, cx: &Context<Self>) {

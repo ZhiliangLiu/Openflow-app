@@ -98,6 +98,24 @@ models.media.cost_reminder:
 models.media.legacy_title:
   en: 'Legacy .ts providers'
   zh-CN: '旧版 .ts 供应商'
+models.media.legacy_guidance:
+  en: 'Legacy .ts providers are no longer executed. Replace each provider using a built-in provider, a provider template, or a Wasm plugin, then delete the old file once verified.'
+  zh-CN: '旧版 .ts 供应商已不再执行。请改用内置供应商、供应商模板或 Wasm 插件替代每个供应商，并在确认无误后删除旧文件。'
+models.media.legacy_provider_id:
+  en: 'Provider ID'
+  zh-CN: '供应商 ID'
+models.media.legacy_provider_unknown:
+  en: 'Unrecognized'
+  zh-CN: '未识别'
+models.media.legacy_sha256:
+  en: 'SHA-256'
+  zh-CN: 'SHA-256'
+models.media.legacy_config_keys:
+  en: 'Config keys'
+  zh-CN: '配置键'
+models.media.legacy_config_keys_none:
+  en: 'None'
+  zh-CN: '无'
 models.media.legacy_delete_hint:
   en: 'Type "%{file}" to confirm deletion.'
   zh-CN: '输入“%{file}”以确认删除。'

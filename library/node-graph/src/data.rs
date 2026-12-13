@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use tracing::debug;
@@ -50,7 +51,7 @@ struct NodeRecord {
 struct EdgeRecord {
     edge: GraphEdge,
     sequence: u32,
-    geometry: Option<EdgeGeometry>,
+    geometry: Option<Arc<EdgeGeometry>>,
 }
 
 struct FilteredInput {
@@ -70,6 +71,7 @@ pub struct GraphData {
     port_grid: PortGrid,
     warned_reasons: HashSet<InvalidReason>,
     slow_update_warned: bool,
+    version: u64,
 }
 
 impl GraphData {
@@ -252,6 +254,9 @@ impl GraphData {
         self.edges = new_edges;
         self.edge_indices = edge_indices;
         self.edges_of_node = edges_of_node;
+        if changed_nodes > 0 || removed_nodes > 0 || changed_edges > 0 || removed_edges > 0 {
+            self.version = self.version.wrapping_add(1);
+        }
 
         let elapsed = started.elapsed();
         if elapsed > REPLACE_BUDGET {
@@ -317,6 +322,7 @@ impl GraphData {
                     record.geometry = Some(geometry);
                 }
             }
+            self.version = self.version.wrapping_add(1);
         }
         true
     }
@@ -371,9 +377,13 @@ impl GraphData {
         self.edge_record(id).map(|record| &record.edge)
     }
 
-    pub(crate) fn edge_geometry(&self, id: &EdgeId) -> Option<&EdgeGeometry> {
+    pub(crate) fn edge_geometry(&self, id: &EdgeId) -> Option<Arc<EdgeGeometry>> {
         self.edge_record(id)
-            .and_then(|record| record.geometry.as_ref())
+            .and_then(|record| record.geometry.as_ref().map(Arc::clone))
+    }
+
+    pub(crate) fn version(&self) -> u64 {
+        self.version
     }
 
     pub(crate) fn edges_in(&self, area: Rect) -> Vec<EdgeId> {
@@ -515,6 +525,7 @@ impl GraphData {
             port_grid: PortGrid::new(),
             warned_reasons: HashSet::new(),
             slow_update_warned: false,
+            version: 0,
         }
     }
 
@@ -554,7 +565,7 @@ impl GraphData {
         port_grid.set_node_ports(&node.id, ports);
     }
 
-    fn compute_geometry(&self, edge: &GraphEdge) -> Option<EdgeGeometry> {
+    fn compute_geometry(&self, edge: &GraphEdge) -> Option<Arc<EdgeGeometry>> {
         let from_record = self.node_record(&edge.from.node)?;
         let from_port = from_record
             .node
@@ -569,7 +580,7 @@ impl GraphData {
             .iter()
             .find(|port| port.id == edge.to.port)?;
         let to_size = to_record.node.size?;
-        Some(EdgeGeometry::compute_between(
+        Some(Arc::new(EdgeGeometry::compute_between(
             edge.style,
             port_anchor(from_record.node.position, from_size, from_port),
             from_port.side,
@@ -577,7 +588,7 @@ impl GraphData {
             to_port.side,
             Some(from_record.rect),
             Some(to_record.rect),
-        ))
+        )))
     }
 
     fn node_record(&self, id: &NodeId) -> Option<&NodeRecord> {
@@ -882,5 +893,27 @@ mod tests {
         );
         assert!(data.edge_geometry(&EdgeId::new("e")).is_none());
         assert!(data.edge_at(Point::new(2500.0, 25.0), 10000.0).is_none());
+    }
+
+    #[test]
+    fn edge_geometry_shares_arc_and_tracks_version() {
+        let mut a = node("a", 0.0, 0.0, 100.0, 50.0);
+        a.ports = vec![port("out", PortSide::Right)];
+        let mut b = node("b", 300.0, 0.0, 100.0, 50.0);
+        b.ports = vec![port("in", PortSide::Left)];
+        let graph_edge = edge("e", ("a", "out"), ("b", "in"));
+        let edge_id = graph_edge.id.clone();
+        let mut data = GraphData::new(vec![a.clone(), b.clone()], vec![graph_edge.clone()]);
+        assert_eq!(data.version(), 0);
+        let first = data.edge_geometry(&edge_id).expect("first geometry");
+        let second = data.edge_geometry(&edge_id).expect("second geometry");
+        assert!(Arc::ptr_eq(&first, &second));
+
+        data.replace(vec![a.clone(), b.clone()], vec![graph_edge.clone()]);
+        assert_eq!(data.version(), 0);
+
+        a.position = Point::new(0.0, 100.0);
+        data.replace(vec![a, b], vec![graph_edge]);
+        assert_eq!(data.version(), 1);
     }
 }

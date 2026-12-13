@@ -289,7 +289,7 @@ impl AppHandle {
             Err(error) => return Err(error.into()),
         }
         self.state().emit(AppEvent::ProjectsChanged);
-        logging::info!("project forgotten");
+        logging::info!("app.project_forgotten");
         Ok(())
     }
 
@@ -414,7 +414,7 @@ impl AppHandle {
             })
             .await
         {
-            logging::warn!(error.code = %error.code(), "migration source state save failed");
+            logging::warn!(error.code = %error.code(), "app.migration_source_state_save_failed");
         }
         let message = format!(
             "{LEGACY_MIGRATION_GUIDE}\n\n\
@@ -457,7 +457,7 @@ impl AppHandle {
                             Err(error) => {
                                 logging::warn!(
                                     error.code = %error.code(),
-                                    "migration output fingerprint unavailable"
+                                    "app.migration_output_fingerprint_unavailable"
                                 );
                                 true
                             }
@@ -893,7 +893,7 @@ fn migration_output_fingerprint(
             Err(error) => {
                 logging::warn!(
                     error.code = %error.code(),
-                    "migration output fingerprint source path is invalid"
+                    "app.migration_output_fingerprint_source_path_is_invalid"
                 );
                 None
             }
@@ -1067,7 +1067,7 @@ async fn migration_report(handle: &AppHandle, session: &SessionHandle) -> Migrat
     let (snapshot, _) = match handle.subscribe_agent_session(session).await {
         Ok(subscription) => subscription,
         Err(error) => {
-            logging::warn!(error.code = %error.code(), "migration report could not be read");
+            logging::warn!(error.code = %error.code(), "app.migration_report_could_not_be_read");
             return MigrationReportRead::Unreadable;
         }
     };

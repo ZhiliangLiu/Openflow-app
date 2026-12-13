@@ -433,7 +433,7 @@ impl ProjectHistory {
                 {
                     logging::warn!(
                         error.code = %error.code(),
-                        "idle checkpoint failed"
+                        "app.idle_checkpoint_failed"
                     );
                 }
             }
@@ -892,7 +892,7 @@ impl AppHandle {
             semantic.history.invalidate_head();
             logging::info!(
                 file_count = summary.file_count() as u64,
-                "project checkpoint created"
+                "app.project_checkpoint_created"
             );
         }
         Ok((summary, head))
@@ -1005,13 +1005,13 @@ impl AppHandle {
         {
             logging::warn!(
                 error.code = %error.code(),
-                "close checkpoint failed"
+                "app.close_checkpoint_failed"
             );
         }
         if let Err(error) = self.purge_expired_trash(&workspace, &semantic).await {
             logging::warn!(
                 error.code = %error.code(),
-                "trash expiry failed on close"
+                "app.trash_expiry_failed_on_close"
             );
         }
     }

@@ -58,7 +58,7 @@ pub(crate) async fn watch(store: &SettingsStore) -> Result<SettingsWatcher, Work
             .any(|path| path.file_name() == Some(OsStr::new("settings.json")))
             && event_sender.send(()).is_err()
         {
-            logging::debug!(state = "stopped", "settings watch channel closed");
+            logging::debug!(state = "stopped", "workspace.settings_watch_channel_closed");
         }
     })
     .map_err(|error| {
@@ -74,7 +74,7 @@ pub(crate) async fn watch(store: &SettingsStore) -> Result<SettingsWatcher, Work
     let store = store.clone();
     let runtime =
         tokio::runtime::Handle::try_current().map_err(|_| WorkspaceError::UnsupportedFilesystem)?;
-    logging::debug!(state = "started", "settings watch started");
+    logging::debug!(state = "started", "workspace.settings_watch_started");
     let task = runtime.spawn(async move {
         while event_receiver.recv().await.is_some() {
             tokio::time::sleep(DEBOUNCE).await;
@@ -84,7 +84,7 @@ pub(crate) async fn watch(store: &SettingsStore) -> Result<SettingsWatcher, Work
                 Ok(Some(current)) => {
                     let duration_ms =
                         u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-                    logging::info!(duration_ms, "settings reloaded");
+                    logging::info!(duration_ms, "workspace.settings_reloaded");
                     if change_sender
                         .send(SettingsChange::Reloaded(current))
                         .is_err()
@@ -94,7 +94,7 @@ pub(crate) async fn watch(store: &SettingsStore) -> Result<SettingsWatcher, Work
                 }
                 Ok(None) => {}
                 Err(error) => {
-                    logging::warn!("error.code" = %error.code(), "settings reload failed");
+                    logging::warn!("error.code" = %error.code(), "workspace.settings_reload_failed");
                     if change_sender
                         .send(SettingsChange::ReloadFailed(error))
                         .is_err()
@@ -104,7 +104,7 @@ pub(crate) async fn watch(store: &SettingsStore) -> Result<SettingsWatcher, Work
                 }
             }
         }
-        logging::debug!(state = "stopped", "settings watch stopped");
+        logging::debug!(state = "stopped", "workspace.settings_watch_stopped");
     });
 
     Ok(SettingsWatcher {

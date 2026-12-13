@@ -3,7 +3,7 @@ use std::time::Duration;
 use futures::StreamExt;
 use logging::Secret;
 use providers::*;
-use serde_json::json;
+use serde_json::{Value, json};
 use url::Url;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -799,4 +799,406 @@ fn validate_limits_enforces_each_node_generation_cap() {
             ..
         })
     ));
+}
+
+#[tokio::test]
+async fn anthropic_tool_result_omits_empty_text_block() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "text/event-stream")
+                .set_body_string(sse(&[
+                    (
+                        "message_delta",
+                        r#"{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":1}}"#,
+                    ),
+                    ("message_stop", r#"{"type":"message_stop"}"#),
+                ])),
+        )
+        .mount(&server)
+        .await;
+    let client = client(&server, Protocol::AnthropicMessages, "fixture").await;
+    let request = TextRequest::new(
+        "fixture",
+        vec![Message::new(
+            MessageRole::Tool,
+            vec![
+                MessageBlock::tool_result("call_empty", "", Vec::new(), false),
+                MessageBlock::tool_result(
+                    "call_image",
+                    "",
+                    vec![MediaInput::bytes("image/png", vec![1, 2, 3])],
+                    false,
+                ),
+                MessageBlock::tool_result(
+                    "call_both",
+                    "result text",
+                    vec![MediaInput::bytes("image/png", vec![4, 5, 6])],
+                    false,
+                ),
+            ],
+        )],
+    );
+    let events = collect(client, request).await;
+    assert!(events.iter().all(Result::is_ok));
+    let requests = server.received_requests().await.unwrap();
+    let body: Value = serde_json::from_slice(&requests[0].body).unwrap();
+    let results = body["messages"][0]["content"].as_array().unwrap();
+    assert_eq!(results.len(), 3);
+    assert_eq!(results[0]["tool_use_id"], "call_empty");
+    assert_eq!(results[0]["content"], json!(""));
+    let image_only = results[1]["content"].as_array().unwrap();
+    assert_eq!(image_only.len(), 1);
+    assert_eq!(image_only[0]["type"], "image");
+    let text_and_image = results[2]["content"].as_array().unwrap();
+    assert_eq!(text_and_image.len(), 2);
+    assert_eq!(
+        text_and_image[0],
+        json!({ "type": "text", "text": "result text" })
+    );
+    assert_eq!(text_and_image[1]["type"], "image");
+    for result in results {
+        if let Some(blocks) = result["content"].as_array() {
+            assert!(!blocks.iter().any(|block| {
+                block.get("type").and_then(Value::as_str) == Some("text")
+                    && block.get("text").and_then(Value::as_str) == Some("")
+            }));
+        }
+    }
+}
+
+#[tokio::test]
+async fn anthropic_assistant_skips_empty_text() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "text/event-stream")
+                .set_body_string(sse(&[
+                    (
+                        "message_delta",
+                        r#"{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":1}}"#,
+                    ),
+                    ("message_stop", r#"{"type":"message_stop"}"#),
+                ])),
+        )
+        .mount(&server)
+        .await;
+    let client = client(&server, Protocol::AnthropicMessages, "fixture").await;
+    let request = TextRequest::new(
+        "fixture",
+        vec![
+            Message::new(
+                MessageRole::User,
+                vec![MessageBlock::text(""), MessageBlock::text("hello")],
+            ),
+            Message::new(
+                MessageRole::Assistant,
+                vec![
+                    MessageBlock::text(""),
+                    MessageBlock::text("   \n\t  "),
+                    MessageBlock::text("kept"),
+                ],
+            ),
+        ],
+    );
+    let events = collect(client, request).await;
+    assert!(events.iter().all(Result::is_ok));
+    let requests = server.received_requests().await.unwrap();
+    let body: Value = serde_json::from_slice(&requests[0].body).unwrap();
+    assert_eq!(
+        body["messages"][0]["content"],
+        json!([{ "type": "text", "text": "hello" }])
+    );
+    assert_eq!(
+        body["messages"][1]["content"],
+        json!([{ "type": "text", "text": "kept" }])
+    );
+}
+
+#[tokio::test]
+async fn anthropic_redacted_thinking_round_trips() {
+    let server = MockServer::start().await;
+    let stream_body = sse(&[
+        (
+            "message_start",
+            r#"{"type":"message_start","message":{"usage":{"input_tokens":4}}}"#,
+        ),
+        (
+            "content_block_start",
+            r#"{"type":"content_block_start","index":0,"content_block":{"type":"redacted_thinking","data":"opaque-redacted-payload"}}"#,
+        ),
+        (
+            "content_block_stop",
+            r#"{"type":"content_block_stop","index":0}"#,
+        ),
+        (
+            "content_block_start",
+            r#"{"type":"content_block_start","index":1,"content_block":{"type":"thinking","thinking":""}}"#,
+        ),
+        (
+            "content_block_delta",
+            r#"{"type":"content_block_delta","index":1,"delta":{"type":"thinking_delta","thinking":"step one"}}"#,
+        ),
+        (
+            "content_block_delta",
+            r#"{"type":"content_block_delta","index":1,"delta":{"type":"signature_delta","signature":"sig-one"}}"#,
+        ),
+        (
+            "content_block_stop",
+            r#"{"type":"content_block_stop","index":1}"#,
+        ),
+        (
+            "content_block_start",
+            r#"{"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":"toolu_1","name":"lookup"}}"#,
+        ),
+        (
+            "content_block_delta",
+            r#"{"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{\"q\":\"cats\"}"}}"#,
+        ),
+        (
+            "content_block_stop",
+            r#"{"type":"content_block_stop","index":2}"#,
+        ),
+        (
+            "message_delta",
+            r#"{"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":5}}"#,
+        ),
+        ("message_stop", r#"{"type":"message_stop"}"#),
+    ]);
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "text/event-stream")
+                .set_body_string(stream_body),
+        )
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "text/event-stream")
+                .set_body_string(sse(&[
+                    (
+                        "message_delta",
+                        r#"{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":1}}"#,
+                    ),
+                    ("message_stop", r#"{"type":"message_stop"}"#),
+                ])),
+        )
+        .mount(&server)
+        .await;
+    let first_client = client(&server, Protocol::AnthropicMessages, "fixture").await;
+    let first_events = collect(
+        first_client,
+        TextRequest::new(
+            "fixture",
+            vec![Message::new(
+                MessageRole::User,
+                vec![MessageBlock::text("find cats")],
+            )],
+        ),
+    )
+    .await
+    .into_iter()
+    .map(Result::unwrap)
+    .collect::<Vec<_>>();
+    let replays = first_events
+        .iter()
+        .filter_map(|event| match event {
+            TextEvent::ReasoningReplay { data, .. } => Some(data.clone()),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(replays.len(), 2);
+    assert_eq!(
+        replays[0].data,
+        json!({
+            "type": "redacted_thinking",
+            "data": "opaque-redacted-payload"
+        })
+    );
+    assert_eq!(replays[1].data["type"], "thinking");
+    assert_eq!(replays[1].data["signature"], "sig-one");
+    let second_client = client(&server, Protocol::AnthropicMessages, "fixture").await;
+    let second_events = collect(
+        second_client,
+        TextRequest::new(
+            "fixture",
+            vec![
+                Message::new(MessageRole::User, vec![MessageBlock::text("find cats")]),
+                Message::new(
+                    MessageRole::Assistant,
+                    vec![
+                        MessageBlock::thinking("", Some(replays[0].clone())),
+                        MessageBlock::thinking("step one", Some(replays[1].clone())),
+                        MessageBlock::tool_call("toolu_1", "lookup", json!({ "q": "cats" })),
+                    ],
+                ),
+                Message::new(
+                    MessageRole::Tool,
+                    vec![MessageBlock::tool_result(
+                        "toolu_1",
+                        "found",
+                        Vec::new(),
+                        false,
+                    )],
+                ),
+            ],
+        ),
+    )
+    .await;
+    assert!(second_events.iter().all(Result::is_ok));
+    let requests = server.received_requests().await.unwrap();
+    let body: Value = serde_json::from_slice(&requests[1].body).unwrap();
+    assert_eq!(
+        body["messages"][1]["content"],
+        json!([
+            {
+                "type": "redacted_thinking",
+                "data": "opaque-redacted-payload"
+            },
+            {
+                "type": "thinking",
+                "thinking": "step one",
+                "signature": "sig-one"
+            },
+            {
+                "type": "tool_use",
+                "id": "toolu_1",
+                "name": "lookup",
+                "input": { "q": "cats" }
+            }
+        ])
+    );
+}
+
+#[tokio::test]
+async fn chat_completions_separates_tool_calls_without_index() {
+    let server = MockServer::start().await;
+    let body = sse(&[
+        (
+            "",
+            r#"{"choices":[{"delta":{"tool_calls":[{"id":"call_a","function":{"name":"lookup","arguments":"{\"q\":"}}]}}]}"#,
+        ),
+        (
+            "",
+            r#"{"choices":[{"delta":{"tool_calls":[{"id":"call_b","function":{"name":"weather","arguments":"{\"city\":"}}]}}]}"#,
+        ),
+        (
+            "",
+            r#"{"choices":[{"delta":{"tool_calls":[{"id":"call_a","function":{"arguments":"\"cats\"}"}}]}}]}"#,
+        ),
+        (
+            "",
+            r#"{"choices":[{"delta":{"tool_calls":[{"id":"call_b","function":{"arguments":"\"tokyo\"}"}}]}}]}"#,
+        ),
+        (
+            "",
+            r#"{"choices":[{"delta":{},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":6,"completion_tokens":4}}"#,
+        ),
+        ("", "[DONE]"),
+    ]);
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "text/event-stream")
+                .set_body_string(body),
+        )
+        .mount(&server)
+        .await;
+    let client = client(&server, Protocol::OpenAiCompletions, "fixture").await;
+    let events = collect(
+        client,
+        TextRequest::new(
+            "fixture",
+            vec![Message::new(
+                MessageRole::User,
+                vec![MessageBlock::text("Hi")],
+            )],
+        ),
+    )
+    .await
+    .into_iter()
+    .map(Result::unwrap)
+    .collect::<Vec<_>>();
+    let started = events
+        .iter()
+        .filter_map(|event| match event {
+            TextEvent::ToolCallStarted { call_id, name, .. } => {
+                Some((call_id.as_str(), name.as_str()))
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(started, vec![("call_a", "lookup"), ("call_b", "weather")]);
+    let finished = events
+        .iter()
+        .filter_map(|event| match event {
+            TextEvent::ToolCallFinished {
+                call_id, arguments, ..
+            } => Some((call_id.as_str(), arguments.clone())),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        finished,
+        vec![
+            ("call_a", json!({ "q": "cats" })),
+            ("call_b", json!({ "city": "tokyo" })),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn chat_completions_rejects_conflicting_ids_on_one_index() {
+    let server = MockServer::start().await;
+    let body = sse(&[
+        (
+            "",
+            r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"lookup","arguments":"{\"q\":\"a\"}"}}]}}]}"#,
+        ),
+        (
+            "",
+            r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_2","function":{"name":"weather","arguments":"{\"city\":\"b\"}"}}]}}]}"#,
+        ),
+        (
+            "",
+            r#"{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}"#,
+        ),
+        ("", "[DONE]"),
+    ]);
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "text/event-stream")
+                .set_body_string(body),
+        )
+        .mount(&server)
+        .await;
+    let client = client(&server, Protocol::OpenAiCompletions, "fixture").await;
+    let events = collect(
+        client,
+        TextRequest::new(
+            "fixture",
+            vec![Message::new(
+                MessageRole::User,
+                vec![MessageBlock::text("Hi")],
+            )],
+        ),
+    )
+    .await;
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, Err(ProviderError::BadResponse { .. })))
+    );
 }

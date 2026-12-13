@@ -1692,7 +1692,7 @@ impl Runtime {
                 session_id = %session.id,
                 count = waiting,
                 code = %ConnectorErrorCode::BrowserBusy.code(),
-                "browser queue full"
+                "connectors.browser_queue_full"
             );
             return Err(connector_error(ConnectorErrorCode::BrowserBusy));
         }
@@ -1757,7 +1757,7 @@ impl Runtime {
                     phase = output,
                     duration_ms,
                     generation = value.state().input_generation(),
-                    "browser action finished"
+                    "connectors.browser_action_finished"
                 );
             }
             Err(error) => {
@@ -1766,7 +1766,7 @@ impl Runtime {
                     owner_id = %session.owner,
                     duration_ms,
                     code = %error.code(),
-                    "browser action failed"
+                    "connectors.browser_action_failed"
                 );
             }
         }
@@ -1774,7 +1774,7 @@ impl Runtime {
 
     async fn release_owner(&self, owner: &TaskId) {
         if let Err(error) = self.backend.release_owner(owner.clone()).await {
-            logging::debug!(owner_id = %owner, phase = "release", code = %error.code(), "browser owner release failed");
+            logging::debug!(owner_id = %owner, phase = "release", code = %error.code(), "connectors.browser_owner_release_failed");
         }
     }
 
@@ -1820,7 +1820,7 @@ impl Runtime {
                     phase = "launch",
                     duration_ms = started.elapsed().as_millis() as u64,
                     code = %error.code(),
-                    "browser launch failed"
+                    "connectors.browser_launch_failed"
                 );
                 self.release_owner(owner).await;
                 return Err(error);
@@ -1835,7 +1835,7 @@ impl Runtime {
         {
             Ok(Ok(context)) => context,
             Ok(Err(error)) | Err(error) => {
-                logging::warn!(owner_id = %owner, phase = "context", code = %error.code(), "browser context failed");
+                logging::warn!(owner_id = %owner, phase = "context", code = %error.code(), "connectors.browser_context_failed");
                 self.release_owner(owner).await;
                 return Err(error);
             }
@@ -1850,7 +1850,7 @@ impl Runtime {
             Ok(Ok(page)) => page,
             Ok(Err(error)) | Err(error) => {
                 if let Err(cleanup) = self.backend.dispose_context(context).await {
-                    logging::debug!(owner_id = %owner, phase = "cleanup", code = %cleanup.code(), "browser cleanup failed");
+                    logging::debug!(owner_id = %owner, phase = "cleanup", code = %cleanup.code(), "connectors.browser_cleanup_failed");
                 }
                 self.release_owner(owner).await;
                 return Err(error);
@@ -1898,7 +1898,7 @@ impl Runtime {
             if self.shutting_down.load(Ordering::SeqCst) {
                 drop(runtime);
                 if let Err(error) = self.backend.dispose_context(context).await {
-                    logging::debug!(owner_id = %owner, phase = "cleanup", code = %error.code(), "browser cleanup failed");
+                    logging::debug!(owner_id = %owner, phase = "cleanup", code = %error.code(), "connectors.browser_cleanup_failed");
                 }
                 return Err(connector_error(ConnectorErrorCode::BrowserDisconnected));
             }
@@ -1910,7 +1910,7 @@ impl Runtime {
             owner_id = %owner,
             phase = "open",
             duration_ms = started.elapsed().as_millis() as u64,
-            "browser session opened"
+            "connectors.browser_session_opened"
         );
         Ok(session)
     }
@@ -2433,7 +2433,7 @@ impl Runtime {
                         session_id = %session.id,
                         phase = "navigation",
                         code = %refresh.code(),
-                        "browser state refresh failed"
+                        "connectors.browser_state_refresh_failed"
                     );
                 }
                 Err(connector_error(ConnectorErrorCode::BrowserNavigationFailed))
@@ -2646,7 +2646,7 @@ impl Runtime {
                 Ok(info) => {
                     if !is_internal_popup_document(info.raw_url.as_deref()) {
                         if let Err(error) = self.backend.close_page(descriptor.page).await {
-                            logging::debug!(session_id = %session.id, phase = "popup", code = %error.code(), "browser popup close failed");
+                            logging::debug!(session_id = %session.id, phase = "popup", code = %error.code(), "connectors.browser_popup_close_failed");
                         }
                         continue;
                     }
@@ -2915,7 +2915,7 @@ impl Runtime {
                 session_id = %session.id,
                 phase = "stream",
                 code = %error.code(),
-                "browser stream stop failed"
+                "connectors.browser_stream_stop_failed"
             );
         }
         {
@@ -2947,7 +2947,7 @@ impl Runtime {
                 session_id = %session.id,
                 phase = "dispose",
                 code = %error.code(),
-                "browser context dispose failed"
+                "connectors.browser_context_dispose_failed"
             );
         }
         logging::info!(
@@ -2956,7 +2956,7 @@ impl Runtime {
             phase = "close",
             duration_ms = session.created.elapsed().as_millis() as u64,
             generation = state.input_generation(),
-            "browser session closed"
+            "connectors.browser_session_closed"
         );
     }
 
@@ -2993,7 +2993,7 @@ impl Runtime {
                 session_id = %session.id,
                 phase = "stream",
                 code = %error.code(),
-                "browser stream stop failed"
+                "connectors.browser_stream_stop_failed"
             );
         }
         {
@@ -3017,7 +3017,7 @@ impl Runtime {
                     session_id = %session.id,
                     phase = "stream",
                     code = %error.code(),
-                    "browser stream stop failed"
+                    "connectors.browser_stream_stop_failed"
                 );
             }
             return Ok(());
@@ -3049,7 +3049,7 @@ impl Runtime {
                 session_id = %session.id,
                 phase = "frame",
                 bytes = raw.jpeg.len(),
-                "browser frame dropped"
+                "connectors.browser_frame_dropped"
             );
             return;
         }
@@ -3117,7 +3117,7 @@ impl Runtime {
                     session_id = %session.id,
                     phase = "stream",
                     code = %error.code(),
-                    "browser stream stop failed"
+                    "connectors.browser_stream_stop_failed"
                 );
             }
         }
@@ -3142,7 +3142,7 @@ impl Runtime {
                 session_id = %session.id,
                 phase = "release",
                 code = %error.code(),
-                "browser release failed"
+                "connectors.browser_release_failed"
             );
         }
         drop(guard);
@@ -3699,17 +3699,20 @@ impl Runtime {
             Ok(()) => logging::info!(
                 phase = "shutdown",
                 duration_ms = started.elapsed().as_millis() as u64,
-                "browser runtime stopped"
+                "connectors.browser_runtime_stopped"
             ),
             Err(error) => logging::warn!(
                 phase = "shutdown",
                 duration_ms = started.elapsed().as_millis() as u64,
                 code = %error.code(),
-                "browser runtime stop failed"
+                "connectors.browser_runtime_stop_failed"
             ),
         }
         if self.shutdown.send_replace(Some(result.clone())).is_some() {
-            logging::debug!(phase = "shutdown", "browser shutdown result replaced");
+            logging::debug!(
+                phase = "shutdown",
+                "connectors.browser_shutdown_result_replaced"
+            );
         }
         result
     }
@@ -3891,7 +3894,10 @@ fn create_profile_directory(profile_root: &Path) -> Result<PathBuf, ConnectorErr
     }
     if !profile_directory_is_private(&profile) {
         if let Err(_error) = std::fs::remove_dir_all(&profile) {
-            logging::debug!(phase = "profile", "browser profile cleanup failed");
+            logging::debug!(
+                phase = "profile",
+                "connectors.browser_profile_cleanup_failed"
+            );
         }
         return Err(connector_error(ConnectorErrorCode::BrowserLaunchFailed));
     }
@@ -3919,7 +3925,10 @@ async fn remove_profile_directory(profile: &Path) {
     if let Err(error) = tokio::fs::remove_dir_all(profile).await
         && error.kind() != std::io::ErrorKind::NotFound
     {
-        logging::debug!(phase = "profile", "browser profile cleanup failed");
+        logging::debug!(
+            phase = "profile",
+            "connectors.browser_profile_cleanup_failed"
+        );
     }
 }
 
@@ -3949,7 +3958,10 @@ impl Drop for ProfileCleanupGuard {
             && let Err(error) = std::fs::remove_dir_all(&self.path)
             && error.kind() != std::io::ErrorKind::NotFound
         {
-            logging::debug!(phase = "profile", "browser profile cleanup failed");
+            logging::debug!(
+                phase = "profile",
+                "connectors.browser_profile_cleanup_failed"
+            );
         }
     }
 }
@@ -3957,7 +3969,10 @@ impl Drop for ProfileCleanupGuard {
 async fn discard_process(process: Box<dyn process_wrap::tokio::ChildWrapper>, profile: &Path) {
     let mut process = process;
     if let Err(_error) = Box::into_pin(process.kill()).await {
-        logging::debug!(phase = "launch", "browser process cleanup failed");
+        logging::debug!(
+            phase = "launch",
+            "connectors.browser_process_cleanup_failed"
+        );
     }
     remove_profile_directory(profile).await;
 }
@@ -4169,7 +4184,10 @@ impl RealBackend {
             if let Some(slot) = handler_slot.upgrade() {
                 slot.disconnected.store(true, Ordering::SeqCst);
                 if sender.send(slot.owner.clone()).is_err() {
-                    logging::debug!(phase = "disconnect", "browser disconnect has no observers");
+                    logging::debug!(
+                        phase = "disconnect",
+                        "connectors.browser_disconnect_has_no_observers"
+                    );
                 }
             }
         });
@@ -4239,13 +4257,13 @@ impl RealBackend {
                             return;
                         };
                         if let Err(error) = install_document_policy(&task_slot, &page).await {
-                            logging::debug!(owner_id = %task_slot.owner, phase = "popup", code = %error.code(), "browser popup policy failed");
+                            logging::debug!(owner_id = %task_slot.owner, phase = "popup", code = %error.code(), "connectors.browser_popup_policy_failed");
                         }
                         let current_url = page.url().await.ok().flatten();
                         let disallowed = !is_internal_popup_document(Some(initial_url.as_str()))
                             || !is_internal_popup_document(current_url.as_deref());
                         if disallowed && let Err(error) = page.close().await {
-                            logging::debug!(owner_id = %task_slot.owner, phase = "popup", code = %map_backend_error(error).code(), "browser popup close failed");
+                            logging::debug!(owner_id = %task_slot.owner, phase = "popup", code = %map_backend_error(error).code(), "connectors.browser_popup_close_failed");
                         }
                     });
                 }
@@ -4261,7 +4279,10 @@ impl RealBackend {
         let browser = match tokio::time::timeout(CLEANUP_TIMEOUT, slot.browser.lock()).await {
             Ok(mut guard) => guard.take(),
             Err(_) => {
-                logging::debug!(phase = "shutdown", "browser close lock timed out");
+                logging::debug!(
+                    phase = "shutdown",
+                    "connectors.browser_close_lock_timed_out"
+                );
                 None
             }
         };
@@ -4270,17 +4291,20 @@ impl RealBackend {
                 .await
                 .is_err()
         {
-            logging::debug!(phase = "shutdown", "browser close timed out");
+            logging::debug!(phase = "shutdown", "connectors.browser_close_timed_out");
         }
         let process = lock(&slot.process).take();
         if let Some(mut process) = process {
             match tokio::time::timeout(CLEANUP_TIMEOUT, Box::into_pin(process.kill())).await {
                 Ok(Ok(())) => {}
                 Ok(Err(_error)) => {
-                    logging::debug!(phase = "shutdown", "browser process kill failed");
+                    logging::debug!(phase = "shutdown", "connectors.browser_process_kill_failed");
                 }
                 Err(_error) => {
-                    logging::debug!(phase = "shutdown", "browser process kill timed out");
+                    logging::debug!(
+                        phase = "shutdown",
+                        "connectors.browser_process_kill_timed_out"
+                    );
                 }
             }
         }
@@ -4296,7 +4320,7 @@ impl RealBackend {
             owner_id = %slot.owner,
             phase = "reclaim",
             duration_ms = started.elapsed().as_millis() as u64,
-            "browser process reclaimed"
+            "connectors.browser_process_reclaimed"
         );
     }
 
@@ -4422,7 +4446,7 @@ impl BrowserBackend for RealBackend {
                                     owner_id = %owner,
                                     count = slots.len(),
                                     code = %ConnectorErrorCode::BrowserBusy.code(),
-                                    "browser process limit reached"
+                                    "connectors.browser_process_limit_reached"
                                 );
                                 SlotLookup::Busy
                             } else {
@@ -4452,7 +4476,7 @@ impl BrowserBackend for RealBackend {
                     SlotLookup::Reserved(reservation) => break reservation,
                     SlotLookup::Wait(mut receiver) => {
                         if receiver.wait_for(|done| *done).await.is_err() {
-                            logging::debug!(owner_id = %owner, "browser launch waiter channel closed");
+                            logging::debug!(owner_id = %owner, "connectors.browser_launch_waiter_channel_closed");
                         }
                     }
                 }
@@ -4495,7 +4519,7 @@ impl BrowserBackend for RealBackend {
                                 count,
                                 phase = "launch",
                                 duration_ms = started.elapsed().as_millis() as u64,
-                                "browser process started"
+                                "connectors.browser_process_started"
                             );
                             return Ok(());
                         }
@@ -4633,7 +4657,7 @@ impl BrowserBackend for RealBackend {
                 Ok(key) => Ok(key),
                 Err(error) => {
                     if let Err(_close) = page.close().await {
-                        logging::debug!(phase = "page", "browser page close failed");
+                        logging::debug!(phase = "page", "connectors.browser_page_close_failed");
                     }
                     Err(error)
                 }
@@ -4655,7 +4679,7 @@ impl BrowserBackend for RealBackend {
             if let Some(page) = page
                 && let Err(error) = page.close().await
             {
-                logging::debug!(phase = "page", code = %map_backend_error(error).code(), "browser page close failed");
+                logging::debug!(phase = "page", code = %map_backend_error(error).code(), "connectors.browser_page_close_failed");
             }
             Ok(())
         })

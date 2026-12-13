@@ -154,7 +154,7 @@ impl AppHandle {
             if let Err(error) = self.close_connector_browser_inner().await {
                 logging::warn!(
                     error.code = %error.code(),
-                    "connector browser close failed on project switch"
+                    "app.connector_browser_close_failed_on_project_switch"
                 );
             }
             drop(previous);
@@ -177,12 +177,12 @@ impl AppHandle {
                 if let Err(error) = self.semantic_watch(&change).await {
                     logging::warn!(
                         error.code = %error.code(),
-                        "initial semantic snapshot watch refresh failed"
+                        "app.initial_semantic_snapshot_watch_refresh_failed"
                     );
                 }
             }
         }
-        logging::info!("project opened");
+        logging::info!("app.project_opened");
         Ok(summary)
     }
 
@@ -275,9 +275,9 @@ impl AppHandle {
                 state.emit(AppEvent::ProjectChanged(None));
                 state.emit(AppEvent::ProjectsChanged);
                 if discard_unsaved {
-                    logging::info!("project closed discarding unsaved edits");
+                    logging::info!("app.project_closed_discarding_unsaved_edits");
                 } else {
-                    logging::info!("project closed");
+                    logging::info!("app.project_closed");
                 }
             }
             if shutdown {
@@ -298,7 +298,7 @@ impl AppHandle {
             if let Err(error) = self.close_connector_browser_inner().await {
                 logging::warn!(
                     error.code = %error.code(),
-                    "connector browser close failed on project close"
+                    "app.connector_browser_close_failed_on_project_close"
                 );
             }
             drop(project);

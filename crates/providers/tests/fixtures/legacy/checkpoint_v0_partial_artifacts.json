@@ -1,0 +1,33 @@
+{
+  "providerId": "legacy-colab",
+  "providerData": {
+    "jobId": "colab-partial-02",
+    "kind": "image"
+  },
+  "assets": [
+    {
+      "type": "url",
+      "url": "https://example.invalid/one.png",
+      "mimeType": "image/png",
+      "mediaType": "image",
+      "expiresAt": 4102444800000
+    },
+    {
+      "type": "url",
+      "url": "https://example.invalid/two.png",
+      "mimeType": "image/png",
+      "mediaType": "image",
+      "expiresAt": 4102444800000
+    }
+  ],
+  "assetCount": 2,
+  "files": [
+    {
+      "index": 0,
+      "path": "assets/media0001.bin",
+      "hash": "sha256-fixture-0",
+      "mimeType": "image/png",
+      "mediaType": "image"
+    }
+  ]
+}

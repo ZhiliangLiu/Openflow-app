@@ -1,0 +1,1324 @@
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use futures::stream;
+use serde_json::{Value, json};
+
+use agent::*;
+
+type StoredFiles = HashMap<(String, String), (Vec<u8>, String)>;
+
+#[derive(Clone)]
+struct MemorySessions {
+    files: Arc<Mutex<StoredFiles>>,
+    revision: Arc<AtomicU64>,
+}
+
+impl MemorySessions {
+    fn new() -> Self {
+        Self {
+            files: Arc::new(Mutex::new(HashMap::new())),
+            revision: Arc::new(AtomicU64::new(1)),
+        }
+    }
+
+    fn next_revision(&self) -> SessionRevision {
+        SessionRevision::from_host(format!(
+            "rev-{}",
+            self.revision.fetch_add(1, Ordering::SeqCst)
+        ))
+    }
+
+    fn bytes(&self, workspace: &WorkspaceId, file: &SessionFile) -> Vec<u8> {
+        let key = (workspace.as_str().to_owned(), file.as_str().to_owned());
+        self.files.lock().unwrap()[&key].0.clone()
+    }
+}
+
+impl SessionStore for MemorySessions {
+    fn list(
+        &self,
+        workspace: WorkspaceId,
+    ) -> futures::future::BoxFuture<'_, Result<Vec<SessionListing>, AgentError>> {
+        Box::pin(async move {
+            let files = self.files.lock().unwrap();
+            Ok(files
+                .iter()
+                .filter(|((root, _), _)| root == workspace.as_str())
+                .filter_map(|((_, file), (bytes, revision))| {
+                    let file = SessionFile::parse(file).ok()?;
+                    Some(SessionListing::new(
+                        file,
+                        SessionRevision::from_host(revision.clone()),
+                        0,
+                        bytes.len() as u64,
+                    ))
+                })
+                .collect())
+        })
+    }
+
+    fn load(
+        &self,
+        workspace: WorkspaceId,
+        file: SessionFile,
+    ) -> futures::future::BoxFuture<'_, Result<StoredSession, AgentError>> {
+        Box::pin(async move {
+            let files = self.files.lock().unwrap();
+            let (bytes, revision) = files
+                .get(&(workspace.as_str().to_owned(), file.as_str().to_owned()))
+                .cloned()
+                .ok_or(AgentError::SessionNotFound)?;
+            Ok(StoredSession {
+                bytes,
+                revision: SessionRevision::from_host(revision),
+            })
+        })
+    }
+
+    fn create(
+        &self,
+        workspace: WorkspaceId,
+        file: SessionFile,
+        bytes: Vec<u8>,
+    ) -> futures::future::BoxFuture<'_, Result<SessionRevision, AgentError>> {
+        let revision = self.next_revision();
+        Box::pin(async move {
+            let key = (workspace.as_str().to_owned(), file.as_str().to_owned());
+            let mut files = self.files.lock().unwrap();
+            if files.contains_key(&key) {
+                return Err(AgentError::SessionWriteConflict);
+            }
+            files.insert(key, (bytes, revision.as_str().to_owned()));
+            Ok(revision)
+        })
+    }
+
+    fn replace(
+        &self,
+        workspace: WorkspaceId,
+        file: SessionFile,
+        expected: SessionRevision,
+        bytes: Vec<u8>,
+    ) -> futures::future::BoxFuture<'_, Result<SessionRevision, AgentError>> {
+        let revision = self.next_revision();
+        Box::pin(async move {
+            let key = (workspace.as_str().to_owned(), file.as_str().to_owned());
+            let mut files = self.files.lock().unwrap();
+            let Some((stored, current)) = files.get_mut(&key) else {
+                return Err(AgentError::SessionNotFound);
+            };
+            if current != expected.as_str() {
+                return Err(AgentError::SessionWriteConflict);
+            }
+            *stored = bytes;
+            *current = revision.as_str().to_owned();
+            Ok(revision)
+        })
+    }
+}
+
+#[derive(Clone, Default)]
+struct MemoryWorkspaceFiles {
+    files: Arc<Mutex<BTreeMap<PathBuf, Vec<u8>>>>,
+    removed: Arc<Mutex<Vec<PathBuf>>>,
+}
+
+impl MemoryWorkspaceFiles {
+    fn insert(&self, path: impl Into<PathBuf>, bytes: impl Into<Vec<u8>>) {
+        self.files.lock().unwrap().insert(path.into(), bytes.into());
+    }
+
+    fn removed_paths(&self) -> Vec<PathBuf> {
+        self.removed.lock().unwrap().clone()
+    }
+}
+
+impl WorkspaceFiles for MemoryWorkspaceFiles {
+    fn read(&self, path: PathBuf) -> futures::future::BoxFuture<'_, Result<Vec<u8>, AgentError>> {
+        Box::pin(async move {
+            self.files
+                .lock()
+                .unwrap()
+                .get(&path)
+                .cloned()
+                .ok_or(AgentError::AttachmentInvalid)
+        })
+    }
+
+    fn write(
+        &self,
+        path: PathBuf,
+        bytes: Vec<u8>,
+    ) -> futures::future::BoxFuture<'_, Result<(), AgentError>> {
+        Box::pin(async move {
+            self.files.lock().unwrap().insert(path, bytes);
+            Ok(())
+        })
+    }
+
+    fn metadata(
+        &self,
+        path: PathBuf,
+    ) -> futures::future::BoxFuture<'_, Result<WorkspaceFileMetadata, AgentError>> {
+        Box::pin(async move {
+            let files = self.files.lock().unwrap();
+            let Some(bytes) = files.get(&path) else {
+                return Err(AgentError::AttachmentInvalid);
+            };
+            Ok(WorkspaceFileMetadata {
+                is_directory: false,
+                is_file: true,
+                is_symlink: false,
+                size: bytes.len() as u64,
+                modified_at_ms: 0,
+            })
+        })
+    }
+
+    fn create_directory(
+        &self,
+        _path: PathBuf,
+    ) -> futures::future::BoxFuture<'_, Result<(), AgentError>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn remove_file(&self, path: PathBuf) -> futures::future::BoxFuture<'_, Result<(), AgentError>> {
+        Box::pin(async move {
+            self.files.lock().unwrap().remove(&path);
+            self.removed.lock().unwrap().push(path);
+            Ok(())
+        })
+    }
+
+    fn remove_directory(
+        &self,
+        _path: PathBuf,
+    ) -> futures::future::BoxFuture<'_, Result<(), AgentError>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn copy(
+        &self,
+        from: PathBuf,
+        to: PathBuf,
+    ) -> futures::future::BoxFuture<'_, Result<(), AgentError>> {
+        Box::pin(async move {
+            let mut files = self.files.lock().unwrap();
+            let bytes = files
+                .get(&from)
+                .cloned()
+                .ok_or(AgentError::AttachmentInvalid)?;
+            files.insert(to, bytes);
+            Ok(())
+        })
+    }
+
+    fn list(
+        &self,
+        _path: PathBuf,
+    ) -> futures::future::BoxFuture<'_, Result<Vec<WorkspaceDirectoryEntry>, AgentError>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+}
+
+#[derive(Clone)]
+struct MemoryExecutionHost {
+    files: Arc<MemoryWorkspaceFiles>,
+}
+
+impl ExecutionHost for MemoryExecutionHost {
+    fn environment<'a>(
+        &'a self,
+        request: ExecutionRequest,
+        _cancel: types::CancellationToken,
+    ) -> futures::future::BoxFuture<'a, Result<ExecutionEnvironment, AgentError>> {
+        Box::pin(async move {
+            Ok(ExecutionEnvironment::new(
+                PathBuf::from(request.workspace.as_str()),
+                Vec::new(),
+                PathBuf::from("/tmp"),
+            ))
+        })
+    }
+
+    fn files<'a>(
+        &'a self,
+        _workspace: WorkspaceId,
+        _cancel: types::CancellationToken,
+    ) -> futures::future::BoxFuture<'a, Result<Arc<dyn WorkspaceFiles>, AgentError>> {
+        let files = self.files.clone() as Arc<dyn WorkspaceFiles>;
+        Box::pin(async move { Ok(files) })
+    }
+}
+
+#[derive(Clone, Default)]
+struct RecordingAttachments {
+    published: Arc<Mutex<HashMap<String, Vec<u8>>>>,
+    publish_calls: Arc<AtomicUsize>,
+    read_calls: Arc<AtomicUsize>,
+    snapshot_calls: Arc<Mutex<Vec<String>>>,
+    fail_snapshot_on: Arc<Mutex<Option<String>>>,
+    fail_read: Arc<Mutex<Option<AgentError>>>,
+}
+
+impl RecordingAttachments {
+    fn publish_count(&self) -> usize {
+        self.publish_calls.load(Ordering::SeqCst)
+    }
+
+    fn read_count(&self) -> usize {
+        self.read_calls.load(Ordering::SeqCst)
+    }
+
+    fn snapshot_urls(&self) -> Vec<String> {
+        self.snapshot_calls.lock().unwrap().clone()
+    }
+
+    fn set_fail_snapshot_on(&self, url: impl Into<String>) {
+        *self.fail_snapshot_on.lock().unwrap() = Some(url.into());
+    }
+
+    fn set_fail_read(&self, error: AgentError) {
+        *self.fail_read.lock().unwrap() = Some(error);
+    }
+}
+
+impl AttachmentStore for RecordingAttachments {
+    fn snapshot_media(
+        &self,
+        _workspace: WorkspaceId,
+        source: MentionMedia,
+        _cancel: types::CancellationToken,
+    ) -> futures::future::BoxFuture<'_, Result<MentionMedia, AgentError>> {
+        Box::pin(async move {
+            self.snapshot_calls
+                .lock()
+                .unwrap()
+                .push(source.path.clone());
+            if self.fail_snapshot_on.lock().unwrap().as_deref() == Some(source.path.as_str()) {
+                return Err(AgentError::AttachmentInvalid);
+            }
+            let copied_path = format!(
+                ".agent/attachments/snap-{}.bin",
+                self.snapshot_calls.lock().unwrap().len()
+            );
+            Ok(MentionMedia::new(copied_path, source.mime_type))
+        })
+    }
+
+    fn read(
+        &self,
+        _workspace: WorkspaceId,
+        reference: ImageReference,
+        _cancel: types::CancellationToken,
+    ) -> futures::future::BoxFuture<'_, Result<Vec<u8>, AgentError>> {
+        Box::pin(async move {
+            self.read_calls.fetch_add(1, Ordering::SeqCst);
+            if let Some(error) = self.fail_read.lock().unwrap().clone() {
+                return Err(error);
+            }
+            self.published
+                .lock()
+                .unwrap()
+                .get(&reference.id)
+                .cloned()
+                .ok_or(AgentError::AttachmentReadFailed)
+        })
+    }
+
+    fn publish(
+        &self,
+        _workspace: WorkspaceId,
+        image: ImageInput,
+        _cancel: types::CancellationToken,
+    ) -> futures::future::BoxFuture<'_, Result<ImageReference, AgentError>> {
+        Box::pin(async move {
+            self.publish_calls.fetch_add(1, Ordering::SeqCst);
+            let bytes = image.bytes.len() as u64;
+            let path = format!(".agent/attachments/{}.png", image.id);
+            self.published
+                .lock()
+                .unwrap()
+                .insert(image.id.clone(), image.bytes);
+            Ok(ImageReference {
+                id: image.id,
+                path: path.clone(),
+                source_path: path,
+                mime_type: image.mime_type,
+                bytes,
+                note: None,
+            })
+        })
+    }
+}
+
+struct ApprovingQuestions;
+
+impl QuestionSink for ApprovingQuestions {
+    fn ask(
+        &self,
+        _request: QuestionRequest,
+        _cancel: types::CancellationToken,
+    ) -> futures::future::BoxFuture<'_, Result<QuestionAnswer, AgentError>> {
+        Box::pin(async {
+            let mut values = serde_json::Map::new();
+            values.insert("decision".to_owned(), Value::String("approve".to_owned()));
+            Ok(QuestionAnswer { values })
+        })
+    }
+}
+
+struct StaticSkills {
+    skills: Vec<SkillEntry>,
+}
+
+impl SkillCatalog for StaticSkills {
+    fn load(
+        &self,
+        _workspace: WorkspaceId,
+        _cancel: types::CancellationToken,
+    ) -> futures::future::BoxFuture<'_, Result<PromptResources, AgentError>> {
+        let skills = self.skills.clone();
+        Box::pin(async move {
+            Ok(PromptResources {
+                platform: "test".to_owned(),
+                time_zone: "UTC".to_owned(),
+                skills,
+                ..PromptResources::default()
+            })
+        })
+    }
+}
+
+struct EmptyTeams;
+
+impl TeamCatalog for EmptyTeams {
+    fn list(
+        &self,
+        _workspace: WorkspaceId,
+        _cancel: types::CancellationToken,
+    ) -> futures::future::BoxFuture<'_, Result<Vec<TeamSummary>, AgentError>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    fn load(
+        &self,
+        _workspace: WorkspaceId,
+        _team_id: String,
+        _cancel: types::CancellationToken,
+    ) -> futures::future::BoxFuture<'_, Result<TeamDefinition, AgentError>> {
+        Box::pin(async { Ok(TeamDefinition::default()) })
+    }
+
+    fn write_resource(
+        &self,
+        _workspace: WorkspaceId,
+        _team_id: String,
+        _path: String,
+        _content: String,
+        _cancel: types::CancellationToken,
+    ) -> futures::future::BoxFuture<'_, Result<(), AgentError>> {
+        Box::pin(async { Ok(()) })
+    }
+}
+
+struct UnusedRemoteTeams;
+
+impl RemoteTeamPort for UnusedRemoteTeams {
+    fn send<'a>(
+        &'a self,
+        _request: RemoteTeamRequest,
+        _cancel: types::CancellationToken,
+    ) -> futures::future::BoxFuture<'a, Result<RemoteTeamReply, AgentError>> {
+        Box::pin(async { Err(AgentError::InvalidCommand("remote_team".to_owned())) })
+    }
+}
+
+struct AcceptingAdmission;
+
+impl RunAdmission for AcceptingAdmission {
+    fn bind(
+        &self,
+        _run: InternalRun,
+        _completion: RunCompletion,
+        _cancel: types::CancellationToken,
+    ) -> futures::future::BoxFuture<'_, Result<(), AgentError>> {
+        Box::pin(async { Ok(()) })
+    }
+}
+
+struct EmptyAutomations;
+
+struct EmptyLease;
+
+impl AutomationStore for EmptyAutomations {
+    fn claim_scheduler(
+        &self,
+    ) -> futures::future::BoxFuture<'_, Result<Box<dyn AutomationLease>, AgentError>> {
+        Box::pin(async { Ok(Box::new(EmptyLease) as Box<dyn AutomationLease>) })
+    }
+
+    fn load(&self) -> futures::future::BoxFuture<'_, Result<AutomationSnapshot, AgentError>> {
+        Box::pin(async {
+            Ok(AutomationSnapshot {
+                bytes: None,
+                revision: AutomationRevision::from_host("empty"),
+            })
+        })
+    }
+
+    fn workspace_for_directory(
+        &self,
+        _directory: &str,
+    ) -> futures::future::BoxFuture<'_, Result<Option<WorkspaceId>, AgentError>> {
+        Box::pin(async { Ok(None) })
+    }
+}
+
+impl AutomationLease for EmptyLease {
+    fn replace<'lease>(
+        &'lease self,
+        _expected: &'lease AutomationRevision,
+        _bytes: &'lease [u8],
+    ) -> futures::future::BoxFuture<'lease, Result<AutomationRevision, AgentError>> {
+        Box::pin(async { Ok(AutomationRevision::from_host("next")) })
+    }
+}
+
+struct FakeClock;
+
+impl Clock for FakeClock {
+    fn wall_time_ms(&self) -> i64 {
+        1_700_000_000_000
+    }
+
+    fn sleep(
+        &self,
+        _duration: Duration,
+        _cancel: types::CancellationToken,
+    ) -> futures::future::BoxFuture<'_, ()> {
+        Box::pin(async {})
+    }
+}
+
+struct NoTools;
+
+impl ToolProvider for NoTools {
+    fn tools<'a>(
+        &'a self,
+        _request: ToolRequest,
+        _cancel: types::CancellationToken,
+    ) -> futures::future::BoxFuture<'a, Result<Vec<Arc<dyn Tool>>, AgentError>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+}
+
+struct RejectReasoningResolver {
+    reject: providers::ThinkingLevel,
+}
+
+impl ModelResolver for RejectReasoningResolver {
+    fn resolve<'a>(
+        &'a self,
+        request: ModelResolveRequest,
+        _cancel: types::CancellationToken,
+    ) -> futures::future::BoxFuture<'a, Result<ModelSelection, AgentError>> {
+        let reject = self.reject;
+        Box::pin(async move {
+            if request.thinking_level == Some(reject) {
+                return Err(AgentError::UnsupportedReasoningEffort);
+            }
+            Ok(ModelSelection::new(
+                request.provider_id,
+                request
+                    .protocol
+                    .unwrap_or(providers::Protocol::OpenAiCompletions),
+                request.model_id,
+                100_000,
+                4_096,
+            ))
+        })
+    }
+}
+
+struct FixedResolver {
+    selection: ModelSelection,
+}
+
+impl ModelResolver for FixedResolver {
+    fn resolve<'a>(
+        &'a self,
+        _request: ModelResolveRequest,
+        _cancel: types::CancellationToken,
+    ) -> futures::future::BoxFuture<'a, Result<ModelSelection, AgentError>> {
+        let selection = self.selection.clone();
+        Box::pin(async move { Ok(selection) })
+    }
+}
+
+type ScriptedTurn = Result<Vec<providers::TextEvent>, providers::ProviderError>;
+
+#[derive(Clone, Default)]
+struct ScriptedModel {
+    turns: Arc<Mutex<VecDeque<ScriptedTurn>>>,
+    requests: Arc<Mutex<Vec<providers::TextRequest>>>,
+}
+
+impl ScriptedModel {
+    fn new(turns: Vec<ScriptedTurn>) -> Self {
+        Self {
+            turns: Arc::new(Mutex::new(turns.into_iter().collect())),
+            requests: Arc::new(Mutex::new(Vec::new())),
+        }
+    }
+
+    fn requests(&self) -> Vec<providers::TextRequest> {
+        self.requests.lock().unwrap().clone()
+    }
+}
+
+impl ModelStream for ScriptedModel {
+    fn stream(
+        &self,
+        _selection: ModelSelection,
+        request: providers::TextRequest,
+        _cancel: types::CancellationToken,
+    ) -> futures::future::BoxFuture<'_, Result<ModelEvents, providers::ProviderError>> {
+        self.requests.lock().unwrap().push(request);
+        let next = self.turns.lock().unwrap().pop_front();
+        Box::pin(async move {
+            match next {
+                Some(Ok(events)) => {
+                    let mapped = events.into_iter().map(Ok).collect::<Vec<_>>();
+                    Ok(Box::pin(stream::iter(mapped)) as ModelEvents)
+                }
+                Some(Err(error)) => Err(error),
+                None => Ok(Box::pin(stream::iter(vec![
+                    Ok(providers::TextEvent::TextDelta {
+                        block_id: "t0".to_owned(),
+                        text: "ok".to_owned(),
+                    }),
+                    Ok(providers::TextEvent::Finished {
+                        reason: providers::FinishReason::Stop,
+                    }),
+                ])) as ModelEvents),
+            }
+        })
+    }
+}
+
+fn default_selection(protocol: providers::Protocol) -> ModelSelection {
+    ModelSelection::new("provider", protocol, "model", 100_000, 4_096)
+        .with_connection_revision("rev-1")
+}
+
+fn test_workspace() -> WorkspaceId {
+    WorkspaceId::parse("/tmp/agent-context-test").unwrap()
+}
+
+fn build_runtime(
+    model: Arc<dyn ModelStream>,
+    resolver: Arc<dyn ModelResolver>,
+    sessions: Arc<MemorySessions>,
+    attachments: Arc<RecordingAttachments>,
+    files: Arc<MemoryWorkspaceFiles>,
+    skills: Vec<SkillEntry>,
+    max_request_image_bytes: Option<u64>,
+) -> AgentRuntime {
+    let mut deps = AgentDependencies::new(
+        model,
+        resolver,
+        sessions,
+        attachments,
+        Arc::new(ApprovingQuestions),
+        Arc::new(StaticSkills { skills }),
+        Arc::new(EmptyTeams),
+        Arc::new(UnusedRemoteTeams),
+        Arc::new(AcceptingAdmission),
+        Arc::new(EmptyAutomations),
+        Arc::new(FakeClock),
+        Arc::new(NoTools),
+    )
+    .with_execution_host(Arc::new(MemoryExecutionHost { files }))
+    .with_environment(HostEnvironment {
+        platform: "test".to_owned(),
+        time_zone: "UTC".to_owned(),
+        system_prompt: None,
+    });
+    if let Some(limit) = max_request_image_bytes {
+        deps = deps.with_max_request_image_bytes(limit);
+    }
+    AgentRuntime::new(deps).expect("runtime")
+}
+
+fn collect_text_blocks(request: &providers::TextRequest) -> Vec<String> {
+    request
+        .messages
+        .iter()
+        .flat_map(|message| message.blocks.iter())
+        .filter_map(|block| match block {
+            providers::MessageBlock::Text(text) => Some(text.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn text_attachment_inlines_utf8_strips_bom_and_omits_body_from_footnote() {
+    let model = Arc::new(ScriptedModel::new(vec![]));
+    let selection = default_selection(providers::Protocol::OpenAiCompletions);
+    let sessions = Arc::new(MemorySessions::new());
+    let attachments = Arc::new(RecordingAttachments::default());
+    let files = Arc::new(MemoryWorkspaceFiles::default());
+    files.insert("notes.txt", b"\xEF\xBB\xBFhello from file".to_vec());
+
+    let runtime = build_runtime(
+        model.clone(),
+        Arc::new(FixedResolver {
+            selection: selection.clone(),
+        }),
+        sessions,
+        attachments,
+        files,
+        Vec::new(),
+        None,
+    );
+    let session = runtime.create_session(test_workspace()).await.unwrap();
+    let mut message = UserMessage::new("summarize");
+    message.attachments = vec![Attachment::new("notes.txt", "notes.txt", "text/plain")];
+    let SendOutcome::Prepared(run) = runtime
+        .send(&session, message, RunOptions::new(selection))
+        .await
+        .unwrap()
+    else {
+        panic!("expected prepared run");
+    };
+    run.start().unwrap();
+    assert_eq!(run.completion().await, RunOutcome::Completed);
+
+    let requests = model.requests();
+    assert_eq!(requests.len(), 1);
+    let texts = collect_text_blocks(&requests[0]);
+    let inlined = texts
+        .iter()
+        .find(|text| text.contains("<attachment name=\"notes.txt\" path=\"notes.txt\">"))
+        .expect("expected attachment block");
+    assert!(inlined.contains("hello from file"));
+    assert!(!inlined.contains('\u{feff}'));
+    let footnote = texts
+        .iter()
+        .find(|text| text.contains("附件："))
+        .expect("expected attachment footnote");
+    assert!(!footnote.contains("hello from file"));
+}
+
+#[tokio::test]
+async fn text_attachment_rejects_empty_invalid_utf8_over_bytes_and_over_chars() {
+    let model = Arc::new(ScriptedModel::new(vec![]));
+    let selection = default_selection(providers::Protocol::OpenAiCompletions);
+    let sessions = Arc::new(MemorySessions::new());
+    let attachments = Arc::new(RecordingAttachments::default());
+    let files = Arc::new(MemoryWorkspaceFiles::default());
+    files.insert("empty.txt", Vec::new());
+    files.insert("bad.txt", vec![0xff, 0xfe, 0xfd]);
+    files.insert(
+        "too_many_bytes.txt",
+        vec![b'a'; MAX_TEXT_ATTACHMENT_BYTES + 1],
+    );
+    files.insert(
+        "too_many_chars.txt",
+        "a".repeat(MAX_TEXT_ATTACHMENT_CHARS + 1).into_bytes(),
+    );
+
+    let runtime = build_runtime(
+        model.clone(),
+        Arc::new(FixedResolver {
+            selection: selection.clone(),
+        }),
+        sessions,
+        attachments,
+        files,
+        Vec::new(),
+        None,
+    );
+    let session = runtime.create_session(test_workspace()).await.unwrap();
+
+    for path in [
+        "empty.txt",
+        "bad.txt",
+        "too_many_bytes.txt",
+        "too_many_chars.txt",
+    ] {
+        let mut message = UserMessage::new("check");
+        message.attachments = vec![Attachment::new(path, path, "text/plain")];
+        let error = runtime
+            .send(&session, message, RunOptions::new(selection.clone()))
+            .await
+            .err()
+            .expect("expected invalid attachment error");
+        assert_eq!(error, AgentError::AttachmentInvalid);
+    }
+    assert!(model.requests().is_empty());
+}
+
+#[tokio::test]
+async fn image_attachment_persists_entry_reuses_cache_and_offloads_oldest_with_thinking_invalidation()
+ {
+    let model = Arc::new(ScriptedModel::new(vec![
+        Ok(vec![
+            providers::TextEvent::ThinkingDelta {
+                block_id: "th0".to_owned(),
+                text: "reasoning about first image".to_owned(),
+            },
+            providers::TextEvent::ReasoningReplay {
+                block_id: "th0".to_owned(),
+                data: providers::ReasoningReplay::new(
+                    "provider",
+                    providers::Protocol::OpenAiCompletions,
+                    json!({"sig": "replay-1"}),
+                ),
+            },
+            providers::TextEvent::TextDelta {
+                block_id: "t0".to_owned(),
+                text: "saw first".to_owned(),
+            },
+            providers::TextEvent::Finished {
+                reason: providers::FinishReason::Stop,
+            },
+        ]),
+        Ok(vec![
+            providers::TextEvent::TextDelta {
+                block_id: "t1".to_owned(),
+                text: "saw second".to_owned(),
+            },
+            providers::TextEvent::Finished {
+                reason: providers::FinishReason::Stop,
+            },
+        ]),
+    ]));
+    let selection = default_selection(providers::Protocol::OpenAiCompletions);
+    let sessions = Arc::new(MemorySessions::new());
+    let attachments = Arc::new(RecordingAttachments::default());
+    let files = Arc::new(MemoryWorkspaceFiles::default());
+    files.insert("first.png", vec![1u8; 60]);
+    files.insert("second.png", vec![2u8; 60]);
+
+    let runtime = build_runtime(
+        model.clone(),
+        Arc::new(FixedResolver {
+            selection: selection.clone(),
+        }),
+        sessions.clone(),
+        attachments.clone(),
+        files,
+        Vec::new(),
+        Some(100),
+    );
+    let session = runtime.create_session(test_workspace()).await.unwrap();
+
+    let mut first = UserMessage::new("first image");
+    first.attachments = vec![Attachment::new("first.png", "first.png", "image/png")];
+    let SendOutcome::Prepared(run1) = runtime
+        .send(&session, first, RunOptions::new(selection.clone()))
+        .await
+        .unwrap()
+    else {
+        panic!("expected prepared run");
+    };
+    run1.start().unwrap();
+    assert_eq!(run1.completion().await, RunOutcome::Completed);
+    assert_eq!(attachments.publish_count(), 1);
+    assert_eq!(attachments.read_count(), 2);
+
+    let mut second = UserMessage::new("second image");
+    second.attachments = vec![Attachment::new("second.png", "second.png", "image/png")];
+    let SendOutcome::Prepared(run2) = runtime
+        .send(&session, second, RunOptions::new(selection.clone()))
+        .await
+        .unwrap()
+    else {
+        panic!("expected prepared run");
+    };
+    run2.start().unwrap();
+    assert_eq!(run2.completion().await, RunOutcome::Completed);
+    assert_eq!(attachments.publish_count(), 2);
+
+    let raw_jsonl = String::from_utf8(sessions.bytes(&test_workspace(), session.file())).unwrap();
+    assert!(raw_jsonl.contains("openflowImageAttachment"));
+    assert!(raw_jsonl.contains("openflowImageOffload"));
+
+    let requests = model.requests();
+    assert_eq!(requests.len(), 2);
+    let second_request_images = requests[1]
+        .messages
+        .iter()
+        .flat_map(|message| message.blocks.iter())
+        .filter(|block| matches!(block, providers::MessageBlock::Image { .. }))
+        .count();
+    assert_eq!(second_request_images, 1);
+    let has_thinking_replay = requests[1]
+        .messages
+        .iter()
+        .flat_map(|message| message.blocks.iter())
+        .any(|block| matches!(block, providers::MessageBlock::Thinking { .. }));
+    assert!(!has_thinking_replay);
+}
+
+#[tokio::test]
+async fn image_budget_overflow_after_four_rebuilds_returns_context_overflow() {
+    let model = Arc::new(ScriptedModel::new(vec![]));
+    let selection = default_selection(providers::Protocol::OpenAiCompletions);
+    let sessions = Arc::new(MemorySessions::new());
+    let attachments = Arc::new(RecordingAttachments::default());
+    let files = Arc::new(MemoryWorkspaceFiles::default());
+    for index in 0..6 {
+        files.insert(format!("img-{index}.png"), vec![9u8; 50]);
+    }
+
+    let runtime = build_runtime(
+        model.clone(),
+        Arc::new(FixedResolver {
+            selection: selection.clone(),
+        }),
+        sessions,
+        attachments,
+        files,
+        Vec::new(),
+        Some(40),
+    );
+    let session = runtime.create_session(test_workspace()).await.unwrap();
+    let mut message = UserMessage::new("too many images");
+    message.attachments = (0..6)
+        .map(|index| {
+            Attachment::new(
+                format!("img-{index}.png"),
+                format!("img-{index}.png"),
+                "image/png",
+            )
+        })
+        .collect();
+    let SendOutcome::Prepared(run) = runtime
+        .send(&session, message, RunOptions::new(selection))
+        .await
+        .unwrap()
+    else {
+        panic!("expected prepared run");
+    };
+    run.start().unwrap();
+    assert_eq!(
+        run.completion().await,
+        RunOutcome::Failed(AgentError::ContextOverflow)
+    );
+    assert!(model.requests().is_empty());
+}
+
+#[tokio::test]
+async fn image_read_hash_mismatch_returns_attachment_invalid() {
+    let model = Arc::new(ScriptedModel::new(vec![]));
+    let selection = default_selection(providers::Protocol::OpenAiCompletions);
+    let sessions = Arc::new(MemorySessions::new());
+    let attachments = Arc::new(RecordingAttachments::default());
+    attachments.set_fail_read(AgentError::AttachmentInvalid);
+    let files = Arc::new(MemoryWorkspaceFiles::default());
+    files.insert("img.png", vec![1u8; 16]);
+
+    let runtime = build_runtime(
+        model,
+        Arc::new(FixedResolver {
+            selection: selection.clone(),
+        }),
+        sessions,
+        attachments,
+        files,
+        Vec::new(),
+        None,
+    );
+    let session = runtime.create_session(test_workspace()).await.unwrap();
+    let mut message = UserMessage::new("inspect");
+    message.attachments = vec![Attachment::new("img.png", "img.png", "image/png")];
+    let SendOutcome::Prepared(run) = runtime
+        .send(&session, message, RunOptions::new(selection))
+        .await
+        .unwrap()
+    else {
+        panic!("expected prepared run");
+    };
+    run.start().unwrap();
+    assert_eq!(
+        run.completion().await,
+        RunOutcome::Failed(AgentError::AttachmentInvalid)
+    );
+}
+
+#[tokio::test]
+async fn mention_validation_rejects_invalid_uuid_missing_placeholder_and_type_mismatch() {
+    let model = Arc::new(ScriptedModel::new(vec![]));
+    let selection = default_selection(providers::Protocol::OpenAiCompletions);
+    let sessions = Arc::new(MemorySessions::new());
+    let attachments = Arc::new(RecordingAttachments::default());
+    let files = Arc::new(MemoryWorkspaceFiles::default());
+
+    let runtime = build_runtime(
+        model,
+        Arc::new(FixedResolver {
+            selection: selection.clone(),
+        }),
+        sessions,
+        attachments,
+        files,
+        Vec::new(),
+        None,
+    );
+    let session = runtime.create_session(test_workspace()).await.unwrap();
+
+    let mut invalid_uuid = UserMessage::new("use {{mention:not-a-uuid}}");
+    invalid_uuid.mentions = vec![AgentMention {
+        id: "not-a-uuid".to_owned(),
+        label: "Node".to_owned(),
+        source: MentionSource::Asset {
+            path: "a.png".to_owned(),
+        },
+        data_type: "STRING".to_owned(),
+        value: Value::String("hello".to_owned()),
+    }];
+    assert!(matches!(
+        runtime
+            .send(&session, invalid_uuid, RunOptions::new(selection.clone()),)
+            .await,
+        Err(AgentError::MentionInvalid)
+    ));
+
+    let valid_id = "11111111-1111-4111-8111-111111111111".to_owned();
+    let mut missing_placeholder = UserMessage::new("no marker here");
+    missing_placeholder.mentions = vec![AgentMention {
+        id: valid_id.clone(),
+        label: "Node".to_owned(),
+        source: MentionSource::Asset {
+            path: "a.txt".to_owned(),
+        },
+        data_type: "STRING".to_owned(),
+        value: Value::String("hello".to_owned()),
+    }];
+    assert!(matches!(
+        runtime
+            .send(
+                &session,
+                missing_placeholder,
+                RunOptions::new(selection.clone()),
+            )
+            .await,
+        Err(AgentError::MentionInvalid)
+    ));
+
+    let mut type_mismatch = UserMessage::new(format!("check {{{{mention:{valid_id}}}}}"));
+    type_mismatch.mentions = vec![AgentMention {
+        id: valid_id,
+        label: "Count".to_owned(),
+        source: MentionSource::Asset {
+            path: "count.json".to_owned(),
+        },
+        data_type: "INT".to_owned(),
+        value: Value::String("not-an-int".to_owned()),
+    }];
+    assert!(matches!(
+        runtime
+            .send(&session, type_mismatch, RunOptions::new(selection))
+            .await,
+        Err(AgentError::MentionInvalid)
+    ));
+}
+
+#[tokio::test]
+async fn mention_snapshot_deduplicates_media_and_cleans_up_on_failure() {
+    let model = Arc::new(ScriptedModel::new(vec![]));
+    let selection = default_selection(providers::Protocol::OpenAiCompletions);
+    let sessions = Arc::new(MemorySessions::new());
+    let attachments = Arc::new(RecordingAttachments::default());
+    let files = Arc::new(MemoryWorkspaceFiles::default());
+
+    let runtime = build_runtime(
+        model,
+        Arc::new(FixedResolver {
+            selection: selection.clone(),
+        }),
+        sessions,
+        attachments.clone(),
+        files.clone(),
+        Vec::new(),
+        None,
+    );
+    let session = runtime.create_session(test_workspace()).await.unwrap();
+
+    let id1 = "11111111-1111-4111-8111-111111111111".to_owned();
+    let id2 = "22222222-2222-4222-8222-222222222222".to_owned();
+    let mut message = UserMessage::new(format!(
+        "compare {{{{mention:{id1}}}}} and {{{{mention:{id2}}}}}"
+    ));
+    message.mentions = vec![
+        AgentMention {
+            id: id1.clone(),
+            label: "First".to_owned(),
+            source: MentionSource::Asset {
+                path: "shared.png".to_owned(),
+            },
+            data_type: "IMAGE".to_owned(),
+            value: json!({"url": "assets/shared.png", "mimeType": "image/png"}),
+        },
+        AgentMention {
+            id: id2.clone(),
+            label: "Second".to_owned(),
+            source: MentionSource::Asset {
+                path: "shared.png".to_owned(),
+            },
+            data_type: "IMAGE".to_owned(),
+            value: json!({"url": "assets/shared.png", "mimeType": "image/png"}),
+        },
+    ];
+    let SendOutcome::Prepared(run) = runtime
+        .send(&session, message, RunOptions::new(selection.clone()))
+        .await
+        .unwrap()
+    else {
+        panic!("expected prepared run");
+    };
+    run.start().unwrap();
+    assert_eq!(run.completion().await, RunOutcome::Completed);
+    assert_eq!(attachments.snapshot_urls(), vec!["assets/shared.png"]);
+
+    attachments.set_fail_snapshot_on("assets/fail.png");
+    let id3 = "33333333-3333-4333-8333-333333333333".to_owned();
+    let id4 = "44444444-4444-4444-8444-444444444444".to_owned();
+    let mut failing = UserMessage::new(format!(
+        "check {{{{mention:{id3}}}}} and {{{{mention:{id4}}}}}"
+    ));
+    failing.mentions = vec![
+        AgentMention {
+            id: id3,
+            label: "Ok".to_owned(),
+            source: MentionSource::Asset {
+                path: "ok.png".to_owned(),
+            },
+            data_type: "IMAGE".to_owned(),
+            value: json!({"url": "assets/ok.png", "mimeType": "image/png"}),
+        },
+        AgentMention {
+            id: id4,
+            label: "Fail".to_owned(),
+            source: MentionSource::Asset {
+                path: "fail.png".to_owned(),
+            },
+            data_type: "IMAGE".to_owned(),
+            value: json!({"url": "assets/fail.png", "mimeType": "image/png"}),
+        },
+    ];
+    assert_eq!(
+        runtime
+            .send(&session, failing, RunOptions::new(selection))
+            .await
+            .err(),
+        Some(AgentError::AttachmentInvalid)
+    );
+    assert!(!files.removed_paths().is_empty());
+}
+
+#[tokio::test]
+async fn video_attachment_and_mention_project_to_video_block_or_anthropic_fallback() {
+    let model = Arc::new(ScriptedModel::new(vec![]));
+    let openai_selection = default_selection(providers::Protocol::OpenAiCompletions);
+    let anthropic_selection = default_selection(providers::Protocol::AnthropicMessages);
+    let sessions = Arc::new(MemorySessions::new());
+    let attachments = Arc::new(RecordingAttachments::default());
+    let files = Arc::new(MemoryWorkspaceFiles::default());
+    files.insert("clip.mp4", vec![0x00, 0x00, 0x00, 0x18]);
+    files.insert(
+        ".agent/attachments/snap-1.bin",
+        vec![0x01, 0x02, 0x03, 0x04],
+    );
+    files.insert(
+        ".agent/attachments/snap-2.bin",
+        vec![0x01, 0x02, 0x03, 0x04],
+    );
+
+    let runtime = build_runtime(
+        model.clone(),
+        Arc::new(FixedResolver {
+            selection: openai_selection.clone(),
+        }),
+        sessions,
+        attachments,
+        files,
+        Vec::new(),
+        None,
+    );
+    let session = runtime.create_session(test_workspace()).await.unwrap();
+
+    let mention_id = "55555555-5555-4555-8555-555555555555".to_owned();
+    let mut message = UserMessage::new(format!("watch {{{{mention:{mention_id}}}}}"));
+    message.attachments = vec![Attachment::new("clip.mp4", "clip.mp4", "video/mp4")];
+    message.mentions = vec![AgentMention {
+        id: mention_id.clone(),
+        label: "Clip".to_owned(),
+        source: MentionSource::Asset {
+            path: "mention.mp4".to_owned(),
+        },
+        data_type: "VIDEO".to_owned(),
+        value: json!({"url": "mention.mp4", "mimeType": "video/mp4"}),
+    }];
+
+    let SendOutcome::Prepared(run1) = runtime
+        .send(&session, message.clone(), RunOptions::new(openai_selection))
+        .await
+        .unwrap()
+    else {
+        panic!("expected prepared run");
+    };
+    run1.start().unwrap();
+    assert_eq!(run1.completion().await, RunOutcome::Completed);
+
+    let SendOutcome::Prepared(run2) = runtime
+        .send(&session, message, RunOptions::new(anthropic_selection))
+        .await
+        .unwrap()
+    else {
+        panic!("expected prepared run");
+    };
+    run2.start().unwrap();
+    assert_eq!(run2.completion().await, RunOutcome::Completed);
+
+    let requests = model.requests();
+    assert_eq!(requests.len(), 2);
+    let openai_videos = requests[0]
+        .messages
+        .iter()
+        .flat_map(|message| message.blocks.iter())
+        .filter(|block| matches!(block, providers::MessageBlock::Video { .. }))
+        .count();
+    assert_eq!(openai_videos, 2);
+
+    let anthropic_videos = requests[1]
+        .messages
+        .iter()
+        .flat_map(|message| message.blocks.iter())
+        .filter(|block| matches!(block, providers::MessageBlock::Video { .. }))
+        .count();
+    assert_eq!(anthropic_videos, 0);
+    let anthropic_texts = collect_text_blocks(&requests[1]);
+    assert!(
+        anthropic_texts
+            .iter()
+            .any(|text| text.contains("不支持直接输入视频"))
+    );
+}
+
+#[tokio::test]
+async fn skill_command_expands_frontmatter_stripped_body_and_preserves_unknown_command() {
+    let model = Arc::new(ScriptedModel::new(vec![]));
+    let selection = default_selection(providers::Protocol::OpenAiCompletions);
+    let sessions = Arc::new(MemorySessions::new());
+    let attachments = Arc::new(RecordingAttachments::default());
+    let files = Arc::new(MemoryWorkspaceFiles::default());
+    files.insert(
+        "skills/review/SKILL.md",
+        b"---\nname: review\ndescription: code review\n---\nCheck edge cases carefully.".to_vec(),
+    );
+
+    let skills = vec![SkillEntry {
+        name: "review".to_owned(),
+        display_name: "Review".to_owned(),
+        description: "code review".to_owned(),
+        location: "skills/review/SKILL.md".to_owned(),
+        disable_model_invocation: false,
+    }];
+    let runtime = build_runtime(
+        model.clone(),
+        Arc::new(FixedResolver {
+            selection: selection.clone(),
+        }),
+        sessions,
+        attachments,
+        files,
+        skills,
+        None,
+    );
+    let session = runtime.create_session(test_workspace()).await.unwrap();
+
+    let SendOutcome::Prepared(run1) = runtime
+        .send(
+            &session,
+            UserMessage::new("/skill:review crates/agent"),
+            RunOptions::new(selection.clone()),
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("expected prepared run");
+    };
+    run1.start().unwrap();
+    assert_eq!(run1.completion().await, RunOutcome::Completed);
+
+    let SendOutcome::Prepared(run2) = runtime
+        .send(
+            &session,
+            UserMessage::new("/skill:unknown arg"),
+            RunOptions::new(selection),
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("expected prepared run");
+    };
+    run2.start().unwrap();
+    assert_eq!(run2.completion().await, RunOutcome::Completed);
+
+    let requests = model.requests();
+    assert_eq!(requests.len(), 2);
+    let first_texts = collect_text_blocks(&requests[0]);
+    let expanded = first_texts
+        .iter()
+        .find(|text| text.contains("<skill name=\"review\" location=\"skills/review/SKILL.md\">"))
+        .expect("expected expanded skill block");
+    assert!(expanded.contains("Check edge cases carefully."));
+    assert!(!expanded.contains("description: code review"));
+    assert!(expanded.contains("crates/agent"));
+
+    let second_texts = collect_text_blocks(&requests[1]);
+    assert!(second_texts.iter().any(|text| text == "/skill:unknown arg"));
+}
+
+#[tokio::test]
+async fn unsupported_reasoning_effort_is_rejected_before_model_request() {
+    let model = Arc::new(ScriptedModel::new(vec![]));
+    let sessions = Arc::new(MemorySessions::new());
+    let attachments = Arc::new(RecordingAttachments::default());
+    let files = Arc::new(MemoryWorkspaceFiles::default());
+
+    let runtime = build_runtime(
+        model.clone(),
+        Arc::new(RejectReasoningResolver {
+            reject: providers::ThinkingLevel::Xhigh,
+        }),
+        sessions,
+        attachments,
+        files,
+        Vec::new(),
+        None,
+    );
+    let session = runtime.create_session(test_workspace()).await.unwrap();
+    let selection = default_selection(providers::Protocol::OpenAiCompletions)
+        .with_thinking(providers::ThinkingLevel::Xhigh);
+    let error = runtime
+        .send(
+            &session,
+            UserMessage::new("think hard"),
+            RunOptions::new(selection),
+        )
+        .await
+        .err()
+        .expect("expected unsupported reasoning error");
+    assert_eq!(error, AgentError::UnsupportedReasoningEffort);
+    assert!(model.requests().is_empty());
+}

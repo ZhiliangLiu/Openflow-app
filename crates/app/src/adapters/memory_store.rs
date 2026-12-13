@@ -352,7 +352,7 @@ async fn list_summaries(
                 logging::warn!(
                     error.code = error.code(),
                     memory_id = id,
-                    "skipping unreadable memory entry"
+                    "app.skipping_unreadable_memory_entry"
                 );
             }
         }
@@ -451,7 +451,7 @@ async fn list_entries(
                 logging::warn!(
                     error.code = error.code(),
                     memory_id = id,
-                    "skipping unreadable memory entry"
+                    "app.skipping_unreadable_memory_entry"
                 );
             }
         }

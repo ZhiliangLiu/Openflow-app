@@ -113,7 +113,7 @@ impl StagedProject {
             logging::warn!(
                 state = "degraded",
                 "error.code" = %error.code(),
-                "staged project sync failed"
+                "workspace.staged_project_sync_failed"
             );
         }
         self.finished = true;
@@ -122,7 +122,7 @@ impl StagedProject {
             state = "success",
             count = self.entry_count,
             duration_ms,
-            "project published"
+            "workspace.project_published"
         );
         Ok(())
     }
@@ -142,7 +142,7 @@ impl StagedProject {
                 logging::warn!(
                     state = "degraded",
                     "error.code" = "workspace.io",
-                    "staged project cleanup sync failed"
+                    "workspace.staged_project_cleanup_sync_failed"
                 );
             })?;
             Ok(())
@@ -160,7 +160,7 @@ impl Drop for StagedProject {
             logging::warn!(
                 state = "degraded",
                 "error.code" = "workspace.io",
-                "staged project cleanup unavailable"
+                "workspace.staged_project_cleanup_unavailable"
             );
             return;
         };
@@ -180,7 +180,7 @@ impl Drop for StagedProject {
                     logging::warn!(
                         state = "degraded",
                         "error.code" = %error.code(),
-                        "staged project cleanup failed"
+                        "workspace.staged_project_cleanup_failed"
                     );
                 }
             })
@@ -188,7 +188,7 @@ impl Drop for StagedProject {
             logging::warn!(
                 state = "degraded",
                 "error.code" = "workspace.io",
-                "staged project cleanup thread unavailable"
+                "workspace.staged_project_cleanup_thread_unavailable"
             );
             drop(error);
         }
@@ -588,14 +588,14 @@ fn stage_archive(
             entries = entry_count,
             bytes,
             duration_ms,
-            "executable archive staged"
+            "workspace.executable_archive_staged"
         );
     } else {
         logging::debug!(
             state = "success",
             count = entry_count,
             duration_ms,
-            "project archive staged"
+            "workspace.project_archive_staged"
         );
     }
     Ok(StagedProject {
@@ -866,7 +866,7 @@ fn cleanup_staging(parent: &DirectoryHandle, name: &str, identity: EntryIdentity
         logging::warn!(
             state = "degraded",
             "error.code" = "workspace.io",
-            "staged project cleanup skipped"
+            "workspace.staged_project_cleanup_skipped"
         );
         return;
     }
@@ -874,7 +874,7 @@ fn cleanup_staging(parent: &DirectoryHandle, name: &str, identity: EntryIdentity
         logging::warn!(
             state = "degraded",
             "error.code" = %error.code(),
-            "staged project cleanup failed"
+            "workspace.staged_project_cleanup_failed"
         );
     }
 }

@@ -64,7 +64,7 @@ Open **Settings > Media models** to configure image, video, and audio generation
 
 ### Cleaning Up Legacy `.ts` Providers
 
-If your data directory contains **Legacy .ts providers** from earlier builds, Openflow lists them in **Media models** so you can remove them safely. Click **Delete file**, type the exact filename (`Type "{file}" to confirm deletion.`), and confirm to remove the file from disk.
+If your data directory contains **Legacy .ts providers** from earlier builds, Openflow lists them in **Media models** with their **Provider ID**, shortened **SHA-256**, and **Config keys** so you can identify each file. Legacy `.ts` providers are no longer executed; replace each one with a built-in provider, a provider template, or a Wasm plugin and verify the replacement before deleting the old file. Click **Delete file**, type the exact filename (`Type "{file}" to confirm deletion.`), and confirm to remove the file from disk.
 
 ---
 

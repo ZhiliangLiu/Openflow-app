@@ -2187,6 +2187,54 @@ impl SemanticCanvasPanel {
         self.viewport
     }
 
+    pub fn set_viewport(&mut self, viewport: Viewport, cx: &mut Context<Self>) {
+        self.viewport = viewport;
+        cx.notify();
+    }
+
+    pub fn pan_viewport(&mut self, delta_x: f32, delta_y: f32, cx: &mut Context<Self>) {
+        self.viewport.offset.x += delta_x;
+        self.viewport.offset.y += delta_y;
+        cx.notify();
+    }
+
+    pub fn set_zoom(&mut self, zoom: f32, cx: &mut Context<Self>) {
+        self.viewport.zoom = zoom.clamp(0.2, 8.0);
+        cx.notify();
+    }
+
+    pub fn fit_to_view(&self, window: &mut Window) {
+        self.controller.fit(None, 0.1, window);
+    }
+
+    pub fn select_all(&mut self, cx: &mut Context<Self>) {
+        let nodes = self
+            .projection
+            .cards()
+            .iter()
+            .map(|card| node_graph::NodeId::new(card.id().as_str().to_owned()));
+        self.selection = Selection::new(nodes, []);
+        self.sync_generation_targets(cx);
+        cx.notify();
+    }
+
+    pub fn preview_drag_first_node(&mut self, delta_x: f64, delta_y: f64, cx: &mut Context<Self>) {
+        let Some(first) = self.projection.cards.first_mut() else {
+            return;
+        };
+        let Ok(next) = Point::new(first.position.x() + delta_x, first.position.y() + delta_y)
+        else {
+            return;
+        };
+        first.position = next;
+        let node_id = node_graph::NodeId::new(first.id.as_str().to_owned());
+        if !self.selection.contains_node(&node_id) {
+            self.selection = Selection::new([node_id], []);
+        }
+        self.rebuild_graph(cx);
+        cx.notify();
+    }
+
     pub fn notice(&self) -> Option<&SharedString> {
         self.notice.as_ref()
     }

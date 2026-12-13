@@ -115,7 +115,7 @@ impl ModelStream for AppModelStream {
                 Err(error) => {
                     logging::warn!(
                         error.code = %error.code(),
-                        "model stream file cache unavailable"
+                        "app.model_stream_file_cache_unavailable"
                     );
                 }
             }

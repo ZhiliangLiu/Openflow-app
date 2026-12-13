@@ -216,7 +216,7 @@ impl TemplateAdapter {
             ));
         }
         if !document.extra.is_empty() {
-            logging::debug!(provider_id = %config.id, "template contains unknown top-level fields");
+            logging::debug!(provider_id = %config.id, "providers.template_contains_unknown_top_level_fields");
         }
         let base_url = normalize_base_url(&document.base_url)?;
         let asset_origins = document
@@ -1684,7 +1684,10 @@ async fn read_body(response: reqwest::Response) -> String {
         .await
         .is_err()
     {
-        logging::debug!(bytes = bytes.len(), "timed out reading template error body");
+        logging::debug!(
+            bytes = bytes.len(),
+            "providers.timed_out_reading_template_error_body"
+        );
     }
     String::from_utf8_lossy(&bytes).into_owned()
 }

@@ -64,7 +64,7 @@ impl AppHandle {
         logging::info!(
             imported = report.imported().len(),
             skipped = report.skipped().len(),
-            "legacy connector settings imported"
+            "app.legacy_connector_settings_imported"
         );
         Ok(report)
     }

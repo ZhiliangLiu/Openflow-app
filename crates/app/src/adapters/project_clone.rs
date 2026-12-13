@@ -109,7 +109,7 @@ async fn discard(staged: StagedProject) {
         logging::warn!(
             state = "degraded",
             "error.code" = %error.code(),
-            "project archive cleanup failed"
+            "app.project_archive_cleanup_failed"
         );
     }
 }

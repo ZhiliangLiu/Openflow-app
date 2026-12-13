@@ -156,7 +156,7 @@ impl Drop for AppBrowserSession {
                 {
                     logging::debug!(
                         error.code = %error.code(),
-                        "connector browser input release failed"
+                        "app.connector_browser_input_release_failed"
                     );
                 }
             });
@@ -303,7 +303,7 @@ impl AppHandle {
             {
                 logging::debug!(
                     error.code = %error.code(),
-                    "connector browser input release failed"
+                    "app.connector_browser_input_release_failed"
                 );
             }
         }
@@ -311,19 +311,19 @@ impl AppHandle {
             if let Err(error) = entry.client.close_owner(&entry.owner_id).await {
                 logging::warn!(
                     error.code = %error.code(),
-                    "connector browser owner close failed"
+                    "app.connector_browser_owner_close_failed"
                 );
             }
             if let Err(error) = entry.client.shutdown().await {
                 logging::warn!(
                     error.code = %error.code(),
-                    "connector browser shutdown failed"
+                    "app.connector_browser_shutdown_failed"
                 );
             }
             if let Err(error) = entry.temporary.remove().await {
                 logging::warn!(
                     error.code = %error.code(),
-                    "connector browser profile cleanup failed"
+                    "app.connector_browser_profile_cleanup_failed"
                 );
             }
         }
@@ -376,22 +376,22 @@ impl AppHandle {
             if let Err(error) = entry.client.close_owner(&entry.owner_id).await {
                 logging::warn!(
                     error.code = %error.code(),
-                    "connector browser owner close failed"
+                    "app.connector_browser_owner_close_failed"
                 );
             }
             if let Err(error) = entry.client.shutdown().await {
                 logging::warn!(
                     error.code = %error.code(),
-                    "connector browser shutdown failed"
+                    "app.connector_browser_shutdown_failed"
                 );
             }
             if let Err(error) = entry.temporary.remove().await {
                 logging::warn!(
                     error.code = %error.code(),
-                    "connector browser profile cleanup failed"
+                    "app.connector_browser_profile_cleanup_failed"
                 );
             }
-            logging::info!("connector browser recycled");
+            logging::info!("app.connector_browser_recycled");
         }
         if let Some(reused) = reused {
             return Ok(reused);
@@ -414,7 +414,7 @@ impl AppHandle {
                 if let Err(cleanup) = temporary.remove().await {
                     logging::warn!(
                         error.code = %cleanup.code(),
-                        "connector browser profile cleanup failed"
+                        "app.connector_browser_profile_cleanup_failed"
                     );
                 }
                 return Err(AppError::from(error));
@@ -432,7 +432,7 @@ impl AppHandle {
                 owner_id: owner_id.clone(),
                 temporary,
             });
-        logging::info!("connector browser state changed");
+        logging::info!("app.connector_browser_state_changed");
         Ok((client, owner_id))
     }
 
@@ -472,7 +472,7 @@ impl AppHandle {
             {
                 logging::debug!(
                     error.code = %error.code(),
-                    "connector browser input release failed"
+                    "app.connector_browser_input_release_failed"
                 );
             }
         }

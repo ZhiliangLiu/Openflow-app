@@ -504,7 +504,7 @@ Dependency edges between crates must follow the [migration rules](../AGENTS.md#w
 - **Completion criteria**　For each crate: `cargo test -p <crate> --locked --test log_events`, `cargo clippy -p <crate> --all-targets --locked -- --deny warnings` and `cargo fmt --check` all pass.
 - **Logging**　This task is itself the logging rewrite; no logging beyond the new events. **i18n**　None.
 - **master source**　None.
-- **Closed issue**　[logging-event-vocabulary](../../../issues/logging-event-vocabulary.md) (together with LOG-1 and LOG-2).
+- **Closed issue**　[logging-event-vocabulary](../../../archive/issues/logging-event-vocabulary.md) (together with LOG-1 and LOG-2).
 
 ## workspace
 
@@ -1913,7 +1913,7 @@ Dependency edges between crates must follow the [migration rules](../AGENTS.md#w
 - **Logging**: Task-level start and terminal states, without paths or URLs.
 - **i18n**: Follow the stable codes.
 - **master source**: `apps/server/src/routes/workspaces/**`, `apps/server/src/routes/desktop/**`, `apps/server/src/utils/workspace/{download,chatImages}.ts`.
-- **Closed issue**: [app-master-route-entrypoints](../../../archive/issues/app-master-route-entrypoints.md), [app-connectors-boundary](../../../issues/app-connectors-boundary.md) (download part; plugin HTTP is covered by APP-8).
+- **Closed issue**: [app-master-route-entrypoints](../../../archive/issues/app-master-route-entrypoints.md), [app-connectors-boundary](../../../archive/issues/app-connectors-boundary.md) (download part; plugin HTTP is covered by APP-8).
 
 ### APP-7
 **Connector settings and durable approval**
@@ -1929,7 +1929,7 @@ Dependency edges between crates must follow the [migration rules](../AGENTS.md#w
 - **Logging**: Successful activation and disabling log `info`, conflicts log `warn`, containing only local IDs, counts and durations.
 - **i18n**: Approval copy is defined by `ui`.
 - **master source**: `apps/server/src/mcp/`, `apps/server/src/routes/settings/`.
-- **Closed issue**: [app-connectors-integration](../../../issues/app-connectors-integration.md) (settings and approval parts), [connectors-durable-approval](../../../archive/issues/connectors-durable-approval.md) (app side).
+- **Closed issue**: [app-connectors-integration](../../../archive/issues/app-connectors-integration.md) (settings and approval parts), [connectors-durable-approval](../../../archive/issues/connectors-durable-approval.md) (app side).
 
 ### APP-8
 **Connector tools, remote teams, browser views and shutdown**
@@ -1945,7 +1945,7 @@ Dependency edges between crates must follow the [migration rules](../AGENTS.md#w
 - **Logging**: State changes of the browser and connections log `info`, degradations log `warn`.
 - **i18n**: Follow `state.connectors.browser.<state>`.
 - **master source**: `apps/server/src/agent/tools/`, `apps/server/src/agent/remote/`.
-- **Closed issue**: [app-connectors-integration](../../../issues/app-connectors-integration.md) (tool part), [app-connectors-boundary](../../../issues/app-connectors-boundary.md) (plugin HTTP part), [connectors-browser-profile-temp](../../../archive/issues/connectors-browser-profile-temp.md) (app side), [app-agent-port-integration](../../../archive/issues/app-agent-port-integration.md) (ports outside the connector part are completed by [app work order I2](../tasks/app.md#i2-assemble-agent-sessions-and-tools)).
+- **Closed issue**: [app-connectors-integration](../../../archive/issues/app-connectors-integration.md) (tool part), [app-connectors-boundary](../../../archive/issues/app-connectors-boundary.md) (plugin HTTP part), [connectors-browser-profile-temp](../../../archive/issues/connectors-browser-profile-temp.md) (app side), [app-agent-port-integration](../../../archive/issues/app-agent-port-integration.md) (ports outside the connector part are completed by [app work order I2](../tasks/app.md#i2-assemble-agent-sessions-and-tools)).
 
 ### APP-9
 **Legacy connector settings import**
@@ -1998,7 +1998,7 @@ Dependency edges between crates must follow the [migration rules](../AGENTS.md#w
 - **Completion criteria**　`cargo test -p app --locked --test agent_providers_ports` passes, plus the common acceptance commands.
 - **Logging**　Events are registered in LOG-9: cache hits and misses, blob restoration, inventory generation, with fields containing only IDs, sizes and counts; do not log paths beyond file names or content. **i18n**　`ui` provides keys for the inventory and deletion confirmation.
 - **master source**　`master:apps/server/src/utils/ai/files.ts`, `master:apps/server/src/utils/media/tasks.ts` (`prepareBlobs`/`restoreBlobs`), `master:apps/server/src/utils/singleAgent/index.ts`.
-- **Closed issue**　[providers-files-upload](../../../archive/issues/providers-files-upload.md), [agent-temporary-session](../../../issues/agent-temporary-session.md), [providers-legacy-typescript-migration](../../../issues/providers-legacy-typescript-migration.md) (app-side part), [providers-legacy-checkpoint](../../../issues/providers-legacy-checkpoint.md) (app-side part).
+- **Closed issue**　[providers-files-upload](../../../archive/issues/providers-files-upload.md), [agent-temporary-session](../../../archive/issues/agent-temporary-session.md), [providers-legacy-typescript-migration](../../../archive/issues/providers-legacy-typescript-migration.md) (app-side part), [providers-legacy-checkpoint](../../../archive/issues/providers-legacy-checkpoint.md) (app-side part).
 
 ## 7. Final acceptance
 

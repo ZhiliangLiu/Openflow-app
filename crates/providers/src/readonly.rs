@@ -60,7 +60,7 @@ pub(crate) async fn retry<'a, T>(
             attempt = retries,
             wait_ms = wait.as_millis() as u64,
             error.code = error.code(),
-            "read-only request retry"
+            "providers.read_only_request_retry"
         );
         last_error = Some(error);
         tokio::select! {

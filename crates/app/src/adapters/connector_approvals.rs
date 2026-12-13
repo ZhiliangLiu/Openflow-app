@@ -197,7 +197,7 @@ impl AppHandle {
         match decision {
             ApprovalDecision::Deny => {
                 self.remove_approval(id);
-                logging::info!(approval = %id, decision = "deny", "connector approval resolved");
+                logging::info!(approval = %id, decision = "deny", "app.connector_approval_resolved");
                 Ok(())
             }
             ApprovalDecision::Abort => {
@@ -207,7 +207,7 @@ impl AppHandle {
             ApprovalDecision::Approve => match self.persist_grant(&entry).await {
                 Ok(()) => {
                     self.remove_approval(id);
-                    logging::info!(approval = %id, decision = "approve", "connector approval resolved");
+                    logging::info!(approval = %id, decision = "approve", "app.connector_approval_resolved");
                     Ok(())
                 }
                 Err(error) if error.code().as_str() == "app.conflict" => {
@@ -237,7 +237,7 @@ impl AppHandle {
             logging::info!(
                 approval = %claimed.approval.id(),
                 decision = "deny",
-                "connector approval resolved"
+                "app.connector_approval_resolved"
             );
             return Ok(());
         }
@@ -251,7 +251,7 @@ impl AppHandle {
         }
         logging::warn!(
             approval = %id,
-            "synchronous connector approval called on async runtime; use resolve_connector_approval"
+            "app.synchronous_connector_approval_called_on_async_runtime_use_resolve_connector_approval"
         );
         Err(app_error("app.connector_operation_unavailable"))
     }
@@ -391,7 +391,7 @@ impl AppHandle {
         logging::info!(
             server = %server,
             scope = grant_scope_name(scope),
-            "connector grant recorded"
+            "app.connector_grant_recorded"
         );
         Ok(())
     }

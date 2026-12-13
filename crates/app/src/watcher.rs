@@ -34,7 +34,7 @@ pub(super) async fn watch_project(
         if let Err(error) = handle.semantic_watch(&change).await {
             logging::warn!(
                 error.code = %error.code(),
-                "semantic snapshot watch refresh failed"
+                "app.semantic_snapshot_watch_refresh_failed"
             );
         }
     }

@@ -108,7 +108,7 @@ fn request_context(cancel: &CancellationToken) -> RequestContext {
     RequestContext::new(Instant::now() + REMOTE_TEAM_TIMEOUT, cancel.clone())
 }
 
-fn record_for(value: &Value, team: &str) -> Result<A2aTeamRecord, AppError> {
+pub(crate) fn record_for(value: &Value, team: &str) -> Result<A2aTeamRecord, AppError> {
     let Some(teams) = value
         .pointer("/a2a/remote_teams")
         .and_then(Value::as_object)
@@ -121,7 +121,10 @@ fn record_for(value: &Value, team: &str) -> Result<A2aTeamRecord, AppError> {
     serde_json::from_value(record.clone()).map_err(|_| app_error("connectors.a2a_team_disabled"))
 }
 
-fn endpoint_for(handle: &AppHandle, record: &A2aTeamRecord) -> Result<A2aEndpoint, AppError> {
+pub(crate) fn endpoint_for(
+    handle: &AppHandle,
+    record: &A2aTeamRecord,
+) -> Result<A2aEndpoint, AppError> {
     let mut endpoint = A2aEndpoint::new(record.card_url()).map_err(AppError::from)?;
     if let Some(origin) = record.approved_service_origin() {
         endpoint = endpoint
