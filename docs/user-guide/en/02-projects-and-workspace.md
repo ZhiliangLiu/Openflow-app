@@ -33,6 +33,10 @@ Use the page header to open or create projects and `More actions` beside a card 
 | `Relocate…` | Card / row menu or `Folder not found` prompt | Rebinds a moved project folder on disk without losing registration history. |
 | `Delete project…` | Card / row menu | Asks what happens to the folder and shows its path. Leave `Also move the project folder to the Trash` unchecked to remove only the project from Openflow's list and keep the folder and all files on disk. Check it to also move the folder to the system Trash (`Recycle Bin` on Windows), where you can restore it. Close the project first if it is currently open. |
 
+![Rename Project Dialog](../assets/screenshots/en/projects-rename.png)
+
+![Delete Project Confirmation Dialog](../assets/screenshots/en/projects-delete.png)
+
 If you open a folder whose project ID already matches another registered location (`This project already exists elsewhere`), Openflow lets you either **Open as copy** (assigning a distinct copy) or **Relocate original** (updating the existing registration to the new folder).
 
 ### Creating a New Project
@@ -84,6 +88,8 @@ The supervised migration workflow keeps your original project untouched:
    - If blocking diagnostics or unresolved media references remain, click `Keep editing` to resolve them with the Assistant or in the Inspector.
    - Once there are zero blocking diagnostics and every media reference resolves, click `Finish migration` to create an initial checkpoint and detach the legacy mount.
 
+![Legacy Project Migration Result Dialog](../assets/screenshots/en/legacy-migration-result.png)
+
 An unfinished migration stays tied to its project: after closing the result dialog or restarting Openflow, reopening the project focuses that same migration session with its saved transcript, so you can continue where it stopped. Once the migration is finished, reopening the project starts a new Assistant session instead.
 
 ## Workspace Shell Layout
@@ -104,9 +110,22 @@ The borderless badge in the center of the titlebar shows the save state. Use the
   - `Document`: Full-width rich-text / Markdown document editor.
   - `Split`: Side-by-side canvas and document editors for simultaneous writing and visual assembly.
 
+![Workspace Split View](../assets/screenshots/en/workspace-split-view.png)
+
+### Workspace Search and Replace
+
+Click the magnifying-glass search icon in the titlebar (or press `Cmd/Ctrl+Shift+F`) to open the **Workspace full-text search** panel across every script, entity XML, generation node, and text file in the project:
+
+- **Search & case sensitivity**: Enter a query, toggle `Match case`, and click `Search` to view match counts grouped by file with line and column numbers.
+- **Selective batch replace**: Enter replacement text, check or uncheck individual files, and click `Confirm replace in selected files` to update only the checked files.
+
+![Workspace Full-Text Search and Replace](../assets/screenshots/en/workspace-search.png)
+
 ### Tab Bar
 
 The tab bar above the center stage tracks open canvases and documents alongside quick navigation back to `Projects` and `Workspace`. Right-click any tab for `Close` (`Cmd/Ctrl+W`), `Close others`, `Close all`, and `Reopen closed tab` (`Cmd/Ctrl+Shift+T`).
+
+![Workspace Tab Bar Context Menu](../assets/screenshots/en/workspace-tab-context-menu.png)
 
 ### Left Panel (6 Tabs)
 
@@ -116,10 +135,22 @@ Toggle the left panel with `Cmd/Ctrl+B` (when focus is outside the Rich Text Edi
 | :--- | :--- |
 | `Files` | Hierarchical project file tree with `New file…`, `New folder…`, `Rename…` (`F2`), `Delete` (`Cmd/Ctrl+Backspace`), `Refresh`, `Reveal in Finder`, and `Filter files and nodes`. |
 | `Outline` | Live heading tree for the active document. |
-| `Assets` | Project-scoped media assets and imports. |
+| `Assets` | Project-scoped media asset status entry point (manage and import global media files from the top-level `Assets` page). |
 | `Skills` | Built-in and custom AI skills available to the Assistant. |
 | `Templates` | `Drafting` and `Fragment` templates across `Built-in`, `Global`, and `Project` scopes with side preview. |
 | `Library` | Semantic index of all project entities, generation nodes, and documents. |
+
+Right-clicking any row in the `Files` tree opens the file context menu for creating files or folders, renaming (`F2`), copying paths, revealing in your system file manager, or moving files to project `Trash`.
+
+![Workspace File Tree Context Menu](../assets/screenshots/en/workspace-file-tree-context-menu.png)
+
+![Workspace File Rename Dialog](../assets/screenshots/en/workspace-file-rename.png)
+
+![Workspace File Delete Confirmation Dialog](../assets/screenshots/en/workspace-file-delete-confirm.png)
+
+Switching to the `Assets` tab in the left sidebar shows the project-level assets entry state; use the global `Assets` view in the main sidebar to browse, preview, and organize imported media across projects.
+
+![Workspace Left Sidebar Assets Tab](../assets/screenshots/en/workspace-left-assets.png)
 
 ### Right Panel (2 Tabs)
 
