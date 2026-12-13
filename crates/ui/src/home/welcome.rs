@@ -35,6 +35,7 @@ const LOCALES: [LocalePreference; 3] = [
 ];
 
 const STEP_COUNT: usize = 3;
+const WELCOME_BANNER_HEIGHT_FRACTION: f32 = 0.22;
 const WELCOME_BANNER_ASPECT: f32 = 16.0 / 9.0;
 const WELCOME_ART_ASPECT: f32 = 4.0 / 3.0;
 const WELCOME_ART_WIDTH_FRACTION: f32 = 0.5;
@@ -483,14 +484,11 @@ impl WelcomeView {
         let theme = cx.global::<AppTheme>().clone();
         let layout = theme.style.layout;
         let size = theme.style.default_size;
-        let short = HeightClass::from_height(window.viewport_size().height) == HeightClass::Short;
-        let banner = div().w_full();
-        let banner = if short {
-            banner.h(theme.style.size_metrics(size).button_height * 6.)
-        } else {
-            banner.aspect_ratio(WELCOME_BANNER_ASPECT)
-        };
-        let banner = banner
+        let banner = div()
+            .w_full()
+            .aspect_ratio(WELCOME_BANNER_ASPECT)
+            .max_h(window.viewport_size().height * WELCOME_BANNER_HEIGHT_FRACTION)
+            .flex_shrink_0()
             .rounded(theme.style.radius.card)
             .border_1()
             .border_color(theme.colors.border.subtle)
@@ -514,8 +512,9 @@ impl WelcomeView {
                     .child(t!("projects.welcome.model_title")),
             )
             .child(
-                InlineAlert::new("welcome-model-body", t!("projects.welcome.model_body"))
-                    .tone(StatusTone::Info),
+                typography(div(), TypographyRole::Body, size, cx)
+                    .text_color(theme.colors.text.secondary)
+                    .child(t!("projects.welcome.model_body")),
             );
         match self.model_query {
             ModelQuery::Pending => {
@@ -571,14 +570,11 @@ impl WelcomeView {
         let theme = cx.global::<AppTheme>().clone();
         let layout = theme.style.layout;
         let size = theme.style.default_size;
-        let short = HeightClass::from_height(window.viewport_size().height) == HeightClass::Short;
-        let banner = div().w_full();
-        let banner = if short {
-            banner.h(theme.style.size_metrics(size).button_height * 6.)
-        } else {
-            banner.aspect_ratio(WELCOME_BANNER_ASPECT)
-        };
-        let banner = banner
+        let banner = div()
+            .w_full()
+            .aspect_ratio(WELCOME_BANNER_ASPECT)
+            .max_h(window.viewport_size().height * WELCOME_BANNER_HEIGHT_FRACTION)
+            .flex_shrink_0()
             .rounded(theme.style.radius.card)
             .border_1()
             .border_color(theme.colors.border.subtle)
@@ -694,6 +690,12 @@ impl Render for WelcomeView {
                             )
                             .child(
                                 div()
+                                    .id("welcome-progress")
+                                    .role(Role::ProgressIndicator)
+                                    .aria_label(self.step_label())
+                                    .aria_min_numeric_value(0.)
+                                    .aria_max_numeric_value(STEP_COUNT as f64)
+                                    .aria_numeric_value(self.step.index() as f64)
                                     .w(theme.style.size_metrics(size).button_height * 3.)
                                     .h(theme.style.focus_ring_width() * 2.)
                                     .rounded(theme.style.radius.full)
@@ -717,7 +719,6 @@ impl Render for WelcomeView {
                             .child(
                                 action_button("welcome-skip", true, cx)
                                     .outline()
-                                    .tooltip(skip_label.clone())
                                     .label(skip_label)
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.next_step(window, cx);
@@ -765,7 +766,13 @@ impl Render for WelcomeView {
                     .when_some(background, |container, art| container.child(art))
                     .child(
                         ScrollRegion::new("welcome-body")
-                            .restore_key("welcome-body")
+                            .header_edge(true)
+                            .footer_edge(footer.is_some())
+                            .restore_key(match self.step {
+                                WelcomeStep::Welcome => "welcome-body-intro",
+                                WelcomeStep::Model => "welcome-body-model",
+                                WelcomeStep::Project => "welcome-body-project",
+                            })
                             .child(
                                 v_flex()
                                     .id("welcome-step")
@@ -831,12 +838,8 @@ fn compact_welcome_background(theme: &AppTheme) -> impl IntoElement {
     div()
         .absolute()
         .inset_0()
-        .child(
-            div()
-                .size_full()
-                .opacity(theme.style.disabled_opacity())
-                .child(welcome_photo(theme.mode, ObjectFit::Cover)),
-        )
+        .child(welcome_photo(theme.mode, ObjectFit::Cover))
+        .child(div().absolute().inset_0().bg(theme.colors.surface.scrim))
         .child(
             div()
                 .absolute()
