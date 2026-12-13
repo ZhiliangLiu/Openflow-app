@@ -791,6 +791,7 @@ async fn plugin_media_provider_choices(
             .cmp(&right.plugin)
             .then_with(|| left.provider_id.cmp(&right.provider_id))
     });
+    handle.0.media_registry.invalidate().await;
     Ok(choices)
 }
 

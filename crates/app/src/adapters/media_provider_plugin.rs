@@ -67,6 +67,10 @@ impl MediaRegistryService {
             cache: tokio::sync::Mutex::new(None),
         }
     }
+
+    pub(crate) async fn invalidate(&self) {
+        *self.cache.lock().await = None;
+    }
 }
 
 struct CachedMediaSnapshot {
