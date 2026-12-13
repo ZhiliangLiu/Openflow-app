@@ -10,6 +10,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use agent::ModelStream;
 use chrono::{SecondsFormat, Utc};
 use futures::future::BoxFuture;
+use project_model::GenerationKind;
 use providers::{
     GeneratedMedia, InlineAssetDelivery, MediaCheckpoint, MediaClient, MediaProviderConfig,
     MediaProviderPlugin, MediaSource, MediaType, MessageBlock, ProviderError, ProviderRegistry,
@@ -388,6 +389,7 @@ fn extension_for_mime(mime_type: &str) -> &'static str {
         "image/avif" => "avif",
         "image/bmp" => "bmp",
         "image/tiff" => "tiff",
+        "image/heic" => "heic",
         "video/mp4" => "mp4",
         "video/webm" => "webm",
         "video/quicktime" => "mov",
@@ -2005,18 +2007,40 @@ async fn expected_output_revision(
     }
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub(crate) struct ExternalOutputProvenance {
+    pub(crate) source: String,
+    pub(crate) plugin_id: String,
+    pub(crate) delivery_id: String,
+    pub(crate) origin: String,
+    pub(crate) digest_sha256: String,
+    pub(crate) mime_type: String,
+    pub(crate) adopted_at_unix_ms: u64,
+}
+
 #[derive(Serialize)]
 struct SemanticOutputRecord<'a> {
     version: u32,
     node: &'a str,
     src: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    provenance: Option<&'a ExternalOutputProvenance>,
 }
 
 fn output_record_bytes(node: &str, source: &str) -> Result<Vec<u8>, AppError> {
+    output_record_bytes_with_provenance(node, source, None)
+}
+
+fn output_record_bytes_with_provenance(
+    node: &str,
+    source: &str,
+    provenance: Option<&ExternalOutputProvenance>,
+) -> Result<Vec<u8>, AppError> {
     let mut bytes = serde_json::to_vec_pretty(&SemanticOutputRecord {
         version: 2,
         node,
         src: source,
+        provenance,
     })
     .map_err(|_| app_error("app.worker_failed"))?;
     bytes.push(b'\n');
@@ -3174,6 +3198,175 @@ impl AppHandle {
         Ok(receipt)
     }
 
+    pub(crate) async fn external_semantic_output_exists(
+        &self,
+        epoch: ProjectEpoch,
+        node: SymbolId,
+        cancel: &CancellationToken,
+    ) -> Result<bool, AppError> {
+        let (workspace, semantic) = self.semantic_workspace()?;
+        if epoch.project() != semantic.epoch().project()
+            || epoch.session() != semantic.epoch().session()
+        {
+            return Err(app_error("project_model.stale_plan"));
+        }
+        let result_json = WorkspacePath::parse(&format!("results/{}.json", node.as_str()))?;
+        Ok(read_output_source(&workspace, &result_json, cancel)
+            .await?
+            .is_some())
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "each verified download attribute is part of the adoption contract"
+    )]
+    pub(crate) async fn adopt_external_semantic_output(
+        &self,
+        epoch: ProjectEpoch,
+        node: SymbolId,
+        expected_media_type: plugins::PluginMediaType,
+        staged_path: std::path::PathBuf,
+        mime_type: String,
+        sha256_hex: String,
+        provenance: ExternalOutputProvenance,
+        overwrite_confirmed: bool,
+        cancel: CancellationToken,
+    ) -> Result<TransactionReceipt, AppError> {
+        if cancel.is_cancelled() {
+            return Err(app_error("app.cancelled"));
+        }
+        {
+            let state = self.state();
+            state.available()?;
+        }
+        let (workspace, semantic) = self.semantic_workspace()?;
+        if epoch.project() != semantic.epoch().project()
+            || epoch.session() != semantic.epoch().session()
+        {
+            return Err(app_error("project_model.stale_plan"));
+        }
+        let snapshot = semantic.snapshot();
+        let row = snapshot
+            .row(node.as_str())
+            .ok_or_else(|| app_error("app.not_found"))?;
+        let expected_kind = match expected_media_type {
+            plugins::PluginMediaType::Image => GenerationKind::Image,
+            plugins::PluginMediaType::Video => GenerationKind::Video,
+            plugins::PluginMediaType::Audio => GenerationKind::Audio,
+        };
+        if row.generation_kind() != Some(expected_kind) {
+            return Err(app_error("project_model.invalid_parameter"));
+        }
+        if row.generation_locked() {
+            return Err(app_error("app.node_locked"));
+        }
+        let node_name = node.as_str().to_owned();
+        let result_json = WorkspacePath::parse(&format!("results/{node_name}.json"))?;
+        let existing_output = read_output_source(&workspace, &result_json, &cancel).await?;
+        if let Some((_, owner, _)) = &existing_output
+            && owner != &node_name
+        {
+            return Err(app_error("project_model.output_owner_conflict"));
+        }
+        if existing_output.is_some() && !overwrite_confirmed {
+            return Err(app_error("app.conflict"));
+        }
+        let extension = extension_for_mime(&mime_type);
+        let output_path = semantic_output_path(&node_name, &sha256_hex, extension)?;
+        if output_owner_conflict(&workspace, &node_name, output_path.as_str(), &cancel).await? {
+            return Err(app_error("project_model.output_owner_conflict"));
+        }
+        let outputs_dir = WorkspacePath::parse("media/outputs")?;
+        if let Err(error) = workspace.create_directory(&outputs_dir).await
+            && !matches!(error, WorkspaceError::AlreadyExists)
+        {
+            return Err(error.into());
+        }
+        let temp_name = format!(
+            "media/outputs/.bridge-{}.{extension}",
+            uuid::Uuid::new_v4().as_simple()
+        );
+        let temp_path = WorkspacePath::parse(&temp_name)?;
+        let imported = workspace
+            .import_external_with_limit(
+                &staged_path,
+                &temp_path,
+                workspace::MAX_TRUSTED_IMPORT_BYTES,
+                &cancel,
+            )
+            .await?;
+        let imported_revision = imported.revision().clone();
+        let mut patches = Vec::new();
+        match workspace.stat(&output_path).await? {
+            Some(entry) if entry.entry_type() == EntryType::File => {
+                patches.push(ProjectPatch::delete(temp_path.clone(), imported_revision));
+            }
+            Some(_) => {
+                return Err(app_error("project_model.output_owner_conflict"));
+            }
+            None => {
+                patches.push(ProjectPatch::move_file(
+                    temp_path.clone(),
+                    output_path.clone(),
+                    imported_revision,
+                ));
+            }
+        }
+        if let Some((old_source, _, _)) = &existing_output {
+            let old_path = WorkspacePath::parse(old_source)?;
+            if old_path != output_path
+                && !superseded_output_is_referenced(
+                    &workspace,
+                    &semantic,
+                    &old_path,
+                    std::slice::from_ref(&result_json),
+                    &cancel,
+                )
+                .await?
+            {
+                append_superseded_output_trash(
+                    &workspace,
+                    &node_name,
+                    &old_path,
+                    &cancel,
+                    &mut patches,
+                )
+                .await?;
+            }
+        }
+        let expected_json_revision = existing_output
+            .as_ref()
+            .map(|(_, _, revision)| revision.clone());
+        patches.push(ProjectPatch::write(
+            result_json.clone(),
+            output_record_bytes_with_provenance(
+                &node_name,
+                output_path.as_str(),
+                Some(&provenance),
+            )?,
+            expected_json_revision,
+        ));
+        let transaction = ProjectTransaction::new(epoch).with_patches(patches);
+        let receipt = match self.commit_project_edit(transaction, cancel.clone()).await {
+            Ok(receipt) => receipt,
+            Err(error) => {
+                if let Ok(target) = workspace.prepare_deletion(&temp_path, false).await
+                    && workspace.remove(target.confirmed_by_user()).await.is_err()
+                {
+                    logging::debug!("bridge temp cleanup after failed commit skipped");
+                }
+                return Err(error);
+            }
+        };
+        if let Err(error) = self.save_adopted_digest_for_node(&node).await {
+            logging::warn!(
+                error.code = error.code().as_str(),
+                "adopted digest persistence failed"
+            );
+        }
+        Ok(receipt)
+    }
+
     pub(crate) async fn adopt_legacy_output_inner(
         &self,
         adoption: LegacyMigrationAdoption,
@@ -3681,5 +3874,55 @@ impl AppHandle {
             .write_with_options(&path, &encoded, mode, options)
             .await?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod provenance_tests {
+    use super::*;
+
+    #[derive(Deserialize)]
+    struct ParsedRecord {
+        version: u32,
+        node: String,
+        src: String,
+        provenance: Option<ExternalOutputProvenance>,
+    }
+
+    fn provenance() -> ExternalOutputProvenance {
+        ExternalOutputProvenance {
+            source: "plugin.browser_bridge".to_owned(),
+            plugin_id: "acme.browser".to_owned(),
+            delivery_id: "delivery-1".to_owned(),
+            origin: "https://example.com".to_owned(),
+            digest_sha256: "digest".to_owned(),
+            mime_type: "image/png".to_owned(),
+            adopted_at_unix_ms: 1,
+        }
+    }
+
+    #[test]
+    fn legacy_output_records_without_provenance_still_deserialize() {
+        let bytes = output_record_bytes("image-1", "media/outputs/image-1.png").expect("record");
+        let parsed: ParsedRecord = serde_json::from_slice(&bytes).expect("legacy record");
+        assert_eq!(parsed.version, 2);
+        assert_eq!(parsed.node, "image-1");
+        assert_eq!(parsed.src, "media/outputs/image-1.png");
+        assert!(parsed.provenance.is_none());
+        let value: Value = serde_json::from_slice(&bytes).expect("json");
+        assert!(value.get("provenance").is_none());
+    }
+
+    #[test]
+    fn provenance_records_round_trip_through_deserialization() {
+        let expected = provenance();
+        let bytes = output_record_bytes_with_provenance(
+            "image-1",
+            "media/outputs/image-1.png",
+            Some(&expected),
+        )
+        .expect("record");
+        let parsed: ParsedRecord = serde_json::from_slice(&bytes).expect("record");
+        assert_eq!(parsed.provenance, Some(expected));
     }
 }

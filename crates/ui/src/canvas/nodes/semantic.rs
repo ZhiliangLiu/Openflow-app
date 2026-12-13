@@ -1525,6 +1525,8 @@ pub struct SemanticCanvasPanel {
     load_sequence: LoadSequence,
     edit_base: Option<CanvasEditBase>,
     plugin_statuses: HashMap<String, app::PluginNodeStatus>,
+    plugin_captures: Vec<app::PluginCaptureConfirmation>,
+    resolving_captures: HashSet<String>,
     cancelling_statuses: HashSet<app::PluginNodeLease>,
     _subscriptions: Vec<Subscription>,
 }
@@ -1643,6 +1645,8 @@ impl SemanticCanvasPanel {
             load_sequence: LoadSequence::default(),
             edit_base: None,
             plugin_statuses: HashMap::new(),
+            plugin_captures: Vec::new(),
+            resolving_captures: HashSet::new(),
             cancelling_statuses: HashSet::new(),
             _subscriptions: vec![thumbnail_observation, run_bar_observation],
         };
@@ -1808,6 +1812,8 @@ impl SemanticCanvasPanel {
             load_sequence: LoadSequence::default(),
             edit_base: None,
             plugin_statuses: HashMap::new(),
+            plugin_captures: Vec::new(),
+            resolving_captures: HashSet::new(),
             cancelling_statuses: HashSet::new(),
             _subscriptions: vec![thumbnail_observation, run_bar_observation],
         };
@@ -1859,6 +1865,117 @@ impl SemanticCanvasPanel {
             .collect::<HashSet<_>>();
         self.cancelling_statuses
             .retain(|lease| leases.contains(lease));
+        self.plugin_captures = self
+            .app_state
+            .read(cx)
+            .plugin_capture_confirmations()
+            .iter()
+            .filter(|capture| capture.canvas() == &self.path)
+            .cloned()
+            .collect();
+        let capture_ids: HashSet<&str> = self
+            .plugin_captures
+            .iter()
+            .map(app::PluginCaptureConfirmation::id)
+            .collect();
+        self.resolving_captures
+            .retain(|id| capture_ids.contains(id.as_str()));
+        cx.notify();
+    }
+
+    fn plugin_capture_bars(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        if self.plugin_captures.is_empty() {
+            return Vec::new();
+        }
+        let panel = cx.weak_entity();
+        let state = self.app_state.read(cx);
+        let mut bars = Vec::with_capacity(self.plugin_captures.len());
+        for capture in &self.plugin_captures {
+            let plugin_name = state.plugin_display_name(capture.plugin());
+            let node_title = self
+                .projection
+                .cards()
+                .iter()
+                .find(|card| card.address() == Some(capture.node().as_str()))
+                .map(|card| card.title().to_string())
+                .unwrap_or_else(|| capture.node().as_str().to_owned());
+            let busy = self.resolving_captures.contains(capture.id());
+            let confirm_id = capture.id().to_owned();
+            let dismiss_id = capture.id().to_owned();
+            let confirm_panel = panel.clone();
+            let dismiss_panel = panel.clone();
+            bars.push(plugin_ui::plugin_capture_confirmation_bar(
+                capture,
+                &plugin_name,
+                &node_title,
+                busy,
+                Rc::new(move |_, cx| {
+                    if let Some(panel) = confirm_panel.upgrade() {
+                        panel.update(cx, |panel, cx| {
+                            panel.confirm_plugin_capture(confirm_id.clone(), cx);
+                        });
+                    }
+                }),
+                Rc::new(move |_, cx| {
+                    if let Some(panel) = dismiss_panel.upgrade() {
+                        panel.update(cx, |panel, cx| {
+                            panel.dismiss_plugin_capture(dismiss_id.clone(), cx);
+                        });
+                    }
+                }),
+                cx,
+            ));
+        }
+        bars
+    }
+
+    fn confirm_plugin_capture(&mut self, confirmation_id: String, cx: &mut Context<Self>) {
+        if !self.resolving_captures.insert(confirmation_id.clone()) {
+            return;
+        }
+        let handle = self.app_state.read(cx).handle().clone();
+        let id = confirmation_id.clone();
+        cx.spawn(async move |this, cx| {
+            let result = handle
+                .confirm_plugin_capture(&id, app::CancellationToken::new())
+                .await;
+            cx.update(|cx| {
+                if let Err(error) = result {
+                    ErrorCenter::report("canvas.plugin_capture", error, cx);
+                }
+                if let Some(panel) = this.upgrade() {
+                    panel.update(cx, |panel, cx| {
+                        panel.resolving_captures.remove(&confirmation_id);
+                        panel.refresh_plugin_statuses(cx);
+                    });
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn dismiss_plugin_capture(&mut self, confirmation_id: String, cx: &mut Context<Self>) {
+        if !self.resolving_captures.insert(confirmation_id.clone()) {
+            return;
+        }
+        let handle = self.app_state.read(cx).handle().clone();
+        let id = confirmation_id.clone();
+        cx.spawn(async move |this, cx| {
+            let result = handle.dismiss_plugin_capture(&id);
+            cx.update(|cx| {
+                if let Err(error) = result {
+                    ErrorCenter::report("canvas.plugin_capture", error, cx);
+                }
+                if let Some(panel) = this.upgrade() {
+                    panel.update(cx, |panel, cx| {
+                        panel.resolving_captures.remove(&confirmation_id);
+                        panel.refresh_plugin_statuses(cx);
+                    });
+                }
+            });
+        })
+        .detach();
         cx.notify();
     }
 
@@ -3851,12 +3968,14 @@ impl SemanticCanvasPanel {
 impl Render for SemanticCanvasPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.global::<AppTheme>().clone();
+        let capture_bars = self.plugin_capture_bars(cx);
         let canvas = self.canvas(cx);
         let overlays = self.overlays(cx);
         let candidate = self.candidate_strip.clone();
         v_flex()
             .size_full()
             .bg(theme.colors.surface.canvas)
+            .children(capture_bars)
             .child(canvas)
             .when_some(candidate, |layout, strip| {
                 layout.child(

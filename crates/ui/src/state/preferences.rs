@@ -23,7 +23,7 @@ pub struct WorkspaceLayoutState {
     pub expanded_paths: Vec<String>,
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct WindowGeometryState {
     pub x: Option<f32>,
     pub y: Option<f32>,
@@ -556,6 +556,9 @@ impl UiPreferences {
         geometry: WindowGeometryState,
         cx: &mut gpui_kit::Context<Self>,
     ) {
+        if self.window == geometry {
+            return;
+        }
         self.window = geometry.clone();
         let value = serde_json::to_value(&geometry).unwrap_or(serde_json::Value::Null);
         self.queue(

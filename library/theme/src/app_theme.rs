@@ -250,13 +250,6 @@ impl AppTheme {
         if let Some(override_color) = accent_override {
             apply_accent_override(&mut colors, override_color, mode);
         }
-        tracing::debug!(
-            style = ?style,
-            palette = %palette.id.0,
-            mode = %mode,
-            accent_override = accent_override.is_some(),
-            "theme resolved"
-        );
         AppTheme {
             style_theme: style,
             palette: palette.id.clone(),

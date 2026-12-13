@@ -1149,6 +1149,47 @@ fn providers_media_type(media_type: SemanticMediaType) -> providers::MediaType {
     }
 }
 
+fn resolve_neutral_semantic_node_schema(
+    scope: &SemanticRunScope,
+    node: &SymbolId,
+) -> Result<SemanticNodeSchema, Vec<Diagnostic>> {
+    let snapshot = scope.snapshot();
+    let core = snapshot.core();
+    let Some(row) = core.row(node.as_str()) else {
+        return Err(vec![semantic_node_missing(node)]);
+    };
+    if row.category() != project_model::SymbolCategory::GenerationNode {
+        let diagnostic = Diagnostic::new(
+            DiagnosticCode::INVALID_PARAMETER,
+            Severity::Error,
+            row.definition().clone(),
+            row.revision().to_owned(),
+        )
+        .with_field("node")
+        .with_expected("a generation node");
+        return Err(vec![diagnostic]);
+    }
+    let schema = ModelSchema::new("plugin.neutral", "bridge")
+        .with_role(InputRole::ReferenceImage)
+        .with_role(InputRole::StyleReference)
+        .with_role(InputRole::FirstFrame)
+        .with_role(InputRole::LastFrame)
+        .with_role(InputRole::ReferenceVideo)
+        .with_role(InputRole::AudioReference)
+        .with_role(InputRole::VoiceReference)
+        .with_role(InputRole::Attachment)
+        .with_capacity(8, 2, 2)
+        .with_style_slots(4);
+    Ok(SemanticNodeSchema {
+        schema,
+        provider_schema: None,
+        identity: SemanticProviderIdentity::new("plugin.neutral", "bridge", "0"),
+        explicit_parameters: BTreeSet::new(),
+        revision: row.revision().to_owned(),
+        definition: row.definition().clone(),
+    })
+}
+
 fn provider_input_role(role: ReferenceRole) -> InputRole {
     match role {
         ReferenceRole::FirstFrame => InputRole::FirstFrame,
@@ -1633,6 +1674,35 @@ impl AppHandle {
             Ok(resolved) => resolved,
             Err(diagnostics) => return Ok(PreparedSemanticGeneration::Invalid(diagnostics)),
         };
+        self.prepare_semantic_generation_with_resolved(scope, node, resolved, cancel)
+            .await
+    }
+
+    pub(crate) async fn prepare_semantic_generation_neutral(
+        &self,
+        scope: &SemanticRunScope,
+        node: &SymbolId,
+        cancel: &CancellationToken,
+    ) -> Result<PreparedSemanticGeneration, AppError> {
+        if cancel.is_cancelled() {
+            return Err(app_error("app.cancelled"));
+        }
+        self.ensure_semantic_scope_current(scope)?;
+        let resolved = match resolve_neutral_semantic_node_schema(scope, node) {
+            Ok(resolved) => resolved,
+            Err(diagnostics) => return Ok(PreparedSemanticGeneration::Invalid(diagnostics)),
+        };
+        self.prepare_semantic_generation_with_resolved(scope, node, resolved, cancel)
+            .await
+    }
+
+    async fn prepare_semantic_generation_with_resolved(
+        &self,
+        scope: &SemanticRunScope,
+        node: &SymbolId,
+        resolved: SemanticNodeSchema,
+        cancel: &CancellationToken,
+    ) -> Result<PreparedSemanticGeneration, AppError> {
         let snapshot = scope.snapshot();
         let core = snapshot.core();
         let mut facts = SemanticMediaFacts::new();

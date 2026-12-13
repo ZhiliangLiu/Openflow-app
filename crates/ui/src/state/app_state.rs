@@ -76,6 +76,7 @@ pub struct AppState {
     plugin_availability: PluginAvailability,
     installed_plugins: Vec<app::InstalledPlugin>,
     plugin_statuses: Vec<app::PluginNodeStatus>,
+    plugin_captures: Vec<app::PluginCaptureConfirmation>,
     plugin_locale: String,
 }
 
@@ -116,6 +117,7 @@ impl AppState {
             plugin_availability: PluginAvailability::Loading,
             installed_plugins: Vec::new(),
             plugin_statuses: Vec::new(),
+            plugin_captures: Vec::new(),
             plugin_locale: String::new(),
         };
         state.start_pump(events, cx);
@@ -302,6 +304,11 @@ impl AppState {
                 cx.emit(AppStateEvent::PluginNodeStatusChanged { canvas });
                 true
             }
+            AppEvent::PluginCaptureConfirmationChanged { .. } => {
+                self.refresh_plugin_captures(cx);
+                cx.emit(AppStateEvent::PluginsChanged);
+                true
+            }
             AppEvent::RepositoryChanged { .. } => {
                 cx.emit(AppStateEvent::RepositoryChanged);
                 false
@@ -464,6 +471,10 @@ impl AppState {
         &self.plugin_statuses
     }
 
+    pub fn plugin_capture_confirmations(&self) -> &[app::PluginCaptureConfirmation] {
+        &self.plugin_captures
+    }
+
     pub fn plugin_node_actions(
         &self,
         node: &app::SymbolId,
@@ -481,12 +492,18 @@ impl AppState {
                 self.plugin_availability = PluginAvailability::Ready;
                 self.plugin_locale = locale.clone();
                 self.plugin_statuses = canvas
-                    .map(|canvas| self.handle.plugin_node_statuses(&canvas, &locale))
+                    .as_ref()
+                    .map(|canvas| self.handle.plugin_node_statuses(canvas, &locale))
+                    .unwrap_or_default();
+                self.plugin_captures = canvas
+                    .as_ref()
+                    .map(|canvas| self.handle.pending_plugin_capture_confirmations(canvas))
                     .unwrap_or_default();
             }
             Err(error) => {
                 self.installed_plugins.clear();
                 self.plugin_statuses.clear();
+                self.plugin_captures.clear();
                 self.plugin_locale = locale;
                 self.plugin_availability = if self.handle.plugin_capability_error().is_some() {
                     PluginAvailability::Unavailable(error)
@@ -502,11 +519,22 @@ impl AppState {
     pub fn refresh_plugin_statuses(&mut self, cx: &mut gpui_kit::Context<Self>) {
         let Some(canvas) = self.active_canvas() else {
             self.plugin_statuses.clear();
+            self.plugin_captures.clear();
             cx.notify();
             return;
         };
         let locale = rust_i18n::locale().to_string();
         self.plugin_statuses = self.handle.plugin_node_statuses(&canvas, &locale);
+        self.plugin_captures = self.handle.pending_plugin_capture_confirmations(&canvas);
+        cx.notify();
+    }
+
+    pub fn refresh_plugin_captures(&mut self, cx: &mut gpui_kit::Context<Self>) {
+        self.plugin_captures = self
+            .active_canvas()
+            .as_ref()
+            .map(|canvas| self.handle.pending_plugin_capture_confirmations(canvas))
+            .unwrap_or_default();
         cx.notify();
     }
 

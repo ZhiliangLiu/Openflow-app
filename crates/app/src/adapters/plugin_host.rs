@@ -546,6 +546,176 @@ impl plugins::HostServices for AppPluginHost {
             .await
         })
     }
+
+    fn browser_open_tab(
+        &self,
+        call: &plugins::CallContext,
+        url: String,
+    ) -> plugins::HostFuture<'_, plugins::TabBinding> {
+        let handle = self.handle();
+        let call = call.clone();
+        Box::pin(async move {
+            let handle = handle?;
+            handle
+                .0
+                .plugins
+                .browser_open_tab(&handle, &call, &url)
+                .await
+        })
+    }
+
+    fn browser_close_tab(
+        &self,
+        call: &plugins::CallContext,
+        tab: &plugins::TabBinding,
+    ) -> plugins::HostFuture<'_, ()> {
+        let handle = self.handle();
+        let call = call.clone();
+        let tab = tab.clone();
+        Box::pin(async move {
+            let handle = handle?;
+            handle
+                .0
+                .plugins
+                .browser_close_tab(&handle, &call, &tab)
+                .await
+        })
+    }
+
+    fn browser_query_state(
+        &self,
+        call: &plugins::CallContext,
+        tab: &plugins::TabBinding,
+    ) -> plugins::HostFuture<'_, plugins::BrowserPageState> {
+        let handle = self.handle();
+        let call = call.clone();
+        let tab = tab.clone();
+        Box::pin(async move {
+            let handle = handle?;
+            handle
+                .0
+                .plugins
+                .browser_query_state(&handle, &call, &tab)
+                .await
+        })
+    }
+
+    fn browser_element_present(
+        &self,
+        call: &plugins::CallContext,
+        tab: &plugins::TabBinding,
+        selector: String,
+    ) -> plugins::HostFuture<'_, bool> {
+        let handle = self.handle();
+        let call = call.clone();
+        let tab = tab.clone();
+        Box::pin(async move {
+            let handle = handle?;
+            handle
+                .0
+                .plugins
+                .browser_element_present(&handle, &call, &tab, &selector)
+                .await
+        })
+    }
+
+    fn browser_fill_text(
+        &self,
+        call: &plugins::CallContext,
+        tab: &plugins::TabBinding,
+        selector: String,
+        value: String,
+    ) -> plugins::HostFuture<'_, ()> {
+        let handle = self.handle();
+        let call = call.clone();
+        let tab = tab.clone();
+        Box::pin(async move {
+            let handle = handle?;
+            handle
+                .0
+                .plugins
+                .browser_fill_text(&handle, &call, &tab, &selector, &value)
+                .await
+        })
+    }
+
+    fn browser_attach_files(
+        &self,
+        call: &plugins::CallContext,
+        tab: &plugins::TabBinding,
+        selector: String,
+        files: Vec<plugins::MediaBinding>,
+    ) -> plugins::HostFuture<'_, ()> {
+        let handle = self.handle();
+        let call = call.clone();
+        let tab = tab.clone();
+        Box::pin(async move {
+            let handle = handle?;
+            handle
+                .0
+                .plugins
+                .browser_attach_files(&handle, &call, &tab, &selector, &files)
+                .await
+        })
+    }
+
+    fn browser_arm_capture(
+        &self,
+        call: &plugins::CallContext,
+        tab: &plugins::TabBinding,
+        node: &plugins::NodeBinding,
+    ) -> plugins::HostFuture<'_, plugins::CaptureBinding> {
+        let handle = self.handle();
+        let call = call.clone();
+        let tab = tab.clone();
+        let node = node.clone();
+        Box::pin(async move {
+            let handle = handle?;
+            handle
+                .0
+                .plugins
+                .browser_arm_capture(&handle, &call, &tab, &node)
+                .await
+        })
+    }
+
+    fn browser_disarm_capture(
+        &self,
+        call: &plugins::CallContext,
+        capture: &plugins::CaptureBinding,
+    ) -> plugins::HostFuture<'_, ()> {
+        let handle = self.handle();
+        let call = call.clone();
+        let capture = capture.clone();
+        Box::pin(async move {
+            let handle = handle?;
+            handle
+                .0
+                .plugins
+                .browser_disarm_capture(&handle, &call, &capture)
+                .await
+        })
+    }
+
+    fn browser_adopt_download(
+        &self,
+        call: &plugins::CallContext,
+        capture: &plugins::CaptureBinding,
+        download: &plugins::DownloadBinding,
+    ) -> plugins::HostFuture<'_, ()> {
+        let handle = self.handle();
+        let call = call.clone();
+        let capture = capture.clone();
+        let download = download.clone();
+        Box::pin(async move {
+            let handle = handle?;
+            handle
+                .0
+                .plugins
+                .browser_adopt_download(&handle, &call, &capture, &download)
+                .await
+        })
+    }
 }
 
 pub(crate) fn plugin_segment(plugin: &plugins::PluginId) -> String {
