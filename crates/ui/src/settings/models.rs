@@ -2903,7 +2903,9 @@ mod tests {
     fn pump(runtime: &tokio::runtime::Runtime, window: &mut VisualTestContext, rounds: usize) {
         for _ in 0..rounds {
             window.run_until_parked();
-            runtime.block_on(tokio::time::sleep(Duration::from_millis(5)));
+            runtime.block_on(async {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            });
         }
         window.run_until_parked();
     }
