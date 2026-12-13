@@ -10,6 +10,12 @@ use ui::canvas::perf::{
 #[test]
 fn canvas_perf_events_survive_the_log_vocabulary() {
     let directory = tempfile::tempdir().expect("temporary log directory");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700))
+            .expect("log directory permissions");
+    }
     let (handle, _guard) = logging::init(
         LogConfig::new(directory.path(), "test")
             .with_stderr(false)

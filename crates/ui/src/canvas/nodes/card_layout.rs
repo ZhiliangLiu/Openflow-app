@@ -641,7 +641,7 @@ mod tests {
 
     #[test]
     fn cjk_glyphs_are_wider_than_latin_glyphs() {
-        let latin = text_width("Portrait", 10.0);
+        let latin = text_width("Text", 10.0);
         let cjk = text_width("角色面部", 10.0);
         assert!(cjk > latin);
     }
