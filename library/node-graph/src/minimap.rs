@@ -46,6 +46,9 @@ use crate::controller::GraphController;
 use crate::data::GraphData;
 use crate::interaction::DRAG_THRESHOLD_PX;
 use crate::interaction::FrameInputs;
+use crate::perf::GraphPerfSink;
+use crate::perf::MinimapSample;
+use crate::perf::PhaseTimer;
 use crate::viewport::ZoomRange;
 use crate::viewport::center_viewport;
 use crate::viewport::screen_to_world;
@@ -59,6 +62,7 @@ pub struct MiniMap {
     graph: Entity<GraphData>,
     controller: GraphController,
     hide_when_fitted: bool,
+    perf: Option<Rc<dyn GraphPerfSink>>,
 }
 
 impl MiniMap {
@@ -72,11 +76,17 @@ impl MiniMap {
             graph,
             controller: controller.clone(),
             hide_when_fitted: false,
+            perf: None,
         }
     }
 
     pub fn hide_when_fitted(mut self) -> Self {
         self.hide_when_fitted = true;
+        self
+    }
+
+    pub fn perf_sink(mut self, sink: Rc<dyn GraphPerfSink>) -> Self {
+        self.perf = Some(sink);
         self
     }
 }
@@ -92,6 +102,7 @@ impl IntoElement for MiniMap {
                 graph: self.graph,
                 controller: self.controller,
                 hide_when_fitted: self.hide_when_fitted,
+                perf: self.perf,
             })
             .into_any_element()
     }
@@ -102,6 +113,7 @@ struct MiniMapCanvas {
     graph: Entity<GraphData>,
     controller: GraphController,
     hide_when_fitted: bool,
+    perf: Option<Rc<dyn GraphPerfSink>>,
 }
 
 struct MiniMapFrame {
@@ -109,6 +121,7 @@ struct MiniMapFrame {
     theme: AppTheme,
     geometry: Rc<MiniMapGeometry>,
     state: Rc<RefCell<MiniMapState>>,
+    prepaint_us: u64,
 }
 
 struct MiniMapGeometry {
@@ -201,6 +214,8 @@ impl Element for MiniMapCanvas {
         window: &mut Window,
         cx: &mut App,
     ) -> Self::PrepaintState {
+        let measure = self.perf.as_ref().is_some_and(|perf| perf.detailed());
+        let mut prepaint_timer = PhaseTimer::start(measure);
         let state = match id {
             Some(global_id) => window.with_element_state(global_id, |state, _window| {
                 let state: Rc<RefCell<MiniMapState>> = state.unwrap_or_default();
@@ -257,6 +272,7 @@ impl Element for MiniMapCanvas {
             theme,
             geometry,
             state,
+            prepaint_us: prepaint_timer.elapsed_us(),
         })
     }
 
@@ -273,6 +289,7 @@ impl Element for MiniMapCanvas {
         let Some(frame) = frame else {
             return;
         };
+        let mut paint_timer = PhaseTimer::start(self.perf.is_some_and(|perf| perf.detailed()));
         register_listeners(
             frame.geometry.clone(),
             frame.state.clone(),
@@ -318,6 +335,13 @@ impl Element for MiniMapCanvas {
             },
         );
         window.paint_inset_shadows(frame.bounds, Corners::all(radius), &shadows);
+        if let Some(perf) = &self.perf {
+            perf.minimap(MinimapSample::new(
+                frame.prepaint_us,
+                paint_timer.elapsed_us(),
+                frame.geometry.nodes.len(),
+            ));
+        }
     }
 }
 

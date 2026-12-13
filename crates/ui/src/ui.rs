@@ -61,6 +61,7 @@ pub fn run(args: CliArgs) -> ExitCode {
     if let Some(level) = args.log_level.as_deref() {
         log_config = log_config.with_filter(level);
     }
+    log_config = log_config.with_events(canvas::perf::LOG_EVENTS);
     let config = AppConfig::new(
         paths.data().to_path_buf(),
         paths.installation().to_path_buf(),

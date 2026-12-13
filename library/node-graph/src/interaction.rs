@@ -2,6 +2,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::rc::Weak;
+use std::time::Instant;
 
 use gpui_kit::App;
 use gpui_kit::Hitbox;
@@ -39,6 +40,10 @@ use crate::controller::GraphController;
 use crate::data::GraphData;
 use crate::element::ConnectionValidator;
 use crate::element::EventHandler;
+use crate::perf::GraphGesture;
+use crate::perf::GraphPerfSink;
+use crate::perf::micros;
+use crate::perf::millis;
 use crate::viewport::Alignment;
 use crate::viewport::AlignmentCandidate;
 use crate::viewport::AlignmentGuide;
@@ -72,6 +77,17 @@ pub(crate) struct Interaction {
     space_pan: bool,
     drag_alt: bool,
     last_world: Option<Point>,
+    hit_tests: u32,
+    hit_us: u64,
+    active_perf: Option<ActivePerf>,
+}
+
+struct ActivePerf {
+    gesture: GraphGesture,
+    started: Instant,
+    zoom: f32,
+    nodes: usize,
+    sink: Rc<dyn GraphPerfSink>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -101,11 +117,41 @@ pub(crate) struct FrameInputs {
     pub(crate) validator: Option<ConnectionValidator>,
     pub(crate) edge_presentation: EdgePresentation,
     pub(crate) interaction: Option<Weak<RefCell<Interaction>>>,
+    pub(crate) perf: Option<Rc<dyn GraphPerfSink>>,
 }
 
 impl FrameInputs {
     pub(crate) fn live_interaction(&self) -> Option<Rc<RefCell<Interaction>>> {
         self.interaction.as_ref().and_then(Weak::upgrade)
+    }
+
+    pub(crate) fn begin_hit_test(&self) -> Option<Instant> {
+        if !self.perf.as_ref().is_some_and(|perf| perf.detailed()) {
+            return None;
+        }
+        Some(Instant::now())
+    }
+
+    pub(crate) fn finish_hit_test(&self, started: Option<Instant>) {
+        let Some(started) = started else {
+            return;
+        };
+        let Some(interaction) = self.live_interaction() else {
+            return;
+        };
+        interaction
+            .borrow_mut()
+            .record_hit_test(micros(started.elapsed()));
+    }
+
+    pub(crate) fn pointer_pressed(&self) {
+        if let Some(perf) = &self.perf {
+            perf.pointer_pressed();
+        }
+    }
+
+    pub(crate) fn node_count(&self, cx: &App) -> usize {
+        self.graph.read(cx).node_count()
     }
 }
 
@@ -197,6 +243,51 @@ impl Interaction {
         self.hovered_node.as_ref()
     }
 
+    pub(crate) fn perf_gesture(&self) -> Option<GraphGesture> {
+        self.active_perf.as_ref().map(|active| active.gesture)
+    }
+
+    pub(crate) fn record_hit_test(&mut self, micros: u64) {
+        self.hit_tests = self.hit_tests.saturating_add(1);
+        self.hit_us = self.hit_us.saturating_add(micros);
+    }
+
+    pub(crate) fn take_hit_stats(&mut self) -> (u32, u64) {
+        (
+            std::mem::take(&mut self.hit_tests),
+            std::mem::take(&mut self.hit_us),
+        )
+    }
+
+    pub(crate) fn start_perf(&mut self, inputs: &FrameInputs, gesture: GraphGesture, nodes: usize) {
+        self.finish_perf(None);
+        let Some(sink) = inputs.perf.clone() else {
+            return;
+        };
+        let zoom = inputs.viewport.zoom;
+        sink.gesture_started(gesture, zoom, nodes);
+        self.active_perf = Some(ActivePerf {
+            gesture,
+            started: Instant::now(),
+            zoom,
+            nodes,
+            sink,
+        });
+    }
+
+    pub(crate) fn finish_perf(&mut self, zoom_end: Option<f32>) {
+        let Some(active) = self.active_perf.take() else {
+            return;
+        };
+        active.sink.gesture_ended(
+            active.gesture,
+            millis(active.started.elapsed()),
+            active.zoom,
+            zoom_end.unwrap_or(active.zoom),
+            active.nodes,
+        );
+    }
+
     pub(crate) fn clear_hovered_if_missing(&mut self, exists: impl Fn(&NodeId) -> bool) -> bool {
         if self.hovered_node.as_ref().is_some_and(|id| !exists(id)) {
             self.hovered_node = None;
@@ -230,6 +321,7 @@ pub(crate) fn cancel_gesture(interaction: &Rc<RefCell<Interaction>>, window: &mu
 
 fn reset_gesture(interaction: &Rc<RefCell<Interaction>>) -> bool {
     let mut state = interaction.borrow_mut();
+    state.finish_perf(None);
     let active = !matches!(state.state, GestureState::Idle);
     state.state = GestureState::Idle;
     state.preview = Preview::default();
@@ -452,6 +544,7 @@ fn handle_mouse_down(
 ) {
     let world = pointer_world(inputs, event.position);
     interaction.borrow_mut().hovered_edge = None;
+    inputs.pointer_pressed();
     if event.button == MouseButton::Left && interaction.borrow().space_pan {
         {
             let mut state = interaction.borrow_mut();
@@ -462,13 +555,18 @@ fn handle_mouse_down(
             state.preview = Preview::default();
             state.last_world = Some(world);
         }
+        interaction
+            .borrow_mut()
+            .start_perf(inputs, GraphGesture::Pan, inputs.node_count(cx));
         window.refresh();
         return;
     }
+    let hit_started = inputs.begin_hit_test();
     let target = {
         let graph = inputs.graph.read(cx);
         hit_target(inputs, graph, &inputs.selection, event.position, world)
     };
+    inputs.finish_hit_test(hit_started);
     interaction.borrow_mut().last_world = Some(world);
     match event.button {
         MouseButton::Right => {
@@ -539,6 +637,9 @@ fn handle_mouse_down(
             if had_hover {
                 emit(inputs, GraphEvent::NodeHovered(None), window, cx);
             }
+            interaction
+                .borrow_mut()
+                .start_perf(inputs, GraphGesture::Pan, inputs.node_count(cx));
         }
         _ => {}
     }
@@ -566,8 +667,12 @@ fn handle_mouse_move(
         };
         if cancelled {
             trace!("graph interaction cancelled");
+            interaction
+                .borrow_mut()
+                .finish_perf(Some(inputs.viewport.zoom));
             window.refresh();
         }
+        let hit_started = inputs.begin_hit_test();
         let next = if inside {
             inputs.graph.read(cx).node_at(world, &inputs.selection)
         } else {
@@ -578,6 +683,7 @@ fn handle_mouse_move(
         } else {
             None
         };
+        inputs.finish_hit_test(hit_started);
         let (node_changed, edge_changed) = {
             let mut state = interaction.borrow_mut();
             let node_changed = state.hovered_node != next;
@@ -754,10 +860,12 @@ fn handle_mouse_up(
         }
         (GestureState::Connecting(connecting), ReleaseAction::Connect) => {
             let world = pointer_world(inputs, event.position);
+            let hit_started = inputs.begin_hit_test();
             let resolved = {
                 let graph = inputs.graph.read(cx);
                 resolve_port(inputs, graph, &connecting.from, world)
             };
+            inputs.finish_hit_test(hit_started);
             match resolved {
                 Some(resolved) if resolved.valid => {
                     events.push(GraphEvent::Connected {
@@ -789,6 +897,9 @@ fn handle_mouse_up(
         }
         _ => {}
     }
+    interaction
+        .borrow_mut()
+        .finish_perf(Some(inputs.viewport.zoom));
     {
         let mut state = interaction.borrow_mut();
         state.state = GestureState::Idle;
@@ -846,6 +957,11 @@ fn begin_gesture(
                 });
                 state.drag_alt = window.modifiers().alt;
             }
+            interaction.borrow_mut().start_perf(
+                inputs,
+                GraphGesture::DragNodes,
+                inputs.node_count(cx),
+            );
             update_drag(
                 interaction,
                 inputs,
@@ -875,6 +991,11 @@ fn begin_gesture(
                     valid: false,
                 });
             }
+            interaction.borrow_mut().start_perf(
+                inputs,
+                GraphGesture::Connect,
+                inputs.node_count(cx),
+            );
             window.refresh();
         }
         PressTarget::Resize(node) => {
@@ -895,6 +1016,11 @@ fn begin_gesture(
                 let mut state = interaction.borrow_mut();
                 state.state = GestureState::ResizingNode(resizing.clone());
             }
+            interaction.borrow_mut().start_perf(
+                inputs,
+                GraphGesture::Resize,
+                inputs.node_count(cx),
+            );
             update_resize(interaction, inputs, &resizing, position, window);
         }
         PressTarget::Edge(_) => {}
@@ -909,6 +1035,11 @@ fn begin_gesture(
                     let mut state = interaction.borrow_mut();
                     state.state = GestureState::Marquee(marquee.clone());
                 }
+                interaction.borrow_mut().start_perf(
+                    inputs,
+                    GraphGesture::Marquee,
+                    inputs.node_count(cx),
+                );
                 let (rectangle, selection) =
                     marquee_selection(inputs, pressed.start_world, world, cx);
                 let changed = selection != marquee.last_selection;
@@ -933,6 +1064,11 @@ fn begin_gesture(
                         start_viewport: pressed.start_viewport,
                     });
                 }
+                interaction.borrow_mut().start_perf(
+                    inputs,
+                    GraphGesture::Pan,
+                    inputs.node_count(cx),
+                );
                 let delta = position - pressed.start_screen;
                 let viewport = pan_by(
                     pressed.start_viewport,
@@ -1131,7 +1267,10 @@ fn update_connection(
 ) {
     let resolved = {
         let graph = inputs.graph.read(cx);
-        resolve_port(inputs, graph, &connecting.from, world)
+        let hit_started = inputs.begin_hit_test();
+        let resolved = resolve_port(inputs, graph, &connecting.from, world);
+        inputs.finish_hit_test(hit_started);
+        resolved
     };
     let (target, valid) = match resolved {
         Some(resolved) => (Some(resolved.target), resolved.valid),
@@ -1254,11 +1393,13 @@ fn marquee_selection(
     world: Point,
     cx: &mut App,
 ) -> (Rect, Selection) {
+    let hit_started = inputs.begin_hit_test();
     let rectangle = Rect::from_corners(start_world, world);
     let selection = {
         let graph = inputs.graph.read(cx);
         Selection::new(graph.nodes_in_marquee(rectangle), Vec::new())
     };
+    inputs.finish_hit_test(hit_started);
     (rectangle, selection)
 }
 
@@ -1297,6 +1438,11 @@ fn handle_scroll(
         return;
     }
     clear_hovered(interaction, inputs, window, cx);
+    if event.modifiers.control
+        && let Some(perf) = &inputs.perf
+    {
+        perf.zoom_input(GraphGesture::ZoomWheel);
+    }
     emit(inputs, GraphEvent::ViewportChanged(viewport), window, cx);
 }
 
@@ -1322,6 +1468,9 @@ fn handle_pinch(
         return;
     }
     clear_hovered(interaction, inputs, window, cx);
+    if let Some(perf) = &inputs.perf {
+        perf.zoom_input(GraphGesture::ZoomPinch);
+    }
     emit(inputs, GraphEvent::ViewportChanged(viewport), window, cx);
 }
 

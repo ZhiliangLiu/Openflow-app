@@ -185,6 +185,50 @@ pub struct GraphConfig { pub min_zoom: f32, pub max_zoom: f32, pub snap: Option<
 - `GraphEvent::CanvasDoubleClicked { position }` is emitted on a left-button double-click on empty canvas, and `position` is in world coordinates.
 - `MiniMap::new` receives the canvas entity and the controller. A single click centers, dragging pans and the wheel zooms; clicking a node also emits `MiniMapNodeClicked`, double-clicking emits `MiniMapNodeActivated`, and hover enter and leave emit `MiniMapNodeHovered`. The minimap does not call the node rendering callback.
 
+### Performance samples
+
+The control has no dependency on `logging`. Callers that want performance coverage attach a sink; the control only measures and forwards plain samples.
+
+```rust
+#[non_exhaustive]
+pub enum GraphGesture { Pan, DragNodes, Marquee, Resize, Connect, ZoomWheel, ZoomPinch }
+
+pub struct FrameSample { }
+impl FrameSample {
+    pub fn layout_us(&self) -> u64;
+    pub fn prepaint_us(&self) -> u64;
+    pub fn paint_us(&self) -> u64;
+    pub fn nodes(&self) -> usize;
+    pub fn edges(&self) -> usize;
+    pub fn visible_nodes(&self) -> usize;
+    pub fn visible_edges(&self) -> usize;
+    pub fn measures(&self) -> u32;
+    pub fn hit_tests(&self) -> u32;
+    pub fn hit_us(&self) -> u64;
+    pub fn zoom(&self) -> f32;
+    pub fn gesture(&self) -> Option<GraphGesture>;
+}
+
+pub struct MinimapSample { }
+impl MinimapSample {
+    pub fn prepaint_us(&self) -> u64;
+    pub fn paint_us(&self) -> u64;
+    pub fn nodes(&self) -> usize;
+}
+
+pub trait GraphPerfSink {
+    fn frame(&self, sample: FrameSample);
+    fn detailed(&self) -> bool;
+    fn gesture_started(&self, gesture: GraphGesture, zoom: f32, nodes: usize);
+    fn gesture_ended(&self, gesture: GraphGesture, duration_ms: f64, zoom_start: f32, zoom_end: f32, nodes: usize);
+    fn minimap(&self, sample: MinimapSample);
+    fn pointer_pressed(&self);
+    fn zoom_input(&self, gesture: GraphGesture);
+}
+```
+
+`NodeGraph::perf_sink(Rc<dyn GraphPerfSink>)` and `MiniMap::perf_sink(Rc<dyn GraphPerfSink>)` attach a sink. `frame` runs once per painted graph frame and carries the node layout/measure time, total prepaint and paint time, graph and visible counts, measure and hit-test counts, zoom and the active gesture. `detailed` returns false by default; when it returns true the control also times per-node layout and hit tests, which are only needed for per-frame and per-gesture detail records. `gesture_started` and `gesture_ended` bracket drag, marquee, resize, connect and pointer pan gestures with the authoritative duration and zoom range. `minimap` runs once per painted minimap. `pointer_pressed` marks a press for click latency, and `zoom_input` distinguishes wheel from pinch zoom before the viewport event is emitted. Without a sink the control takes no timestamps.
+
 ### Required ports
 
 None (callbacks are the extension points). Tests replace `ui` with a scripted event receiver.

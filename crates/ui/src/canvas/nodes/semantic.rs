@@ -5,6 +5,7 @@ use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use app::{
     AppError, AppHandle, CanvasDocumentV2, CanvasNode, CanvasNodeData, ErrorCode, Freshness,
@@ -35,6 +36,7 @@ use crate::canvas::candidate_strip::CandidateStrip;
 use crate::canvas::nodes::card_layout::{
     CardContent, CardMetrics, CardPlan, CardRowKind, CardTier, plan_card, select_tier, text_width,
 };
+use crate::canvas::perf::{CanvasPerf, HistoryKind, InteractionKind, ScopedTimer};
 use crate::canvas::run_bar::{RunBar, RunBarPhase};
 use crate::design::dialog::{
     AppDialog, AppDialogWindowExt as _, DialogActions, DialogSize, DialogVariant,
@@ -44,7 +46,7 @@ use crate::design::media::audio::AudioPlayer;
 use crate::design::media::cache::{
     DecodeTier, ThumbnailCache, ThumbnailPresentation, ThumbnailRequest,
 };
-use crate::design::media::frame::{MediaFit, MediaFrame, MediaItem, MediaSource};
+use crate::design::media::frame::{MediaFit, MediaFrame, MediaItem, MediaSource, MediaState};
 use crate::design::media::generation::{GenerationFrame, GenerationStatus};
 use crate::design::media::playback::{PlaybackOrigin, PlaybackSource, resolve_source_path};
 use crate::design::media::video::VideoPlayer;
@@ -1272,11 +1274,21 @@ impl gpui_kit::EventEmitter<SemanticCanvasEvent> for SemanticCanvasPanel {}
 pub struct SemanticCanvasActions {
     handle: AppHandle,
     path: WorkspacePath,
+    perf: Option<Rc<CanvasPerf>>,
 }
 
 impl SemanticCanvasActions {
     pub fn new(handle: AppHandle, path: WorkspacePath) -> Self {
-        Self { handle, path }
+        Self {
+            handle,
+            path,
+            perf: None,
+        }
+    }
+
+    pub fn with_perf(mut self, perf: Rc<CanvasPerf>) -> Self {
+        self.perf = Some(perf);
+        self
     }
 
     pub async fn load(&self) -> Result<app::SemanticCanvasView, AppError> {
@@ -1288,12 +1300,21 @@ impl SemanticCanvasActions {
         patches: Vec<ViewPatch>,
         revision: app::FileRevision,
     ) -> Result<app::SemanticCanvasReceipt, AppError> {
+        let patch_count = patches.len();
         let edit = app::SemanticCanvasEdit::new(self.path.clone())
             .expected_revision(revision)
             .with_patches(patches);
-        self.handle
+        let timer = ScopedTimer::start();
+        let result = self
+            .handle
             .apply_semantic_canvas_edit(edit, Default::default())
-            .await
+            .await;
+        if result.is_ok()
+            && let Some(perf) = &self.perf
+        {
+            perf.record_save(timer.elapsed(), patch_count);
+        }
+        result
     }
 
     pub async fn place_images(
@@ -1302,10 +1323,19 @@ impl SemanticCanvasActions {
         drop: Point,
         placement: app::SemanticImagePlacement,
     ) -> Result<app::SemanticImageDropReceipt, AppError> {
+        let count = sources.len();
         let request = app::SemanticImageDrop::new(self.path.clone(), drop, sources, placement);
-        self.handle
+        let timer = ScopedTimer::start();
+        let result = self
+            .handle
             .place_semantic_images_on_canvas(request, Default::default())
-            .await
+            .await;
+        if result.is_ok()
+            && let Some(perf) = &self.perf
+        {
+            perf.record_import(timer.elapsed(), count);
+        }
+        result
     }
 
     pub async fn mount(
@@ -1354,9 +1384,17 @@ impl SemanticCanvasActions {
         drop: Point,
     ) -> Result<app::SemanticEntityMountReceipt, AppError> {
         let mount = app::SemanticCanvasMount::new(self.path.clone(), drop);
-        self.handle
+        let timer = ScopedTimer::start();
+        let result = self
+            .handle
             .create_semantic_entity_on_canvas(request, mount, Default::default())
-            .await
+            .await;
+        if result.is_ok()
+            && let Some(perf) = &self.perf
+        {
+            perf.record_import(timer.elapsed(), 1);
+        }
+        result
     }
 
     pub async fn copy_nodes(
@@ -1376,9 +1414,17 @@ impl SemanticCanvasActions {
     ) -> Result<app::SemanticCanvasReceipt, AppError> {
         let request =
             app::SemanticCanvasPaste::new(self.path.clone(), revision, token.to_owned(), at);
-        self.handle
+        let timer = ScopedTimer::start();
+        let result = self
+            .handle
             .paste_semantic_canvas_nodes(request, Default::default())
-            .await
+            .await;
+        if let Ok(receipt) = &result
+            && let Some(perf) = &self.perf
+        {
+            perf.record_paste(timer.elapsed(), receipt.node_ids().len());
+        }
+        result
     }
 
     pub async fn bind_role(
@@ -1561,6 +1607,9 @@ pub struct SemanticCanvasPanel {
     thumbnail_cache: Entity<ThumbnailCache>,
     thumbnails: CanvasThumbnails,
     card_layouts: CardLayouts,
+    card_fingerprints: HashMap<NodeId, u64>,
+    perf: Rc<CanvasPerf>,
+    viewport_flush_active: bool,
     surface_origin: Rc<Cell<Option<(f32, f32)>>>,
     surface_size: Rc<Cell<Option<(f32, f32)>>>,
     menu: Option<SemanticOverlayMenu>,
@@ -1647,6 +1696,8 @@ impl SemanticCanvasPanel {
         revision: Option<app::FileRevision>,
         cx: &mut Context<Self>,
     ) -> Self {
+        let perf = Rc::new(CanvasPerf::new());
+        perf.begin_open();
         let graph = cx.new(|_| GraphData::new(Vec::new(), Vec::new()));
         let focus_handle = cx.focus_handle().tab_stop(true);
         let run_bar = cx.new(|cx| RunBar::new(app_state.clone(), cx));
@@ -1682,6 +1733,9 @@ impl SemanticCanvasPanel {
             thumbnail_cache,
             thumbnails: CanvasThumbnails::default(),
             card_layouts: CardLayouts::default(),
+            card_fingerprints: HashMap::new(),
+            perf,
+            viewport_flush_active: false,
             surface_origin: Rc::new(Cell::new(None)),
             surface_size: Rc::new(Cell::new(None)),
             menu: None,
@@ -1777,8 +1831,37 @@ impl SemanticCanvasPanel {
         let Some(snapshot) = self.app_state.read(cx).semantic_snapshot().cloned() else {
             return;
         };
-        self.projection = project_semantic_canvas(&document, &snapshot);
+        let timer = ScopedTimer::start();
+        let projection = project_semantic_canvas(&document, &snapshot);
+        self.install_projection(projection, timer.elapsed());
         self.rebuild_graph(cx);
+    }
+
+    fn install_projection(&mut self, projection: SemanticProjection, duration: Duration) {
+        let mut fingerprints = HashMap::with_capacity(projection.cards().len());
+        let mut changed = 0usize;
+        for card in projection.cards() {
+            let fingerprint = card_fingerprint(card);
+            match self.card_fingerprints.get(card.id()) {
+                Some(previous) if *previous == fingerprint => {}
+                _ => changed = changed.saturating_add(1),
+            }
+            fingerprints.insert(card.id().clone(), fingerprint);
+        }
+        changed = changed.saturating_add(
+            self.card_fingerprints
+                .keys()
+                .filter(|id| !fingerprints.contains_key(*id))
+                .count(),
+        );
+        self.card_fingerprints = fingerprints;
+        self.perf.record_projection(
+            duration,
+            projection.cards().len(),
+            projection.lines().len(),
+            changed,
+        );
+        self.projection = projection;
     }
 
     fn refresh_from_snapshot(&mut self, cx: &mut Context<Self>) {
@@ -1816,6 +1899,8 @@ impl SemanticCanvasPanel {
         projection: SemanticProjection,
         cx: &mut Context<Self>,
     ) -> Self {
+        let perf = Rc::new(CanvasPerf::new());
+        perf.begin_open();
         let graph = cx.new(|_| GraphData::new(Vec::new(), Vec::new()));
         let focus_handle = cx.focus_handle().tab_stop(true);
         let run_bar = cx.new(|cx| RunBar::new(app_state.clone(), cx));
@@ -1850,6 +1935,9 @@ impl SemanticCanvasPanel {
             thumbnail_cache,
             thumbnails: CanvasThumbnails::default(),
             card_layouts: CardLayouts::default(),
+            card_fingerprints: HashMap::new(),
+            perf,
+            viewport_flush_active: false,
             surface_origin: Rc::new(Cell::new(None)),
             surface_size: Rc::new(Cell::new(None)),
             menu: None,
@@ -2253,6 +2341,7 @@ impl SemanticCanvasPanel {
 
     fn actions(&self, cx: &App) -> SemanticCanvasActions {
         SemanticCanvasActions::new(self.app_state.read(cx).handle().clone(), self.path.clone())
+            .with_perf(self.perf.clone())
     }
 
     fn project_identity(&self, cx: &App) -> Option<String> {
@@ -2304,6 +2393,9 @@ impl SemanticCanvasPanel {
         let sequence = self.load_sequence.begin();
         let project = self.project_identity(cx);
         self.loading = self.document.is_none();
+        if self.loading {
+            self.perf.begin_open();
+        }
         cx.spawn(async move |this, cx| {
             let result = actions.load().await;
             if let Some(this) = this.upgrade() {
@@ -2344,7 +2436,9 @@ impl SemanticCanvasPanel {
             cx.notify();
             return;
         };
-        self.projection = project_semantic_canvas(&document, &snapshot);
+        let timer = ScopedTimer::start();
+        let projection = project_semantic_canvas(&document, &snapshot);
+        self.install_projection(projection, timer.elapsed());
         self.snapshot_version = Some(snapshot.version());
         self.document = Some(Arc::new(document));
         self.revision = revision;
@@ -2413,10 +2507,15 @@ impl SemanticCanvasPanel {
             edge.style = EdgeStyle::Bezier;
             edges.push(edge);
         }
+        let node_count = nodes.len();
+        let edge_count = edges.len();
+        let timer = ScopedTimer::start();
         self.graph.update(cx, |graph, cx| {
             graph.replace(nodes, edges);
             cx.notify();
         });
+        self.perf
+            .record_graph(timer.elapsed(), node_count, edge_count, false);
         self.sync_generation_targets(cx);
     }
 
@@ -2892,10 +2991,19 @@ impl SemanticCanvasPanel {
 
     fn undo(&mut self, cx: &mut Context<Self>) {
         let handle = self.app_state.read(cx).handle().clone();
+        let timer = ScopedTimer::start();
         cx.spawn(async move |this, cx| match handle.undo_project().await {
             Ok(Some(_)) => {
-                if let Some(this) = this.upgrade() {
-                    this.update(cx, |panel, cx| panel.reload(cx));
+                if let Some(this) = this.upgrade()
+                    && let Err(error) = this.update(cx, |panel, cx| {
+                        let nodes = panel.graph.read(cx).node_count();
+                        panel
+                            .perf
+                            .record_history(HistoryKind::Undo, timer.elapsed(), nodes);
+                        panel.reload(cx);
+                    })
+                {
+                    logging::debug!(reason = %error, "canvas undo panel update dropped");
                 }
             }
             Ok(None) => {}
@@ -2908,10 +3016,19 @@ impl SemanticCanvasPanel {
 
     fn redo(&mut self, cx: &mut Context<Self>) {
         let handle = self.app_state.read(cx).handle().clone();
+        let timer = ScopedTimer::start();
         cx.spawn(async move |this, cx| match handle.redo_project().await {
             Ok(Some(_)) => {
-                if let Some(this) = this.upgrade() {
-                    this.update(cx, |panel, cx| panel.reload(cx));
+                if let Some(this) = this.upgrade()
+                    && let Err(error) = this.update(cx, |panel, cx| {
+                        let nodes = panel.graph.read(cx).node_count();
+                        panel
+                            .perf
+                            .record_history(HistoryKind::Redo, timer.elapsed(), nodes);
+                        panel.reload(cx);
+                    })
+                {
+                    logging::debug!(reason = %error, "canvas redo panel update dropped");
                 }
             }
             Ok(None) => {}
@@ -3495,6 +3612,52 @@ impl SemanticCanvasPanel {
         }));
     }
 
+    fn arm_viewport_flush(&mut self, cx: &mut Context<Self>) {
+        if self.viewport_flush_active {
+            return;
+        }
+        self.viewport_flush_active = true;
+        let idle = cx.global::<AppTheme>().style.motion.slow;
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(idle).await;
+                let Some(panel) = this.upgrade() else {
+                    return;
+                };
+                let Ok(done) = panel.update(cx, |panel, cx| {
+                    if panel.perf.viewport_idle(idle) {
+                        panel.perf.flush_viewport();
+                        panel.viewport_flush_active = false;
+                        cx.notify();
+                        true
+                    } else {
+                        false
+                    }
+                }) else {
+                    return;
+                };
+                if done {
+                    return;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn log_interaction(
+        &self,
+        kind: InteractionKind,
+        started: Instant,
+        nodes: usize,
+        window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) {
+        let perf = self.perf.clone();
+        window.on_next_frame(move |_, _| {
+            perf.record_interaction(kind, started.elapsed(), nodes);
+        });
+    }
+
     fn delete_lines(&mut self, edges: &[node_graph::EdgeId], cx: &mut Context<Self>) {
         let mut removals = Vec::new();
         let mut prompt_selected = false;
@@ -3615,10 +3778,18 @@ impl SemanticCanvasPanel {
                 cx.notify();
             }
             GraphEvent::ViewportPreview(viewport) => {
+                let zoom_changed = (viewport.zoom - self.viewport.zoom).abs() > f32::EPSILON;
+                let nodes = self.graph.read(cx).node_count();
+                self.perf.note_viewport(zoom_changed, viewport.zoom, nodes);
+                self.arm_viewport_flush(cx);
                 self.viewport = *viewport;
                 cx.notify();
             }
             GraphEvent::ViewportChanged(viewport) => {
+                let zoom_changed = (viewport.zoom - self.viewport.zoom).abs() > f32::EPSILON;
+                let nodes = self.graph.read(cx).node_count();
+                self.perf.note_viewport(zoom_changed, viewport.zoom, nodes);
+                self.arm_viewport_flush(cx);
                 self.viewport = *viewport;
                 self.commit_viewport(cx);
                 cx.notify();
@@ -3627,18 +3798,40 @@ impl SemanticCanvasPanel {
                 let at = Point::new(f64::from(position.x), f64::from(position.y)).ok();
                 self.open_add_menu(at, window, cx);
             }
-            GraphEvent::ContextMenu { target, position } => match target {
-                GraphTarget::Canvas => {
-                    let at = Point::new(f64::from(position.x), f64::from(position.y)).ok();
-                    self.open_add_menu(at, window, cx);
+            GraphEvent::ContextMenu { target, position } => {
+                let started = self.perf.take_press();
+                match target {
+                    GraphTarget::Canvas => {
+                        let at = Point::new(f64::from(position.x), f64::from(position.y)).ok();
+                        self.open_add_menu(at, window, cx);
+                        if let Some(started) = started {
+                            self.log_interaction(
+                                InteractionKind::ContextMenu,
+                                started,
+                                0,
+                                window,
+                                cx,
+                            );
+                        }
+                    }
+                    GraphTarget::Node(node) => {
+                        self.open_node_menu(node.clone(), *position, window, cx);
+                        if let Some(started) = started {
+                            self.log_interaction(
+                                InteractionKind::ContextMenu,
+                                started,
+                                0,
+                                window,
+                                cx,
+                            );
+                        }
+                    }
+                    GraphTarget::Edge(_) => {}
+                    _ => {}
                 }
-                GraphTarget::Node(node) => {
-                    self.open_node_menu(node.clone(), *position, window, cx);
-                }
-                GraphTarget::Edge(_) => {}
-                _ => {}
-            },
+            }
             GraphEvent::NodeClicked(node) => {
+                let started = self.perf.take_press();
                 let Ok(node_id) = NodeId::parse(node.as_str()) else {
                     return;
                 };
@@ -3659,9 +3852,13 @@ impl SemanticCanvasPanel {
                 }
                 if let Some(address) = card.address() {
                     cx.emit(SemanticCanvasEvent::OpenInspector(address.to_owned()));
+                    if let Some(started) = started {
+                        self.log_interaction(InteractionKind::Inspector, started, 1, window, cx);
+                    }
                 }
             }
             GraphEvent::NodeActivated(node) => {
+                let started = self.perf.take_press();
                 let Ok(node_id) = NodeId::parse(node.as_str()) else {
                     return;
                 };
@@ -3675,6 +3872,9 @@ impl SemanticCanvasPanel {
                     .map(|thumbnail| thumbnail.bounds);
                 if let Some(item) = card_preview_media(card) {
                     self.open_media_preview(&node_id, item, origin_rect, window, cx);
+                    if let Some(started) = started {
+                        self.log_interaction(InteractionKind::Preview, started, 1, window, cx);
+                    }
                     return;
                 }
                 match card.card_type() {
@@ -3685,6 +3885,15 @@ impl SemanticCanvasPanel {
                     SemanticCardType::Reference => {
                         if let Some(address) = card.address() {
                             cx.emit(SemanticCanvasEvent::OpenInspector(address.to_owned()));
+                            if let Some(started) = started {
+                                self.log_interaction(
+                                    InteractionKind::Inspector,
+                                    started,
+                                    1,
+                                    window,
+                                    cx,
+                                );
+                            }
                         }
                     }
                     SemanticCardType::Media | SemanticCardType::Note | SemanticCardType::Group => {}
@@ -3772,6 +3981,8 @@ impl SemanticCanvasPanel {
         let selection = self.selection.clone();
         let graph = self.graph.clone();
         let category_panel = panel.clone();
+        let perf = self.perf.clone();
+        let render_perf = perf.clone();
         let mut config = GraphConfig::default();
         config.snap = self.snap_to_grid.then_some(8.0);
         config.tool = node_graph::GraphTool::Select;
@@ -3785,6 +3996,7 @@ impl SemanticCanvasPanel {
         .viewport(self.viewport)
         .config(config)
         .controller(&controller)
+        .perf_sink(perf.clone())
         .edge_presentation(
             EdgePresentation::new()
                 .with_visible(true)
@@ -3830,18 +4042,22 @@ impl SemanticCanvasPanel {
                     let (tier, title_lines) = {
                         let mut layouts = panel.card_layouts.borrow_mut();
                         let previous = layouts.get(&node_id).copied();
+                        let cache_hit = previous.is_some_and(|entry| {
+                            entry.fingerprint == fingerprint
+                                && entry.em_bits == em_bits
+                                && entry.width_bucket == width_bucket
+                        });
                         let title_lines = match previous {
-                            Some(entry)
-                                if entry.fingerprint == fingerprint
-                                    && entry.em_bits == em_bits
-                                    && entry.width_bucket == width_bucket =>
-                            {
-                                entry.title_lines
-                            }
+                            Some(entry) if cache_hit => entry.title_lines,
                             _ => card_title_lines(card.title(), title_width, &metrics, theme, cx),
                         };
                         let tier =
                             select_tier(inner_width, &scaled, previous.map(|entry| entry.tier));
+                        if previous.is_some_and(|entry| entry.tier != tier) {
+                            panel.perf.tier_changed();
+                        }
+                        panel.perf.text_layout(cache_hit);
+                        panel.perf.card_painted(tier);
                         layouts.insert(
                             node_id.clone(),
                             CardLayoutEntry {
@@ -3856,6 +4072,9 @@ impl SemanticCanvasPanel {
                     };
                     let content = card_content(&card, generating, &scaled);
                     let plan = plan_card(tier, title_lines, &content, inner_width, None, &scaled);
+                    if plan.shows_thumbnail() {
+                        panel.perf.thumbnail_painted();
+                    }
                     Some((card, generating, plan, scaled, inner_width))
                 })
             });
@@ -3868,6 +4087,7 @@ impl SemanticCanvasPanel {
                     generating,
                     &render_cache,
                     render_thumbnails.clone(),
+                    render_perf.as_ref(),
                     window,
                     cx,
                 )
@@ -4103,7 +4323,8 @@ impl SemanticCanvasPanel {
                             .h(px(MINIMAP_HEIGHT))
                             .child(
                                 MiniMap::new("semantic-minimap", self.graph.clone(), &controller)
-                                    .hide_when_fitted(),
+                                    .hide_when_fitted()
+                                    .perf_sink(perf.clone()),
                             ),
                     )
                     .child(
@@ -4332,6 +4553,7 @@ fn semantic_card_thumbnail(
     generating: bool,
     cache: &Entity<ThumbnailCache>,
     measured: CanvasThumbnails,
+    perf: &CanvasPerf,
     window: &Window,
     cx: &App,
 ) -> Option<AnyElement> {
@@ -4345,6 +4567,7 @@ fn semantic_card_thumbnail(
             item,
             cache,
             measured,
+            perf,
             window,
             cx,
         ));
@@ -4361,6 +4584,7 @@ fn semantic_card_thumbnail(
             None,
             cache,
             measured,
+            perf,
             window,
             cx,
         )),
@@ -4371,6 +4595,7 @@ fn semantic_card_thumbnail(
                 Some(item),
                 cache,
                 measured,
+                perf,
                 window,
                 cx,
             )
@@ -4384,6 +4609,7 @@ fn semantic_generation_frame(
     result: Option<MediaItem>,
     cache: &Entity<ThumbnailCache>,
     measured: CanvasThumbnails,
+    perf: &CanvasPerf,
     window: &Window,
     cx: &App,
 ) -> AnyElement {
@@ -4394,10 +4620,23 @@ fn semantic_generation_frame(
         .compact(true);
     let mut measurement = None;
     if let Some(item) = result {
-        let presentation = cache
-            .read(cx)
-            .best_contained(&item)
-            .map(ThumbnailPresentation::instant);
+        let cached = cache.read(cx).best_contained(&item);
+        let state = if crate::canvas::perf::detailed() {
+            let probe = ThumbnailRequest::new(
+                item.clone(),
+                gpui_kit::size(px(1.0), px(1.0)),
+                1.0,
+                MediaFit::Cover,
+                DecodeTier::Thumbnail,
+            );
+            cache.read(cx).presentation(&probe).state().clone()
+        } else if cached.is_some() {
+            MediaState::Ready
+        } else {
+            MediaState::Loading
+        };
+        perf.record_thumbnail(&item, cached.as_ref(), &state);
+        let presentation = cached.map(ThumbnailPresentation::instant);
         frame = frame.result(
             MediaFrame::new(item.id().clone(), item.source().clone())
                 .asset_type(item.asset_type())
@@ -4444,14 +4683,28 @@ fn semantic_thumbnail(
     item: MediaItem,
     cache: &Entity<ThumbnailCache>,
     measured: CanvasThumbnails,
+    perf: &CanvasPerf,
     window: &Window,
     cx: &App,
 ) -> AnyElement {
     let scale = window.scale_factor();
-    let presentation = cache
-        .read(cx)
-        .best_contained(&item)
-        .map(ThumbnailPresentation::instant);
+    let cached = cache.read(cx).best_contained(&item);
+    let state = if crate::canvas::perf::detailed() {
+        let probe = ThumbnailRequest::new(
+            item.clone(),
+            gpui_kit::size(px(1.0), px(1.0)),
+            1.0,
+            MediaFit::Cover,
+            DecodeTier::Thumbnail,
+        );
+        cache.read(cx).presentation(&probe).state().clone()
+    } else if cached.is_some() {
+        MediaState::Ready
+    } else {
+        MediaState::Loading
+    };
+    perf.record_thumbnail(&item, cached.as_ref(), &state);
+    let presentation = cached.map(ThumbnailPresentation::instant);
     let frame = MediaFrame::new(item.id().clone(), item.source().clone())
         .asset_type(item.asset_type())
         .fit(MediaFit::Cover)

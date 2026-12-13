@@ -20,12 +20,12 @@ use crate::design::icons::{Concept, concept};
 use crate::design::{
     ActionState, AppDialog, DialogActions, DialogSize, DialogVariant, EmptyState,
     EmptyStateVariant, Field, MultiStateButton, SearchField, StatusBadge, StatusTone, Surface,
-    action_button, select_style, typography,
+    action_button, select_style, selection_switch, typography,
 };
 use crate::i18n::localize_count;
 use crate::settings::{SettingsChoice, caption, choice_select, is_select_confirm, page_header};
 use crate::shell::root::control_size;
-use crate::state::{AppState, ErrorCenter};
+use crate::state::{AppState, ErrorCenter, UiPreferences};
 
 const PAGE_SIZE: u32 = 200;
 const QUERY_DEBOUNCE: Duration = Duration::from_millis(200);
@@ -611,9 +611,11 @@ impl Render for ExportForm {
 
 pub struct LogsDiagnosticsPage {
     app_state: Entity<AppState>,
+    prefs: Entity<UiPreferences>,
     search: Entity<InputState>,
     range: TimeRange,
     level: LevelFilter,
+    detailed: bool,
     range_select: Entity<SelectState<Vec<SettingsChoice<TimeRange>>>>,
     level_select: Entity<SelectState<Vec<SettingsChoice<LevelFilter>>>>,
     table: Entity<TableState<LogsDelegate>>,
@@ -627,12 +629,18 @@ pub struct LogsDiagnosticsPage {
 }
 
 impl LogsDiagnosticsPage {
-    pub fn new(app_state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        app_state: Entity<AppState>,
+        prefs: Entity<UiPreferences>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let search = cx.new(|cx| {
             InputState::new(window, cx).placeholder(t!("logs.search.placeholder").into_owned())
         });
         let log_handle = app_state.read(cx).handle().logs().handle().cloned();
         let unavailable = log_handle.is_none();
+        let detailed = prefs.read(cx).canvas_perf_detailed();
         let table = cx.new(|cx| TableState::new(LogsDelegate::new(log_handle), window, cx));
         let range = TimeRange::OneHour;
         let level = LevelFilter::All;
@@ -671,11 +679,20 @@ impl LogsDiagnosticsPage {
                 }
             },
         ));
+        subscriptions.push(cx.observe(&prefs, |this, prefs, cx| {
+            let detailed = prefs.read(cx).canvas_perf_detailed();
+            if this.detailed != detailed {
+                this.detailed = detailed;
+                cx.notify();
+            }
+        }));
         let mut page = Self {
             app_state,
+            prefs,
             search,
             range,
             level,
+            detailed,
             range_select,
             level_select,
             table: table.clone(),
@@ -958,6 +975,56 @@ impl LogsDiagnosticsPage {
         .description(t!("logs.unavailable.hint"))
         .into_any_element()
     }
+
+    fn render_canvas_perf_switch(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.global::<AppTheme>().clone();
+        Surface::new()
+            .w_full()
+            .child(
+                h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .justify_between()
+                    .items_center()
+                    .gap(theme.style.space.section_gap)
+                    .p(theme.style.space.panel_padding)
+                    .child(
+                        v_flex()
+                            .min_w_0()
+                            .gap_1()
+                            .child(
+                                typography(
+                                    div(),
+                                    TypographyRole::Control,
+                                    theme.style.default_size,
+                                    cx,
+                                )
+                                .child(t!("logs.canvas_perf.title").into_owned()),
+                            )
+                            .child(caption(t!("logs.canvas_perf.hint"), cx)),
+                    )
+                    .child(
+                        selection_switch(
+                            "logs-canvas-perf",
+                            t!("logs.canvas_perf.title").into_owned(),
+                            control_size(cx),
+                            true,
+                            self.detailed,
+                            cx,
+                        )
+                        .on_change(cx.listener(
+                            |this, checked: &bool, _, cx| {
+                                this.detailed = *checked;
+                                this.prefs.update(cx, |prefs, cx| {
+                                    prefs.set_canvas_perf_detailed(*checked, cx);
+                                });
+                                cx.notify();
+                            },
+                        )),
+                    ),
+            )
+            .into_any_element()
+    }
 }
 
 impl Render for LogsDiagnosticsPage {
@@ -1040,6 +1107,7 @@ impl Render for LogsDiagnosticsPage {
                 Some(export_action.into_any_element()),
                 cx,
             ))
+            .child(self.render_canvas_perf_switch(cx))
             .child(
                 Surface::new()
                     .w_full()

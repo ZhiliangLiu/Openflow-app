@@ -1,4 +1,6 @@
+use std::cell::Cell;
 use std::io::Write;
+use std::rc::Rc;
 use std::time::Duration;
 use std::time::Instant;
 
@@ -23,11 +25,13 @@ use gpui_kit::white;
 use node_graph::DetailLevel;
 use node_graph::EdgeId;
 use node_graph::EdgeStyle;
+use node_graph::FrameSample;
 use node_graph::GraphConfig;
 use node_graph::GraphData;
 use node_graph::GraphEdge;
 use node_graph::GraphEvent;
 use node_graph::GraphNode;
+use node_graph::GraphPerfSink;
 use node_graph::GraphPort;
 use node_graph::NodeGraph;
 use node_graph::NodeId;
@@ -79,6 +83,7 @@ struct Options {
     nodes: usize,
     edges: usize,
     bench: bool,
+    perf_logs: bool,
 }
 
 impl Options {
@@ -87,6 +92,7 @@ impl Options {
             nodes: 2000,
             edges: 0,
             bench: false,
+            perf_logs: false,
         };
         let mut args = std::env::args().skip(1);
         while let Some(arg) = args.next() {
@@ -106,6 +112,10 @@ impl Options {
                     }
                 }
                 "--bench" => options.bench = true,
+                "--perf-logs" => {
+                    options.bench = true;
+                    options.perf_logs = true;
+                }
                 _ => {}
             }
         }
@@ -113,6 +123,24 @@ impl Options {
             options.edges = options.nodes.saturating_mul(4);
         }
         options
+    }
+}
+
+#[derive(Default)]
+struct FrameSink {
+    frames: Cell<u64>,
+    total_us: Cell<u64>,
+}
+
+impl GraphPerfSink for FrameSink {
+    fn detailed(&self) -> bool {
+        true
+    }
+
+    fn frame(&self, sample: FrameSample) {
+        self.frames.set(self.frames.get().saturating_add(1));
+        let total = sample.prepaint_us().saturating_add(sample.paint_us());
+        self.total_us.set(self.total_us.get().saturating_add(total));
     }
 }
 
@@ -124,6 +152,7 @@ struct Demo {
     viewport: Viewport,
     config: GraphConfig,
     bench: Option<Bench>,
+    perf: Option<Rc<FrameSink>>,
 }
 
 impl Demo {
@@ -142,6 +171,7 @@ impl Demo {
             viewport: Viewport::default(),
             config: GraphConfig::default(),
             bench: options.bench.then(Bench::new),
+            perf: options.perf_logs.then(|| Rc::new(FrameSink::default())),
         }
     }
 
@@ -218,7 +248,14 @@ impl Demo {
                 self.viewport.zoom = zoom;
                 bench.zoom_frames += 1;
                 if bench.zoom_frames >= BENCH_FRAMES {
-                    report(&bench, self.nodes.len(), self.edges.len(), window, cx);
+                    report(
+                        &bench,
+                        self.nodes.len(),
+                        self.edges.len(),
+                        self.perf.as_deref(),
+                        window,
+                        cx,
+                    );
                     cx.quit();
                     return;
                 }
@@ -236,25 +273,27 @@ impl Render for Demo {
         let selection = self.selection.clone();
         let viewport = self.viewport;
         let config = self.config.clone();
-        div().size_full().child(
-            NodeGraph::new("node-graph", self.graph.clone())
-                .selection(&selection)
-                .viewport(viewport)
-                .config(config)
-                .detail_level(|zoom| {
-                    if zoom < 0.4 {
-                        DetailLevel::Simplified
-                    } else {
-                        DetailLevel::Full
-                    }
-                })
-                .node_renderer(|id, level, _zoom, _hovered, _selected, _window, cx| {
-                    node_content(id, level, cx)
-                })
-                .on_event(move |event, _window, cx| {
-                    entity.update(cx, |demo, cx| demo.apply_event(event, cx));
-                }),
-        )
+        let mut graph = NodeGraph::new("node-graph", self.graph.clone())
+            .selection(&selection)
+            .viewport(viewport)
+            .config(config)
+            .detail_level(|zoom| {
+                if zoom < 0.4 {
+                    DetailLevel::Simplified
+                } else {
+                    DetailLevel::Full
+                }
+            })
+            .node_renderer(|id, level, _zoom, _hovered, _selected, _window, cx| {
+                node_content(id, level, cx)
+            })
+            .on_event(move |event, _window, cx| {
+                entity.update(cx, |demo, cx| demo.apply_event(event, cx));
+            });
+        if let Some(perf) = &self.perf {
+            graph = graph.perf_sink(perf.clone());
+        }
+        div().size_full().child(graph)
     }
 }
 
@@ -304,7 +343,14 @@ impl Bench {
     }
 }
 
-fn report(bench: &Bench, nodes: usize, edges: usize, window: &mut Window, cx: &mut gpui_kit::App) {
+fn report(
+    bench: &Bench,
+    nodes: usize,
+    edges: usize,
+    perf: Option<&FrameSink>,
+    window: &mut Window,
+    cx: &mut gpui_kit::App,
+) {
     let mut output = std::io::stdout().lock();
     let pan = stats(&bench.pan);
     let zoom = stats(&bench.zoom);
@@ -329,6 +375,22 @@ fn report(bench: &Bench, nodes: usize, edges: usize, window: &mut Window, cx: &m
     if let Some(interval) = window.refresh_interval(cx) {
         let hertz = 1.0 / interval.as_secs_f64();
         if writeln!(output, "refresh={hertz:.0}Hz").is_err() {
+            return;
+        }
+    }
+    if let Some(perf) = perf {
+        let frames = perf.frames.get();
+        let average_us = if frames == 0 {
+            0.0
+        } else {
+            perf.total_us.get() as f64 / frames as f64
+        };
+        if writeln!(
+            output,
+            "perf_logs=true frames={frames} graph_avg={average_us:.3}us"
+        )
+        .is_err()
+        {
             return;
         }
     }

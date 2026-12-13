@@ -235,6 +235,7 @@ fn main() {
     let mut frames = 60usize;
     let mut bench = false;
     let mut check = false;
+    let mut perf_logs = false;
     let mut arguments = std::env::args().skip(1);
     while let Some(argument) = arguments.next() {
         match argument.as_str() {
@@ -257,6 +258,7 @@ fn main() {
                     .unwrap_or(frames);
             }
             "--bench" => bench = true,
+            "--perf-logs" => perf_logs = true,
             "--check-budget" => {
                 bench = true;
                 check = true;
@@ -265,6 +267,7 @@ fn main() {
         }
     }
     let frames = frames.max(1);
+    ui::canvas::perf::set_detailed(perf_logs);
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -323,7 +326,7 @@ fn main() {
                 std::process::exit(1);
             };
             if bench {
-                println!("canvas-bench nodes={nodes} edges={edges} zoom={zoom:.3} frames={frames}");
+                println!("canvas-bench nodes={nodes} edges={edges} zoom={zoom:.3} frames={frames} perf_logs={perf_logs}");
             }
             let canvas = window_view.read(cx).canvas.clone();
             let state = Rc::new(RefCell::new(BenchState {

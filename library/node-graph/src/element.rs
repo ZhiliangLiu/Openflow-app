@@ -70,6 +70,10 @@ use crate::interaction::Interaction;
 use crate::interaction::Preview;
 use crate::interaction::handle_key;
 use crate::interaction::register_listeners;
+use crate::perf::FrameSample;
+use crate::perf::GraphGesture;
+use crate::perf::GraphPerfSink;
+use crate::perf::PhaseTimer;
 use crate::render;
 use crate::render::NodeFrameStyle;
 use crate::render::PortEmphasis;
@@ -114,6 +118,7 @@ pub struct NodeGraph {
     measure_full_detail_only: bool,
     controller: Option<GraphController>,
     edge_presentation: EdgePresentation,
+    perf: Option<Rc<dyn GraphPerfSink>>,
 }
 
 impl NodeGraph {
@@ -134,6 +139,7 @@ impl NodeGraph {
             measure_full_detail_only: false,
             controller: None,
             edge_presentation: EdgePresentation::default(),
+            perf: None,
         }
     }
 
@@ -221,6 +227,11 @@ impl NodeGraph {
         self.edge_presentation = presentation;
         self
     }
+
+    pub fn perf_sink(mut self, sink: Rc<dyn GraphPerfSink>) -> Self {
+        self.perf = Some(sink);
+        self
+    }
 }
 
 impl IntoElement for NodeGraph {
@@ -270,6 +281,7 @@ impl IntoElement for NodeGraph {
                 measure_full_detail_only: self.measure_full_detail_only,
                 controller: self.controller,
                 edge_presentation: self.edge_presentation,
+                perf: self.perf,
             })
     }
 }
@@ -290,6 +302,7 @@ pub(crate) struct GraphCanvas {
     measure_full_detail_only: bool,
     controller: Option<GraphController>,
     edge_presentation: EdgePresentation,
+    perf: Option<Rc<dyn GraphPerfSink>>,
 }
 
 pub(crate) struct CanvasFrame {
@@ -314,6 +327,16 @@ pub(crate) struct CanvasFrame {
     run_dot_color: Hsla,
     focus_glow: Option<(Bounds<Pixels>, Hsla)>,
     request_frame: bool,
+    layout_us: u64,
+    prepaint_us: u64,
+    total_nodes: usize,
+    total_edges: usize,
+    visible_nodes: usize,
+    visible_edges: usize,
+    measures: u32,
+    hit_tests: u32,
+    hit_us: u64,
+    gesture: Option<GraphGesture>,
 }
 
 struct PaintedNode {
@@ -429,6 +452,7 @@ impl Element for GraphCanvas {
         window: &mut Window,
         cx: &mut App,
     ) {
+        let mut paint_timer = PhaseTimer::start(self.perf.is_some());
         register_listeners(
             frame.interaction.clone(),
             frame.hitbox.clone(),
@@ -621,6 +645,23 @@ impl Element for GraphCanvas {
                 }
             },
         );
+        let paint_us = paint_timer.elapsed_us();
+        if let Some(perf) = &self.perf {
+            perf.frame(FrameSample::new(
+                frame.layout_us,
+                frame.prepaint_us,
+                paint_us,
+                frame.total_nodes,
+                frame.total_edges,
+                frame.visible_nodes,
+                frame.visible_edges,
+                frame.measures,
+                frame.hit_tests,
+                frame.hit_us,
+                frame.inputs.viewport.zoom,
+                frame.gesture,
+            ));
+        }
         if frame.request_frame {
             window.request_animation_frame();
         }
@@ -675,6 +716,8 @@ impl GraphCanvas {
         window: &mut Window,
         cx: &mut App,
     ) -> CanvasFrame {
+        let mut prepaint_timer = PhaseTimer::start(self.perf.is_some());
+        let measure_layout = self.perf.as_ref().is_some_and(|perf| perf.detailed());
         let (config, config_issues) = sanitize_config(&self.config);
         for issue in config_issues {
             if !state.warned_config.contains(&issue) {
@@ -769,8 +812,20 @@ impl GraphCanvas {
         let node_category = self.node_category.clone();
         let mut batched_ports: Vec<PortPaint> = Vec::new();
         let mut batched_frames = render::FrameBatches::new();
-        let (node_data, painted_edges, visible_nodes, actual_ids, overscan_ids) = {
+        let mut layout_us = 0u64;
+        let mut measures = 0u32;
+        let (
+            node_data,
+            painted_edges,
+            visible_nodes,
+            actual_ids,
+            overscan_ids,
+            total_nodes,
+            total_edges,
+        ) = {
             let data = self.graph.read(cx);
+            let total_nodes = data.node_count();
+            let total_edges = data.edge_count();
             let mut node_ids = data.nodes_in(overscan);
             let mut actual_ids = data.nodes_in(visible);
             let visible_node_count = actual_ids.len();
@@ -864,7 +919,15 @@ impl GraphCanvas {
                     })
                 })
                 .collect();
-            (nodes, edges, visible_node_count, actual_ids, overscan_ids)
+            (
+                nodes,
+                edges,
+                visible_node_count,
+                actual_ids,
+                overscan_ids,
+                total_nodes,
+                total_edges,
+            )
         };
 
         let now = cx.background_executor().now();
@@ -992,9 +1055,11 @@ impl GraphCanvas {
                 ),
                 None => PixelSize::new(AvailableSpace::MinContent, AvailableSpace::MinContent),
             };
+            let mut layout_timer = PhaseTimer::start(measure_layout);
             let content_size = window.with_rem_size(Some(rem_size * viewport.zoom), |window| {
                 element.layout_as_root(available, window, cx)
             });
+            layout_us = layout_us.saturating_add(layout_timer.elapsed_us());
             let _focus_handle = window.with_rem_size(Some(rem_size * viewport.zoom), |window| {
                 element.prepaint_at(content_origin, window, cx)
             });
@@ -1018,6 +1083,7 @@ impl GraphCanvas {
                 && (provisional || (layout_size.is_none() || size_differs) && report_differs)
             {
                 state.measured.insert(node.id.clone(), measured);
+                measures = measures.saturating_add(1);
                 let handler = self.on_event.clone();
                 let id = node.id.clone();
                 window.defer(cx, move |window, cx| {
@@ -1052,6 +1118,7 @@ impl GraphCanvas {
             validator: self.validator.clone(),
             edge_presentation: self.edge_presentation.clone(),
             interaction: Some(Rc::downgrade(&state.interaction)),
+            perf: self.perf.clone(),
         });
         if let Some(controller) = &self.controller {
             controller.attach(inputs.clone(), window, cx);
@@ -1102,6 +1169,10 @@ impl GraphCanvas {
         });
         let run_glow_color = theme.accent_glow();
         let run_dot_color = theme.colors.accent.default;
+        let (hit_tests, hit_us) = state.interaction.borrow_mut().take_hit_stats();
+        let gesture = state.interaction.borrow().perf_gesture();
+        let prepaint_us = prepaint_timer.elapsed_us();
+        let visible_edges = painted_edges.len();
         CanvasFrame {
             bounds,
             hitbox,
@@ -1124,6 +1195,16 @@ impl GraphCanvas {
             run_dot_color,
             focus_glow,
             request_frame: request_frame || focus_glow.is_some(),
+            layout_us,
+            prepaint_us,
+            total_nodes,
+            total_edges,
+            visible_nodes,
+            visible_edges,
+            measures,
+            hit_tests,
+            hit_us,
+            gesture,
         }
     }
 }
