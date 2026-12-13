@@ -20,7 +20,7 @@ use crate::design::{
     ActionState, MENTION_WINDOW, MentionAcceptance, MentionCandidate, MentionCandidateKind,
     MentionPicker, MentionState, MultiStateButton, action_button, apply_mention, check_menu_item,
     completion, icon_button, insert_reference, reference_addresses, reference_catalog_for,
-    typography,
+    text_scale, typography,
 };
 use crate::format;
 use crate::motion::{self, MotionChannel, MotionDuration, MotionEasing};
@@ -360,7 +360,10 @@ impl Composer {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let input = match RichTextEditor::open("", window, cx) {
             Ok(editor) => {
-                editor.update(cx, |editor, cx| editor.set_content_sized(true, cx));
+                editor.update(cx, |editor, cx| {
+                    editor.set_content_sized(true, cx);
+                    editor.set_paragraph_gap(rems(0.), cx);
+                });
                 Some(editor)
             }
             Err(error) => {
@@ -1374,7 +1377,13 @@ impl Render for Composer {
             .is_some_and(|input| input.read(cx).focus_handle(cx).is_focused(window));
         let empty = self.text(cx).trim().is_empty();
         let metrics = theme.style.size_metrics(Size::Small);
+        let text_metrics = theme.style.typography(TypographyRole::Control, size);
+        let scale = text_scale(cx);
+        let line_height = text_metrics.line_height * scale;
         let minimum_height = metrics.input_height;
+        let vertical_padding =
+            ((minimum_height - line_height) / 2. - theme.style.border.width).max(Pixels::ZERO);
+        let frame_chrome = vertical_padding * 2. + theme.style.border.width * 2.;
         let height = self.input_height.map(|measured| {
             motion::transition(
                 ElementId::from(("agent-composer-height", cx.entity_id())),
@@ -1416,6 +1425,8 @@ impl Render for Composer {
             .min_h(minimum_height)
             .when_some(height, |frame, height| frame.h(height))
             .overflow_hidden()
+            .px(metrics.input_padding_x)
+            .py(vertical_padding)
             .rounded(theme.style.radius.md)
             .bg(colors.surface.sunken)
             .border(theme.style.border.width)
@@ -1424,7 +1435,14 @@ impl Render for Composer {
                 composer.shadow(theme.focus_ring(FocusRingPlacement::Inset, colors.surface.sunken))
             })
             .when_some(self.input.clone(), |frame, input| {
-                frame.child(div().w_full().flex_shrink_0().child(input))
+                frame.child(
+                    div()
+                        .w_full()
+                        .flex_shrink_0()
+                        .text_size(text_metrics.size * scale)
+                        .line_height(line_height)
+                        .child(input),
+                )
             })
             .when(empty, |composer| {
                 composer.child(
@@ -1432,10 +1450,10 @@ impl Render for Composer {
                         .id("agent-composer-placeholder")
                         .test_support()
                         .absolute()
-                        .top_0()
+                        .top(vertical_padding)
                         .left(metrics.input_padding_x)
                         .right(metrics.input_padding_x)
-                        .h(metrics.button_height)
+                        .h(line_height)
                         .items_center()
                         .overflow_hidden()
                         .on_click(cx.listener(|composer, _, window, cx| composer.focus(window, cx)))
@@ -1452,10 +1470,11 @@ impl Render for Composer {
                 )
             })
             .on_children_prepainted(move |children, window, cx| {
-                let Some(height) = children.first().map(|child| child.size.height) else {
+                let Some(content_height) = children.first().map(|child| child.size.height) else {
                     return;
                 };
-                if measured == Some(height) || height <= Pixels::ZERO {
+                let height = content_height + frame_chrome;
+                if measured == Some(height) || content_height <= Pixels::ZERO {
                     return;
                 }
                 let composer = composer.clone();
@@ -1537,13 +1556,14 @@ mod tests {
     use std::rc::Rc;
     use std::time::Duration;
 
+    use gpui_kit::component::Size;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
-        AppContext, Context, Entity, IntoElement, ParentElement as _, Pixels, Render, Styled as _,
-        Subscription, TestAppContext, VisualTestContext, Window, div, px,
+        AppContext, Bounds, Context, Entity, IntoElement, ParentElement as _, Pixels, Render,
+        Styled as _, Subscription, TestAppContext, VisualTestContext, Window, div, px,
     };
 
-    use theme::{ThemePreference, ThemeRegistry};
+    use theme::{AppTheme, ThemePreference, ThemeRegistry, TypographyRole};
 
     use crate::design::{MENTION_WINDOW, MentionCandidate, MentionCandidateKind, MentionState};
 
@@ -2073,6 +2093,117 @@ mod tests {
         composer.read_with(window, |composer, _| {
             composer.input_height.unwrap_or(Pixels::ZERO)
         })
+    }
+
+    struct ComposerLineMetrics {
+        border: Pixels,
+        padding_x: Pixels,
+        line_height: Pixels,
+        input_height: Pixels,
+        vertical_padding: Pixels,
+    }
+
+    fn composer_line_metrics(window: &mut VisualTestContext) -> ComposerLineMetrics {
+        window.update(|_, cx| {
+            let style = &cx.global::<AppTheme>().style;
+            let metrics = style.size_metrics(Size::Small);
+            let text = style.typography(TypographyRole::Control, style.default_size);
+            let line_height = text.line_height * crate::design::text_scale(cx);
+            ComposerLineMetrics {
+                border: style.border.width,
+                padding_x: metrics.input_padding_x,
+                line_height,
+                input_height: metrics.input_height,
+                vertical_padding: ((metrics.input_height - line_height) / 2. - style.border.width)
+                    .max(Pixels::ZERO),
+            }
+        })
+    }
+
+    fn composer_bounds(
+        window: &mut VisualTestContext,
+    ) -> (Bounds<Pixels>, Bounds<Pixels>, Option<Bounds<Pixels>>) {
+        window.update(|window, _| {
+            (
+                window.find("agent-composer-frame").bounds(),
+                window.find("rich-text-editor").bounds(),
+                window
+                    .try_find("agent-composer-placeholder")
+                    .map(|placeholder| placeholder.bounds()),
+            )
+        })
+    }
+
+    fn composer_caret_bounds(
+        composer: &Entity<Composer>,
+        window: &mut VisualTestContext,
+    ) -> Option<Bounds<Pixels>> {
+        composer.read_with(window, |composer, cx| {
+            composer
+                .input
+                .as_ref()
+                .and_then(|input| input.read(cx).caret_window_bounds())
+        })
+    }
+
+    #[gpui_kit::test]
+    fn composer_text_placeholder_and_caret_share_one_content_line(cx: &mut TestAppContext) {
+        let (composer, window) = test_composer(cx);
+        settle(window);
+        let metrics = composer_line_metrics(window);
+        let (frame, editor, placeholder) = composer_bounds(window);
+        let placeholder = placeholder.expect("the empty composer shows its placeholder");
+        assert_eq!(
+            editor.left() - frame.left(),
+            metrics.border + metrics.padding_x
+        );
+        assert_eq!(placeholder.left(), editor.left());
+        assert_eq!(placeholder.top(), editor.top());
+        assert_eq!(editor.size.height, metrics.line_height);
+        assert_eq!(placeholder.size.height, metrics.line_height);
+        assert_eq!(frame.size.height, metrics.input_height);
+        assert_eq!(
+            editor.top() - frame.top(),
+            metrics.border + metrics.vertical_padding
+        );
+
+        let empty_caret = composer_caret_bounds(&composer, window).expect("empty caret");
+        assert_eq!(empty_caret.left(), editor.left());
+        assert!(
+            empty_caret.size.height < metrics.input_height,
+            "the empty caret stays on the text line: {:?}",
+            empty_caret.size.height
+        );
+
+        composer.update_in(window, |composer, window, cx| {
+            composer.set_value("one line", window, cx);
+        });
+        settle(window);
+        let (typed_frame, typed_editor, placeholder) = composer_bounds(window);
+        assert!(placeholder.is_none());
+        assert_eq!(typed_editor.left(), editor.left());
+        assert_eq!(typed_editor.size.height, metrics.line_height);
+        assert_eq!(typed_frame.size.height, metrics.input_height);
+        let typed_caret = composer_caret_bounds(&composer, window).expect("typed caret");
+        assert_eq!(typed_caret.left(), empty_caret.left());
+        assert!(
+            (typed_caret.size.height - empty_caret.size.height).abs() <= px(2.),
+            "empty caret {:?} and typed caret {:?} should share one line",
+            empty_caret.size.height,
+            typed_caret.size.height
+        );
+
+        composer.update_in(window, |composer, window, cx| {
+            composer.set_value("one\ntwo", window, cx);
+        });
+        settle(window);
+        let (multiline_frame, multiline_editor, placeholder) = composer_bounds(window);
+        assert!(placeholder.is_none());
+        assert_eq!(multiline_editor.size.height, metrics.line_height * 2.);
+        assert_eq!(
+            multiline_frame.size.height,
+            metrics.input_height + metrics.line_height
+        );
     }
 
     #[gpui_kit::test]

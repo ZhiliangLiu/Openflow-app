@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use base64::Engine;
@@ -38,6 +39,8 @@ pub(crate) async fn stream(
         .cloned()
         .ok_or_else(|| ProviderError::unsupported("selected model is not configured"))?;
     validate_request(client, &model, &request)?;
+    let provider_id = client.config.id.clone();
+    let model_id = request.model.clone();
     request.tools = portable_tools(request.tools);
     let limits = model_limits(&client.config.id, &model);
     let reasoning = model_reasoning(&client.config.id, &model, client.config.protocol);
@@ -103,8 +106,12 @@ pub(crate) async fn stream(
         let response = tokio::select! {
             _ = cancel.cancelled() => return Err(ProviderError::Cancelled),
             response = client.http.post(url).headers(headers).json(&body).send() => {
-                response.map_err(|error| ProviderError::Network {
-                    message: crate::redact::sanitize(&error.to_string(), client.secret_value()),
+                response.map_err(|error| {
+                    let error = ProviderError::Network {
+                        message: crate::redact::sanitize(&error.to_string(), client.secret_value()),
+                    };
+                    log_provider_failure(&provider_id, &model_id, None, None, None, &error);
+                    error
                 })?
             }
         };
@@ -130,6 +137,8 @@ pub(crate) async fn stream(
                 }
             }
             return Err(status_error(
+                &provider_id,
+                &model_id,
                 status.as_u16(),
                 retry_after,
                 error_body,
@@ -138,13 +147,49 @@ pub(crate) async fn stream(
             ));
         }
         let secret = client.secret_value().to_owned();
-        let provider_id = client.config.id.clone();
+        let diagnostics = Arc::new(Mutex::new(None));
         let events = match client.config.protocol {
-            Protocol::OpenAiCompletions => chat_stream(response, cancel, provider_id, secret),
-            Protocol::OpenAiResponses => responses_stream(response, cancel, provider_id, secret),
-            Protocol::AnthropicMessages => anthropic_stream(response, cancel, provider_id, secret),
+            Protocol::OpenAiCompletions => chat_stream(
+                response,
+                cancel,
+                provider_id.clone(),
+                secret,
+                diagnostics.clone(),
+            ),
+            Protocol::OpenAiResponses => responses_stream(
+                response,
+                cancel,
+                provider_id.clone(),
+                secret,
+                diagnostics.clone(),
+            ),
+            Protocol::AnthropicMessages => anthropic_stream(
+                response,
+                cancel,
+                provider_id.clone(),
+                secret,
+                diagnostics.clone(),
+            ),
         };
-        return Ok(events);
+        let events = events.map(move |item| {
+            if let Err(error) = &item
+                && !matches!(error, ProviderError::Cancelled)
+            {
+                let diagnostic = diagnostics
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .take();
+                let message = diagnostic
+                    .as_ref()
+                    .map(|diagnostic| diagnostic.message.as_str());
+                let error_type = diagnostic
+                    .as_ref()
+                    .and_then(|diagnostic| diagnostic.error_type.as_deref());
+                log_provider_failure(&provider_id, &model_id, None, error_type, message, error);
+            }
+            item
+        });
+        return Ok(Box::pin(events));
     }
 }
 
@@ -1370,6 +1415,8 @@ impl DeepSeekFiles {
                 .and_then(|value| value.trim().parse::<u64>().ok());
             let body = read_error_body(response).await;
             return Err(status_error(
+                &client.config.id,
+                "",
                 status.as_u16(),
                 retry_after,
                 body,
@@ -1934,6 +1981,7 @@ fn chat_stream(
     cancel: CancellationToken,
     provider_id: String,
     secret: String,
+    diagnostics: Arc<Mutex<Option<StreamDiagnostic>>>,
 ) -> BoxStream<'static, Result<TextEvent, ProviderError>> {
     Box::pin(async_stream::try_stream! {
         let mut events = response.bytes_stream().eventsource();
@@ -1943,8 +1991,13 @@ fn chat_stream(
                 break;
             }
             let data: Value = parse_event(&next.data, &secret)?;
-            if let Some(error) = data.get("error") {
-                Err(provider_error_from_value(error, 200, &secret))?;
+            if data.get("error").is_some() {
+                record_stream_diagnostic(
+                    &diagnostics,
+                    provider_error_message(&data, &secret),
+                    provider_error_type(&data),
+                );
+                Err(provider_error_from_value(&data, &secret))?;
             }
             let Some(choice) = data.get("choices").and_then(Value::as_array).and_then(|choices| choices.first()) else {
                 if let Some(usage) = data.get("usage") {
@@ -2002,7 +2055,9 @@ fn chat_stream(
             }
         }
         if state.finish.is_none() {
-            Err(ProviderError::bad_response("stream ended before a finish reason"))?;
+            Err(ProviderError::Network {
+                message: "stream ended before a finish reason".to_owned(),
+            })?;
         }
         for (_, tool) in state.tools {
             if !tool.started {
@@ -2042,6 +2097,7 @@ fn responses_stream(
     cancel: CancellationToken,
     provider_id: String,
     secret: String,
+    diagnostics: Arc<Mutex<Option<StreamDiagnostic>>>,
 ) -> BoxStream<'static, Result<TextEvent, ProviderError>> {
     Box::pin(async_stream::try_stream! {
         let mut events = response.bytes_stream().eventsource();
@@ -2055,7 +2111,12 @@ fn responses_stream(
             let event = next.event.as_str();
             match event {
                 "error" => {
-                    Err(provider_error_from_value(&data, 200, &secret))?;
+                    record_stream_diagnostic(
+                        &diagnostics,
+                        provider_error_message(&data, &secret),
+                        provider_error_type(&data),
+                    );
+                    Err(provider_error_from_value(&data, &secret))?;
                 }
                 "response.output_item.added" => {
                     if let Some(item) = data.get("item")
@@ -2161,13 +2222,21 @@ fn responses_stream(
                 "response.failed" => {
                     let response = data.get("response").unwrap_or(&data);
                     let message = response.get("error").and_then(|error| error.get("message")).and_then(Value::as_str).unwrap_or("response failed");
-                    Err(ProviderError::bad_response(crate::redact::sanitize(message, &secret)))?;
+                    let message = crate::redact::sanitize(message, &secret);
+                    record_stream_diagnostic(
+                        &diagnostics,
+                        message.clone(),
+                        Some("response_failed"),
+                    );
+                    Err(ProviderError::bad_response(message))?;
                 }
                 _ => {}
             }
         }
         if !completed {
-            Err(ProviderError::bad_response("stream ended before the response completed"))?;
+            Err(ProviderError::Network {
+                message: "stream ended before the response completed".to_owned(),
+            })?;
         }
         if !state.tools.is_empty() {
             Err(ProviderError::bad_response("stream completed with unfinished tool calls"))?;
@@ -2196,6 +2265,7 @@ fn anthropic_stream(
     cancel: CancellationToken,
     provider_id: String,
     secret: String,
+    diagnostics: Arc<Mutex<Option<StreamDiagnostic>>>,
 ) -> BoxStream<'static, Result<TextEvent, ProviderError>> {
     Box::pin(async_stream::try_stream! {
         let mut events = response.bytes_stream().eventsource();
@@ -2209,7 +2279,12 @@ fn anthropic_stream(
             let event = next.event.as_str();
             match event {
                 "error" => {
-                    Err(anthropic_error(&data, &secret))?;
+                    record_stream_diagnostic(
+                        &diagnostics,
+                        provider_error_message(&data, &secret),
+                        provider_error_type(&data),
+                    );
+                    Err(provider_error_from_value(&data, &secret))?;
                 }
                 "message_start" => {
                     if let Some(message) = data.get("message") {
@@ -2325,7 +2400,9 @@ fn anthropic_stream(
             }
         }
         if !stopped {
-            Err(ProviderError::bad_response("stream ended before message_stop"))?;
+            Err(ProviderError::Network {
+                message: "stream ended before message_stop".to_owned(),
+            })?;
         }
         if !state.blocks.is_empty() {
             Err(ProviderError::bad_response("stream ended with unfinished content blocks"))?;
@@ -2375,7 +2452,9 @@ async fn next_event(
         next = events.next() => {
             match next {
                 Some(Ok(event)) => Ok(Some(event)),
-                Some(Err(error)) => Err(ProviderError::bad_response(crate::redact::sanitize(&error.to_string(), secret))),
+                Some(Err(error)) => Err(ProviderError::Network {
+                    message: crate::redact::sanitize(&error.to_string(), secret),
+                }),
                 None => Ok(None),
             }
         }
@@ -2513,41 +2592,107 @@ fn anthropic_finish(reason: &str) -> FinishReason {
     }
 }
 
-fn anthropic_error(data: &Value, secret: &str) -> ProviderError {
+fn provider_error_type(data: &Value) -> Option<&str> {
     let error = data.get("error").unwrap_or(data);
-    let kind = error.get("type").and_then(Value::as_str).unwrap_or("");
-    let message = error
-        .get("message")
+    error
+        .get("type")
         .and_then(Value::as_str)
-        .unwrap_or("provider returned an error");
-    let message = crate::redact::sanitize(message, secret);
-    match kind {
-        "authentication_error" | "permission_error" => ProviderError::Unauthorized { status: 401 },
-        "rate_limit_error" => ProviderError::RateLimited {
-            retry_after_seconds: None,
-        },
-        "overloaded_error" => ProviderError::Server { status: 529 },
-        _ => ProviderError::bad_response(message),
-    }
+        .filter(|kind| *kind != "error")
+        .or_else(|| error.get("code").and_then(Value::as_str))
 }
 
-fn provider_error_from_value(data: &Value, status: u16, secret: &str) -> ProviderError {
+fn provider_error_message(data: &Value, secret: &str) -> String {
     let error = data.get("error").unwrap_or(data);
-    let kind = error.get("type").and_then(Value::as_str).unwrap_or("");
     let message = error
         .get("message")
         .and_then(Value::as_str)
         .or_else(|| error.as_str())
         .unwrap_or("provider returned an error");
-    let message = crate::redact::sanitize(message, secret);
-    match kind {
-        "authentication_error" | "permission_error" => ProviderError::Unauthorized { status },
-        "rate_limit_error" => ProviderError::RateLimited {
+    crate::redact::sanitize(message, secret)
+}
+
+fn provider_error_from_value(data: &Value, secret: &str) -> ProviderError {
+    let message = provider_error_message(data, secret);
+    match provider_error_type(data).unwrap_or("") {
+        "authentication_error" => ProviderError::Unauthorized { status: 401 },
+        "permission_error" => ProviderError::Unauthorized { status: 403 },
+        "rate_limit_error" | "rate_limit_exceeded" => ProviderError::RateLimited {
             retry_after_seconds: None,
         },
+        "server_error" | "api_error" => ProviderError::Server { status: 500 },
+        "overloaded_error" => ProviderError::Server { status: 529 },
+        "service_unavailable" => ProviderError::Server { status: 503 },
+        "timeout" | "timeout_error" => ProviderError::Server { status: 504 },
         "invalid_request_error" => ProviderError::bad_response(message),
         _ => ProviderError::bad_response(message),
     }
+}
+
+struct StreamDiagnostic {
+    message: String,
+    error_type: Option<String>,
+}
+
+fn record_stream_diagnostic(
+    diagnostic: &Mutex<Option<StreamDiagnostic>>,
+    message: String,
+    error_type: Option<&str>,
+) {
+    *diagnostic
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(StreamDiagnostic {
+        message,
+        error_type: error_type.map(str::to_owned),
+    });
+}
+
+fn log_provider_failure(
+    provider_id: &str,
+    model_id: &str,
+    status: Option<u16>,
+    error_type: Option<&str>,
+    message: Option<&str>,
+    error: &ProviderError,
+) {
+    let message = bounded_message(message.or_else(|| error.message()).unwrap_or(""));
+    let status_code = status.map(u64::from);
+    if error.retryable()
+        || matches!(
+            error,
+            ProviderError::RequestTooLarge {
+                budget: RequestBudget::Upstream,
+                ..
+            }
+        )
+    {
+        logging::debug!(
+            provider_id = %provider_id,
+            model_id = %model_id,
+            error.code = error.code(),
+            status_code = status_code,
+            stream_type = error_type.unwrap_or(""),
+            error.message = %message,
+            "providers.request_failed"
+        );
+    } else {
+        logging::warn!(
+            provider_id = %provider_id,
+            model_id = %model_id,
+            error.code = error.code(),
+            status_code = status_code,
+            stream_type = error_type.unwrap_or(""),
+            error.message = %message,
+            "providers.request_failed"
+        );
+    }
+}
+
+fn bounded_message(message: &str) -> &str {
+    let mut end = message.len().min(1000);
+    while !message.is_char_boundary(end) {
+        end -= 1;
+    }
+    &message[..end]
 }
 
 async fn read_error_body(response: reqwest::Response) -> String {
@@ -2572,6 +2717,8 @@ async fn read_error_body(response: reqwest::Response) -> String {
 }
 
 fn status_error(
+    provider_id: &str,
+    model_id: &str,
     status: u16,
     retry_after: Option<u64>,
     body: String,
@@ -2579,9 +2726,18 @@ fn status_error(
     limit: u64,
 ) -> ProviderError {
     let message = error_message(&body, secret);
-    match status {
+    let error = match status {
         401 | 403 => ProviderError::Unauthorized { status },
         402 => ProviderError::InsufficientBalance { status },
+        400 if context_length_exceeded(&body) => ProviderError::RequestTooLarge {
+            budget: RequestBudget::Upstream,
+            limit,
+            size: None,
+            image_index: None,
+        },
+        408 => ProviderError::Network {
+            message: message.clone(),
+        },
         413 => ProviderError::RequestTooLarge {
             budget: RequestBudget::Upstream,
             limit,
@@ -2592,8 +2748,33 @@ fn status_error(
             retry_after_seconds: retry_after,
         },
         500..=599 => ProviderError::Server { status },
-        _ => ProviderError::bad_response(message),
-    }
+        _ => ProviderError::bad_response(message.clone()),
+    };
+    log_provider_failure(
+        provider_id,
+        model_id,
+        Some(status),
+        None,
+        Some(&message),
+        &error,
+    );
+    error
+}
+
+fn context_length_exceeded(body: &str) -> bool {
+    let body = body.to_ascii_lowercase();
+    [
+        "context_length_exceeded",
+        "maximum context length",
+        "context window",
+        "too many tokens",
+        "reduce the length",
+        "request too large",
+        "prompt is too long",
+        "exceed context limit",
+    ]
+    .iter()
+    .any(|pattern| body.contains(pattern))
 }
 
 fn error_message(body: &str, secret: &str) -> String {
@@ -2725,6 +2906,8 @@ async fn list_models_once(
                 .and_then(|value| value.trim().parse::<u64>().ok());
             let body = read_error_body(response).await;
             return Err(status_error(
+                &client.config.id,
+                "",
                 status.as_u16(),
                 retry_after,
                 body,

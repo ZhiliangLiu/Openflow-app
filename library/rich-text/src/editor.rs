@@ -22,8 +22,8 @@ use gpui_kit::{
     Focusable, GlobalElementId, Hsla, Image, ImageSource, InspectorElementId,
     InteractiveElement as _, IntoElement, KeyDownEvent, LayoutId, ListAlignment, ListState,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Point,
-    Render, Role, StatefulInteractiveElement as _, Styled as _, Subscription, Toggled, Window, div,
-    fill, list, point, px, size,
+    Rems, Render, Role, StatefulInteractiveElement as _, Styled as _, Subscription, Toggled,
+    Window, div, fill, list, point, px, size,
 };
 use theme::{AppTheme, ResolvedMode, ThemePreference, ThemeRegistry};
 
@@ -86,6 +86,7 @@ pub struct RichTextEditor {
     list_state: ListState,
     rendered: Rc<Vec<RenderedBlock>>,
     content_sized: bool,
+    paragraph_gap: Option<Rems>,
     geometry: HashMap<u64, LeafGeometry>,
     dragging: bool,
     active_reference: Option<ActiveReference>,
@@ -262,6 +263,7 @@ impl RichTextEditor {
                 list_state,
                 rendered: Rc::new(rendered),
                 content_sized: false,
+                paragraph_gap: None,
                 geometry: HashMap::new(),
                 dragging: false,
                 active_reference: None,
@@ -296,6 +298,14 @@ impl RichTextEditor {
             return;
         }
         self.content_sized = content_sized;
+        cx.notify();
+    }
+
+    pub fn set_paragraph_gap(&mut self, gap: Rems, cx: &mut Context<Self>) {
+        if self.paragraph_gap == Some(gap) {
+            return;
+        }
+        self.paragraph_gap = Some(gap);
         cx.notify();
     }
 
@@ -2325,8 +2335,12 @@ impl RichTextEditor {
             .with_link(theme.colors.accent.text)
             .with_selection(theme.colors.state.selected)
             .with_code_background(theme.colors.surface.sunken)
-            .with_border(theme.colors.border.default)
-            .with_dark(matches!(theme.mode, ResolvedMode::Dark));
+            .with_border(theme.colors.border.default);
+        let style = match self.paragraph_gap {
+            Some(gap) => style.with_paragraph_gap(gap),
+            None => style,
+        };
+        let style = style.with_dark(matches!(theme.mode, ResolvedMode::Dark));
         let images = self.images.clone();
         let weak = cx.entity().downgrade();
         let context = RenderContext::new(style)

@@ -680,6 +680,20 @@ impl ProviderError {
         }
     }
 
+    pub fn request_too_large(
+        budget: RequestBudget,
+        limit: u64,
+        size: Option<u64>,
+        image_index: Option<usize>,
+    ) -> Self {
+        Self::RequestTooLarge {
+            budget,
+            limit,
+            size,
+            image_index,
+        }
+    }
+
     pub fn code(&self) -> &'static str {
         match self {
             Self::InvalidConfig { .. } => "providers.invalid_config",

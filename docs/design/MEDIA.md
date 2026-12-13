@@ -64,7 +64,7 @@ In one sentence: **Cover for browsing, Contain for judging.**
 | Scenario | Frame (logical px) | Ratio | Corner radius | Badges |
 | --- | --- | --- | --- | --- |
 | Canvas image / video node | Width 220, height 124–293 | Original ratio | `radius.sm` | Video duration bottom right; generation node status dot top left |
-| Asset grid | By density, see below | 1:1 or 4:3 | `radius.sm`, card `radius.card` | Type badge (non-image), duration, extreme ratio |
+| Asset grid | By density, see below | 1:1 or 4:3 | Card inner radius (`radius.card` − border − inset) | Type badge (non-image), duration, extreme ratio |
 | Project cover (projects page) | Card width ≥ 240 | 16:10 | Top two corners `radius.card` | Status |
 | Home "Continue creating" large card | Spans 2 columns | 16:10 | `radius.card` | — |
 | AI input attachment | 56 × 56 | 1:1 | `radius.sm` | Remove button (hover) |
