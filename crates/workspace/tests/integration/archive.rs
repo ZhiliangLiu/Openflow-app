@@ -132,7 +132,7 @@ async fn legacy_archive_is_published_as_a_complete_tree() {
     let target = path("parent/project");
     let staged = workspace
         .stage_project_archive(
-            include_bytes!("fixtures/legacy-project.zip"),
+            include_bytes!("../fixtures/legacy-project.zip"),
             &target,
             ArchiveLimits::default(),
             &CancellationToken::new(),
@@ -161,7 +161,7 @@ async fn written_project_archive_unpacks_byte_for_byte() {
     let target = path("written");
     let staged = workspace
         .stage_project_archive(
-            include_bytes!("fixtures/legacy-project-written.zip"),
+            include_bytes!("../fixtures/legacy-project-written.zip"),
             &target,
             ArchiveLimits::default(),
             &CancellationToken::new(),
@@ -226,7 +226,7 @@ async fn unpacked_files_are_owner_only() {
     let target = path("project");
     let staged = workspace
         .stage_project_archive(
-            include_bytes!("fixtures/legacy-project.zip"),
+            include_bytes!("../fixtures/legacy-project.zip"),
             &target,
             ArchiveLimits::default(),
             &CancellationToken::new(),
@@ -256,7 +256,7 @@ async fn publish_rejects_a_replaced_destination_parent() {
     let cancel = CancellationToken::new();
     let staged = workspace
         .stage_project_archive(
-            include_bytes!("fixtures/legacy-project.zip"),
+            include_bytes!("../fixtures/legacy-project.zip"),
             &path("parent/project"),
             ArchiveLimits::default(),
             &cancel,
@@ -395,7 +395,7 @@ async fn discard_cancel_and_conflict_keep_target_intact() {
     let target = path("project");
     let staged = workspace
         .stage_project_archive(
-            include_bytes!("fixtures/legacy-project.zip"),
+            include_bytes!("../fixtures/legacy-project.zip"),
             &target,
             ArchiveLimits::default(),
             &CancellationToken::new(),
@@ -416,7 +416,7 @@ async fn discard_cancel_and_conflict_keep_target_intact() {
     let other = path("other");
     let staged = workspace
         .stage_project_archive(
-            include_bytes!("fixtures/legacy-project.zip"),
+            include_bytes!("../fixtures/legacy-project.zip"),
             &other,
             ArchiveLimits::default(),
             &CancellationToken::new(),
@@ -435,7 +435,7 @@ async fn discard_cancel_and_conflict_keep_target_intact() {
     assert!(matches!(
         workspace
             .stage_project_archive(
-                include_bytes!("fixtures/legacy-project.zip"),
+                include_bytes!("../fixtures/legacy-project.zip"),
                 &path("cancelled"),
                 ArchiveLimits::default(),
                 &cancelled

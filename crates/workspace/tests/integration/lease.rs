@@ -38,7 +38,7 @@ async fn lease_reacquired_after_process_exit() {
     let signal = project.path().join("child-signal");
     let root = WorkspaceRoot::open(project.path()).await.expect("root");
     let mut child = std::process::Command::new(std::env::current_exe().expect("test binary"))
-        .args(["--exact", "lease_holder_child", "--nocapture"])
+        .args(["--exact", "lease::lease_holder_child", "--nocapture"])
         .env("WORKSPACE_LEASE_CHILD", "1")
         .env("WORKSPACE_LEASE_CHILD_EXIT", "1")
         .env("WORKSPACE_LEASE_PROJECT", project.path())
@@ -71,7 +71,7 @@ async fn same_root_excludes_two_processes_with_different_data_roots() {
     let root = WorkspaceRoot::open(project.path()).await.expect("root");
 
     let child = std::process::Command::new(std::env::current_exe().expect("test binary"))
-        .args(["--exact", "lease_holder_child", "--nocapture"])
+        .args(["--exact", "lease::lease_holder_child", "--nocapture"])
         .env("WORKSPACE_LEASE_CHILD", "1")
         .env("WORKSPACE_LEASE_PROJECT", project.path())
         .env("WORKSPACE_LEASE_LOCKS", locks.path())

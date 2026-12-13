@@ -12,7 +12,7 @@ async fn fixture_store() -> (tempfile::TempDir, SettingsStore) {
     let directory = tempfile::tempdir().expect("tempdir");
     std::fs::write(
         directory.path().join("settings.json"),
-        include_bytes!("fixtures/legacy-settings.json"),
+        include_bytes!("../fixtures/legacy-settings.json"),
     )
     .expect("fixture");
     let store = SettingsStore::open(directory.path()).await.expect("store");
@@ -260,7 +260,7 @@ async fn legacy_settings_round_trip_preserves_unknown_fields() {
 async fn written_settings_round_trip_preserves_unknown_fields_and_key_order() {
     let directory = tempfile::tempdir().expect("tempdir");
     let path = directory.path().join("settings.json");
-    let fixture = include_bytes!("fixtures/legacy-settings-written.json");
+    let fixture = include_bytes!("../fixtures/legacy-settings-written.json");
     std::fs::write(&path, fixture).expect("fixture");
     let store = SettingsStore::open(directory.path()).await.expect("store");
     let registry = ProjectRegistry::new(store.clone());

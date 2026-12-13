@@ -62,7 +62,11 @@ async fn sweep_removes_directory_of_exited_holder() {
     let (directory, _root) = temporary_root().await;
     let executable = std::env::current_exe().expect("current executable");
     let mut child = Command::new(executable)
-        .args(["--exact", "private_temporary_child_process", "--nocapture"])
+        .args([
+            "--exact",
+            "private_temporary::private_temporary_child_process",
+            "--nocapture",
+        ])
         .env(CHILD_MODE, "1")
         .env(CHILD_DATA, directory.path())
         .stdout(Stdio::null())

@@ -625,7 +625,7 @@ async fn killed_writer_leaves_target_intact() {
     let cancel = CancellationToken::new();
 
     let mut child = std::process::Command::new(std::env::current_exe().expect("test binary"))
-        .args(["--exact", "killed_writer_child", "--nocapture"])
+        .args(["--exact", "files::killed_writer_child", "--nocapture"])
         .env(KILL_CHILD, "1")
         .env(KILL_ROOT, directory.path())
         .env(KILL_TARGET, "target")

@@ -103,6 +103,7 @@ fn in_child() -> bool {
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 fn run_isolated(test_name: &str) -> TestResult {
+    let test_name = format!("performance::{test_name}");
     let _guard = MEASUREMENT_LOCK
         .lock()
         .map_err(|_| io::Error::other("measurement lock poisoned"))?;
@@ -118,7 +119,7 @@ fn run_isolated(test_name: &str) -> TestResult {
     let output = command
         .args([
             "--exact",
-            test_name,
+            test_name.as_str(),
             "--ignored",
             "--nocapture",
             "--test-threads=1",
