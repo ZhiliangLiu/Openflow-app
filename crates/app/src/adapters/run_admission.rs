@@ -1212,7 +1212,9 @@ impl AppHandle {
                 .map_err(AppError::from)?;
             match outcome {
                 CommandOutcome::SessionChanged(snapshot) => Ok(snapshot),
-                _ => Err(app_error("agent.run_failed")),
+                CommandOutcome::Branched(_) | CommandOutcome::Prepared(_) => {
+                    Err(app_error("agent.run_failed"))
+                }
             }
         })
         .await

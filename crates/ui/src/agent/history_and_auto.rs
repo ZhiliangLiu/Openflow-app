@@ -251,6 +251,11 @@ impl HistoryView {
     }
 
     #[cfg(test)]
+    pub(crate) fn search_focus_handle(&self, cx: &App) -> FocusHandle {
+        self.search.read(cx).focus_handle(cx)
+    }
+
+    #[cfg(test)]
     pub(crate) fn is_loaded(&self) -> bool {
         !self.loading && self.error.is_none()
     }
@@ -345,6 +350,9 @@ impl HistoryView {
     }
 
     fn start_rename(&mut self, file: SessionFile, window: &mut Window, cx: &mut Context<Self>) {
+        if self.renaming.is_some() {
+            return;
+        }
         let Some(index) = self
             .sessions
             .iter()
@@ -411,6 +419,7 @@ impl HistoryView {
         let name = value.trim().to_string();
         let original = rename.original.clone();
         let file = rename.file.clone();
+        let input = rename.input.clone();
         if name.is_empty()
             || name.chars().count() > RENAME_MAX_CHARS
             || name == original.trim()
@@ -427,6 +436,7 @@ impl HistoryView {
         cx.spawn(async move |this, cx| {
             let result = handle.rename_agent_session(&file, &name).await;
             let updated = this.update_in(cx, |view, window, cx| {
+                let input_focused = input.read(cx).focus_handle(cx).is_focused(window);
                 view.renaming = None;
                 match result {
                     Ok(snapshot) => {
@@ -450,7 +460,9 @@ impl HistoryView {
                     }
                     Err(error) => ErrorCenter::report("agent.history", error, cx),
                 }
-                window.focus(&view.focus, cx);
+                if input_focused {
+                    window.focus(&view.focus, cx);
+                }
                 cx.notify();
             });
             if let Err(error) = updated {
@@ -682,12 +694,12 @@ fn session_row(
     let delete_view = view.clone();
     let delete_file = file.clone();
     let delete_title = title.clone();
-    let rename_enabled = !summary.running && !summary.readonly;
+    let editing = rename.is_some();
+    let rename_enabled = !summary.running && !summary.readonly && !editing;
     let fork_enabled = can_fork(summary);
     let delete_enabled = can_delete(summary);
     let running = summary.running;
     let readonly = summary.readonly;
-    let editing = rename.is_some();
     let cancel_view = view.clone();
 
     let menu = icon_button(
@@ -1072,6 +1084,9 @@ impl Render for HistoryView {
                     "down" => view.move_highlight(1, cx),
                     "enter" => view.open_highlighted(cx),
                     "f2" => {
+                        if view.search.read(cx).focus_handle(cx).is_focused(window) {
+                            return;
+                        }
                         if let Some(file) = view.highlighted.clone() {
                             view.start_rename(file, window, cx);
                         } else {
@@ -1242,7 +1257,10 @@ mod tests {
     use chrono::TimeZone as _;
     use gpui_kit::base::v_flex;
     use gpui_kit::test::TestWindowExt as _;
-    use gpui_kit::{AppContext as _, Context, Render, TestAppContext, WeakEntity, Window, px};
+    use gpui_kit::{
+        AppContext as _, Context, Pixels, Render, TestAppContext, VisualTestContext, WeakEntity,
+        Window, px,
+    };
     use theme::{AppTheme, ThemePreference, ThemeRegistry};
 
     use super::{
@@ -1252,6 +1270,7 @@ mod tests {
 
     struct HistoryRowHost {
         summary: SessionSummary,
+        current: bool,
     }
 
     impl Render for HistoryRowHost {
@@ -1264,7 +1283,7 @@ mod tests {
                 .p(padding)
                 .child(session_row(
                     &self.summary,
-                    None,
+                    self.current.then_some(&self.summary.file),
                     false,
                     None,
                     WeakEntity::new_invalid(),
@@ -1384,38 +1403,81 @@ mod tests {
         let theme = cx.update(|cx| cx.global::<AppTheme>().clone());
         let size = theme.style.default_size;
         let expected_height = cx.update(|cx| history_session_row_height(&theme, size, cx));
-        let (_, window) = cx.add_window_view(|_, _| HistoryRowHost { summary });
+        let (_, window) = cx.add_window_view(|_, _| HistoryRowHost {
+            summary,
+            current: false,
+        });
 
         window.update(|window, cx| {
             window.render_frame(cx);
-            let host = window.find("agent-history-row-host").bounds();
-            let row = window
-                .find(format!("agent-history-row-{file}"))
-                .bounds();
-            let title = window
-                .find(format!("agent-history-row-title-{file}"))
-                .bounds();
-            let meta = window
-                .find(format!("agent-history-row-meta-{file}"))
-                .bounds();
-            let menu = window.find(format!("agent-history-menu-{file}")).bounds();
-
-            assert!(row.left() >= host.left());
-            assert!(row.right() <= host.right());
-            assert!(title.left() >= row.left());
-            assert!(title.right() <= row.right());
-            assert!(meta.left() >= row.left());
-            assert!(meta.right() <= row.right());
-            assert!(menu.left() >= row.left());
-            assert!(menu.right() <= row.right());
-            assert!(!menu.intersects(&title));
-            assert!(!menu.intersects(&meta));
-            assert!(title.bottom() <= meta.top());
-            assert_eq!(row.size.height, expected_height);
-            assert!(
-                (menu.center().y - row.center().y).abs() <= px(1.),
-                "the menu keeps to the vertical center of the two-line row"
-            );
+            assert_history_row_bounds(window, &file, expected_height);
         });
+    }
+
+    #[gpui_kit::test]
+    fn two_line_row_height_tracks_scaled_text_and_badges(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::install(
+                ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None),
+                cx,
+            );
+            gpui_kit::component::Theme::update(cx, |theme| theme.font_size = px(21.));
+        });
+        let now = crate::snapshot::snapshot_now_millis() as i64;
+        let title = "长标题".repeat(30);
+        let summary = summary(Some(title.as_str()), now - 60_000, true);
+        let file = summary.file.clone();
+        let theme = cx.update(|cx| cx.global::<AppTheme>().clone());
+        let size = theme.style.default_size;
+        let expected_height = cx.update(|cx| history_session_row_height(&theme, size, cx));
+        assert!(
+            expected_height > theme.style.size_metrics(size).list_row_height,
+            "the scaled two-line row outgrows the one-line list height"
+        );
+        let (_, window) = cx.add_window_view(|_, _| HistoryRowHost {
+            summary,
+            current: true,
+        });
+
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            assert_history_row_bounds(window, &file, expected_height);
+        });
+    }
+
+    fn assert_history_row_bounds(
+        window: &mut VisualTestContext,
+        file: &SessionFile,
+        expected_height: Pixels,
+    ) {
+        let host = window.find("agent-history-row-host").bounds();
+        let row = window
+            .find(format!("agent-history-row-{file}"))
+            .bounds();
+        let title = window
+            .find(format!("agent-history-row-title-{file}"))
+            .bounds();
+        let meta = window
+            .find(format!("agent-history-row-meta-{file}"))
+            .bounds();
+        let menu = window.find(format!("agent-history-menu-{file}")).bounds();
+
+        assert!(row.left() >= host.left());
+        assert!(row.right() <= host.right());
+        assert!(title.left() >= row.left());
+        assert!(title.right() <= row.right());
+        assert!(meta.left() >= row.left());
+        assert!(meta.right() <= row.right());
+        assert!(menu.left() >= row.left());
+        assert!(menu.right() <= row.right());
+        assert!(!menu.intersects(&title));
+        assert!(!menu.intersects(&meta));
+        assert!(title.bottom() <= meta.top());
+        assert_eq!(row.size.height, expected_height);
+        assert!(
+            (menu.center().y - row.center().y).abs() <= px(1.),
+            "the menu keeps to the vertical center of the two-line row"
+        );
     }
 }
