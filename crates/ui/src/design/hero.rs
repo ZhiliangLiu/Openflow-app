@@ -141,8 +141,9 @@ impl RenderOnce for HeroHeader {
                     .child(self.title),
             )
             .when_some(self.subtitle, |column, subtitle| {
+                let default_size = cx.global::<AppTheme>().style.default_size;
                 column.child(
-                    typography(div(), TypographyRole::Navigation, Size::Medium, cx)
+                    typography(div(), TypographyRole::Body, default_size, cx)
                         .text_color(text_secondary)
                         .child(subtitle),
                 )

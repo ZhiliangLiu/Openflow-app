@@ -5,7 +5,7 @@ use gpui_kit::component::{Icon, Sizable as _, alert::Alert, button::Button};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     App, ClickEvent, ElementId, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
-    RenderOnce, SharedString, Styled, TestSupportExt as _, Window, div, px,
+    RenderOnce, SharedString, Styled, TestSupportExt as _, Window, div,
 };
 use theme::{AppTheme, TypographyRole};
 
@@ -120,18 +120,21 @@ impl RenderOnce for InlineAlert {
                 .flex_shrink_0()
                 .on_click(on_close)
             });
+        let single_line = self.detail.is_none() && self.title.is_none();
         h_flex()
             .id(self.id)
             .test_support()
+            .relative()
             .w_full()
             .min_w_0()
-            .items_start()
+            .when(single_line, |row| row.items_center())
+            .when(!single_line, |row| row.items_start())
             .gap(theme.style.space.control_gap)
             .px(theme.style.space.panel_padding)
             .py(theme.style.space.control_gap)
             .bg(theme.surface_tint(color))
             .rounded(theme.style.radius.md)
-            .border_1()
+            .border(theme.style.border.width)
             .border_color(theme.colors.border.subtle)
             .overflow_hidden()
             .child(
@@ -140,7 +143,7 @@ impl RenderOnce for InlineAlert {
                     .top_0()
                     .bottom_0()
                     .left_0()
-                    .w(px(3.))
+                    .w(theme.style.border.width * 3.)
                     .bg(color),
             )
             .child(
@@ -153,7 +156,7 @@ impl RenderOnce for InlineAlert {
                         body.child(
                             typography(div(), TypographyRole::Body, size, cx)
                                 .text_color(theme.colors.text.secondary)
-                                .child(format!("“{detail}”")),
+                                .child(detail),
                         )
                     }),
             )

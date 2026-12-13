@@ -76,8 +76,7 @@ impl RenderOnce for CountBadge {
                     RollingNumber::new(id, label)
                         .value(self.count as f64)
                         .mode(RollingMode::PopIn)
-                        .size(Size::XSmall)
-                        .reserve("99+"),
+                        .size(Size::XSmall),
                 )
             })
     }

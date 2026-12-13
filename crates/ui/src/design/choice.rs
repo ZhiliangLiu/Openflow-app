@@ -86,12 +86,12 @@ impl RenderOnce for ChoiceCard {
         let background = if self.selected {
             theme.colors.accent.subtle
         } else {
-            theme.colors.surface.panel
+            theme.colors.surface.sunken
         };
         let border_color = if self.selected {
             theme.colors.accent.default
         } else {
-            theme.colors.border.default
+            theme.border_hairline()
         };
         let label_color = if self.selected {
             theme.colors.accent.text
@@ -107,8 +107,8 @@ impl RenderOnce for ChoiceCard {
             .id(self.id.clone())
             .flex()
             .flex_col()
-            .gap_1p5()
-            .p_2()
+            .gap(theme.style.space.control_gap)
+            .p(theme.style.space.control_padding_x)
             .when(self.fill_width, |card| card.w_full())
             .bg(background)
             .rounded(theme.style.radius.card)
