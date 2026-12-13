@@ -10,7 +10,8 @@ use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::progress::Progress;
-use gpui_kit::component::{Icon, IconName, Selectable, Sizable as _};
+use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::{Icon, Selectable, Sizable as _};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     Anchor, AnyElement, App, ClickEvent, Context, ElementId, Entity, FocusHandle, Hsla,
@@ -196,7 +197,7 @@ impl RenderOnce for TaskCenterButton {
         let label = t!("tasks.entry").into_owned();
         let button = action_button(self.id, true, cx)
             .ghost()
-            .icon(Icon::new(IconName::Inbox))
+            .icon(Icon::new(concept(Concept::Tasks)))
             .accessibility_label(label.clone())
             .tooltip(label.clone())
             .selected(self.open)
@@ -611,6 +612,15 @@ fn render_panel(
                     .children(active_rows),
             )
         })
+        .when(active_count > 0 && recent_count > 0, |list| {
+            list.child(
+                div()
+                    .w_full()
+                    .flex_shrink_0()
+                    .h(style.border.divider_width)
+                    .bg(colors.border.default),
+            )
+        })
         .when(recent_count > 0, move |list| {
             list.child(
                 v_flex()
@@ -715,7 +725,18 @@ fn render_row(
     let (tone, state_label) = task_status(task.state(), placement.queue_position, cx);
     let icon = task_type_icon(task.task_type());
     let type_label = task_type_label(task.task_type());
-    let title = task_title(task, &type_label);
+    let name = task.name().trim();
+    let title = if name.is_empty() || name == type_label {
+        type_label
+    } else {
+        format!("{type_label}{SOURCE_SEPARATOR}{name}")
+    };
+    let tooltip = title.clone();
+    let stage = task
+        .progress()
+        .and_then(|progress| progress.stage())
+        .map(localize_stage)
+        .filter(|stage| !stage.is_empty() && stage != &state_label);
     let source = task_source_label(task.source()).filter(|source| !source.is_empty());
     let failure_reason = task_failure_reason(task.state());
     let elapsed = task_elapsed_label(task.state(), task.elapsed(cx.background_executor().now()));
@@ -824,97 +845,25 @@ fn render_row(
         })
         .child(
             h_flex()
-                .items_start()
+                .items_center()
                 .gap(metrics.gap)
                 .child(Icon::new(icon).with_size(metrics.icon).text_color(tone))
                 .child(
-                    v_flex()
+                    typography(div().truncate(), TypographyRole::Control, size, cx)
                         .flex_1()
                         .min_w_0()
-                        .gap(style.space.control_gap)
-                        .child(
-                            h_flex()
-                                .items_center()
-                                .gap(metrics.gap)
-                                .child(
-                                    typography(div().truncate(), TypographyRole::Control, size, cx)
-                                        .flex_1()
-                                        .min_w_0()
-                                        .child(title),
-                                )
-                                .when_some(elapsed, |row, elapsed| {
-                                    row.child(
-                                        typography(div(), TypographyRole::Metadata, size, cx)
-                                            .text_color(colors.text.muted)
-                                            .child(elapsed),
-                                    )
-                                }),
-                        )
-                        .child(
-                            h_flex()
-                                .items_center()
-                                .min_w_0()
-                                .child(
-                                    typography(div(), TypographyRole::Caption, size, cx)
-                                        .text_color(tone)
-                                        .child(state_label),
-                                )
-                                .when_some(source, |row, source| {
-                                    row.child(
-                                        typography(
-                                            div().truncate(),
-                                            TypographyRole::Caption,
-                                            size,
-                                            cx,
-                                        )
-                                        .min_w_0()
-                                        .text_color(colors.text.secondary)
-                                        .child(format!("{SOURCE_SEPARATOR}{source}")),
-                                    )
-                                }),
-                        )
-                        .when_some(resume_note, |body, note| {
-                            body.child(
-                                typography(div(), TypographyRole::Caption, size, cx)
-                                    .text_color(colors.status.warning)
-                                    .child(note),
-                            )
-                        })
-                        .when_some(failure_reason, |body, reason| {
-                            body.child(
-                                typography(div(), TypographyRole::Caption, size, cx)
-                                    .text_color(colors.status.danger)
-                                    .child(reason),
-                            )
-                        })
-                        .when_some(percent, |body, percent| {
-                            body.child(
-                                h_flex()
-                                    .items_center()
-                                    .gap(metrics.gap)
-                                    .child(
-                                        div().flex_1().min_w_0().child(
-                                            Progress::new(SharedString::from(format!(
-                                                "task-center-progress-{id}"
-                                            )))
-                                            .small()
-                                            .value(percent)
-                                            .accessibility_label(progress_label),
-                                        ),
-                                    )
-                                    .child(
-                                        RollingNumber::new(
-                                            "task-center-percentage",
-                                            format::percentage(percent.round() as u32),
-                                        )
-                                        .value(f64::from(percent))
-                                        .reserve(format::percentage(100))
-                                        .size(size)
-                                        .text_color(colors.text.muted),
-                                    ),
-                            )
-                        }),
+                        .id(SharedString::from(format!("task-center-title-{id}")))
+                        .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+                        .child(title),
                 )
+                .when_some(elapsed, |row, elapsed| {
+                    row.child(
+                        typography(div(), TypographyRole::Metadata, size, cx)
+                            .flex_shrink_0()
+                            .text_color(colors.text.muted)
+                            .child(elapsed),
+                    )
+                })
                 .child(
                     h_flex()
                         .items_center()
@@ -924,6 +873,80 @@ fn render_row(
                         .when_some(resume, |actions, resume| actions.child(resume))
                         .when_some(open, |actions, open| actions.child(open)),
                 ),
+        )
+        .child(
+            v_flex()
+                .w_full()
+                .min_w_0()
+                .pl(metrics.icon + metrics.gap)
+                .gap(style.space.control_gap)
+                .child(
+                    h_flex()
+                        .items_center()
+                        .min_w_0()
+                        .child(
+                            typography(div(), TypographyRole::Caption, size, cx)
+                                .text_color(tone)
+                                .child(state_label),
+                        )
+                        .when_some(stage, |row, stage| {
+                            row.child(
+                                typography(div().truncate(), TypographyRole::Caption, size, cx)
+                                    .min_w_0()
+                                    .text_color(colors.text.secondary)
+                                    .child(format!("{SOURCE_SEPARATOR}{stage}")),
+                            )
+                        })
+                        .when_some(source, |row, source| {
+                            row.child(
+                                typography(div().truncate(), TypographyRole::Caption, size, cx)
+                                    .min_w_0()
+                                    .text_color(colors.text.secondary)
+                                    .child(format!("{SOURCE_SEPARATOR}{source}")),
+                            )
+                        }),
+                )
+                .when_some(resume_note, |body, note| {
+                    body.child(
+                        typography(div(), TypographyRole::Caption, size, cx)
+                            .text_color(colors.status.warning)
+                            .child(note),
+                    )
+                })
+                .when_some(failure_reason, |body, reason| {
+                    body.child(
+                        typography(div(), TypographyRole::Caption, size, cx)
+                            .text_color(colors.status.danger)
+                            .child(reason),
+                    )
+                })
+                .when_some(percent, |body, percent| {
+                    body.child(
+                        h_flex()
+                            .items_center()
+                            .gap(metrics.gap)
+                            .child(
+                                div().flex_1().min_w_0().child(
+                                    Progress::new(SharedString::from(format!(
+                                        "task-center-progress-{id}"
+                                    )))
+                                    .small()
+                                    .value(percent)
+                                    .accessibility_label(progress_label),
+                                ),
+                            )
+                            .child(
+                                RollingNumber::new(
+                                    ElementId::Name(format!("task-center-percentage-{id}").into()),
+                                    format::percentage(percent.round() as u32),
+                                )
+                                .value(f64::from(percent))
+                                .reserve(format::percentage(100))
+                                .size(size)
+                                .text_color(colors.text.muted),
+                            ),
+                    )
+                }),
         )
         .into_any_element()
 }
@@ -974,18 +997,6 @@ fn task_failure_reason(state: &TaskState) -> Option<String> {
         | TaskState::ResultUnknown(_) => None,
         _ => None,
     }
-}
-
-fn task_title(task: &TaskSnapshot, type_label: &str) -> String {
-    let name = task.name().trim();
-    if !name.is_empty() {
-        return name.to_owned();
-    }
-    task.progress()
-        .and_then(|progress| progress.stage())
-        .map(localize_stage)
-        .filter(|stage| !stage.is_empty())
-        .unwrap_or_else(|| type_label.to_owned())
 }
 
 fn task_type_icon(task_type: TaskType) -> ConceptIcon {
