@@ -1916,7 +1916,7 @@ fn stdio_server_mode() {
         && !pid_file.is_empty()
     {
         let child = std::process::Command::new(current_test_exe())
-            .args(["--exact", "stdio_server_mode", "--nocapture"])
+            .args(["--exact", "mcp::stdio_server_mode", "--nocapture"])
             .env("CONNECTORS_STDIO_SERVER", "sleep")
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
@@ -2114,7 +2114,7 @@ async fn stdio_uses_approved_argv_and_closes_process_tree() {
     let pid_file = temporary.path().join("sleep.pid");
     let mut arguments = vec![
         "--exact".to_owned(),
-        "stdio_server_mode".to_owned(),
+        "mcp::stdio_server_mode".to_owned(),
         "--nocapture".to_owned(),
     ];
     arguments.extend([
@@ -2169,7 +2169,7 @@ async fn stdio_uses_approved_argv_and_closes_process_tree() {
     );
 
     let invalid_cwd = McpTransport::stdio(current_test_exe())
-        .with_args(["--exact", "stdio_server_mode", "--nocapture"])
+        .with_args(["--exact", "mcp::stdio_server_mode", "--nocapture"])
         .with_cwd(temporary.path().join("missing"));
     let invalid = client
         .connect(
@@ -2237,7 +2237,7 @@ async fn close_runs_connections_concurrently_within_deadline() {
             ready_file.to_string_lossy().into_owned(),
         );
         let transport = McpTransport::stdio(current_test_exe())
-            .with_args(["--exact", "stdio_server_mode", "--nocapture"])
+            .with_args(["--exact", "mcp::stdio_server_mode", "--nocapture"])
             .with_env(env);
         let connection = client
             .connect(
@@ -2375,7 +2375,7 @@ async fn diagnostics_do_not_expose_credentials() {
     let transport = McpTransport::stdio(current_test_exe())
         .with_args([
             "--exact",
-            "stdio_server_mode",
+            "mcp::stdio_server_mode",
             "--nocapture",
             ARGUMENT_SECRET,
         ])

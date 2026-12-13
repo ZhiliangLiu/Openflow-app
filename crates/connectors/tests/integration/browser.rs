@@ -12,8 +12,8 @@ use tokio::net::TcpListener;
 use types::CancellationToken;
 use types::TaskId;
 
-const INDEX: &str = include_str!("fixtures/browser/index.html");
-const FRAME: &str = include_str!("fixtures/browser/frame.html");
+const INDEX: &str = include_str!("../fixtures/browser/index.html");
+const FRAME: &str = include_str!("../fixtures/browser/frame.html");
 
 fn request_context() -> RequestContext {
     RequestContext::new(

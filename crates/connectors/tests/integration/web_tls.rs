@@ -20,8 +20,8 @@ use tokio_rustls::rustls::ServerConfig;
 use tokio_rustls::rustls::crypto::aws_lc_rs;
 use types::CancellationToken;
 
-const SERVER_CERTIFICATE: &[u8] = include_bytes!("fixtures/tls/test-server-cert.pem");
-const SERVER_KEY: &[u8] = include_bytes!("fixtures/tls/test-only-server-key.pem");
+const SERVER_CERTIFICATE: &[u8] = include_bytes!("../fixtures/tls/test-server-cert.pem");
+const SERVER_KEY: &[u8] = include_bytes!("../fixtures/tls/test-only-server-key.pem");
 
 struct TlsServer {
     address: SocketAddr,

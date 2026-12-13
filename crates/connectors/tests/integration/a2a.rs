@@ -323,7 +323,7 @@ fn utf16_units(value: &str) -> usize {
 }
 
 fn card_json(jsonrpc: &str, rest: &str, streaming: bool) -> String {
-    include_str!("fixtures/a2a/card.json")
+    include_str!("../fixtures/a2a/card.json")
         .replace("__JSONRPC_URL__", jsonrpc)
         .replace("__REST_URL__", rest)
         .replace(
@@ -351,7 +351,7 @@ fn simple_card(interface: &str, binding: &str, streaming: bool) -> String {
 }
 
 fn direct_message() -> Value {
-    serde_json::from_str(include_str!("fixtures/a2a/direct-message.json")).expect("fixture")
+    serde_json::from_str(include_str!("../fixtures/a2a/direct-message.json")).expect("fixture")
 }
 
 fn request_value(request: &RecordedRequest) -> Value {
@@ -574,7 +574,7 @@ async fn resolves_exact_card_and_selects_jsonrpc_or_rest() {
                     && rpc_method(&request) == "SendStreamingMessage"
                 {
                     let id = rpc_id_text(&request);
-                    let body = include_str!("fixtures/a2a/jsonrpc.sse").replace("{id}", &id);
+                    let body = include_str!("../fixtures/a2a/jsonrpc.sse").replace("{id}", &id);
                     return Reply::sse(body);
                 }
                 Reply::status(404)
@@ -682,7 +682,7 @@ async fn resolves_exact_card_and_selects_jsonrpc_or_rest() {
                     return Reply::raw_json(card);
                 }
                 if request.method == "POST" && request.path == "/a2a/message:stream" {
-                    return Reply::sse(include_str!("fixtures/a2a/rest.sse").to_owned());
+                    return Reply::sse(include_str!("../fixtures/a2a/rest.sse").to_owned());
                 }
                 Reply::status(404)
             })
@@ -1114,7 +1114,7 @@ async fn projects_direct_reply_and_streamed_task() {
                     && rpc_method(&request) == "SendStreamingMessage"
                 {
                     let id = rpc_id_text(&request);
-                    let body = include_str!("fixtures/a2a/jsonrpc.sse").replace("{id}", &id);
+                    let body = include_str!("../fixtures/a2a/jsonrpc.sse").replace("{id}", &id);
                     return Reply::sse(body);
                 }
                 Reply::status(404)
