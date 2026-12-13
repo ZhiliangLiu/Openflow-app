@@ -6,12 +6,10 @@ use std::time::{Duration, Instant};
 use app::{
     AgentEvent, MessagePart, SessionMessage, SessionMessageRole, SessionSnapshot, UserMessageView,
 };
-use gpui_kit::base::motion::Presence;
 use gpui_kit::base::text::TextViewState;
 use gpui_kit::component::message_scroller::MessageScrollerState;
 use gpui_kit::*;
 use project_model::{SemanticSnapshot, scan_references};
-use theme::AppTheme;
 
 use crate::agent::markdown_block::parse_markdown_blocks_cached;
 use crate::agent::tool_details::{self, ToolPresentation};
@@ -22,7 +20,6 @@ use crate::agent::virtual_index::{
 };
 use crate::design::mention_picker::reference_display_name;
 use crate::design::reference_addresses;
-use crate::motion::{self, MotionChannel, MotionDuration, MotionEasing};
 use crate::perf::WorkloadCounters;
 
 pub const MARKDOWN_CHUNK_BYTES: usize = 8_192;
@@ -140,39 +137,6 @@ impl ToolRow {
 }
 
 impl TranscriptRow {
-    pub(super) fn entrance(&self, window: &mut Window, cx: &mut App) -> (f32, Pixels) {
-        let Self::AssistantChunk {
-            entry_id,
-            chunk_ix,
-            entered_at: Some(start),
-            ..
-        } = self
-        else {
-            return (1., Pixels::ZERO);
-        };
-        let motion = cx.global::<AppTheme>().style.motion;
-        if !window.is_window_active()
-            || cx
-                .background_executor()
-                .now()
-                .saturating_duration_since(*start)
-                >= motion.fast
-        {
-            return (1., Pixels::ZERO);
-        }
-        let progress = Presence::new((entry_id.clone(), format!("entrance-{chunk_ix}")), true)
-            .transition(motion::transition_policy(
-                MotionDuration::Fast,
-                MotionEasing::Enter,
-                MotionChannel::Opacity,
-                cx,
-            ))
-            .sample(window, cx)
-            .progress
-            .clamp(0., 1.);
-        (progress, motion.distance_short * (1. - progress))
-    }
-
     fn clear_entrance(&mut self) {
         if let Self::AssistantChunk { entered_at, .. } = self {
             *entered_at = None;

@@ -428,9 +428,8 @@ fn cached_markdown_text_view_style(cx: &App) -> TextViewStyle {
     })
 }
 
-fn markdown_with_code_copy_style(state: &Entity<TextViewState>, cx: &App, muted: bool) -> TextView {
-    let theme = cx.global::<AppTheme>();
-    let view = TextView::new(state)
+pub(crate) fn markdown_with_code_copy(state: &Entity<TextViewState>, cx: &App) -> TextView {
+    TextView::new(state)
         .style(cached_markdown_text_view_style(cx))
         .code_block_actions(|block, _, cx| {
             let code = block.code();
@@ -451,20 +450,7 @@ fn markdown_with_code_copy_style(state: &Entity<TextViewState>, cx: &App, muted:
                             cx.write_to_clipboard(ClipboardItem::new_string(code.to_string()));
                         }),
                 )
-        });
-    if muted {
-        view.text_color(theme.colors.text.secondary)
-    } else {
-        view
-    }
-}
-
-pub(crate) fn markdown_with_code_copy(state: &Entity<TextViewState>, cx: &App) -> TextView {
-    markdown_with_code_copy_style(state, cx, false)
-}
-
-pub(crate) fn muted_markdown_with_code_copy(state: &Entity<TextViewState>, cx: &App) -> TextView {
-    markdown_with_code_copy_style(state, cx, true)
+        })
 }
 
 fn confirmation_frame(phase: f32) -> (bool, f32) {

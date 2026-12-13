@@ -659,14 +659,6 @@ pub struct CachedStyledLayoutState {
     line_height: Pixels,
 }
 
-impl IntoElement for CachedStyledText {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
 impl Element for CachedStyledText {
     type RequestLayoutState = CachedStyledLayoutState;
     type PrepaintState = ();
