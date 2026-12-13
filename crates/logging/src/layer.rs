@@ -43,6 +43,21 @@ fn formatted_text(value: &dyn fmt::Debug) -> Option<String> {
     Some(text.value)
 }
 
+/// `file:line` of a first-party event, used when its message is not a
+/// registered event name. Absolute paths and generated sources are rejected.
+fn event_origin(metadata: &tracing::Metadata<'_>) -> Option<String> {
+    let file = metadata.file()?;
+    let line = metadata.line()?;
+    let safe_file = !file.is_empty()
+        && file.len() <= 160
+        && !file.starts_with('/')
+        && !file.contains("..")
+        && file
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '/' | '\\'));
+    safe_file.then(|| format!("{file}:{line}"))
+}
+
 #[derive(Default)]
 struct Fields(Vec<(String, String)>);
 
@@ -307,7 +322,10 @@ where
             level: *metadata.level(),
             target: module.unwrap_or("third_party").to_owned(),
             message: visitor.message.unwrap_or_else(|| match module {
-                Some(_) => "log event".to_owned(),
+                // The message literal is not part of the log vocabulary, so a
+                // first-party event without a registered name reports its call
+                // site instead of dropping the only locator it has.
+                Some(_) => event_origin(metadata).unwrap_or_else(|| "log event".to_owned()),
                 None => "third-party log event".to_owned(),
             }),
             task_id: identifier(&visitor.fields, &identifiers, "task_id"),
@@ -429,7 +447,8 @@ mod tests {
         );
         assert!(!format!("{failure:?}").contains("SYNTHETIC"));
         let opaque = stream.try_next().expect("captured opaque message");
-        assert_eq!(opaque.message, "log event");
+        assert!(opaque.message.contains(".rs:"));
+        assert!(opaque.message.ends_with(|c: char| c.is_ascii_digit()));
         assert!(!formatted.load(Ordering::Relaxed));
     }
 
@@ -551,7 +570,7 @@ mod tests {
         });
 
         let entry = stream.try_next().expect("captured event");
-        assert_eq!(entry.message, "log event");
+        assert!(entry.message.contains(".rs:"));
         assert!(entry.fields.is_empty());
     }
 
@@ -572,7 +591,25 @@ mod tests {
         });
 
         let entry = stream.try_next().expect("captured event");
-        assert_eq!(entry.message, "log event");
+        assert!(entry.message.contains(".rs:"));
+        assert!(entry.fields.is_empty());
+    }
+
+    #[test]
+    fn first_party_event_reports_its_call_site() {
+        let live = Arc::new(LiveBuffer::new(4));
+        let stream = live.subscribe();
+        let writer = Arc::new(Shared::new(7, 8, 8));
+        let subscriber =
+            Registry::default().with(StoreLayer::new(live, writer, "run-1".into(), vocabulary()));
+
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::warn!(target: "ui", "settings unavailable");
+        });
+
+        let entry = stream.try_next().expect("captured event");
+        assert!(entry.message.contains("layer.rs:"));
+        assert!(entry.message.ends_with(|c: char| c.is_ascii_digit()));
         assert!(entry.fields.is_empty());
     }
 
