@@ -150,7 +150,6 @@ pub fn localize_code(code: &str, params: &serde_json::Map<String, Value>) -> Str
     };
     let template = rust_i18n::t!(&key).into_owned();
     let template = if template == key || template.contains("translation missing") {
-        logging::warn!(error.code = %code, "missing error copy");
         rust_i18n::t!("error.unknown", code = code).into_owned()
     } else {
         template
