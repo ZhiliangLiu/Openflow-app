@@ -41,6 +41,7 @@ mod lock_contention;
 mod media_provider_plugin;
 mod media_trash_revision;
 mod personalization;
+mod plugin_bundle_smoke;
 mod plugin_scope;
 mod plugins;
 mod pose_studio_adoption;
