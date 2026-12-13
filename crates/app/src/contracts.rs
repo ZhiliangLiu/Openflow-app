@@ -11,9 +11,9 @@ use serde_json::{Map, Value};
 use tokio::sync::broadcast;
 
 pub use agent::{
-    AgentCommand, AgentEvent, Attachment, CommandApproval, EventStream, PatchApproval,
-    QuestionAnswer, QuestionRequest, RunOptions, RunOutcome, SessionDelivery, SessionFile,
-    SessionHandle, SessionSnapshot, UserMessage,
+    AgentCommand, AgentEvent, Attachment, CommandApproval, EventStream, ForkPoint, ForkedSession,
+    PatchApproval, QuestionAnswer, QuestionRequest, RunOptions, RunOutcome, SessionDelivery,
+    SessionFile, SessionHandle, SessionSnapshot, UserMessage, UserMessageDraft,
 };
 pub use agent::{
     AgentMention, AgentQueue, AgentStats, Automation, AutomationCommand, AutomationInput,
