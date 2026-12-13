@@ -7,6 +7,7 @@ use app::ContextUsage;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::text::{TextView as StreamingTextView, TextViewMotion};
 use gpui_kit::base::{h_flex, v_flex};
+use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::menu::DropdownMenu;
 use gpui_kit::component::message_scroller::MessageScroller;
 use gpui_kit::component::{Disableable as _, Icon, Sizable as _, Size};
@@ -146,11 +147,14 @@ struct ChatError {
 #[derive(Default)]
 struct ApprovalAnswers {
     answered: HashSet<app::ApprovalId>,
-    inactive: HashSet<app::ApprovalId>,
+    expired: HashSet<app::ApprovalId>,
 }
 
 impl ApprovalAnswers {
     fn begin(&mut self, id: &app::ApprovalId) -> bool {
+        if self.expired.contains(id) {
+            return false;
+        }
         self.answered.insert(id.clone())
     }
 
@@ -168,7 +172,8 @@ impl ApprovalAnswers {
                 ) =>
             {
                 logging::debug!(approval = %id, "approval answer already settled");
-                self.inactive.insert(id.clone());
+                self.answered.remove(id);
+                self.expired.insert(id.clone());
                 None
             }
             Err(error) => {
@@ -178,16 +183,26 @@ impl ApprovalAnswers {
         }
     }
 
-    fn inactive(&self, id: &app::ApprovalId) -> bool {
-        self.answered.contains(id) || self.inactive.contains(id)
+    fn answered(&self, id: &app::ApprovalId) -> bool {
+        self.answered.contains(id)
+    }
+
+    fn expired(&self, id: &app::ApprovalId) -> bool {
+        self.expired.contains(id)
     }
 
     fn retain(&mut self, approvals: &[app::PendingApproval]) {
         self.answered
             .retain(|id| approvals.iter().any(|approval| approval.id() == id));
-        self.inactive
+        self.expired
             .retain(|id| approvals.iter().any(|approval| approval.id() == id));
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ApprovalChoice {
+    Decide(app::ApprovalDecision),
+    AllowAllSandboxed,
 }
 
 pub struct AgentPanel {
@@ -198,9 +213,11 @@ pub struct AgentPanel {
     thumbnails: Entity<ThumbnailCache>,
     approvals: Vec<app::PendingApproval>,
     approval_answers: ApprovalAnswers,
+    sandboxed_auto_approve: bool,
     default_selection: Option<app::ModelSelection>,
     history: Entity<HistoryView>,
     history_open: bool,
+    session_name_override: Option<(app::SessionFile, SharedString)>,
     session: Option<app::SessionHandle>,
     current_file: Option<app::SessionFile>,
     run: Option<app::TaskHandle<app::AgentOutput>>,
@@ -260,9 +277,11 @@ impl AgentPanel {
             thumbnails: thumbnails.clone(),
             approvals,
             approval_answers: ApprovalAnswers::default(),
+            sandboxed_auto_approve: false,
             default_selection: None,
             history,
             history_open: false,
+            session_name_override: None,
             session: None,
             current_file: None,
             run: None,
@@ -498,6 +517,34 @@ impl AgentPanel {
         self.current_file.clone()
     }
 
+    pub(crate) fn apply_session_rename(
+        &mut self,
+        file: &app::SessionFile,
+        name: SharedString,
+        cx: &mut Context<Self>,
+    ) {
+        if self.current_file.as_ref() == Some(file) {
+            self.session_name_override = Some((file.clone(), name));
+            cx.notify();
+        }
+    }
+
+    fn session_name<'a>(&'a self, cx: &'a App) -> Option<&'a SharedString> {
+        self.session_name_override
+            .as_ref()
+            .filter(|(file, _)| self.current_file.as_ref() == Some(file))
+            .map(|(_, name)| name)
+            .or_else(|| self.transcript.read(cx).session_name())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn session_name_override(&self) -> Option<&SharedString> {
+        self.session_name_override
+            .as_ref()
+            .filter(|(file, _)| self.current_file.as_ref() == Some(file))
+            .map(|(_, name)| name)
+    }
+
     #[cfg(test)]
     pub(crate) fn history_open(&self) -> bool {
         self.history_open
@@ -666,6 +713,7 @@ impl AgentPanel {
         self.session = None;
         self.run = None;
         self.session_running = false;
+        self.sandboxed_auto_approve = false;
         self.opening = true;
         let generation = self.generation;
         let project_generation = self.project_generation;
@@ -750,6 +798,14 @@ impl AgentPanel {
                 }
                 panel.session = Some(session.clone());
                 panel.current_file = Some(session.file().clone());
+                panel.sandboxed_auto_approve = handle.session_auto_approves_sandboxed(&session);
+                if panel
+                    .session_name_override
+                    .as_ref()
+                    .is_some_and(|(file, _)| file != session.file())
+                {
+                    panel.session_name_override = None;
+                }
                 let running = snapshot.running;
                 panel.session_running = running;
                 let context_usage = snapshot.context_usage.clone();
@@ -987,6 +1043,8 @@ impl AgentPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.history_open = false;
+        self.approvals.clear();
         let semantic = self.app_state.read(cx).semantic_snapshot().cloned();
         let default_label = semantic
             .as_ref()
@@ -1013,6 +1071,120 @@ impl AgentPanel {
                 cx,
             );
             composer.set_running(false, cx);
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn snapshot_seed_thinking_and_tools(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.history_open = false;
+        self.approvals.clear();
+        let semantic = self.app_state.read(cx).semantic_snapshot().cloned();
+        let default_label = semantic
+            .as_ref()
+            .and_then(|snapshot| reference_display_name(snapshot.core(), "@{linxiao}"))
+            .unwrap_or_else(|| "linxiao".to_owned());
+        self.transcript.update(cx, |transcript, cx| {
+            transcript.set_semantic_snapshot(semantic.clone(), cx);
+            transcript.snapshot_show_thinking_and_tools(cx);
+        });
+        self.composer.update(cx, |composer, cx| {
+            composer.set_semantic_snapshot(semantic, cx);
+            composer.set_value("", window, cx);
+            composer.seed_default_mention("@{linxiao}", default_label, cx);
+            composer.set_context_usage(
+                Some(ContextUsage {
+                    tokens: 24_680,
+                    context_window: 200_000,
+                    percent: 12.34,
+                }),
+                cx,
+            );
+            composer.set_running(false, cx);
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn snapshot_seed_approval_and_question(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let zh = rust_i18n::locale().starts_with("zh");
+        self.history_open = false;
+        let semantic = self.app_state.read(cx).semantic_snapshot().cloned();
+        let default_label = semantic
+            .as_ref()
+            .and_then(|snapshot| reference_display_name(snapshot.core(), "@{linxiao}"))
+            .unwrap_or_else(|| "linxiao".to_owned());
+        self.transcript.update(cx, |transcript, cx| {
+            transcript.set_semantic_snapshot(semantic.clone(), cx);
+            transcript.snapshot_show_approval_and_question(cx);
+        });
+        let patch_approval = app::PatchApproval::new(
+            "snapshot-call-patch",
+            vec![
+                app::PatchFileView {
+                    path: "nodes/shot.xml".to_owned(),
+                    additions: 12,
+                    deletions: 3,
+                },
+                app::PatchFileView {
+                    path: "docs/script.md".to_owned(),
+                    additions: 8,
+                    deletions: 2,
+                },
+            ],
+        )
+        .with_reason(if zh {
+            "更新雨夜分镜提示词并同步脚本文本"
+        } else {
+            "Update rainy night shot prompt and sync script text"
+        });
+        let command_approval = app::CommandApproval::new(
+            "snapshot-call-cmd",
+            vec![
+                "openflow-export".to_owned(),
+                "--check".to_owned(),
+                "nodes/shot.xml".to_owned(),
+            ],
+            "openflow-semantic-sample",
+        )
+        .with_reason(if zh {
+            "执行镜头导出完整性校验"
+        } else {
+            "Run shot export integrity check"
+        });
+        self.approvals = vec![
+            app::PendingApproval::for_snapshot(
+                app::ApprovalId::from_host("snapshot-approval-patch"),
+                app::ApprovalRequest::AgentPatch {
+                    approval: patch_approval,
+                },
+            ),
+            app::PendingApproval::for_snapshot(
+                app::ApprovalId::from_host("snapshot-approval-cmd"),
+                app::ApprovalRequest::AgentCommand {
+                    approval: command_approval,
+                },
+            ),
+        ];
+        self.composer.update(cx, |composer, cx| {
+            composer.set_semantic_snapshot(semantic, cx);
+            composer.set_value("", window, cx);
+            composer.seed_default_mention("@{linxiao}", default_label, cx);
+            composer.set_context_usage(
+                Some(ContextUsage {
+                    tokens: 21_400,
+                    context_window: 200_000,
+                    percent: 10.7,
+                }),
+                cx,
+            );
+            composer.set_running(true, cx);
         });
         cx.notify();
     }
@@ -1151,7 +1323,7 @@ impl AgentPanel {
     fn answer(
         &mut self,
         approval: app::PendingApproval,
-        decision: app::ApprovalDecision,
+        choice: ApprovalChoice,
         cx: &mut Context<Self>,
     ) {
         let id = approval.id().clone();
@@ -1161,10 +1333,15 @@ impl AgentPanel {
         cx.notify();
         let handle = self.app_state.read(cx).handle().clone();
         cx.spawn(async move |this, cx| {
-            let result = handle.answer_approval(id.clone(), decision);
+            let result = match choice {
+                ApprovalChoice::Decide(decision) => handle.answer_approval(id.clone(), decision),
+                ApprovalChoice::AllowAllSandboxed => {
+                    handle.approve_all_sandboxed_for_session(id.clone())
+                }
+            };
             if let Some(this) = this.upgrade() {
                 this.update(cx, |panel, cx| {
-                    panel.finish_approval_answer(&id, result, cx);
+                    panel.finish_approval_answer(&id, choice, result, cx);
                 });
             }
         })
@@ -1174,10 +1351,40 @@ impl AgentPanel {
     fn finish_approval_answer(
         &mut self,
         id: &app::ApprovalId,
+        choice: ApprovalChoice,
         result: Result<(), app::AppError>,
         cx: &mut Context<Self>,
     ) {
+        let succeeded = result.is_ok();
         if let Some(error) = self.approval_answers.finish(id, result) {
+            self.report_error(error, cx);
+        }
+        if succeeded {
+            match choice {
+                ApprovalChoice::Decide(_) => {}
+                ApprovalChoice::AllowAllSandboxed => {
+                    let active_session = self.session.clone();
+                    let auto_approved = active_session.is_some_and(|session| {
+                        self.app_state
+                            .read(cx)
+                            .handle()
+                            .session_auto_approves_sandboxed(&session)
+                    });
+                    self.sandboxed_auto_approve = auto_approved;
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    fn revoke_sandboxed_auto_approve(&mut self, cx: &mut Context<Self>) {
+        let Some(session) = self.session.clone() else {
+            return;
+        };
+        let handle = self.app_state.read(cx).handle().clone();
+        self.sandboxed_auto_approve = false;
+        if let Err(error) = handle.revoke_sandboxed_auto_approval(&session) {
+            self.sandboxed_auto_approve = true;
             self.report_error(error, cx);
         }
         cx.notify();
@@ -1468,7 +1675,7 @@ impl AgentPanel {
     }
 
     fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let name = header_title(self.transcript.read(cx).session_name());
+        let name = header_title(self.session_name(cx));
         let panel = cx.weak_entity();
         let new_chat_label = SharedString::from(t!("agent.new_chat"));
         let theme = cx.global::<AppTheme>();
@@ -1545,23 +1752,65 @@ impl AgentPanel {
             )
     }
 
+    fn visible_approvals(&self) -> impl Iterator<Item = &app::PendingApproval> {
+        self.approvals
+            .iter()
+            .filter(|approval| !self.approval_answers.answered(approval.id()))
+    }
+
     fn render_approvals(&self, cx: &mut Context<Self>) -> impl IntoElement {
         v_flex()
             .gap_2()
             .px(cx.global::<AppTheme>().style.space.panel_padding)
             .pb_2()
-            .children(self.approvals.iter().map(|approval| {
+            .children(self.visible_approvals().map(|approval| {
                 let panel = cx.weak_entity();
                 let current = approval.clone();
-                let inactive = self.approval_answers.inactive(approval.id());
-                cards::render_approval(approval, inactive, cx, move |decision, _, cx| {
+                let expired = self.approval_answers.expired(approval.id());
+                cards::render_approval(approval, expired, cx, move |action, _, cx| {
+                    let choice = match action {
+                        cards::ApprovalAction::Decide(decision) => {
+                            ApprovalChoice::Decide(decision)
+                        }
+                        cards::ApprovalAction::AllowAllSandboxed => {
+                            ApprovalChoice::AllowAllSandboxed
+                        }
+                    };
                     if let Err(error) = panel.update(cx, |panel, cx| {
-                        panel.answer(current.clone(), decision, cx);
+                        panel.answer(current.clone(), choice, cx);
                     }) {
                         logging::warn!(reason = ?error, "agent panel released before decision");
                     }
                 })
             }))
+    }
+
+    fn render_sandboxed_auto_approve(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.sandboxed_auto_approve {
+            return None;
+        }
+        let revoke = action_button("agent-sandbox-auto-approve-revoke", true, cx)
+            .ghost()
+            .small()
+            .label(t!("agent.approval.revoke").into_owned())
+            .on_click(cx.listener(|panel, _, _, cx| {
+                panel.revoke_sandboxed_auto_approve(cx);
+            }));
+        let theme = cx.global::<AppTheme>();
+        Some(
+            div()
+                .px(theme.style.space.panel_padding)
+                .pb_2()
+                .child(
+                    InlineAlert::new(
+                        "agent-sandbox-auto-approve",
+                        t!("agent.approval.sandboxed_auto_approve").into_owned(),
+                    )
+                    .tone(StatusTone::Warning)
+                    .action(revoke),
+                )
+                .into_any_element(),
+        )
     }
 
     fn render_error(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -2477,10 +2726,11 @@ impl Render for AgentPanel {
             })
             .child(self.render_header(cx))
             .child(rows)
-            .when(!self.approvals.is_empty(), |view| {
+            .when(self.visible_approvals().next().is_some(), |view| {
                 view.child(self.render_approvals(cx))
             })
             .children(error)
+            .children(self.render_sandboxed_auto_approve(cx))
             .child(self.composer.clone())
             .child(self.reference_details.clone())
             .into_any_element()
@@ -2519,8 +2769,8 @@ mod tests {
     use theme::{AppTheme, ResolvedMode, StyleTheme, ThemePreference, ThemeRegistry};
 
     use super::{
-        AgentPanel, TranscriptRow, banner_scrim, error_tone, header_title, retry_seconds,
-        suggestion_affordance, tick_retry_remaining,
+        AgentPanel, ApprovalAnswers, ApprovalChoice, TranscriptRow, banner_scrim, error_tone,
+        header_title, retry_seconds, suggestion_affordance, tick_retry_remaining,
     };
     use crate::agent::history_and_auto::{can_delete, can_fork};
     use crate::design::StatusTone;
@@ -2825,11 +3075,26 @@ mod tests {
         let approval_id = approval.id().clone();
         window.update(|_, cx| {
             panel.update(cx, |panel, cx| {
-                panel.answer(approval.clone(), app::ApprovalDecision::Approve, cx);
-                panel.answer(approval, app::ApprovalDecision::Approve, cx);
+                panel.answer(
+                    approval.clone(),
+                    ApprovalChoice::Decide(app::ApprovalDecision::Approve),
+                    cx,
+                );
+                panel.answer(
+                    approval,
+                    ApprovalChoice::Decide(app::ApprovalDecision::Approve),
+                    cx,
+                );
             });
         });
-        assert!(window.update(|_, cx| { panel.read(cx).approval_answers.inactive(&approval_id) }));
+        assert!(
+            window.update(|_, cx| panel.read(cx).approval_answers.answered(&approval_id)),
+            "an answered approval is hidden at once"
+        );
+        assert!(
+            !window.update(|_, cx| panel.read(cx).approval_answers.expired(&approval_id)),
+            "an answered approval is not expired"
+        );
         wait_until(&runtime, window, "the patched file", |_| {
             std::fs::read_to_string(directory.path().join("notes.txt"))
                 .is_ok_and(|text| text.contains("patched line"))
@@ -2844,7 +3109,36 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn answering_an_expired_approval_marks_the_card_inactive_instead_of_an_error(
+    fn approving_removes_the_card_immediately(cx: &mut TestAppContext) {
+        let (environment, directory) = panel_environment();
+        let PanelEnvironment {
+            runtime, harness, ..
+        } = environment;
+        let handle = harness.handle();
+        harness.install_text_provider(patch_approval_provider());
+        let (panel, window) = start_panel(cx, &handle);
+        let approval = wait_for_patch_approval(&runtime, window, &panel, &directory);
+        window.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                assert_eq!(panel.visible_approvals().count(), 1);
+                panel.answer(
+                    approval.clone(),
+                    ApprovalChoice::Decide(app::ApprovalDecision::Approve),
+                    cx,
+                );
+                assert_eq!(panel.visible_approvals().count(), 0);
+                assert!(panel.approval_answers.answered(approval.id()));
+            });
+        });
+        wait_until(&runtime, window, "the patched file", |_| {
+            std::fs::read_to_string(directory.path().join("notes.txt"))
+                .is_ok_and(|text| text.contains("patched line"))
+        });
+        runtime.block_on(harness.shutdown()).expect("shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn answering_an_expired_approval_marks_the_card_expired_instead_of_an_error(
         cx: &mut TestAppContext,
     ) {
         let (environment, directory) = panel_environment();
@@ -2862,17 +3156,55 @@ mod tests {
         });
         window.update(|_, cx| {
             panel.update(cx, |panel, cx| {
-                panel.answer(approval, app::ApprovalDecision::Approve, cx);
+                panel.answer(
+                    approval,
+                    ApprovalChoice::Decide(app::ApprovalDecision::Approve),
+                    cx,
+                );
             });
         });
         wait_until(&runtime, window, "the late answer", |window| {
-            window.update(|_, cx| panel.read(cx).approval_answers.inactive(&approval_id))
+            window.update(|_, cx| panel.read(cx).approval_answers.expired(&approval_id))
         });
         assert!(
             window.update(|_, cx| panel.read(cx).error.is_none()),
-            "a late answer must show the card as inactive, not as a red error"
+            "a late answer must show the card as expired, not as a red error"
         );
         runtime.block_on(harness.shutdown()).expect("shutdown");
+    }
+
+    #[test]
+    fn a_failed_answer_restores_the_card_and_an_expiry_marks_it_expired() {
+        let mut answers = ApprovalAnswers::default();
+        let id = app::ApprovalId::from_host("approval");
+        assert!(answers.begin(&id));
+        let error = answers
+            .finish(
+                &id,
+                Err(app::AppError::new(app::ErrorCode::from_static(
+                    "app.invalid_approval_decision",
+                ))),
+            )
+            .expect("a non-expiry error is reported");
+        assert_eq!(error.code().as_str(), "app.invalid_approval_decision");
+        assert!(!answers.answered(&id), "the card is shown again");
+        assert!(!answers.expired(&id), "the card is not expired");
+
+        assert!(answers.begin(&id));
+        assert!(
+            answers
+                .finish(
+                    &id,
+                    Err(app::AppError::new(app::ErrorCode::from_static(
+                        "agent.approval_invalid",
+                    ))),
+                )
+                .is_none(),
+            "an expiry is not reported as an error"
+        );
+        assert!(!answers.answered(&id));
+        assert!(answers.expired(&id));
+        assert!(!answers.begin(&id), "an expired card cannot be answered");
     }
 
     #[gpui_kit::test]
@@ -3080,6 +3412,148 @@ mod tests {
                         .as_ref()
                         .is_some_and(|session| session.file() == &first_file)
             })
+        });
+        runtime.block_on(harness.shutdown()).expect("shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn history_renames_with_escape_restoring_and_enter_saving(cx: &mut TestAppContext) {
+        let (environment, _directory) = panel_environment();
+        let PanelEnvironment {
+            runtime,
+            harness,
+            provider,
+        } = environment;
+        let handle = harness.handle();
+        let (panel, window) = start_panel(cx, &handle);
+        let (other_file, current_file) = seed_two_sessions(&runtime, window, &panel, &provider);
+        open_history(&runtime, window, &panel);
+
+        let original = window.update(|_, cx| {
+            panel
+                .read(cx)
+                .history_view()
+                .read(cx)
+                .sessions()
+                .iter()
+                .find(|session| session.file == current_file)
+                .and_then(|session| session.name.clone())
+                .expect("the current session name")
+        });
+        let history_focus =
+            window.update(|_, cx| panel.read(cx).history_view().read(cx).focus_handle());
+        let search_focus = window.update(|_, cx| {
+            panel
+                .read(cx)
+                .history_view()
+                .read(cx)
+                .search_focus_handle(cx)
+        });
+        window.update(|window, cx| {
+            window.focus(&history_focus, cx);
+            window.press("down", cx);
+            window.focus(&search_focus, cx);
+            window.press("f2", cx);
+        });
+        window.run_until_parked();
+        window.update(|_, cx| {
+            assert!(
+                panel
+                    .read(cx)
+                    .history_view()
+                    .read(cx)
+                    .renaming_input()
+                    .is_none(),
+                "F2 belongs to the search field while it holds focus"
+            );
+        });
+        window.update(|window, cx| {
+            window.focus(&history_focus, cx);
+            window.press("f2", cx);
+        });
+        window.run_until_parked();
+        let input_id = format!("agent-history-rename-{current_file}");
+        window.update(|window, cx| {
+            let history = panel.read(cx).history_view().read(cx);
+            let input = history.renaming_input().expect("the rename input");
+            assert_eq!(input.read(cx).value().as_ref(), original.as_str());
+            assert_eq!(input.read(cx).selected_range(), 0..original.len());
+            assert!(window.try_find(input_id.clone()).is_some());
+        });
+
+        window.simulate_keystrokes("escape");
+        window.run_until_parked();
+        window.update(|window, cx| {
+            let panel = panel.read(cx);
+            let history = panel.history_view().read(cx);
+            assert!(history.renaming_input().is_none());
+            assert!(panel.history_open());
+            assert!(
+                history
+                    .sessions()
+                    .iter()
+                    .find(|session| session.file == current_file)
+                    .and_then(|session| session.name.as_deref())
+                    == Some(original.as_str())
+            );
+            assert!(window.try_find(input_id.clone()).is_none());
+        });
+
+        window.update(|window, cx| window.press("f2", cx));
+        window.update(|window, cx| window.render_frame(cx));
+        window.run_until_parked();
+        window.update(|window, cx| {
+            window.input("Renamed from F2", cx);
+            window.press("enter", cx);
+        });
+        wait_until(&runtime, window, "the renamed history row", |window| {
+            window.update(|_, cx| {
+                let history = panel.read(cx).history_view().read(cx);
+                history
+                    .sessions()
+                    .iter()
+                    .find(|session| session.file == current_file)
+                    .and_then(|session| session.name.as_deref())
+                    == Some("Renamed from F2")
+            })
+        });
+        window.update(|window, cx| {
+            let panel = panel.read(cx);
+            assert!(panel.history_open());
+            assert!(panel.history_view().read(cx).renaming_input().is_none());
+            assert_eq!(
+                panel.session_name_override().map(|name| name.as_ref()),
+                Some("Renamed from F2")
+            );
+            assert!(window.try_find(input_id.clone()).is_none());
+        });
+
+        window.update(|_, cx| {
+            let history = panel.read(cx).history_view().clone();
+            history.update(cx, |history, cx| {
+                let index = history
+                    .sessions()
+                    .iter()
+                    .position(|session| session.file == other_file)
+                    .expect("the other session row");
+                history.open_row(index, cx);
+            });
+        });
+        wait_until(&runtime, window, "the other session", |window| {
+            window.update(|_, cx| {
+                let panel = panel.read(cx);
+                !panel.history_open()
+                    && panel
+                        .session
+                        .as_ref()
+                        .is_some_and(|session| session.file() == &other_file)
+            })
+        });
+        window.update(|_, cx| {
+            assert!(
+                panel.read(cx).session_name_override().is_none(),
+                "a rename of the previous session does not title the new one"
+            );
         });
         runtime.block_on(harness.shutdown()).expect("shutdown");
     }
@@ -3363,7 +3837,11 @@ mod tests {
 
         window.update(|_, cx| {
             panel.update(cx, |panel, cx| {
-                panel.answer(approval, app::ApprovalDecision::Deny, cx);
+                panel.answer(
+                    approval,
+                    ApprovalChoice::Decide(app::ApprovalDecision::Deny),
+                    cx,
+                );
             });
         });
         pump(&runtime);

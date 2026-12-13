@@ -1043,6 +1043,17 @@ impl PendingApproval {
     pub fn session(&self) -> Option<&SessionHandle> {
         self.session.as_ref()
     }
+
+    #[doc(hidden)]
+    pub fn for_snapshot(id: ApprovalId, request: ApprovalRequest) -> Self {
+        Self {
+            id,
+            project: None,
+            task: None,
+            session: None,
+            request,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

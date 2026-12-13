@@ -9,6 +9,7 @@ use tokio::sync::oneshot;
 use types::CancellationToken;
 use uuid::Uuid;
 
+use crate::adapters::run_admission::AgentManager;
 use crate::contracts::TaskDisplay;
 use crate::*;
 
@@ -1134,6 +1135,39 @@ impl AppHandle {
             Lookup::Connector => self.answer_connector_approval_sync(id, decision),
         }
     }
+
+    pub fn approve_all_sandboxed_for_session(&self, id: ApprovalId) -> Result<(), AppError> {
+        let session = {
+            let state = self.state();
+            let Some(record) = state.tasks.pending_approvals.get(&id) else {
+                return Err(AgentError::ApprovalInvalid.into());
+            };
+            match record.approval.request() {
+                ApprovalRequest::AgentCommand { approval } if !approval.unsandboxed => {
+                    record
+                        .approval
+                        .session()
+                        .cloned()
+                        .ok_or_else(|| app_error("app.invalid_approval_decision"))?
+                }
+                ApprovalRequest::ProcessLaunch { .. }
+                | ApprovalRequest::NonLoopbackHttp { .. }
+                | ApprovalRequest::BundleInstall { .. }
+                | ApprovalRequest::BundleRemoval { .. }
+                | ApprovalRequest::RuntimeProbe { .. }
+                | ApprovalRequest::AgentCommand { .. }
+                | ApprovalRequest::AgentPatch { .. }
+                | ApprovalRequest::SemanticGenerationGate { .. }
+                | ApprovalRequest::SemanticGenerationRequote { .. } => {
+                    return Err(app_error("app.invalid_approval_decision"));
+                }
+            }
+        };
+        let manager = AgentManager::for_handle(self)?;
+        self.answer_approval(id, ApprovalDecision::Approve)?;
+        manager.runtime().allow_sandboxed_commands(&session);
+        Ok(())
+    }
 }
 
 fn clear_execution_interactions(
@@ -1178,6 +1212,180 @@ fn clear_execution_interactions(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn allow_all_sandboxed_answers_the_approval_and_sets_the_session_policy() {
+        let temp = tempfile::tempdir().expect("temp");
+        let (_app, handle) = test_app(&temp).await;
+        let project = create_test_project(&handle, &temp, "allow-all").await;
+        handle
+            .open_project(ProjectLocation::new(project))
+            .await
+            .expect("open project");
+        let session = handle.create_agent_session().await.expect("session");
+        let (aid, arx) = handle.register_agent_approval(
+            None,
+            None,
+            None,
+            None,
+            Some(session.clone()),
+            ApprovalRequest::AgentCommand {
+                approval: CommandApproval::new("call-cmd", vec!["make".into()], "."),
+            },
+        );
+        handle
+            .approve_all_sandboxed_for_session(aid)
+            .expect("allow all");
+        assert_eq!(
+            arx.await.expect("arx").expect("decision"),
+            ApprovalDecision::Approve
+        );
+        assert!(handle.session_auto_approves_sandboxed(&session));
+        handle
+            .revoke_sandboxed_auto_approval(&session)
+            .expect("revoke");
+        assert!(!handle.session_auto_approves_sandboxed(&session));
+    }
+
+    #[tokio::test]
+    async fn allow_all_sandboxed_refuses_an_unsandboxed_command_without_answering_it() {
+        let temp = tempfile::tempdir().expect("temp");
+        let (_app, handle) = test_app(&temp).await;
+        let project = create_test_project(&handle, &temp, "allow-all-unsandboxed").await;
+        handle
+            .open_project(ProjectLocation::new(project))
+            .await
+            .expect("open project");
+        let session = handle.create_agent_session().await.expect("session");
+        let (aid, arx) = handle.register_agent_approval(
+            None,
+            None,
+            None,
+            None,
+            Some(session.clone()),
+            ApprovalRequest::AgentCommand {
+                approval: CommandApproval::new("call-cmd", vec!["make".into()], ".")
+                    .with_unsandboxed(true),
+            },
+        );
+        let error = handle
+            .approve_all_sandboxed_for_session(aid.clone())
+            .expect_err("an unsandboxed command cannot be approved for the session");
+        assert_eq!(error.code().as_str(), "app.invalid_approval_decision");
+        assert!(!handle.session_auto_approves_sandboxed(&session));
+        handle
+            .answer_approval(aid, ApprovalDecision::Deny)
+            .expect("the unsandboxed approval is still pending");
+        assert_eq!(
+            arx.await.expect("receiver").expect("decision"),
+            ApprovalDecision::Deny
+        );
+    }
+
+    #[tokio::test]
+    async fn allow_all_sandboxed_refuses_a_patch_approval() {
+        let temp = tempfile::tempdir().expect("temp");
+        let (_app, handle) = test_app(&temp).await;
+        let project = create_test_project(&handle, &temp, "allow-all-patch").await;
+        handle
+            .open_project(ProjectLocation::new(project))
+            .await
+            .expect("open project");
+        let session = handle.create_agent_session().await.expect("session");
+        let (aid, arx) = handle.register_agent_approval(
+            None,
+            None,
+            None,
+            None,
+            Some(session.clone()),
+            ApprovalRequest::AgentPatch {
+                approval: PatchApproval::new("call-patch", Vec::new()),
+            },
+        );
+        let error = handle
+            .approve_all_sandboxed_for_session(aid.clone())
+            .expect_err("a patch approval cannot be approved for the session");
+        assert_eq!(error.code().as_str(), "app.invalid_approval_decision");
+        assert!(!handle.session_auto_approves_sandboxed(&session));
+        handle
+            .answer_approval(aid, ApprovalDecision::Deny)
+            .expect("the patch approval is still pending");
+        assert_eq!(
+            arx.await.expect("receiver").expect("decision"),
+            ApprovalDecision::Deny
+        );
+    }
+
+    #[tokio::test]
+    async fn allow_all_sandboxed_does_not_set_the_policy_for_a_settled_approval() {
+        let temp = tempfile::tempdir().expect("temp");
+        let (_app, handle) = test_app(&temp).await;
+        let project = create_test_project(&handle, &temp, "allow-all-settled").await;
+        handle
+            .open_project(ProjectLocation::new(project))
+            .await
+            .expect("open project");
+        let session = handle.create_agent_session().await.expect("session");
+        let (aid, arx) = handle.register_agent_approval(
+            None,
+            None,
+            None,
+            None,
+            Some(session.clone()),
+            ApprovalRequest::AgentCommand {
+                approval: CommandApproval::new("call-cmd", vec!["make".into()], "."),
+            },
+        );
+        handle
+            .answer_approval(aid.clone(), ApprovalDecision::Deny)
+            .expect("deny");
+        assert_eq!(
+            arx.await.expect("receiver").expect("decision"),
+            ApprovalDecision::Deny
+        );
+        let error = handle
+            .approve_all_sandboxed_for_session(aid)
+            .expect_err("a settled approval cannot enable the session policy");
+        assert_eq!(error.code().as_str(), "agent.approval_invalid");
+        assert!(!handle.session_auto_approves_sandboxed(&session));
+    }
+
+    #[tokio::test]
+    async fn closing_a_session_clears_its_sandboxed_auto_approval() {
+        let temp = tempfile::tempdir().expect("temp");
+        let (_app, handle) = test_app(&temp).await;
+        let project = create_test_project(&handle, &temp, "allow-all-close").await;
+        handle
+            .open_project(ProjectLocation::new(project))
+            .await
+            .expect("open project");
+        let session = handle.create_agent_session().await.expect("session");
+        let (aid, arx) = handle.register_agent_approval(
+            None,
+            None,
+            None,
+            None,
+            Some(session.clone()),
+            ApprovalRequest::AgentCommand {
+                approval: CommandApproval::new("call-cmd", vec!["make".into()], "."),
+            },
+        );
+        handle
+            .approve_all_sandboxed_for_session(aid)
+            .expect("allow all");
+        assert_eq!(
+            arx.await.expect("receiver").expect("decision"),
+            ApprovalDecision::Approve
+        );
+        assert!(handle.session_auto_approves_sandboxed(&session));
+        let manager = AgentManager::for_handle(&handle).expect("manager");
+        manager
+            .runtime()
+            .close_session(&session)
+            .await
+            .expect("close session");
+        assert!(!handle.session_auto_approves_sandboxed(&session));
+    }
 
     async fn create_test_project(
         handle: &AppHandle,

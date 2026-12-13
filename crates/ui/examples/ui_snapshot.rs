@@ -404,11 +404,23 @@ enum FixtureState {
     SemanticGeneration,
     AssistantPanel,
     AssistantHistory,
+    AssistantThinkingTools,
+    AssistantApprovalQuestion,
     TemplatesPreview,
+    WorkspaceSplitView,
+    WorkspaceSearch,
+    WorkspaceLeftAssets,
+    DocumentSourceMode,
+    DocumentPreviewMode,
+    SkillsTab,
     CreativeStudioRoughCut,
     CreativeStudioLightbox,
     CreativeStudioMatrixShoot,
     CreativeStudioAudioFirst,
+    CreativeStudioContactSheet,
+    CreativeStudioStaleness,
+    CreativeStudioRecipes,
+    CreativeStudioScriptSync,
     PoseStudioInspector,
     PluginsInstalled,
     MediaAddProvider,
@@ -445,15 +457,33 @@ fn is_semantic_fixture(fixture: FixtureState) -> bool {
     )
 }
 
+fn is_reference_fixture(fixture: FixtureState) -> bool {
+    fixture == FixtureState::ReferenceDocument
+}
+
 fn workspace_fixture(fixture: FixtureState) -> Option<SnapshotFixture> {
     match fixture {
         FixtureState::AssistantPanel => Some(SnapshotFixture::AssistantPanel),
         FixtureState::AssistantHistory => Some(SnapshotFixture::AssistantHistory),
+        FixtureState::AssistantThinkingTools => Some(SnapshotFixture::AssistantThinkingTools),
+        FixtureState::AssistantApprovalQuestion => Some(SnapshotFixture::AssistantApprovalQuestion),
         FixtureState::TemplatesPreview => Some(SnapshotFixture::TemplatesPreview),
+        FixtureState::WorkspaceSplitView => Some(SnapshotFixture::WorkspaceSplitView),
+        FixtureState::WorkspaceSearch => Some(SnapshotFixture::WorkspaceSearch),
+        FixtureState::WorkspaceLeftAssets => Some(SnapshotFixture::WorkspaceLeftAssets),
+        FixtureState::DocumentSourceMode => Some(SnapshotFixture::DocumentSourceMode),
+        FixtureState::DocumentPreviewMode => Some(SnapshotFixture::DocumentPreviewMode),
+        FixtureState::SkillsTab => Some(SnapshotFixture::SkillsTab),
         FixtureState::CreativeStudioRoughCut => Some(SnapshotFixture::CreativeStudioRoughCut),
         FixtureState::CreativeStudioLightbox => Some(SnapshotFixture::CreativeStudioLightbox),
         FixtureState::CreativeStudioMatrixShoot => Some(SnapshotFixture::CreativeStudioMatrixShoot),
         FixtureState::CreativeStudioAudioFirst => Some(SnapshotFixture::CreativeStudioAudioFirst),
+        FixtureState::CreativeStudioContactSheet => {
+            Some(SnapshotFixture::CreativeStudioContactSheet)
+        }
+        FixtureState::CreativeStudioStaleness => Some(SnapshotFixture::CreativeStudioStaleness),
+        FixtureState::CreativeStudioRecipes => Some(SnapshotFixture::CreativeStudioRecipes),
+        FixtureState::CreativeStudioScriptSync => Some(SnapshotFixture::CreativeStudioScriptSync),
         FixtureState::PoseStudioInspector => Some(SnapshotFixture::PoseStudioInspector),
         FixtureState::Plain
         | FixtureState::DeveloperUnlocked
@@ -745,6 +775,62 @@ const SEMANTIC_ROUTE_SPECS: &[RouteSpec] = &[
     },
     RouteSpec {
         route: Route::Workspace,
+        slug: "assistant-thinking-tools",
+        aliases: &[],
+        fixture: FixtureState::AssistantThinkingTools,
+        window_height: Some(1150),
+    },
+    RouteSpec {
+        route: Route::Workspace,
+        slug: "assistant-approval-question",
+        aliases: &[],
+        fixture: FixtureState::AssistantApprovalQuestion,
+        window_height: None,
+    },
+    RouteSpec {
+        route: Route::Workspace,
+        slug: "workspace-split-view",
+        aliases: &[],
+        fixture: FixtureState::WorkspaceSplitView,
+        window_height: None,
+    },
+    RouteSpec {
+        route: Route::Workspace,
+        slug: "workspace-search",
+        aliases: &[],
+        fixture: FixtureState::WorkspaceSearch,
+        window_height: None,
+    },
+    RouteSpec {
+        route: Route::Workspace,
+        slug: "workspace-left-assets",
+        aliases: &[],
+        fixture: FixtureState::WorkspaceLeftAssets,
+        window_height: None,
+    },
+    RouteSpec {
+        route: Route::Workspace,
+        slug: "document-source-mode",
+        aliases: &[],
+        fixture: FixtureState::DocumentSourceMode,
+        window_height: None,
+    },
+    RouteSpec {
+        route: Route::Workspace,
+        slug: "document-preview-mode",
+        aliases: &[],
+        fixture: FixtureState::DocumentPreviewMode,
+        window_height: None,
+    },
+    RouteSpec {
+        route: Route::Workspace,
+        slug: "skills-tab",
+        aliases: &[],
+        fixture: FixtureState::SkillsTab,
+        window_height: None,
+    },
+    RouteSpec {
+        route: Route::Workspace,
         slug: "templates-tab-preview",
         aliases: &[],
         fixture: FixtureState::TemplatesPreview,
@@ -776,6 +862,34 @@ const SEMANTIC_ROUTE_SPECS: &[RouteSpec] = &[
         slug: "creative-studio-audio-first",
         aliases: &[],
         fixture: FixtureState::CreativeStudioAudioFirst,
+        window_height: None,
+    },
+    RouteSpec {
+        route: Route::Workspace,
+        slug: "creative-studio-contact-sheet",
+        aliases: &[],
+        fixture: FixtureState::CreativeStudioContactSheet,
+        window_height: None,
+    },
+    RouteSpec {
+        route: Route::Workspace,
+        slug: "creative-studio-staleness",
+        aliases: &[],
+        fixture: FixtureState::CreativeStudioStaleness,
+        window_height: None,
+    },
+    RouteSpec {
+        route: Route::Workspace,
+        slug: "creative-studio-recipes",
+        aliases: &[],
+        fixture: FixtureState::CreativeStudioRecipes,
+        window_height: None,
+    },
+    RouteSpec {
+        route: Route::Workspace,
+        slug: "creative-studio-script-sync",
+        aliases: &[],
+        fixture: FixtureState::CreativeStudioScriptSync,
         window_height: None,
     },
     RouteSpec {
@@ -1297,6 +1411,13 @@ async fn prepare_semantic_sample(handle: &AppHandle, directory: &Path) -> Result
         .write_project_file(
             &WorkspacePath::parse("nodes/shot01.xml")?,
             SEMANTIC_SAMPLE_GENERATION,
+            None,
+        )
+        .await?;
+    handle
+        .write_project_file(
+            &WorkspacePath::parse(REFERENCE_DOCUMENT_FILE)?,
+            REFERENCE_DOCUMENT_CONTENT,
             None,
         )
         .await?;
@@ -2035,7 +2156,7 @@ fn capture_route(
     spec: RouteSpec,
     cx: &mut HeadlessAppContext,
 ) -> Result<(), String> {
-    let reference = spec.fixture == FixtureState::ReferenceDocument;
+    let reference = is_reference_fixture(spec.fixture);
     let home_activity = spec.fixture == FixtureState::HomeActivity;
     let autosave = cx.update(|cx| environment.preferences.read(cx).autosave());
     if home_activity {
@@ -2279,11 +2400,23 @@ fn capture_route_inner(
                     | FixtureState::ReferenceDocument
                     | FixtureState::AssistantPanel
                     | FixtureState::AssistantHistory
+                    | FixtureState::AssistantThinkingTools
+                    | FixtureState::AssistantApprovalQuestion
                     | FixtureState::TemplatesPreview
+                    | FixtureState::WorkspaceSplitView
+                    | FixtureState::WorkspaceSearch
+                    | FixtureState::WorkspaceLeftAssets
+                    | FixtureState::DocumentSourceMode
+                    | FixtureState::DocumentPreviewMode
+                    | FixtureState::SkillsTab
                     | FixtureState::CreativeStudioRoughCut
                     | FixtureState::CreativeStudioLightbox
                     | FixtureState::CreativeStudioMatrixShoot
                     | FixtureState::CreativeStudioAudioFirst
+                    | FixtureState::CreativeStudioContactSheet
+                    | FixtureState::CreativeStudioStaleness
+                    | FixtureState::CreativeStudioRecipes
+                    | FixtureState::CreativeStudioScriptSync
                     | FixtureState::PoseStudioInspector
                     | FixtureState::MediaAddProvider => {}
                 }
@@ -2717,7 +2850,7 @@ fn captures_in_panel_window(overlay: SnapshotOverlay) -> bool {
 }
 
 fn is_deferred_route(spec: RouteSpec) -> bool {
-    spec.fixture == FixtureState::ReferenceDocument
+    is_reference_fixture(spec.fixture)
 }
 
 fn open_snapshot_window(

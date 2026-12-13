@@ -40,12 +40,15 @@ Thinking and tool-use rows form one compact list in the transcript and update wh
 | `Write file` | The target path and the file content |
 | Other tools | Arguments and result in separate labeled sections, with string values shown as readable text |
 
-A batched skill read shows `Read skills` with up to three names and a `+N` count for the rest; a single skill with a relative reference shows `Read skill reference` and the reference path. Skill rows never show the skill body. A failed tool shows the failure reason first, followed by its details. Long command, patch, and JSON results render the first part only and offer `Show more`.
+A batched skill read shows `Read skills` with up to three names and a `+N` count for the rest; a single skill with a relative reference shows `Read skill reference` and the reference path. Skill rows never show the skill body. A failed tool shows the failure reason once, followed by its details. Long command, patch, and JSON results render the first part only and offer `Show more`.
 
+In addition to thinking and tool rows, multi-step turns render inline **Plan checklists** (tracking completed, in-progress, and pending steps) and **Sub-agent** delegation cards directly inside the transcript stream:
+
+![Assistant Transcript with Expanded Chain of Thought, Tool Calls, Command Output, Plan Checklist, and Sub-Agent](../assets/screenshots/en/assistant-thinking-tools.png)
 
 ### Composer: `@` Mentions, `/` Skills, Context Chips, and Attachments
 
-The composer (`Continue… @ to mention nodes or files, / for skills`) supports rich structured context:
+The composer (`Continue… @ to mention nodes or files, / for skills`) supports rich structured context and grows with your message up to eight lines; longer text scrolls inside the input and a vertical scrollbar appears.
 
 - **`@` mentions (`Insert mention`)**: Reference `Project references` (entities, variants, documents, generation nodes) or `Browse context` across `Templates`, `Canvases` (`Current canvas`, `Other canvases`), and `Assets` (`Global assets`). Selected mentions appear as removable chips (`Remove <label>`). Pressing `↑`/`↓` moves the highlight immediately, and built-in template names and descriptions follow the app language.
 - **`/` skills**: Type `/` to invoke any built-in or project skill directly in the turn.
@@ -55,9 +58,11 @@ The composer (`Continue… @ to mention nodes or files, / for skills`) supports 
 ### Message Queue, Branching, Editing, and Compaction
 
 - **Message queue (`Steer` vs `Queue` / Follow-up)**: While the Assistant is actively running, you can submit another message as `Steer` (immediately redirects the in-flight turn) or `Queue` (queues a follow-up turn to run automatically once the current turn completes).
-- **Conversation controls**: Use the header `New chat` button (`Cmd/Ctrl+Shift+N`), the `New chat` button at the top of the history view, or the ⋯ menu to start an empty conversation with the composer focused; a previous reply keeps running in the background. Open `Conversation history` from the header to browse every conversation in the project, newest first, grouped by `Today`, `Yesterday`, `Last 7 days` and `Older`. Use `Search conversations` to filter by title; each row shows its relative time, message count and any `Running`, `Readonly` or `Current` state. Open a conversation, `Fork` it into a new copy, or `Delete` it after confirmation; running conversations cannot be forked or deleted. Use the back arrow or Escape to return to the chat. You can also copy messages (`Copy`), resend or delete messages, or click `Branch conversation` to fork the conversation from the current point and explore an alternate creative direction.
+- **Conversation controls**: Use the header `New chat` button (`Cmd/Ctrl+Shift+N`), the `New chat` button at the top of the history view, or the ⋯ menu to start an empty conversation with the composer focused; a previous reply keeps running in the background. Open `Conversation history` from the header to browse every conversation in the project, newest first, grouped by `Today`, `Yesterday`, `Last 7 days` and `Older`. Use `Search conversations` to filter by title; each row shows its conversation title on the first line (hover for the full title) and its relative time, message count and any `Running`, `Readonly` or `Current` state on the second line. Open a conversation, `Rename` it from the ⋯ menu or press `F2` on the highlighted row to edit its title in place, `Fork` it into a new copy, or `Delete` it after confirmation; `Enter` or leaving the field saves a rename, while `Escape` cancels it; running or read-only conversations cannot be forked or renamed, and running conversations cannot be deleted. Use the back arrow or Escape to return to the chat. You can also copy messages (`Copy`), resend or delete messages, or click `Branch conversation` to fork the conversation from the current point and explore an alternate creative direction.
 - **Fork from here**: Hover any message and click `Fork from here`. Forking an assistant reply starts a new session that keeps every turn up to and including that reply. Forking your own message starts a new session before that message and puts the original text back in the composer for editing and resending. The action is disabled while a reply is still streaming. The new session becomes the current conversation.
 - **Session compaction (`Compact context`)**: Summarizes older turns into a compact checkpoint when approaching the model's context limit while preserving essential project decisions.
+
+![Assistant Conversation History Drawer](../assets/screenshots/en/assistant-history.png)
 
 ## Plan Mode and Goal Mode
 
@@ -74,13 +79,17 @@ Sensitive or cost-bearing actions pause execution and present an inline **Approv
 | Approval Category | Prompt / Safeguard |
 | :--- | :--- |
 | MCP & external runtimes | `Allow launching the configured MCP process?`, `Allow a non-loopback HTTP connection?`, `Install this MCP bundle?`, `Remove this MCP bundle?`, `Probe the configured runtime?` |
-| Shell commands | `Run the requested command?` — shows the `Working directory` and `Reason`. On macOS, commands run inside the **macOS Seatbelt** sandbox by default; any unsandboxed command is explicitly flagged `Runs without sandbox`. |
-| File patches | `Approval needed · Modify N files` / `Apply the requested patch?` — previews affected files before applying. |
+| Shell commands | `Run command` — shows the command in a monospace block with its working directory and, when the Assistant supplies one, its reason. On macOS, commands run inside the **macOS Seatbelt** sandbox by default; a command that asks to leave the sandbox carries the `Runs outside sandbox` badge. |
+| File patches | `Edit files` — lists the affected files with their added and removed line counts before the patch is applied. |
 | Generation cost | `Approve this generation cost?` — confirms estimated media spend before dispatching paid provider calls. |
 
-Every approval card offers `Approve`, `Reject`, or `Abort`. After you answer a card, its buttons are disabled and the card reads `This request is no longer active.` until the request settles and the card is removed from the chat; a request whose run ends or whose project changes is removed as well, and a repeated or late answer raises no error. Use `Node tool permissions…` in the Assistant menu to review tool permissions.
+Every approval card offers `Approve`, `Reject`, or `Abort`; `Abort` is the smaller action at the left of the action row and stops the whole run. Sandboxed command cards also offer `Allow all this session`: it approves the current command and automatically approves later sandboxed commands in the same conversation without showing a card. Its scope is sandboxed commands only — commands marked `Runs outside sandbox`, file patches, and connector approvals still ask, read-only commands in Plan Mode count as sandboxed, and scheduled automations keep their existing behavior. The permission lives in memory for the current conversation only: it clears when Openflow restarts or the conversation closes, can be revoked at any time with `Revoke` in the notice above the composer, and is never written to the session file. Auto-approved commands still appear in the transcript as ordinary command calls.
+
+When you answer a card, it disappears from the conversation immediately. A card shows `This request is no longer active.` only when the request really expired before it could be answered, for example because its run ended or the project changed; a repeated or late answer raises no error. If the answer fails for another reason, the card comes back and the error appears above the composer. Use `Node tool permissions…` in the Assistant menu to review tool permissions.
 
 When the Assistant needs a creative decision or clarification, it displays **The Assistant needs your input** with structured options or free-text fields and `Submit answer` / `Skip` actions.
+
+![Assistant Patch Approval, Command Approval, and Interactive Question Cards](../assets/screenshots/en/assistant-approval-question.png)
 
 ## Subagents and Teams (`storyboardTeam`)
 
@@ -97,6 +106,8 @@ Openflow ships with the built-in **`storyboardTeam` (`Storyboard Team`)** multi-
 ## Skills Tab
 
 Open the `Skills` tab in the Workspace left panel to inspect the skills available to the Assistant:
+
+![Workspace Left Panel Skills Tab](../assets/screenshots/en/skills-tab.png)
 
 | Skill Display Name | Skill ID | Purpose |
 | :--- | :--- | :--- |

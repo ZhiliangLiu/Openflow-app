@@ -99,10 +99,10 @@ use crate::wgpu_canvas::CardInstance;
 use crate::wgpu_canvas::CircleInstance;
 use crate::wgpu_canvas::EdgeInstance;
 use crate::wgpu_canvas::MAX_OFFSCREEN_DIMENSION;
+use crate::wgpu_canvas::SoftwareCanvasRenderer;
 use crate::wgpu_canvas::WgpuCanvasFrameInput;
 use crate::wgpu_canvas::WgpuCanvasRenderer;
 use crate::wgpu_canvas::hsla_to_rgba_array;
-use crate::wgpu_canvas::render_software_canvas;
 use crate::wgpu_canvas::resolve_env_backend_override;
 use crate::wgpu_canvas::select_canvas_backend;
 
@@ -451,6 +451,12 @@ struct CanvasState {
     backend_initialized: bool,
     backend_kind: CanvasBackendKind,
     wgpu_renderer: Option<WgpuCanvasRenderer>,
+    software_renderer: SoftwareCanvasRenderer,
+    retained_scene_key: Option<u64>,
+    cached_appearance_key: Option<(u64, bool, u64, u64)>,
+    retained_edges: Vec<EdgeInstance>,
+    retained_cards: Vec<CardInstance>,
+    retained_circles: Vec<CircleInstance>,
     cached_wgpu_image: Option<(u64, Arc<RenderImage>)>,
 }
 
@@ -475,6 +481,12 @@ impl Default for CanvasState {
             backend_initialized: false,
             backend_kind: CanvasBackendKind::SoftwareRaster,
             wgpu_renderer: None,
+            software_renderer: SoftwareCanvasRenderer::default(),
+            retained_scene_key: None,
+            cached_appearance_key: None,
+            retained_edges: Vec::new(),
+            retained_cards: Vec::new(),
+            retained_circles: Vec::new(),
             cached_wgpu_image: None,
         }
     }
@@ -965,6 +977,35 @@ impl GraphCanvas {
         let pointer = window.mouse_position();
         let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
 
+        let gpu_specs = window.gpu_specs();
+        let software_mode = gpu_specs
+            .as_ref()
+            .is_some_and(|specs| specs.is_software_emulated);
+        if !state.backend_initialized {
+            state.backend_initialized = true;
+            let env_override = resolve_env_backend_override();
+            let chosen = select_canvas_backend(gpu_specs.as_ref(), env_override.as_deref());
+            if chosen == CanvasBackendKind::WgpuHardware {
+                let preferred_device = gpu_specs.as_ref().map(|specs| specs.device_name.as_str());
+                state.wgpu_renderer = WgpuCanvasRenderer::try_new_hardware(preferred_device);
+                state.backend_kind = if state.wgpu_renderer.is_some() {
+                    CanvasBackendKind::WgpuHardware
+                } else {
+                    CanvasBackendKind::SoftwareRaster
+                };
+            } else {
+                state.backend_kind = chosen;
+            }
+            debug!(
+                backend = ?state.backend_kind,
+                adapter = state
+                    .wgpu_renderer
+                    .as_ref()
+                    .map_or("none", |renderer| renderer.adapter_name.as_str()),
+                "canvas backend initialized"
+            );
+        }
+        let uses_offscreen_canvas = state.backend_kind != CanvasBackendKind::GpuiBatched;
         let far_zoom_color = self
             .far_zoom_blocks
             .as_ref()
@@ -977,10 +1018,13 @@ impl GraphCanvas {
         let mut measures = 0u32;
         let mut rtree_queries = 0u32;
         let mut rtree_us = 0u64;
+        let need_visible_report =
+            self.on_visible_nodes.is_some() && viewport.zoom >= FULL_DETAIL_MIN_ZOOM;
         let (
             node_data,
             painted_edges,
             visible_nodes,
+            visible_edges_count,
             actual_ids,
             overscan_ids,
             total_nodes,
@@ -994,35 +1038,47 @@ impl GraphCanvas {
             let mut node_ids = data.nodes_in(overscan);
             rtree_us = rtree_us.saturating_add(node_query_timer.elapsed_us());
             rtree_queries = rtree_queries.saturating_add(1);
-            let mut actual_set: HashSet<NodeId> = HashSet::with_capacity(node_ids.len());
-            let mut actual_ids = Vec::with_capacity(node_ids.len());
-            for id in &node_ids {
-                if data
-                    .node_rect(id)
-                    .is_some_and(|rect| rect.intersects(&visible))
+            let (visible_node_count, actual_ids, overscan_ids) = if need_visible_report {
+                let mut actual_set: HashSet<NodeId> = HashSet::with_capacity(node_ids.len());
+                let mut actual_ids = Vec::with_capacity(node_ids.len());
+                for id in &node_ids {
+                    if data
+                        .node_rect(id)
+                        .is_some_and(|rect| rect.intersects(&visible))
+                        && actual_set.insert(id.clone())
+                    {
+                        actual_ids.push(id.clone());
+                    }
+                }
+                let visible_node_count = actual_ids.len();
+                for id in preview.moved.keys() {
+                    if actual_set.insert(id.clone()) {
+                        actual_ids.push(id.clone());
+                    }
+                }
+                if let Some((id, _)) = &preview.resized
                     && actual_set.insert(id.clone())
                 {
                     actual_ids.push(id.clone());
                 }
-            }
-            let visible_node_count = actual_ids.len();
-            for id in preview.moved.keys() {
-                if actual_set.insert(id.clone()) {
-                    actual_ids.push(id.clone());
-                }
-            }
-            if let Some((id, _)) = &preview.resized
-                && actual_set.insert(id.clone())
-            {
-                actual_ids.push(id.clone());
-            }
-            data.draw_order(&mut actual_ids, &self.selection);
-            let mut overscan_ids = node_ids
-                .iter()
-                .filter(|id| !actual_set.contains(*id))
-                .cloned()
-                .collect::<Vec<_>>();
-            data.draw_order(&mut overscan_ids, &self.selection);
+                data.draw_order(&mut actual_ids, &self.selection);
+                let mut overscan_ids = node_ids
+                    .iter()
+                    .filter(|id| !actual_set.contains(*id))
+                    .cloned()
+                    .collect::<Vec<_>>();
+                data.draw_order(&mut overscan_ids, &self.selection);
+                (visible_node_count, actual_ids, overscan_ids)
+            } else {
+                let visible_node_count = node_ids
+                    .iter()
+                    .filter(|id| {
+                        data.node_rect(id)
+                            .is_some_and(|rect| rect.intersects(&visible))
+                    })
+                    .count();
+                (visible_node_count, Vec::new(), Vec::new())
+            };
             if let Some(color_of) = far_zoom_color {
                 let (per_node, mut batched) = partition_visible_nodes(
                     node_ids,
@@ -1031,86 +1087,139 @@ impl GraphCanvas {
                     hovered_node.as_ref(),
                 );
                 node_ids = per_node;
-                data.draw_order(&mut batched, &self.selection);
-                let collect_ports = viewport.zoom >= render::FAR_ZOOM_PORT_THRESHOLD;
-                batched_frames = render::group_frames_by_color(batched.iter().filter_map(|id| {
-                    let node = data.node(id)?;
-                    let frame = node_bounds(bounds.origin, viewport, node.position, node.size);
-                    if collect_ports {
-                        batched_ports.extend(node.ports.iter().map(|port| PortPaint {
-                            position: port_screen(
-                                node.position,
-                                node.size,
-                                port,
-                                bounds.origin,
-                                viewport,
-                            ),
-                            port: PortRef {
-                                node: node.id.clone(),
-                                port: port.id.clone(),
-                            },
-                            category: port.category(),
-                            emphasis: PortEmphasis::Idle,
+                if !uses_offscreen_canvas {
+                    data.draw_order(&mut batched, &self.selection);
+                    let collect_ports = viewport.zoom >= render::FAR_ZOOM_PORT_THRESHOLD;
+                    batched_frames =
+                        render::group_frames_by_color(batched.iter().filter_map(|id| {
+                            let node = data.node(id)?;
+                            let frame =
+                                node_bounds(bounds.origin, viewport, node.position, node.size);
+                            if collect_ports {
+                                batched_ports.extend(node.ports.iter().map(|port| PortPaint {
+                                    position: port_screen(
+                                        node.position,
+                                        node.size,
+                                        port,
+                                        bounds.origin,
+                                        viewport,
+                                    ),
+                                    port: PortRef {
+                                        node: node.id.clone(),
+                                        port: port.id.clone(),
+                                    },
+                                    category: port.category(),
+                                    emphasis: PortEmphasis::Idle,
+                                }));
+                            }
+                            Some((color_of(id, cx), frame))
                         }));
-                    }
-                    Some((color_of(id, cx), frame))
-                }));
+                }
             }
             data.draw_order(&mut node_ids, &self.selection);
             let nodes: Vec<GraphNode> = node_ids
                 .iter()
                 .filter_map(|id| data.node(id).cloned())
                 .collect();
-            let mut edge_query_timer = PhaseTimer::start(measure_layout);
-            let mut edge_ids = data.edges_in(visible);
-            rtree_us = rtree_us.saturating_add(edge_query_timer.elapsed_us());
-            rtree_queries = rtree_queries.saturating_add(1);
-            for id in preview.moved.keys() {
-                for edge_id in data.edges_of_node(id) {
-                    if !edge_ids.contains(edge_id) {
-                        edge_ids.push(edge_id.clone());
-                    }
-                }
-            }
-            if let Some((id, _)) = &preview.resized {
-                for edge_id in data.edges_of_node(id) {
-                    if !edge_ids.contains(edge_id) {
-                        edge_ids.push(edge_id.clone());
-                    }
-                }
-            }
             let running = self.edge_presentation.running_edges();
-            let edges: Vec<PaintedEdge> = edge_ids
-                .iter()
-                .filter_map(|id| {
-                    let edge = data.edge(id)?;
-                    let active = self.selection.contains_edge(&edge.id)
-                        || self.selection.contains_node(&edge.from.node)
-                        || self.selection.contains_node(&edge.to.node)
-                        || preview.moved.contains_key(&edge.from.node)
-                        || preview.moved.contains_key(&edge.to.node)
-                        || running.contains(&edge.id)
-                        || matches!(&preview.resized, Some((id, _)) if id == &edge.from.node || id == &edge.to.node)
-                        || self.edge_presentation.highlighted_edges().contains(&edge.id)
-                        || hovered_edge.as_ref() == Some(&edge.id);
-                    if !self.edge_presentation.visible() && !active {
-                        return None;
-                    }
-                    let geometry = preview_edge_geometry(data, edge, &preview)
-                        .or_else(|| data.edge_geometry(id))?;
-                    Some(PaintedEdge {
-                        id: id.clone(),
-                        geometry,
-                        active,
-                        running: running.contains(id),
-                        progress: None,
+            let (edges, visible_edges_count): (Vec<PaintedEdge>, usize) = if uses_offscreen_canvas {
+                let edges: Vec<PaintedEdge> = running
+                    .iter()
+                    .filter_map(|id| {
+                        let edge = data.edge(id)?;
+                        let geometry = preview_edge_geometry(data, edge, &preview)
+                            .or_else(|| data.edge_geometry(id))?;
+                        if !geometry.bounds.intersects(&visible) {
+                            return None;
+                        }
+                        Some(PaintedEdge {
+                            id: id.clone(),
+                            geometry,
+                            active: true,
+                            running: true,
+                            progress: None,
+                        })
                     })
-                })
-                .collect();
+                    .collect();
+                let count = if tracing::enabled!(tracing::Level::TRACE) {
+                    data.edges_in(visible)
+                        .iter()
+                        .filter(|id| {
+                            let Some(edge) = data.edge(id) else {
+                                return false;
+                            };
+                            if self.edge_presentation.visible() {
+                                return true;
+                            }
+                            self.selection.contains_edge(&edge.id)
+                                || self.selection.contains_node(&edge.from.node)
+                                || self.selection.contains_node(&edge.to.node)
+                                || preview.moved.contains_key(&edge.from.node)
+                                || preview.moved.contains_key(&edge.to.node)
+                                || running.contains(&edge.id)
+                                || matches!(&preview.resized, Some((rid, _)) if rid == &edge.from.node || rid == &edge.to.node)
+                                || self.edge_presentation.highlighted_edges().contains(&edge.id)
+                                || hovered_edge.as_ref() == Some(&edge.id)
+                        })
+                        .count()
+                } else {
+                    edges.len()
+                };
+                (edges, count)
+            } else {
+                let mut edge_query_timer = PhaseTimer::start(measure_layout);
+                let mut edge_ids = data.edges_in(visible);
+                rtree_us = rtree_us.saturating_add(edge_query_timer.elapsed_us());
+                rtree_queries = rtree_queries.saturating_add(1);
+                for id in preview.moved.keys() {
+                    for edge_id in data.edges_of_node(id) {
+                        if !edge_ids.contains(edge_id) {
+                            edge_ids.push(edge_id.clone());
+                        }
+                    }
+                }
+                if let Some((id, _)) = &preview.resized {
+                    for edge_id in data.edges_of_node(id) {
+                        if !edge_ids.contains(edge_id) {
+                            edge_ids.push(edge_id.clone());
+                        }
+                    }
+                }
+                let edges: Vec<PaintedEdge> = edge_ids
+                    .iter()
+                    .filter_map(|id| {
+                        let edge = data.edge(id)?;
+                        let active = self.selection.contains_edge(&edge.id)
+                            || self.selection.contains_node(&edge.from.node)
+                            || self.selection.contains_node(&edge.to.node)
+                            || preview.moved.contains_key(&edge.from.node)
+                            || preview.moved.contains_key(&edge.to.node)
+                            || running.contains(&edge.id)
+                            || matches!(&preview.resized, Some((id, _)) if id == &edge.from.node || id == &edge.to.node)
+                            || self.edge_presentation.highlighted_edges().contains(&edge.id)
+                            || hovered_edge.as_ref() == Some(&edge.id);
+                        if !self.edge_presentation.visible() && !active {
+                            return None;
+                        }
+                        let geometry = preview_edge_geometry(data, edge, &preview)
+                            .or_else(|| data.edge_geometry(id))?;
+                        Some(PaintedEdge {
+                            id: id.clone(),
+                            geometry,
+                            active,
+                            running: running.contains(id),
+                            progress: None,
+                        })
+                    })
+                    .collect();
+                let count = edges.len();
+                (edges, count)
+            };
             (
                 nodes,
                 edges,
                 visible_node_count,
+                visible_edges_count,
                 actual_ids,
                 overscan_ids,
                 total_nodes,
@@ -1197,6 +1306,7 @@ impl GraphCanvas {
         let detail_level = self.detail_level.clone();
         let node_renderer = self.node_renderer.clone();
         let show_blocks = far_zoom_color.is_some();
+        let mut port_hovered_node: Option<NodeId> = None;
         let mut painted_nodes = Vec::with_capacity(node_data.len());
         for node in &node_data {
             let (position, size) = preview_geometry(node, &preview);
@@ -1211,6 +1321,11 @@ impl GraphCanvas {
                 frame.origin.x + px(padding * viewport.zoom),
                 frame.origin.y + px(padding * viewport.zoom),
             );
+            let is_port_hovered =
+                port_hovered(node, (position, size), pointer, bounds.origin, viewport);
+            if is_port_hovered {
+                port_hovered_node = Some(node.id.clone());
+            }
             let ports = port_paints(
                 node,
                 (position, size),
@@ -1218,7 +1333,7 @@ impl GraphCanvas {
                 viewport,
                 connecting.as_ref(),
                 source_direction,
-                hovered || port_hovered(node, (position, size), pointer, bounds.origin, viewport),
+                hovered || is_port_hovered,
             );
             let category = node_category
                 .as_ref()
@@ -1246,10 +1361,10 @@ impl GraphCanvas {
                 let available = match layout_size {
                     Some(size) => PixelSize::new(
                         AvailableSpace::Definite(px(
-                            (size.width - padding * 2.0).max(0.0) * viewport.zoom
+                            (size.width - padding * 2.0).max(0.0) * effective_zoom
                         )),
                         AvailableSpace::Definite(px(
-                            (size.height - padding * 2.0).max(0.0) * viewport.zoom
+                            (size.height - padding * 2.0).max(0.0) * effective_zoom
                         )),
                     ),
                     None => PixelSize::new(AvailableSpace::MinContent, AvailableSpace::MinContent),
@@ -1263,8 +1378,8 @@ impl GraphCanvas {
                     element.prepaint_at(content_origin, window, cx)
                 });
                 let measured = Size::new(
-                    f32::from(content_size.width) / viewport.zoom + padding * 2.0,
-                    f32::from(content_size.height) / viewport.zoom + padding * 2.0,
+                    f32::from(content_size.width) / effective_zoom + padding * 2.0,
+                    f32::from(content_size.height) / effective_zoom + padding * 2.0,
                 );
                 let resolved_size = size.unwrap_or_default();
                 let size_differs = (measured.width - resolved_size.width).abs() > PADDING_TOLERANCE
@@ -1356,7 +1471,7 @@ impl GraphCanvas {
         }
         trace!(
             visible_nodes = visible_nodes,
-            visible_edges = painted_edges.len(),
+            visible_edges = visible_edges_count,
             zoom = viewport.zoom,
             "node graph frame"
         );
@@ -1378,52 +1493,47 @@ impl GraphCanvas {
         let (hit_tests, hit_us) = state.interaction.borrow_mut().take_hit_stats();
         let gesture = state.interaction.borrow().perf_gesture();
         let prepaint_us = prepaint_timer.elapsed_us();
-        let visible_edges = painted_edges.len();
-        let gpu_specs = window.gpu_specs();
-        let software_mode = gpu_specs
-            .as_ref()
-            .is_some_and(|specs| specs.is_software_emulated);
-        if !state.backend_initialized {
-            state.backend_initialized = true;
-            let env_override = resolve_env_backend_override();
-            let chosen = select_canvas_backend(gpu_specs.as_ref(), env_override.as_deref());
-            if chosen == CanvasBackendKind::WgpuHardware {
-                state.wgpu_renderer = WgpuCanvasRenderer::try_new_hardware();
-                state.backend_kind = if state.wgpu_renderer.is_some() {
-                    CanvasBackendKind::WgpuHardware
-                } else {
-                    CanvasBackendKind::SoftwareRaster
-                };
-            } else {
-                state.backend_kind = chosen;
-            }
-        }
+        let visible_edges = visible_edges_count;
         let needs_hidpi_settle = state.backend_kind == CanvasBackendKind::WgpuHardware
             && !gesture_active
             && viewport_moving
             && window.scale_factor() > 1.0;
-        let (wgpu_image, dropped_wgpu_image, render_stats) = render_wgpu_canvas_layer(
-            state,
-            bounds,
-            viewport,
-            grid_config,
-            &theme,
-            self.edge_presentation.visible(),
-            inactive_edge_color,
-            active_edge_color,
-            run_glow_color,
-            run_dot_color,
-            &painted_edges,
-            &batched_frames,
-            &batched_ports,
-            &painted_nodes,
-            if gesture_active || viewport_moving {
-                1.0
-            } else {
-                window.scale_factor()
-            },
-            measure_layout,
-        );
+        let graph_identity = self.graph.entity_id().as_non_zero_u64().get();
+        let (wgpu_image, dropped_wgpu_image, render_stats) = {
+            let data = self.graph.read(cx);
+            render_wgpu_canvas_layer(
+                state,
+                data,
+                graph_identity,
+                &self.selection,
+                &preview,
+                hovered_node.as_ref(),
+                hovered_edge.as_ref(),
+                port_hovered_node.as_ref(),
+                connecting.as_ref(),
+                source_direction,
+                far_zoom_color,
+                node_category.as_ref(),
+                &self.edge_presentation,
+                &painted_edges,
+                bounds,
+                viewport,
+                grid_config,
+                &theme,
+                inactive_edge_color,
+                active_edge_color,
+                run_glow_color,
+                run_dot_color,
+                gesture_active || viewport_moving,
+                if gesture_active || viewport_moving {
+                    1.0
+                } else {
+                    window.scale_factor()
+                },
+                measure_layout,
+                cx,
+            )
+        };
 
         CanvasFrame {
             bounds,
@@ -1699,21 +1809,31 @@ struct RenderStats {
 )]
 fn render_wgpu_canvas_layer(
     state: &mut CanvasState,
+    data: &GraphData,
+    graph_identity: u64,
+    selection: &Selection,
+    preview: &Preview,
+    hovered_node: Option<&NodeId>,
+    hovered_edge: Option<&EdgeId>,
+    port_hovered_node: Option<&NodeId>,
+    connecting: Option<&crate::interaction::ConnectionPreview>,
+    source_direction: Option<PortDirection>,
+    far_zoom_color: Option<&NodeColorResolver>,
+    node_category: Option<&NodeCategoryResolver>,
+    edge_presentation: &EdgePresentation,
+    painted_edges: &[PaintedEdge],
     bounds: Bounds<Pixels>,
     viewport: Viewport,
     grid: crate::contracts::GridStyle,
     theme: &AppTheme,
-    edge_visible: bool,
     inactive_edge_color: Hsla,
     active_edge_color: Hsla,
     run_glow_color: Hsla,
     run_dot_color: Hsla,
-    edges: &[PaintedEdge],
-    batched_frames: &render::FrameBatches,
-    batched_ports: &[PortPaint],
-    nodes: &[PaintedNode],
+    interactive_motion: bool,
     render_scale: f32,
     measure: bool,
+    cx: &App,
 ) -> (
     Option<Arc<RenderImage>>,
     Option<Arc<RenderImage>>,
@@ -1745,120 +1865,68 @@ fn render_wgpu_canvas_layer(
     let pixel_width = (logical_width * scale).round().clamp(1.0, max_dim) as u32;
     let pixel_height = (logical_height * scale).round().clamp(1.0, max_dim) as u32;
 
-    let hash_hsla = |color: Hsla, hasher: &mut DefaultHasher| {
-        color.h.to_bits().hash(hasher);
-        color.s.to_bits().hash(hasher);
-        color.l.to_bits().hash(hasher);
-        color.a.to_bits().hash(hasher);
+    let edge_visible = edge_presentation.visible();
+    let far_zoom_active = far_zoom_color.is_some();
+    let generation = data.version();
+    let appearance_hash = match state.cached_appearance_key {
+        Some((cached_identity, cached_far, cached_gen, cached_hash))
+            if interactive_motion
+                && cached_identity == graph_identity
+                && cached_far == far_zoom_active
+                && cached_gen == generation =>
+        {
+            cached_hash
+        }
+        _ => {
+            let computed = compute_node_appearance_hash(data, far_zoom_color, node_category, cx);
+            state.cached_appearance_key =
+                Some((graph_identity, far_zoom_active, generation, computed));
+            computed
+        }
     };
-    let hash_port = |port: &PortPaint, hasher: &mut DefaultHasher| {
-        f32::from(port.position.x).to_bits().hash(hasher);
-        f32::from(port.position.y).to_bits().hash(hasher);
-        hash_hsla(render::port_color(port, theme), hasher);
-        port.emphasis.hash(hasher);
-    };
+    let scene_key = compute_retained_scene_key(
+        graph_identity,
+        generation,
+        appearance_hash,
+        far_zoom_active,
+        edge_visible,
+        selection,
+        preview,
+        hovered_node,
+        hovered_edge,
+        port_hovered_node,
+        connecting,
+        source_direction,
+        edge_presentation,
+        painted_edges,
+        theme,
+        inactive_edge_color,
+        active_edge_color,
+        run_glow_color,
+        run_dot_color,
+    );
 
-    let mut hasher = DefaultHasher::new();
-    pixel_width.hash(&mut hasher);
-    pixel_height.hash(&mut hasher);
-    scale.to_bits().hash(&mut hasher);
-    f32::from(bounds.origin.x).to_bits().hash(&mut hasher);
-    f32::from(bounds.origin.y).to_bits().hash(&mut hasher);
-    viewport.offset.x.to_bits().hash(&mut hasher);
-    viewport.offset.y.to_bits().hash(&mut hasher);
-    viewport.zoom.to_bits().hash(&mut hasher);
-    (grid == crate::contracts::GridStyle::Hidden).hash(&mut hasher);
-    hash_hsla(theme.colors.surface.canvas, &mut hasher);
-    hash_hsla(theme.colors.surface.node, &mut hasher);
-    hash_hsla(theme.colors.canvas.grid, &mut hasher);
-    hash_hsla(theme.colors.border.default, &mut hasher);
-    hash_hsla(theme.border_strong(), &mut hasher);
-    hash_hsla(theme.colors.accent.default, &mut hasher);
-    hash_hsla(theme.colors.canvas.port, &mut hasher);
-    hash_hsla(theme.colors.canvas.edge, &mut hasher);
-    hash_hsla(inactive_edge_color, &mut hasher);
-    hash_hsla(active_edge_color, &mut hasher);
-    hash_hsla(run_glow_color, &mut hasher);
-    hash_hsla(run_dot_color, &mut hasher);
-    f32::from(theme.style.canvas.edge_width)
-        .to_bits()
-        .hash(&mut hasher);
-    f32::from(theme.style.canvas.edge_active_width)
-        .to_bits()
-        .hash(&mut hasher);
-    f32::from(theme.style.canvas.grid_size)
-        .to_bits()
-        .hash(&mut hasher);
+    let logical_grid_spacing =
+        render::grid_spacing(f32::from(theme.style.canvas.grid_size), viewport.zoom);
+    let mut frame_hasher = DefaultHasher::new();
+    scene_key.hash(&mut frame_hasher);
+    pixel_width.hash(&mut frame_hasher);
+    pixel_height.hash(&mut frame_hasher);
+    scale.to_bits().hash(&mut frame_hasher);
+    viewport.offset.x.to_bits().hash(&mut frame_hasher);
+    viewport.offset.y.to_bits().hash(&mut frame_hasher);
+    viewport.zoom.to_bits().hash(&mut frame_hasher);
+    (grid == crate::contracts::GridStyle::Hidden).hash(&mut frame_hasher);
+    hash_hsla(theme.colors.surface.canvas, &mut frame_hasher);
+    hash_hsla(theme.colors.canvas.grid, &mut frame_hasher);
+    logical_grid_spacing.to_bits().hash(&mut frame_hasher);
     f32::from(theme.style.canvas.grid_dot)
         .to_bits()
-        .hash(&mut hasher);
-    f32::from(theme.style.radius.md).to_bits().hash(&mut hasher);
-    f32::from(theme.style.border.width)
-        .to_bits()
-        .hash(&mut hasher);
-    f32::from(theme.style.elevation.node_blur)
-        .to_bits()
-        .hash(&mut hasher);
-    edge_visible.hash(&mut hasher);
-    edges.len().hash(&mut hasher);
-    nodes.len().hash(&mut hasher);
-    batched_frames.len().hash(&mut hasher);
-    batched_ports.len().hash(&mut hasher);
-    for edge in edges {
-        edge.active.hash(&mut hasher);
-        edge.running.hash(&mut hasher);
-        edge.progress.map(f32::to_bits).hash(&mut hasher);
-        (edge.geometry.style == crate::contracts::EdgeStyle::Bezier).hash(&mut hasher);
-        edge.geometry.points.len().hash(&mut hasher);
-        for point in &edge.geometry.points {
-            point.x.to_bits().hash(&mut hasher);
-            point.y.to_bits().hash(&mut hasher);
-        }
-    }
-    for (color, rects) in batched_frames {
-        hash_hsla(*color, &mut hasher);
-        rects.len().hash(&mut hasher);
-        for rect in rects {
-            f32::from(rect.origin.x).to_bits().hash(&mut hasher);
-            f32::from(rect.origin.y).to_bits().hash(&mut hasher);
-            f32::from(rect.size.width).to_bits().hash(&mut hasher);
-            f32::from(rect.size.height).to_bits().hash(&mut hasher);
-        }
-    }
-    if viewport.zoom >= render::FAR_ZOOM_PORT_THRESHOLD {
-        for port in batched_ports {
-            hash_port(port, &mut hasher);
-        }
-    }
-    for node in nodes {
-        f32::from(node.frame.origin.x).to_bits().hash(&mut hasher);
-        f32::from(node.frame.origin.y).to_bits().hash(&mut hasher);
-        f32::from(node.frame.size.width).to_bits().hash(&mut hasher);
-        f32::from(node.frame.size.height)
-            .to_bits()
-            .hash(&mut hasher);
-        node.selected.hash(&mut hasher);
-        node.hovered.hash(&mut hasher);
-        if let Some(category) = node.category {
-            1u8.hash(&mut hasher);
-            hash_hsla(theme.category(category), &mut hasher);
-        } else {
-            0u8.hash(&mut hasher);
-        }
-        if let Some(block_color) = node.block {
-            1u8.hash(&mut hasher);
-            hash_hsla(block_color, &mut hasher);
-        } else {
-            0u8.hash(&mut hasher);
-        }
-        node.ports.len().hash(&mut hasher);
-        for port in &node.ports {
-            hash_port(port, &mut hasher);
-        }
-    }
-    let key = hasher.finish();
+        .hash(&mut frame_hasher);
+    let frame_key = frame_hasher.finish();
+
     if let Some((cached_key, cached_image)) = &state.cached_wgpu_image
-        && *cached_key == key
+        && *cached_key == frame_key
     {
         return (
             Some(cached_image.clone()),
@@ -1870,202 +1938,72 @@ fn render_wgpu_canvas_layer(
         );
     }
 
+    if state.retained_scene_key != Some(scene_key) {
+        rebuild_retained_scene(
+            &mut state.retained_edges,
+            &mut state.retained_cards,
+            &mut state.retained_circles,
+            data,
+            selection,
+            preview,
+            hovered_node,
+            hovered_edge,
+            port_hovered_node,
+            connecting,
+            source_direction,
+            far_zoom_color,
+            node_category,
+            edge_presentation,
+            painted_edges,
+            theme,
+            inactive_edge_color,
+            active_edge_color,
+            run_glow_color,
+            run_dot_color,
+            cx,
+        );
+        state.retained_scene_key = Some(scene_key);
+    }
+
     let uniforms = CanvasUniforms {
         viewport_size: [pixel_width as f32, pixel_height as f32],
         camera_origin: [viewport.offset.x * scale, viewport.offset.y * scale],
         zoom: viewport.zoom * scale,
-        grid_spacing: f32::from(theme.style.canvas.grid_size),
+        grid_spacing: logical_grid_spacing,
         grid_radius: f32::from(theme.style.canvas.grid_dot) * 0.5 * scale,
         show_grid: u32::from(grid != crate::contracts::GridStyle::Hidden),
         background_color: hsla_to_rgba_array(theme.colors.surface.canvas),
         grid_color: hsla_to_rgba_array(theme.colors.canvas.grid),
-    };
-
-    let mut edge_instances = Vec::with_capacity(edges.len());
-    let mut circle_instances = Vec::with_capacity(batched_ports.len() + nodes.len() * 2);
-    let base_edge_width = f32::from(theme.style.canvas.edge_width) * scale;
-    let active_edge_width = f32::from(theme.style.canvas.edge_active_width) * scale;
-    let to_local = |world_point: Point| -> [f32; 2] {
-        let screen = world_to_screen(viewport, world_point);
-        [screen.x * scale, screen.y * scale]
-    };
-    if edge_visible {
-        for edge in edges.iter().filter(|edge| !edge.active) {
-            push_edge_instances(
-                &mut edge_instances,
-                &edge.geometry,
-                to_local,
-                hsla_to_rgba_array(inactive_edge_color),
-                base_edge_width,
-            );
-        }
-        for edge in edges.iter().filter(|edge| edge.running) {
-            push_edge_instances(
-                &mut edge_instances,
-                &edge.geometry,
-                to_local,
-                hsla_to_rgba_array(run_glow_color),
-                render::RUN_GLOW_WIDTH_PX * scale,
-            );
-        }
-        for edge in edges.iter().filter(|edge| edge.active) {
-            push_edge_instances(
-                &mut edge_instances,
-                &edge.geometry,
-                to_local,
-                hsla_to_rgba_array(active_edge_color),
-                active_edge_width,
-            );
-            if let Some(progress) = edge.progress
-                && let Some(sample) = sample_edge_progress(&edge.geometry.samples, progress)
-            {
-                let center = to_local(sample);
-                circle_instances.push(CircleInstance {
-                    center_and_radius: [
-                        center[0],
-                        center[1],
-                        render::RUN_DOT_DIAMETER_PX * 0.5 * scale,
-                        0.0,
-                    ],
-                    fill_color: hsla_to_rgba_array(run_dot_color),
-                    border_color: [0.0, 0.0, 0.0, 0.0],
-                });
-            }
-        }
-    }
-
-    let mut card_instances = Vec::with_capacity(nodes.len() + batched_frames.len() * 8);
-    let radius = f32::from(theme.style.radius.md) * viewport.zoom * scale;
-    for (color, rects) in batched_frames {
-        let fill_color = hsla_to_rgba_array(*color);
-        for rect in rects {
-            card_instances.push(CardInstance {
-                bounds: [
-                    f32::from(rect.origin.x - bounds.origin.x) * scale,
-                    f32::from(rect.origin.y - bounds.origin.y) * scale,
-                    f32::from(rect.size.width) * scale,
-                    f32::from(rect.size.height) * scale,
-                ],
-                fill_color,
-                border_color: [0.0, 0.0, 0.0, 0.0],
-                strip_color: [0.0, 0.0, 0.0, 0.0],
-                params: [radius.max(1.0), 0.0, 0.0, 0.0],
-            });
-        }
-    }
-    let shadow_blur = if viewport.zoom >= render::FAR_ZOOM_SHADOW_THRESHOLD {
-        f32::from(theme.style.elevation.node_blur) * scale
-    } else {
-        0.0
-    };
-    for node in nodes {
-        let x = f32::from(node.frame.origin.x - bounds.origin.x) * scale;
-        let y = f32::from(node.frame.origin.y - bounds.origin.y) * scale;
-        let width = f32::from(node.frame.size.width) * scale;
-        let height = f32::from(node.frame.size.height) * scale;
-        if let Some(color) = node.block {
-            let border_color = if node.selected {
-                hsla_to_rgba_array(theme.colors.accent.default)
-            } else if node.hovered {
-                hsla_to_rgba_array(theme.border_strong())
-            } else {
-                [0.0, 0.0, 0.0, 0.0]
-            };
-            let border_width = if node.selected {
-                render::SELECTION_OUTLINE_PX * scale
-            } else if node.hovered {
-                f32::from(theme.style.border.width) * scale
+        scale_params: [
+            scale,
+            render::port_diameter(viewport.zoom) * 0.5 * scale,
+            if viewport.zoom >= render::FAR_ZOOM_SHADOW_THRESHOLD {
+                1.0
             } else {
                 0.0
-            };
-            card_instances.push(CardInstance {
-                bounds: [x, y, width, height],
-                fill_color: hsla_to_rgba_array(color),
-                border_color,
-                strip_color: [0.0, 0.0, 0.0, 0.0],
-                params: [radius.max(1.0), border_width, 0.0, 0.0],
-            });
-        } else {
-            let border_color = if node.selected {
-                hsla_to_rgba_array(theme.colors.accent.default)
-            } else if node.hovered {
-                hsla_to_rgba_array(theme.border_strong())
-            } else {
-                hsla_to_rgba_array(theme.colors.border.default)
-            };
-            let border_width = if node.selected {
-                render::SELECTION_OUTLINE_PX * scale
-            } else {
-                f32::from(theme.style.border.width) * scale
-            };
-            let strip_color = node
-                .category
-                .map(|category| hsla_to_rgba_array(theme.category(category)))
-                .unwrap_or([0.0, 0.0, 0.0, 0.0]);
-            let strip_height = if node.category.is_some() {
-                render::NODE_STRIP_HEIGHT_PX * scale
+            },
+            if viewport.zoom >= render::FAR_ZOOM_PORT_THRESHOLD {
+                1.0
             } else {
                 0.0
-            };
-            card_instances.push(CardInstance {
-                bounds: [x, y, width, height],
-                fill_color: hsla_to_rgba_array(theme.colors.surface.node),
-                border_color,
-                strip_color,
-                params: [radius, border_width, shadow_blur, strip_height],
-            });
-        }
-    }
-
-    let idle_port_radius = render::port_diameter(viewport.zoom) * 0.5 * scale;
-    let push_port = |circles: &mut Vec<CircleInstance>, port: &PortPaint| {
-        let base_color = render::port_color(port, theme);
-        let (highlight_diameter, stroke, opacity) = render::port_drag_style(port.emphasis);
-        let cx = f32::from(port.position.x - bounds.origin.x) * scale;
-        let cy = f32::from(port.position.y - bounds.origin.y) * scale;
-        if highlight_diameter == 0.0 {
-            circles.push(CircleInstance {
-                center_and_radius: [cx, cy, idle_port_radius, 0.0],
-                fill_color: hsla_to_rgba_array(base_color.opacity(render::PORT_IDLE_OPACITY)),
-                border_color: [0.0, 0.0, 0.0, 0.0],
-            });
-        } else {
-            let fill_color = if port.emphasis == PortEmphasis::Incompatible {
-                [0.0, 0.0, 0.0, 0.0]
-            } else {
-                hsla_to_rgba_array(theme.colors.surface.node)
-            };
-            circles.push(CircleInstance {
-                center_and_radius: [cx, cy, highlight_diameter * 0.5 * scale, stroke * scale],
-                fill_color,
-                border_color: hsla_to_rgba_array(base_color.opacity(opacity)),
-            });
-        }
+            },
+        ],
     };
-    if viewport.zoom >= render::FAR_ZOOM_PORT_THRESHOLD {
-        for port in batched_ports {
-            push_port(&mut circle_instances, port);
-        }
-    }
-    for node in nodes {
-        for port in &node.ports {
-            push_port(&mut circle_instances, port);
-        }
-    }
 
     let frame_input = WgpuCanvasFrameInput {
         width: pixel_width,
         height: pixel_height,
+        scene_key,
         uniforms,
-        edges: &edge_instances,
-        cards: &card_instances,
-        circles: &circle_instances,
+        edges: &state.retained_edges,
+        cards: &state.retained_cards,
+        circles: &state.retained_circles,
     };
     let hardware = state.wgpu_renderer.is_some();
     let mut render_timer = PhaseTimer::start(measure);
     let rendered = match state.wgpu_renderer.as_mut() {
         Some(renderer) => renderer.render(&frame_input),
-        None => render_software_canvas(&frame_input),
+        None => state.software_renderer.render(&frame_input),
     };
     let elapsed_us = render_timer.elapsed_us();
     let Some(new_image) = rendered else {
@@ -2080,7 +2018,7 @@ fn render_wgpu_canvas_layer(
     };
     let dropped = state
         .cached_wgpu_image
-        .replace((key, new_image.clone()))
+        .replace((frame_key, new_image.clone()))
         .map(|(_, previous)| previous);
     (
         Some(new_image),
@@ -2096,10 +2034,536 @@ fn render_wgpu_canvas_layer(
     )
 }
 
-fn push_edge_instances(
+fn hash_hsla(color: Hsla, hasher: &mut DefaultHasher) {
+    color.h.to_bits().hash(hasher);
+    color.s.to_bits().hash(hasher);
+    color.l.to_bits().hash(hasher);
+    color.a.to_bits().hash(hasher);
+}
+
+fn category_discriminant(category: Category) -> u8 {
+    match category {
+        Category::Text => 1,
+        Category::Language => 2,
+        Category::Image => 3,
+        Category::Video => 4,
+        Category::Audio => 5,
+        Category::Tool => 6,
+    }
+}
+
+fn compute_node_appearance_hash(
+    data: &GraphData,
+    far_zoom_color: Option<&NodeColorResolver>,
+    node_category: Option<&NodeCategoryResolver>,
+    cx: &App,
+) -> u64 {
+    if far_zoom_color.is_none() && node_category.is_none() {
+        return 0;
+    }
+    let mut combined = 0u64;
+    for node in data.nodes() {
+        let mut entry = DefaultHasher::new();
+        node.id.hash(&mut entry);
+        if let Some(color_of) = far_zoom_color {
+            1u8.hash(&mut entry);
+            hash_hsla(color_of(&node.id, cx), &mut entry);
+        } else if let Some(resolver) = node_category {
+            2u8.hash(&mut entry);
+            resolver(&node.id, cx)
+                .map_or(0u8, category_discriminant)
+                .hash(&mut entry);
+        }
+        combined ^= entry.finish();
+    }
+    combined
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "retained scene key hashes all world-space scene inputs independent of camera pan and zoom"
+)]
+fn compute_retained_scene_key(
+    graph_identity: u64,
+    generation: u64,
+    appearance_hash: u64,
+    far_zoom_active: bool,
+    edge_visible: bool,
+    selection: &Selection,
+    preview: &Preview,
+    hovered_node: Option<&NodeId>,
+    hovered_edge: Option<&EdgeId>,
+    port_hovered_node: Option<&NodeId>,
+    connecting: Option<&crate::interaction::ConnectionPreview>,
+    source_direction: Option<PortDirection>,
+    edge_presentation: &EdgePresentation,
+    painted_edges: &[PaintedEdge],
+    theme: &AppTheme,
+    inactive_edge_color: Hsla,
+    active_edge_color: Hsla,
+    run_glow_color: Hsla,
+    run_dot_color: Hsla,
+) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    graph_identity.hash(&mut hasher);
+    generation.hash(&mut hasher);
+    appearance_hash.hash(&mut hasher);
+    far_zoom_active.hash(&mut hasher);
+    edge_visible.hash(&mut hasher);
+    hash_hsla(theme.colors.surface.node, &mut hasher);
+    for category in [
+        Category::Text,
+        Category::Language,
+        Category::Image,
+        Category::Video,
+        Category::Audio,
+        Category::Tool,
+    ] {
+        hash_hsla(theme.category(category), &mut hasher);
+    }
+    hash_hsla(theme.colors.border.default, &mut hasher);
+    hash_hsla(theme.border_strong(), &mut hasher);
+    hash_hsla(theme.colors.accent.default, &mut hasher);
+    hash_hsla(theme.colors.canvas.port, &mut hasher);
+    hash_hsla(theme.colors.canvas.edge, &mut hasher);
+    hash_hsla(theme.colors.canvas.edge_active, &mut hasher);
+    hash_hsla(inactive_edge_color, &mut hasher);
+    hash_hsla(active_edge_color, &mut hasher);
+    hash_hsla(run_glow_color, &mut hasher);
+    hash_hsla(run_dot_color, &mut hasher);
+    f32::from(theme.style.canvas.edge_width)
+        .to_bits()
+        .hash(&mut hasher);
+    f32::from(theme.style.canvas.edge_active_width)
+        .to_bits()
+        .hash(&mut hasher);
+    f32::from(theme.style.radius.md).to_bits().hash(&mut hasher);
+    f32::from(theme.style.border.width)
+        .to_bits()
+        .hash(&mut hasher);
+    f32::from(theme.style.elevation.node_blur)
+        .to_bits()
+        .hash(&mut hasher);
+
+    selection.nodes().hash(&mut hasher);
+    selection.edges().hash(&mut hasher);
+    hovered_node.hash(&mut hasher);
+    hovered_edge.hash(&mut hasher);
+    port_hovered_node.hash(&mut hasher);
+
+    preview.moved.len().hash(&mut hasher);
+    let mut moved_xor = 0u64;
+    for (id, point) in &preview.moved {
+        let mut entry = DefaultHasher::new();
+        id.hash(&mut entry);
+        point.x.to_bits().hash(&mut entry);
+        point.y.to_bits().hash(&mut entry);
+        moved_xor ^= entry.finish();
+    }
+    moved_xor.hash(&mut hasher);
+
+    if let Some((id, size)) = &preview.resized {
+        1u8.hash(&mut hasher);
+        id.hash(&mut hasher);
+        size.width.to_bits().hash(&mut hasher);
+        size.height.to_bits().hash(&mut hasher);
+    } else {
+        0u8.hash(&mut hasher);
+    }
+
+    if let Some(connection) = connecting {
+        1u8.hash(&mut hasher);
+        connection.from.hash(&mut hasher);
+        connection.target.hash(&mut hasher);
+        connection.valid.hash(&mut hasher);
+        source_direction.hash(&mut hasher);
+    } else {
+        0u8.hash(&mut hasher);
+    }
+
+    let running = edge_presentation.running_edges();
+    running.len().hash(&mut hasher);
+    let mut running_xor = 0u64;
+    for id in running.iter() {
+        let mut entry = DefaultHasher::new();
+        id.hash(&mut entry);
+        running_xor ^= entry.finish();
+    }
+    running_xor.hash(&mut hasher);
+
+    let highlighted = edge_presentation.highlighted_edges();
+    highlighted.len().hash(&mut hasher);
+    let mut highlighted_xor = 0u64;
+    for id in highlighted.iter() {
+        let mut entry = DefaultHasher::new();
+        id.hash(&mut entry);
+        highlighted_xor ^= entry.finish();
+    }
+    highlighted_xor.hash(&mut hasher);
+
+    let mut progress_xor = 0u64;
+    let mut progress_count = 0usize;
+    for edge in painted_edges {
+        if let Some(progress) = edge.progress {
+            let mut entry = DefaultHasher::new();
+            edge.id.hash(&mut entry);
+            progress.to_bits().hash(&mut entry);
+            progress_xor ^= entry.finish();
+            progress_count += 1;
+        }
+    }
+    progress_count.hash(&mut hasher);
+    progress_xor.hash(&mut hasher);
+
+    hasher.finish()
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "retained world-space scene builder populates edge, card, and circle instance buffers in one pass"
+)]
+fn rebuild_retained_scene(
+    edge_instances: &mut Vec<EdgeInstance>,
+    card_instances: &mut Vec<CardInstance>,
+    circle_instances: &mut Vec<CircleInstance>,
+    data: &GraphData,
+    selection: &Selection,
+    preview: &Preview,
+    hovered_node: Option<&NodeId>,
+    hovered_edge: Option<&EdgeId>,
+    port_hovered_node: Option<&NodeId>,
+    connecting: Option<&crate::interaction::ConnectionPreview>,
+    source_direction: Option<PortDirection>,
+    far_zoom_color: Option<&NodeColorResolver>,
+    node_category: Option<&NodeCategoryResolver>,
+    edge_presentation: &EdgePresentation,
+    painted_edges: &[PaintedEdge],
+    theme: &AppTheme,
+    inactive_edge_color: Hsla,
+    active_edge_color: Hsla,
+    run_glow_color: Hsla,
+    run_dot_color: Hsla,
+    cx: &App,
+) {
+    edge_instances.clear();
+    card_instances.clear();
+    circle_instances.clear();
+
+    let edge_visible = edge_presentation.visible();
+    let running_edges = edge_presentation.running_edges();
+    let highlighted_edges = edge_presentation.highlighted_edges();
+    let progress_by_edge: HashMap<&EdgeId, f32> = painted_edges
+        .iter()
+        .filter_map(|edge| edge.progress.map(|progress| (&edge.id, progress)))
+        .collect();
+
+    let base_edge_width = f32::from(theme.style.canvas.edge_width);
+    let active_edge_width = f32::from(theme.style.canvas.edge_active_width);
+    let inactive_rgba = hsla_to_rgba_array(inactive_edge_color);
+    let active_rgba = hsla_to_rgba_array(active_edge_color);
+    let glow_rgba = hsla_to_rgba_array(run_glow_color);
+    let dot_rgba = hsla_to_rgba_array(run_dot_color);
+
+    let mut running_geometries: Vec<Arc<EdgeGeometry>> = Vec::new();
+    let mut active_geometries: Vec<(Arc<EdgeGeometry>, Option<f32>)> = Vec::new();
+
+    for (edge, cached_geometry) in data.edges() {
+        let is_running = running_edges.contains(&edge.id);
+        let active = selection.contains_edge(&edge.id)
+            || selection.contains_node(&edge.from.node)
+            || selection.contains_node(&edge.to.node)
+            || preview.moved.contains_key(&edge.from.node)
+            || preview.moved.contains_key(&edge.to.node)
+            || is_running
+            || matches!(&preview.resized, Some((id, _)) if id == &edge.from.node || id == &edge.to.node)
+            || highlighted_edges.contains(&edge.id)
+            || hovered_edge == Some(&edge.id);
+
+        if !edge_visible && !active {
+            continue;
+        }
+        let Some(geometry) =
+            preview_edge_geometry(data, edge, preview).or_else(|| cached_geometry.cloned())
+        else {
+            continue;
+        };
+
+        if !active {
+            push_world_edge_instances(edge_instances, &geometry, inactive_rgba, base_edge_width);
+        } else {
+            if is_running {
+                running_geometries.push(geometry.clone());
+            }
+            let progress = progress_by_edge.get(&edge.id).copied();
+            active_geometries.push((geometry, progress));
+        }
+    }
+
+    for geometry in &running_geometries {
+        push_world_edge_instances(
+            edge_instances,
+            geometry,
+            glow_rgba,
+            render::RUN_GLOW_WIDTH_PX,
+        );
+    }
+    for (geometry, progress) in &active_geometries {
+        push_world_edge_instances(edge_instances, geometry, active_rgba, active_edge_width);
+        if let Some(progress) = *progress
+            && let Some(sample) = render::arc_sample(&geometry.samples, progress)
+        {
+            circle_instances.push(CircleInstance {
+                center_and_radius: [sample.x, sample.y, render::RUN_DOT_DIAMETER_PX * 0.5, 0.0],
+                fill_color: dot_rgba,
+                border_color: [0.0, 0.0, 0.0, 0.0],
+            });
+        }
+    }
+
+    let mut all_node_ids: Vec<NodeId> = data.nodes().map(|node| node.id.clone()).collect();
+    data.draw_order(&mut all_node_ids, selection);
+
+    let world_radius = f32::from(theme.style.radius.md);
+    let block_radius_param = -world_radius.max(0.0001);
+    let default_border_width = f32::from(theme.style.border.width);
+    let node_blur = f32::from(theme.style.elevation.node_blur);
+    let surface_node_rgba = hsla_to_rgba_array(theme.colors.surface.node);
+    let border_default_rgba = hsla_to_rgba_array(theme.colors.border.default);
+    let border_strong_rgba = hsla_to_rgba_array(theme.border_strong());
+    let accent_rgba = hsla_to_rgba_array(theme.colors.accent.default);
+    let port_idle_rgba =
+        hsla_to_rgba_array(theme.colors.canvas.port.opacity(render::PORT_IDLE_OPACITY));
+
+    let mut per_node_indices: Vec<usize> = Vec::new();
+    let mut batched_indices: Vec<usize> = Vec::new();
+    if far_zoom_color.is_some() {
+        for (index, id) in all_node_ids.iter().enumerate() {
+            let is_per_node = selection.contains_node(id)
+                || hovered_node == Some(id)
+                || preview.moved.contains_key(id)
+                || preview
+                    .resized
+                    .as_ref()
+                    .is_some_and(|(resized_id, _)| resized_id == id);
+            if is_per_node {
+                per_node_indices.push(index);
+            } else {
+                batched_indices.push(index);
+            }
+        }
+    }
+
+    if let Some(color_of) = far_zoom_color {
+        for &index in &batched_indices {
+            let Some(id) = all_node_ids.get(index) else {
+                continue;
+            };
+            let Some(node) = data.node(id) else {
+                continue;
+            };
+            let size = node.size.unwrap_or_default();
+            card_instances.push(CardInstance {
+                bounds: [node.position.x, node.position.y, size.width, size.height],
+                fill_color: hsla_to_rgba_array(color_of(&node.id, cx)),
+                border_color: [0.0, 0.0, 0.0, 0.0],
+                strip_color: [0.0, 0.0, 0.0, 0.0],
+                params: [block_radius_param, 0.0, 0.0, 0.0],
+            });
+            if let Some(port_size) = node.size {
+                for port in &node.ports {
+                    let anchor = port_anchor(node.position, port_size, port);
+                    circle_instances.push(CircleInstance {
+                        center_and_radius: [anchor.x, anchor.y, -2.0, 0.0],
+                        fill_color: port_idle_rgba,
+                        border_color: [0.0, 0.0, 0.0, 0.0],
+                    });
+                }
+            }
+        }
+        for &index in &per_node_indices {
+            let Some(id) = all_node_ids.get(index) else {
+                continue;
+            };
+            let Some(node) = data.node(id) else {
+                continue;
+            };
+            let (position, size) = preview_geometry(node, preview);
+            let resolved_size = size.unwrap_or_default();
+            let selected = selection.contains_node(&node.id);
+            let hovered = hovered_node == Some(&node.id);
+            let border_color = if selected {
+                accent_rgba
+            } else if hovered {
+                border_strong_rgba
+            } else {
+                [0.0, 0.0, 0.0, 0.0]
+            };
+            let border_width = if selected {
+                render::SELECTION_OUTLINE_PX
+            } else if hovered {
+                default_border_width
+            } else {
+                0.0
+            };
+            card_instances.push(CardInstance {
+                bounds: [
+                    position.x,
+                    position.y,
+                    resolved_size.width,
+                    resolved_size.height,
+                ],
+                fill_color: hsla_to_rgba_array(color_of(&node.id, cx)),
+                border_color,
+                strip_color: [0.0, 0.0, 0.0, 0.0],
+                params: [block_radius_param, border_width, 0.0, 0.0],
+            });
+            push_world_node_ports(
+                circle_instances,
+                node,
+                (position, size),
+                connecting,
+                source_direction,
+                hovered || port_hovered_node == Some(&node.id),
+                theme,
+                surface_node_rgba,
+                port_idle_rgba,
+            );
+        }
+    } else {
+        for id in &all_node_ids {
+            let Some(node) = data.node(id) else {
+                continue;
+            };
+            let (position, size) = preview_geometry(node, preview);
+            let resolved_size = size.unwrap_or_default();
+            let selected = selection.contains_node(&node.id);
+            let hovered = hovered_node == Some(&node.id);
+            let border_color = if selected {
+                accent_rgba
+            } else if hovered {
+                border_strong_rgba
+            } else {
+                border_default_rgba
+            };
+            let border_width = if selected {
+                render::SELECTION_OUTLINE_PX
+            } else {
+                default_border_width
+            };
+            let category = node_category.and_then(|resolver| resolver(&node.id, cx));
+            let strip_color = category
+                .map(|cat| hsla_to_rgba_array(theme.category(cat)))
+                .unwrap_or([0.0, 0.0, 0.0, 0.0]);
+            let strip_height = if category.is_some() {
+                render::NODE_STRIP_HEIGHT_PX
+            } else {
+                0.0
+            };
+            card_instances.push(CardInstance {
+                bounds: [
+                    position.x,
+                    position.y,
+                    resolved_size.width,
+                    resolved_size.height,
+                ],
+                fill_color: surface_node_rgba,
+                border_color,
+                strip_color,
+                params: [world_radius, border_width, node_blur, strip_height],
+            });
+            push_world_node_ports(
+                circle_instances,
+                node,
+                (position, size),
+                connecting,
+                source_direction,
+                hovered || port_hovered_node == Some(&node.id),
+                theme,
+                surface_node_rgba,
+                port_idle_rgba,
+            );
+        }
+    }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "port instance emitter resolves world anchor, emphasis, and theme colors for each node port"
+)]
+fn push_world_node_ports(
+    circles: &mut Vec<CircleInstance>,
+    node: &GraphNode,
+    geometry: (Point, Option<Size>),
+    connecting: Option<&crate::interaction::ConnectionPreview>,
+    source_direction: Option<PortDirection>,
+    hovered: bool,
+    theme: &AppTheme,
+    surface_node_rgba: [f32; 4],
+    port_idle_rgba: [f32; 4],
+) {
+    let (position, size) = geometry;
+    let resolved_size = size.unwrap_or_default();
+    for port in &node.ports {
+        let reference = PortRef {
+            node: node.id.clone(),
+            port: port.id.clone(),
+        };
+        let emphasis = match connecting {
+            Some(connection) if connection.from == reference => PortEmphasis::Focused,
+            Some(connection) => {
+                let compatible = connection.from.node != reference.node
+                    && source_direction.is_some_and(|source| source != port.direction);
+                match connection.target.as_ref() {
+                    Some(target) if target == &reference => {
+                        if connection.valid {
+                            PortEmphasis::Focused
+                        } else {
+                            PortEmphasis::Incompatible
+                        }
+                    }
+                    Some(_) if !compatible => PortEmphasis::Incompatible,
+                    _ if compatible => PortEmphasis::Highlighted,
+                    _ => PortEmphasis::Incompatible,
+                }
+            }
+            None if hovered => PortEmphasis::Highlighted,
+            None => PortEmphasis::Idle,
+        };
+        let anchor = port_anchor(position, resolved_size, port);
+        let (highlight_diameter, stroke, opacity) = render::port_drag_style(emphasis);
+        if highlight_diameter == 0.0 {
+            circles.push(CircleInstance {
+                center_and_radius: [anchor.x, anchor.y, -1.0, 0.0],
+                fill_color: port_idle_rgba,
+                border_color: [0.0, 0.0, 0.0, 0.0],
+            });
+        } else {
+            let base_color = match emphasis {
+                PortEmphasis::Idle => theme.colors.canvas.port,
+                PortEmphasis::Focused => theme.colors.canvas.edge_active,
+                PortEmphasis::Highlighted | PortEmphasis::Incompatible => port
+                    .category()
+                    .map_or(theme.colors.canvas.port, |category| {
+                        theme.category(category)
+                    }),
+            };
+            let fill_color = if emphasis == PortEmphasis::Incompatible {
+                [0.0, 0.0, 0.0, 0.0]
+            } else {
+                surface_node_rgba
+            };
+            circles.push(CircleInstance {
+                center_and_radius: [anchor.x, anchor.y, highlight_diameter * 0.5, stroke],
+                fill_color,
+                border_color: hsla_to_rgba_array(base_color.opacity(opacity)),
+            });
+        }
+    }
+}
+
+fn push_world_edge_instances(
     out: &mut Vec<EdgeInstance>,
     geometry: &EdgeGeometry,
-    to_local: impl Fn(Point) -> [f32; 2],
     color: [f32; 4],
     width: f32,
 ) {
@@ -2116,10 +2580,10 @@ fn push_edge_instances(
                     geometry.points.get(index + 2),
                 ) {
                     out.push(EdgeInstance {
-                        point0: to_local(start),
-                        point1: to_local(control_a),
-                        point2: to_local(control_b),
-                        point3: to_local(end),
+                        point0: [start.x, start.y],
+                        point1: [control_a.x, control_a.y],
+                        point2: [control_b.x, control_b.y],
+                        point3: [end.x, end.y],
                         color,
                         width_and_style: [width, 1.0],
                     });
@@ -2131,8 +2595,8 @@ fn push_edge_instances(
         crate::contracts::EdgeStyle::Polyline => {
             for pair in geometry.points.windows(2) {
                 if let [start, end] = pair {
-                    let p0 = to_local(*start);
-                    let p3 = to_local(*end);
+                    let p0 = [start.x, start.y];
+                    let p3 = [end.x, end.y];
                     out.push(EdgeInstance {
                         point0: p0,
                         point1: p0,
@@ -2145,24 +2609,6 @@ fn push_edge_instances(
             }
         }
     }
-}
-
-fn sample_edge_progress(samples: &[Point], progress: f32) -> Option<Point> {
-    if samples.is_empty() {
-        return None;
-    }
-    let clamped = progress.clamp(0.0, 1.0);
-    let max_index = samples.len().saturating_sub(1);
-    let scaled = clamped * max_index as f32;
-    let index = (scaled.floor() as usize).min(max_index);
-    let next_index = (index + 1).min(max_index);
-    let fraction = scaled - index as f32;
-    let start = samples.get(index)?;
-    let end = samples.get(next_index)?;
-    Some(Point::new(
-        start.x + (end.x - start.x) * fraction,
-        start.y + (end.y - start.y) * fraction,
-    ))
 }
 
 #[cfg(test)]
@@ -2402,5 +2848,135 @@ mod tests {
         assert_eq!(dimmed.h, theme.colors.canvas.edge.h);
         assert_eq!(dimmed.s, theme.colors.canvas.edge.s);
         assert_eq!(dimmed.l, theme.colors.canvas.edge.l);
+    }
+    #[test]
+    fn logical_grid_spacing_is_invariant_across_render_scale() {
+        let spacing_1x = render::grid_spacing(24.0, 0.4);
+        let spacing_2x = render::grid_spacing(24.0, 0.4);
+        assert_eq!(spacing_1x, 48.0);
+        assert_eq!(spacing_1x, spacing_2x);
+        assert_eq!(render::grid_spacing(24.0, 0.6), 24.0);
+    }
+
+    #[test]
+    fn retained_scene_key_is_invariant_to_pan_and_changes_on_graph_mutation() {
+        let theme = ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None);
+        let selection = Selection::default();
+        let preview = Preview::default();
+        let presentation = EdgePresentation::new();
+        let (inactive, active) = resolve_edge_colors(&presentation, false, &theme);
+        let glow = theme.accent_glow();
+        let dot = theme.colors.accent.default;
+        let k1 = compute_retained_scene_key(
+            7,
+            1,
+            100,
+            false,
+            true,
+            &selection,
+            &preview,
+            None,
+            None,
+            None,
+            None,
+            None,
+            &presentation,
+            &[],
+            &theme,
+            inactive,
+            active,
+            glow,
+            dot,
+        );
+        let k2 = compute_retained_scene_key(
+            7,
+            1,
+            100,
+            false,
+            true,
+            &selection,
+            &preview,
+            None,
+            None,
+            None,
+            None,
+            None,
+            &presentation,
+            &[],
+            &theme,
+            inactive,
+            active,
+            glow,
+            dot,
+        );
+        let k3 = compute_retained_scene_key(
+            7,
+            2,
+            100,
+            false,
+            true,
+            &selection,
+            &preview,
+            None,
+            None,
+            None,
+            None,
+            None,
+            &presentation,
+            &[],
+            &theme,
+            inactive,
+            active,
+            glow,
+            dot,
+        );
+        let k4 = compute_retained_scene_key(
+            7,
+            1,
+            200,
+            false,
+            true,
+            &selection,
+            &preview,
+            None,
+            None,
+            None,
+            None,
+            None,
+            &presentation,
+            &[],
+            &theme,
+            inactive,
+            active,
+            glow,
+            dot,
+        );
+        assert_eq!(k1, k2);
+        assert_ne!(k1, k3);
+        assert_ne!(k1, k4);
+        assert_ne!(
+            k1,
+            compute_retained_scene_key(
+                8,
+                1,
+                100,
+                false,
+                true,
+                &selection,
+                &preview,
+                None,
+                None,
+                None,
+                None,
+                None,
+                &presentation,
+                &[],
+                &theme,
+                inactive,
+                active,
+                glow,
+                dot,
+            )
+        );
     }
 }

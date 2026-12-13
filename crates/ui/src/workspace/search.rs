@@ -148,6 +148,28 @@ impl ProjectSearchPanel {
         }
     }
 
+    pub(crate) fn snapshot_seed_search(
+        &mut self,
+        query: &str,
+        replacement: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let query_value = query.to_owned();
+        let replacement_value = replacement.to_owned();
+        self.query.update(cx, |input, cx| {
+            input.set_value(query_value, window, cx);
+        });
+        self.replacement.update(cx, |input, cx| {
+            input.set_value(replacement_value, window, cx);
+        });
+        self.search(cx);
+    }
+
+    pub(crate) fn snapshot_search_ready(&self) -> bool {
+        !self.running && self.report.is_some()
+    }
+
     fn search(&mut self, cx: &mut Context<Self>) {
         let query = self.query.read(cx).value().to_string();
         if query.is_empty() {

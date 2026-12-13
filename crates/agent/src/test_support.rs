@@ -419,6 +419,7 @@ pub async fn build_system_prompt(
         runs: Mutex::new(HashMap::new()),
         automation: Mutex::new(crate::automation::AutomationManager::default()),
         command_sessions: crate::codex_tools::command_sessions(),
+        sandboxed_auto_approve: Default::default(),
         finalizing_subagents: Mutex::new(HashSet::new()),
     });
     let workspace = WorkspaceId::parse("/tmp/agent-prompt-test")?;

@@ -50,15 +50,21 @@ agent.retry.button:
 agent.retry.countdown:
   en: 'Retry in %{seconds} s'
   zh-CN: '%{seconds} 秒后可重试'
-agent.approval.patch_title:
-  en: 'Approval needed · Modify %{count} files'
-  zh-CN: '需要批准 · 修改 %{count} 个文件'
-agent.approval.patch_title_one:
-  en: 'Approval needed · Modify %{count} file'
-  zh-CN: '需要批准 · 修改 %{count} 个文件'
 agent.approval.unsandboxed:
-  en: 'Runs without sandbox'
-  zh-CN: '不带沙箱运行'
+  en: 'Runs outside sandbox'
+  zh-CN: '沙箱外执行'
+agent.approval.allow_all:
+  en: 'Allow all this session'
+  zh-CN: '本会话全部允许'
+agent.approval.sandboxed_auto_approve:
+  en: 'Sandboxed commands auto-approved for this session'
+  zh-CN: '本会话已自动允许沙箱内命令'
+agent.approval.revoke:
+  en: 'Revoke'
+  zh-CN: '撤销'
+agent.approval.abort_hint:
+  en: 'Stop the entire run'
+  zh-CN: '停止整个运行'
 agent.approval.approve:
   en: 'Approve'
   zh-CN: '批准'
@@ -140,6 +146,9 @@ agent.history.menu:
 agent.history.open:
   en: 'Open'
   zh-CN: '打开'
+agent.history.rename:
+  en: 'Rename'
+  zh-CN: '重命名'
 agent.history.fork:
   en: 'Fork'
   zh-CN: '分叉'
@@ -152,9 +161,12 @@ agent.history.delete_title:
 agent.history.delete_body:
   en: 'This permanently deletes the conversation and cannot be undone.'
   zh-CN: '此操作将永久删除该对话，且无法撤销。'
-agent.history.messages:
-  en: 'Messages: %{count}'
-  zh-CN: '消息：%{count}'
+agent.history.meta:
+  en: '%{time} · %{count} messages'
+  zh-CN: '%{time} · %{count} 条消息'
+agent.history.meta_one:
+  en: '%{time} · %{count} message'
+  zh-CN: '%{time} · %{count} 条消息'
 agent.history.empty:
   en: 'No conversations yet'
   zh-CN: '暂无对话'
@@ -216,23 +228,17 @@ agent.approval.runtime_probe:
   en: 'Probe the configured runtime?'
   zh-CN: '探测已配置的运行时？'
 agent.approval.command:
-  en: 'Run the requested command?'
-  zh-CN: '运行请求的命令？'
+  en: 'Run command'
+  zh-CN: '运行命令'
 agent.approval.patch:
-  en: 'Apply the requested patch?'
-  zh-CN: '应用请求的补丁？'
+  en: 'Edit files'
+  zh-CN: '修改文件'
 agent.approval.cost:
   en: 'Approve this generation cost?'
   zh-CN: '批准此生成费用？'
 agent.approval.generic:
   en: 'Approve this operation?'
   zh-CN: '批准此操作？'
-agent.approval.directory:
-  en: 'Working directory'
-  zh-CN: '工作目录'
-agent.approval.reason:
-  en: 'Reason'
-  zh-CN: '原因'
 agent.message.copy:
   en: 'Copy'
   zh-CN: '复制'

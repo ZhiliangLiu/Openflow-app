@@ -11,7 +11,7 @@
 | `chapter` | 引用这张截图的章节文件名，`en/` 与 `zh-CN/` 下必须同名 |
 | `shows` | 画面应包含的内容，核对截图时以它为准 |
 
-`[capture]` 段统一规定 locale（`en`、`zh-CN`）、浅色模式和 `1280x800`。`settings-appearance-full`、`creative-studio-lightbox`、`pose-studio-inspector` 由路由自带的窗口高度覆盖（1400/1600/1600），不需要额外配置。
+`[capture]` 段统一规定 locale（`en`、`zh-CN`）、浅色模式和 `1280x800`。`assistant-thinking-tools`、`settings-appearance-full`、`creative-studio-lightbox`、`pose-studio-inspector` 由路由自带的窗口高度覆盖（1150/1400/1600/1600），不需要额外配置。
 
 ## 命令
 
@@ -19,6 +19,7 @@
 | :--- | :--- |
 | `python3 scripts/user-guide-screenshots.py` | 重新生成全部截图（en + zh-CN），只覆盖内容有变化的 PNG，然后执行检查 |
 | `python3 scripts/user-guide-screenshots.py --only <id>,<id>` | 只重新生成指定截图，然后执行检查 |
+| `python3 scripts/user-guide-screenshots.py --bin <path>` | 直接调用已构建好的 `ui_snapshot` 二进制文件，跳过重复 `cargo run` 编译 |
 | `python3 scripts/user-guide-screenshots.py --check` | 不构建、不渲染，只核对清单、章节和 PNG 文件是否一致 |
 
 需要 Python 3.11+，只依赖标准库。中间产物写在 `target/user-guide-snapshots/`。

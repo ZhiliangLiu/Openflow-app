@@ -122,6 +122,8 @@ Once unlocked, you can customize the **Assistant system prompt** (leave empty or
   - `{{environment}}`
 - Openflow validates the prompt on save and rejects overrides that omit any placeholder (`Must keep {{tools}}, {{guidelines}}, and {{environment}} placeholders.`).
 
+![Unlocked Developer settings page with Assistant system prompt override](../assets/screenshots/en/settings-developer-unlocked.png)
+
 ---
 
 ## Logs & Diagnostics
@@ -151,6 +153,8 @@ Canvas performance records use the `canvas.perf` event family.
 2. Choose **Scope** (**All records** or **Current run**) and **Time range**.
 3. Click **Export**. Openflow writes a compressed diagnostics bundle into the `exports` folder inside the Openflow log directory and displays the filename and included record count (`{count} log records included`).
 4. Click **Show in Finder** (or **Show in File Explorer** / **Show in file manager**) to locate the bundle.
+
+![Export diagnostics dialog in Settings Logs and diagnostics](../assets/screenshots/en/settings-logs-export.png)
 
 All exported diagnostics bundles pass through **automatic secret redaction**, stripping API keys, authorization headers, and credential values before the archive is written to disk.
 
