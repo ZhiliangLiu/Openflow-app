@@ -302,9 +302,14 @@ impl TestServer {
                                 permit.forget();
                             }
                             let headers = vec![("content-type".to_owned(), "image/png".to_owned())];
-                            write_response(&mut stream, "200 OK", &headers, &download_body)
-                                .await
-                                .expect("download response");
+                            write_response(
+                                &mut stream,
+                                "200 OK",
+                                &headers,
+                                download_body.as_slice(),
+                            )
+                            .await
+                            .expect("download response");
                         } else if path == "/upload" {
                             let headers =
                                 vec![("x-goog-upload-url".to_owned(), upload_url.clone())];
@@ -336,6 +341,13 @@ impl TestServer {
         self.requests()
             .iter()
             .filter(|request| request.path == "/upload")
+            .count()
+    }
+
+    fn download_count(&self) -> usize {
+        self.requests()
+            .iter()
+            .filter(|request| request.path == "/download")
             .count()
     }
 
@@ -556,6 +568,11 @@ async fn fixture_quote_generates_a_staged_three_megabyte_candidate() {
         Some(0)
     );
     assert_eq!(record["checkpoint"]["stage"], "resultsavailable");
+    assert_eq!(record["checkpoint"]["providerData"]["refs"], 1);
+    assert_eq!(
+        record["checkpoint"]["providerData"]["bytes"],
+        reference.len() as u64
+    );
     let path = candidate_path(&record);
     let expected_hash = candidate_hash(&record);
     let candidate = std::fs::read(directory.join(&path)).expect("candidate file");
@@ -580,8 +597,9 @@ async fn fixture_quote_generates_a_staged_three_megabyte_candidate() {
 async fn failed_candidate_delivery_recovers_from_the_result_checkpoint() {
     let temp = tempfile::tempdir().expect("temp");
     let credentials = Arc::new(common::MemoryCredentials::default());
-    let (mut app, handle) = start_app(&temp, Arc::clone(&credentials), false).await;
-    install_and_configure(&handle, &temp, "").await;
+    let (mut app, handle) = start_app(&temp, Arc::clone(&credentials), true).await;
+    let server = TestServer::start(served_body(3 * 1024 * 1024), false).await;
+    install_and_configure(&handle, &temp, &server.base_url).await;
     let directory = create_project(&handle, &temp, "fixture-recovery").await;
     write_image_node(&handle, PROVIDER, IMAGE_MODEL, "fixture prompt").await;
     let node = SymbolId::parse(NODE).expect("node");
@@ -608,6 +626,7 @@ async fn failed_candidate_delivery_recovers_from_the_result_checkpoint() {
         Some(1)
     );
     assert_eq!(failed["candidates"].as_array().map(Vec::len), Some(0));
+    assert_eq!(server.download_count(), 1);
     let staging = failed["checkpoint"]["files"][0]["path"]
         .as_str()
         .expect("staging path")
@@ -622,6 +641,7 @@ async fn failed_candidate_delivery_recovers_from_the_result_checkpoint() {
         .await
         .expect("recovered from checkpoint files");
     assert_eq!(takes.len(), 1);
+    assert_eq!(server.download_count(), 1);
     let recovered = record_value(&handle, &task).await;
     assert_eq!(recovered["state"], "ready");
     assert_eq!(
@@ -836,6 +856,7 @@ async fn legacy_media_provider_compatibility_uses_the_same_adapter() {
         .result()
         .await
         .expect("legacy balance");
+    let balance = balance.balance();
     assert_eq!(balance.balance, 10.0);
     assert_eq!(balance.unit, "USD");
     assert_eq!(balance.key_balance, app::KeyBalance::Unlimited);
