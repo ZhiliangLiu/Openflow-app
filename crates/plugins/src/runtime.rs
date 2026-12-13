@@ -5489,6 +5489,20 @@ mod tests {
     }
 
     #[test]
+    fn a_staged_download_deadline_stops_at_the_call_budget() {
+        let started = Instant::now();
+        let deadline = crate::contracts::CallDeadline::new(started + Duration::from_secs(60));
+        deadline.extend_to_budget(Duration::from_secs(120));
+        let extended = deadline.current();
+        assert!(extended >= started + Duration::from_secs(60));
+        assert!(extended <= started + Duration::from_secs(120) + Duration::from_millis(500));
+        deadline.extend_to_budget(Duration::from_secs(120));
+        assert_eq!(deadline.current(), extended);
+        deadline.extend_to_budget(Duration::from_secs(30));
+        assert_eq!(deadline.current(), extended);
+    }
+
+    #[test]
     fn staging_totals_stop_at_eight_files_and_256_mib() {
         let mut files = HashMap::new();
         for index in 0..MAX_CALL_STAGING_FILES {

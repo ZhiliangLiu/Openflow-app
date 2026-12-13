@@ -1748,12 +1748,14 @@ pub enum CallPurpose {
 
 #[derive(Debug)]
 pub(crate) struct CallDeadline {
+    started: Instant,
     deadline: Mutex<Instant>,
 }
 
 impl CallDeadline {
-    fn new(deadline: Instant) -> Self {
+    pub(crate) fn new(deadline: Instant) -> Self {
         Self {
+            started: Instant::now(),
             deadline: Mutex::new(deadline),
         }
     }
@@ -1773,6 +1775,13 @@ impl CallDeadline {
         if deadline > *current {
             *current = deadline;
         }
+    }
+
+    pub(crate) fn extend_to_budget(&self, budget: Duration) {
+        let Some(deadline) = self.started.checked_add(budget) else {
+            return;
+        };
+        self.extend_to(deadline);
     }
 
     pub(crate) async fn expired(&self) {
@@ -1844,7 +1853,7 @@ impl CallContext {
         let Some(budget) = self.download_budget else {
             return;
         };
-        self.deadline.extend_to(Instant::now() + budget);
+        self.deadline.extend_to_budget(budget);
     }
 
     pub fn provider_auth(&self) -> Option<&Arc<ProviderAuth>> {
