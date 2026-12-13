@@ -77,7 +77,7 @@ When you open a folder created with the legacy V1 format, Openflow detects it an
 
 The supervised migration workflow keeps your original project untouched:
 
-1. Click `Migrate with AI` and choose an empty target folder for the new V2 project.
+1. Click `Migrate with AI…` and choose an empty target folder for the new V2 project.
 2. Openflow initializes the new V2 workspace and mounts the original folder **read-only** at `legacy/`.
 3. The AI Assistant launches a supervised migration session guided by the built-in `project-migration` skill (`Project migration guide`), mapping legacy canvases, entities, prompts, and media into the new V2 structure and recording `Adopted outputs`.
 4. Review the **Migration result** dialog:
@@ -165,8 +165,8 @@ Select any checkpoint to open `Preview changes`, which summarizes `Added`, `Modi
 
 You can restore at two granularities:
 
-- **Single-file restore**: Click `Restore` next to an individual file in the diff list (`Only this file changes. You can undo the restore.`).
-- **Full project restore**. Review the changes and diff, then choose `Restore project` below them. Use `Create restore checkpoint` to record the restoration.
+- **Single-file restore**: Choose `Restore…` next to a file, check the path in the dialog, then click `Restore`. Only that file changes. You can undo the restore.
+- **Full project restore**. Review the changes and diff, then choose `Restore project…`. Check the checkpoint ID and the numbers of files to add, overwrite, and delete. Click `Restore project` to apply the changes or cancel to leave the project unchanged. Use `Create restore checkpoint` to record the restoration.
 
 ## Trash (`Cmd/Ctrl+Shift+R`)
 

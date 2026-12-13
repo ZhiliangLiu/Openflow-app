@@ -6,6 +6,7 @@ use gpui_kit::component::button::{ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::menu::DropdownMenu;
 use gpui_kit::component::progress::ProgressCircle;
 use gpui_kit::component::tag::Tag;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Disableable as _, Icon, Sizable, Size};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{StatefulInteractiveElement as _, *};
@@ -1184,7 +1185,7 @@ impl Composer {
             .collect::<Vec<_>>();
         action_button("agent-composer-model", true, cx)
             .outline()
-            .xsmall()
+            .with_size(Size::Small)
             .flex_auto()
             .min_w_0()
             .justify_start()
@@ -1252,7 +1253,7 @@ impl Composer {
         Some(
             action_button("agent-composer-reasoning", true, cx)
                 .outline()
-                .xsmall()
+                .with_size(Size::Small)
                 .flex_shrink_0()
                 .dropdown_caret(true)
                 .label(label)
@@ -1311,13 +1312,17 @@ impl Composer {
                         .small()
                         .value(percent_value as f32)
                         .color(readout_color)
-                        .accessibility_label(accessibility_label),
+                        .accessibility_label(accessibility_label.clone()),
                 )
                 .child(
                     typography(div(), TypographyRole::Metadata, size, cx)
                         .text_color(readout_color)
                         .child(SharedString::from(percent)),
                 )
+                .id("agent-context-usage")
+                .tooltip(move |window, cx| {
+                    Tooltip::new(accessibility_label.clone()).build(window, cx)
+                })
                 .into_any_element(),
         )
     }
@@ -1332,7 +1337,7 @@ impl Composer {
             ActionState::Idle
         };
         let button = MultiStateButton::new("agent-composer-send", state)
-            .with_size(Size::Medium)
+            .with_size(Size::Small)
             .label(ActionState::Idle, t!("agent.composer.send"))
             .label(
                 ActionState::Running { progress: None },
@@ -1367,8 +1372,9 @@ impl Render for Composer {
             .input
             .as_ref()
             .is_some_and(|input| input.read(cx).focus_handle(cx).is_focused(window));
-        let empty = self.text(cx).is_empty();
-        let minimum_height = theme.style.size_metrics(Size::Medium).input_height;
+        let empty = self.text(cx).trim().is_empty();
+        let metrics = theme.style.size_metrics(Size::Small);
+        let minimum_height = metrics.input_height;
         let height = self.input_height.map(|measured| {
             motion::transition(
                 ElementId::from(("agent-composer-height", cx.entity_id())),
@@ -1417,27 +1423,36 @@ impl Render for Composer {
             .when(focused, |composer| {
                 composer.shadow(theme.focus_ring(FocusRingPlacement::Inset, colors.surface.sunken))
             })
-            .when(empty, |composer| {
-                composer.child(
-                    div()
-                        .id("agent-composer-placeholder")
-                        .test_support()
-                        .absolute()
-                        .top(theme.style.space.control_padding_x)
-                        .left(theme.style.space.control_padding_x)
-                        .on_click(cx.listener(|composer, _, window, cx| composer.focus(window, cx)))
-                        .child(
-                            typography(div(), TypographyRole::Control, size, cx)
-                                .text_color(colors.text.muted)
-                                .child(t!("agent.composer.placeholder").into_owned()),
-                        ),
-                )
-            })
             .when_some(self.input.clone(), |frame, input| {
                 frame.child(div().w_full().flex_shrink_0().child(input))
             })
+            .when(empty, |composer| {
+                composer.child(
+                    h_flex()
+                        .id("agent-composer-placeholder")
+                        .test_support()
+                        .absolute()
+                        .top_0()
+                        .left(metrics.input_padding_x)
+                        .right(metrics.input_padding_x)
+                        .h(metrics.button_height)
+                        .items_center()
+                        .overflow_hidden()
+                        .on_click(cx.listener(|composer, _, window, cx| composer.focus(window, cx)))
+                        .child(
+                            typography(
+                                div().min_w_0().truncate(),
+                                TypographyRole::Control,
+                                size,
+                                cx,
+                            )
+                            .text_color(colors.text.muted)
+                            .child(t!("agent.composer.placeholder").into_owned()),
+                        ),
+                )
+            })
             .on_children_prepainted(move |children, window, cx| {
-                let Some(height) = children.last().map(|child| child.size.height) else {
+                let Some(height) = children.first().map(|child| child.size.height) else {
                     return;
                 };
                 if measured == Some(height) || height <= Pixels::ZERO {

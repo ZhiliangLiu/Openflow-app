@@ -348,8 +348,8 @@ projects.legacy.body_incomplete:
   en: 'This folder may use the old project format, but the scan stopped before every entry was checked, so some canvases may not be listed. Openflow does not open or convert it in place. A new project can be created beside it and filled by the built-in migration guide, which reads the whole source, while the original folder stays read-only.'
   zh-CN: '这个文件夹可能使用旧版项目格式，但扫描在检查完全部条目之前就停止了，因此有些画布可能没有列出。Openflow 不会原地打开或转换它。可以在旁边新建项目，由内置迁移指南读取完整源目录并填入内容，原文件夹保持只读。'
 projects.legacy.start:
-  en: 'Migrate with AI'
-  zh-CN: '用 AI 迁移'
+  en: 'Migrate with AI…'
+  zh-CN: '用 AI 迁移…'
 projects.legacy.target_prompt:
   en: 'Choose an empty folder for the migrated project'
   zh-CN: '选择用于迁移后项目的空文件夹'

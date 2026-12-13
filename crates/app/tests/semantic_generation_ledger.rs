@@ -1525,12 +1525,17 @@ async fn stale_adoption_keeps_an_unbaselined_other_result_file() {
         .expect("execute");
     std::fs::write(directory.join("results/hero.md"), b"external markdown").expect("other result");
     handle
+        .refresh_semantic_snapshot()
+        .await
+        .expect("refresh other result");
+    let version = handle.semantic_snapshot().expect("snapshot").version();
+    handle
         .adopt_semantic_take(
             AdoptSemanticTake::new(
                 handle.project_epoch().expect("epoch"),
                 node,
                 takes[0].id().clone(),
-                handle.semantic_snapshot().expect("snapshot").version(),
+                version,
             )
             .with_stale_confirmation(),
             CancellationToken::new(),

@@ -1917,7 +1917,7 @@ impl Render for SemanticLibrary {
                             .child(
                                 action_button("semantic-library-new", true, cx)
                                     .xsmall()
-                                    .primary()
+                                    .outline()
                                     .label(t!("workspace.library.new_entity"))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.begin_create(window, cx);

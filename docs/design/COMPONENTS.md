@@ -132,6 +132,24 @@ SegmentedControl::new("projects-view", self.view)
 
 ## Shared Components
 
+### Interactive gallery checks
+
+| Component | What to try in the gallery |
+| --- | --- |
+| Switch | Turn the switch off. The muted thumb and outlined sunken track remain visible against the panel. |
+| DialogActions | Toggle `primary_disabled` and open AppDialog. A disabled primary with `primary_disabled_reason(Some(reason))` has a caption, a hover tooltip and a keyboard focus stop that announces the reason. |
+| InlineAlert | Clear Title and Detail to center the message and dismiss button. Add either to align them at the top. |
+| MediaFrame | Use the short filmstrip thumbnail with `show_state_copy(false)`, then enable the copy and compare placeholder states. |
+| SegmentedControl | Toggle `full_width` to compare a start-aligned track with equal-width segments across the parent. |
+| MentionPicker | Use compact width and move through candidates. The list scrolls independently of the title and wrapping shortcut footer. |
+| Surface | Enable clipping and compare static and interactive variants. The inner radius subtracts the painted border width. |
+| SimpleTable | Toggle `mono` on the Kind column. Only the font family changes. Body size and line height stay aligned across columns. |
+| CountBadge | Enable RollingNumber and change the count from one digit to the capped value. The badge follows the current label width. |
+| Disclosure | Toggle `bordered`. The borderless summary sits flush with its container. |
+| ChoiceCard | Select either style with previews visible or hidden. The unselected option uses a sunken surface and hairline. |
+| HeroHeader | Toggle the subtitle and compare both variants. The subtitle uses Body at the theme’s default size. |
+| NavSection | Toggle the Recent title and collapse the sidebar. Expanded titles align with the row icons. |
+
 Each component lists the tokens it reads, its states and motion, and the existing code it consolidates. Replaced functions are deleted after migration.
 
 ### Surfaces and Layout
@@ -349,7 +367,7 @@ Replaces: the text segmented control and accent color text buttons in `settings/
 | --- | --- |
 | Purpose | Global sidebar, settings sidebar, workspace file panel top switch |
 | API | `AppSidebar::new(id).collapsed(bool).header(…).footer(…).section(NavSection)`; `NavSection::new(id).title(…).item(…).hide_when_collapsed(bool)`; `NavItem::new(id, icon, label).count(usize).status(StatusTone).selected(bool).on_click(…)` |
-| Caption | A section title is `Caption` in `text.muted`, aligned to the row label text (row horizontal padding plus icon and gap). No extra gap precedes the first group; each later titled group has `space.section_gap` above it. The caption is hidden on the 52 rail, while `hide_when_collapsed` still controls the section itself. Captions do not restyle or re-indent rows. |
+| Caption | A section title is `Caption` in `text.muted`, aligned to the leading icon at the row’s horizontal padding. No extra gap precedes the first group; each later titled group has `space.section_gap` above it. The caption is hidden on the 52 rail, while `hide_when_collapsed` still controls the section itself. Captions do not restyle or re-indent rows. |
 | Implementation | Based on Kit `Sidebar` (`collapsible`, `collapsed`, `gpui-component-0.12.0/src/sidebar/mod.rs:276,282`), width tokens `layout.sidebar_width` / `rail_width` |
 | Motion | The selected background slides vertically with `MotionSpring::Move` between equal-height rows of the same `NavSection`. Between sections each indicator fades at its own row position. The icon rail uses the same indicator. Reduced Motion snaps the position and caps fades at `motion.fast`. Document tabs switch instantly. |
 | Replaces | `shell/root.rs:1087` sidebar assembly, `settings/shell_and_general.rs:1770-1802` hand-written settings sidebar |
@@ -435,7 +453,7 @@ Use for short state labels such as the workspace save indicator and the RunBar p
 | Item | Content |
 | --- | --- |
 | Purpose | Quantities needing attention: to review, failed, running task count |
-| API | `CountBadge::new(count: usize).attention(bool)`; optional `.id(stable_id)` enables `RollingMode::PopIn` and reserves room for the capped label |
+| API | `CountBadge::new(count: usize).attention(bool)`; optional `.id(stable_id)` enables `RollingMode::PopIn` and sizes to the current label |
 | Tokens | Height 16, min width 16, horizontal padding 4; `Metadata` 10/14; neutral background `state.pressed`, `accent.default` background when `attention`; > 99 shows "99+" |
 | Rules | [Common Patterns · Badges](PATTERNS.md#badges-counts-and-status-dots); never appears on the same object as StatusDot |
 

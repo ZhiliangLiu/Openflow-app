@@ -227,6 +227,21 @@ fn content_swap(
     let Some((started, direction)) = transition else {
         return element;
     };
+    let motion = cx.global::<AppTheme>().style.motion;
+    let duration = if cx.reduce_motion() {
+        motion.fast
+    } else {
+        motion.normal
+    };
+    if !window.is_window_active()
+        || cx
+            .background_executor()
+            .now()
+            .saturating_duration_since(started)
+            >= duration
+    {
+        return element;
+    }
     div()
         .overflow_hidden()
         .child(sample_content_transition(
@@ -1590,13 +1605,16 @@ impl TextModelsPage {
                             cx,
                         )
                         .flex_1(),
+                    )
+                    .child(
+                        detail_item(
+                            t!("models.text.table.reasoning"),
+                            detail_text_value(reasoning, TypographyRole::Body, false, cx),
+                            cx,
+                        )
+                        .flex_1(),
                     ),
             )
-            .child(detail_item(
-                t!("models.text.table.reasoning"),
-                detail_text_value(reasoning, TypographyRole::Body, false, cx),
-                cx,
-            ))
             .into_any_element()
     }
 
@@ -1620,7 +1638,11 @@ impl TextModelsPage {
             .map(|settings| settings.providers())
             .unwrap_or(&[]);
         let has_providers = !providers.is_empty();
-        let mut chips = h_flex().gap(theme.style.space.control_gap).flex_wrap();
+        let mut chips = h_flex()
+            .flex_1()
+            .min_w_0()
+            .gap(theme.style.space.control_gap)
+            .flex_wrap();
         for entry in providers {
             let id = entry.config().id.clone();
             let label = entry.config().label.clone();
@@ -1723,10 +1745,9 @@ impl TextModelsPage {
                                         .w_full()
                                         .min_w_0()
                                         .items_center()
-                                        .flex_wrap()
                                         .gap(theme.style.space.control_gap)
                                         .child(chips)
-                                        .child(provider_menu),
+                                        .child(div().flex_shrink_0().child(provider_menu)),
                                 ),
                         )
                     })
@@ -2631,6 +2652,7 @@ impl MediaModelsPage {
             .child(
                 div()
                     .w_full()
+                    .pt(theme.style.space.control_gap)
                     .border_t(theme.style.border.divider_width)
                     .border_color(theme.border_hairline())
                     .child(
@@ -2640,7 +2662,8 @@ impl MediaModelsPage {
                                 .flex_wrap()
                                 .child(
                                     action_button("media-configure", true, cx)
-                                        .outline()
+                                        .when(ready, |button| button.outline())
+                                        .when(!ready, |button| button.primary())
                                         .label(t!("models.media.configure"))
                                         .on_click(cx.listener({
                                             let provider = provider.clone();
@@ -2654,7 +2677,12 @@ impl MediaModelsPage {
                                         })),
                                 )
                                 .child(
-                                    action_button("media-balance-refresh", true, cx)
+                                    action_button("media-balance-refresh", ready, cx)
+                                        .when(!ready, |button| {
+                                            button.tooltip(
+                                                t!("models.media.configure_first").into_owned(),
+                                            )
+                                        })
                                         .outline()
                                         .label(t!("models.media.refresh_balance"))
                                         .on_click(cx.listener({
@@ -2693,9 +2721,7 @@ impl MediaModelsPage {
         let model_count = models.len();
         let provider_filter = select_style(
             Select::new(&self.provider_select)
-                .flex_1()
-                .min_w(px(180.))
-                .max_w(px(320.))
+                .w_full()
                 .accessibility_label(t!("models.text.table.provider").into_owned()),
             theme.style.default_size,
             true,
@@ -2729,10 +2755,14 @@ impl MediaModelsPage {
             .w_full()
             .min_w_0()
             .items_center()
-            .flex_wrap()
             .justify_between()
             .gap(theme.style.space.control_gap)
-            .child(provider_filter)
+            .child(
+                div()
+                    .w(theme.style.layout.reading_width * 0.32)
+                    .min_w_0()
+                    .child(provider_filter),
+            )
             .child(div().flex_shrink_0().child(type_filter));
         let mut page = v_flex()
             .w_full()

@@ -32,7 +32,7 @@ use crate::i18n::{LocalePreference, LocalizedError, localize_error};
 use crate::layout::WindowClass;
 use crate::settings::{input_field, textarea_field};
 use crate::shell::root::{
-    Navigate, NavigateBack, SettingsSection, brand_header, control_size, reduce_motion_value,
+    Navigate, NavigateBack, SettingsSection, control_size, reduce_motion_value,
     stored_reduce_motion,
 };
 use crate::snapshot::SnapshotOverlay;
@@ -152,20 +152,6 @@ fn general_card<const N: usize>(
     surface_card(cx)
         .child(SectionHeader::new(t!(title)))
         .child(list)
-}
-
-fn appearance_choice_group(label: impl Into<SharedString>, cards: Div, cx: &App) -> Div {
-    let theme = cx.global::<AppTheme>();
-    v_flex()
-        .w_full()
-        .min_w_0()
-        .gap_2()
-        .child(
-            typography(div(), TypographyRole::Caption, theme.style.default_size, cx)
-                .text_color(theme.colors.text.secondary)
-                .child(label.into()),
-        )
-        .child(cards)
 }
 
 fn mode_theme(
@@ -466,16 +452,6 @@ fn set_textarea_placeholder(
     }) {
         logging::warn!(reason = ?error, "settings textarea window unavailable");
     }
-}
-
-fn switch_stroke(switch: Switch, checked: bool, cx: &App) -> Switch {
-    let theme = cx.global::<AppTheme>();
-    let border = if checked {
-        theme.colors.border.default.alpha(0.)
-    } else {
-        theme.border_strong()
-    };
-    switch.border(theme.style.border.width).border_color(border)
 }
 
 fn on_switch_change(
@@ -1578,15 +1554,11 @@ impl SettingsShell {
             }));
         let notifications_enabled = self.prefs.read(cx).notifications_enabled();
         let notifications = on_switch_change(
-            switch_stroke(
-                selection_switch(
-                    "general-notifications",
-                    t!("settings.general.notifications").into_owned(),
-                    control_size(cx),
-                    true,
-                    notifications_enabled,
-                    cx,
-                ),
+            selection_switch(
+                "general-notifications",
+                t!("settings.general.notifications").into_owned(),
+                control_size(cx),
+                true,
                 notifications_enabled,
                 cx,
             ),
@@ -1600,15 +1572,11 @@ impl SettingsShell {
         );
         let asset_folders_expanded = self.prefs.read(cx).asset_folders_expanded();
         let asset_folders = on_switch_change(
-            switch_stroke(
-                selection_switch(
-                    "general-assets-expanded",
-                    t!("settings.general.asset_folders").into_owned(),
-                    control_size(cx),
-                    true,
-                    asset_folders_expanded,
-                    cx,
-                ),
+            selection_switch(
+                "general-assets-expanded",
+                t!("settings.general.asset_folders").into_owned(),
+                control_size(cx),
+                true,
                 asset_folders_expanded,
                 cx,
             ),
@@ -1622,15 +1590,11 @@ impl SettingsShell {
         );
         let edge_animation_enabled = self.prefs.read(cx).edge_animation_enabled();
         let edge_animation = on_switch_change(
-            switch_stroke(
-                selection_switch(
-                    "general-edge-animation",
-                    t!("settings.general.edge_animation").into_owned(),
-                    control_size(cx),
-                    true,
-                    edge_animation_enabled,
-                    cx,
-                ),
+            selection_switch(
+                "general-edge-animation",
+                t!("settings.general.edge_animation").into_owned(),
+                control_size(cx),
+                true,
                 edge_animation_enabled,
                 cx,
             ),
@@ -1644,7 +1608,6 @@ impl SettingsShell {
         );
         let edge_mode = match self.prefs.read(cx).edge_color_mode() {
             "none" => "none",
-            "custom" => "custom",
             _ => "theme",
         };
         let edge_control = SegmentedControl::new("general-edge-color", edge_mode)
@@ -1655,10 +1618,6 @@ impl SettingsShell {
             .item(
                 SegmentedItem::text("theme", t!("settings.general.edge_theme"))
                     .id("general-edge-theme"),
-            )
-            .item(
-                SegmentedItem::text("custom", t!("settings.general.edge_custom"))
-                    .id("general-edge-custom"),
             )
             .on_change(cx.listener(|this, mode: &&'static str, _, cx| {
                 this.prefs.update(cx, |prefs, cx| {
@@ -1922,15 +1881,11 @@ impl SettingsShell {
         };
         let startup_enabled = self.prefs.read(cx).startup_animation();
         let startup = on_switch_change(
-            switch_stroke(
-                selection_switch(
-                    "appearance-startup",
-                    t!("settings.appearance.startup_anim").into_owned(),
-                    control_size(cx),
-                    true,
-                    startup_enabled,
-                    cx,
-                ),
+            selection_switch(
+                "appearance-startup",
+                t!("settings.appearance.startup_anim").into_owned(),
+                control_size(cx),
+                true,
                 startup_enabled,
                 cx,
             ),
@@ -1946,17 +1901,28 @@ impl SettingsShell {
             .w_full()
             .h(theme.style.border.divider_width)
             .bg(theme.border_hairline());
-        let reset = action_button("appearance-reset", true, cx)
+        let mut defaults = ThemePreference::default();
+        defaults.style = StyleTheme::Precision;
+        defaults.palette = PaletteId::default();
+        defaults.appearance = AppearanceMode::System;
+        let can_reset = !startup_enabled
+            || preference != defaults
+            || scale != 100
+            || self.reduce_motion != ReduceMotionPreference::System
+            || !self.accent_hex.read(cx).value().is_empty();
+        let reset = action_button("appearance-reset", can_reset, cx)
+            .when(!can_reset, |button| {
+                button.tooltip(t!("settings.appearance.defaults_active").into_owned())
+            })
             .outline()
             .label(t!("settings.appearance.reset"))
-            .on_click(cx.listener(|this, _, window, cx| {
+            .on_click(cx.listener(move |this, _, window, cx| {
                 this.prefs.update(cx, |prefs, cx| {
                     prefs.set_primary_color(None, cx);
-                    let mut preference = ThemePreference::default();
-                    preference.style = StyleTheme::Precision;
-                    preference.palette = PaletteId::default();
-                    preference.appearance = AppearanceMode::System;
-                    prefs.set_theme_preference(preference, cx);
+                    prefs.set_theme_preference(defaults.clone(), cx);
+                    if !prefs.startup_animation() {
+                        prefs.set_startup_animation(true, cx);
+                    }
                     if prefs.font_scale() != 100 {
                         prefs.set_font_scale(100, cx);
                     }
@@ -1969,10 +1935,9 @@ impl SettingsShell {
                 this.set_accent_input(String::new(), window, cx);
                 cx.notify();
             }));
-        let style_group = appearance_choice_group(t!("settings.appearance.style"), styles, cx);
-        let palette_group =
-            appearance_choice_group(t!("settings.appearance.palette"), palettes, cx);
-        let mode_group = appearance_choice_group(t!("settings.appearance.mode"), modes, cx);
+        let style_group = Field::new(t!("settings.appearance.style")).child(styles);
+        let palette_group = Field::new(t!("settings.appearance.palette")).child(palettes);
+        let mode_group = Field::new(t!("settings.appearance.mode")).child(modes);
         let theme_groups = v_flex()
             .w_full()
             .min_w_0()
@@ -2093,15 +2058,11 @@ impl SettingsShell {
                 SettingRow::new(t!("settings.personalization.memory_enabled"))
                     .description(t!("settings.personalization.memory_enabled_description"))
                     .control(on_switch_change(
-                        switch_stroke(
-                            selection_switch(
-                                "personalization-memory-enabled",
-                                t!("settings.personalization.memory_enabled").into_owned(),
-                                control_size(cx),
-                                true,
-                                memory_enabled,
-                                cx,
-                            ),
+                        selection_switch(
+                            "personalization-memory-enabled",
+                            t!("settings.personalization.memory_enabled").into_owned(),
+                            control_size(cx),
+                            true,
                             memory_enabled,
                             cx,
                         ),
@@ -2140,6 +2101,7 @@ impl SettingsShell {
                     t!("settings.personalization.memory_empty"),
                 )
                 .variant(EmptyStateVariant::Inline)
+                .description(t!("settings.personalization.memory_empty_hint"))
                 .action(
                     action_button("personalization-edit-memory", true, cx)
                         .outline()
@@ -2160,7 +2122,9 @@ impl SettingsShell {
         }
         memory_card = memory_card.child(
             FormActions::new()
-                .leading(editor_status(memory_count, memory_note, cx))
+                .when(!memory_empty, |actions| {
+                    actions.leading(editor_status(memory_count, memory_note, cx))
+                })
                 .secondary(
                     action_button("personalization-reload-memory", memory_reload, cx)
                         .outline()
@@ -2169,14 +2133,16 @@ impl SettingsShell {
                             this.request_reload(EditorTarget::Memory, window, cx);
                         })),
                 )
-                .primary(
-                    action_button("personalization-save-memory", memory_save, cx)
-                        .outline()
-                        .label(t!("settings.personalization.save_memory"))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.save_document(EditorTarget::Memory, cx);
-                        })),
-                ),
+                .when(!memory_empty, |actions| {
+                    actions.primary(
+                        action_button("personalization-save-memory", memory_save, cx)
+                            .outline()
+                            .label(t!("settings.personalization.save_memory"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.save_document(EditorTarget::Memory, cx);
+                            })),
+                    )
+                }),
         );
         let can_delete = can_delete_memory(&self.memory_state);
         let delete_reason = if self.memory_state.loading {
@@ -2200,7 +2166,7 @@ impl SettingsShell {
                 "settings.personalization.danger_zone"
             )))
             .child(
-                SettingRow::new(t!("settings.personalization.delete_memory_action"))
+                SettingRow::new(t!("settings.personalization.delete_memory_confirm"))
                     .description(delete_description)
                     .control(
                         action_button("personalization-delete-memory", can_delete, cx)
@@ -2368,8 +2334,7 @@ impl SettingsShell {
             UpdateControl::Disabled | UpdateControl::Inert => {
                 let button = action_button("about-check-update", false, cx)
                     .outline()
-                    .label(t!("update.check"))
-                    .tooltip(reason.clone());
+                    .label(t!("update.check"));
                 div()
                     .id("about-check-update-wrap")
                     .tooltip(move |window, cx| Tooltip::new(reason.clone()).build(window, cx))
@@ -2478,7 +2443,8 @@ impl SettingsShell {
                                     .gap(theme.style.space.section_gap)
                                     .child(
                                         Surface::new()
-                                            .variant(SurfaceVariant::Inset)
+                                            .variant(SurfaceVariant::Raised)
+                                            .padding(theme.style.space.control_gap)
                                             .child(crate::assets::logo_mark(64.0, window, cx)),
                                     )
                                     .child(
@@ -2487,7 +2453,7 @@ impl SettingsShell {
                                             .child(
                                                 typography(
                                                     div(),
-                                                    TypographyRole::PageTitle,
+                                                    TypographyRole::SectionTitle,
                                                     theme.style.default_size,
                                                     cx,
                                                 )
@@ -2513,7 +2479,7 @@ impl SettingsShell {
                                                     theme.style.default_size,
                                                     cx,
                                                 )
-                                                .text_color(theme.colors.text.muted)
+                                                .text_color(theme.colors.text.secondary)
                                                 .child(t!("settings.about.license")),
                                             ),
                                     ),
@@ -2607,7 +2573,7 @@ impl SettingsShell {
             .into_any_element()
     }
 
-    fn sidebar_header(&self, compact: bool, window: &mut Window, cx: &mut Context<Self>) -> Div {
+    fn sidebar_header(&self, compact: bool, _window: &mut Window, cx: &mut Context<Self>) -> Div {
         let back_label = t!("settings.back").into_owned();
         let back = action_button("settings-back", true, cx)
             .ghost()
@@ -2619,16 +2585,7 @@ impl SettingsShell {
         } else {
             back.label(back_label)
         };
-        let theme = cx.global::<AppTheme>();
-        let gap = theme.style.space.control_gap;
-        v_flex()
-            .w_full()
-            .items_start()
-            .gap(gap)
-            .child(back)
-            .when(!compact, |header| {
-                header.child(brand_header(false, window, cx))
-            })
+        v_flex().w_full().items_start().child(back)
     }
 
     fn settings_sidebar(
@@ -3452,6 +3409,7 @@ mod tests {
             window.render_frame(cx);
             assert!(window.try_find("personalization-memory-empty").is_some());
             assert!(window.try_find("personalization-edit-memory").is_some());
+            assert!(window.try_find("personalization-save-memory").is_none());
             assert!(!shell.read(cx).memory_editing);
         });
 
@@ -3459,6 +3417,7 @@ mod tests {
         window.update(|window, cx| {
             window.render_frame(cx);
             assert!(window.try_find("personalization-memory-empty").is_none());
+            assert!(window.try_find("personalization-save-memory").is_some());
             assert!(shell.read(cx).memory_editing);
             assert!(
                 shell

@@ -138,11 +138,20 @@ project_history.history.preview_heading:
   en: 'Preview changes'
   zh-CN: '预览更改'
 project_history.restore.project_action:
+  en: 'Restore project…'
+  zh-CN: '恢复整个项目…'
+project_history.restore.project_title:
+  en: 'Restore project to %{commit}?'
+  zh-CN: '将项目恢复到 %{commit}？'
+project_history.restore.project_body:
+  en: 'This will add %{added}, overwrite %{modified} and delete %{deleted} files on disk.'
+  zh-CN: '将在磁盘上新增 %{added} 个文件，覆盖 %{modified} 个文件，删除 %{deleted} 个文件。'
+project_history.restore.project_confirm:
   en: 'Restore project'
   zh-CN: '恢复整个项目'
 project_history.restore.file_action:
-  en: 'Restore'
-  zh-CN: '恢复'
+  en: 'Restore…'
+  zh-CN: '恢复…'
 project_history.restore.file_title:
   en: 'Restore “%{path}” from this checkpoint?'
   zh-CN: '从此检查点恢复“%{path}”？'

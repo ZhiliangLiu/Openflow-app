@@ -201,6 +201,7 @@ impl NavSection {
         }
         let title = self.title;
         let title_id = ElementId::from((id.clone(), "title"));
+        let metrics = theme.style.size_metrics(Size::Medium);
         v_flex()
             .id(id)
             .role(Role::Group)
@@ -217,7 +218,7 @@ impl NavSection {
                             cx,
                         )
                         .text_color(theme.colors.text.muted)
-                        .ml(profile.label_inset())
+                        .ml(profile.label_inset() - metrics.icon - metrics.gap)
                         .child(title),
                     )
                 })
@@ -684,7 +685,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn group_caption_shares_the_row_label_column(cx: &mut TestAppContext) {
+    fn group_caption_shares_the_row_icon_column(cx: &mut TestAppContext) {
         cx.update(|cx| {
             gpui_kit::init(cx);
             theme::install(theme(), cx);
@@ -699,8 +700,13 @@ mod tests {
         let caption = window.update(|window, _| window.find(caption_id("recent")).bounds());
         let home_label = window.update(|window, _| window.find(label_id("home")).bounds());
         let recent_label = window.update(|window, _| window.find(label_id("recent-a")).bounds());
-        assert_eq!(caption.origin.x, home_label.origin.x);
-        assert_eq!(caption.origin.x, recent_label.origin.x);
+        let app_theme = theme();
+        let metrics = app_theme
+            .style
+            .size_metrics(gpui_kit::component::Size::Medium);
+        let label_offset = metrics.icon + metrics.gap;
+        assert_eq!(caption.origin.x + label_offset, home_label.origin.x);
+        assert_eq!(home_label.origin.x, recent_label.origin.x);
     }
 
     #[gpui_kit::test]

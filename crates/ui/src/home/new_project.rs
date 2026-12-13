@@ -418,7 +418,7 @@ pub(crate) fn show_legacy_migration_dialog(
     } else {
         t!(
             "projects.legacy.body",
-            canvases = inspection.canvas_count().to_string()
+            canvases = crate::format::integer(inspection.canvas_count() as i64)
         )
         .into_owned()
     };
@@ -428,7 +428,7 @@ pub(crate) fn show_legacy_migration_dialog(
         let source = source.clone();
         let on_started = on_started.clone();
         AppDialog::new("project-legacy-migration")
-            .variant(DialogVariant::Form)
+            .variant(DialogVariant::Confirm)
             .size(DialogSize::Medium)
             .title(t!("projects.legacy.title"))
             .subtitle(body.clone())
@@ -517,14 +517,14 @@ pub(crate) fn show_legacy_migration_result_dialog(
     let body = if !clean {
         t!(
             "projects.legacy.result_incomplete",
-            diagnostics = diagnostics.len().to_string(),
-            media = unresolved_media.len().to_string()
+            diagnostics = crate::format::integer(diagnostics.len() as i64),
+            media = crate::format::integer(unresolved_media.len() as i64)
         )
         .into_owned()
     } else if has_omissions {
         t!(
             "projects.legacy.result_omissions",
-            omissions = omissions.len().to_string()
+            omissions = crate::format::integer(omissions.len() as i64)
         )
         .into_owned()
     } else {
@@ -709,22 +709,34 @@ pub fn show_new_project_dialog(
     cx: &mut App,
 ) -> Entity<NewProjectDialog> {
     let dialog = cx.new(|cx| NewProjectDialog::new(initial_prompt, app_state, window, cx));
+    let initial_draft = dialog.read(cx).draft(cx);
+    let initial_prompt = dialog.read(cx).prompt.read(cx).value();
     let content = dialog.clone();
     window.open_app_dialog(cx, move |_, cx| {
-        let (can_submit, label) = {
+        let (can_submit, label, is_dirty, reason) = {
             let dialog = content.read(cx);
-            (dialog.can_submit(cx), dialog.submit_label(cx))
+            let is_dirty = dialog.directory.is_some()
+                || dialog.prompt.read(cx).value() != initial_prompt
+                || dialog.draft(cx) != initial_draft;
+            (
+                dialog.can_submit(cx),
+                dialog.submit_label(cx),
+                is_dirty,
+                dialog.disabled_reason(cx),
+            )
         };
         let submit = content.clone();
         AppDialog::new("new-project")
             .variant(DialogVariant::Form)
             .size(DialogSize::Medium)
+            .dirty(is_dirty)
             .title(t!("projects.new.title"))
             .actions(
                 DialogActions::new()
                     .cancel(t!("shell.action.cancel"))
                     .primary(label)
-                    .primary_disabled(!can_submit),
+                    .primary_disabled(!can_submit)
+                    .primary_disabled_reason(reason),
             )
             .child(content.clone())
             .on_confirm(move |_, window, cx| {
@@ -1400,33 +1412,39 @@ impl Render for NewProjectDialog {
             );
         let aspect_ratio =
             SegmentedControl::new("new-project-aspect-ratio", self.aspect_ratio.clone())
+                .full_width(true)
                 .small()
                 .item(SegmentedItem::text("16:9".to_owned(), "16:9"))
                 .item(SegmentedItem::text("9:16".to_owned(), "9:16"))
                 .item(SegmentedItem::text("1:1".to_owned(), "1:1"))
-                .on_change(cx.listener(|this, value: &String, _, cx| {
+                .on_change(cx.listener(|this, value: &String, window, cx| {
                     this.aspect_ratio = value.clone();
                     this.validation_error = None;
+                    window.refresh();
                     cx.notify();
                 }));
         let resolution = SegmentedControl::new("new-project-resolution", self.resolution.clone())
+            .full_width(true)
             .small()
             .item(SegmentedItem::text("720p".to_owned(), "720p"))
             .item(SegmentedItem::text("1080p".to_owned(), "1080p"))
             .item(SegmentedItem::text("2160p".to_owned(), "2160p"))
-            .on_change(cx.listener(|this, value: &String, _, cx| {
+            .on_change(cx.listener(|this, value: &String, window, cx| {
                 this.resolution = value.clone();
                 this.validation_error = None;
+                window.refresh();
                 cx.notify();
             }));
         let frame_rate = SegmentedControl::new("new-project-frame-rate", self.fps)
+            .full_width(true)
             .small()
             .item(SegmentedItem::text(24, "24"))
             .item(SegmentedItem::text(30, "30"))
             .item(SegmentedItem::text(60, "60"))
-            .on_change(cx.listener(|this, value: &u32, _, cx| {
+            .on_change(cx.listener(|this, value: &u32, window, cx| {
                 this.fps = *value;
                 this.validation_error = None;
+                window.refresh();
                 cx.notify();
             }));
         let creative_row_one = FieldRow::new()

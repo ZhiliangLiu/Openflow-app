@@ -400,17 +400,23 @@ impl PluginsView {
     }
 
     fn render_unavailable(&mut self, error: &app::AppError, cx: &mut Context<Self>) -> AnyElement {
+        let reading_width = cx.global::<AppTheme>().style.layout.reading_width;
         let connectors = action_button("plugins-connectors", true, cx)
-            .ghost()
+            .outline()
             .icon(Icon::new(concept(Concept::Connector)))
             .label(t!("plugins.connectors"))
             .on_click(cx.listener(|_, _, _, cx| {
                 cx.emit(Navigate(Route::Settings(SettingsSection::Connectors)));
             }));
-        InlineAlert::new("plugins-unavailable", t!("plugins.unavailable"))
-            .tone(StatusTone::Info)
-            .detail(localize_error(error).message)
-            .action(connectors)
+        div()
+            .w_full()
+            .max_w(reading_width)
+            .child(
+                InlineAlert::new("plugins-unavailable", t!("plugins.unavailable"))
+                    .tone(StatusTone::Info)
+                    .detail(localize_error(error).message)
+                    .action(connectors),
+            )
             .into_any_element()
     }
 
@@ -805,7 +811,7 @@ impl Render for PluginsView {
                 }
                 if plugins.is_empty() {
                     let install = action_button("plugins-empty-install", true, cx)
-                        .primary()
+                        .outline()
                         .icon(Icon::new(concept(Concept::Add)))
                         .label(t!("plugins.install"))
                         .track_focus(&self.install_focus)

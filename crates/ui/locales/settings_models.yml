@@ -287,3 +287,7 @@ models.media.reminder_amount:
 models.media.select_model:
   en: 'Select a model to see its details.'
   zh-CN: '选择模型以查看详情。'
+
+models.media.configure_first:
+  en: 'Configure this provider before refreshing the balance.'
+  zh-CN: '请先配置供应商，再刷新余额。'
