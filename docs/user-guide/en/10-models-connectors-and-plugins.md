@@ -47,20 +47,78 @@ Openflow never writes API keys in plain text to project files or logs. Provider 
 
 ## Media Models
 
-Open **Settings > Media models** to configure image, video, and audio generation providers, monitor balances, and set spending reminders.
+Open **Settings > Media models** to configure image, video, and audio generation providers, add providers installed by plugins, monitor balances, and set spending reminders. The header **Add provider…** is the only primary action on this page.
 
-![Media models settings page showing Volcengine and template providers](../assets/screenshots/en/settings-media-models.png)
+![Media models settings page showing providers, source badges, and status](../assets/screenshots/en/settings-media-models.png)
 
-### Built-In and Template HTTP Providers
+### Built-In Providers
 
-- **Built-in Volcengine provider**: Ships pre-configured with **Seedream 5.5** (**Image**) and **Seedance 2.5** (**Video**). Click **Configure provider…** to enter your **API key** and activate the provider (status changes from **Setup needed** to **Ready**).
-- **Declarative Template HTTP media providers**: Define custom HTTP media generation endpoints declaratively without executing arbitrary script code. Filter the model catalog by **All providers** or a specific provider, and by **Media type** (**All**, **Image**, **Video**, **Audio**). Select any model to inspect its **Model details**, **Supported inputs**, **Status**, and **Media type**.
+- **Built-in Volcengine provider**: Ships pre-configured with **Seedream 5.5** (**Image**) and **Seedance 2.5** (**Video**). Click **Configure provider…** to enter your **API key** and activate the provider (status changes from **Needs configuration** to **Ready**).
+- Filter the model catalog by **All providers** or a specific provider, and by **Media type** (**All**, **Image**, **Video**, **Audio**). Select any model to inspect its **Model details**, **Status**, **Media type**, and read-only **Source** badge.
+
+### Adding a Provider Installed by a Plugin
+
+Plugin packages can contribute media providers. Install and enable the package on the **Plugins** page first; installation and enabling stay on that page.
+
+1. Click **Add provider…**. The dialog lists every media provider from installed and enabled plugins. Each row shows the provider label, the plugin name and version, the model count, and **Configured** when the provider already has a source. **Add** is the only primary action.
+2. Select a provider and click **Add**. Openflow records the plugin as the provider's source and opens the configure dialog for it.
+3. If no plugin provides a media provider, the empty state explains why and offers **Open plugin settings**, which closes the dialog and opens **Settings > Plugins**.
+4. If loading the list fails, the dialog shows the localized error with **Retry**; a load failure does not change any setting.
+
+The provider's **Source** badge in the details pane is read-only: **Built-in**, **Template · {digest}**, **Plugin · {name} {version}**, or **Source disabled**. Switching a provider between sources is not available on this page.
+
+> **[Screenshot Placeholder: `settings-media-add-provider`]**
+>
+> - **Target path:** `docs/user-guide/assets/screenshots/en/settings-media-add-provider.png`
+> - **Capture method:** `Add to docs/user-guide/screenshots.toml, then run python3 scripts/user-guide-screenshots.py --only settings-media-add-provider`
+> - **What to show:** The Add provider dialog over Settings > Media models, listing an installed plugin media provider with its plugin name, version, model count and Configured badge; Add as the only primary action.
+> - **Replace this block with:** `![Add provider dialog listing a plugin media provider](../assets/screenshots/en/settings-media-add-provider.png)`
+
+### Configuring a Provider
+
+Click **Configure provider…** on a model row and fill the fields declared by the provider:
+
+- **Text fields** accept the provider value, for example an endpoint URL.
+- **Number fields** accept a number inside the shown range.
+- **Switch fields** toggle a boolean option.
+- **Select fields** choose one of the declared values.
+
+Required fields carry a marker. Submitting validates every field, marks each invalid field, and keeps the dialog open; a rejected save shows the localized error without echoing field values.
+
+The **API key** field appears only when the provider needs a host-injected secret. The key is stored in your operating system keyring, never in project files or settings JSON. When a key is already saved, the field is empty and shows **Leave empty to keep the stored key.** Saving the form without a key keeps the stored one.
+
+> **[Screenshot Placeholder: `settings-media-configure`]**
+>
+> - **Target path:** `docs/user-guide/assets/screenshots/en/settings-media-configure.png`
+> - **Capture method:** `Add to docs/user-guide/screenshots.toml, then run python3 scripts/user-guide-screenshots.py --only settings-media-configure`
+> - **What to show:** The Configure provider dialog with an input, a number field with its range, a switch, a select, and the API key field described by Leave empty to keep the stored key.
+> - **Replace this block with:** `![Configure media provider dialog with rule fields and the secret field](../assets/screenshots/en/settings-media-configure.png)`
+
+To remove a saved key, select the model and click **Clear credential** in the details pane, then confirm. Generation through that provider stays unavailable until you save a new key; the provider's rule values are kept.
+
+### Provider Status
+
+The status column and the details pane use the same states:
+
+| Status | Meaning |
+| :--- | :--- |
+| **Ready** | The source is available, the configuration is complete, and the provider can run its models. |
+| **Needs configuration** | A required field or the host key is missing. The details pane lists the missing fields; open the configure dialog to fill them. |
+| **Source disabled** | The selected plugin is disabled, revoked, uninstalled, or its contribution is gone. The details pane shows the reason and keeps the configured values. |
+| **Schema unavailable** | The model schema could not be loaded, so the model cannot be called. |
+| **Unavailable** | The provider is known but not callable for another reason. |
+
+Disabling, revoking, or uninstalling a plugin removes its providers from new tasks and shows **Source disabled**. A generation that may already have been submitted remains **result unknown**; Openflow does not submit it again.
 
 ### Balance, Cost Reminders, and Duplicate-Charge Protection
 
-- **Balance**: Click **Refresh balance** to fetch your current provider credit balance (`{amount} {unit}`).
-- **Cost reminder**: Click **Cost reminder…** to toggle **Show a reminder above this amount** and set a threshold **Amount**. When a generation request exceeds that amount, Openflow prompts you to approve the cost (`Approve this generation cost.`) before submitting.
+- **Balance**: Click **Refresh balance** to fetch your current provider credit balance (`{amount} {unit}`). When the provider declares no balance API, the button is disabled and the details pane says **This provider has no balance API.** A failed refresh keeps the last confirmed value and marks it **Showing the last confirmed balance**.
+- **Cost reminder**: Click **Cost reminder…** to toggle **Show a reminder above this amount** and set a threshold **Amount**. When a generation request exceeds that amount, Openflow prompts you to approve the cost (`Approve this generation cost.`) before submitting. When a provider cannot quote a price, the dialog says **Price unknown** and the threshold comparison is unavailable for that run.
 - **Checkpoint Resume and Duplicate-Charge Protection**: During asynchronous generation (`Submitting request…` -> `Generating…` -> `Downloading result…`), Openflow saves a recovery checkpoint (`Saving recovery checkpoint…`). If the app closes mid-generation (`The app closed during generation`) or a response times out (`No result received. The provider may still be generating`), use **Check result** to poll the existing provider job rather than blindly resubmitting and risking a duplicate charge.
+
+### Audio Output
+
+Plugin media providers return audio as WAV (`audio/wav`) only. Openflow does not transcode audio, so a provider that can only produce another format must return it unchanged or request WAV from its API.
 
 ### Cleaning Up Legacy `.ts` Providers
 

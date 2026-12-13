@@ -10,10 +10,10 @@ use app::playback::{
 };
 use app::test_support::{ScriptedMediaProvider, TestAppHarness};
 use app::{
-    AppError, AppHandle, AssetType, CreativeDefaults, FileRevision, MediaTrashCandidate,
-    MediaTrashRequest, ModelConfig, NewSemanticProject, ProjectLocation, Protocol, ProviderConfig,
-    ProviderDescriptor, ProviderModel, ProviderModelType, Settings, SettingsPatch,
-    TextProviderChange, TrashReason, WorkspacePath,
+    AppError, AppHandle, AssetType, CreativeDefaults, FileRevision, MediaProviderChange,
+    MediaTrashCandidate, MediaTrashRequest, ModelConfig, NewSemanticProject, ProjectLocation,
+    Protocol, ProviderConfig, ProviderDescriptor, ProviderModel, ProviderModelType, Settings,
+    SettingsPatch, TextProviderChange, TrashReason, WorkspacePath,
 };
 use gpui_kit::component::Root;
 use gpui_kit::component::WindowExt;
@@ -407,6 +407,7 @@ enum FixtureState {
     CreativeStudioAudioFirst,
     PoseStudioInspector,
     PluginsInstalled,
+    MediaAddProvider,
 }
 
 fn is_plugin_overlay(overlay: SnapshotOverlay) -> bool {
@@ -456,7 +457,8 @@ fn workspace_fixture(fixture: FixtureState) -> Option<SnapshotFixture> {
         | FixtureState::SemanticInspector
         | FixtureState::SemanticCanvas
         | FixtureState::SemanticGeneration
-        | FixtureState::PluginsInstalled => None,
+        | FixtureState::PluginsInstalled
+        | FixtureState::MediaAddProvider => None,
     }
 }
 
@@ -552,6 +554,13 @@ const ROUTE_SPECS: &[RouteSpec] = &[
         slug: "settings-media-models",
         aliases: &["settings-mediamodels"],
         fixture: FixtureState::Plain,
+        window_height: None,
+    },
+    RouteSpec {
+        route: Route::Settings(SettingsSection::MediaModels),
+        slug: "settings-media-add-provider",
+        aliases: &[],
+        fixture: FixtureState::MediaAddProvider,
         window_height: None,
     },
     RouteSpec {
@@ -1300,14 +1309,41 @@ fn sample_media_descriptor() -> ProviderDescriptor {
         ProviderModel::new("snapshot-image", "Snapshot Image", ProviderModelType::Image),
         ProviderModel::new("snapshot-video", "Snapshot Video", ProviderModelType::Video),
     ];
-    descriptor.rules = vec![json!({
-        "field": "baseUrl",
-        "titleKey": "models.text.base_url",
-        "type": "input",
-        "value": "https://media.example.invalid/v1"
-    })];
+    descriptor.rules = vec![
+        json!({
+            "field": "baseUrl",
+            "label": "Endpoint",
+            "type": "input",
+            "required": true,
+            "value": "https://media.example.invalid/v1"
+        }),
+        json!({
+            "field": "steps",
+            "label": "Steps",
+            "type": "number",
+            "value": 30,
+            "minimum": 1,
+            "maximum": 60
+        }),
+        json!({
+            "field": "stream",
+            "label": "Stream results",
+            "type": "boolean",
+            "value": true
+        }),
+        json!({
+            "field": "region",
+            "label": "Region",
+            "type": "select",
+            "value": "global",
+            "options": [
+                { "value": "global", "label": "Global" },
+                { "value": "eu", "label": "Europe" }
+            ]
+        }),
+    ];
     descriptor.supports_price = true;
-    descriptor.supports_balance = true;
+    descriptor.supports_balance = false;
     descriptor
 }
 
@@ -1346,6 +1382,73 @@ async fn pin_sample_project_timestamps(handle: &AppHandle) -> Result<(), AppErro
             ),
         )
         .await?;
+    Ok(())
+}
+
+fn media_fixture_selected(options: &SnapshotOptions) -> bool {
+    options.routes.iter().any(|route| {
+        route.slug == "settings-media-models" || route.fixture == FixtureState::MediaAddProvider
+    }) || options.overlays.iter().any(|overlay| {
+        matches!(
+            overlay,
+            SnapshotOverlay::SettingsMediaConfigure | SnapshotOverlay::SettingsMediaCostReminder
+        )
+    })
+}
+
+async fn seed_sample_media_settings(
+    harness: &TestAppHarness,
+    handle: &AppHandle,
+) -> Result<(), String> {
+    let installed = harness
+        .install_plugin_fixture("example.media")
+        .await
+        .map_err(|error| format!("failed to install example.media: {error:?}"))?;
+    let settings = handle
+        .media_provider_settings()
+        .await
+        .map_err(|error| format!("media provider settings unavailable: {error:?}"))?;
+    let sample_values = json!({
+        "baseUrl": "https://media.example.invalid/v1",
+        "steps": 30,
+        "stream": true,
+        "region": "global"
+    });
+    let Some(sample_values) = sample_values.as_object().cloned() else {
+        return Err("invalid sample media settings".to_owned());
+    };
+    let settings = handle
+        .apply_media_provider_settings(
+            settings.revision().clone(),
+            MediaProviderChange::Configure {
+                provider: "snapshot-media".to_owned(),
+                settings: sample_values,
+                api_key: Some("snapshot-key".to_owned()),
+            },
+        )
+        .await
+        .map_err(|error| format!("failed to configure the sample media provider: {error:?}"))?;
+    let choices = handle
+        .plugin_media_provider_choices()
+        .await
+        .map_err(|error| format!("plugin media provider choices unavailable: {error:?}"))?;
+    let Some(choice) = choices
+        .iter()
+        .find(|choice| choice.plugin() == installed.plugin())
+    else {
+        return Ok(());
+    };
+    handle
+        .apply_media_provider_settings(
+            settings.revision().clone(),
+            MediaProviderChange::SelectPlugin {
+                provider: choice.provider_id().to_owned(),
+                plugin: choice.plugin().clone(),
+                package_digest: installed.digest().to_hex(),
+            },
+        )
+        .await
+        .map_err(|error| format!("failed to select the example media provider: {error:?}"))?;
     Ok(())
 }
 
@@ -2054,13 +2157,33 @@ fn capture_route_inner(
                     | FixtureState::CreativeStudioLightbox
                     | FixtureState::CreativeStudioMatrixShoot
                     | FixtureState::CreativeStudioAudioFirst
-                    | FixtureState::PoseStudioInspector => {}
+                    | FixtureState::PoseStudioInspector
+                    | FixtureState::MediaAddProvider => {}
                 }
             });
         })
         .map_err(|error| format!("failed to open semantic panel: {error}"))?;
         settle(cx, ROUTE_SETTLE_DELAY);
         pump_frames(window_handle, POST_SETTLE_FRAMES, Some(POINTER_AWAY), cx)?;
+    }
+    if spec.fixture == FixtureState::MediaAddProvider {
+        let opened = cx.update_window(window_handle, |_, window, cx| {
+            shell.update(cx, |shell, cx| {
+                shell.snapshot_open_media_add_provider(window, cx)
+            })
+        });
+        opened
+            .map_err(|error| format!("window unavailable for {slug}: {error}"))?
+            .map_err(|error| format!("failed to open the media add-provider dialog: {error}"))?;
+        for _ in 0..300 {
+            let ready = cx.update(|cx| shell.read(cx).snapshot_media_add_provider_ready(cx));
+            if ready {
+                break;
+            }
+            settle(cx, Duration::from_millis(10));
+            pump_frames(window_handle, 1, Some(POINTER_AWAY), cx)?;
+        }
+        settle(cx, ROUTE_SETTLE_DELAY);
     }
     if spec.slug == "settings-plugin-example" {
         let opened = cx.update_window(window_handle, |_, window, cx| {
@@ -3085,6 +3208,11 @@ fn run_snapshot(options: SnapshotOptions) -> Result<(), String> {
             .block_on(harness.install_plugin_fixture("example.captions"))
             .map_err(|error| format!("failed to install example.captions: {error:?}"))?;
         plugin_install_path = Some(installed_package_path(&harness, &captions));
+    }
+    if media_fixture_selected(&options)
+        && let Err(error) = runtime.block_on(seed_sample_media_settings(&harness, &handle))
+    {
+        eprintln!("sample media provider unavailable: {error}");
     }
     let project_directory = harness.data_directory().join(SAMPLE_PROJECT_DIRECTORY);
     std::fs::create_dir_all(&project_directory).map_err(|error| {

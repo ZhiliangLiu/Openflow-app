@@ -823,6 +823,15 @@ impl SettingsShell {
             cx.emit(Navigate(event.0))
         });
         shell._subscriptions.push(page_navigation);
+        let media_navigation = cx.subscribe(
+            &shell.media_models,
+            |this, _, event: &crate::settings::models::MediaModelsEvent, cx| match event {
+                crate::settings::models::MediaModelsEvent::OpenPluginSettings => {
+                    this.select_section(SettingsSection::Plugins, cx);
+                }
+            },
+        );
+        shell._subscriptions.push(media_navigation);
         shell.hydrate_reduce_motion(cx);
         shell.load_section(cx);
         shell
@@ -935,6 +944,19 @@ impl SettingsShell {
         self.logs.update(cx, |logs, cx| {
             logs.snapshot_set_first_row_expanded(expanded, cx)
         });
+    }
+
+    pub(crate) fn snapshot_open_media_add_provider(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        self.media_models
+            .update(cx, |page, cx| page.snapshot_open_add_provider(window, cx))
+    }
+
+    pub(crate) fn snapshot_media_add_provider_ready(&self, cx: &App) -> bool {
+        self.media_models.read(cx).snapshot_add_provider_ready(cx)
     }
 
     pub(crate) fn snapshot_open_overlay(

@@ -326,6 +326,9 @@ error.app.task_wrong_project:
 error.providers.invalid_config:
   en: 'The provider configuration is invalid.'
   zh-CN: '供应商配置无效。'
+error.providers.source_disabled:
+  en: 'The source for this provider is disabled. Enable its plugin, then save the provider again.'
+  zh-CN: '该供应商的来源已停用。请启用对应插件，然后重新保存该供应商。'
 error.connectors.invalid_config:
   en: 'The connector configuration is invalid.'
   zh-CN: '连接器配置无效。'
