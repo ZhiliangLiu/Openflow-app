@@ -35,6 +35,12 @@ error.app.media_reference_pending:
 error.app.runtime_unavailable:
   en: 'The background service is unavailable. Restart Openflow and try again.'
   zh-CN: '后台服务不可用，请重启 Openflow 后重试。'
+error.app.shutdown_in_progress:
+  en: 'Openflow is closing and cannot start this operation. Try again after it reopens.'
+  zh-CN: 'Openflow 正在关闭，无法开始此操作。请在重新打开后重试。'
+error.app.worker_failed:
+  en: 'The operation could not complete. Try again.'
+  zh-CN: '操作未能完成。请重试。'
 error.project_model.media_purged:
   en: 'This media was permanently deleted and can no longer be restored.'
   zh-CN: '该媒体已被永久删除，无法再恢复。'
@@ -92,12 +98,27 @@ error.app.replace_mismatch:
 error.app.document_too_large:
   en: 'Personalization document cannot exceed 20,000 characters.'
   zh-CN: '个性化文档不能超过 20,000 个字符。'
+error.app.project_contains_application_directory:
+  en: 'This folder is protected because it is or contains an Openflow application directory. Choose another folder.'
+  zh-CN: '该文件夹是 Openflow 应用目录或包含应用目录，因此受到保护。请选择其他文件夹。'
+error.app.project_in_installation:
+  en: 'This folder is protected because it is inside the Openflow installation directory. Choose another folder.'
+  zh-CN: '该文件夹位于 Openflow 安装目录内，因此受到保护。请选择其他文件夹。'
+error.app.project_is_home_directory:
+  en: 'This folder is your home folder or an ancestor of it, so Openflow cannot move it to the Trash. Choose a project folder.'
+  zh-CN: '该文件夹是用户主目录或包含用户主目录，无法移到回收站。请选择项目文件夹。'
 error.app.project_is_open:
-  en: 'Close the current project before removing it.'
-  zh-CN: '请先关闭当前项目再移除。'
+  en: 'Close the current project before deleting it.'
+  zh-CN: '请先关闭当前项目再删除。'
+error.app.project_not_openflow:
+  en: 'This folder is not an Openflow project. Nothing was deleted.'
+  zh-CN: '该文件夹不是 Openflow 项目，未执行任何删除。'
 error.app.project_not_registered:
   en: 'This folder is not in your project list.'
   zh-CN: '此文件夹不在项目列表中。'
+error.app.project_trash_failed:
+  en: 'The project folder could not be moved to the system Trash. The project is still in your list.'
+  zh-CN: '无法将项目文件夹移到系统回收站，项目仍在列表中。'
 error.app.asset_move_into_self:
   en: 'Cannot move a folder into itself or its subfolder.'
   zh-CN: '不能将文件夹移动到自身或其子目录。'

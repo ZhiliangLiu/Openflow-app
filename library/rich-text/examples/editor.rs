@@ -137,9 +137,12 @@ fn main() {
             }
             view
         });
-        if let Err(error) = opened {
-            tracing::error!(error = %error, "failed to open editor window");
-            cx.quit();
-        }
+        cx.spawn(async move |cx| {
+            if let Err(error) = opened.await {
+                tracing::error!(error = %error, "failed to open editor window");
+                cx.update(|cx| cx.quit());
+            }
+        })
+        .detach();
     });
 }

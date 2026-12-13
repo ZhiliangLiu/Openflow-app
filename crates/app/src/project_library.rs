@@ -3,6 +3,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use agent::SessionMessageRole;
+#[cfg(target_os = "macos")]
+use trash::macos::TrashContextExtMacos as _;
 use types::CancellationToken;
 
 use crate::*;
@@ -290,6 +292,107 @@ impl AppHandle {
         }
         self.state().emit(AppEvent::ProjectsChanged);
         logging::info!("project forgotten");
+        Ok(())
+    }
+
+    pub async fn delete_project(
+        &self,
+        directory: &Path,
+        move_to_trash: bool,
+    ) -> Result<(), AppError> {
+        self.delete_project_with(directory, move_to_trash, move_project_to_trash)
+            .await
+    }
+
+    async fn delete_project_with(
+        &self,
+        directory: &Path,
+        move_to_trash: bool,
+        trash: impl FnOnce(&Path) -> Result<(), String> + Send + 'static,
+    ) -> Result<(), AppError> {
+        let handle = self.clone();
+        let directory = directory.to_path_buf();
+        self.on_runtime(async move {
+            handle
+                .delete_project_inner(&directory, move_to_trash, trash)
+                .await
+        })
+        .await
+    }
+
+    async fn delete_project_inner(
+        &self,
+        directory: &Path,
+        move_to_trash: bool,
+        trash: impl FnOnce(&Path) -> Result<(), String> + Send + 'static,
+    ) -> Result<(), AppError> {
+        self.state().available()?;
+        if !move_to_trash {
+            return self.forget_project_inner(directory).await;
+        }
+        match tokio::fs::symlink_metadata(directory).await {
+            Ok(metadata) if metadata.file_type().is_symlink() => {
+                return Err(WorkspaceError::Symlink.into());
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(project_io_error(error)),
+        }
+        let Some(registry) = &self.0.registry else {
+            return Err(app_error("app.settings_unavailable"));
+        };
+        let registered = registered_project_directory(registry, directory)?;
+        let current = {
+            let state = self.state();
+            state.project.as_ref().map(|project| project.root.clone())
+        };
+        let open = match current {
+            Some(root) => is_same_project(&root, &registered).await?,
+            None => false,
+        };
+        if open {
+            return Err(app_error("app.project_is_open"));
+        }
+        match tokio::fs::symlink_metadata(&registered).await {
+            Ok(metadata) if metadata.file_type().is_symlink() => {
+                return Err(WorkspaceError::Symlink.into());
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return self.forget_project_inner(&registered).await;
+            }
+            Err(error) => return Err(project_io_error(error)),
+        }
+        let root = match WorkspaceRoot::open(&registered).await {
+            Ok(root) => root,
+            Err(WorkspaceError::NotFound) => {
+                return self.forget_project_inner(&registered).await;
+            }
+            Err(error) => return Err(error.into()),
+        };
+        crate::project_checks::check_project_location(&self.0, &root)?;
+        crate::project_checks::check_project_deletion_location(&root)?;
+        let workspace = Workspace::new(root.clone());
+        let manifest = WorkspacePath::parse(crate::semantic::MANIFEST_PATH_TEXT)?;
+        match workspace.stat(&manifest).await {
+            Ok(Some(info)) if info.entry_type() == EntryType::File => {}
+            Ok(Some(_) | None) | Err(WorkspaceError::NotFound) => {
+                return Err(app_error("app.project_not_openflow"));
+            }
+            Err(error) => return Err(error.into()),
+        }
+        let _lease = root.try_lock_editing(&self.0.lock_directory).await?;
+        let path = root.path().to_path_buf();
+        tokio::task::spawn_blocking(move || trash(&path))
+            .await
+            .map_err(join_error)?
+            .map_err(|message| {
+                AppError::builder(ErrorCode::from_static("app.project_trash_failed"))
+                    .external_message(&message)
+                    .build()
+            })?;
+        self.forget_project_inner(&registered).await?;
+        logging::info!("project moved to trash");
         Ok(())
     }
 
@@ -740,6 +843,41 @@ impl AppHandle {
     }
 }
 
+fn registered_project_directory(
+    registry: &ProjectRegistry,
+    directory: &Path,
+) -> Result<PathBuf, AppError> {
+    let canonical = canonical_project_directory(directory);
+    registry
+        .recent()?
+        .into_iter()
+        .find(|entry| entry.directory() == canonical || entry.directory() == directory)
+        .map(|entry| entry.directory().to_path_buf())
+        .ok_or_else(|| app_error("app.project_not_registered"))
+}
+
+fn canonical_project_directory(path: &Path) -> PathBuf {
+    if let Ok(canonical) = std::fs::canonicalize(path) {
+        return canonical;
+    }
+    match (path.parent(), path.file_name()) {
+        (Some(parent), Some(name)) => std::fs::canonicalize(parent)
+            .map(|parent| parent.join(name))
+            .unwrap_or_else(|_| path.to_path_buf()),
+        _ => path.to_path_buf(),
+    }
+}
+
+fn move_project_to_trash(path: &Path) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    let mut context = trash::TrashContext::new();
+    #[cfg(not(target_os = "macos"))]
+    let context = trash::TrashContext::new();
+    #[cfg(target_os = "macos")]
+    context.set_delete_method(trash::macos::DeleteMethod::NsFileManager);
+    context.delete(path).map_err(|error| error.to_string())
+}
+
 async fn is_same_project(root: &WorkspaceRoot, directory: &Path) -> Result<bool, AppError> {
     if root.path() == directory {
         return Ok(true);
@@ -1094,5 +1232,206 @@ async fn migration_report(handle: &AppHandle, session: &SessionHandle) -> Migrat
             MigrationReportRead::Text(message.content.clone())
         }
         Some(_) | None => MigrationReportRead::Missing,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use logging::LogConfig;
+
+    use super::*;
+    use crate::{App, AppConfig, NewSemanticProject, PlatformPorts};
+
+    async fn start_app(root: &Path) -> App {
+        let data = root.join("data");
+        let installation = root.join("installation");
+        for directory in [&data, &installation] {
+            std::fs::create_dir_all(directory).expect("application directory");
+        }
+        App::start(
+            AppConfig::new(
+                data.clone(),
+                installation,
+                LogConfig::new(data.join("logs"), "test").with_stderr(false),
+            )
+            .with_runtime(tokio::runtime::Handle::current()),
+            PlatformPorts::default(),
+        )
+        .await
+        .expect("start app")
+    }
+
+    async fn create_project(handle: &AppHandle, root: &Path, name: &str) -> ProjectSummary {
+        let directory = root.join(name);
+        std::fs::create_dir(&directory).expect("project directory");
+        handle
+            .create_semantic_project(NewSemanticProject::new(directory, name))
+            .await
+            .expect("create project")
+    }
+
+    async fn listed(handle: &AppHandle, directory: &Path) -> bool {
+        let canonical = canonical_project_directory(directory);
+        handle
+            .list_projects()
+            .await
+            .expect("list projects")
+            .iter()
+            .any(|project| project.directory() == canonical || project.directory() == directory)
+    }
+
+    #[tokio::test]
+    async fn delete_project_without_trash_keeps_files_and_removes_registration() {
+        let temp = tempfile::tempdir().expect("temporary root");
+        let mut app = start_app(temp.path()).await;
+        let handle = app.handle();
+        let project = create_project(&handle, temp.path(), "kept-files").await;
+        handle.close_project().await.expect("close project");
+        let called = Arc::new(AtomicBool::new(false));
+        let trashed = called.clone();
+        handle
+            .delete_project_with(project.directory(), false, move |_| {
+                trashed.store(true, Ordering::Relaxed);
+                Ok(())
+            })
+            .await
+            .expect("delete project");
+        assert!(!called.load(Ordering::Relaxed));
+        assert!(!listed(&handle, project.directory()).await);
+        assert!(project.directory().join("openflow.toml").exists());
+        app.shutdown().await.expect("shutdown");
+    }
+
+    #[tokio::test]
+    async fn delete_project_with_trash_moves_the_folder_and_removes_registration() {
+        let temp = tempfile::tempdir().expect("temporary root");
+        let mut app = start_app(temp.path()).await;
+        let handle = app.handle();
+        let project = create_project(&handle, temp.path(), "trashed-project").await;
+        handle.close_project().await.expect("close project");
+        let source = project.directory().to_path_buf();
+        let trash_directory = temp.path().join("trash");
+        std::fs::create_dir_all(&trash_directory).expect("trash directory");
+        let destination = trash_directory.join("trashed-project");
+        let observed = Arc::new(std::sync::Mutex::new(None));
+        let recorded = observed.clone();
+        let moved = destination.clone();
+        handle
+            .delete_project_with(&source, true, move |path| {
+                *recorded.lock().expect("trash path") = Some(path.to_path_buf());
+                std::fs::rename(path, &moved).map_err(|error| error.to_string())
+            })
+            .await
+            .expect("delete project");
+        assert_eq!(
+            observed.lock().expect("trash path").as_deref(),
+            Some(source.as_path())
+        );
+        assert!(!source.exists());
+        assert!(destination.join("openflow.toml").exists());
+        assert!(!listed(&handle, &source).await);
+        app.shutdown().await.expect("shutdown");
+    }
+
+    #[tokio::test]
+    async fn trash_failure_keeps_the_project_registered() {
+        let temp = tempfile::tempdir().expect("temporary root");
+        let mut app = start_app(temp.path()).await;
+        let handle = app.handle();
+        let project = create_project(&handle, temp.path(), "trash-failure").await;
+        handle.close_project().await.expect("close project");
+        let error = handle
+            .delete_project_with(project.directory(), true, |_| {
+                Err("trash is unavailable".to_owned())
+            })
+            .await
+            .expect_err("trash failure");
+        assert_eq!(error.code().as_str(), "app.project_trash_failed");
+        assert!(listed(&handle, project.directory()).await);
+        assert!(project.directory().join("openflow.toml").exists());
+        app.shutdown().await.expect("shutdown");
+    }
+
+    #[tokio::test]
+    async fn delete_project_refuses_the_open_project_before_trashing() {
+        let temp = tempfile::tempdir().expect("temporary root");
+        let mut app = start_app(temp.path()).await;
+        let handle = app.handle();
+        let project = create_project(&handle, temp.path(), "open-project").await;
+        let called = Arc::new(AtomicBool::new(false));
+        let trashed = called.clone();
+        let error = handle
+            .delete_project_with(project.directory(), true, move |_| {
+                trashed.store(true, Ordering::Relaxed);
+                Ok(())
+            })
+            .await
+            .expect_err("open project");
+        assert_eq!(error.code().as_str(), "app.project_is_open");
+        assert!(!called.load(Ordering::Relaxed));
+        assert!(listed(&handle, project.directory()).await);
+        app.shutdown().await.expect("shutdown");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn delete_project_refuses_a_symlink() {
+        let temp = tempfile::tempdir().expect("temporary root");
+        let mut app = start_app(temp.path()).await;
+        let handle = app.handle();
+        let project = create_project(&handle, temp.path(), "symlink-target").await;
+        handle.close_project().await.expect("close project");
+        let link = temp.path().join("project-link");
+        std::os::unix::fs::symlink(project.directory(), &link).expect("project symlink");
+        let error = handle
+            .delete_project_with(&link, true, |_| Ok(()))
+            .await
+            .expect_err("symlink project");
+        assert_eq!(error.code().as_str(), "workspace.symlink_rejected");
+        assert!(listed(&handle, project.directory()).await);
+        assert!(project.directory().join("openflow.toml").exists());
+        app.shutdown().await.expect("shutdown");
+    }
+
+    #[tokio::test]
+    async fn delete_project_refuses_a_folder_without_a_manifest() {
+        let temp = tempfile::tempdir().expect("temporary root");
+        let mut app = start_app(temp.path()).await;
+        let handle = app.handle();
+        let project = create_project(&handle, temp.path(), "not-a-project").await;
+        handle.close_project().await.expect("close project");
+        std::fs::remove_file(project.directory().join("openflow.toml"))
+            .expect("remove project manifest");
+        let error = handle
+            .delete_project_with(project.directory(), true, |_| Ok(()))
+            .await
+            .expect_err("folder without a manifest");
+        assert_eq!(error.code().as_str(), "app.project_not_openflow");
+        assert!(listed(&handle, project.directory()).await);
+        app.shutdown().await.expect("shutdown");
+    }
+
+    #[tokio::test]
+    async fn delete_project_removes_a_registration_whose_folder_is_gone() {
+        let temp = tempfile::tempdir().expect("temporary root");
+        let mut app = start_app(temp.path()).await;
+        let handle = app.handle();
+        let project = create_project(&handle, temp.path(), "missing-project").await;
+        handle.close_project().await.expect("close project");
+        std::fs::remove_dir_all(project.directory()).expect("remove project directory");
+        let called = Arc::new(AtomicBool::new(false));
+        let trashed = called.clone();
+        handle
+            .delete_project_with(project.directory(), true, move |_| {
+                trashed.store(true, Ordering::Relaxed);
+                Ok(())
+            })
+            .await
+            .expect("delete missing project");
+        assert!(!called.load(Ordering::Relaxed));
+        assert!(!listed(&handle, project.directory()).await);
+        app.shutdown().await.expect("shutdown");
     }
 }

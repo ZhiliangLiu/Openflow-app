@@ -114,6 +114,14 @@ const BUILTIN_SKILLS: &[BuiltinSkill] = &[
         location: "builtin://skills/project-migration/SKILL.md",
         content: include_str!("../../../resources/skills/project-migration/SKILL.md"),
     },
+    BuiltinSkill {
+        name: "template-authoring",
+        display_name: "Create template",
+        description: "Turn a repeated writing or prompting pattern into a reusable project template saved under .agents/templates.",
+        category: BuiltinSkillCategory::Creative,
+        location: "builtin://skills/template-authoring/SKILL.md",
+        content: include_str!("../../../resources/skills/template-authoring/SKILL.md"),
+    },
 ];
 
 const BUILTIN_TEMPLATES: &[BuiltinTemplate] = &[
@@ -413,4 +421,28 @@ pub(crate) fn builtin_templates() -> &'static [BuiltinTemplate] {
 
 pub(crate) fn find_builtin_template(id: &str) -> Option<&'static BuiltinTemplate> {
     BUILTIN_TEMPLATES.iter().find(|template| template.id == id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{BuiltinSkillCategory, find_builtin_skill};
+
+    #[test]
+    fn template_authoring_skill_carries_the_project_template_guide() {
+        let skill = find_builtin_skill("template-authoring").expect("template authoring skill");
+        assert_eq!(skill.category, BuiltinSkillCategory::Creative);
+        assert!(
+            skill
+                .content
+                .contains(".agents/templates/<category>/<slug>.md")
+        );
+        assert!(skill.content.contains("kind: fragment"));
+        assert!(skill.content.contains("`drafting` or `fragment`"));
+        assert!(
+            skill
+                .content
+                .contains("Never overwrite an existing template without the user's confirmation.")
+        );
+        assert!(skill.content.contains("@template:<category>/<slug>"));
+    }
 }
