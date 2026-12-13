@@ -264,11 +264,18 @@ fn availability_badge(state: MediaAvailability) -> (StatusTone, String) {
 }
 
 fn source_badge(source: &app::MediaProviderSource) -> (StatusTone, String) {
-    if let app::MediaProviderSource::Unavailable { .. } = source {
-        (
-            StatusTone::Danger,
-            t!("models.media.source_disabled").into_owned(),
-        )
+    if let app::MediaProviderSource::Unavailable { reason } = source {
+        if reason.code().as_str() == "providers.source_disabled" {
+            (
+                StatusTone::Danger,
+                t!("models.media.source_disabled").into_owned(),
+            )
+        } else {
+            (
+                StatusTone::Warning,
+                t!("models.media.not_callable").into_owned(),
+            )
+        }
     } else if let app::MediaProviderSource::Plugin { name, version, .. } = source {
         (
             StatusTone::Info,
@@ -310,7 +317,11 @@ fn source_reason(source: &app::MediaProviderSource) -> Option<&app::AppError> {
 }
 
 fn source_disabled(source: &app::MediaProviderSource) -> bool {
-    matches!(source, app::MediaProviderSource::Unavailable { .. })
+    matches!(
+        source,
+        app::MediaProviderSource::Unavailable { reason }
+            if reason.code().as_str() == "providers.source_disabled"
+    )
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2122,7 +2133,7 @@ impl RuleField {
                 error,
                 ..
             } => {
-                let mut field_view = Field::new(label.clone());
+                let mut field_view = Field::new(label.clone()).error(error.clone());
                 if *required {
                     field_view = field_view.required();
                 }
@@ -2142,7 +2153,7 @@ impl RuleField {
                 error,
                 ..
             } => {
-                let mut field_view = Field::new(label.clone());
+                let mut field_view = Field::new(label.clone()).error(error.clone());
                 if *required {
                     field_view = field_view.required();
                 }
@@ -2494,6 +2505,9 @@ impl Render for ConfigureEditor {
             }
             view = view.child(alert);
         }
+        if self.submitting {
+            view = view.child(caption(t!("settings.editor.saving"), cx));
+        }
         view
     }
 }
@@ -2763,7 +2777,8 @@ impl Render for AddProviderDialog {
                         let selected = self.selected == Some(index);
                         rows = rows.child(
                             Row::new(format!(
-                                "media-add-provider-choice-{}",
+                                "media-add-provider-choice-{}-{}",
+                                choice.plugin().as_str(),
                                 choice.provider_id()
                             ))
                             .multiline()
@@ -2814,6 +2829,9 @@ impl Render for AddProviderDialog {
             view = view.child(
                 InlineAlert::new("media-add-provider-local-error", error).tone(StatusTone::Warning),
             );
+        }
+        if self.submitting {
+            view = view.child(caption(t!("settings.editor.saving"), cx));
         }
         view
     }
@@ -3069,7 +3087,10 @@ impl MediaModelsPage {
                     return false;
                 }
                 match result {
-                    Ok(settings) => page.settings = Some(settings),
+                    Ok(settings) => {
+                        page.settings = Some(settings);
+                        page.error = None;
+                    }
                     Err(error) => page.error = Some(error),
                 }
                 let had_detail = page.selected_model.is_some();
@@ -3668,6 +3689,119 @@ impl MediaModelsPage {
             .into_any_element()
     }
 
+    fn render_provider_detail(
+        &self,
+        settings: &app::MediaProviderSettings,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.global::<AppTheme>().clone();
+        let gap = theme.style.space.section_gap;
+        let Some(provider) = self.selected_provider.as_deref() else {
+            return Surface::new()
+                .w_full()
+                .gap(theme.style.space.control_gap)
+                .child(SectionHeader::new(t!("models.media.detail")))
+                .child(caption(t!("models.media.select_model"), cx))
+                .into_any_element();
+        };
+        let Some(entry) = settings
+            .providers()
+            .iter()
+            .find(|entry| entry.descriptor().id == provider)
+        else {
+            return v_flex().into_any_element();
+        };
+        let state = media_availability(
+            entry.is_ready(),
+            source_disabled(entry.source()),
+            !entry.missing_fields().is_empty(),
+        );
+        let status = availability_badge(state);
+        let source = source_badge(entry.source());
+        let missing = entry.missing_fields().join(", ");
+        let reason = source_reason(entry.source()).map(|reason| {
+            let localized = crate::i18n::localize_error(reason);
+            (localized.message, localized.external_quote)
+        });
+        let mut detail = Surface::new()
+            .w_full()
+            .gap(gap)
+            .child(SectionHeader::new(entry.descriptor().label.clone()))
+            .child(
+                h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .items_start()
+                    .gap(gap)
+                    .child(
+                        detail_item(
+                            t!("models.text.provider_id"),
+                            detail_text_value(
+                                entry.descriptor().id.clone(),
+                                TypographyRole::Code,
+                                false,
+                                cx,
+                            ),
+                            cx,
+                        )
+                        .flex_1(),
+                    )
+                    .child(
+                        detail_item(
+                            t!("models.media.status"),
+                            StatusBadge::new(status.0, status.1),
+                            cx,
+                        )
+                        .flex_1(),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .items_start()
+                    .gap(gap)
+                    .child(
+                        detail_item(
+                            t!("models.media.source"),
+                            StatusBadge::new(source.0, source.1),
+                            cx,
+                        )
+                        .flex_1(),
+                    )
+                    .child(
+                        detail_item(
+                            t!("models.text.table.provider"),
+                            detail_text_value(
+                                entry.descriptor().label.clone(),
+                                TypographyRole::Body,
+                                false,
+                                cx,
+                            ),
+                            cx,
+                        )
+                        .flex_1(),
+                    ),
+            );
+        if !missing.is_empty() {
+            detail = detail.child(caption(
+                t!("models.media.missing_fields", fields = missing),
+                cx,
+            ));
+        }
+        if let Some((message, external)) = reason {
+            let mut alert =
+                InlineAlert::new("media-source-reason", message).tone(StatusTone::Warning);
+            if let Some(external) = external {
+                alert = alert.detail(external);
+            }
+            detail = detail.child(alert);
+        }
+        detail
+            .child(caption(t!("models.media.select_model"), cx))
+            .into_any_element()
+    }
+
     fn render_detail(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.global::<AppTheme>().clone();
         let gap = theme.style.space.section_gap;
@@ -3675,12 +3809,7 @@ impl MediaModelsPage {
             return v_flex().into_any_element();
         };
         let Some((provider, model_id)) = self.selected_model.as_ref() else {
-            return Surface::new()
-                .w_full()
-                .gap(theme.style.space.control_gap)
-                .child(SectionHeader::new(t!("models.media.detail")))
-                .child(caption(t!("models.media.select_model"), cx))
-                .into_any_element();
+            return self.render_provider_detail(settings, cx);
         };
         let Some(entry) = settings
             .providers()
@@ -4094,7 +4223,8 @@ mod tests {
     use super::{
         AddProviderBody, HeaderProblem, MediaAvailability, RuleNumberError, add_provider_body,
         media_availability, model_availability, parse_request_headers, parse_rule_number,
-        reserved_rule_field, selected_discovered_count, short_digest, valid_api_key_header,
+        reserved_rule_field, selected_discovered_count, short_digest, source_disabled,
+        valid_api_key_header,
     };
 
     #[test]
@@ -4220,6 +4350,19 @@ mod tests {
         assert!(reserved_rule_field("accountPassword"));
         assert!(!reserved_rule_field("region"));
         assert!(!reserved_rule_field("baseUrl"));
+    }
+
+    #[test]
+    fn only_a_disabled_source_reports_source_disabled() {
+        let disabled = app::MediaProviderSource::Unavailable {
+            reason: app::AppError::new(app::ErrorCode::from_static("providers.source_disabled")),
+        };
+        assert!(source_disabled(&disabled));
+        let failed = app::MediaProviderSource::Unavailable {
+            reason: app::AppError::new(app::ErrorCode::from_static("plugins.trap")),
+        };
+        assert!(!source_disabled(&failed));
+        assert!(!source_disabled(&app::MediaProviderSource::Builtin));
     }
 
     #[test]
