@@ -434,6 +434,7 @@ impl RichTextEditor {
         self.search = None;
         self.refresh_rendered(cx);
         self.list_state.reset(self.rendered.len());
+        self.scroll_to_caret();
         window.notify_text_input_changed(&self.focus_handle);
         window.notify_text_selection_changed(&self.focus_handle);
         cx.emit(EditorEvent::Changed);
