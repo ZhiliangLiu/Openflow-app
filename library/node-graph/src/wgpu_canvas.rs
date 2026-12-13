@@ -201,10 +201,19 @@ impl WgpuCanvasRenderer {
             );
             return None;
         }
+        let adapter_limits = adapter.limits();
+        if adapter_limits.max_texture_dimension_2d < MAX_OFFSCREEN_DIMENSION {
+            debug!(
+                adapter = info.name.as_str(),
+                max_texture_dimension_2d = adapter_limits.max_texture_dimension_2d,
+                "wgpu adapter cannot fit the offscreen canvas"
+            );
+            return None;
+        }
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("openflow-canvas-device"),
             required_features: wgpu::Features::empty(),
-            required_limits: wgpu::Limits::downlevel_defaults(),
+            required_limits: wgpu::Limits::downlevel_defaults().using_resolution(adapter_limits),
             experimental_features: wgpu::ExperimentalFeatures::disabled(),
             memory_hints: wgpu::MemoryHints::Performance,
             trace: wgpu::Trace::Off,
@@ -738,7 +747,7 @@ fn draw_software_grid(pixels: &mut [u8], width: usize, height: usize, uniforms: 
         while x < width_f {
             let cx = x.round() as i32;
             let cy = y.round() as i32;
-            if radius <= 1.25 {
+            if radius <= 0.5 {
                 blend_pixel(pixels, width, cx, cy, height, color, 1.0);
             } else {
                 let bound = radius.ceil() as i32;
@@ -1008,7 +1017,7 @@ mod tests {
             return;
         };
         let uniforms = CanvasUniforms {
-            viewport_size: [128.0, 96.0],
+            viewport_size: [2049.0, 64.0],
             camera_origin: [0.0, 0.0],
             zoom: 1.0,
             grid_spacing: 24.0,
@@ -1038,14 +1047,65 @@ mod tests {
             border_color: [1.0, 1.0, 1.0, 1.0],
         }];
         let rendered = renderer.render(&WgpuCanvasFrameInput {
-            width: 128,
-            height: 96,
+            width: 2049,
+            height: 64,
             uniforms,
             edges: &edges,
             cards: &cards,
             circles: &circles,
         });
         assert!(rendered.is_some());
+    }
+
+    #[test]
+    fn software_grid_dots_cover_more_than_one_pixel() {
+        let uniforms = CanvasUniforms {
+            viewport_size: [8.0, 8.0],
+            camera_origin: [0.0, 0.0],
+            zoom: 1.0,
+            grid_spacing: 16.0,
+            grid_radius: 1.0,
+            show_grid: 1,
+            background_color: [0.0, 0.0, 0.0, 1.0],
+            grid_color: [1.0, 1.0, 1.0, 1.0],
+        };
+        let image = render_software_canvas(&WgpuCanvasFrameInput {
+            width: 8,
+            height: 8,
+            uniforms,
+            edges: &[],
+            cards: &[],
+            circles: &[],
+        })
+        .expect("software canvas image");
+        let bytes = image.as_bytes(0).expect("first frame");
+        assert!(bytes[4] > 0);
+        assert!(bytes[8 * 4] > 0);
+    }
+
+    #[test]
+    fn software_canvas_writes_gpui_bgra_bytes() {
+        let uniforms = CanvasUniforms {
+            viewport_size: [2.0, 2.0],
+            camera_origin: [0.0, 0.0],
+            zoom: 1.0,
+            grid_spacing: 0.0,
+            grid_radius: 0.0,
+            show_grid: 0,
+            background_color: [1.0, 0.5, 0.25, 1.0],
+            grid_color: [0.0, 0.0, 0.0, 0.0],
+        };
+        let image = render_software_canvas(&WgpuCanvasFrameInput {
+            width: 2,
+            height: 2,
+            uniforms,
+            edges: &[],
+            cards: &[],
+            circles: &[],
+        })
+        .expect("software canvas image");
+        let bytes = image.as_bytes(0).expect("first frame");
+        assert_eq!(&bytes[..4], &[64, 128, 255, 255]);
     }
 
     #[test]

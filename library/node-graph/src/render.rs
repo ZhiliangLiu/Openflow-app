@@ -1,10 +1,11 @@
-use std::collections::BTreeMap;
-
 use gpui_kit::BorderStyle;
 use gpui_kit::Bounds;
 use gpui_kit::Corners;
+use gpui_kit::FillOptions;
+use gpui_kit::FillRule;
 use gpui_kit::Hsla;
 use gpui_kit::PathBuilder;
+use gpui_kit::PathStyle;
 use gpui_kit::Pixels;
 use gpui_kit::Size as PixelSize;
 use gpui_kit::Window;
@@ -33,7 +34,7 @@ use crate::viewport::screen_to_world;
 use crate::viewport::world_to_screen;
 
 type PixelPoint = gpui_kit::Point<Pixels>;
-pub(crate) type FrameBatches = BTreeMap<Hsla, Vec<Bounds<Pixels>>>;
+pub(crate) type FrameBatches = Vec<(Hsla, Vec<Bounds<Pixels>>)>;
 
 pub(crate) const OVERSCAN_PX: f32 = 200.0;
 pub(crate) const MIN_GRID_SPACING_PX: f32 = 12.0;
@@ -82,8 +83,6 @@ pub(crate) fn grid_dots(view: Size, viewport: Viewport, spacing_world: f32) -> V
     dots
 }
 
-const MAX_QUAD_GRID_DOTS: usize = 1200;
-
 pub(crate) fn paint_background(
     bounds: Bounds<Pixels>,
     viewport: Viewport,
@@ -103,47 +102,61 @@ pub(crate) fn paint_background(
     if view.width <= 0.0 || view.height <= 0.0 || viewport.zoom <= 0.0 {
         return true;
     }
-    let mut spacing = grid_spacing(grid_size, viewport.zoom);
-    loop {
-        let step_px = spacing * viewport.zoom;
-        if step_px <= 0.0 {
-            return true;
-        }
-        let columns = (view.width / step_px).ceil().max(1.0) as usize;
-        let rows = (view.height / step_px).ceil().max(1.0) as usize;
-        if columns.saturating_mul(rows) <= MAX_QUAD_GRID_DOTS {
-            break;
-        }
-        let doubled = spacing * 2.0;
-        if !doubled.is_finite() {
-            break;
-        }
-        spacing = doubled;
-    }
+    let spacing = grid_spacing(grid_size, viewport.zoom);
     let diameter = f32::from(theme.style.canvas.grid_dot);
     let radius = diameter / 2.0;
-    let color = theme.colors.canvas.grid;
-    let corners = Corners::all(px(radius));
-    for dot in grid_dots(view, viewport, spacing) {
-        let screen = world_to_screen(viewport, dot);
-        let dot_bounds = Bounds::new(
+    let centers: Vec<PixelPoint> = grid_dots(view, viewport, spacing)
+        .into_iter()
+        .map(|dot| {
+            let screen = world_to_screen(viewport, dot);
             point(
-                bounds.origin.x + px(screen.x - radius),
-                bounds.origin.y + px(screen.y - radius),
-            ),
-            PixelSize::new(px(diameter), px(diameter)),
-        );
-        window.paint_quad(fill(dot_bounds, color).corner_radii(corners));
+                bounds.origin.x + px(screen.x),
+                bounds.origin.y + px(screen.y),
+            )
+        })
+        .collect();
+    if centers.is_empty() {
+        return true;
     }
-    true
+    let mut builder = batch_fill();
+    let outline = dot_outline(radius);
+    for center in &centers {
+        add_dot(&mut builder, *center, &outline);
+    }
+    match builder.build() {
+        Ok(path) => {
+            window.paint_path(path, theme.colors.canvas.grid);
+            true
+        }
+        Err(_) => {
+            for center in centers {
+                let dot_bounds = Bounds::new(
+                    point(center.x - px(radius), center.y - px(radius)),
+                    PixelSize::new(px(diameter), px(diameter)),
+                );
+                window.paint_quad(
+                    fill(dot_bounds, theme.colors.canvas.grid).corner_radii(px(radius)),
+                );
+            }
+            false
+        }
+    }
 }
 
-#[cfg(test)]
 fn dot_outline(radius: f32) -> [(f32, f32); 8] {
     std::array::from_fn(|index| {
         let angle = std::f32::consts::FRAC_PI_8 + index as f32 * std::f32::consts::FRAC_PI_4;
         (radius * angle.cos(), radius * angle.sin())
     })
+}
+
+fn add_dot(builder: &mut PathBuilder, center: PixelPoint, outline: &[(f32, f32); 8]) {
+    let [(first_x, first_y), rest @ ..] = *outline;
+    builder.move_to(point(center.x + px(first_x), center.y + px(first_y)));
+    for (x, y) in rest {
+        builder.line_to(point(center.x + px(x), center.y + px(y)));
+    }
+    builder.close();
 }
 
 pub(crate) fn paint_edge(
@@ -272,7 +285,7 @@ pub(crate) fn port_drag_style(emphasis: PortEmphasis) -> (f32, f32, f32) {
     }
 }
 
-fn port_color(port: &PortPaint, theme: &AppTheme) -> Hsla {
+pub(crate) fn port_color(port: &PortPaint, theme: &AppTheme) -> Hsla {
     match port.emphasis {
         PortEmphasis::Idle => theme.colors.canvas.port,
         PortEmphasis::Focused => theme.colors.canvas.edge_active,
@@ -402,6 +415,7 @@ pub(crate) fn paint_block(
     bounds: Bounds<Pixels>,
     color: Hsla,
     selected: bool,
+    hovered: bool,
     zoom: f32,
     theme: &AppTheme,
     window: &mut Window,
@@ -416,6 +430,13 @@ pub(crate) fn paint_block(
                 .border_widths(px(SELECTION_OUTLINE_PX))
                 .border_color(theme.colors.accent.default),
         );
+    } else if hovered {
+        window.paint_quad(
+            fill(bounds, transparent_black())
+                .corner_radii(corners)
+                .border_widths(theme.style.border.width)
+                .border_color(theme.border_strong()),
+        );
     }
 }
 
@@ -424,7 +445,10 @@ pub(crate) fn group_frames_by_color(
 ) -> FrameBatches {
     let mut batches = FrameBatches::new();
     for (color, frame) in frames {
-        batches.entry(color).or_default().push(frame);
+        match batches.iter_mut().find(|(existing, _)| *existing == color) {
+            Some((_, rects)) => rects.push(frame),
+            None => batches.push((color, vec![frame])),
+        }
     }
     batches
 }
@@ -443,6 +467,7 @@ pub(crate) fn paint_edge_batch_fast<'a>(
 ) {
     let thickness = f32::from(width).max(1.0);
     let half = thickness * 0.5;
+    let mut rects = Vec::new();
     for geometry in geometries {
         let (Some(start), Some(end)) = (geometry.samples.first(), geometry.samples.last()) else {
             continue;
@@ -456,32 +481,47 @@ pub(crate) fn paint_edge_batch_fast<'a>(
         let y1 = f32::from(p1.y);
         let h1_left = x0.min(mid_x);
         let h1_width = (x0 - mid_x).abs().max(thickness);
-        window.paint_quad(fill(
-            Bounds::new(
-                point(px(h1_left), px(y0 - half)),
-                PixelSize::new(px(h1_width), px(thickness)),
-            ),
-            color,
+        rects.push(Bounds::new(
+            point(px(h1_left), px(y0 - half)),
+            PixelSize::new(px(h1_width), px(thickness)),
         ));
         let v_top = y0.min(y1);
         let v_height = (y0 - y1).abs().max(thickness);
-        window.paint_quad(fill(
-            Bounds::new(
-                point(px(mid_x - half), px(v_top)),
-                PixelSize::new(px(thickness), px(v_height)),
-            ),
-            color,
+        rects.push(Bounds::new(
+            point(px(mid_x - half), px(v_top)),
+            PixelSize::new(px(thickness), px(v_height)),
         ));
         let h2_left = mid_x.min(x1);
         let h2_width = (mid_x - x1).abs().max(thickness);
-        window.paint_quad(fill(
-            Bounds::new(
-                point(px(h2_left), px(y1 - half)),
-                PixelSize::new(px(h2_width), px(thickness)),
-            ),
-            color,
+        rects.push(Bounds::new(
+            point(px(h2_left), px(y1 - half)),
+            PixelSize::new(px(h2_width), px(thickness)),
         ));
     }
+    if rects.is_empty() {
+        return;
+    }
+    let mut builder = batch_fill();
+    for rect in &rects {
+        builder.move_to(rect.origin);
+        builder.line_to(rect.top_right());
+        builder.line_to(rect.bottom_right());
+        builder.line_to(rect.bottom_left());
+        builder.close();
+    }
+    if let Ok(path) = builder.build() {
+        window.paint_path(path, color);
+        return;
+    }
+    for rect in rects {
+        window.paint_quad(fill(rect, color));
+    }
+}
+
+fn batch_fill() -> PathBuilder {
+    PathBuilder::fill().with_style(PathStyle::Fill(FillOptions {
+        fill_rule: FillRule::NonZero,
+    }))
 }
 
 pub(crate) fn paint_node_frames_batched(
@@ -566,17 +606,30 @@ pub(crate) fn paint_node_batches(
     theme: &AppTheme,
     window: &mut Window,
 ) -> bool {
-    let radius = px((f32::from(theme.style.radius.md) * zoom).max(1.0));
-    let corners = Corners::all(radius);
-    for (&color, bounds) in frames {
+    let mut all_paths_built = true;
+    for (color, bounds) in frames {
+        let mut builder = batch_fill();
         for frame in bounds {
-            window.paint_quad(fill(*frame, color).corner_radii(corners));
+            builder.move_to(frame.origin);
+            builder.line_to(frame.top_right());
+            builder.line_to(frame.bottom_right());
+            builder.line_to(frame.bottom_left());
+            builder.close();
+        }
+        match builder.build() {
+            Ok(path) => window.paint_path(path, *color),
+            Err(_) => {
+                all_paths_built = false;
+                for frame in bounds {
+                    window.paint_quad(fill(*frame, *color));
+                }
+            }
         }
     }
     if !ports.is_empty() && zoom >= FAR_ZOOM_PORT_THRESHOLD {
         paint_ports(ports, zoom, theme, window);
     }
-    true
+    all_paths_built
 }
 
 pub(crate) fn paint_connection_preview(
@@ -728,7 +781,7 @@ mod tests {
 
         assert_eq!(
             batches,
-            FrameBatches::from([(muted, vec![first, third]), (success, vec![second])])
+            vec![(muted, vec![first, third]), (success, vec![second])]
         );
     }
 

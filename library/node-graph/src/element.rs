@@ -632,6 +632,7 @@ impl Element for GraphCanvas {
                                 node.frame,
                                 color,
                                 node.selected,
+                                node.hovered,
                                 zoom,
                                 &frame.theme,
                                 window,
@@ -882,9 +883,14 @@ impl GraphCanvas {
                 .collect::<Vec<_>>();
             data.draw_order(&mut overscan_ids, &self.selection);
             if let Some(color_of) = far_zoom_color {
-                let (per_node, batched) =
-                    partition_visible_nodes(node_ids, &self.selection, &preview);
+                let (per_node, mut batched) = partition_visible_nodes(
+                    node_ids,
+                    &self.selection,
+                    &preview,
+                    hovered_node.as_ref(),
+                );
                 node_ids = per_node;
+                data.draw_order(&mut batched, &self.selection);
                 let collect_ports = viewport.zoom >= render::FAR_ZOOM_PORT_THRESHOLD;
                 batched_frames = render::group_frames_by_color(batched.iter().filter_map(|id| {
                     let node = data.node(id)?;
@@ -1329,11 +1335,13 @@ fn partition_visible_nodes(
     nodes: Vec<NodeId>,
     selection: &Selection,
     preview: &Preview,
+    hovered: Option<&NodeId>,
 ) -> (Vec<NodeId>, Vec<NodeId>) {
     nodes.into_iter().partition(|id| {
         selection.contains_node(id)
             || preview.moved.contains_key(id)
             || preview.resized.as_ref().is_some_and(|(node, _)| node == id)
+            || hovered == Some(id)
     })
 }
 
@@ -1548,12 +1556,7 @@ fn render_wgpu_canvas_layer(
     let hash_port = |port: &PortPaint, hasher: &mut DefaultHasher| {
         f32::from(port.position.x).to_bits().hash(hasher);
         f32::from(port.position.y).to_bits().hash(hasher);
-        if let Some(category) = port.category {
-            1u8.hash(hasher);
-            hash_hsla(theme.category(category), hasher);
-        } else {
-            0u8.hash(hasher);
-        }
+        hash_hsla(render::port_color(port, theme), hasher);
         port.emphasis.hash(hasher);
     };
 
@@ -1571,11 +1574,33 @@ fn render_wgpu_canvas_layer(
     hash_hsla(theme.colors.surface.node, &mut hasher);
     hash_hsla(theme.colors.canvas.grid, &mut hasher);
     hash_hsla(theme.colors.border.default, &mut hasher);
+    hash_hsla(theme.border_strong(), &mut hasher);
     hash_hsla(theme.colors.accent.default, &mut hasher);
+    hash_hsla(theme.colors.canvas.port, &mut hasher);
+    hash_hsla(theme.colors.canvas.edge, &mut hasher);
     hash_hsla(inactive_edge_color, &mut hasher);
     hash_hsla(active_edge_color, &mut hasher);
     hash_hsla(run_glow_color, &mut hasher);
     hash_hsla(run_dot_color, &mut hasher);
+    f32::from(theme.style.canvas.edge_width)
+        .to_bits()
+        .hash(&mut hasher);
+    f32::from(theme.style.canvas.edge_active_width)
+        .to_bits()
+        .hash(&mut hasher);
+    f32::from(theme.style.canvas.grid_size)
+        .to_bits()
+        .hash(&mut hasher);
+    f32::from(theme.style.canvas.grid_dot)
+        .to_bits()
+        .hash(&mut hasher);
+    f32::from(theme.style.radius.md).to_bits().hash(&mut hasher);
+    f32::from(theme.style.border.width)
+        .to_bits()
+        .hash(&mut hasher);
+    f32::from(theme.style.elevation.node_blur)
+        .to_bits()
+        .hash(&mut hasher);
     edge_visible.hash(&mut hasher);
     edges.len().hash(&mut hasher);
     nodes.len().hash(&mut hasher);
@@ -1660,29 +1685,33 @@ fn render_wgpu_canvas_layer(
         [screen.x * scale, screen.y * scale]
     };
     if edge_visible {
-        for edge in edges {
-            let color = if edge.active {
-                hsla_to_rgba_array(active_edge_color)
-            } else {
-                hsla_to_rgba_array(inactive_edge_color)
-            };
-            let width = if edge.active {
-                active_edge_width
-            } else {
-                base_edge_width
-            };
-            push_edge_instances(&mut edge_instances, &edge.geometry, to_local, color, width);
-            if edge.running {
-                push_edge_instances(
-                    &mut edge_instances,
-                    &edge.geometry,
-                    to_local,
-                    hsla_to_rgba_array(run_glow_color),
-                    render::RUN_GLOW_WIDTH_PX * scale,
-                );
-            }
-            if edge.active
-                && let Some(progress) = edge.progress
+        for edge in edges.iter().filter(|edge| !edge.active) {
+            push_edge_instances(
+                &mut edge_instances,
+                &edge.geometry,
+                to_local,
+                hsla_to_rgba_array(inactive_edge_color),
+                base_edge_width,
+            );
+        }
+        for edge in edges.iter().filter(|edge| edge.running) {
+            push_edge_instances(
+                &mut edge_instances,
+                &edge.geometry,
+                to_local,
+                hsla_to_rgba_array(run_glow_color),
+                render::RUN_GLOW_WIDTH_PX * scale,
+            );
+        }
+        for edge in edges.iter().filter(|edge| edge.active) {
+            push_edge_instances(
+                &mut edge_instances,
+                &edge.geometry,
+                to_local,
+                hsla_to_rgba_array(active_edge_color),
+                active_edge_width,
+            );
+            if let Some(progress) = edge.progress
                 && let Some(sample) = sample_edge_progress(&edge.geometry.samples, progress)
             {
                 let center = to_local(sample);
@@ -1702,8 +1731,8 @@ fn render_wgpu_canvas_layer(
 
     let mut card_instances = Vec::with_capacity(nodes.len() + batched_frames.len() * 8);
     let radius = f32::from(theme.style.radius.md) * viewport.zoom * scale;
-    for (&color, rects) in batched_frames {
-        let fill_color = hsla_to_rgba_array(color);
+    for (color, rects) in batched_frames {
+        let fill_color = hsla_to_rgba_array(*color);
         for rect in rects {
             card_instances.push(CardInstance {
                 bounds: [
@@ -1732,24 +1761,24 @@ fn render_wgpu_canvas_layer(
         if let Some(color) = node.block {
             let border_color = if node.selected {
                 hsla_to_rgba_array(theme.colors.accent.default)
+            } else if node.hovered {
+                hsla_to_rgba_array(theme.border_strong())
             } else {
                 [0.0, 0.0, 0.0, 0.0]
+            };
+            let border_width = if node.selected {
+                render::SELECTION_OUTLINE_PX * scale
+            } else if node.hovered {
+                f32::from(theme.style.border.width) * scale
+            } else {
+                0.0
             };
             card_instances.push(CardInstance {
                 bounds: [x, y, width, height],
                 fill_color: hsla_to_rgba_array(color),
                 border_color,
                 strip_color: [0.0, 0.0, 0.0, 0.0],
-                params: [
-                    radius.max(1.0),
-                    if node.selected {
-                        render::SELECTION_OUTLINE_PX * scale
-                    } else {
-                        0.0
-                    },
-                    0.0,
-                    0.0,
-                ],
+                params: [radius.max(1.0), border_width, 0.0, 0.0],
             });
         } else {
             let border_color = if node.selected {
@@ -1785,10 +1814,7 @@ fn render_wgpu_canvas_layer(
 
     let idle_port_radius = render::port_diameter(viewport.zoom) * 0.5 * scale;
     let push_port = |circles: &mut Vec<CircleInstance>, port: &PortPaint| {
-        let base_color = port
-            .category
-            .map(|category| theme.category(category))
-            .unwrap_or(theme.colors.canvas.edge);
+        let base_color = render::port_color(port, theme);
         let (highlight_diameter, stroke, opacity) = render::port_drag_style(port.emphasis);
         let cx = f32::from(port.position.x - bounds.origin.x) * scale;
         let cy = f32::from(port.position.y - bounds.origin.y) * scale;
@@ -1941,10 +1967,11 @@ mod tests {
     }
 
     #[test]
-    fn keeps_selected_moved_and_resized_nodes_out_of_batches() {
+    fn keeps_selected_moved_resized_and_hovered_nodes_out_of_batches() {
         let selected = NodeId::new("selected");
         let moved = NodeId::new("moved");
         let resized = NodeId::new("resized");
+        let hovered = NodeId::new("hovered");
         let first = NodeId::new("first");
         let second = NodeId::new("second");
         let selection = Selection::new([selected.clone()], []);
@@ -1959,10 +1986,11 @@ mod tests {
             moved.clone(),
             second.clone(),
             resized.clone(),
+            hovered.clone(),
         ];
         assert_eq!(
-            partition_visible_nodes(visible, &selection, &preview),
-            (vec![selected, moved, resized], vec![first, second])
+            partition_visible_nodes(visible, &selection, &preview, Some(&hovered)),
+            (vec![selected, moved, resized, hovered], vec![first, second])
         );
     }
 
