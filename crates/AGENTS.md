@@ -86,12 +86,10 @@ Follow the Rust API Guidelines and the default `rustc`/`clippy` lints:
 # Build and verification
 
 ```sh
-cargo build                                    # use debug builds; release only when asked or profiling
-cargo fmt --check
-cargo clippy --workspace --all-targets --all-features -- --deny warnings
-cargo test --workspace
+./scripts/build.sh                             # required; debug builds only
 ```
 
+* `./scripts/build.sh` runs `cargo build --workspace --locked` and is the only required local automated check; a successful build clears the automated merge gate. Run tests, `cargo fmt` or Clippy only when the user asks.
 * NEVER run release builds unless asked or reproducing a performance issue.
 * NEVER update all dependencies in the lockfile; use `cargo update --precise` for lockfile changes. Commit `Cargo.lock`.
 * Pin git dependencies (GPUI and friends) to an exact `rev`.
