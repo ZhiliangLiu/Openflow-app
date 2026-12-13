@@ -159,6 +159,21 @@ impl AppHandle {
         .await
     }
 
+    pub async fn select_files(&self) -> Result<Option<Vec<PathBuf>>, AppError> {
+        let handle = self.clone();
+        self.on_runtime(async move {
+            handle.state().available()?;
+            let port = handle
+                .0
+                .ports
+                .dialogs()
+                .cloned()
+                .ok_or_else(port_unavailable)?;
+            Ok(port.select_files().await)
+        })
+        .await
+    }
+
     pub async fn select_save_file(
         &self,
         file_name: String,

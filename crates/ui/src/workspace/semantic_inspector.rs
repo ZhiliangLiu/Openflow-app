@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
+use std::path::Path;
 use std::time::Duration;
 
 use gpui_kit::base::{Selectable as _, h_flex, v_flex};
@@ -8,7 +9,9 @@ use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, Textar
 use gpui_kit::component::menu::DropdownMenu;
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::tag::Tag;
-use gpui_kit::component::{Disableable as _, Icon, Sizable, Size, Size as ComponentSize};
+use gpui_kit::component::{
+    Disableable as _, Icon, Sizable, Size, Size as ComponentSize, WindowExt as _,
+};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use project_model::GenerationKind;
@@ -19,18 +22,19 @@ use theme::{AppTheme, Elevation, FocusRingPlacement, TypographyRole};
 use app::{escape_xml_attribute, escape_xml_text};
 
 use crate::canvas::nodes::semantic::SemanticCardStatus;
+use crate::design::dialog::AppDialogWindowExt;
 use crate::design::icons::{Concept, concept};
 use crate::design::media::cache::{DecodeTier, ThumbnailCache, ThumbnailRequest};
 use crate::design::media::frame::{MediaFit, MediaFrame, MediaItem, MediaSource, MediaState};
 use crate::design::toast::Toast;
 use crate::design::{
-    Disclosure, EmptyState, EmptyStateVariant, Field, HoldToConfirmButton, IconButton, InlineAlert,
-    MentionAcceptance, MentionPicker, MentionState, ReferenceAnchor, ReferenceDetails,
-    ReferenceDetailsEvent, ScrollRegion, SearchField, SegmentedControl, SegmentedItem, StatusBadge,
-    StatusTone, Surface, SurfaceVariant, action_button, apply_mention, apply_reference_edit,
-    check_menu_item, diagnostic_message, icon_button, input_style, reference_addresses,
-    reference_at_offset, reference_catalog_for, selection_switch, tab_style, textarea_style,
-    typography,
+    AppDialog, DialogActions, DialogSize, Disclosure, EmptyState, EmptyStateVariant, Field,
+    HoldToConfirmButton, IconButton, InlineAlert, MentionAcceptance, MentionPicker, MentionState,
+    ReferenceAnchor, ReferenceDetails, ReferenceDetailsEvent, ScrollRegion, SearchField,
+    SegmentedControl, SegmentedItem, StatusBadge, StatusTone, Surface, SurfaceVariant,
+    action_button, apply_mention, apply_reference_edit, check_menu_item, diagnostic_message,
+    icon_button, input_style, reference_addresses, reference_at_offset, reference_catalog_for,
+    selection_switch, tab_style, textarea_style, typography,
 };
 use crate::state::{AppState, ErrorCenter};
 use crate::workspace::pose_studio::PoseStudioPanel;
@@ -83,6 +87,23 @@ struct ConflictState {
     latest: String,
     mine: String,
     pending: PendingEdit,
+}
+
+struct AddVariantState {
+    input: Entity<InputState>,
+    error: Option<SharedString>,
+    rejection_generation: u64,
+    submitting: bool,
+    _input_subscription: Subscription,
+}
+
+fn set_add_variant_error(state: &Entity<AddVariantState>, key: &'static str, cx: &mut App) {
+    let message: SharedString = t!(key).into();
+    state.update(cx, |state, cx| {
+        state.error = Some(message);
+        state.rejection_generation = state.rejection_generation.saturating_add(1);
+        cx.notify();
+    });
 }
 
 enum DiffLine {
@@ -1195,6 +1216,182 @@ impl SemanticInspector {
         .detach();
     }
 
+    fn add_media(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.saving {
+            return;
+        }
+        let Some(row) = self.selected_row(cx) else {
+            self.error = Some(t!("workspace.inspector.diagnostic_project_unavailable").into());
+            cx.notify();
+            return;
+        };
+        if row.category() != app::SymbolCategory::Entity {
+            return;
+        }
+        let Some(snapshot) = self.app_state.read(cx).semantic_snapshot().cloned() else {
+            self.error = Some(t!("workspace.inspector.diagnostic_project_unavailable").into());
+            cx.notify();
+            return;
+        };
+        let Some(source) = snapshot.text(row.file()).map(str::to_owned) else {
+            self.error = Some(t!("workspace.inspector.diagnostic_source_unavailable").into());
+            cx.notify();
+            return;
+        };
+        let Some(variant) = self.selected_variant.clone().or_else(|| {
+            self.selected
+                .as_deref()
+                .and_then(|address| default_variant(&snapshot, address))
+        }) else {
+            self.error = Some(t!("workspace.inspector.variant_unavailable").into());
+            cx.notify();
+            return;
+        };
+        if variant_element(&source, &variant).is_none() {
+            self.error = Some(t!("workspace.inspector.variant_unavailable").into());
+            cx.notify();
+            return;
+        }
+        let Ok(entity_path) = app::WorkspacePath::parse(row.file()) else {
+            return;
+        };
+        let handle = self.app_state.read(cx).handle().clone();
+        let Ok(epoch) = handle.project_epoch() else {
+            self.error = Some(t!("workspace.inspector.diagnostic_project_unavailable").into());
+            cx.notify();
+            return;
+        };
+        let revision = app::FileRevision::from_bytes(source.as_bytes());
+        let root = row.root().as_str().to_owned();
+        self.saving = true;
+        self.error = None;
+        window.refresh();
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let result: Result<Option<()>, SharedString> = async {
+                let Some(paths) = handle.select_files().await.map_err(|error| {
+                    SharedString::from(crate::i18n::localize_error(&error).message)
+                })?
+                else {
+                    return Ok(None);
+                };
+                if paths.is_empty() {
+                    return Ok(None);
+                }
+                let mut selected = Vec::new();
+                for image_path in paths {
+                    let Some(extension) = image_extension(&image_path) else {
+                        let name = image_path
+                            .file_name()
+                            .and_then(|name| name.to_str())
+                            .unwrap_or("?")
+                            .to_owned();
+                        return Err(SharedString::from(t!(
+                            "workspace.inspector.add_media_invalid",
+                            name = name
+                        )));
+                    };
+                    selected.push((image_path, extension));
+                }
+                let mut taken = media_elements(&source, &variant)
+                    .into_iter()
+                    .map(|(id, _)| id)
+                    .collect::<BTreeSet<_>>();
+                let mut moves = Vec::new();
+                let mut entries = Vec::new();
+                for (image_path, extension) in selected {
+                    let name = media_display_name(&image_path);
+                    let media_id = unique_id(&slugify(&name), "image", &taken);
+                    taken.insert(media_id.clone());
+                    let attachment =
+                        handle
+                            .import_attachment(image_path)
+                            .await
+                            .map_err(|error| {
+                                SharedString::from(crate::i18n::localize_error(&error).message)
+                            })?;
+                    let attachment_path =
+                        app::WorkspacePath::parse(attachment.path()).map_err(|error| {
+                            SharedString::from(
+                                crate::i18n::localize_error(&app::AppError::from(error)).message,
+                            )
+                        })?;
+                    let bytes =
+                        handle
+                            .read_project_file(&attachment_path)
+                            .await
+                            .map_err(|error| {
+                                SharedString::from(crate::i18n::localize_error(&error).message)
+                            })?;
+                    let attachment_revision = app::FileRevision::from_bytes(&bytes);
+                    let target = app::WorkspacePath::parse(&media_path(
+                        &root, &variant, &media_id, &extension,
+                    ))
+                    .map_err(|error| {
+                        SharedString::from(
+                            crate::i18n::localize_error(&app::AppError::from(error)).message,
+                        )
+                    })?;
+                    moves.push((attachment_path, attachment_revision, target.clone()));
+                    entries.push((media_id, target.as_str().to_owned(), name));
+                }
+                let Some((range, replacement)) = media_insertion(&source, &variant, &entries)
+                else {
+                    return Err(SharedString::from(t!(
+                        "workspace.inspector.media_insert_unavailable"
+                    )));
+                };
+                let expected = match source.get(range.clone()) {
+                    Some(expected) => expected.to_owned(),
+                    None => {
+                        return Err(SharedString::from(t!(
+                            "workspace.inspector.media_insert_unavailable"
+                        )));
+                    }
+                };
+                let mut transaction = app::ProjectTransaction::new(epoch);
+                for (attachment, attachment_revision, target) in moves {
+                    transaction = transaction.with_patch(app::ProjectPatch::move_file(
+                        attachment,
+                        target,
+                        attachment_revision,
+                    ));
+                }
+                transaction = transaction.with_patch(app::ProjectPatch::text(
+                    entity_path,
+                    revision,
+                    range,
+                    expected,
+                    replacement,
+                ));
+                handle
+                    .commit_project_edit(transaction, Default::default())
+                    .await
+                    .map_err(|error| {
+                        SharedString::from(crate::i18n::localize_error(&error).message)
+                    })?;
+                Ok(Some(()))
+            }
+            .await;
+            if let Err(error) = this.update_in(cx, |inspector, window, cx| {
+                inspector.saving = false;
+                match result {
+                    Ok(Some(())) => {
+                        inspector.media_generation = inspector.media_generation.wrapping_add(1);
+                        inspector.error = None;
+                    }
+                    Ok(None) => {}
+                    Err(error) => inspector.error = Some(error),
+                }
+                window.refresh();
+                cx.notify();
+            }) {
+                logging::warn!(reason = ?error, "inspector add media update failed");
+            }
+        })
+        .detach();
+    }
+
     fn toggle_pose_studio(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         if self.pose_studio_open {
             if let Some(panel) = self.pose_studio.clone() {
@@ -2003,6 +2200,238 @@ impl SemanticInspector {
         self.selected_media.clear();
     }
 
+    fn open_add_variant(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.saving {
+            return;
+        }
+        let Some(address) = self.selected.clone() else {
+            return;
+        };
+        let Some(snapshot) = self.app_state.read(cx).semantic_snapshot().cloned() else {
+            self.error = Some(t!("workspace.inspector.diagnostic_project_unavailable").into());
+            cx.notify();
+            return;
+        };
+        let Some(row) = snapshot.row(&address).cloned() else {
+            self.error = Some(t!("workspace.inspector.diagnostic_project_unavailable").into());
+            cx.notify();
+            return;
+        };
+        if row.category() != app::SymbolCategory::Entity {
+            return;
+        }
+        let Some(source) = snapshot.text(row.file()) else {
+            self.error = Some(t!("workspace.inspector.diagnostic_source_unavailable").into());
+            cx.notify();
+            return;
+        };
+        if source.find("</entity>").is_none() {
+            self.error = Some(t!("workspace.inspector.variant_unavailable").into());
+            cx.notify();
+            return;
+        }
+        let input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(t!("workspace.inspector.variant_name").into_owned())
+        });
+        let input_subscription = cx.subscribe_in(&input, window, |_, _, event, window, cx| {
+            if let InputEvent::Change = event {
+                window.refresh();
+                cx.notify();
+            }
+        });
+        let state = cx.new(|_| AddVariantState {
+            input,
+            error: None,
+            rejection_generation: 0,
+            submitting: false,
+            _input_subscription: input_subscription,
+        });
+        let focus = state.clone();
+        window.on_next_frame(move |window, cx| {
+            let input = focus.read(cx).input.read(cx).focus_handle(cx);
+            window.focus(&input, cx);
+        });
+        let inspector = cx.entity().downgrade();
+        let dialog_state = state.clone();
+        window.open_app_dialog(cx, move |_, cx| {
+            let (submitting, empty) = {
+                let state = dialog_state.read(cx);
+                (
+                    state.submitting,
+                    state.input.read(cx).value().trim().is_empty(),
+                )
+            };
+            let confirm_state = dialog_state.clone();
+            let confirm_inspector = inspector.clone();
+            AppDialog::new("semantic-inspector-add-variant")
+                .size(DialogSize::Small)
+                .title(t!("workspace.inspector.add_variant"))
+                .actions(
+                    DialogActions::new()
+                        .cancel(t!("shell.action.cancel"))
+                        .primary(t!("workspace.inspector.add_variant"))
+                        .primary_disabled(submitting || empty),
+                )
+                .child(dialog_state.clone())
+                .on_confirm(move |_, window, cx| {
+                    let Some(inspector) = confirm_inspector.upgrade() else {
+                        return true;
+                    };
+                    let name = confirm_state
+                        .read(cx)
+                        .input
+                        .read(cx)
+                        .value()
+                        .trim()
+                        .to_owned();
+                    inspector.update(cx, |inspector, cx| {
+                        inspector.add_variant(name, confirm_state.clone(), window, cx);
+                    });
+                    false
+                })
+        });
+    }
+
+    fn add_variant(
+        &mut self,
+        name: String,
+        state: Entity<AddVariantState>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.saving {
+            return;
+        }
+        let Some(address) = self.selected.clone() else {
+            set_add_variant_error(
+                &state,
+                "workspace.inspector.diagnostic_project_unavailable",
+                cx,
+            );
+            return;
+        };
+        let Some(row) = self.selected_row(cx) else {
+            set_add_variant_error(
+                &state,
+                "workspace.inspector.diagnostic_project_unavailable",
+                cx,
+            );
+            return;
+        };
+        let Some(snapshot) = self.app_state.read(cx).semantic_snapshot().cloned() else {
+            set_add_variant_error(
+                &state,
+                "workspace.inspector.diagnostic_project_unavailable",
+                cx,
+            );
+            return;
+        };
+        let Some(source) = snapshot.text(row.file()).map(str::to_owned) else {
+            set_add_variant_error(
+                &state,
+                "workspace.inspector.diagnostic_source_unavailable",
+                cx,
+            );
+            return;
+        };
+        let variants = variants(&snapshot, &address);
+        if let Some(key) = variant_name_error(&variants, &name) {
+            set_add_variant_error(&state, key, cx);
+            return;
+        }
+        let mut taken = variants
+            .iter()
+            .map(|(id, _)| id.clone())
+            .collect::<BTreeSet<_>>();
+        taken.insert("default".to_owned());
+        let variant = unique_id(&slugify(&name), "variant", &taken);
+        let Some((range, replacement)) = variant_insertion(&source, &variant, &name) else {
+            set_add_variant_error(&state, "workspace.inspector.variant_unavailable", cx);
+            return;
+        };
+        let expected = match source.get(range.clone()) {
+            Some(expected) => expected.to_owned(),
+            None => {
+                set_add_variant_error(&state, "workspace.inspector.variant_unavailable", cx);
+                return;
+            }
+        };
+        let Ok(path) = app::WorkspacePath::parse(row.file()) else {
+            return;
+        };
+        let handle = self.app_state.read(cx).handle().clone();
+        let Ok(epoch) = handle.project_epoch() else {
+            set_add_variant_error(
+                &state,
+                "workspace.inspector.diagnostic_project_unavailable",
+                cx,
+            );
+            return;
+        };
+        let revision = app::FileRevision::from_bytes(source.as_bytes());
+        self.saving = true;
+        self.error = None;
+        state.update(cx, |state, cx| {
+            state.submitting = true;
+            state.error = None;
+            cx.notify();
+        });
+        window.refresh();
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let transaction = app::ProjectTransaction::new(epoch).with_patch(
+                app::ProjectPatch::text(path, revision, range, expected, replacement),
+            );
+            let result = handle
+                .commit_project_edit(transaction, Default::default())
+                .await;
+            if let Err(error) = this.update_in(cx, |inspector, window, cx| {
+                inspector.saving = false;
+                match &result {
+                    Ok(_) => {
+                        state.update(cx, |state, cx| {
+                            state.submitting = false;
+                            state.error = None;
+                            cx.notify();
+                        });
+                        window.close_dialog(cx);
+                        if let Ok(snapshot) = handle.semantic_snapshot()
+                            && variant_exists(&snapshot, &address, &variant)
+                        {
+                            inspector.selected_variant = Some(variant.clone());
+                            inspector.selected_media.clear();
+                            inspector.sync_variant_inputs(
+                                &snapshot,
+                                &address,
+                                Some(&variant),
+                                window,
+                                cx,
+                            );
+                        }
+                    }
+                    Err(error) => {
+                        let message: SharedString =
+                            crate::i18n::localize_error(error).message.into();
+                        inspector.error = Some(message.clone());
+                        state.update(cx, |state, cx| {
+                            state.submitting = false;
+                            state.error = Some(message);
+                            state.rejection_generation =
+                                state.rejection_generation.saturating_add(1);
+                            cx.notify();
+                        });
+                    }
+                }
+                window.refresh();
+                cx.notify();
+            }) {
+                logging::warn!(reason = ?error, "inspector add variant update failed");
+            }
+        })
+        .detach();
+    }
+
     fn delete_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.saving {
             return;
@@ -2275,6 +2704,33 @@ fn reference_count(snapshot: &app::SemanticSnapshot, address: &str) -> usize {
         .unwrap_or_default()
 }
 
+impl Render for AddVariantState {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.global::<AppTheme>();
+        let size = theme.style.default_size;
+        v_flex()
+            .w_full()
+            .min_w_0()
+            .gap(theme.style.space.control_gap)
+            .child(
+                Field::new(t!("workspace.inspector.variant_name"))
+                    .id("semantic-inspector-add-variant-name")
+                    .rejection_generation(self.rejection_generation)
+                    .error(self.error.clone())
+                    .child(input_style(
+                        Input::new(&self.input)
+                            .w_full()
+                            .aria_label(t!("workspace.inspector.variant_name").into_owned()),
+                        size,
+                        !self.submitting,
+                        self.input.read(cx).focus_handle(cx).is_focused(window),
+                        self.error.is_some(),
+                        cx,
+                    )),
+            )
+    }
+}
+
 impl gpui_kit::EventEmitter<SemanticInspectorEvent> for SemanticInspector {}
 
 impl Render for SemanticInspector {
@@ -2521,6 +2977,13 @@ impl Render for SemanticInspector {
                 )
                 .into_any_element()
         };
+        let media_add = action_button("semantic-inspector-add-media", !self.saving, cx)
+            .xsmall()
+            .outline()
+            .label(t!("workspace.inspector.add_media"))
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.add_media(window, cx);
+            }));
         let diagnostics_view = h_flex()
             .w_full()
             .flex_col()
@@ -3214,7 +3677,28 @@ impl Render for SemanticInspector {
                             .items_center()
                             .justify_between()
                             .gap_2()
-                            .child(variant_tabs)
+                            .child(
+                                h_flex()
+                                    .min_w_0()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(variant_tabs)
+                                    .child(
+                                        icon_button(
+                                            "semantic-inspector-add-variant",
+                                            Icon::new(concept(Concept::Add)),
+                                            t!("workspace.inspector.add_variant"),
+                                            !self.saving,
+                                            cx,
+                                        )
+                                        .xsmall()
+                                        .on_click(
+                                            cx.listener(|this, _, window, cx| {
+                                                this.open_add_variant(window, cx);
+                                            }),
+                                        ),
+                                    ),
+                            )
                             .child(
                                 typography(div().truncate(), TypographyRole::Caption, size, cx)
                                     .text_color(theme.colors.text.muted)
@@ -3267,9 +3751,20 @@ impl Render for SemanticInspector {
                     )
             })
             .when(!is_generation, |panel| {
-                panel
-                    .child(section_divider())
-                    .child(Field::new(t!("workspace.inspector.media")).child(media_list))
+                panel.child(section_divider()).child(
+                    Field::new(t!("workspace.inspector.media"))
+                        .description(t!("workspace.inspector.media_formats"))
+                        .child(
+                            v_flex()
+                                .w_full()
+                                .min_w_0()
+                                .gap_2()
+                                .when(is_entity, |column| {
+                                    column.child(h_flex().w_full().justify_end().child(media_add))
+                                })
+                                .child(media_list),
+                        ),
+                )
             })
             .when_some(broken_links, |panel, links| {
                 panel.child(Field::new(t!("workspace.inspector.broken_links")).child(links))
@@ -5199,6 +5694,95 @@ fn validate_alias(existing: &[String], alias: &str) -> Option<&'static str> {
     None
 }
 
+fn slugify(value: &str) -> String {
+    let mut slug = String::new();
+    for character in value.chars() {
+        if character.is_ascii_alphanumeric() {
+            slug.push(character.to_ascii_lowercase());
+        } else if !slug.is_empty() && !slug.ends_with('-') {
+            slug.push('-');
+        }
+    }
+    slug.trim_end_matches('-').to_owned()
+}
+
+fn unique_id(base: &str, fallback: &str, taken: &BTreeSet<String>) -> String {
+    let base = if base.is_empty() { fallback } else { base };
+    if !taken.contains(base) {
+        return base.to_owned();
+    }
+    let mut index = 2_u32;
+    loop {
+        let candidate = format!("{base}-{index}");
+        if !taken.contains(&candidate) {
+            return candidate;
+        }
+        index += 1;
+    }
+}
+
+fn variant_name_error(variants: &[(String, String)], name: &str) -> Option<&'static str> {
+    if name.is_empty() {
+        return Some("workspace.inspector.variant_name_required");
+    }
+    if name.chars().any(char::is_control) {
+        return Some("workspace.inspector.invalid_text");
+    }
+    if variants
+        .iter()
+        .any(|(_, existing)| existing.trim().eq_ignore_ascii_case(name))
+    {
+        return Some("workspace.inspector.variant_name_duplicate");
+    }
+    None
+}
+
+fn image_extension(path: &Path) -> Option<String> {
+    let extension = path.extension()?.to_str()?.to_ascii_lowercase();
+    match extension.as_str() {
+        "png" | "jpg" | "jpeg" | "webp" | "avif" | "gif" => Some(extension),
+        _ => None,
+    }
+}
+
+fn media_display_name(path: &Path) -> String {
+    let stem = path
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap_or_default();
+    let cleaned = stem
+        .chars()
+        .filter(|character| !character.is_control())
+        .collect::<String>();
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
+        "Image".to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+fn media_path(root: &str, variant: &str, media_id: &str, extension: &str) -> String {
+    format!("media/imports/{root}-{variant}-{media_id}.{extension}")
+}
+
+fn line_indent(source: &str, position: usize) -> Option<String> {
+    let line_start = source
+        .get(..position)?
+        .rfind('\n')
+        .map(|offset| offset + 1)
+        .unwrap_or(0);
+    let prefix = source.get(line_start..position)?;
+    prefix
+        .chars()
+        .all(|character| character == ' ' || character == '\t')
+        .then(|| prefix.to_owned())
+}
+
+fn element_line_indent(source: &str, marker: &str) -> Option<String> {
+    line_indent(source, source.find(marker)?)
+}
+
 fn opening_tag_end(source: &str) -> Option<usize> {
     let start = source.find("<entity")?;
     source
@@ -5384,6 +5968,40 @@ fn variant_element_range(source: &str, variant: &str) -> Option<Range<usize>> {
     Some(start..end)
 }
 
+fn variant_insertion(source: &str, variant: &str, name: &str) -> Option<(Range<usize>, String)> {
+    let close_start = source.find("</entity>")?;
+    let close_indent = line_indent(source, close_start).unwrap_or_default();
+    let variant_indent =
+        element_line_indent(source, "<variant").unwrap_or_else(|| format!("{close_indent}  "));
+    let desc_indent =
+        element_line_indent(source, "<desc").unwrap_or_else(|| format!("{variant_indent}  "));
+    let element = format!(
+        "<variant id=\"{}\" name=\"{}\">\n{desc_indent}<desc />\n{variant_indent}</variant>",
+        escape_xml_attribute(variant),
+        escape_xml_attribute(name)
+    );
+    let close_line_start = source
+        .get(..close_start)?
+        .rfind('\n')
+        .map(|offset| offset + 1)
+        .unwrap_or(0);
+    if source
+        .get(close_line_start..close_start)?
+        .chars()
+        .all(char::is_whitespace)
+    {
+        Some((
+            close_line_start..close_line_start,
+            format!("{variant_indent}{element}\n"),
+        ))
+    } else {
+        Some((
+            close_start..close_start,
+            format!("\n{variant_indent}{element}"),
+        ))
+    }
+}
+
 fn media_elements(source: &str, variant: &str) -> Vec<(String, Range<usize>)> {
     let Some((_, open_end, close_end)) = variant_element(source, variant) else {
         return Vec::new();
@@ -5428,6 +6046,90 @@ fn media_elements(source: &str, variant: &str) -> Vec<(String, Range<usize>)> {
         cursor = end;
     }
     elements
+}
+
+fn media_element(id: &str, source: &str, name: &str) -> String {
+    format!(
+        "<media id=\"{}\" src=\"{}\" name=\"{}\" />",
+        escape_xml_attribute(id),
+        escape_xml_attribute(source),
+        escape_xml_attribute(name)
+    )
+}
+
+fn media_insertion(
+    source: &str,
+    variant: &str,
+    media: &[(String, String, String)],
+) -> Option<(Range<usize>, String)> {
+    let elements = media
+        .iter()
+        .map(|(id, source, name)| media_element(id, source, name))
+        .collect::<Vec<_>>();
+    if elements.is_empty() {
+        return None;
+    }
+    let (_, open_end, close_end) = variant_element(source, variant)?;
+    let close_start = close_end.saturating_sub("</variant>".len());
+    let body = source.get(open_end..close_start)?;
+    if !body.contains('\n') {
+        let separator = if source
+            .get(..close_start)?
+            .chars()
+            .last()
+            .is_some_and(char::is_whitespace)
+        {
+            ""
+        } else {
+            " "
+        };
+        return Some((
+            close_start..close_start,
+            format!("{separator}{}", elements.join(" ")),
+        ));
+    }
+    let existing_indent = media_elements(source, variant)
+        .last()
+        .and_then(|(_, range)| line_indent(source, range.start))
+        .or_else(|| element_line_indent(source, "<desc"))
+        .unwrap_or_default();
+    let close_indent = line_indent(source, close_start).unwrap_or_default();
+    let media_indent = if existing_indent.is_empty() {
+        format!("{close_indent}  ")
+    } else {
+        existing_indent
+    };
+    let close_line_start = source
+        .get(..close_start)?
+        .rfind('\n')
+        .map(|offset| offset + 1)
+        .unwrap_or(open_end);
+    if source
+        .get(close_line_start..close_start)?
+        .chars()
+        .all(char::is_whitespace)
+    {
+        let replacement = elements
+            .iter()
+            .map(|element| format!("{media_indent}{element}\n"))
+            .collect::<String>();
+        Some((close_line_start..close_line_start, replacement))
+    } else {
+        let separator = if source
+            .get(..close_start)?
+            .chars()
+            .last()
+            .is_some_and(char::is_whitespace)
+        {
+            ""
+        } else {
+            " "
+        };
+        Some((
+            close_start..close_start,
+            format!("{separator}{}", elements.join(" ")),
+        ))
+    }
 }
 
 fn media_reorder_replacement(
@@ -5923,12 +6625,16 @@ mod tests {
     use super::{
         AppState, DiffLine, ParameterControl, PendingEdit, SemanticInspector,
         SemanticInspectorEvent, alias_replacement, description_replacement, empty_state_variant,
-        entity_name_value_range, line_diff, media_reorder_replacement, parameter_control,
-        parse_parameter_lines, pending_replacement, variant_element_range, variant_name_attribute,
+        entity_name_value_range, image_extension, line_diff, media_display_name, media_element,
+        media_insertion, media_path, media_reorder_replacement, parameter_control,
+        parse_parameter_lines, pending_replacement, slugify, unique_id, variant_element_range,
+        variant_insertion, variant_name_attribute, variant_name_error,
     };
     use crate::design::EmptyStateVariant;
     use gpui_kit::AppContext as _;
     use gpui_kit::Focusable as _;
+    use std::collections::BTreeSet;
+    use std::path::Path;
 
     #[test]
     fn name_attribute_range_targets_the_value_only() {
@@ -6061,6 +6767,163 @@ mod tests {
         let range = variant_element_range(source, "alt").expect("variant range");
         assert!(!source[range.clone()].contains("id=\"default\""));
         assert!(source[range].contains("id=\"alt\""));
+    }
+
+    #[test]
+    fn variant_names_reject_empty_duplicates_and_control_characters() {
+        let variants = vec![
+            ("default".to_owned(), "Young".to_owned()),
+            ("alt".to_owned(), "Old".to_owned()),
+        ];
+        assert_eq!(
+            variant_name_error(&variants, ""),
+            Some("workspace.inspector.variant_name_required")
+        );
+        assert_eq!(
+            variant_name_error(&variants, "young"),
+            Some("workspace.inspector.variant_name_duplicate")
+        );
+        assert_eq!(
+            variant_name_error(&variants, "Bad\nName"),
+            Some("workspace.inspector.invalid_text")
+        );
+        assert_eq!(variant_name_error(&variants, "Elder"), None);
+    }
+
+    #[test]
+    fn variant_ids_are_unique_slugs() {
+        assert_eq!(slugify("Young Link"), "young-link");
+        assert_eq!(slugify("  Hero  "), "hero");
+        assert_eq!(slugify("英雄"), "");
+        let taken = ["default".to_owned(), "young-link".to_owned()]
+            .into_iter()
+            .collect::<BTreeSet<_>>();
+        assert_eq!(unique_id("young-link", "variant", &taken), "young-link-2");
+        assert_eq!(unique_id("", "variant", &taken), "variant");
+        let taken = ["variant".to_owned(), "variant-2".to_owned()]
+            .into_iter()
+            .collect::<BTreeSet<_>>();
+        assert_eq!(unique_id("", "variant", &taken), "variant-3");
+    }
+
+    #[test]
+    fn variant_insertion_keeps_indentation_and_lands_before_the_close_tag() {
+        let source = "<entity id=\"a\" kind=\"character\" name=\"A\">\n  <variant id=\"default\" name=\"Base\">\n    <desc />\n  </variant>\n</entity>\n";
+        let (range, replacement) =
+            variant_insertion(source, "alt", "Alt \"Two\"").expect("insertion");
+        assert_eq!(range.start, source.find("</entity>").expect("close tag"));
+        assert_eq!(&source[range.clone()], "");
+        assert_eq!(
+            replacement,
+            "  <variant id=\"alt\" name=\"Alt &quot;Two&quot;\">\n    <desc />\n  </variant>\n"
+        );
+        let updated = format!(
+            "{}{}{}",
+            &source[..range.start],
+            replacement,
+            &source[range.end..]
+        );
+        assert!(updated.contains("  </variant>\n  <variant id=\"alt\""));
+        assert!(updated.ends_with("  </variant>\n</entity>\n"));
+    }
+
+    #[test]
+    fn media_ids_and_paths_are_unique_and_keep_the_extension() {
+        assert_eq!(
+            image_extension(Path::new("Shot.PNG")),
+            Some("png".to_owned())
+        );
+        assert_eq!(
+            image_extension(Path::new("photo.jpeg")),
+            Some("jpeg".to_owned())
+        );
+        assert_eq!(image_extension(Path::new("notes.txt")), None);
+        assert_eq!(image_extension(Path::new("image")), None);
+        assert_eq!(
+            media_display_name(Path::new("/tmp/Hero & Co.png")),
+            "Hero & Co"
+        );
+        let mut taken = ["hero-co".to_owned()].into_iter().collect::<BTreeSet<_>>();
+        assert_eq!(
+            unique_id(&slugify("Hero & Co"), "image", &taken),
+            "hero-co-2"
+        );
+        taken.insert("hero-co-2".to_owned());
+        assert_eq!(
+            unique_id(&slugify("Hero & Co"), "image", &taken),
+            "hero-co-3"
+        );
+        assert_eq!(
+            media_path("hero", "default", "hero-co-2", "webp"),
+            "media/imports/hero-default-hero-co-2.webp"
+        );
+    }
+
+    #[test]
+    fn media_insertion_appends_with_indentation_and_escapes_attributes() {
+        let source = "<entity id=\"a\" kind=\"character\" name=\"A\">\n  <variant id=\"default\" name=\"Base\">\n    <desc />\n    <media id=\"primary\" src=\"media/imports/a.png\" name=\"A\" />\n  </variant>\n</entity>";
+        let (range, replacement) = media_insertion(
+            source,
+            "default",
+            &[(
+                "hero-2".to_owned(),
+                "media/imports/hero-default-hero-2.png".to_owned(),
+                "Hero & \"Two\"".to_owned(),
+            )],
+        )
+        .expect("insertion");
+        assert_eq!(&source[range.clone()], "");
+        assert_eq!(
+            replacement,
+            "    <media id=\"hero-2\" src=\"media/imports/hero-default-hero-2.png\" name=\"Hero &amp; &quot;Two&quot;\" />\n"
+        );
+        let updated = format!(
+            "{}{}{}",
+            &source[..range.start],
+            replacement,
+            &source[range.end..]
+        );
+        assert!(updated.contains("name=\"Hero &amp; &quot;Two&quot;\" />\n  </variant>"));
+        assert_eq!(
+            media_element("a", "media/imports/a&b.png", "A <B>"),
+            "<media id=\"a\" src=\"media/imports/a&amp;b.png\" name=\"A &lt;B&gt;\" />"
+        );
+        assert!(media_insertion(source, "alt", &[]).is_none());
+    }
+
+    #[test]
+    fn media_insertion_into_a_variant_without_media_stays_inside_the_variant() {
+        let source = "<entity id=\"a\" kind=\"character\" name=\"A\">\n  <variant id=\"default\" name=\"Base\">\n    <desc />\n  </variant>\n</entity>";
+        let media = [(
+            "primary".to_owned(),
+            "media/imports/a.png".to_owned(),
+            "A".to_owned(),
+        )];
+        let (range, replacement) = media_insertion(source, "default", &media).expect("insertion");
+        assert_eq!(
+            replacement,
+            "    <media id=\"primary\" src=\"media/imports/a.png\" name=\"A\" />\n"
+        );
+        let updated = format!(
+            "{}{}{}",
+            &source[..range.start],
+            replacement,
+            &source[range.end..]
+        );
+        assert!(updated.contains("    <desc />\n    <media"));
+        let inline = "<entity id=\"a\" kind=\"character\" name=\"A\">\n  <variant id=\"default\" name=\"Base\"><desc /></variant>\n</entity>";
+        let (range, replacement) = media_insertion(inline, "default", &media).expect("inline");
+        assert_eq!(
+            replacement,
+            " <media id=\"primary\" src=\"media/imports/a.png\" name=\"A\" />"
+        );
+        let updated = format!(
+            "{}{}{}",
+            &inline[..range.start],
+            replacement,
+            &inline[range.end..]
+        );
+        assert!(updated.contains("<desc /> <media"));
     }
 
     const HERO_ENTITY: &str = r#"<entity id="hero" kind="character" name="Hero">
