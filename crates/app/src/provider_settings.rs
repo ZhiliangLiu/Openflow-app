@@ -247,129 +247,7 @@ impl AppHandle {
         change: MediaProviderChange,
     ) -> Result<MediaProviderSettings, AppError> {
         let store = self.settings_store()?;
-        match change {
-            MediaProviderChange::Configure {
-                provider,
-                settings,
-                api_key,
-            } => {
-                if provider.trim().is_empty() {
-                    return Err(provider_error("providers.invalid_config"));
-                }
-                let snapshot = store.snapshot();
-                let mut existing = media_provider_map(&snapshot)
-                    .get(&provider)
-                    .cloned()
-                    .unwrap_or_default();
-                let credential = CredentialKey::media_provider(&provider)?;
-                let mut pending_credential: Option<PendingCredentialOp> = None;
-                match api_key {
-                    Some(key) if key.trim().is_empty() => {
-                        pending_credential = Some(PendingCredentialOp::Delete(credential));
-                        existing.remove("apiKey");
-                        existing.remove("api_key");
-                        existing.remove("apiKeyRef");
-                    }
-                    Some(key) => {
-                        existing.insert(
-                            "apiKeyRef".to_owned(),
-                            Value::String(credential.reference()),
-                        );
-                        pending_credential =
-                            Some(PendingCredentialOp::Set(credential, Secret::new(key)));
-                        existing.remove("apiKey");
-                        existing.remove("api_key");
-                    }
-                    None => {
-                        if existing.get("apiKeyRef").is_none()
-                            && let Some(legacy) = existing
-                                .get("apiKey")
-                                .or_else(|| existing.get("api_key"))
-                                .and_then(Value::as_str)
-                                .filter(|key| !key.trim().is_empty())
-                                .map(str::to_owned)
-                        {
-                            existing.insert(
-                                "apiKeyRef".to_owned(),
-                                Value::String(credential.reference()),
-                            );
-                            pending_credential =
-                                Some(PendingCredentialOp::Set(credential, Secret::new(legacy)));
-                            existing.remove("apiKey");
-                            existing.remove("api_key");
-                        }
-                    }
-                }
-                for (key, value) in settings {
-                    if !is_secret_key(&key) && key != "apiKeyRef" {
-                        existing.insert(key, value);
-                    }
-                }
-                let mut staged = Vec::new();
-                if let Some(PendingCredentialOp::Set(key, secret)) = pending_credential.take() {
-                    match self.stage_credential(&key, &secret) {
-                        Ok(credential) => staged.push(credential),
-                        Err(error) => {
-                            self.rollback_credentials(staged);
-                            return Err(error);
-                        }
-                    }
-                }
-                if let Err(error) = store
-                    .set_if(
-                        &expected,
-                        &["settings", "mediaProviderConfigs", &provider],
-                        Value::Object(existing),
-                    )
-                    .await
-                    .map_err(map_settings_error)
-                {
-                    self.rollback_credentials(staged);
-                    return Err(error);
-                }
-                if let Some(PendingCredentialOp::Delete(key)) = pending_credential {
-                    self.apply_credential_deletes(std::iter::once(&key));
-                }
-                logging::info!(provider = %provider, "provider settings updated");
-            }
-            MediaProviderChange::Clear { provider } => {
-                let pending_credential = CredentialKey::media_provider(&provider)
-                    .ok()
-                    .map(PendingCredentialOp::Delete);
-                let snapshot = store.snapshot();
-                let mut configs = media_provider_map(&snapshot);
-                configs.remove(&provider);
-                let object = configs
-                    .into_iter()
-                    .map(|(key, value)| (key, Value::Object(value)))
-                    .collect::<Map<String, Value>>();
-                store
-                    .set_if(
-                        &expected,
-                        &["settings", "mediaProviderConfigs"],
-                        Value::Object(object),
-                    )
-                    .await
-                    .map_err(map_settings_error)?;
-                if let Some(PendingCredentialOp::Delete(key)) = pending_credential {
-                    self.apply_credential_deletes(std::iter::once(&key));
-                }
-                logging::info!(provider = %provider, "provider settings cleared");
-            }
-            MediaProviderChange::SetCostReminder { provider, reminder } => {
-                let value = serde_json::json!({
-                    "remindersEnabled": reminder.enabled,
-                    "reminderAmount": reminder.amount,
-                });
-                store
-                    .set_if(
-                        &expected,
-                        &["settings", "mediaCostReminders", &provider],
-                        value,
-                    )
-                    .await
-                    .map_err(map_settings_error)?;
-            }
+        let change = match change {
             MediaProviderChange::RemoveLegacy {
                 file_name,
                 confirmation,
@@ -394,10 +272,57 @@ impl AppHandle {
                     &confirmation,
                 )
                 .await?;
+                publish_settings(self);
+                return media_provider_settings_from(self, &store).await;
+            }
+            change => change,
+        };
+        let mut revision = expected;
+        for attempt in 0..SETTINGS_WRITE_ATTEMPTS {
+            let Some((path, value, pending_credential, message)) =
+                prepare_media_provider_write(&store, &change)?
+            else {
+                publish_settings(self);
+                return media_provider_settings_from(self, &store).await;
+            };
+            let mut staged = Vec::new();
+            let credential_to_delete = match pending_credential {
+                Some(PendingCredentialOp::Set(key, secret)) => {
+                    match self.stage_credential(&key, &secret) {
+                        Ok(credential) => staged.push(credential),
+                        Err(error) => {
+                            self.rollback_credentials(staged);
+                            return Err(error);
+                        }
+                    }
+                    None
+                }
+                Some(PendingCredentialOp::Delete(key)) => Some(key),
+                None => None,
+            };
+            match store.set_if(&revision, &path, value).await {
+                Ok(()) => {
+                    if let Some(key) = credential_to_delete {
+                        self.apply_credential_deletes(std::iter::once(&key));
+                    }
+                    logging::info!(operation = %message, "media provider settings applied");
+                    publish_settings(self);
+                    return media_provider_settings_from(self, &store).await;
+                }
+                Err(workspace::WorkspaceError::Conflict)
+                    if attempt + 1 < SETTINGS_WRITE_ATTEMPTS =>
+                {
+                    self.rollback_credentials(staged);
+                    store.reload().await.map_err(map_settings_error)?;
+                    revision = store.revision();
+                }
+                Err(error) => {
+                    self.rollback_credentials(staged);
+                    return Err(map_settings_error(error));
+                }
             }
         }
-        publish_settings(self);
-        media_provider_settings_from(self, &store).await
+        Err(app_error("app.conflict"))
     }
 
     pub fn media_balance(
@@ -821,6 +746,117 @@ fn media_provider_map(settings: &Map<String, Value>) -> BTreeMap<String, Map<Str
                 .collect()
         })
         .unwrap_or_default()
+}
+
+fn prepare_media_provider_write<'a>(
+    store: &workspace::SettingsStore,
+    change: &'a MediaProviderChange,
+) -> Result<
+    Option<(
+        Vec<&'a str>,
+        Value,
+        Option<PendingCredentialOp>,
+        &'static str,
+    )>,
+    AppError,
+> {
+    let write = match change {
+        MediaProviderChange::Configure {
+            provider,
+            settings,
+            api_key,
+        } => {
+            if provider.trim().is_empty() {
+                return Err(provider_error("providers.invalid_config"));
+            }
+            let snapshot = store.snapshot();
+            let mut existing = media_provider_map(&snapshot)
+                .get(provider)
+                .cloned()
+                .unwrap_or_default();
+            let credential = CredentialKey::media_provider(provider)?;
+            let mut pending_credential: Option<PendingCredentialOp> = None;
+            match api_key {
+                Some(key) if key.trim().is_empty() => {
+                    pending_credential = Some(PendingCredentialOp::Delete(credential));
+                    existing.remove("apiKey");
+                    existing.remove("api_key");
+                    existing.remove("apiKeyRef");
+                }
+                Some(key) => {
+                    existing.insert(
+                        "apiKeyRef".to_owned(),
+                        Value::String(credential.reference()),
+                    );
+                    pending_credential = Some(PendingCredentialOp::Set(
+                        credential,
+                        Secret::new(key.clone()),
+                    ));
+                    existing.remove("apiKey");
+                    existing.remove("api_key");
+                }
+                None => {
+                    if existing.get("apiKeyRef").is_none()
+                        && let Some(legacy) = existing
+                            .get("apiKey")
+                            .or_else(|| existing.get("api_key"))
+                            .and_then(Value::as_str)
+                            .filter(|key| !key.trim().is_empty())
+                            .map(str::to_owned)
+                    {
+                        existing.insert(
+                            "apiKeyRef".to_owned(),
+                            Value::String(credential.reference()),
+                        );
+                        pending_credential =
+                            Some(PendingCredentialOp::Set(credential, Secret::new(legacy)));
+                        existing.remove("apiKey");
+                        existing.remove("api_key");
+                    }
+                }
+            }
+            for (key, value) in settings {
+                if !is_secret_key(key) && key != "apiKeyRef" {
+                    existing.insert(key.clone(), value.clone());
+                }
+            }
+            (
+                vec!["settings", "mediaProviderConfigs", provider.as_str()],
+                Value::Object(existing),
+                pending_credential,
+                "provider settings updated",
+            )
+        }
+        MediaProviderChange::Clear { provider } => {
+            let pending_credential = CredentialKey::media_provider(provider)
+                .ok()
+                .map(PendingCredentialOp::Delete);
+            let snapshot = store.snapshot();
+            let mut configs = media_provider_map(&snapshot);
+            configs.remove(provider);
+            let object = configs
+                .into_iter()
+                .map(|(key, value)| (key, Value::Object(value)))
+                .collect::<Map<String, Value>>();
+            (
+                vec!["settings", "mediaProviderConfigs"],
+                Value::Object(object),
+                pending_credential,
+                "provider settings cleared",
+            )
+        }
+        MediaProviderChange::SetCostReminder { provider, reminder } => (
+            vec!["settings", "mediaCostReminders", provider.as_str()],
+            serde_json::json!({
+                "remindersEnabled": reminder.enabled,
+                "reminderAmount": reminder.amount,
+            }),
+            None,
+            "provider cost reminder updated",
+        ),
+        MediaProviderChange::RemoveLegacy { .. } => return Ok(None),
+    };
+    Ok(Some(write))
 }
 
 fn media_reminder_map(settings: &Map<String, Value>) -> BTreeMap<String, Map<String, Value>> {
