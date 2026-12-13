@@ -17,11 +17,22 @@ use tempfile::TempDir;
 
 struct ScriptedResponse {
     chunks: Vec<String>,
+    unauthorized_body: Option<String>,
 }
 
 impl ScriptedResponse {
     fn sse(chunks: Vec<String>) -> Self {
-        Self { chunks }
+        Self {
+            chunks,
+            unauthorized_body: None,
+        }
+    }
+
+    fn unauthorized(body: &str) -> Self {
+        Self {
+            chunks: Vec::new(),
+            unauthorized_body: Some(body.to_owned()),
+        }
     }
 }
 
@@ -63,6 +74,17 @@ impl FakeProviderServer {
                     continue;
                 };
                 std::thread::spawn(move || {
+                    if let Some(body) = response.unauthorized_body {
+                        let header = format!(
+                            "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                        if stream.write_all(header.as_bytes()).is_err() {
+                            return;
+                        }
+                        drop(stream.flush());
+                        return;
+                    }
                     let header = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n";
                     if stream.write_all(header.as_bytes()).is_err() {
                         return;
@@ -602,6 +624,72 @@ async fn migration_replays_reads_imports_writes_and_checkpoints_without_touching
     assert_eq!(before.directories, after.directories);
     assert_eq!(before.files, after.files);
     assert_eq!(server.count(), 14);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn migration_outcome_polls_without_a_tokio_runtime() {
+    let temp = TempDir::new().expect("temp");
+    let source = temp.path().join("legacy-project");
+    let target = temp.path().join("migrated-project");
+    copy_directory(&fixture_root(), &source);
+    std::fs::create_dir_all(&target).expect("target directory");
+    let server =
+        FakeProviderServer::start(vec![sse_text_response("Migrated the legacy project.\n")]);
+    let (_app, handle) = common::start_app(&temp).await;
+    configure_provider(&handle, &server.base_url).await;
+    let migration = handle
+        .start_legacy_migration(&source, &target)
+        .await
+        .expect("start migration");
+    let (_project, _session, task) = migration.into_parts();
+    let outcome = std::thread::spawn(move || futures::executor::block_on(task.result()))
+        .join()
+        .expect("the migration outcome must not panic outside the Tokio runtime")
+        .expect("migration outcome");
+    assert_eq!(outcome.run(), &RunOutcome::Completed);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn migration_provider_unauthorized_is_reported() {
+    let temp = TempDir::new().expect("temp");
+    let source = temp.path().join("legacy-project");
+    let target = temp.path().join("migrated-project");
+    copy_directory(&fixture_root(), &source);
+    std::fs::create_dir_all(&target).expect("target directory");
+    let server = FakeProviderServer::start(vec![ScriptedResponse::unauthorized(
+        "{\"error\":{\"message\":\"invalid api key\",\"type\":\"authentication_error\"}}",
+    )]);
+    let (_app, handle) = common::start_app(&temp).await;
+    configure_provider(&handle, &server.base_url).await;
+    let migration = handle
+        .start_legacy_migration(&source, &target)
+        .await
+        .expect("start migration");
+    let (_project, _session, task) = migration.into_parts();
+    let outcome = std::thread::spawn(move || futures::executor::block_on(task.result()))
+        .join()
+        .expect("the migration outcome must not panic outside the Tokio runtime")
+        .expect("migration outcome");
+    let RunOutcome::Failed(error) = outcome.run() else {
+        panic!(
+            "the provider rejection must fail the run: {:?}",
+            outcome.run()
+        );
+    };
+    assert_eq!(error.code(), "agent.provider_error");
+    let diagnostics = outcome.validation().diagnostics();
+    assert!(
+        diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.code() == "providers.unauthorized"),
+        "the provider error must be reported: {diagnostics:?}"
+    );
+    assert!(
+        diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.code() == "app.migration_run_incomplete"),
+        "the generic incomplete diagnostic must remain: {diagnostics:?}"
+    );
 }
 
 #[tokio::test]
