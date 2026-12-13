@@ -69,8 +69,8 @@ agent.approval.abort:
   en: 'Abort'
   zh-CN: '中止'
 agent.approval.expired:
-  en: 'Expired'
-  zh-CN: '已失效'
+  en: 'This request is no longer active.'
+  zh-CN: '此请求已不再有效。'
 agent.plan_review.title:
   en: 'Plan review'
   zh-CN: '计划评审'

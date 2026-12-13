@@ -62,7 +62,7 @@ Sensitive or cost-bearing actions pause execution and present an inline **Approv
 | File patches | `Approval needed · Modify N files` / `Apply the requested patch?` — previews affected files before applying. |
 | Generation cost | `Approve this generation cost?` — confirms estimated media spend before dispatching paid provider calls. |
 
-Every approval card offers `Approve`, `Reject`, or `Abort` (timed-out requests display `Expired`). Use `Node tool permissions…` in the Assistant menu to review tool permissions.
+Every approval card offers `Approve`, `Reject`, or `Abort`. Once a request expires, its run ends, or the card has already been answered, the card reads `This request is no longer active.` and its buttons are disabled, so a repeated or late answer raises no error. Use `Node tool permissions…` in the Assistant menu to review tool permissions.
 
 When the Assistant needs a creative decision or clarification, it displays **The Assistant needs your input** with structured options or free-text fields and `Submit answer` / `Skip` actions.
 

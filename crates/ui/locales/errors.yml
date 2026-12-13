@@ -8,6 +8,18 @@ error.app.not_found:
 error.app.cancelled:
   en: 'The operation was cancelled.'
   zh-CN: '操作已取消。'
+error.app.request_expired:
+  en: 'Request expired or already resolved.'
+  zh-CN: '请求已失效或已处理。'
+error.app.approval_not_found:
+  en: 'This approval request is no longer available.'
+  zh-CN: '此审批请求已不可用。'
+error.app.invalid_approval_decision:
+  en: 'This approval does not support that decision.'
+  zh-CN: '此审批不支持该操作。'
+error.app.connector_operation_unavailable:
+  en: 'The connector operation is unavailable right now. Try again.'
+  zh-CN: '连接器操作当前不可用，请重试。'
 error.app.invalid_project_location:
   en: 'Choose a target folder that is separate from the legacy project.'
   zh-CN: '请选择与旧版项目分开的目标文件夹。'
@@ -458,3 +470,93 @@ error.plugins.stale_handle:
 error.plugins.config_conflict:
   en: 'The plugin settings changed elsewhere. Reload before saving.'
   zh-CN: '插件设置已在别处更改。请重新加载后再保存。'
+error.agent.session_not_found:
+  en: 'The assistant session is no longer open. Start a new chat.'
+  zh-CN: '助手会话已关闭。请开始新的对话。'
+error.agent.session_invalid:
+  en: 'This assistant session file is damaged or unsupported, so it cannot be opened.'
+  zh-CN: '此助手会话文件已损坏或不受支持，无法打开。'
+error.agent.session_write_conflict:
+  en: 'The assistant session changed elsewhere. Reload the chat and try again.'
+  zh-CN: '助手会话已在别处更改。请重新载入对话后重试。'
+error.agent.run_not_found:
+  en: 'The assistant reply is no longer running.'
+  zh-CN: '该助手回复已不再运行。'
+error.agent.run_active:
+  en: 'A reply is already running. Wait for it to finish or stop it first.'
+  zh-CN: '已有一个回复正在运行。请等待其结束或先停止。'
+error.agent.model_unavailable:
+  en: 'The selected model is unavailable. Choose another model in settings.'
+  zh-CN: '所选模型不可用。请在设置中选择其他模型。'
+error.agent.provider_error:
+  en: 'The model provider rejected the request. Check provider settings and try again.'
+  zh-CN: '模型供应商拒绝了请求。请检查供应商设置后重试。'
+error.agent.tool_failed:
+  en: 'A tool step failed.'
+  zh-CN: '一个工具步骤执行失败。'
+error.agent.tool_result_unknown:
+  en: 'A tool step was interrupted and its result is unknown. Check the workspace before continuing.'
+  zh-CN: '一个工具步骤中断，结果未知。请先确认工作区状态再继续。'
+error.agent.context_overflow:
+  en: 'The conversation is too long for the model. Compact it or start a new chat.'
+  zh-CN: '对话长度超出模型上限。请压缩对话或开始新的对话。'
+error.agent.queue_conflict:
+  en: 'The queued message list changed. Review the queue and try again.'
+  zh-CN: '排队消息列表已变化。请检查队列后重试。'
+error.agent.invalid_command:
+  en: 'The assistant command is not valid.'
+  zh-CN: '助手命令无效。'
+error.agent.cancelled:
+  en: 'The assistant request was cancelled.'
+  zh-CN: '助手请求已取消。'
+error.agent.automation_unavailable:
+  en: 'Automations are unavailable in this project.'
+  zh-CN: '此项目无法使用自动化。'
+error.agent.automation_conflict:
+  en: 'This automation changed elsewhere. Reload it and try again.'
+  zh-CN: '该自动化已在别处更改。请重新载入后重试。'
+error.agent.automation_store_invalid:
+  en: 'The automation file is damaged and cannot be read.'
+  zh-CN: '自动化文件已损坏，无法读取。'
+error.agent.automation_store_io:
+  en: 'The automation file could not be read or written.'
+  zh-CN: '无法读取或写入自动化文件。'
+error.agent.shutdown_timeout:
+  en: 'Openflow could not stop the assistant in time. Some work may still be running.'
+  zh-CN: 'Openflow 未能及时停止助手，部分工作可能仍在运行。'
+error.agent.attachment_publish_failed:
+  en: 'The attachment could not be saved.'
+  zh-CN: '无法保存附件。'
+error.agent.question_invalid:
+  en: 'The assistant question is no longer valid.'
+  zh-CN: '助手提问已失效。'
+error.agent.tool_duplicate:
+  en: 'The assistant requested a duplicate tool.'
+  zh-CN: '助手请求了重复的工具。'
+error.agent.goal_conflict:
+  en: 'The goal changed elsewhere. Reload it and try again.'
+  zh-CN: '目标已在别处更改。请重新载入后重试。'
+error.agent.plan_invalid:
+  en: 'The plan is not valid for this project.'
+  zh-CN: '计划对此项目无效。'
+error.agent.run_failed:
+  en: 'The assistant reply failed.'
+  zh-CN: '助手回复失败。'
+error.agent.compaction_failed:
+  en: 'The conversation could not be compacted. Try again.'
+  zh-CN: '无法压缩对话。请重试。'
+error.agent.unsupported_reasoning_effort:
+  en: 'The selected model does not support this thinking level.'
+  zh-CN: '所选模型不支持此思考等级。'
+error.agent.mention_invalid:
+  en: 'A referenced item is no longer available.'
+  zh-CN: '引用的项目已不可用。'
+error.agent.nothing_to_compact:
+  en: 'There are no messages to compact.'
+  zh-CN: '没有可压缩的消息。'
+error.agent.sandbox_unavailable:
+  en: 'Commands cannot run in a sandbox on this system.'
+  zh-CN: '此系统无法在沙箱中运行命令。'
+error.agent.approval_invalid:
+  en: 'This approval request is no longer valid.'
+  zh-CN: '此审批请求已失效。'

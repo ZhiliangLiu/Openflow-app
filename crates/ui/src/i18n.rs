@@ -149,7 +149,8 @@ pub fn localize_code(code: &str, params: &serde_json::Map<String, Value>) -> Str
         format!("error.{code}")
     };
     let template = rust_i18n::t!(&key).into_owned();
-    let template = if template.contains("translation missing") {
+    let template = if template == key || template.contains("translation missing") {
+        logging::warn!(error.code = %code, "missing error copy");
         rust_i18n::t!("error.unknown", code = code).into_owned()
     } else {
         template
@@ -257,6 +258,45 @@ mod tests {
         let guard = scope_locale(LocalePreference::En, None);
         assert_eq!(&*rust_i18n::locale(), "en");
         drop(guard);
+    }
+
+    #[test]
+    fn unknown_error_codes_fall_back_to_the_generic_message() {
+        let _guard = scope_locale(LocalePreference::En, None);
+        let message = localize_code("agent.code_that_is_not_localized", &serde_json::Map::new());
+        assert_eq!(
+            message,
+            "An unexpected error occurred (agent.code_that_is_not_localized)."
+        );
+    }
+
+    #[test]
+    fn agent_error_codes_are_localized_in_both_locales() {
+        for (locale, approval, sandbox) in [
+            (
+                LocalePreference::En,
+                "This approval request is no longer valid.",
+                "Commands cannot run in a sandbox on this system.",
+            ),
+            (
+                LocalePreference::ZhCn,
+                "此审批请求已失效。",
+                "此系统无法在沙箱中运行命令。",
+            ),
+        ] {
+            let _guard = scope_locale(locale, None);
+            assert_eq!(
+                localize_code("agent.approval_invalid", &serde_json::Map::new()),
+                approval
+            );
+            assert_eq!(
+                localize_code("agent.sandbox_unavailable", &serde_json::Map::new()),
+                sandbox
+            );
+            assert!(
+                !localize_code("agent.run_failed", &serde_json::Map::new()).starts_with("error.")
+            );
+        }
     }
 
     #[test]
