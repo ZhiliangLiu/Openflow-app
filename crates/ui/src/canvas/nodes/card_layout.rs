@@ -1,3 +1,5 @@
+use node_graph::DetailLevel;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum CardTier {
     #[default]
@@ -110,6 +112,14 @@ const TIER_HYSTERESIS_PX: f32 = 4.0;
 const TIER_HYSTERESIS_LINE_PX: f32 = 1.5;
 const THUMBNAIL_ASPECT: f32 = 16. / 9.;
 const TITLE_MAX_LINES: usize = 2;
+
+pub fn detail_level(zoom: f32, text_scale: f32) -> DetailLevel {
+    if zoom * text_scale < FULL_MIN_LINE_RATIO {
+        DetailLevel::Simplified
+    } else {
+        DetailLevel::Full
+    }
+}
 
 pub fn select_tier(width: f32, metrics: &CardMetrics, previous: Option<CardTier>) -> CardTier {
     let strict = strict_tier(width, metrics);
@@ -373,8 +383,11 @@ pub fn text_width(text: &str, em: f32) -> f32 {
 
 #[cfg(test)]
 mod tests {
+    use node_graph::DetailLevel;
+
     use super::{
-        CardContent, CardMetrics, CardRowKind, CardTier, plan_card, select_tier, text_width,
+        CardContent, CardMetrics, CardRowKind, CardTier, detail_level, plan_card, select_tier,
+        text_width,
     };
 
     fn metrics() -> CardMetrics {
@@ -417,6 +430,14 @@ mod tests {
         ] {
             assert_eq!(tier_at(224.0, zoom), expected, "zoom {zoom}");
         }
+    }
+
+    #[test]
+    fn semantic_detail_follows_the_full_tier_threshold() {
+        assert_eq!(detail_level(0.71, 1.0), DetailLevel::Simplified);
+        assert_eq!(detail_level(0.73, 1.0), DetailLevel::Full);
+        assert_eq!(detail_level(0.58, 1.25), DetailLevel::Full);
+        assert_eq!(detail_level(0.56, 1.25), DetailLevel::Simplified);
     }
 
     #[test]

@@ -34,7 +34,8 @@ use theme::{AppTheme, Category, TypographyRole};
 
 use crate::canvas::candidate_strip::CandidateStrip;
 use crate::canvas::nodes::card_layout::{
-    CardContent, CardMetrics, CardPlan, CardRowKind, CardTier, plan_card, select_tier, text_width,
+    CardContent, CardMetrics, CardPlan, CardRowKind, CardTier, detail_level, plan_card,
+    select_tier, text_width,
 };
 use crate::canvas::perf::{CanvasPerf, HistoryKind, InteractionKind, ScopedTimer};
 use crate::canvas::run_bar::{RunBar, RunBarPhase};
@@ -4070,6 +4071,7 @@ impl SemanticCanvasPanel {
         }
         let empty = self.projection.cards().is_empty();
         let theme = cx.global::<AppTheme>().clone();
+        let text_scale = crate::design::text_scale(cx);
         let panel = cx.weak_entity();
         let status_panel = panel.clone();
         let drop_panel = panel.clone();
@@ -4101,13 +4103,7 @@ impl SemanticCanvasPanel {
         .config(config)
         .controller(&controller)
         .perf_sink(perf.clone())
-        .detail_level(|zoom| {
-            if zoom < 0.72 {
-                node_graph::DetailLevel::Simplified
-            } else {
-                node_graph::DetailLevel::Full
-            }
-        })
+        .detail_level(move |zoom| detail_level(zoom, text_scale))
         .far_zoom_blocks(0.45, move |id, cx| {
             let theme = cx.global::<AppTheme>();
             let category = NodeId::parse(id.as_str()).ok().and_then(|node_id| {
