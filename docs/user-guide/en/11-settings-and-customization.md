@@ -42,7 +42,7 @@ Use `Preferences` for language, appearance, notifications and asset folders. The
 
 ## Text Models and Media Models
 
-**Settings > Text models** and **Settings > Media models** manage all AI model providers, OS keyring credentials, model discovery, balance checks, and cost reminders. See [Chapter 10: Models, Connectors, and Plugins](10-models-connectors-and-plugins.md) for complete setup instructions.
+**Settings > Text models** and **Settings > Media models** manage all AI model providers, local credentials, model discovery, balance checks, and cost reminders. See [Chapter 10: Models, Connectors, and Plugins](10-models-connectors-and-plugins.md) for complete setup instructions.
 
 ---
 
