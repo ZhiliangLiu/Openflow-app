@@ -545,6 +545,7 @@ async fn fixture_quote_generates_a_staged_three_megabyte_candidate() {
 
     let task = TaskId::new();
     let reference = b"fixture reference bytes".to_vec();
+    let reference_length = reference.len();
     let takes = handle
         .semantic_generation_execute_media_for_test(
             node,
@@ -571,7 +572,7 @@ async fn fixture_quote_generates_a_staged_three_megabyte_candidate() {
     assert_eq!(record["checkpoint"]["providerData"]["refs"], 1);
     assert_eq!(
         record["checkpoint"]["providerData"]["bytes"],
-        reference.len() as u64
+        reference_length as u64
     );
     let path = candidate_path(&record);
     let expected_hash = candidate_hash(&record);
