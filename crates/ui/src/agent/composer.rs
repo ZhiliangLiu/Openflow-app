@@ -407,12 +407,16 @@ impl Composer {
                         cx.emit(ComposerEvent::ReferenceJumpRequested(source.clone()));
                     }
                     EditorEvent::PasteRequested { text, .. } => {
-                        if let Some(text) = text.as_ref().filter(|text| !text.is_empty())
-                            && let Err(error) = editor.update(cx, |editor, cx| {
-                                editor.insert_pasted_text(text, window, cx)
-                            })
-                        {
-                            logging::warn!(reason = ?error, "composer paste refused");
+                        if let Some(text) = text.as_ref().filter(|text| !text.is_empty()) {
+                            let editor = editor.clone();
+                            let text = text.clone();
+                            window.defer(cx, move |window, cx| {
+                                if let Err(error) = editor.update(cx, |editor, cx| {
+                                    editor.insert_pasted_text(&text, window, cx)
+                                }) {
+                                    logging::warn!(reason = ?error, "composer paste refused");
+                                }
+                            });
                         }
                     }
                     EditorEvent::LinkActivated(_) | EditorEvent::ImageRequested(_) => {}
@@ -1704,6 +1708,7 @@ mod tests {
             "ctrl-v"
         };
         window.simulate_keystrokes(paste);
+        window.run_until_parked();
         let text = composer.read_with(window, |composer, cx| composer.text(cx));
         assert!(text.contains("# 标题\n\n第一段"), "{text}");
     }
