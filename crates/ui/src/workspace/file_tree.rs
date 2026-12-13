@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::f32::consts::FRAC_PI_2;
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{h_flex, v_flex};
@@ -11,7 +11,7 @@ use gpui_kit::component::label::Label;
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenu};
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::tag::Tag;
-use gpui_kit::component::{Icon, Selectable, Sizable, Size};
+use gpui_kit::component::{Disableable, Icon, Selectable, Sizable, Size};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use rust_i18n::t;
@@ -50,6 +50,7 @@ pub enum FileTreeEvent {
 actions!(openflow_workspace_file_tree, [RenameEntry, DeleteEntry]);
 
 const FILTER_DEBOUNCE: Duration = Duration::from_millis(200);
+const REFRESH_FEEDBACK_MINIMUM: Duration = Duration::from_millis(300);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum LeftTab {
@@ -123,6 +124,132 @@ struct TreeRow {
     expanded: bool,
 }
 
+#[derive(Debug)]
+enum DirectoryListing {
+    Entries(Vec<TreeEntry>),
+    Missing,
+    Failed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LoadOutcome {
+    Applied,
+    Stale,
+}
+
+#[derive(Default)]
+struct DirectoryTree {
+    children: HashMap<String, Vec<TreeEntry>>,
+    loading: HashSet<String>,
+    expanded: HashSet<String>,
+    selected: Option<String>,
+    generation: u64,
+}
+
+impl DirectoryTree {
+    fn reset(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        self.children.clear();
+        self.loading.clear();
+        self.expanded.clear();
+        self.selected = None;
+    }
+
+    fn start_reload(&mut self, reset_expansion: bool) -> Vec<String> {
+        self.generation = self.generation.wrapping_add(1);
+        self.loading.clear();
+        if reset_expansion {
+            self.children.clear();
+            self.expanded.clear();
+            self.selected = None;
+        }
+        std::iter::once(String::new())
+            .chain(self.expanded.iter().cloned())
+            .collect()
+    }
+
+    fn begin_load(&mut self, directory: &str, reload: bool) -> Option<u64> {
+        if self.loading.contains(directory) || (!reload && self.children.contains_key(directory)) {
+            return None;
+        }
+        self.loading.insert(directory.to_owned());
+        Some(self.generation)
+    }
+
+    fn is_current(&self, generation: u64) -> bool {
+        self.generation == generation
+    }
+
+    fn finish_load(
+        &mut self,
+        directory: &str,
+        generation: u64,
+        listing: DirectoryListing,
+    ) -> LoadOutcome {
+        if !self.is_current(generation) {
+            return LoadOutcome::Stale;
+        }
+        self.loading.remove(directory);
+        match listing {
+            DirectoryListing::Entries(entries) => {
+                let vanished = {
+                    let present = entries
+                        .iter()
+                        .filter(|entry| entry.is_directory)
+                        .map(|entry| entry.path.as_str())
+                        .collect::<HashSet<_>>();
+                    self.children
+                        .keys()
+                        .filter(|cached| {
+                            cached.as_str() != directory
+                                && directory_of(cached.as_str(), false) == directory
+                                && !present.contains(cached.as_str())
+                        })
+                        .cloned()
+                        .collect::<Vec<_>>()
+                };
+                for cached in vanished {
+                    self.prune_directory(&cached);
+                }
+                self.children.insert(directory.to_owned(), entries);
+            }
+            DirectoryListing::Missing => self.prune_directory(directory),
+            DirectoryListing::Failed => {}
+        }
+        LoadOutcome::Applied
+    }
+
+    fn prune_directory(&mut self, directory: &str) {
+        self.children
+            .retain(|cached, _| !is_under(cached, directory));
+        self.expanded
+            .retain(|expanded| !is_under(expanded, directory));
+        if self
+            .selected
+            .as_deref()
+            .is_some_and(|selected| is_under(selected, directory))
+        {
+            self.selected = None;
+        }
+    }
+
+    fn refreshing(&self) -> bool {
+        !self.loading.is_empty()
+    }
+
+    fn root_loaded(&self) -> bool {
+        self.children.contains_key("")
+    }
+
+    fn root_loading(&self) -> bool {
+        self.loading.contains("")
+    }
+
+    fn visible_rows(&self, filter: &str, show_hidden: bool) -> Vec<TreeRow> {
+        visible_rows(&self.children, &self.expanded, filter, show_hidden)
+    }
+}
+
 pub struct LeftSidebarPanel {
     app_state: Entity<AppState>,
     library: Entity<SemanticLibrary>,
@@ -130,15 +257,12 @@ pub struct LeftSidebarPanel {
     semantic_labels: HashMap<String, (String, String)>,
     semantic_version: Option<u64>,
     semantic_project: Option<String>,
-    children: HashMap<String, Vec<TreeEntry>>,
-    loading: HashSet<String>,
-    expanded: HashSet<String>,
-    selected: Option<String>,
+    tree: DirectoryTree,
     active_tab: Option<String>,
     show_hidden: bool,
     filter_query: String,
     filter_task: Option<Task<()>>,
-    generation: u64,
+    refresh_hold_until: Option<Instant>,
     focus_handle: FocusHandle,
     scroll: UniformListScrollHandle,
     tab: LeftTab,
@@ -195,15 +319,12 @@ impl LeftSidebarPanel {
             semantic_labels: HashMap::new(),
             semantic_version: None,
             semantic_project: None,
-            children: HashMap::new(),
-            loading: HashSet::new(),
-            expanded: HashSet::new(),
-            selected: None,
+            tree: DirectoryTree::default(),
             active_tab: None,
             show_hidden: false,
             filter_query: String::new(),
             filter_task: None,
-            generation: 0,
+            refresh_hold_until: None,
             focus_handle,
             scroll: UniformListScrollHandle::new(),
             tab: LeftTab::Files,
@@ -232,7 +353,7 @@ impl LeftSidebarPanel {
                     this.load_templates(cx);
                 }
                 AppStateEvent::ExternalChange { path, .. } => {
-                    this.invalidate_external(path, cx);
+                    this.refresh(false, cx);
                     if is_template_path(path) {
                         this.load_templates(cx);
                     }
@@ -344,30 +465,22 @@ impl LeftSidebarPanel {
     }
 
     fn refresh(&mut self, reset_expansion: bool, cx: &mut Context<Self>) {
-        self.children.clear();
-        self.loading.clear();
-        self.generation = self.generation.wrapping_add(1);
-        if reset_expansion {
-            self.expanded.clear();
-            self.selected = None;
-        }
         if self.app_state.read(cx).project().is_none() {
+            self.tree.reset();
+            self.refresh_hold_until = None;
             cx.notify();
             return;
         }
-        let directories = std::iter::once(String::new())
-            .chain(self.expanded.iter().cloned())
-            .collect::<Vec<_>>();
+        let directories = self.tree.start_reload(reset_expansion);
+        self.refresh_hold_until = Some(cx.background_executor().now() + REFRESH_FEEDBACK_MINIMUM);
         for directory in directories {
-            self.ensure_directory_loaded(&directory, cx);
+            self.ensure_directory_loaded(&directory, true, cx);
         }
+        self.arm_refresh_feedback(cx);
         cx.notify();
     }
 
-    fn ensure_directory_loaded(&mut self, directory: &str, cx: &mut Context<Self>) {
-        if self.children.contains_key(directory) || self.loading.contains(directory) {
-            return;
-        }
+    fn ensure_directory_loaded(&mut self, directory: &str, reload: bool, cx: &mut Context<Self>) {
         let path = match app::WorkspacePath::parse(directory) {
             Ok(path) => path,
             Err(error) => {
@@ -375,38 +488,31 @@ impl LeftSidebarPanel {
                 return;
             }
         };
+        let Some(generation) = self.tree.begin_load(directory, reload) else {
+            return;
+        };
         let handle = self.app_state.read(cx).handle().clone();
         let directory = directory.to_owned();
-        let generation = self.generation;
-        self.loading.insert(directory.clone());
         cx.spawn(async move |this, cx| {
             let result = handle.list_project_entries(&path).await;
             if let Some(this) = this.upgrade() {
                 this.update(cx, |panel, cx| {
-                    if panel.generation != generation {
+                    if !panel.tree.is_current(generation) {
                         return;
                     }
-                    panel.loading.remove(&directory);
-                    match result {
-                        Ok(entries) => {
-                            panel
-                                .children
-                                .insert(directory.clone(), cache_entries(entries));
-                        }
+                    let listing = match result {
+                        Ok(entries) => DirectoryListing::Entries(cache_entries(entries)),
                         Err(error) => {
-                            if error.code().as_str() == "workspace.not_found" {
-                                panel.expanded.remove(&directory);
-                                if panel
-                                    .selected
-                                    .as_deref()
-                                    .is_some_and(|selected| is_under(selected, &directory))
-                                {
-                                    panel.selected = None;
-                                }
-                            }
+                            let missing = error.code().as_str() == "workspace.not_found";
                             ErrorCenter::report("workspace.file_tree", error, cx);
+                            if missing {
+                                DirectoryListing::Missing
+                            } else {
+                                DirectoryListing::Failed
+                            }
                         }
-                    }
+                    };
+                    panel.tree.finish_load(&directory, generation, listing);
                     cx.notify();
                 });
             }
@@ -414,17 +520,30 @@ impl LeftSidebarPanel {
         .detach();
     }
 
-    fn invalidate_external(&mut self, path: &app::WorkspacePath, cx: &mut Context<Self>) {
-        let changed = path.as_str().to_owned();
-        let parent = directory_of(&changed, false);
-        for directory in [parent.as_str(), changed.as_str()] {
-            self.children.remove(directory);
-            self.loading.remove(directory);
-            if directory.is_empty() || self.expanded.contains(directory) {
-                self.ensure_directory_loaded(directory, cx);
+    fn arm_refresh_feedback(&mut self, cx: &mut Context<Self>) {
+        let generation = self.tree.generation;
+        let Some(deadline) = self.refresh_hold_until else {
+            return;
+        };
+        let delay = deadline.saturating_duration_since(cx.background_executor().now());
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(delay).await;
+            if let Some(this) = this.upgrade() {
+                this.update(cx, |panel, cx| {
+                    if panel.tree.is_current(generation)
+                        && panel.refresh_hold_until == Some(deadline)
+                    {
+                        panel.refresh_hold_until = None;
+                        cx.notify();
+                    }
+                });
             }
-        }
-        cx.notify();
+        })
+        .detach();
+    }
+
+    fn refresh_feedback_visible(&self, now: Instant) -> bool {
+        refresh_feedback_active(self.tree.refreshing(), self.refresh_hold_until, now)
     }
 
     fn load_skills(&mut self, cx: &mut Context<Self>) {
@@ -733,16 +852,12 @@ impl LeftSidebarPanel {
     }
 
     fn visible_rows(&self) -> Vec<TreeRow> {
-        visible_rows(
-            &self.children,
-            &self.expanded,
-            &self.filter_query,
-            self.show_hidden,
-        )
+        self.tree.visible_rows(&self.filter_query, self.show_hidden)
     }
 
     fn find_entry(&self, path: &str) -> Option<TreeEntry> {
-        self.children
+        self.tree
+            .children
             .values()
             .flat_map(|entries| entries.iter())
             .find(|entry| entry.path == path)
@@ -750,7 +865,7 @@ impl LeftSidebarPanel {
     }
 
     fn creation_directory(&self) -> String {
-        let Some(selected) = self.selected.as_deref() else {
+        let Some(selected) = self.tree.selected.as_deref() else {
             return String::new();
         };
         match self.find_entry(selected) {
@@ -767,13 +882,13 @@ impl LeftSidebarPanel {
     }
 
     fn activate_row_data(&mut self, row: TreeRow, cx: &mut Context<Self>) {
-        self.selected = Some(row.path.clone());
+        self.tree.selected = Some(row.path.clone());
         if row.is_directory {
             if row.expanded {
-                self.expanded.remove(&row.path);
+                self.tree.expanded.remove(&row.path);
             } else {
-                self.expanded.insert(row.path.clone());
-                self.ensure_directory_loaded(&row.path, cx);
+                self.tree.expanded.insert(row.path.clone());
+                self.ensure_directory_loaded(&row.path, false, cx);
             }
         } else if let Ok(path) = app::WorkspacePath::parse(&row.path) {
             if row.is_canvas {
@@ -802,6 +917,7 @@ impl LeftSidebarPanel {
             return;
         };
         let current = self
+            .tree
             .selected
             .as_ref()
             .and_then(|selected| rows.iter().position(|row| &row.path == selected));
@@ -813,7 +929,7 @@ impl LeftSidebarPanel {
         let Some(row) = rows.get(index) else {
             return;
         };
-        self.selected = Some(row.path.clone());
+        self.tree.selected = Some(row.path.clone());
         self.scroll.scroll_to_item(
             index,
             if step < 0 {
@@ -826,7 +942,7 @@ impl LeftSidebarPanel {
     }
 
     fn selected_row(&self) -> Option<TreeRow> {
-        let selected = self.selected.as_deref()?;
+        let selected = self.tree.selected.as_deref()?;
         self.visible_rows()
             .into_iter()
             .find(|row| row.path == selected)
@@ -837,8 +953,8 @@ impl LeftSidebarPanel {
             return;
         };
         if row.is_directory && !row.expanded {
-            self.expanded.insert(row.path.clone());
-            self.ensure_directory_loaded(&row.path, cx);
+            self.tree.expanded.insert(row.path.clone());
+            self.ensure_directory_loaded(&row.path, false, cx);
             cx.notify();
         }
     }
@@ -848,7 +964,7 @@ impl LeftSidebarPanel {
             return;
         };
         if row.is_directory && row.expanded {
-            self.expanded.remove(&row.path);
+            self.tree.expanded.remove(&row.path);
             cx.notify();
             return;
         }
@@ -860,7 +976,7 @@ impl LeftSidebarPanel {
         if let Some(index) = rows.iter().position(|candidate| candidate.path == parent) {
             self.scroll.scroll_to_item(index, ScrollStrategy::Top);
         }
-        self.selected = Some(parent);
+        self.tree.selected = Some(parent);
         cx.notify();
     }
 
@@ -885,8 +1001,8 @@ impl LeftSidebarPanel {
                 this.update(cx, |panel, cx| {
                     match result {
                         Ok(path) => {
-                            panel.expanded.insert(directory.clone());
-                            panel.selected = Some(path);
+                            panel.tree.expanded.insert(directory.clone());
+                            panel.tree.selected = Some(path);
                             panel.refresh(false, cx);
                         }
                         Err(error) => ErrorCenter::report("workspace.file_tree", error, cx),
@@ -986,14 +1102,18 @@ impl LeftSidebarPanel {
     }
 
     fn rekey_paths(&mut self, from: &str, to: &str) {
-        self.expanded = self
+        self.tree.expanded = self
+            .tree
             .expanded
             .iter()
             .map(|path| replace_path_prefix(path, from, to))
             .collect();
-        if let Some(selected) = self.selected.as_deref() {
-            self.selected = Some(replace_path_prefix(selected, from, to));
+        if let Some(selected) = self.tree.selected.as_deref() {
+            self.tree.selected = Some(replace_path_prefix(selected, from, to));
         }
+        self.tree
+            .children
+            .retain(|directory, _| !is_under(directory, from));
     }
 
     pub(crate) fn confirm_delete(
@@ -1045,13 +1165,21 @@ impl LeftSidebarPanel {
                 this.update(cx, |panel, cx| {
                     match result {
                         Ok(()) => {
-                            panel.expanded.retain(|expanded| !is_under(expanded, &path));
-                            if panel
+                            panel
+                                .tree
+                                .expanded
+                                .retain(|expanded| !is_under(expanded, &path));
+                            panel
+                                .tree
+                                .children
+                                .retain(|directory, _| !is_under(directory, &path));
+                            let selection_removed = panel
+                                .tree
                                 .selected
                                 .as_deref()
-                                .is_some_and(|selected| is_under(selected, &path))
-                            {
-                                panel.selected = None;
+                                .is_some_and(|selected| is_under(selected, &path));
+                            if selection_removed {
+                                panel.tree.selected = None;
                             }
                             panel.refresh(false, cx);
                         }
@@ -1084,17 +1212,35 @@ impl LeftSidebarPanel {
     fn files_tab(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let rows = Rc::new(self.visible_rows());
         let row_count = rows.len();
-        let selected = self.selected.as_ref().or(self.active_tab.as_ref()).cloned();
+        let selected = self
+            .tree
+            .selected
+            .as_ref()
+            .or(self.active_tab.as_ref())
+            .cloned();
         let scroll = self.scroll.clone();
         let panel = cx.entity();
         let semantic_labels = Rc::new(self.semantic_labels.clone());
         let region_focused = self.focus_handle.contains_focused(window, cx);
-        let empty_message = t!("file_tree.filter.empty").to_string();
+        let empty_message = match file_tree_empty_state(
+            &self.filter_query,
+            self.tree.root_loaded(),
+            self.tree.root_loading(),
+        ) {
+            FileTreeEmptyState::Loading => t!("file_tree.filter.loading").to_string(),
+            FileTreeEmptyState::EmptyProject => t!("file_tree.filter.empty_project").to_string(),
+            FileTreeEmptyState::NoMatches => t!("file_tree.filter.empty").to_string(),
+        };
+        let refreshing = self.refresh_feedback_visible(cx.background_executor().now());
         let new_file_directory = self.creation_directory();
         let new_folder_directory = new_file_directory.clone();
         let new_file_label = t!("file_tree.action.new_file");
         let new_folder_label = t!("file_tree.action.new_folder");
-        let refresh_label = t!("file_tree.action.refresh");
+        let refresh_label = if refreshing {
+            t!("file_tree.action.refreshing")
+        } else {
+            t!("file_tree.action.refresh")
+        };
         let theme = cx.global::<AppTheme>().clone();
         v_flex()
             .flex_1()
@@ -1141,10 +1287,11 @@ impl LeftSidebarPanel {
                             "file-tree-refresh",
                             concept(Concept::Retry),
                             refresh_label,
-                            true,
+                            !refreshing,
                             cx,
                         )
                         .xsmall()
+                        .loading(refreshing)
                         .on_click(cx.listener(|this, _, _, cx| this.refresh(false, cx))),
                     )
                     .child(
@@ -1487,12 +1634,16 @@ fn file_row(
         .flex_shrink_0()
         .w_full()
         .child(content)
-        .context_menu(move |menu, _, _| {
+        .context_menu(move |menu, _, cx| {
+            let refreshing = menu_panel
+                .read(cx)
+                .refresh_feedback_visible(cx.background_executor().now());
             file_row_menu(
                 menu,
                 menu_panel.clone(),
                 menu_path.clone(),
                 menu_is_directory,
+                refreshing,
             )
         })
         .into_any_element()
@@ -1503,6 +1654,7 @@ fn file_row_menu(
     panel: Entity<LeftSidebarPanel>,
     path: String,
     is_directory: bool,
+    refreshing: bool,
 ) -> PopupMenu {
     let directory = directory_of(&path, is_directory);
     let new_file = {
@@ -1558,6 +1710,7 @@ fn file_row_menu(
         let panel = panel.clone();
         AppMenuItem::new(t!("file_tree.action.refresh"))
             .concept(Concept::Retry)
+            .disabled(refreshing)
             .on_select(move |_, _, cx| {
                 panel.update(cx, |this, cx| this.refresh(false, cx));
             })
@@ -1659,6 +1812,31 @@ fn visible_rows(
         rows.retain(|row| !is_hidden_path(&row.path));
     }
     rows
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FileTreeEmptyState {
+    Loading,
+    EmptyProject,
+    NoMatches,
+}
+
+fn file_tree_empty_state(
+    filter: &str,
+    root_loaded: bool,
+    root_loading: bool,
+) -> FileTreeEmptyState {
+    if !root_loaded && root_loading {
+        return FileTreeEmptyState::Loading;
+    }
+    if !filter.is_empty() {
+        return FileTreeEmptyState::NoMatches;
+    }
+    FileTreeEmptyState::EmptyProject
+}
+
+fn refresh_feedback_active(refreshing: bool, hold_until: Option<Instant>, now: Instant) -> bool {
+    refreshing || hold_until.is_some_and(|deadline| now < deadline)
 }
 
 pub(crate) fn is_hidden_path(path: &str) -> bool {
@@ -1788,7 +1966,8 @@ fn replace_path_prefix(path: &str, from: &str, to: &str) -> String {
 }
 
 fn is_under(path: &str, ancestor: &str) -> bool {
-    path == ancestor
+    ancestor.is_empty()
+        || path == ancestor
         || path
             .strip_prefix(ancestor)
             .is_some_and(|rest| rest.starts_with('/'))
@@ -1804,6 +1983,7 @@ mod tests {
     use std::collections::{HashMap, HashSet};
     use std::f32::consts::FRAC_PI_2;
     use std::rc::Rc;
+    use std::time::Instant;
 
     use gpui_kit::base::v_flex;
     use gpui_kit::component::Root;
@@ -1815,9 +1995,10 @@ mod tests {
     use theme::{AppTheme, ThemePreference, ThemeRegistry};
 
     use super::{
-        TreeEntry, chevron_angle, flatten_visible_rows, is_canvas_path, is_hidden_path,
-        replace_path_prefix, sort_entries, template_icon, template_scope_tag, unique_name,
-        visible_rows,
+        DirectoryListing, DirectoryTree, FileTreeEmptyState, LoadOutcome, REFRESH_FEEDBACK_MINIMUM,
+        TreeEntry, TreeRow, chevron_angle, file_tree_empty_state, flatten_visible_rows,
+        is_canvas_path, is_hidden_path, refresh_feedback_active, replace_path_prefix, sort_entries,
+        template_icon, template_scope_tag, unique_name, visible_rows,
     };
     use crate::design::dialog::AppDialogWindowExt;
     use crate::design::icons::Concept;
@@ -1839,6 +2020,220 @@ mod tests {
             .collect::<Vec<_>>();
         sort_entries(&mut folder);
         HashMap::from([(String::new(), root), ("folder".to_owned(), folder)])
+    }
+
+    fn listing(entries: &[(&str, bool)]) -> DirectoryListing {
+        let mut entries = entries
+            .iter()
+            .map(|(path, is_directory)| TreeEntry::new(*path, *is_directory))
+            .collect::<Vec<_>>();
+        sort_entries(&mut entries);
+        DirectoryListing::Entries(entries)
+    }
+
+    fn row_paths(rows: Vec<TreeRow>) -> Vec<String> {
+        rows.into_iter().map(|row| row.path).collect()
+    }
+
+    #[test]
+    fn refresh_keeps_the_old_listing_until_the_new_one_arrives() {
+        let mut tree = DirectoryTree::default();
+        let generation = tree.begin_load("", false).expect("first root load");
+        tree.finish_load("", generation, listing(&[("old.md", false)]));
+        assert_eq!(
+            row_paths(tree.visible_rows("", false)),
+            vec!["old.md".to_owned()]
+        );
+
+        let directories = tree.start_reload(false);
+        assert_eq!(directories, vec![String::new()]);
+        assert_eq!(
+            row_paths(tree.visible_rows("", false)),
+            vec!["old.md".to_owned()]
+        );
+
+        let generation = tree.begin_load("", true).expect("root reload");
+        tree.finish_load("", generation, listing(&[("new.md", false)]));
+        assert_eq!(
+            row_paths(tree.visible_rows("", false)),
+            vec!["new.md".to_owned()]
+        );
+    }
+
+    #[test]
+    fn stale_generation_results_never_replace_newer_listings() {
+        let mut tree = DirectoryTree::default();
+        let stale = tree.begin_load("", false).expect("first root load");
+        tree.start_reload(false);
+        let fresh = tree.begin_load("", true).expect("root reload");
+        assert_eq!(
+            tree.finish_load("", stale, listing(&[("stale.md", false)])),
+            LoadOutcome::Stale
+        );
+        assert!(tree.refreshing());
+        assert!(tree.visible_rows("", false).is_empty());
+
+        tree.finish_load("", fresh, listing(&[("fresh.md", false)]));
+        assert!(!tree.refreshing());
+        assert_eq!(
+            row_paths(tree.visible_rows("", false)),
+            vec!["fresh.md".to_owned()]
+        );
+    }
+
+    #[test]
+    fn refresh_during_an_in_flight_load_still_ends_with_fresh_entries() {
+        let mut tree = DirectoryTree::default();
+        let first = tree.begin_load("", false).expect("first root load");
+        tree.start_reload(false);
+        let second = tree
+            .begin_load("", true)
+            .expect("the refresh must request the root again");
+        tree.finish_load("", second, listing(&[("fresh.md", false)]));
+        tree.finish_load("", first, listing(&[("stale.md", false)]));
+        assert_eq!(
+            row_paths(tree.visible_rows("", false)),
+            vec!["fresh.md".to_owned()]
+        );
+        assert!(!tree.refreshing());
+    }
+
+    #[test]
+    fn listing_errors_keep_the_previous_directory_children() {
+        let mut tree = DirectoryTree::default();
+        let generation = tree.begin_load("", false).expect("root load");
+        tree.finish_load("", generation, listing(&[("kept.md", false)]));
+        let generation = tree.begin_load("", true).expect("root reload");
+        tree.finish_load("", generation, DirectoryListing::Failed);
+        assert_eq!(
+            row_paths(tree.visible_rows("", false)),
+            vec!["kept.md".to_owned()]
+        );
+    }
+
+    #[test]
+    fn refresh_prunes_directories_that_no_longer_exist() {
+        let mut tree = DirectoryTree::default();
+        let generation = tree.begin_load("", false).expect("root load");
+        tree.finish_load("", generation, listing(&[("folder", true), ("keep.md", false)]));
+        tree.expanded.insert("folder".to_owned());
+        tree.selected = Some("folder/gone.md".to_owned());
+        let generation = tree.begin_load("folder", false).expect("folder load");
+        tree.finish_load("folder", generation, listing(&[("folder/gone.md", false)]));
+
+        let directories = tree.start_reload(false);
+        assert!(directories.contains(&"folder".to_owned()));
+        let generation = tree.begin_load("", true).expect("root reload");
+        tree.finish_load("", generation, listing(&[("keep.md", false)]));
+        let generation = tree.begin_load("folder", true).expect("folder reload");
+        tree.finish_load("folder", generation, DirectoryListing::Missing);
+
+        assert!(!tree.expanded.contains("folder"));
+        assert!(!tree.children.contains_key("folder"));
+        assert_eq!(tree.selected, None);
+    }
+
+    #[test]
+    fn replacing_a_listing_prunes_cached_children_that_disappeared() {
+        let mut tree = DirectoryTree::default();
+        let generation = tree.begin_load("", false).expect("root load");
+        tree.finish_load("", generation, listing(&[("gone", true), ("keep", true)]));
+        let generation = tree.begin_load("gone", false).expect("gone load");
+        tree.finish_load("gone", generation, listing(&[("gone/file.md", false)]));
+        let generation = tree.begin_load("gone/nested", false).expect("nested load");
+        tree.finish_load(
+            "gone/nested",
+            generation,
+            listing(&[("gone/nested/deep.md", false)]),
+        );
+        let generation = tree.begin_load("keep", false).expect("keep load");
+        tree.finish_load("keep", generation, listing(&[("keep/file.md", false)]));
+        tree.expanded.insert("gone".to_owned());
+        tree.expanded.insert("gone/nested".to_owned());
+        tree.selected = Some("gone/nested/deep.md".to_owned());
+
+        let generation = tree.begin_load("", true).expect("root reload");
+        tree.finish_load("", generation, listing(&[("keep", true)]));
+
+        assert!(!tree.children.contains_key("gone"));
+        assert!(!tree.children.contains_key("gone/nested"));
+        assert!(tree.children.contains_key("keep"));
+        assert!(tree.expanded.is_empty());
+        assert_eq!(tree.selected, None);
+        assert!(tree.visible_rows("deep", false).is_empty());
+    }
+
+    #[test]
+    fn missing_root_prunes_every_cached_directory_and_selection() {
+        let mut tree = DirectoryTree::default();
+        let generation = tree.begin_load("", false).expect("root load");
+        tree.finish_load("", generation, listing(&[("folder", true), ("keep.md", false)]));
+        tree.expanded.insert("folder".to_owned());
+        let generation = tree.begin_load("folder", false).expect("folder load");
+        tree.finish_load("folder", generation, listing(&[("folder/file.md", false)]));
+        tree.selected = Some("folder/file.md".to_owned());
+
+        let generation = tree.begin_load("", true).expect("root reload");
+        assert_eq!(
+            tree.finish_load("", generation, DirectoryListing::Missing),
+            LoadOutcome::Applied
+        );
+
+        assert!(tree.children.is_empty());
+        assert!(tree.expanded.is_empty());
+        assert_eq!(tree.selected, None);
+        assert!(tree.visible_rows("file", false).is_empty());
+    }
+
+    #[test]
+    fn refreshing_stays_until_every_load_of_the_generation_finishes() {
+        let mut tree = DirectoryTree::default();
+        assert!(!tree.refreshing());
+        tree.start_reload(false);
+        let root = tree.begin_load("", true).expect("root reload");
+        let folder = tree.begin_load("folder", true).expect("folder reload");
+        assert!(tree.refreshing());
+        tree.finish_load("", root, DirectoryListing::Failed);
+        assert!(tree.refreshing());
+        tree.finish_load("folder", folder, listing(&[]));
+        assert!(!tree.refreshing());
+    }
+
+    #[test]
+    fn refresh_feedback_outlives_fast_loads_until_the_minimum_hold() {
+        let now = Instant::now();
+        let deadline = now + REFRESH_FEEDBACK_MINIMUM;
+        assert!(refresh_feedback_active(false, Some(deadline), now));
+        assert!(!refresh_feedback_active(false, Some(deadline), deadline));
+        assert!(refresh_feedback_active(true, Some(deadline), deadline));
+    }
+
+    #[test]
+    fn empty_state_distinguishes_loading_empty_project_and_no_matches() {
+        assert_eq!(
+            file_tree_empty_state("", false, true),
+            FileTreeEmptyState::Loading
+        );
+        assert_eq!(
+            file_tree_empty_state("query", false, true),
+            FileTreeEmptyState::Loading
+        );
+        assert_eq!(
+            file_tree_empty_state("", true, false),
+            FileTreeEmptyState::EmptyProject
+        );
+        assert_eq!(
+            file_tree_empty_state("", false, false),
+            FileTreeEmptyState::EmptyProject
+        );
+        assert_eq!(
+            file_tree_empty_state("query", true, false),
+            FileTreeEmptyState::NoMatches
+        );
+        assert_eq!(
+            file_tree_empty_state("query", true, true),
+            FileTreeEmptyState::NoMatches
+        );
     }
 
     #[test]

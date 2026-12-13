@@ -133,7 +133,7 @@ Toggle the left panel with `Cmd/Ctrl+B` (when focus is outside the Rich Text Edi
 
 | Tab | Role |
 | :--- | :--- |
-| `Files` | Hierarchical project file tree with `New file…`, `New folder…`, `Rename…` (`F2`), `Delete` (`Cmd/Ctrl+Backspace`), `Refresh`, `Reveal in Finder`, and `Filter files and nodes`. |
+| `Files` | Hierarchical project file tree with `New file…`, `New folder…`, `Rename…` (`F2`), `Delete` (`Cmd/Ctrl+Backspace`), `Refresh`, `Reveal in Finder`, and `Filter files and nodes`. `Refresh` keeps the current tree visible while it reloads in the background and shows a spinner until the reload finishes; an empty tree states whether the project has no files or the filter matches nothing. |
 | `Outline` | Live heading tree for the active document. |
 | `Assets` | Project-scoped media asset status entry point (manage and import global media files from the top-level `Assets` page). |
 | `Skills` | Built-in and custom AI skills available to the Assistant. |

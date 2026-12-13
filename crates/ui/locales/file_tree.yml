@@ -92,6 +92,9 @@ file_tree.action.new_folder:
 file_tree.action.refresh:
   en: 'Refresh'
   zh-CN: '刷新文件树'
+file_tree.action.refreshing:
+  en: 'Refreshing…'
+  zh-CN: '正在刷新…'
 file_tree.action.rename:
   en: 'Rename…'
   zh-CN: '重命名…'
@@ -110,6 +113,12 @@ file_tree.filter.placeholder:
 file_tree.filter.empty:
   en: 'No matching files'
   zh-CN: '没有匹配的文件'
+file_tree.filter.loading:
+  en: 'Loading…'
+  zh-CN: '正在加载…'
+file_tree.filter.empty_project:
+  en: 'This project has no files yet'
+  zh-CN: '项目里还没有文件'
 file_tree.default_file_name:
   en: 'Document.md'
   zh-CN: '文档.md'
