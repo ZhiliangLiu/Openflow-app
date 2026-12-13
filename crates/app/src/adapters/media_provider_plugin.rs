@@ -3426,6 +3426,15 @@ mod tests {
             classify_call_error(timeout, true, false),
             ProviderError::ResultUnknown { .. }
         ));
+        let cancelled = PluginError::new(PluginErrorCode::Cancelled);
+        assert!(matches!(
+            classify_call_error(cancelled.clone(), false, false),
+            ProviderError::NotSubmitted
+        ));
+        assert!(matches!(
+            classify_call_error(cancelled, true, false),
+            ProviderError::ResultUnknown { .. }
+        ));
         let rate_limited =
             PluginError::new(PluginErrorCode::Trap).with_domain_code("providers.rate_limited");
         assert!(matches!(
