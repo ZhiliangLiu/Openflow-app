@@ -1,5 +1,6 @@
 use std::ops::Range;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use app::{AppHandle, AssetType, WorkspacePath};
 use gpui_kit::Size as GeometrySize;
@@ -14,7 +15,7 @@ use gpui_kit::*;
 use rust_i18n::t;
 use theme::{AppTheme, FocusRingPlacement, TypographyRole};
 
-use crate::agent::tool_details::{SkillRead, ToolPresentation};
+use crate::agent::tool_details::{SkillRead, ToolPresentation, fence_for};
 use crate::agent::transcript::{TranscriptModel, readable_references_text};
 use crate::builtin_names::{builtin_skill_description, builtin_skill_name};
 use crate::design::icon_button::{markdown_with_code_copy, muted_markdown_with_code_copy};
@@ -186,10 +187,7 @@ fn attachment_frame(
     let label = item.label().clone();
     let app = app.clone();
     div()
-        .id(ElementId::NamedChild(
-            std::sync::Arc::new(id),
-            "open-viewer".into(),
-        ))
+        .id(ElementId::NamedChild(Arc::new(id), "open-viewer".into()))
         .max_w(px(MESSAGE_IMAGE_MAX_WIDTH))
         .max_h(px(MESSAGE_IMAGE_MAX_HEIGHT))
         .overflow_hidden()
@@ -859,6 +857,7 @@ pub fn render_approval(
     let size = theme.style.default_size;
     let warning = theme.colors.status.warning;
     let muted = theme.colors.text.muted;
+    let approval_id = approval.id().clone();
     let (icon, title, detail) = match approval.request() {
         app::ApprovalRequest::AgentCommand { approval } => {
             let reason = approval.reason.clone();
@@ -868,7 +867,7 @@ pub fn render_approval(
                 .w_full()
                 .min_w_0()
                 .child(command_code_block(
-                    format!("agent-approval-command-{}", approval.call_id),
+                    format!("agent-approval-command-{approval_id}"),
                     &approval.command.join(" "),
                     cx,
                 ))
@@ -993,7 +992,7 @@ pub fn render_approval(
         app::ApprovalRequest::AgentCommand { approval } if approval.unsandboxed
     );
     let allow_all_available = allow_all_sandboxed_available(approval.request()) && !expired;
-    let id = approval.id();
+    let id = &approval_id;
     Surface::new()
         .variant(SurfaceVariant::Raised)
         .padding(theme.style.space.panel_padding)
@@ -1114,30 +1113,21 @@ fn allow_all_sandboxed_available(request: &app::ApprovalRequest) -> bool {
 
 fn command_text_view_style(cx: &App) -> TextViewStyle {
     let theme = cx.global::<AppTheme>();
-    TextViewStyle::default()
-        .with_foreground(theme.colors.text.primary)
-        .with_muted_foreground(theme.colors.text.muted)
-        .with_selection(theme.colors.accent.subtle)
-        .with_code_background(theme.colors.surface.sunken)
-        .with_code_block(
-            StyleRefinement::default()
-                .p(Pixels::ZERO)
-                .bg(theme.transparent()),
-        )
+    TextViewStyle::default().code_block(
+        StyleRefinement::default()
+            .p(Pixels::ZERO)
+            .bg(theme.transparent()),
+    )
 }
 
 fn fenced_markdown(text: &str) -> String {
-    let longest_run = text
-        .split(|character| character != '`')
-        .map(str::len)
-        .max()
-        .unwrap_or(0);
-    let fence = "`".repeat(longest_run.max(2) + 1);
+    let fence = fence_for(text);
     format!("{fence}\n{text}\n{fence}")
 }
 
 fn command_code_block(id: impl Into<ElementId>, command: &str, cx: &App) -> AnyElement {
     let theme = cx.global::<AppTheme>();
+    let id = id.into();
     Surface::new()
         .variant(SurfaceVariant::Inset)
         .padding(theme.style.space.control_gap)
@@ -1145,6 +1135,7 @@ fn command_code_block(id: impl Into<ElementId>, command: &str, cx: &App) -> AnyE
         .min_w_0()
         .child(
             div()
+                .id(ElementId::NamedChild(Arc::new(id.clone()), "scroll".into()))
                 .w_full()
                 .min_w_0()
                 .max_h(theme.style.space.panel_padding * 8.)

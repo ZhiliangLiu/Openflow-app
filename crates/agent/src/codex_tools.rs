@@ -2146,12 +2146,13 @@ mod tests {
             requests: AtomicUsize::new(0),
         });
         let policy = SandboxedCommandAutoApprove::default();
-        let session = test_session_key("allowed.jsonl");
+        let workspace = crate::contracts::WorkspaceId::new();
+        let session = test_session_key(&workspace, "allowed.jsonl");
         policy.allow(session.clone());
         let tool = ExecCommandTool::new(
             host,
             questions.clone(),
-            crate::contracts::WorkspaceId::new(),
+            workspace.clone(),
             types::RunId::new(),
             ToolScope::Main,
             command_sessions(),
@@ -2173,12 +2174,12 @@ mod tests {
         let other = ExecCommandTool::new(
             tool.host.clone(),
             questions.clone(),
-            crate::contracts::WorkspaceId::new(),
+            workspace.clone(),
             types::RunId::new(),
             ToolScope::Main,
             command_sessions(),
         )
-        .with_sandboxed_auto_approve(policy, test_session_key("other.jsonl"));
+        .with_sandboxed_auto_approve(policy, test_session_key(&workspace, "other.jsonl"));
         other
             .execute(
                 ToolInvocation {
@@ -2193,9 +2194,9 @@ mod tests {
         assert_eq!(questions.requests.load(Ordering::SeqCst), 1);
     }
 
-    fn test_session_key(file: &str) -> SessionKey {
+    fn test_session_key(workspace: &crate::contracts::WorkspaceId, file: &str) -> SessionKey {
         SessionKey::from_parts(
-            &crate::contracts::WorkspaceId::new(),
+            workspace,
             &crate::contracts::SessionFile::parse(file).expect("session file"),
         )
     }
@@ -2203,8 +2204,13 @@ mod tests {
     #[test]
     fn sandboxed_auto_approve_is_per_session_and_revocable() {
         let policy = SandboxedCommandAutoApprove::default();
-        let session = test_session_key("current.jsonl");
-        let other = test_session_key("other.jsonl");
+        let workspace = crate::contracts::WorkspaceId::new();
+        let session = test_session_key(&workspace, "current.jsonl");
+        let other = test_session_key(&workspace, "other.jsonl");
+        let other_workspace = test_session_key(
+            &crate::contracts::WorkspaceId::new(),
+            "current.jsonl",
+        );
         let unknown = vec!["/bin/sh".to_owned(), "-c".to_owned(), "make".to_owned()];
         assert!(!policy.allows(&session));
         assert!(command_needs_approval(
@@ -2217,6 +2223,7 @@ mod tests {
         policy.allow(session.clone());
         assert!(policy.allows(&session));
         assert!(!policy.allows(&other));
+        assert!(!policy.allows(&other_workspace));
         assert!(!command_needs_approval(
             ToolScope::Main,
             false,
@@ -2280,6 +2287,13 @@ mod tests {
             false,
             &unknown,
             false
+        ));
+        assert!(!command_needs_approval(
+            ToolScope::Scheduled,
+            false,
+            false,
+            &unknown,
+            true
         ));
     }
 

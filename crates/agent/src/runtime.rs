@@ -784,9 +784,16 @@ impl AgentRuntime {
     }
 
     pub fn allow_sandboxed_commands(&self, session: &SessionHandle) {
-        self.inner
-            .sandboxed_auto_approve
-            .allow(SessionKey::new(session));
+        let key = SessionKey::new(session);
+        let sessions = self
+            .inner
+            .sessions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if !sessions.contains_key(&key) {
+            return;
+        }
+        self.inner.sandboxed_auto_approve.allow(key);
     }
 
     pub fn revoke_sandboxed_commands(&self, session: &SessionHandle) {
@@ -934,7 +941,7 @@ impl AgentRuntime {
             state
         };
         self.inner.wait_for_idle(&state).await;
-        {
+        let removed = {
             let mut sessions = self
                 .inner
                 .sessions
@@ -944,8 +951,13 @@ impl AgentRuntime {
                 .get(&key)
                 .is_some_and(|existing| Arc::ptr_eq(existing, &state))
             {
-                sessions.remove(&key);
+                sessions.remove(&key).is_some()
+            } else {
+                false
             }
+        };
+        if removed {
+            self.inner.sandboxed_auto_approve.revoke(&key);
         }
         let released = self.inner.release_runs(&state);
         logging::info!(

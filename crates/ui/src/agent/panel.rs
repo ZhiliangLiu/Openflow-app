@@ -2615,8 +2615,8 @@ mod tests {
     use theme::{AppTheme, ResolvedMode, StyleTheme, ThemePreference, ThemeRegistry};
 
     use super::{
-        AgentPanel, ApprovalChoice, TranscriptRow, banner_scrim, error_tone, header_title,
-        retry_seconds, suggestion_affordance, tick_retry_remaining,
+        AgentPanel, ApprovalAnswers, ApprovalChoice, TranscriptRow, banner_scrim, error_tone,
+        header_title, retry_seconds, suggestion_affordance, tick_retry_remaining,
     };
     use crate::agent::history_and_auto::{can_delete, can_fork};
     use crate::design::StatusTone;
@@ -3017,6 +3017,40 @@ mod tests {
             "a late answer must show the card as expired, not as a red error"
         );
         runtime.block_on(harness.shutdown()).expect("shutdown");
+    }
+
+    #[test]
+    fn a_failed_answer_restores_the_card_and_an_expiry_marks_it_expired() {
+        let mut answers = ApprovalAnswers::default();
+        let id = app::ApprovalId::from_host("approval");
+        assert!(answers.begin(&id));
+        let error = answers
+            .finish(
+                &id,
+                Err(app::AppError::new(app::ErrorCode::from_static(
+                    "app.invalid_approval_decision",
+                ))),
+            )
+            .expect("a non-expiry error is reported");
+        assert_eq!(error.code().as_str(), "app.invalid_approval_decision");
+        assert!(!answers.answered(&id), "the card is shown again");
+        assert!(!answers.expired(&id), "the card is not expired");
+
+        assert!(answers.begin(&id));
+        assert!(
+            answers
+                .finish(
+                    &id,
+                    Err(app::AppError::new(app::ErrorCode::from_static(
+                        "agent.approval_invalid",
+                    ))),
+                )
+                .is_none(),
+            "an expiry is not reported as an error"
+        );
+        assert!(!answers.answered(&id));
+        assert!(answers.expired(&id));
+        assert!(!answers.begin(&id), "an expired card cannot be answered");
     }
 
     #[gpui_kit::test]

@@ -188,7 +188,7 @@ fn section_label(label: SectionLabel) -> String {
     }
 }
 
-fn fence_for(content: &str) -> String {
+pub(crate) fn fence_for(content: &str) -> String {
     let longest = content
         .split('\n')
         .flat_map(|line| line.split(|ch| ch != '`'))
