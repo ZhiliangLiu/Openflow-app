@@ -4,7 +4,7 @@ use gpui_kit::component::{Disableable, Selectable, Sizable, Size};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, ClickEvent, ElementId, FocusHandle, FontWeight, Hsla, InteractiveElement as _,
-    IntoElement, ParentElement, Pixels, RenderOnce, Role, SharedString,
+    IntoElement, KeyDownEvent, ParentElement, Pixels, RenderOnce, Role, SharedString,
     StatefulInteractiveElement as _, Styled, TestSupportExt as _, Window, div,
 };
 use theme::{AppTheme, FocusRingPlacement, Interaction, StyleTheme, TypographyRole};
@@ -388,7 +388,18 @@ fn render_row(row: Row, profile: RowProfile, window: &mut Window, cx: &mut App) 
     }
 
     if let Some(click) = row.on_click.clone().filter(|_| !disabled) {
-        element = element.on_click(move |event, window, cx| (click.as_ref())(event, window, cx));
+        let key_click = click.clone();
+        element = element
+            .on_click(move |event, window, cx| (click.as_ref())(event, window, cx))
+            .on_key_down(move |event: &KeyDownEvent, window, cx| {
+                if event.keystroke.modifiers.modified()
+                    || !matches!(event.keystroke.key.as_str(), "enter" | "space")
+                {
+                    return;
+                }
+                (key_click.as_ref())(&ClickEvent::default(), window, cx);
+                cx.stop_propagation();
+            });
     }
 
     element = element
@@ -493,6 +504,7 @@ mod tests {
         action_clicks: Rc<Cell<usize>>,
         with_action: bool,
         selected: bool,
+        disabled: bool,
     }
 
     impl Render for RowHost {
@@ -501,6 +513,7 @@ mod tests {
             let row = Row::new("row")
                 .label("Row")
                 .selected(self.selected)
+                .disabled(self.disabled)
                 .on_click(move |_, _, _| row_clicks.set(row_clicks.get() + 1));
             let row = if self.with_action {
                 let action_clicks = self.action_clicks.clone();
@@ -597,6 +610,7 @@ mod tests {
             action_clicks: Rc::new(Cell::new(0)),
             with_action: false,
             selected: false,
+            disabled: false,
         });
         window.update(|window, cx| {
             window.render_frame(cx);
@@ -610,6 +624,27 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn disabled_row_ignores_keyboard_activation(cx: &mut TestAppContext) {
+        cx.update(install_theme);
+        let clicks = Rc::new(Cell::new(0));
+        let (_, window) = cx.add_window_view(|_, _| RowHost {
+            row_clicks: clicks.clone(),
+            action_clicks: Rc::new(Cell::new(0)),
+            with_action: false,
+            selected: false,
+            disabled: true,
+        });
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            window.focus_next(cx);
+            window.render_frame(cx);
+            window.press("enter", cx);
+            window.press("space", cx);
+        });
+        assert_eq!(clicks.get(), 0);
+    }
+
+    #[gpui_kit::test]
     fn trailing_action_click_stays_out_of_the_row(cx: &mut TestAppContext) {
         cx.update(install_theme);
         let row_clicks = Rc::new(Cell::new(0));
@@ -619,6 +654,7 @@ mod tests {
             action_clicks: action_clicks.clone(),
             with_action: true,
             selected: false,
+            disabled: false,
         });
         window.update(|window, cx| {
             window.render_frame(cx);
@@ -640,6 +676,7 @@ mod tests {
             action_clicks: action_clicks.clone(),
             with_action: true,
             selected: true,
+            disabled: false,
         });
         window.update(|window, cx| {
             window.render_frame(cx);
