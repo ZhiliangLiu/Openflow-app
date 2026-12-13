@@ -1005,15 +1005,18 @@ mod tests {
 
     #[test]
     fn search_matches_titles_ignoring_case_and_missing_text() {
+        let long_title = format!("{}尾注", "长标题".repeat(40));
         let sessions = vec![
             summary(Some("Rainy Gate"), 3_000, false),
             summary(Some("雨夜推门"), 2_000, false),
+            summary(Some(long_title.as_str()), 1_500, false),
             summary(None, 1_000, false),
         ];
         assert_eq!(filtered_sessions(&sessions, "raint"), Vec::<usize>::new());
         assert_eq!(filtered_sessions(&sessions, "rain"), vec![0]);
         assert_eq!(filtered_sessions(&sessions, "雨夜"), vec![1]);
-        assert_eq!(filtered_sessions(&sessions, ""), vec![0, 1, 2]);
+        assert_eq!(filtered_sessions(&sessions, "尾注"), vec![2]);
+        assert_eq!(filtered_sessions(&sessions, ""), vec![0, 1, 2, 3]);
     }
 
     #[test]

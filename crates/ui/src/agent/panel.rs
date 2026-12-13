@@ -3242,6 +3242,33 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn history_escape_returns_to_the_chat(cx: &mut TestAppContext) {
+        let (environment, _directory) = panel_environment();
+        let PanelEnvironment {
+            runtime, harness, ..
+        } = environment;
+        let handle = harness.handle();
+        let (panel, window) = start_panel(cx, &handle);
+        open_history(&runtime, window, &panel);
+        window.update(|window, cx| {
+            let focus = panel.read(cx).history_view().read(cx).focus_handle();
+            window.focus(&focus, cx);
+        });
+        window.simulate_keystrokes("escape");
+        wait_until(
+            &runtime,
+            window,
+            "the chat after closing history",
+            |window| window.update(|_, cx| !panel.read(cx).history_open()),
+        );
+        assert!(
+            window.update(|_, cx| panel.read(cx).session.is_some()),
+            "closing history keeps the current conversation"
+        );
+        runtime.block_on(harness.shutdown()).expect("shutdown");
+    }
+
+    #[gpui_kit::test]
     fn a_new_chat_leaves_a_running_conversation_running(cx: &mut TestAppContext) {
         let (environment, directory) = panel_environment();
         let PanelEnvironment {
