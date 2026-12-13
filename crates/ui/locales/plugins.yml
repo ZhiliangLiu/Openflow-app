@@ -162,11 +162,11 @@ plugins.permission.browser_signin:
   en: 'Use your signed-in session on %{origin}'
   zh-CN: '在 %{origin} 上使用你的登录会话'
 plugins.permission.browser_attach:
-  en: 'Attach project files to %{origin}'
-  zh-CN: '向 %{origin} 附加项目文件'
+  en: 'Attach project files to browser pages'
+  zh-CN: '向浏览器页面附加项目文件'
 plugins.permission.browser_capture:
-  en: 'Capture downloads from %{origin}'
-  zh-CN: '从 %{origin} 捕获下载内容'
+  en: 'Capture downloads from browser pages'
+  zh-CN: '捕获浏览器页面的下载内容'
 plugins.uninstall.title:
   en: 'Uninstall %{name}?'
   zh-CN: '卸载 %{name}？'

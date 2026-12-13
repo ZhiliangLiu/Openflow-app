@@ -469,23 +469,14 @@ pub fn permission_rows(permissions: &[String], cx: &App) -> Vec<AnyElement> {
     permissions
         .iter()
         .map(|permission| {
-            let (label, origin) = permission_text(permission);
+            let label = permission_text(permission);
             let check = Icon::new(concept(Concept::Copied))
                 .xsmall()
                 .flex_shrink_0()
                 .text_color(theme.colors.status.success);
-            let mut text = v_flex().flex_1().min_w_0().gap_0p5().child(
-                typography(div(), TypographyRole::Body, size, cx)
-                    .text_color(theme.colors.text.primary)
-                    .child(label),
-            );
-            if let Some(origin) = origin {
-                text = text.child(
-                    typography(div(), TypographyRole::Code, size, cx)
-                        .text_color(theme.colors.text.secondary)
-                        .child(origin),
-                );
-            }
+            let text = typography(div(), TypographyRole::Body, size, cx)
+                .text_color(theme.colors.text.primary)
+                .child(label);
             h_flex()
                 .id(permission_element_id(permission))
                 .test_support()
@@ -494,44 +485,32 @@ pub fn permission_rows(permissions: &[String], cx: &App) -> Vec<AnyElement> {
                 .items_start()
                 .gap(theme.style.space.control_gap)
                 .child(check)
-                .child(text)
+                .child(div().flex_1().min_w_0().child(text))
                 .into_any_element()
         })
         .collect()
 }
 
-fn permission_text(permission: &str) -> (SharedString, Option<SharedString>) {
+fn permission_text(permission: &str) -> SharedString {
     if let Some(origin) = permission.strip_prefix("network_origin:") {
-        return (
-            t!("plugins.permission.network", origin = origin)
-                .into_owned()
-                .into(),
-            Some(origin.to_owned().into()),
-        );
+        return t!("plugins.permission.network", origin = origin)
+            .into_owned()
+            .into();
     }
     if let Some(origin) = permission.strip_prefix("browser_control_origin:") {
-        return (
-            t!("plugins.permission.browser_control", origin = origin)
-                .into_owned()
-                .into(),
-            Some(origin.to_owned().into()),
-        );
+        return t!("plugins.permission.browser_control", origin = origin)
+            .into_owned()
+            .into();
     }
     if let Some(origin) = permission.strip_prefix("browser_external_origin:") {
-        return (
-            t!("plugins.permission.browser_external", origin = origin)
-                .into_owned()
-                .into(),
-            Some(origin.to_owned().into()),
-        );
+        return t!("plugins.permission.browser_external", origin = origin)
+            .into_owned()
+            .into();
     }
     if let Some(origin) = permission.strip_prefix("browser_signin_origin:") {
-        return (
-            t!("plugins.permission.browser_signin", origin = origin)
-                .into_owned()
-                .into(),
-            Some(origin.to_owned().into()),
-        );
+        return t!("plugins.permission.browser_signin", origin = origin)
+            .into_owned()
+            .into();
     }
     let label = match permission {
         "node_read" => t!("plugins.permission.node_read"),
@@ -539,9 +518,9 @@ fn permission_text(permission: &str) -> (SharedString, Option<SharedString>) {
         "node_output" => t!("plugins.permission.node_output"),
         "browser_attach" => t!("plugins.permission.browser_attach"),
         "browser_capture" => t!("plugins.permission.browser_capture"),
-        other => return (SharedString::from(other.to_owned()), None),
+        other => return SharedString::from(other.to_owned()),
     };
-    (label.into_owned().into(), None)
+    label.into_owned().into()
 }
 
 fn plugin_status_element_id(status: &app::PluginNodeStatus) -> ElementId {

@@ -357,6 +357,19 @@ fn permission_rows_keep_the_canonical_order_and_origins(cx: &mut TestAppContext)
                 ))
                 .is_some()
         );
+        let painted = gpui_kit::base::test_support::texts(window);
+        let painted = painted.iter().map(|text| text.text()).collect::<Vec<_>>();
+        for origin in ["https://api.example.com", "https://studio.example.com"] {
+            assert_eq!(
+                painted.iter().filter(|text| text.contains(origin)).count(),
+                1,
+                "{origin} must appear exactly once, inside its permission label"
+            );
+            assert!(
+                !painted.iter().any(|text| *text == origin),
+                "{origin} must not repeat on a second line"
+            );
+        }
     });
 }
 

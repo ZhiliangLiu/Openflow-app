@@ -407,6 +407,22 @@ fn install_flow_shows_digest_id_version_and_every_permission(cx: &mut TestAppCon
         ] {
             assert!(window.try_find(permission_element_id(permission)).is_some());
         }
+        let painted = gpui_kit::base::test_support::texts(window);
+        let painted = painted.iter().map(|text| text.text()).collect::<Vec<_>>();
+        assert_eq!(
+            painted
+                .iter()
+                .filter(|text| text.contains("https://captions.example.com"))
+                .count(),
+            1,
+            "the origin must appear exactly once, inside its permission label"
+        );
+        assert!(
+            !painted
+                .iter()
+                .any(|text| *text == "https://captions.example.com"),
+            "the origin must not repeat on a second line"
+        );
     });
     runtime.block_on(harness.shutdown()).expect("test shutdown");
 }
