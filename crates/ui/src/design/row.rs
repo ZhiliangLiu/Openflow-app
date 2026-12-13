@@ -389,10 +389,18 @@ fn render_row(row: Row, profile: RowProfile, window: &mut Window, cx: &mut App) 
 
     if let Some(click) = row.on_click.clone().filter(|_| !disabled) {
         let key_click = click.clone();
+        let key_handle = handle.clone();
         element = element
-            .on_click(move |event, window, cx| (click.as_ref())(event, window, cx))
+            .on_click(move |event, window, cx| {
+                if matches!(event, ClickEvent::Keyboard(_)) {
+                    return;
+                }
+                (click.as_ref())(event, window, cx);
+            })
             .on_key_down(move |event: &KeyDownEvent, window, cx| {
-                if event.keystroke.modifiers.modified()
+                if event.is_held
+                    || !key_handle.is_focused(window)
+                    || event.keystroke.modifiers.modified()
                     || !matches!(event.keystroke.key.as_str(), "enter" | "space")
                 {
                     return;
@@ -480,11 +488,13 @@ mod tests {
     use gpui_kit::component::Selectable as _;
     use gpui_kit::component::Size;
     use gpui_kit::component::button::Button;
+    use gpui_kit::component::input::{Input, InputState};
     use gpui_kit::component::v_flex;
+    use gpui_kit::test::TestEventExt as _;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
-        App, Context, FontWeight, IntoElement, ParentElement as _, Pixels, Render, Styled as _,
-        TestAppContext, Window, div,
+        App, Context, Entity, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
+        Pixels, Render, Styled as _, TestAppContext, Window, div,
     };
     use std::cell::Cell;
     use std::rc::Rc;
@@ -526,6 +536,47 @@ mod tests {
                 row
             };
             v_flex().size_full().child(row)
+        }
+    }
+
+    struct RowInputHost {
+        row_clicks: Rc<Cell<usize>>,
+        input: Entity<InputState>,
+    }
+
+    impl Render for RowInputHost {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let row_clicks = self.row_clicks.clone();
+            v_flex().size_full().child(
+                Row::new("row")
+                    .label("Row")
+                    .on_click(move |_, _, _| row_clicks.set(row_clicks.get() + 1))
+                    .child(Input::new(&self.input)),
+            )
+        }
+    }
+
+    struct NestedRowHost {
+        row_clicks: Rc<Cell<usize>>,
+        container_enters: Rc<Cell<usize>>,
+    }
+
+    impl Render for NestedRowHost {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let row_clicks = self.row_clicks.clone();
+            let container_enters = self.container_enters.clone();
+            v_flex()
+                .size_full()
+                .on_key_down(move |event: &KeyDownEvent, _, _| {
+                    if !event.is_held && event.keystroke.key == "enter" {
+                        container_enters.set(container_enters.get() + 1);
+                    }
+                })
+                .child(
+                    Row::new("row")
+                        .label("Row")
+                        .on_click(move |_, _, _| row_clicks.set(row_clicks.get() + 1)),
+                )
         }
     }
 
@@ -621,6 +672,73 @@ mod tests {
             window.press("space", cx);
         });
         assert_eq!(clicks.get(), 2);
+    }
+
+    #[gpui_kit::test]
+    fn row_keyboard_activation_ignores_repeated_key_down(cx: &mut TestAppContext) {
+        cx.update(install_theme);
+        let clicks = Rc::new(Cell::new(0));
+        let (_, window) = cx.add_window_view(|_, _| RowHost {
+            row_clicks: clicks.clone(),
+            action_clicks: Rc::new(Cell::new(0)),
+            with_action: false,
+            selected: false,
+            disabled: false,
+        });
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            window.focus_next(cx);
+            window.render_frame(cx);
+            assert_eq!(window.find("row").focused(), Some(true));
+            window.key_down("enter", false, cx);
+            assert_eq!(clicks.get(), 1);
+            window.key_down("enter", true, cx);
+            window.key_down("enter", true, cx);
+            assert_eq!(clicks.get(), 1);
+            window.key_up("enter", cx);
+        });
+        assert_eq!(clicks.get(), 1);
+    }
+
+    #[gpui_kit::test]
+    fn row_keyboard_activation_does_not_reach_a_nested_container_handler(cx: &mut TestAppContext) {
+        cx.update(install_theme);
+        let row_clicks = Rc::new(Cell::new(0));
+        let container_enters = Rc::new(Cell::new(0));
+        let (_, window) = cx.add_window_view(|_, _| NestedRowHost {
+            row_clicks: row_clicks.clone(),
+            container_enters: container_enters.clone(),
+        });
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            window.focus_next(cx);
+            window.render_frame(cx);
+            assert_eq!(window.find("row").focused(), Some(true));
+            window.press("enter", cx);
+        });
+        assert_eq!(row_clicks.get(), 1);
+        assert_eq!(container_enters.get(), 0);
+    }
+
+    #[gpui_kit::test]
+    fn row_keyboard_activation_skips_a_focused_child_input(cx: &mut TestAppContext) {
+        cx.update(install_theme);
+        let clicks = Rc::new(Cell::new(0));
+        let (host, window) = cx.add_window_view(|window, cx| RowInputHost {
+            row_clicks: clicks.clone(),
+            input: cx.new(|cx| InputState::new(window, cx)),
+        });
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            let input = host.read(cx).input.clone();
+            let handle = input.read(cx).focus_handle(cx);
+            window.focus(&handle, cx);
+            window.render_frame(cx);
+            assert!(handle.is_focused(window));
+            window.press("enter", cx);
+            window.press("space", cx);
+        });
+        assert_eq!(clicks.get(), 0);
     }
 
     #[gpui_kit::test]
