@@ -41,7 +41,7 @@ Double-click a `Media` card, or a `Reference` card with a previewable media file
 Single-clicking a card selects it and, for `Reference`, `Media`, and `Previz` cards, opens the right-panel `Inspector` when it is closed:
 
 - `Reference`: the entity, document, or generation node behind the card, with its usual editing fields.
-- `Media`: a preview thumbnail (click it to open the same preview dialog as a double-click), file name, project-relative path with `Copy path`, media type, format (MIME type), file size, image or video dimensions, video or audio duration, the generation source, and a `Show in file manager` action for a readable file. Generated media shows `Generated` with the provider, model, prompt, parameters, and generation time; other media shows `Imported`. Missing metadata rows are omitted, and a missing or unreadable file shows a warning instead of failing.
+- `Media`: a preview thumbnail (click it to open the same preview dialog as a double-click), file name, project-relative path with `Copy path`, media type, file size, image or video dimensions, video or audio duration, and the generation source. Generated media shows `Generated` with the provider, model, prompt, parameters, and generation time; other media shows `Imported`. Missing metadata rows are omitted, and a missing or unreadable file shows a warning instead of failing.
 - `Previz`: the scene name, source path, and status, together with the `Scene editing is not available yet.` notice.
 - `Note` and `Group`: selection only.
 
@@ -140,14 +140,22 @@ Every generation node displays one of seven freshness badges derived from its re
 
 ## Context Menu, Clipboard, and Inline AI Prompt (`Cmd/Ctrl+K`)
 
-Right-click any canvas card or multi-selection to open the canvas context menu:
+Right-click empty canvas space to access canvas-level actions (adding nodes, pasting, auto-layout, and viewport helpers):
+
+![Canvas Background Context Menu](../assets/screenshots/en/canvas-context-menu.png)
+
+Right-click any canvas card or multi-selection to open the **node context menu**:
 
 - `Copy address`: Copies the `@{...}` semantic reference address(es) to your clipboard.
 - `Arrange on canvas`: Applies Horizontal, Vertical, or Grid auto-layout.
 - `Group`: Wraps the selection in a `Group` frame.
 - `Remove from canvas`: Unmounts the selected card(s) from the current canvas view.
 
-![Canvas Context Menu](../assets/screenshots/en/canvas-context-menu.png)
+![Canvas Node Context Menu](../assets/screenshots/en/canvas-node-context-menu.png)
+
+When an installed plugin declares node actions for the selected node's media type, the node context menu adds a **Plugin actions** submenu so you can dispatch plugin workflows directly from the card (with an explicit network confirmation dialog if the action contacts external origins; see [Chapter 10](10-models-connectors-and-plugins.md#plugin-actions-and-status)):
+
+![Plugin Actions Submenu in Canvas Node Context Menu](../assets/screenshots/en/canvas-plugin-node-menu.png)
 
 ### Clipboard and Undo/Redo
 

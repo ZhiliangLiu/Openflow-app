@@ -95,6 +95,18 @@ If the AI Assistant or an external editor modifies the entity file while you hav
 - Click `Keep mine` to overwrite disk with your Inspector edits.
 - Click `Use disk version` to discard your local edits and load the disk version.
 
+### Inspecting Media and Scene Cards
+
+The right-panel `Inspector` also adapts to standalone `Media` and `Previz` scene cards selected on the canvas:
+
+- **Media card Inspector**: Displays a clickable preview thumbnail, file name, project-relative path with `Copy path`, media type, file size, dimensions, duration, and provenance (`Generated` with provider, model, prompt, parameters, and timestamp, or `Imported`).
+
+![Media Card Details in Inspector](../assets/screenshots/en/semantic-media-inspector.png)
+
+- **Scene (`Previz`) card Inspector**: Displays the scene name, source path, and status alongside a notice that interactive scene editing is not yet available directly inside the Inspector.
+
+![Scene Card Details in Inspector](../assets/screenshots/en/semantic-scene-inspector.png)
+
 ## Broken-Link Relinker
 
 When an entity, node, or document has unresolved references, the Inspector displays a **Broken links** section.

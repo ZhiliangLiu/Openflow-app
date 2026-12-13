@@ -12,7 +12,15 @@ Open any Markdown file from the `Files` or `Library` tab to edit it in `Document
 | `Source` | Raw Markdown and YAML front matter view for direct syntax editing. If a file contains structures unsupported by the rich-text editor, Openflow displays `Rich text editing is unavailable for this document; use the source view.`. |
 | `Preview` | Clean read-only rendered view of the document with resolved media previews. |
 
-![Openflow Document Editor](../assets/screenshots/en/document-editor.png)
+![Openflow Document Editor in Rich Text Mode](../assets/screenshots/en/document-editor.png)
+
+Switch to `Source` mode whenever you want to inspect or edit YAML front matter, explicit `{#anchor}` section identifiers, or raw `@{...}` semantic references directly:
+
+![Document Editor in Source Mode](../assets/screenshots/en/document-source-mode.png)
+
+Switch to `Preview` mode for a clean, read-only rendered view of your script, storyboard table, and resolved references:
+
+![Document Editor in Preview Mode](../assets/screenshots/en/document-preview-mode.png)
 
 ## Document Kinds and YAML Front Matter
 

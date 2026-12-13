@@ -158,6 +158,8 @@ Before launching a batch, Openflow calculates the **Estimated total** (`{total} 
 
 The **Entity Visual Bible** drawer aggregates every entity and variant defined in your project into a single contact sheet so you can verify visual consistency across scenes.
 
+![Entity Visual Bible contact sheet drawer in Creative Studio](../assets/screenshots/en/creative-studio-contact-sheet.png)
+
 - **Contact Sheet Grid**: Displays each entity with its shot count (`{name} · {count} shots`) and lock state (**Locked** when protected from cascade edits).
 - **Locate**: Click **Locate** on any entity or shot reference to jump straight to that node on the canvas.
 - **Continuity Audit**: Click **Check** on an entity row to run continuity verification across all shots referencing that entity.
@@ -185,6 +187,8 @@ The **Audio-First Timing & SRT** drawer drives shot durations from spoken dialog
 
 When you edit an entity, upstream asset, prompt, or parameter, downstream generation nodes can fall out of sync. The **Staleness & Cascade** drawer surfaces every affected node and explains why it is stale.
 
+![Staleness and Cascade diagnostics drawer in Creative Studio](../assets/screenshots/en/creative-studio-staleness.png)
+
 ### Root-Cause Diagnostics
 
 If all nodes are current, the drawer displays `All generation nodes are up to date`. When stale nodes exist, the summary shows `{count} stale nodes detected` alongside `{count} change reasons` per node:
@@ -207,6 +211,8 @@ If all nodes are current, the drawer displays `All generation nodes are up to da
 
 The **Subgraph Recipes** drawer lets you capture proven multi-node patterns—such as a character turnaround pipeline, multi-angle coverage rig, or style-transfer chain—and reuse them across scenes.
 
+![Subgraph Recipes library drawer in Creative Studio](../assets/screenshots/en/creative-studio-recipes.png)
+
 - Each saved recipe lists its structure (`{nodes} nodes · {edges} edges`) and exposed parameters.
 - If no recipes have been saved yet, the drawer displays `No saved subgraph recipes yet`.
 - Click **Instantiate to Canvas** to place a fresh, atomically wired copy of the recipe onto the active canvas without manually recreating nodes or connections.
@@ -216,6 +222,8 @@ The **Subgraph Recipes** drawer lets you capture proven multi-node patterns—su
 ## 8. Script-Canvas Sync
 
 The **Script-Canvas Sync** drawer maintains a live bidirectional index between segments of your script documents and the shot nodes on your canvas.
+
+![Script-Canvas Sync drawer in Creative Studio](../assets/screenshots/en/creative-studio-script-sync.png)
 
 - The summary bar displays the total number of indexed links (`{count} linked segments`), or `No script-to-canvas links indexed yet` if no script segments are bound.
 - Click **Focus Shot** on any indexed segment to highlight and center its linked shot node on the canvas.
