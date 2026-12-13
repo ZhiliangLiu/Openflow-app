@@ -12,6 +12,9 @@ This branch (`rust`) is the native Rust rewrite. The previous TypeScript/Vue ver
 # Launch the desktop application
 ./scripts/run.sh
 
+# Build the workspace
+./scripts/build.sh
+
 # Run workspace tests
 cargo test
 ```
