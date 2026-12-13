@@ -8,7 +8,7 @@ The plugin kernel loads plugins as **WebAssembly components** through Wasmtime a
 
 - **Packages and manifests**: validate `.ofplugin` archives, parse `plugin.toml`, apply SemVer upgrade rules, validate permissions, contributions, config fields and localization, and produce an `InspectedPackage` for install confirmation.
 - **Host and generations**: compile components, keep one actor and one `Store` per active generation, cache compiled components by package digest, and enforce deadlines, fuel, memory, queue and store limits.
-- **WIT interfaces**: the `interactive-plugin`, `media-provider-plugin` and `browser-plugin` worlds in `openflow:plugin@1.0.0`, plus the media-only `openflow:plugin@1.1.0` world; host imports for configuration, node input and status, HTTP and host media; guest exports for lifecycle, settings, node actions and media providers.
+- **WIT interfaces**: the `interactive-plugin`, `media-provider-plugin` and `browser-plugin` worlds in `openflow:plugin@1.0.0`, plus the media-only `openflow:plugin@1.1.0` and `openflow:plugin@1.2.0` worlds; host imports for configuration, node input and status, HTTP, host media and audio conversion; guest exports for lifecycle, settings, node actions and media providers.
 - **Capability scopes**: issue opaque `NodeLease`, `MediaHandle` and leased-media tokens bound to plugin digest, generation and project epoch, resolve them on host calls, and revoke them with the generation.
 - **Declarative UI**: parse and bound the guest's JSON settings tree, validate interaction events against the rendered revision, and resolve package localization dictionaries.
 - **Media provider ABI**: typed catalog, generate, resume, cancel, price and balance calls through `ProviderHandle`, with reference leases, staged results, bound-auth evidence and per-purpose deadlines. Provider registration, settings, credentials and recovery belong to `app` and `providers`.
@@ -50,7 +50,7 @@ Internal: `types`, `logging`. Third-party:
 | Purpose | Choice | Notes |
 |---|---|---|
 | Wasm runtime | `wasmtime` 51.0.1, component model | `default-features = false` with `async`, `component-model`, `cranelift`, `runtime`, `std`; fuel, epoch interruption, memory and stack limits |
-| Host bindings | `wasmtime::component::bindgen!` | one invocation per world; `path = "wit"` for the 1.0.0 worlds and `path = "wit/v1_1"` for the 1.1.0 media world |
+| Host bindings | `wasmtime::component::bindgen!` | one invocation per world and WIT version: `path = "wit"` for the 1.0.0 worlds, `path = "wit/v1_1"` and `path = "wit/v1_2"` for the media worlds |
 | Serialization | `serde`, `serde_json`, `toml` | manifest, registry and configuration JSON, localization dictionaries |
 | Version | `semver` 1.0.28 | upgrade precedence |
 | Verification | `sha2` 0.11.3 | package digest |
@@ -65,16 +65,17 @@ Internal: `types`, `logging`. Third-party:
 
 ### Plugin worlds
 
-Three WIT worlds are defined in [`crates/plugins/wit/plugin.wit`](../../../crates/plugins/wit/plugin.wit), package `openflow:plugin@1.0.0`. A media-only package may instead target [`crates/plugins/wit/v1_1/plugin.wit`](../../../crates/plugins/wit/v1_1/plugin.wit), package `openflow:plugin@1.1.0`. The manifest's `world` field selects one; every export declared by that world is mandatory. `supports_wit_version` accepts `1.0.0` for every world and `1.1.0` only for `media-provider-plugin`; `parse_manifest` returns `plugins.incompatible_version` otherwise.
+Three WIT worlds are defined in [`crates/plugins/wit/plugin.wit`](../../../crates/plugins/wit/plugin.wit), package `openflow:plugin@1.0.0`. A media-only package may instead target [`crates/plugins/wit/v1_1/plugin.wit`](../../../crates/plugins/wit/v1_1/plugin.wit), package `openflow:plugin@1.1.0`, or [`crates/plugins/wit/v1_2/plugin.wit`](../../../crates/plugins/wit/v1_2/plugin.wit), package `openflow:plugin@1.2.0`. The manifest's `world` field selects one; every export declared by that world is mandatory. `supports_wit_version` accepts `1.0.0` for every world and `1.1.0` or `1.2.0` only for `media-provider-plugin`; `parse_manifest` returns `plugins.incompatible_version` otherwise.
 
 | World (`world` value) | Imports (provided by the host) | Exports (implemented by the plugin) | Activation |
 |---|---|---|---|
 | `interactive-plugin` | `host-core`, `host-node`, `host-http` | `guest-lifecycle`, `guest-ui`, `guest-node-actions` | `load` instantiates and calls `activate` |
 | `media-provider-plugin` (1.0.0) | `host-core`, `host-http` | `guest-lifecycle`, `guest-media-provider` | `load` instantiates and calls `activate` |
 | `media-provider-plugin` (1.1.0) | `host-core`, `host-http`, `host-media` | `guest-lifecycle`, `guest-media-provider` | `load` instantiates and calls `activate` through the 1.1.0 linker |
+| `media-provider-plugin` (1.2.0) | `host-core`, `host-http`, `host-media` with `convert-audio` | `guest-lifecycle`, `guest-media-provider` with `submission::deferred` | `load` instantiates and calls `activate` through the 1.2.0 linker |
 | `browser-plugin` | `interactive-plugin` imports plus `host-browser` | the `interactive-plugin` exports | not activatable: `inspect` accepts the package and reports `abi_checked = false`; `load` returns `plugins.capability_unavailable` |
 
-The two media versions have separate bindgens and linkers (`media_abi` and `media_abi_v1_1`). `inspect` and `load` select the linker from `manifest.wit_version()`, and a component built for the other version fails ABI validation with `plugins.incompatible_version`. The six provider command handlers call one `MediaGuest` wrapper (`V1_0` or `V1_1`) that converts the version-neutral kernel request types into the generated guest types, so the command path is otherwise shared.
+The media versions have separate bindgens and linkers (`media_abi`, `media_abi_v1_1` and `media_abi_v1_2`). `inspect` and `load` select the linker from `manifest.wit_version()`, and a component built for another version fails ABI validation with `plugins.incompatible_version`. The six provider command handlers call one `MediaGuest` wrapper (`V1_0`, `V1_1` or `V1_2`) that converts the version-neutral kernel request types into the generated guest types, so the command path is otherwise shared. The 1.2.0 guest world adds `submission::deferred(option<f32>)`, mapped to `ProviderSubmission::Deferred`, and `host-media.convert-audio`; the other guest calls are byte-identical to 1.1.0. Domain `providers.*` codes are preserved for every media version from 1.1.0 onward.
 
 - Every world also imports the type-only `types` interface, because `use types.{...}` elaborates it into the world's import list. The host provides the empty generated `types::Host` implementation in addition to the functional host traits.
 - World bindings expose each exported interface through its own getter, for example `bindings.openflow_plugin_guest_ui().call_render_settings(&mut store)`. Host import methods return `wasmtime::Result<Result<T, Failure>>`: `Ok(Err(..))` delivers a WIT failure, `Err(..)` traps.
@@ -97,6 +98,7 @@ The two media versions have separate bindgens and linkers (`media_abi` and `medi
 | Permission | Values | Enforced by |
 |---|---|---|
 | `network_origins` | list of canonical HTTPS origins | `app`'s plugin HTTP adapter: exact scheme, IDNA host and default port match; public DNS names only |
+| `loopback` | boolean, 1.2.0 media packages only | `app`'s plugin HTTP adapter: `http://127.0.0.1:<port>` only, exact port, bound auth, a host-written per-provider origin confirmation, and a declared path prefix |
 | `node_read` | boolean | `read_node_input`, only during a node action and only when `node_read` is granted |
 | `node_status` | boolean | `set_status` / `clear_status`, only while the bound action is active, its declared node types include the node's media type, and `node_status` is granted |
 | `node_output` | boolean | declared and approved; no host import consumes it, it is reserved for output import |
@@ -132,6 +134,7 @@ The two media versions have separate bindgens and linkers (`media_abi` and `medi
 | `general_timeout` | 10 s | interactive and browser `PluginHandle` calls |
 | `provider_bind_timeout` | 15 s | `ProviderHandle::bind` |
 | `provider_generate_timeout` | 60 s | `ProviderHandle::generate` |
+| `provider_generate_long_timeout` | 20 min | upper bound for a provider-supplied generate override |
 | `provider_resume_timeout` | 60 s | `ProviderHandle::resume` |
 | `provider_cancel_timeout` | 30 s | `ProviderHandle::cancel` |
 | `provider_price_timeout` | 8 s | `ProviderHandle::price` |
@@ -139,7 +142,8 @@ The two media versions have separate bindgens and linkers (`media_abi` and `medi
 | `activation_timeout` | 5 s | component instantiation and `activate` |
 | `deactivation_timeout` | 500 ms | `deactivate` and actor stop |
 | `max_queued_calls` | 32 | bounded command channel per generation |
-| `max_inflight_calls` | 8 | calls across the host |
+| `max_inflight_calls` | 8 | normal calls across the host |
+| `max_long_inflight_calls` | 2 | long media generate calls, kept apart from the normal pool |
 | `max_live_stores` | 16 | instantiated generations across the host |
 | `max_memory_bytes` | 64 MiB | total linear memory growth per store |
 | `max_wasm_stack_bytes` | 1 MiB | Wasm stack |
@@ -186,6 +190,8 @@ All visible copy resolves through the package dictionaries with the fallback `ru
 - `price` and `balance` return optional JSON strings.
 
 `ProviderTaskData.remote_id` is optional. The kernel treats all provider JSON as opaque bounded strings; `app` and `providers` validate the domain schema, credentials, HTTP policy, downloads and recovery state.
+
+A 1.2.0 `generate` may return `submission::deferred(wait)`. The kernel exposes it as `ProviderSubmission::Deferred(Option<f32>)` and never persists any part of the request; `app` owns the readiness retry loop, re-leases reference bytes each attempt, and calls `generate` again with the same request. A `ProviderHandle` may carry a generate timeout override from the provider catalog. `PluginHandle::request` caps that override at `provider_generate_long_timeout`, gives any generate call whose deadline exceeds `provider_generate_timeout` a permit from the separate `max_long_inflight_calls` semaphore, and keeps every other call in the normal `max_inflight_calls` pool. A long call therefore cannot starve normal calls made to other generations. `host-media.convert-audio` runs the configured FFmpeg through `HostServices::convert_audio` under a two-permit audio conversion semaphore and a 30 second limit; it never returns the input bytes on failure.
 
 ### Legacy plugins
 
@@ -547,6 +553,14 @@ pub trait HostServices: Send + Sync {
         call: &CallContext,
         request: PluginHttpRequest,
     ) -> HostFuture<'_, PluginHttpResponse>;
+    fn convert_audio(
+        &self,
+        call: &CallContext,
+        bytes: Vec<u8>,
+        format: PluginAudioFormat,
+        sample_rate: Option<u32>,
+        bitrate_kbps: Option<u16>,
+    ) -> HostFuture<'_, Vec<u8>>;
 }
 
 pub trait PluginStorage: Send + Sync {
@@ -607,7 +621,7 @@ pub trait PluginStorage: Send + Sync {
 }
 ```
 
-`PluginFuture` and `HostFuture` are boxed `Send` futures returning `Result<T, PluginError>`. `HostServices::get_config` is allowed during activation; `set_config`, `http_send`, `read_node_input`, `set_node_status` and `clear_node_status` reject activation with `plugins.permission_denied`. `PluginHttpRequest` carries a byte body only; a guest multipart HTTP body returns `plugins.capability_unavailable` until a bounded streaming multipart host path exists. Storage conflicts return `plugins.config_conflict` for a config revision and `plugins.stale_handle` for a registry revision, or the corresponding storage error.
+`PluginFuture` and `HostFuture` are boxed `Send` futures returning `Result<T, PluginError>`. `HostServices::get_config` is allowed during activation; `set_config`, `http_send`, `read_node_input`, `set_node_status` and `clear_node_status` reject activation with `plugins.permission_denied`. `PluginHttpRequest` carries a byte body only; a guest multipart HTTP body returns `plugins.capability_unavailable` until a bounded streaming multipart host path exists. `convert_audio` is available only during `generate` and `resume`; it accepts 1 byte to 32 MiB of RIFF/WAVE input, rejects a format other than MP3 and out-of-range sample rates or bitrates with `plugins.permission_denied`, and returns `plugins.capability_unavailable` when FFmpeg or the MP3 encoder is unavailable. Storage conflicts return `plugins.config_conflict` for a config revision and `plugins.stale_handle` for a registry revision, or the corresponding storage error.
 
 ### Events and errors
 
@@ -628,7 +642,7 @@ impl PluginError {
 | Code | Returned when |
 |---|---|
 | `plugins.invalid_package` | The archive, manifest, component header, config document or localization is malformed, an unknown entry or key appears, or a required field is missing |
-| `plugins.incompatible_version` | `wit_version` is not `1.0.0`, or the component's imports/exports do not match the selected world |
+| `plugins.incompatible_version` | `wit_version` is not `1.0.0`, or `1.1.0` or `1.2.0` on a media provider, or the component's imports/exports do not match the selected world |
 | `plugins.not_newer` | An upgrade does not raise SemVer precedence, or the same version arrives with a different digest |
 | `plugins.permission_denied` | A host import, HTTP origin, provider ID, node action or status label is not declared or not granted, or is used outside the call purpose that permits it |
 | `plugins.capability_unavailable` | The world cannot be activated (browser), the contribution is absent (settings page, provider), the engine or linker cannot be built, or storage is unavailable |
@@ -674,7 +688,7 @@ The package digest is the SHA-256 of the complete archive bytes and is stored as
 | `version` | SemVer; upgrades must strictly raise precedence |
 | `world` | `interactive-plugin`, `media-provider-plugin` or `browser-plugin` |
 | `wit_version` | Must be `1.0.0` |
-| `[permissions]` | `network_origins`, `node_read`, `node_status`, `node_output`, `browser_control_origins`, `browser_external_origins`, `browser_signin_origins`, `browser_attach`, `browser_capture`; defaults empty or `false`; origins are canonical HTTPS origins whose host is a DNS name containing a dot and is not `localhost`, a `.local` name or an IP literal; the port must be the default |
+| `[permissions]` | `network_origins`, `node_read`, `node_status`, `node_output`, `browser_control_origins`, `browser_external_origins`, `browser_signin_origins`, `browser_attach`, `browser_capture`, `loopback`; defaults empty or `false`; origins are canonical HTTPS origins whose host is a DNS name containing a dot and is not `localhost`, a `.local` name or an IP literal; the port must be the default; `loopback` is accepted only for 1.2.0 media packages |
 | `[contributions]` | `settings_page`, `[[contributions.node_actions]]` with unique `id`, `label_key` and non-empty `node_types` (`image`, `video`, `audio`), and `[[contributions.media_providers]]` with unique `id` |
 | `[config.fields.<key>]` | `type` is `string`, `boolean` or `integer`; optional `default` and `required`; keys at most 64 bytes; strings at most 4 KiB; config objects at most 64 KiB |
 
@@ -718,7 +732,7 @@ The host holds short standard-library locks only for the generation table and th
 
 ### Stability
 
-WIT is versioned with the package `openflow:plugin@1.0.0` and the manifest `wit_version` `1.0.0`. The host accepts only that version and rejects anything else with `plugins.incompatible_version`. Within version 1.0.0, adding a component type, error code or manifest field is an additive change; changing an interface signature, record field, enum variant or world export requires a new WIT version and a host update. The manifest schema is version 1; adding an optional field is additive, while removing or renaming a field requires a schema bump. `PluginErrorCode` values are stable strings and are part of the `AppError` contract.
+WIT is versioned by package: `openflow:plugin@1.0.0` for every world, `openflow:plugin@1.1.0` and `openflow:plugin@1.2.0` for media providers only, selected by the manifest `wit_version`. The host rejects any other combination with `plugins.incompatible_version`. Within a version, adding a component type, error code or manifest field is additive; changing an interface signature, record field, enum variant or world export requires a new WIT version and a host update. The manifest schema is version 1; adding an optional field is additive, while removing or renaming a field requires a schema bump. `PluginErrorCode` values are stable strings and are part of the `AppError` contract.
 
 ## Requirements on other modules
 
@@ -735,8 +749,8 @@ Integration tests live in `crates/plugins/tests/`; `crates/plugins/src/test_supp
 
 - **Package and manifest**: valid packages for both activatable worlds, digest stability, exactly one manifest and component, path traversal, absolute and drive-letter names, backslashes, symlinks and special files, duplicate and case/NFC-colliding names, file/directory prefix conflicts, reserved device names, per-entry and cumulative expansion limits, entry count, header/central-directory mismatch, bad CRC, unsupported compression, core module instead of a component, unknown root entries, bounded assets and locales. Manifest schema, unknown keys, IDs, versions, worlds, unique contribution IDs, node actions, provider declarations, config field types and the English label requirement.
 - **Inspection and loading**: both worlds pass ABI pre-instantiation; unknown imports, missing or mistyped exports and core modules are rejected; the browser world is inspected with `abi_checked = false` and refuses to load; `load`, `active`, `list`, `unload` and `unload_generation` publish and retire generations correctly.
-- **Calls**: settings render and event round trips, stale revisions, node actions, node status keys, and provider bind/generate/resume/cancel/price/balance against a fake host.
-- **Permissions**: undeclared and ungranted host calls, activation-time config writes, node input/status outside a node action, and status labels absent from the dictionary are rejected with `plugins.permission_denied`; the HTTP origin policy is covered by `app`'s plugin HTTP adapter tests.
+- **Calls**: settings render and event round trips, stale revisions, node actions, node status keys, and provider bind/generate/resume/cancel/price/balance against a fake host. The 1.2.0 media fixture proves `deferred` mapping, preserved provider domain codes, and resume from a checkpointed remote id; a 1.2.0 fixture with a slow host import proves the long generate pool and its timeout.
+- **Permissions**: undeclared and ungranted host calls, activation-time config writes, node input/status outside a node action, status labels absent from the dictionary, and `loopback` on a non-1.2.0 media package are rejected; the HTTP origin, exact-port loopback and bound-auth policies are covered by `app`'s plugin HTTP adapter tests.
 - **Resource limits and isolation**: fuel exhaustion, memory growth refusal, table growth refusal, queue overflow, activation and call timeouts, cancellation while queued and in flight, a hanging host import, and a faulted generation not affecting a healthy one.
 - **Scopes**: lease expiry, revocation on unload, cross-project and stale-generation tokens, and the 4096-entry cap.
 - **Declarative UI**: every component type and default, unknown keys and components, duplicate IDs and JSON keys, node/depth/string limits, required labels and a11y keys, one primary button, progress bounds, event kind/value validation and localization fallback.
@@ -745,7 +759,6 @@ Integration tests live in `crates/plugins/tests/`; `crates/plugins/src/test_supp
 
 ## Open questions
 
-- **WIT version hosting** (owner): the host accepts one WIT version, `1.0.0`. Hosting two major versions side by side needs a version-keyed linker and world selection; the alternative is an offline migration of packages. The recommendation is side-by-side hosting when the second major version is needed.
 - **Node and extension worlds** (owner): custom node rendering and document extensions stay outside the three worlds. Opening them requires a declarative node-rendering interface and a decision on which built-in node types remain host-owned; the recommendation is to keep the built-in node types host-owned and expand only settings, node actions and providers first.
 - **Browser world activation** (owner): `browser-plugin` is frozen but has no host and cannot load. Activation depends on the managed-browser validation gate in the Google Flow proposal; the alternative is to remove the world until the gate clears.
 - **Package signing and remote distribution** (owner): packages are trusted by user-selected bytes and a SHA-256 digest. Signing and a marketplace need a key policy and a revocation path; the recommendation is to keep local selection as the only trust root until remote distribution exists.

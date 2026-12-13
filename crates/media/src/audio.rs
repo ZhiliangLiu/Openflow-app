@@ -24,6 +24,12 @@ pub enum AudioConversionError {
     EncodeFailed,
 }
 
+#[derive(Clone, Copy, Debug)]
+struct AudioEncoding {
+    sample_rate: Option<u32>,
+    bitrate_kbps: u16,
+}
+
 #[derive(Clone, Debug)]
 pub struct AudioConverter {
     ffmpeg: PathBuf,
@@ -66,7 +72,11 @@ impl AudioConverter {
         let stem = format!("audio-{}-{sequence}", std::process::id());
         let input = self.staging_root.join(format!("{stem}.wav"));
         let output = self.staging_root.join(format!("{stem}.mp3"));
-        let result = self.convert_written(&input, &output, bytes, sample_rate, bitrate_kbps, cancel, limit);
+        let encoding = AudioEncoding {
+            sample_rate,
+            bitrate_kbps,
+        };
+        let result = self.convert_written(&input, &output, bytes, encoding, cancel, limit);
         remove_file(&input);
         remove_file(&output);
         result
@@ -77,8 +87,7 @@ impl AudioConverter {
         input: &Path,
         output: &Path,
         bytes: &[u8],
-        sample_rate: Option<u32>,
-        bitrate_kbps: u16,
+        encoding: AudioEncoding,
         cancel: &CancellationToken,
         limit: Duration,
     ) -> Result<Vec<u8>, AudioConversionError> {
@@ -88,7 +97,7 @@ impl AudioConverter {
             }
             _ => AudioConversionError::EncodeFailed,
         })?;
-        let bitrate = format!("{bitrate_kbps}k");
+        let bitrate = format!("{}k", encoding.bitrate_kbps);
         let mut command = Command::new(&self.ffmpeg);
         command
             .arg("-hide_banner")
@@ -106,7 +115,7 @@ impl AudioConverter {
             .arg("libmp3lame")
             .arg("-b:a")
             .arg(&bitrate);
-        if let Some(rate) = sample_rate {
+        if let Some(rate) = encoding.sample_rate {
             command.arg("-ar").arg(rate.to_string());
         }
         command

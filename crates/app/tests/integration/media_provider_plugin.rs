@@ -601,6 +601,36 @@ async fn fixture_quote_generates_a_staged_three_megabyte_candidate() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn deferred_generate_retries_within_the_readiness_budget() {
+    let temp = tempfile::tempdir().expect("temp");
+    let credentials = Arc::new(common::MemoryCredentials::default());
+    let (mut app, handle) = start_app(&temp, Arc::clone(&credentials)).await;
+    let mut settings = fixture_rules("http://127.0.0.1:9");
+    settings.insert("stage".to_owned(), Value::String("local".to_owned()));
+    settings.insert("deferOnce".to_owned(), Value::Bool(true));
+    let installed = install_fixture(&handle, &temp, "example-media-provider-1.2.ofplugin").await;
+    select_provider(&handle, &installed, PROVIDER).await;
+    configure_provider(&handle, settings, Some(FIXTURE_SECRET.to_owned())).await;
+    create_project(&handle, &temp, "fixture-deferred").await;
+    write_image_node(&handle, PROVIDER, IMAGE_MODEL, "fixture prompt").await;
+    let node = SymbolId::parse(NODE).expect("node");
+    let task = TaskId::new();
+
+    let takes = handle
+        .semantic_generation_execute_media_for_test(
+            node,
+            task.clone(),
+            image_request(PROVIDER, IMAGE_MODEL, None),
+        )
+        .await
+        .expect("deferred generate is retried");
+    assert_eq!(takes.len(), 1);
+    let record = record_value(&handle, &task).await;
+    assert_eq!(record["state"], "ready");
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn failed_candidate_delivery_recovers_from_the_result_checkpoint() {
     let temp = tempfile::tempdir().expect("temp");
     let credentials = Arc::new(common::MemoryCredentials::default());

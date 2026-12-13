@@ -424,7 +424,7 @@ async fn build_media_snapshot(
                     provider_id.clone(),
                     plugin_media_source(&source, &instances),
                 );
-                pending.insert(provider_id.clone(), provider);
+                pending.insert(provider_id.clone(), *provider);
                 failures.insert(provider_id.clone(), missing_plugin_secret());
             }
             Err(error) => {
@@ -610,7 +610,9 @@ async fn build_media_snapshot(
 
 enum RegisteredWasm {
     Ready(ResolvedProviderIdentity),
-    Pending { provider: PendingWasmProvider },
+    Pending {
+        provider: Box<PendingWasmProvider>,
+    },
 }
 
 #[derive(Clone)]
@@ -742,10 +744,10 @@ async fn register_wasm_provider(
         .is_some_and(|auth| auth.origin.is_none());
     if origin_pending || (parsed.auth.is_some() && secret.is_empty()) {
         return Ok(RegisteredWasm::Pending {
-            provider: PendingWasmProvider {
+            provider: Box::new(PendingWasmProvider {
                 descriptor: parsed.descriptor,
                 schemas: parsed.schemas,
-            },
+            }),
         });
     }
     let readiness = if instance.handle.manifest().wit_version() >= &Version::new(1, 2, 0) {
@@ -762,8 +764,10 @@ async fn register_wasm_provider(
         secret,
         adapter_identity.clone(),
         granted_origins,
-        generate_timeout,
-        readiness,
+        WasmProviderTiming {
+            generate: generate_timeout,
+            readiness,
+        },
     );
     registry
         .register_plugin(
@@ -1974,6 +1978,12 @@ impl Default for WasmLimits {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+struct WasmProviderTiming {
+    generate: Option<Duration>,
+    readiness: Duration,
+}
+
 impl WasmMediaProvider {
     fn new(
         provider_id: &str,
@@ -1982,8 +1992,7 @@ impl WasmMediaProvider {
         secret: String,
         identity: String,
         granted_origins: BTreeSet<String>,
-        generate_timeout: Option<Duration>,
-        readiness: Duration,
+        timing: WasmProviderTiming,
     ) -> Self {
         let dispatch = ProviderDispatch::new();
         let mut provider = provider.with_dispatch(dispatch.clone());
@@ -2001,7 +2010,7 @@ impl WasmMediaProvider {
             }
             provider = provider.with_auth(binding);
         }
-        if let Some(timeout) = generate_timeout {
+        if let Some(timeout) = timing.generate {
             provider = provider.with_generate_timeout(timeout);
         }
         Self {
@@ -2014,7 +2023,7 @@ impl WasmMediaProvider {
             granted_origins,
             legacy_mappings: catalog.legacy_mappings,
             limits: WasmLimits::default(),
-            readiness,
+            readiness: timing.readiness,
         }
     }
 

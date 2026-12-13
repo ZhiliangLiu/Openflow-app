@@ -2279,6 +2279,7 @@ struct ConfigureEditor {
     key: Entity<InputState>,
     error: Option<app::AppError>,
     pending_loopback_origin: Option<String>,
+    pending_loopback_base_url: Option<String>,
     allow_loopback: bool,
     submitting: bool,
     dismissed: bool,
@@ -2417,6 +2418,7 @@ impl ConfigureEditor {
             key,
             error: None,
             pending_loopback_origin: None,
+            pending_loopback_base_url: None,
             allow_loopback: false,
             submitting: false,
             dismissed: false,
@@ -2424,8 +2426,11 @@ impl ConfigureEditor {
         }
     }
 
-    fn confirm_loopback(&self) -> bool {
-        self.pending_loopback_origin.is_some() && self.allow_loopback
+    fn confirm_loopback(&self, values: &serde_json::Map<String, serde_json::Value>) -> bool {
+        self.pending_loopback_origin.is_some()
+            && self.allow_loopback
+            && self.pending_loopback_base_url.as_deref()
+                == values.get("baseUrl").and_then(serde_json::Value::as_str)
     }
 
     fn collect(&mut self, cx: &App) -> Option<serde_json::Map<String, serde_json::Value>> {
@@ -2470,11 +2475,16 @@ impl ConfigureEditor {
         cx.notify();
         let handle = self.app_state.read(cx).handle().clone();
         let revision = self.revision.clone();
+        let submitted_base_url = values
+            .get("baseUrl")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned);
+        let confirm_loopback = self.confirm_loopback(&values);
         let change = app::MediaProviderChange::Configure {
             provider: self.provider.clone(),
             settings: values,
             api_key,
-            confirm_loopback: self.confirm_loopback(),
+            confirm_loopback,
         };
         let window_handle = self.window_handle;
         cx.spawn(async move |this, cx| {
@@ -2483,7 +2493,9 @@ impl ConfigureEditor {
                 return;
             };
             if let Err(error) = cx.update_window(window_handle, move |_, window, cx| {
-                this.update(cx, |editor, cx| editor.finish(result, window, cx));
+                this.update(cx, |editor, cx| {
+                    editor.finish(result, submitted_base_url, window, cx)
+                });
             }) {
                 logging::warn!(reason = ?error, "media provider configure window unavailable");
             }
@@ -2495,6 +2507,7 @@ impl ConfigureEditor {
     fn finish(
         &mut self,
         result: Result<app::MediaProviderSettings, app::AppError>,
+        submitted_base_url: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -2520,7 +2533,8 @@ impl ConfigureEditor {
                     && let Some(app::ParamValue::Text(origin)) = error.params().get("origin")
                 {
                     self.pending_loopback_origin = Some(origin.clone());
-                    self.allow_loopback = true;
+                    self.pending_loopback_base_url = submitted_base_url;
+                    self.allow_loopback = false;
                     self.error = None;
                     cx.notify();
                     return;

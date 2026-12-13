@@ -11,10 +11,10 @@ A package declares exactly one world. The world fixes the host interfaces the co
 | World | State in this release | Allowed imports | Mandatory exports | Allowed contributions |
 | --- | --- | --- | --- | --- |
 | `interactive-plugin` | Activatable | `host-core`, `host-node`, `host-http` | `guest-lifecycle`, `guest-ui`, `guest-node-actions` | `settings_page`, `node_actions` |
-| `media-provider-plugin` | Activatable | `host-core`, `host-http` in 1.0.0; `host-core`, `host-http`, `host-media` in 1.1.0 | `guest-lifecycle`, `guest-media-provider` | `media_providers` (at least one) |
+| `media-provider-plugin` | Activatable | `host-core`, `host-http` in 1.0.0; `host-core`, `host-http`, `host-media` in 1.1.0 and 1.2.0 | `guest-lifecycle`, `guest-media-provider` | `media_providers` (at least one) |
 | `browser-plugin` | Inspect-only | All `interactive-plugin` allowed imports plus `host-browser` | `guest-lifecycle`, `guest-ui`, `guest-node-actions` | `settings_page`, `node_actions` |
 
-Media provider packages may target `openflow:plugin@1.0.0` with the contract printed above, or the additive `openflow:plugin@1.1.0` media-only contract in [WIT 1.1.0 media packages](#wit-110-media-packages). A package whose `wit_version` does not match the world is rejected with `plugins.incompatible_version`.
+Media provider packages may target `openflow:plugin@1.0.0` with the contract printed above, the additive `openflow:plugin@1.1.0` media-only contract in [WIT 1.1.0 media packages](#wit-110-media-packages), or the `openflow:plugin@1.2.0` contract in [WIT 1.2.0 media packages](#wit-120-media-packages). A package whose `wit_version` does not match the world is rejected with `plugins.incompatible_version`.
 
 `browser-plugin` packages pass package and manifest validation, but Openflow does not load them in this release: loading returns `plugins.capability_unavailable`. Do not target that world.
 
@@ -425,7 +425,11 @@ Staging handles are opaque. Never persist or compare them. The host records the 
 
 #### Bound auth
 
-The provider catalog declares `auth { header, origin, pathPrefixes }` and the secret lives only in the host keyring. A guest never receives it. Set `use-bound-auth = true` on `host-http` requests that target that exact origin and a declared path prefix; the host injects the header. The request is rejected with `plugins.permission_denied` when the URL is not https, the origin differs, the path does not start with a declared prefix, or the auth origin is not in the approved grants. A request with `use-bound-auth = true` outside a 1.1.0 media call fails with `plugins.capability_unavailable`. The host removes guest-supplied `authorization`, `cookie`, `proxy-*`, hop-by-hop and configured auth headers before sending, filters response headers, and redacts the secret from response bodies up to 1 MiB.
+The provider catalog declares `auth { header, origin or originFromSetting, pathPrefixes }` and an optional `scheme`; the secret lives only in the host keyring. A guest never receives it. Set `use-bound-auth = true` on `host-http` requests that target that exact origin and a declared path prefix; the host injects the header. The request is rejected with `plugins.permission_denied` when the URL is not an approved https origin, the origin differs, the path does not start with a declared prefix, or the auth origin is not in the approved grants. A request with `use-bound-auth = true` outside a media provider call fails with `plugins.capability_unavailable`. The host removes guest-supplied `authorization`, `cookie`, `proxy-*`, hop-by-hop and configured auth headers before sending, filters response headers, and redacts the secret from response bodies up to 1 MiB.
+
+`authorization` is a valid configured auth header; guest-supplied `Authorization` is always removed before the host injects the configured value. When `scheme` is declared, the injected value is `"<scheme> <secret>"`, for example `Bearer sk-...`; without a scheme the raw secret is sent. Stored keys may include a leading `Bearer ` even when the catalog declares the scheme; the host strips one such prefix before the key is used or hashed.
+
+A 1.2.0 package may use `originFromSetting` instead of a static `origin`. It names a catalog rule field, normally `baseUrl`, and the host reads the saved value when the provider registers. The value must be `http://127.0.0.1:<port>` with an explicit non-zero port, no user name, password, query, fragment, or path; a `localhost` host is normalized to `127.0.0.1`. The package must declare `loopback = true`, and the user must confirm that exact origin for this provider in its settings; the host stores the confirmation as `loopbackOrigin` next to `baseUrl` and re-confirms whenever `baseUrl` changes. The host rejects the provider with `providers.invalid_config` when the setting is not a canonical loopback origin, the permission was not approved, or the confirmed origin differs. Registration stays `Pending` while the setting is absent. At egress, loopback is allowed only for the exact origin and port, only with `use-bound-auth = true`, and only under a declared path prefix. The host never follows redirects and never sends credentials cross-origin. Plaintext HTTP to `127.0.0.1` cannot authenticate the peer: any local process that binds the granted port can receive the key, so keep the grant to the exact port the user started.
 
 #### Failure codes and timeouts
 
@@ -444,21 +448,79 @@ For a 1.1.0 media call the host preserves the following guest `failure.code` val
 | `providers.invalid_config` | The provider configuration or model request is invalid |
 | `providers.request_too_large` | The request exceeds a provider or host limit |
 | `providers.cancelled` | The remote task was cancelled |
+| `providers.audio_conversion_unavailable` | MP3 output needs an FFmpeg build with the `libmp3lame` encoder |
 
 Return these as `failure { code: "providers.rate_limited", detail-key: none }`; the full `providers.` prefix is required. Any other code keeps the 1.0.0 behavior, including the existing `plugins.*` codes. Plugin, configuration, lease and UI failures keep their `plugins.*` meaning.
 
-The host owns the call deadlines; a guest cannot extend them. Provider calls use these host caps, and the catalog `timeouts` may only lower them:
+The host owns the call deadlines; a guest cannot extend them. Provider calls use these host caps, and the catalog `timeouts` may only lower them, except that a 1.2.0 catalog may raise the generate and task budgets within their caps:
 
 | Call | Host deadline |
 | --- | --- |
 | `bind` | 15 s |
-| `generate` | 60 s |
+| `generate` | 60 s; `generateMs` sets the call budget from 1 s to 20 minutes |
+| readiness retries | No call of their own; `readinessMs` (default 0) caps the repeated `generate` attempts up to 60 minutes |
 | `resume` | 60 s |
 | `cancel` | 30 s |
 | `price` | 8 s |
 | `balance` | 20 s |
+| task | 30 minutes; `taskMs` may raise it to 2 hours in a 1.2.0 catalog |
 
-Media stores receive 1,000,000,000 fuel units and up to 512 MiB of linear memory per call. A submit that needs longer than 60 s must use background work and return `submission::pending`; `resume` performs one status request per call and the host owns the poll backoff.
+Media stores receive 1,000,000,000 fuel units and up to 512 MiB of linear memory per call. A submit that needs longer than the generate budget must use background work and return `submission::pending`; `resume` performs one status request per call and the host owns the poll backoff.
+
+### WIT 1.2.0 media packages
+
+`openflow:plugin@1.2.0` is a media-only package. Copy `crates/plugins/wit/v1_2/plugin.wit` verbatim, set `wit_version = "1.2.0"`, use `world = "media-provider-plugin"`, and declare `loopback = true` when the provider connects to a local service. Everything in the 1.1.0 contract stays available. The 1.2.0 world is:
+
+```wit
+world media-provider-plugin {
+  import host-core;
+  import host-http;
+  import host-media;
+  export guest-lifecycle;
+  export guest-media-provider;
+}
+```
+
+`guest-media-provider` adds a `deferred` case to `submission`:
+
+```wit
+variant submission {
+  pending(task-data),
+  deferred(option<f32>),
+  completed(list<artifact>),
+}
+```
+
+`deferred(seconds)` promises that the request was not submitted and that calling `generate` again with the same request is safe. The optional value suggests a wait in seconds; the host clamps it to 1 through 30 and defaults to 5. While a catalog declares a non-zero `readinessMs`, the host keeps retrying `generate` until the readiness budget expires. When the budget expires without a submission, the task ends as not submitted and can be started again; nothing was charged. A restart during that wait also ends the task as not submitted because the request, including reference bytes, lives only in host memory. Once `generate` returns `pending`, the host checkpoints the remote id and never calls `generate` again for that task, so a later timeout or cancel keeps the remote id and resumes from it.
+
+`host-media` adds:
+
+```wit
+enum audio-format {
+  mp3,
+}
+
+record audio-conversion {
+  format: audio-format,
+  sample-rate: option<u32>,
+  bitrate-kbps: option<u16>,
+}
+
+convert-audio: func(bytes: list<u8>, options: audio-conversion) -> result<list<u8>, failure>;
+```
+
+`convert-audio` is available only during `generate` and `resume`. The input must be 1 byte to 32 MiB of RIFF/WAVE audio, `sample-rate` must be 8,000 through 48,000 when present, and `bitrate-kbps` must be 64, 96, 128, or 192 when present. The host runs the user's configured FFmpeg with the `libmp3lame` encoder. A missing FFmpeg or encoder returns `plugins.capability_unavailable`, which a provider maps to `providers.audio_conversion_unavailable`; a guest never receives WAV bytes labelled as MP3.
+
+The catalog may add these fields in 1.2.0. A 1.1.0 or 1.0.0 catalog that contains any of them is rejected with `providers.invalid_config`.
+
+| Field | Where | Meaning |
+| --- | --- | --- |
+| `scheme` | `auth` | Auth scheme prefixed to the injected secret, such as `Bearer` |
+| `originFromSetting` | `auth` | Catalog rule field whose saved value supplies the auth origin; replaces `origin` |
+| `generateMs` | `timeouts` | Generate call budget, default 60 s, capped at 20 minutes |
+| `readinessMs` | `timeouts` | Total readiness retry budget, default 0, capped at 60 minutes |
+
+The 1.2.0 media contract is additive. A component built for 1.2.0 loads only under a 1.2.0 manifest, and 1.0.0 and 1.1.0 packages keep their existing behavior.
 
 ### Lifecycle
 
@@ -523,11 +585,11 @@ In 1.1.0 packages `bind` is pure: it may read `host-core.get-config` but `set-co
 
 ### Host HTTP
 
-`host-http.send(request)` sends one request to an origin listed in `permissions.network_origins`. `method` is one of `get`, `post`, `put`, `patch`, and `delete`. `body` is `empty`, `bytes`, `multipart`, or, in 1.1.0 packages, `media(media-handle)`; multipart bodies are not available in this release and return `plugins.capability_unavailable`. `host-http.send-staged(request)` is available in 1.1.0 packages and buffers the response into a staging file instead of returning its body.
+`host-http.send(request)` sends one request to an origin listed in `permissions.network_origins`, or to a confirmed loopback origin under the rules in [Bound auth](#bound-auth). `method` is one of `get`, `post`, `put`, `patch`, and `delete`. `body` is `empty`, `bytes`, `multipart`, or, in 1.1.0 and 1.2.0 packages, `media(media-handle)`; multipart bodies are not available in this release and return `plugins.capability_unavailable`. `host-http.send-staged(request)` is available in 1.1.0 and 1.2.0 packages and buffers the response into a staging file instead of returning its body.
 
-`use-bound-auth` is available only to 1.1.0 media providers that declare `auth` in the catalog. The host injects the keyring secret into the declared header on requests whose https origin and path match the declaration. Interactive, browser and 1.0.0 media calls that set `use-bound-auth = true` fail with `plugins.capability_unavailable`, so pass `false` there.
+`use-bound-auth` is available only to 1.1.0 and 1.2.0 media providers that declare `auth` in the catalog. The host injects the keyring secret into the declared header on requests whose origin and path match the declaration. Interactive, browser and 1.0.0 media calls that set `use-bound-auth = true` fail with `plugins.capability_unavailable`, so pass `false` there.
 
-Every request is checked against the live grants for the current call. A URL whose canonical origin is not approved returns `plugins.permission_denied`. HTTP calls are rejected during `activate` and during 1.1.0 provider `bind`. The host applies its own timeout, request and response size caps, redirect policy, and header policy. Redirects are never followed; a 3xx response is returned to the guest. For 1.1.0 provider calls the request body may be up to 128 MiB and the response up to 64 MiB (128 MiB for `send-staged`, which stages at most 100 MiB). Outside provider calls the request and response caps are 2 MiB each.
+Every request is checked against the live grants for the current call. A URL whose canonical origin is not approved returns `plugins.permission_denied`. HTTP calls are rejected during `activate` and during media provider `bind`. The host applies its own timeout, request and response size caps, redirect policy, and header policy. Redirects are never followed; a 3xx response is returned to the guest. For media provider calls the request body may be up to 128 MiB and the response up to 64 MiB (128 MiB for `send-staged`, which stages at most 100 MiB). Outside provider calls the request and response caps are 2 MiB each.
 
 ### Host Configuration
 
@@ -562,7 +624,7 @@ A required field without a default has no value to build the initial configurati
 | `name` | string | yes | 1–128 Unicode characters, no control characters | `plugins.invalid_package` |
 | `version` | string | yes | SemVer 2.0.0. An upgrade requires strictly greater precedence | `plugins.invalid_package` or `plugins.not_newer` |
 | `world` | string | yes | Exactly `interactive-plugin`, `media-provider-plugin`, or `browser-plugin` | `plugins.invalid_package` |
-| `wit_version` | string | yes | SemVer `1.0.0` for every world, or `1.1.0` for `media-provider-plugin` only | `plugins.incompatible_version` |
+| `wit_version` | string | yes | SemVer `1.0.0` for every world, or `1.1.0` or `1.2.0` for `media-provider-plugin` only | `plugins.incompatible_version` |
 | `permissions` | table | no | See below | `plugins.invalid_package` |
 | `contributions` | table | no | See below | `plugins.invalid_package` |
 | `config` | table | no | Only the `fields` key is accepted | `plugins.invalid_package` |
@@ -584,8 +646,11 @@ All permissions default to empty or `false`. A plugin runs with the intersection
 | `browser_signin_origins` | array of strings | empty | Signed-in sessions for `browser-plugin` only |
 | `browser_attach` | boolean | `false` | Attaching project files for `browser-plugin` only |
 | `browser_capture` | boolean | `false` | Capturing downloads for `browser-plugin` only |
+| `loopback` | boolean | `false` | `host-http` requests to a confirmed `http://127.0.0.1:<port>` origin for `media-provider-plugin` 1.2.0 only |
 
 Each origin entry is a complete origin URL, not a pattern. It must use `https`, contain no user name or password, no path other than `/`, no query, no fragment, and no port other than the default. The host must be a DNS name containing a dot; `localhost`, names ending in `.local`, IP addresses, and names with a leading or trailing dot are rejected. Entries are canonicalized to `https://host`. Duplicate entries collapse. Wildcards and subdomain matching do not exist: `https://api.example.com` does not allow `https://cdn.example.com` or `https://api.example.com:8443`.
+
+`loopback` is a capability flag, not an origin list. It is accepted only for `media-provider-plugin` 1.2.0 packages. Approving it allows the provider to connect to one `http://127.0.0.1:<port>` origin that the user confirms per provider in its settings; the origin is never taken from the guest or from `network_origins`. A package that declares `loopback` with any other world or version is rejected with `plugins.incompatible_version`.
 
 The browser permissions are declared and displayed but cannot be exercised in this release because `browser-plugin` does not activate.
 
@@ -720,7 +785,7 @@ All stable plugin codes start with `plugins.`. They are the only plugin error co
 | Code | When it happens |
 | --- | --- |
 | `plugins.invalid_package` | The archive, manifest, configuration JSON, or localization file violates a structural rule. Also returned for a manifest field with the wrong type or an unknown key, and for a config write with an undeclared key or wrong value type |
-| `plugins.incompatible_version` | `wit_version` is not `1.0.0`, or not `1.1.0` for a media provider, or the component's imports and exports do not match the declared world or version. Unknown imports, missing exports, missing 1.1.0 `host-media`, and mismatched signatures all fail ABI validation with this code |
+| `plugins.incompatible_version` | `wit_version` is not `1.0.0`, or not `1.1.0` or `1.2.0` for a media provider, or the component's imports and exports do not match the declared world or version. Unknown imports, missing exports, missing `host-media`, and mismatched signatures all fail ABI validation with this code |
 | `plugins.not_newer` | An install would replace an existing plugin id with a version whose precedence is not strictly greater, or with the same version and different package bytes |
 | `plugins.permission_denied` | A host call is outside the manifest declaration, the approved grants, or the current call purpose. Also returned for an undeclared provider id, a node action without the approved `node_read` grant, and a status label that is not an exact key in `en.json` |
 | `plugins.capability_unavailable` | The capability does not exist for this plugin: a settings page that was not declared, provider calls on a non-provider world, a browser world load, multipart HTTP, a bound-auth HTTP request, or an absent host facility |
@@ -735,7 +800,7 @@ All stable plugin codes start with `plugins.`. They are the only plugin error co
 
 A guest returns a failure from any export as `failure { code, detail-key }`. `code` may be the full stable string (`plugins.permission_denied`) or only the suffix (`permission_denied`); an unrecognized value becomes `plugins.trap`. `detail-key` is forwarded to the host only when the key exists in `en.json`; otherwise it is dropped. Returning a failure does not fault the plugin, even when the code maps to `plugins.trap`; only an actual Wasm trap counts as a fault.
 
-For 1.1.0 media calls, the eleven `providers.*` domain codes listed in [Failure codes and timeouts](#failure-codes-and-timeouts) are preserved instead of being folded into `plugins.trap`. Return `providers.task_failed` for a terminal remote task failure and the remaining domain codes for the corresponding transport, auth or request failures. `plugins.permission_denied`, `plugins.cancelled`, `plugins.timeout` and `plugins.stale_handle` keep their host meaning in every world.
+For 1.1.0 and 1.2.0 media calls, the twelve `providers.*` domain codes listed in [Failure codes and timeouts](#failure-codes-and-timeouts) are preserved instead of being folded into `plugins.trap`. Return `providers.task_failed` for a terminal remote task failure and the remaining domain codes for the corresponding transport, auth or request failures. `plugins.permission_denied`, `plugins.cancelled`, `plugins.timeout` and `plugins.stale_handle` keep their host meaning in every world.
 
 ## Packaging
 
@@ -860,7 +925,7 @@ During development, either bump the patch version for each package or uninstall 
 | `plugins.invalid_package` | A node action `label_key` is missing from `en.json` | Add the exact key to `i18n/en.json` |
 | `plugins.invalid_package` | A manifest key is misspelled or unknown, for example `wit-version` or `nodeActions` | Use the exact snake_case keys in this guide |
 | `plugins.invalid_package` | `world` is `interactive` instead of `interactive-plugin` | Use one of the three exact world names |
-| `plugins.incompatible_version` | `wit_version` is not `1.0.0`, or `1.1.0` on a media provider | Set `wit_version` to the contract the component was built against |
+| `plugins.incompatible_version` | `wit_version` is not `1.0.0`, or `1.1.0` or `1.2.0` on a media provider | Set `wit_version` to the contract the component was built against |
 | `plugins.invalid_package` | A `media-provider-plugin` declares a settings page, node actions, or no media providers | Remove settings and actions; declare at least one `[[contributions.media_providers]]` |
 | `plugins.invalid_package` | An `interactive-plugin` or `browser-plugin` declares media providers | Move the provider to a `media-provider-plugin` package |
 | `plugins.invalid_package` | The plugin id has one segment, uppercase letters, or a trailing hyphen | Use at least two lowercase dotted segments such as `com.example.my-plugin` |
@@ -885,13 +950,15 @@ During development, either bump the patch version for each package or uninstall 
 | `plugins.resource_limit` | One call used more than 10,000,000 fuel or the plugin grew past 64 MiB | Shorten the work and allocate less |
 | `plugins.timeout` | A call ran longer than 10 seconds or activation longer than 5 seconds | Split work into calls and remove blocking loops |
 | `plugins.capability_unavailable` | `render-settings` ran without `settings_page = true`, or provider calls ran on a non-provider world | Declare the contribution or stop calling the export |
+| `providers.invalid_config` after configuring a loopback provider | The saved address is not `http://127.0.0.1:<port>`, the `loopback` permission was not approved, or the confirmed origin differs from `baseUrl` | Use an explicit 127.0.0.1 address and port, reinstall to approve `loopback`, and confirm the origin again after changing the address |
+| `providers.audio_conversion_unavailable` | `convert-audio` ran without a usable FFmpeg, the installed FFmpeg lacks `libmp3lame`, or the conversion failed | Install FFmpeg with `libmp3lame`, set its path in settings, and fall back to WAV when conversion is unavailable |
 
 ## Resource Budgets
 
 | Budget | Value |
 | --- | --- |
 | General call timeout | 10 seconds |
-| Provider `bind` / `generate` / `resume` / `cancel` / `price` / `balance` | 15 / 60 / 60 / 30 / 8 / 20 seconds |
+| Provider `bind` / `generate` / `resume` / `cancel` / `price` / `balance` | 15 / 60 / 60 / 30 / 8 / 20 seconds; a 1.2.0 catalog may raise `generate` to 20 minutes and the task budget to 2 hours |
 | Activation timeout | 5 seconds |
 | Deactivation timeout | 500 milliseconds |
 | Fuel per call (interactive and browser) | 10,000,000 units |
@@ -900,10 +967,10 @@ During development, either bump the patch version for each package or uninstall 
 | Total linear memory per store (media provider) | 512 MiB |
 | Wasm stack | 1 MiB |
 | Queued calls per generation | 32 |
-| In-flight calls per application | 8 |
+| In-flight calls per application | 8 normal calls plus 2 long media generate calls |
 | Live plugin stores | 16 |
 | Faults before the generation latches | 3 within 10 minutes |
-| HTTP request and response | 2 MiB each outside provider calls; 128 MiB request and 64 MiB response during 1.1.0 provider calls, 128 MiB response for `send-staged` |
+| HTTP request and response | 2 MiB each outside provider calls; 128 MiB request and 64 MiB response during media provider calls, 128 MiB response for `send-staged` |
 | Reference lease | 100 MiB per lease, 512 MiB per plugin generation, 30 minute lifetime |
 | Host media read | 4 MiB per call |
 | Staged file | 100 MiB per file, 8 files and 256 MiB per call |

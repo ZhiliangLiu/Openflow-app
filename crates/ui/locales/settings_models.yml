@@ -424,5 +424,5 @@ models.media.clear_credential_done:
   en: 'Stored key cleared'
   zh-CN: '已清除保存的密钥'
 models.media.audio_wav_only:
-  en: 'Audio results are WAV only. Openflow does not convert audio formats.'
-  zh-CN: '音频结果仅支持 WAV，Openflow 不会转换音频格式。'
+  en: 'Audio results can be WAV or MP3. MP3 output needs FFmpeg with the libmp3lame encoder.'
+  zh-CN: '音频结果支持 WAV 或 MP3。MP3 输出需要带 libmp3lame 编码器的 FFmpeg。'

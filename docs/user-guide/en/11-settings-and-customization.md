@@ -104,7 +104,7 @@ Use `Preferences` for language, appearance, notifications and asset folders. The
 
 ## Connectors and Plugins
 
-**Settings > Connectors** configures MCP servers, `.mcpb` bundles, A2A teams, Browser/CDP, Web search, and Web fetch. **Settings > Plugins** lists installed plugins, enable switches, overflow menus and **Configure…** for plugins with a settings page; the plugin page opens in place with an **All plugins** back action. FFmpeg and local models remain **Not available yet**. See [Chapter 10: Models, Connectors, and Plugins](10-models-connectors-and-plugins.md) for installation and removal details.
+**Settings > Connectors** configures MCP servers, `.mcpb` bundles, A2A teams, Browser/CDP, Web search, and Web fetch. **Settings > Plugins** lists installed plugins, enable switches, overflow menus and **Configure…** for plugins with a settings page; the plugin page opens in place with an **All plugins** back action. The **FFmpeg** row shows **Not available yet** as a dedicated configuration page while Openflow uses FFmpeg and FFprobe from your system PATH for media processing. Local models remain **Not available yet**. See [Chapter 10: Models, Connectors, and Plugins](10-models-connectors-and-plugins.md) for installation and removal details.
 
 ---
 

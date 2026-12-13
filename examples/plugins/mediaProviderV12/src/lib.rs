@@ -39,7 +39,7 @@ const DESCRIPTOR_JSON: &str = r#"{
   "readme": "Offline fixture provider for the Openflow 1.2 media ABI.",
   "supportsPrice": true,
   "supportsBalance": false,
-  "timeouts": {"submitMs": 30000, "generateMs": 60000, "readinessMs": 0, "taskMs": 900000, "downloadMs": 120000},
+  "timeouts": {"submitMs": 30000, "generateMs": 60000, "readinessMs": 1800000, "taskMs": 900000, "downloadMs": 120000},
   "auth": {
     "header": "Authorization",
     "scheme": "Bearer",

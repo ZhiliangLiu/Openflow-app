@@ -155,7 +155,7 @@ Press `Cmd+P` (macOS) or `Ctrl+P` (Windows/Linux) to launch the palette pre-scop
 
 - **Symptoms**: `The provider rejected the key. Update it in provider settings.`, `The search service rejected the key.`, or `The local credentials file is unavailable or cannot be read.`
 - **Resolution**:
-  1. Open **Settings > Text models**, **Settings > Media models**, or **Settings > Connectors** and re-enter the API key. Remember that leaving the **API key** field blank keeps the previously stored value.
+  1. Open **Settings > Text models**, **Settings > Media models**, or **Settings > Connectors** and re-enter the API key. Remember that leaving the **API key** field blank keeps the previously stored value. For a plugin provider that declares an authentication scheme, enter the raw key without a `Bearer ` prefix; Openflow adds the scheme and strips a stored prefix once.
   2. Check that the local credentials file exists and that your user account can read and write it: macOS `~/Library/Application Support/Openflow/credentials.json`, Windows `%LOCALAPPDATA%\Openflow\data\credentials.json`, Linux `${XDG_DATA_HOME:-~/.local/share}/openflow/data/credentials.json`. Fix the file owner or permissions if needed; only your user should be able to read it.
   3. If the file was edited by hand or truncated and is corrupt, move it aside as a backup and save the key again; Openflow does not overwrite a file it cannot parse. If the disk is full, free space and retry.
   4. After upgrading from an older build, keys from the OS keychain migrate automatically the first time they are read. If a key is still missing, enter it again.
@@ -168,6 +168,23 @@ Press `Cmd+P` (macOS) or `Ctrl+P` (Windows/Linux) to launch the palette pre-scop
   2. Return to **Settings > Media models**. The provider returns to **Ready** or **Needs configuration** after the plugin is active and the settings reload.
   3. If the plugin was uninstalled, its contribution is gone; install the package again before the provider can run. Configured values stay in settings until you save the provider again.
   4. A generation that may already have been submitted before the plugin was disabled stays **result unknown**. Openflow does not resubmit it; check the provider console before starting a new run.
+
+### Local Provider Connection Refused or Not Confirmed
+
+- **Symptoms**: A plugin media provider that connects to a service on this computer reports `The client address must be http://127.0.0.1 with an explicit port.`, `This provider connects to http://127.0.0.1:{port}. Confirm that you trust this address before saving.`, or its generation fails to connect.
+- **Resolution**:
+  1. Use an address in the form `http://127.0.0.1:<port>` with the exact port your service listens on. `localhost`, `::1`, other IP addresses and host names are rejected.
+  2. If the provider asks for confirmation, review the address, turn on **Allow connection to this address**, and save again. Confirming again is required whenever the address or port changes.
+  3. Check that the service is running and that the port is not used by another program. Openflow only permits the exact address you confirmed.
+  4. If you close Openflow while the provider was waiting for the service to become ready, nothing was submitted. Start the task again once the service is running.
+
+### MP3 Output Unavailable
+
+- **Symptoms**: An audio task fails with `MP3 output needs FFmpeg with the libmp3lame encoder. Set the FFmpeg path in settings, or choose WAV.`
+- **Resolution**:
+  1. Install an FFmpeg build that includes the `libmp3lame` encoder and make it available to Openflow with FFprobe, or configure its path in the application settings.
+  2. Choose WAV output for that model if your FFmpeg cannot encode MP3.
+  3. Openflow never saves WAV data with an MP3 name; the task fails instead of returning a file in the wrong format.
 
 ### Broken Media Links and Relinking
 
