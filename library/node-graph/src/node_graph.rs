@@ -8,5 +8,6 @@ mod minimap;
 mod render;
 mod spatial;
 mod viewport;
+mod wgpu_canvas;
 
 pub use contracts::*;

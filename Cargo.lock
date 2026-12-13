@@ -6976,9 +6976,13 @@ dependencies = [
 name = "node-graph"
 version = "0.1.0"
 dependencies = [
+ "bytemuck",
  "gpui-kit",
+ "image",
+ "pollster 0.4.0",
  "theme",
  "tracing",
+ "wgpu",
 ]
 
 [[package]]

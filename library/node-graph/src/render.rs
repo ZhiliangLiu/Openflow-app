@@ -1,8 +1,5 @@
-use std::collections::BTreeMap;
-
 use gpui_kit::BorderStyle;
 use gpui_kit::Bounds;
-use gpui_kit::ContentMask;
 use gpui_kit::Corners;
 use gpui_kit::FillOptions;
 use gpui_kit::FillRule;
@@ -37,7 +34,7 @@ use crate::viewport::screen_to_world;
 use crate::viewport::world_to_screen;
 
 type PixelPoint = gpui_kit::Point<Pixels>;
-pub(crate) type FrameBatches = BTreeMap<Hsla, Vec<Bounds<Pixels>>>;
+pub(crate) type FrameBatches = Vec<(Hsla, Vec<Bounds<Pixels>>)>;
 
 pub(crate) const OVERSCAN_PX: f32 = 200.0;
 pub(crate) const MIN_GRID_SPACING_PX: f32 = 12.0;
@@ -101,8 +98,11 @@ pub(crate) fn paint_background(
     if !grid_size.is_finite() || grid_size <= 0.0 {
         return true;
     }
-    let spacing = grid_spacing(grid_size, viewport.zoom);
     let view = Size::new(f32::from(bounds.size.width), f32::from(bounds.size.height));
+    if view.width <= 0.0 || view.height <= 0.0 || viewport.zoom <= 0.0 {
+        return true;
+    }
+    let spacing = grid_spacing(grid_size, viewport.zoom);
     let diameter = f32::from(theme.style.canvas.grid_dot);
     let radius = diameter / 2.0;
     let centers: Vec<PixelPoint> = grid_dots(view, viewport, spacing)
@@ -118,7 +118,7 @@ pub(crate) fn paint_background(
     if centers.is_empty() {
         return true;
     }
-    let mut builder = PathBuilder::fill();
+    let mut builder = batch_fill();
     let outline = dot_outline(radius);
     for center in &centers {
         add_dot(&mut builder, *center, &outline);
@@ -242,7 +242,7 @@ fn append_edge(
     true
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub(crate) enum PortEmphasis {
     #[default]
     Idle,
@@ -285,7 +285,7 @@ pub(crate) fn port_drag_style(emphasis: PortEmphasis) -> (f32, f32, f32) {
     }
 }
 
-fn port_color(port: &PortPaint, theme: &AppTheme) -> Hsla {
+pub(crate) fn port_color(port: &PortPaint, theme: &AppTheme) -> Hsla {
     match port.emphasis {
         PortEmphasis::Idle => theme.colors.canvas.port,
         PortEmphasis::Focused => theme.colors.canvas.edge_active,
@@ -411,60 +411,11 @@ pub(crate) struct NodeFrameStyle {
     pub(crate) category: Option<Category>,
 }
 
-pub(crate) fn paint_node_frame(
-    bounds: Bounds<Pixels>,
-    zoom: f32,
-    style: NodeFrameStyle,
-    theme: &AppTheme,
-    window: &mut Window,
-) {
-    let radius = px(f32::from(theme.style.radius.md) * zoom);
-    let corners = Corners::all(radius);
-    let shadows = theme.shadow(Elevation::Node);
-    window.paint_drop_shadows(bounds, corners, &shadows);
-    window.paint_quad(fill(bounds, theme.colors.surface.node).corner_radii(corners));
-    window.paint_inset_shadows(bounds, corners, &shadows);
-    if let Some(category) = style.category {
-        let strip = Bounds::new(
-            bounds.origin,
-            PixelSize::new(bounds.size.width, px(NODE_STRIP_HEIGHT_PX)),
-        );
-        window.with_content_mask(Some(ContentMask { bounds: strip }), |window| {
-            window.paint_quad(fill(bounds, theme.category(category)).corner_radii(corners));
-        });
-    }
-    if style.selected {
-        let outline = px(SELECTION_OUTLINE_PX);
-        let blur = px(f32::from(theme.style.elevation.node_blur).max(SELECTION_OUTLINE_PX * 2.0));
-        let halo = gpui_kit::BoxShadow::new(px(0.0), px(0.0), theme.accent_glow())
-            .blur_radius(blur)
-            .spread_radius(outline);
-        window.paint_drop_shadows(bounds, corners, &[halo]);
-        window.paint_quad(
-            fill(bounds, transparent_black())
-                .corner_radii(corners)
-                .border_widths(outline)
-                .border_color(theme.colors.accent.default),
-        );
-        return;
-    }
-    let border_color = if style.hovered {
-        theme.border_strong()
-    } else {
-        theme.colors.border.default
-    };
-    window.paint_quad(
-        fill(bounds, transparent_black())
-            .corner_radii(corners)
-            .border_widths(theme.style.border.width)
-            .border_color(border_color),
-    );
-}
-
 pub(crate) fn paint_block(
     bounds: Bounds<Pixels>,
     color: Hsla,
     selected: bool,
+    hovered: bool,
     zoom: f32,
     theme: &AppTheme,
     window: &mut Window,
@@ -479,6 +430,13 @@ pub(crate) fn paint_block(
                 .border_widths(px(SELECTION_OUTLINE_PX))
                 .border_color(theme.colors.accent.default),
         );
+    } else if hovered {
+        window.paint_quad(
+            fill(bounds, transparent_black())
+                .corner_radii(corners)
+                .border_widths(theme.style.border.width)
+                .border_color(theme.border_strong()),
+        );
     }
 }
 
@@ -487,9 +445,158 @@ pub(crate) fn group_frames_by_color(
 ) -> FrameBatches {
     let mut batches = FrameBatches::new();
     for (color, frame) in frames {
-        batches.entry(color).or_default().push(frame);
+        match batches.iter_mut().find(|(existing, _)| *existing == color) {
+            Some((_, rects)) => rects.push(frame),
+            None => batches.push((color, vec![frame])),
+        }
     }
     batches
+}
+
+pub(crate) const FAR_ZOOM_SHADOW_THRESHOLD: f32 = 0.45;
+pub(crate) const FAR_ZOOM_PORT_THRESHOLD: f32 = 0.40;
+pub(crate) const FAST_EDGE_COUNT_THRESHOLD: usize = 250;
+
+pub(crate) fn paint_edge_batch_fast<'a>(
+    geometries: impl IntoIterator<Item = &'a EdgeGeometry>,
+    viewport: Viewport,
+    origin: PixelPoint,
+    width: Pixels,
+    color: Hsla,
+    window: &mut Window,
+) {
+    let thickness = f32::from(width).max(1.0);
+    let half = thickness * 0.5;
+    let mut rects = Vec::new();
+    for geometry in geometries {
+        let (Some(start), Some(end)) = (geometry.samples.first(), geometry.samples.last()) else {
+            continue;
+        };
+        let p0 = screen_point(*start, viewport, origin);
+        let p1 = screen_point(*end, viewport, origin);
+        let mid_x = (f32::from(p0.x) + f32::from(p1.x)) * 0.5;
+        let x0 = f32::from(p0.x);
+        let y0 = f32::from(p0.y);
+        let x1 = f32::from(p1.x);
+        let y1 = f32::from(p1.y);
+        let h1_left = x0.min(mid_x);
+        let h1_width = (x0 - mid_x).abs().max(thickness);
+        rects.push(Bounds::new(
+            point(px(h1_left), px(y0 - half)),
+            PixelSize::new(px(h1_width), px(thickness)),
+        ));
+        let v_top = y0.min(y1);
+        let v_height = (y0 - y1).abs().max(thickness);
+        rects.push(Bounds::new(
+            point(px(mid_x - half), px(v_top)),
+            PixelSize::new(px(thickness), px(v_height)),
+        ));
+        let h2_left = mid_x.min(x1);
+        let h2_width = (mid_x - x1).abs().max(thickness);
+        rects.push(Bounds::new(
+            point(px(h2_left), px(y1 - half)),
+            PixelSize::new(px(h2_width), px(thickness)),
+        ));
+    }
+    if rects.is_empty() {
+        return;
+    }
+    let mut builder = batch_fill();
+    for rect in &rects {
+        builder.move_to(rect.origin);
+        builder.line_to(rect.top_right());
+        builder.line_to(rect.bottom_right());
+        builder.line_to(rect.bottom_left());
+        builder.close();
+    }
+    if let Ok(path) = builder.build() {
+        window.paint_path(path, color);
+        return;
+    }
+    for rect in rects {
+        window.paint_quad(fill(rect, color));
+    }
+}
+
+fn batch_fill() -> PathBuilder {
+    PathBuilder::fill().with_style(PathStyle::Fill(FillOptions {
+        fill_rule: FillRule::NonZero,
+    }))
+}
+
+pub(crate) fn paint_node_frames_batched(
+    frames: &[(Bounds<Pixels>, NodeFrameStyle)],
+    zoom: f32,
+    theme: &AppTheme,
+    window: &mut Window,
+) {
+    if frames.is_empty() {
+        return;
+    }
+    let radius = px(f32::from(theme.style.radius.md) * zoom);
+    let corners = Corners::all(radius);
+    if zoom >= FAR_ZOOM_SHADOW_THRESHOLD {
+        let shadows = theme.shadow(Elevation::Node);
+        for (bounds, _) in frames {
+            window.paint_drop_shadows(*bounds, corners, &shadows);
+        }
+        let outline = px(SELECTION_OUTLINE_PX);
+        let blur = px(f32::from(theme.style.elevation.node_blur).max(SELECTION_OUTLINE_PX * 2.0));
+        let halo = gpui_kit::BoxShadow::new(px(0.0), px(0.0), theme.accent_glow())
+            .blur_radius(blur)
+            .spread_radius(outline);
+        for (bounds, style) in frames {
+            if style.selected {
+                window.paint_drop_shadows(*bounds, corners, std::slice::from_ref(&halo));
+            }
+        }
+    }
+    let surface_color = theme.colors.surface.node;
+    for (bounds, _) in frames {
+        window.paint_quad(fill(*bounds, surface_color).corner_radii(corners));
+    }
+    for (bounds, style) in frames {
+        if let Some(category) = style.category {
+            let strip = Bounds::new(
+                bounds.origin,
+                PixelSize::new(bounds.size.width, px(NODE_STRIP_HEIGHT_PX)),
+            );
+            let top_corners = Corners {
+                top_left: radius,
+                top_right: radius,
+                bottom_right: px(0.0),
+                bottom_left: px(0.0),
+            };
+            window.paint_quad(fill(strip, theme.category(category)).corner_radii(top_corners));
+        }
+    }
+    let default_border = theme.colors.border.default;
+    let hover_border = theme.border_strong();
+    let selected_border = theme.colors.accent.default;
+    let default_width = theme.style.border.width;
+    let selected_width = px(SELECTION_OUTLINE_PX);
+    for (bounds, style) in frames {
+        if style.selected {
+            window.paint_quad(
+                fill(*bounds, transparent_black())
+                    .corner_radii(corners)
+                    .border_widths(selected_width)
+                    .border_color(selected_border),
+            );
+        } else {
+            let border_color = if style.hovered {
+                hover_border
+            } else {
+                default_border
+            };
+            window.paint_quad(
+                fill(*bounds, transparent_black())
+                    .corner_radii(corners)
+                    .border_widths(default_width)
+                    .border_color(border_color),
+            );
+        }
+    }
 }
 
 pub(crate) fn paint_node_batches(
@@ -500,7 +607,7 @@ pub(crate) fn paint_node_batches(
     window: &mut Window,
 ) -> bool {
     let mut all_paths_built = true;
-    for (&color, bounds) in frames {
+    for (color, bounds) in frames {
         let mut builder = batch_fill();
         for frame in bounds {
             builder.move_to(frame.origin);
@@ -510,25 +617,19 @@ pub(crate) fn paint_node_batches(
             builder.close();
         }
         match builder.build() {
-            Ok(path) => window.paint_path(path, color),
+            Ok(path) => window.paint_path(path, *color),
             Err(_) => {
                 all_paths_built = false;
                 for frame in bounds {
-                    window.paint_quad(fill(*frame, color));
+                    window.paint_quad(fill(*frame, *color));
                 }
             }
         }
     }
-    if !ports.is_empty() {
+    if !ports.is_empty() && zoom >= FAR_ZOOM_PORT_THRESHOLD {
         paint_ports(ports, zoom, theme, window);
     }
     all_paths_built
-}
-
-fn batch_fill() -> PathBuilder {
-    PathBuilder::fill().with_style(PathStyle::Fill(FillOptions {
-        fill_rule: FillRule::NonZero,
-    }))
 }
 
 pub(crate) fn paint_connection_preview(
@@ -680,7 +781,7 @@ mod tests {
 
         assert_eq!(
             batches,
-            FrameBatches::from([(muted, vec![first, third]), (success, vec![second])])
+            vec![(muted, vec![first, third]), (success, vec![second])]
         );
     }
 
