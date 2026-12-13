@@ -1338,6 +1338,14 @@ impl WorkspaceShell {
                 cx.notify();
                 Ok(true)
             }
+            SnapshotFixture::AssistantHistory => {
+                self.right_tab = WorkspaceRightTab::Assistant;
+                self.layout.right_collapsed = false;
+                self.agent
+                    .update(cx, |agent, cx| agent.snapshot_show_history(cx));
+                cx.notify();
+                Ok(true)
+            }
             SnapshotFixture::TemplatesPreview => {
                 let id = self
                     .left
@@ -1532,6 +1540,7 @@ impl WorkspaceShell {
     pub fn snapshot_fixture_ready(&self, fixture: SnapshotFixture, cx: &App) -> bool {
         match fixture {
             SnapshotFixture::AssistantPanel => self.agent.read(cx).snapshot_conversation_ready(cx),
+            SnapshotFixture::AssistantHistory => self.agent.read(cx).snapshot_history_ready(),
             SnapshotFixture::TemplatesPreview => self.template_preview.read(cx).snapshot_ready(),
             SnapshotFixture::CreativeStudioRoughCut
             | SnapshotFixture::CreativeStudioLightbox

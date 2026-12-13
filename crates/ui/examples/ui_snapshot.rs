@@ -400,6 +400,7 @@ enum FixtureState {
     SemanticCanvas,
     SemanticGeneration,
     AssistantPanel,
+    AssistantHistory,
     TemplatesPreview,
     CreativeStudioRoughCut,
     CreativeStudioLightbox,
@@ -441,6 +442,7 @@ fn is_semantic_fixture(fixture: FixtureState) -> bool {
 fn workspace_fixture(fixture: FixtureState) -> Option<SnapshotFixture> {
     match fixture {
         FixtureState::AssistantPanel => Some(SnapshotFixture::AssistantPanel),
+        FixtureState::AssistantHistory => Some(SnapshotFixture::AssistantHistory),
         FixtureState::TemplatesPreview => Some(SnapshotFixture::TemplatesPreview),
         FixtureState::CreativeStudioRoughCut => Some(SnapshotFixture::CreativeStudioRoughCut),
         FixtureState::CreativeStudioLightbox => Some(SnapshotFixture::CreativeStudioLightbox),
@@ -681,6 +683,13 @@ const SEMANTIC_ROUTE_SPECS: &[RouteSpec] = &[
         slug: "assistant-panel",
         aliases: &[],
         fixture: FixtureState::AssistantPanel,
+        window_height: None,
+    },
+    RouteSpec {
+        route: Route::Workspace,
+        slug: "assistant-history",
+        aliases: &[],
+        fixture: FixtureState::AssistantHistory,
         window_height: None,
     },
     RouteSpec {
@@ -2048,6 +2057,7 @@ fn capture_route_inner(
                     | FixtureState::HomeActivity
                     | FixtureState::ReferenceDocument
                     | FixtureState::AssistantPanel
+                    | FixtureState::AssistantHistory
                     | FixtureState::TemplatesPreview
                     | FixtureState::CreativeStudioRoughCut
                     | FixtureState::CreativeStudioLightbox

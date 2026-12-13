@@ -92,6 +92,9 @@ error.app.last_canvas:
 error.app.last_session:
   en: 'Cannot delete the only session in this project.'
   zh-CN: '无法删除项目中唯一的会话。'
+error.app.session_running:
+  en: 'This conversation is still running. Wait for it to finish or stop it first.'
+  zh-CN: '此对话仍在运行。请等待其结束或先停止。'
 error.app.stale_cursor:
   en: 'Results changed. Please search again.'
   zh-CN: '列表已变化，请重新搜索。'
@@ -485,6 +488,9 @@ error.agent.run_not_found:
 error.agent.run_active:
   en: 'A reply is already running. Wait for it to finish or stop it first.'
   zh-CN: '已有一个回复正在运行。请等待其结束或先停止。'
+error.agent.fork_point_invalid:
+  en: 'This conversation has no reply to fork yet.'
+  zh-CN: '此对话还没有可从中分叉的回复。'
 error.agent.model_unavailable:
   en: 'The selected model is unavailable. Choose another model in settings.'
   zh-CN: '所选模型不可用。请在设置中选择其他模型。'

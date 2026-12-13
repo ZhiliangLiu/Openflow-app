@@ -4358,6 +4358,9 @@ fn all_concepts() -> [Concept; 47] {
         Concept::Focus,
         Concept::AutoArrange,
         Concept::SnapToGrid,
+        Concept::History,
+        Concept::Fork,
+        Concept::Back,
     ]
 }
 

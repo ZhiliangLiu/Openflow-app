@@ -16,7 +16,7 @@ agent.compact:
   zh-CN: '压缩上下文'
 agent.history:
   en: 'Conversation history'
-  zh-CN: '历史对话'
+  zh-CN: '会话历史'
 agent.automations:
   en: 'Automations'
   zh-CN: '自动化'
@@ -119,9 +119,69 @@ agent.mention.insert:
 agent.history.readonly:
   en: 'Readonly'
   zh-CN: '只读'
+agent.history.running:
+  en: 'Running'
+  zh-CN: '运行中'
+agent.history.current:
+  en: 'Current'
+  zh-CN: '当前'
+agent.history.untitled:
+  en: 'Untitled conversation'
+  zh-CN: '未命名对话'
+agent.history.search:
+  en: 'Search conversations'
+  zh-CN: '搜索对话'
+agent.history.back:
+  en: 'Back to chat'
+  zh-CN: '返回对话'
+agent.history.menu:
+  en: 'Conversation menu'
+  zh-CN: '对话菜单'
+agent.history.open:
+  en: 'Open'
+  zh-CN: '打开'
+agent.history.fork:
+  en: 'Fork'
+  zh-CN: '分叉'
+agent.history.delete:
+  en: 'Delete'
+  zh-CN: '删除'
 agent.history.delete_title:
   en: 'Delete conversation "%{name}"?'
   zh-CN: '删除对话“%{name}”？'
+agent.history.delete_body:
+  en: 'This permanently deletes the conversation and cannot be undone.'
+  zh-CN: '此操作将永久删除该对话，且无法撤销。'
+agent.history.messages:
+  en: 'Messages: %{count}'
+  zh-CN: '消息：%{count}'
+agent.history.empty:
+  en: 'No conversations yet'
+  zh-CN: '暂无对话'
+agent.history.empty_body:
+  en: 'Start a chat and it will appear here.'
+  zh-CN: '开始一次对话后，它会出现在这里。'
+agent.history.no_results:
+  en: 'No conversations match your search'
+  zh-CN: '没有匹配的对话'
+agent.history.clear_search:
+  en: 'Clear search'
+  zh-CN: '清除搜索'
+agent.history.loading:
+  en: 'Loading conversations…'
+  zh-CN: '正在加载对话…'
+agent.history.group.today:
+  en: 'Today'
+  zh-CN: '今天'
+agent.history.group.yesterday:
+  en: 'Yesterday'
+  zh-CN: '昨天'
+agent.history.group.last_seven_days:
+  en: 'Last 7 days'
+  zh-CN: '最近 7 天'
+agent.history.group.older:
+  en: 'Older'
+  zh-CN: '更早'
 agent.question.submit:
   en: 'Submit answer'
   zh-CN: '提交回答'

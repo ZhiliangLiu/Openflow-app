@@ -1,3 +1,998 @@
-pub struct HistorySheet;
+use std::ops::Range;
+use std::rc::Rc;
+
+use app::{AppError, AppHandle, SessionFile, SessionSummary};
+use chrono::{DateTime, Local};
+use gpui_kit::base::{Scrollbar, VirtualListScrollHandle, h_flex, v_flex, v_virtual_list};
+use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::component::menu::DropdownMenu;
+use gpui_kit::component::{
+    Disableable as _, Icon, Selectable as _, Sizable as _, Size as ControlSize,
+};
+use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::*;
+use rust_i18n::t;
+use theme::{AppTheme, TypographyRole};
+
+use crate::agent::panel::AgentPanel;
+use crate::design::dialog::{
+    AppDialog, AppDialogWindowExt, DialogActions, DialogSize, DialogVariant,
+};
+use crate::design::icons::{Concept, concept};
+use crate::design::{
+    AppMenu, AppMenuItem, EmptyState, EmptyStateVariant, InlineAlert, Row, SearchField,
+    StatusBadge, StatusBadgeVariant, StatusTone, action_button, icon_button, typography,
+};
+use crate::i18n::localize_error;
+use crate::state::{AppState, ErrorCenter};
 
 pub struct AutomationSheet;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HistoryGroup {
+    Today,
+    Yesterday,
+    LastSevenDays,
+    Older,
+}
+
+impl HistoryGroup {
+    fn label(self) -> SharedString {
+        match self {
+            Self::Today => t!("agent.history.group.today").into_owned().into(),
+            Self::Yesterday => t!("agent.history.group.yesterday").into_owned().into(),
+            Self::LastSevenDays => t!("agent.history.group.last_seven_days")
+                .into_owned()
+                .into(),
+            Self::Older => t!("agent.history.group.older").into_owned().into(),
+        }
+    }
+
+    fn key(self) -> &'static str {
+        match self {
+            Self::Today => "today",
+            Self::Yesterday => "yesterday",
+            Self::LastSevenDays => "last-seven-days",
+            Self::Older => "older",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum HistoryItem {
+    Group(HistoryGroup),
+    Session(usize),
+}
+
+pub struct HistoryView {
+    app_state: Entity<AppState>,
+    panel: WeakEntity<AgentPanel>,
+    search: Entity<InputState>,
+    focus: FocusHandle,
+    scroll: VirtualListScrollHandle,
+    sessions: Vec<SessionSummary>,
+    highlighted: Option<SessionFile>,
+    loading: bool,
+    error: Option<AppError>,
+    refresh_generation: u64,
+    refresh_task: Option<Task<()>>,
+    forking: bool,
+    fork_task: Option<Task<()>>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl HistoryView {
+    pub fn new(
+        app_state: Entity<AppState>,
+        panel: WeakEntity<AgentPanel>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let search = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(t!("agent.history.search").into_owned())
+        });
+        let subscription = cx.subscribe_in(&search, window, |this, _, event, _, cx| match event {
+            InputEvent::Change => {
+                this.highlighted = None;
+                cx.notify();
+            }
+            InputEvent::PressEnter { .. } => this.open_highlighted(cx),
+            _ => {}
+        });
+        Self {
+            app_state,
+            panel,
+            search,
+            focus: cx.focus_handle(),
+            scroll: VirtualListScrollHandle::new(),
+            sessions: Vec::new(),
+            highlighted: None,
+            loading: false,
+            error: None,
+            refresh_generation: 0,
+            refresh_task: None,
+            forking: false,
+            fork_task: None,
+            _subscriptions: vec![subscription],
+        }
+    }
+
+    pub(crate) fn focus_handle(&self) -> FocusHandle {
+        self.focus.clone()
+    }
+
+    pub(crate) fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.refresh_generation = self.refresh_generation.wrapping_add(1);
+        let generation = self.refresh_generation;
+        let handle = self.app_state.read(cx).handle().clone();
+        self.loading = true;
+        self.error = None;
+        cx.notify();
+        self.refresh_task = Some(cx.spawn(async move |this, cx| {
+            let result = handle.list_agent_sessions().await;
+            if let Err(error) = this.update(cx, |view, cx| {
+                if view.refresh_generation != generation {
+                    return;
+                }
+                view.loading = false;
+                match result {
+                    Ok(sessions) => {
+                        view.sessions = sessions;
+                        view.error = None;
+                    }
+                    Err(error) => {
+                        view.error = Some(error);
+                    }
+                }
+                view.clamp_highlight();
+                cx.notify();
+            }) {
+                logging::warn!(reason = ?error, "history view released before sessions loaded");
+            }
+        }));
+    }
+
+    pub(crate) fn reset(&mut self, cx: &mut Context<Self>) {
+        self.refresh_generation = self.refresh_generation.wrapping_add(1);
+        self.refresh_task = None;
+        self.forking = false;
+        self.fork_task = None;
+        self.sessions.clear();
+        self.highlighted = None;
+        self.loading = false;
+        self.error = None;
+        cx.notify();
+    }
+
+    pub(crate) fn snapshot_seed(&mut self, current: Option<SessionFile>, cx: &mut Context<Self>) {
+        let now = crate::snapshot::snapshot_now_millis() as i64;
+        let day = 86_400_000;
+        let summary = |file: Option<SessionFile>,
+                       name: &str,
+                       modified_ms: i64,
+                       message_count: usize,
+                       readonly: bool,
+                       running: bool| {
+            SessionSummary {
+                file: file.unwrap_or_default(),
+                session_id: app::SessionId::new(),
+                name: Some(name.to_owned()),
+                modified_ms,
+                message_count,
+                readonly,
+                parent_file: None,
+                running,
+                run_id: None,
+            }
+        };
+        self.refresh_generation = self.refresh_generation.wrapping_add(1);
+        self.refresh_task = None;
+        self.loading = false;
+        self.error = None;
+        self.highlighted = None;
+        self.sessions = vec![
+            summary(
+                current,
+                "雨夜推门的三个分镜",
+                now - 4 * 60_000,
+                6,
+                false,
+                false,
+            ),
+            summary(
+                None,
+                "青石板巷的追光方案",
+                now - day - 60 * 60_000,
+                12,
+                false,
+                true,
+            ),
+            summary(None, "客栈大厅调度", now - 3 * day, 9, true, false),
+            summary(None, "开场镜头备选", now - 10 * day, 3, false, false),
+        ];
+        cx.notify();
+    }
+
+    pub(crate) fn set_search(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let search = self.search.clone();
+        search.update(cx, |input, cx| input.set_value(text, window, cx));
+        self.highlighted = None;
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn sessions(&self) -> &[SessionSummary] {
+        &self.sessions
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_loaded(&self) -> bool {
+        !self.loading && self.error.is_none()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn group_count(&self, cx: &App) -> usize {
+        self.layout(cx)
+            .iter()
+            .filter(|item| matches!(item, HistoryItem::Group(_)))
+            .count()
+    }
+
+    pub(crate) fn visible_sessions(&self, cx: &App) -> Vec<usize> {
+        filtered_sessions(&self.sessions, self.search.read(cx).value().as_str())
+    }
+
+    fn clamp_highlight(&mut self) {
+        if self
+            .highlighted
+            .as_ref()
+            .is_some_and(|file| !self.sessions.iter().any(|summary| &summary.file == file))
+        {
+            self.highlighted = None;
+        }
+    }
+
+    fn layout(&self, cx: &App) -> Vec<HistoryItem> {
+        layout_items(&self.sessions, &self.visible_sessions(cx))
+    }
+
+    fn move_highlight(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let visible = self.visible_sessions(cx);
+        if visible.is_empty() {
+            self.highlighted = None;
+            cx.notify();
+            return;
+        }
+        let current = self.highlighted.as_ref().and_then(|file| {
+            visible
+                .iter()
+                .position(|index| &self.sessions[*index].file == file)
+        });
+        let next = match current {
+            Some(position) => (position as isize + delta)
+                .clamp(0, visible.len().saturating_sub(1) as isize)
+                as usize,
+            None if delta < 0 => visible.len() - 1,
+            None => 0,
+        };
+        let session = visible.get(next).copied();
+        self.highlighted =
+            session.and_then(|index| self.sessions.get(index).map(|summary| summary.file.clone()));
+        if let Some(index) = session
+            && let Some(item) = self
+                .layout(cx)
+                .iter()
+                .position(|item| matches!(item, HistoryItem::Session(row) if *row == index))
+        {
+            self.scroll.scroll_to_item(item, ScrollStrategy::Nearest);
+        }
+        cx.notify();
+    }
+
+    fn open_highlighted(&mut self, cx: &mut Context<Self>) {
+        let Some(file) = self.highlighted.clone() else {
+            return;
+        };
+        self.open_file(file, cx);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn open_row(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(summary) = self.sessions.get(index) else {
+            return;
+        };
+        let file = summary.file.clone();
+        self.open_file(file, cx);
+    }
+
+    fn open_file(&mut self, file: SessionFile, cx: &mut Context<Self>) {
+        let Some(panel) = self.panel.upgrade() else {
+            return;
+        };
+        if let Err(error) = panel.update(cx, |panel, cx| panel.open_history_session(file, cx)) {
+            logging::warn!(reason = ?error, "agent panel released before opening a session");
+        }
+    }
+
+    fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(panel) = self.panel.upgrade() else {
+            return;
+        };
+        if let Err(error) = panel.update(cx, |panel, cx| panel.close_history(window, cx)) {
+            logging::warn!(reason = ?error, "agent panel released before closing history");
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn confirm_delete_row(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(summary) = self.sessions.get(index) else {
+            return;
+        };
+        if !can_delete(summary) {
+            return;
+        }
+        let file = summary.file.clone();
+        let handle = self.app_state.read(cx).handle().clone();
+        spawn_delete(cx.weak_entity(), handle, file, cx);
+    }
+
+    pub(crate) fn fork_row(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(summary) = self.sessions.get(index) else {
+            return;
+        };
+        if self.forking || !can_fork(summary) {
+            return;
+        }
+        let file = summary.file.clone();
+        let handle = self.app_state.read(cx).handle().clone();
+        self.forking = true;
+        cx.notify();
+        self.fork_task = Some(cx.spawn(async move |this, cx| {
+            let result = handle.fork_agent_session_at_end(&file).await;
+            if let Err(error) = this.update(cx, |view, cx| {
+                view.forking = false;
+                match result {
+                    Ok(forked) => view.open_file(forked.session.file().clone(), cx),
+                    Err(error) => ErrorCenter::report("agent.history", error, cx),
+                }
+                cx.notify();
+            }) {
+                logging::warn!(reason = ?error, "history view released before a fork finished");
+            }
+        }));
+    }
+
+    fn request_delete(
+        &mut self,
+        file: SessionFile,
+        title: SharedString,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let view = cx.weak_entity();
+        let handle = self.app_state.read(cx).handle().clone();
+        window.open_app_dialog(cx, move |_, _| {
+            let view = view.clone();
+            let handle = handle.clone();
+            let file = file.clone();
+            AppDialog::new("agent-history-delete")
+                .variant(DialogVariant::Destructive)
+                .size(DialogSize::Small)
+                .title(t!("agent.history.delete_title", name = title.clone()))
+                .subtitle(t!("agent.history.delete_body"))
+                .actions(
+                    DialogActions::new()
+                        .cancel(t!("shell.action.cancel"))
+                        .primary(t!("agent.history.delete")),
+                )
+                .on_confirm(move |_, _, cx| {
+                    spawn_delete(view.clone(), handle.clone(), file.clone(), cx);
+                    true
+                })
+        });
+    }
+
+    fn finish_delete(
+        &mut self,
+        file: SessionFile,
+        result: Result<(), AppError>,
+        cx: &mut Context<Self>,
+    ) {
+        match result {
+            Ok(()) => {
+                self.sessions.retain(|summary| summary.file != file);
+                self.clamp_highlight();
+                let open_file = self
+                    .panel
+                    .upgrade()
+                    .and_then(|panel| panel.read(cx).current_file());
+                if open_file.as_ref() == Some(&file) {
+                    if let Some(panel) = self.panel.upgrade()
+                        && let Err(error) = panel.update(cx, |panel, cx| panel.start_new_chat(cx))
+                    {
+                        logging::warn!(
+                            reason = ?error,
+                            "agent panel released before starting a new chat"
+                        );
+                    }
+                }
+                self.refresh(cx);
+            }
+            Err(error) => ErrorCenter::report("agent.history", error, cx),
+        }
+    }
+
+    fn render_item(
+        &mut self,
+        item: HistoryItem,
+        current_file: Option<SessionFile>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        match item {
+            HistoryItem::Group(group) => self.render_group(group, cx),
+            HistoryItem::Session(session_index) => {
+                self.render_session(session_index, current_file, window, cx)
+            }
+        }
+    }
+
+    fn render_group(&self, group: HistoryGroup, cx: &App) -> AnyElement {
+        let theme = cx.global::<AppTheme>();
+        div()
+            .id(ElementId::Name(SharedString::from(format!(
+                "agent-history-group-{}",
+                group.key()
+            ))))
+            .flex()
+            .items_end()
+            .w_full()
+            .h(theme
+                .style
+                .size_metrics(theme.style.default_size)
+                .table_row_height)
+            .px(theme.style.space.panel_padding)
+            .pb(theme.style.space.control_gap)
+            .child(
+                typography(div(), TypographyRole::Eyebrow, theme.style.default_size, cx)
+                    .text_color(theme.colors.text.muted)
+                    .child(group.label()),
+            )
+            .into_any_element()
+    }
+
+    fn render_session(
+        &mut self,
+        session_index: usize,
+        current_file: Option<SessionFile>,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some(summary) = self.sessions.get(session_index).cloned() else {
+            return div().into_any_element();
+        };
+        let theme = cx.global::<AppTheme>();
+        let size = theme.style.default_size;
+        let title = session_title(&summary);
+        let is_current = current_file.as_ref() == Some(&summary.file);
+        let is_highlighted = self.highlighted.as_ref() == Some(&summary.file);
+        let file = summary.file.clone();
+        let now = crate::snapshot::snapshot_now_millis();
+        let relative = crate::format::relative_time(
+            u64::try_from(summary.modified_ms).unwrap_or_default(),
+            now,
+        );
+        let message_count = t!(
+            "agent.history.messages",
+            count =
+                crate::format::integer(i64::try_from(summary.message_count).unwrap_or(i64::MAX))
+        )
+        .into_owned();
+        let view = cx.weak_entity();
+
+        let open_view = view.clone();
+        let open_file = file.clone();
+        let fork_view = view.clone();
+        let fork_file = file.clone();
+        let delete_view = view.clone();
+        let delete_file = file.clone();
+        let delete_title = title.clone();
+        let fork_enabled = can_fork(&summary);
+        let delete_enabled = can_delete(&summary);
+        let running = summary.running;
+        let readonly = summary.readonly;
+
+        let menu = icon_button(
+            ElementId::Name(SharedString::from(format!(
+                "agent-history-menu-{}",
+                summary.file
+            ))),
+            concept(Concept::More),
+            t!("agent.history.menu"),
+            true,
+            cx,
+        )
+        .xsmall()
+        .dropdown_menu(move |menu, window, cx| {
+            let open_view = open_view.clone();
+            let open_file = open_file.clone();
+            let fork_view = fork_view.clone();
+            let fork_file = fork_file.clone();
+            let delete_view = delete_view.clone();
+            let delete_file = delete_file.clone();
+            let delete_title = delete_title.clone();
+            AppMenu::new()
+                .item(
+                    AppMenuItem::new(t!("agent.history.open"))
+                        .concept(Concept::Expand)
+                        .on_select(move |_, _, cx| {
+                            if let Some(view) = open_view.upgrade() {
+                                view.update(cx, |view, cx| {
+                                    view.open_file(open_file.clone(), cx);
+                                });
+                            }
+                        }),
+                )
+                .item(
+                    AppMenuItem::new(t!("agent.history.fork"))
+                        .concept(Concept::Fork)
+                        .disabled(!fork_enabled)
+                        .on_select(move |_, _, cx| {
+                            if let Some(view) = fork_view.upgrade() {
+                                view.update(cx, |view, cx| {
+                                    if let Some(index) = view
+                                        .sessions
+                                        .iter()
+                                        .position(|summary| summary.file == fork_file)
+                                    {
+                                        view.fork_row(index, cx);
+                                    }
+                                });
+                            }
+                        }),
+                )
+                .separator()
+                .item(
+                    AppMenuItem::new(t!("agent.history.delete"))
+                        .concept(Concept::Delete)
+                        .danger()
+                        .disabled(!delete_enabled)
+                        .on_select(move |_, window, cx| {
+                            if let Some(view) = delete_view.upgrade() {
+                                view.update(cx, |view, cx| {
+                                    view.request_delete(
+                                        delete_file.clone(),
+                                        delete_title.clone(),
+                                        window,
+                                        cx,
+                                    );
+                                });
+                            }
+                        }),
+                )
+                .build_in(menu, window, cx)
+        });
+
+        let mut badges = h_flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap(theme.style.space.control_gap);
+        if running {
+            badges = badges.child(
+                StatusBadge::new(
+                    StatusTone::Running,
+                    t!("agent.history.running").into_owned(),
+                )
+                .variant(StatusBadgeVariant::Soft),
+            );
+        }
+        if readonly {
+            badges = badges.child(
+                StatusBadge::new(
+                    StatusTone::Neutral,
+                    t!("agent.history.readonly").into_owned(),
+                )
+                .variant(StatusBadgeVariant::Soft),
+            );
+        }
+        if is_current {
+            badges = badges.child(
+                StatusBadge::new(StatusTone::Info, t!("agent.history.current").into_owned())
+                    .variant(StatusBadgeVariant::Soft),
+            );
+        }
+
+        Row::new(ElementId::Name(SharedString::from(format!(
+            "agent-history-row-{}",
+            summary.file
+        ))))
+        .with_size(ControlSize::Size(
+            theme.style.size_metrics(size).list_row_height,
+        ))
+        .selected(is_highlighted)
+        .on_click(move |_, _, cx| {
+            if let Some(view) = view.upgrade() {
+                view.update(cx, |view, cx| view.open_file(file.clone(), cx));
+            }
+        })
+        .child(
+            typography(div(), TypographyRole::Control, size, cx)
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .child(title),
+        )
+        .child(
+            h_flex()
+                .flex_shrink_0()
+                .items_center()
+                .gap(theme.style.space.control_gap)
+                .child(
+                    typography(div(), TypographyRole::Caption, size, cx)
+                        .text_color(theme.colors.text.muted)
+                        .child(SharedString::from(relative)),
+                )
+                .child(
+                    typography(div(), TypographyRole::Caption, size, cx)
+                        .text_color(theme.colors.text.muted)
+                        .child(SharedString::from(message_count)),
+                ),
+        )
+        .when(running || readonly || is_current, |row| {
+            row.trailing(badges)
+        })
+        .trailing_actions(menu)
+        .into_any_element()
+    }
+}
+
+impl Render for HistoryView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.global::<AppTheme>().clone();
+        let size = theme.style.default_size;
+        let metrics = theme.style.size_metrics(size);
+        let padding = theme.style.space.panel_padding;
+        let items = self.layout(cx);
+        let sizes: Rc<Vec<Size<Pixels>>> = Rc::new(
+            items
+                .iter()
+                .map(|item| match item {
+                    HistoryItem::Group(_) => Size::new(Pixels::ZERO, metrics.table_row_height),
+                    HistoryItem::Session(_) => Size::new(Pixels::ZERO, metrics.list_row_height),
+                })
+                .collect(),
+        );
+        let list_items = Rc::new(items);
+        let scroll = self.scroll.clone();
+        let current_file = self
+            .panel
+            .upgrade()
+            .and_then(|panel| panel.read(cx).current_file());
+        let list = v_virtual_list(
+            cx.entity(),
+            "agent-history-list",
+            sizes,
+            move |view, range, window, cx| {
+                render_history_range(view, range, &list_items, current_file.clone(), window, cx)
+            },
+        )
+        .track_scroll(&scroll)
+        .size_full()
+        .into_any_element();
+        let body: AnyElement = if self.loading && self.sessions.is_empty() {
+            centered_body(
+                typography(div(), TypographyRole::Caption, size, cx)
+                    .text_color(theme.colors.text.muted)
+                    .child(t!("agent.history.loading"))
+                    .into_any_element(),
+            )
+        } else if let Some(error) = &self.error {
+            let localized = localize_error(error);
+            let retry = action_button("agent-history-retry", true, cx)
+                .outline()
+                .label(t!("shell.action.retry"))
+                .on_click(cx.listener(|view, _, _, cx| view.refresh(cx)));
+            centered_body(
+                div().w_full().child(
+                    InlineAlert::new("agent-history-error", localized.message)
+                        .tone(StatusTone::Danger)
+                        .action(retry),
+                ),
+            )
+        } else if self.sessions.is_empty() {
+            centered_body(
+                EmptyState::new(
+                    "agent-history-empty",
+                    Icon::new(concept(Concept::History)),
+                    t!("agent.history.empty"),
+                )
+                .variant(EmptyStateVariant::Inline)
+                .description(t!("agent.history.empty_body"))
+                .into_any_element(),
+            )
+        } else if self.layout(cx).is_empty() {
+            centered_body(
+                EmptyState::new(
+                    "agent-history-no-results",
+                    Icon::new(concept(Concept::Search)),
+                    t!("agent.history.no_results"),
+                )
+                .variant(EmptyStateVariant::Inline)
+                .action(
+                    action_button("agent-history-clear-search", true, cx)
+                        .outline()
+                        .label(t!("agent.history.clear_search"))
+                        .on_click(cx.listener(|view, _, window, cx| {
+                            view.set_search("", window, cx);
+                        })),
+                )
+                .into_any_element(),
+            )
+        } else {
+            div()
+                .id("agent-history-viewport")
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .relative()
+                .child(list)
+                .child(Scrollbar::vertical(&scroll))
+                .into_any_element()
+        };
+
+        v_flex()
+            .id("agent-history")
+            .size_full()
+            .min_h_0()
+            .min_w_0()
+            .bg(theme.colors.surface.sunken)
+            .track_focus(&self.focus)
+            .capture_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
+                if event.keystroke.key.as_str() == "escape" {
+                    view.close(window, cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .on_key_down(cx.listener(|view, event: &KeyDownEvent, _, cx| {
+                match event.keystroke.key.as_str() {
+                    "up" => view.move_highlight(-1, cx),
+                    "down" => view.move_highlight(1, cx),
+                    "enter" => view.open_highlighted(cx),
+                    _ => return,
+                }
+                cx.stop_propagation();
+            }))
+            .child(
+                h_flex()
+                    .min_h(rems(2.75))
+                    .flex_shrink_0()
+                    .items_center()
+                    .gap_2()
+                    .px_3()
+                    .border_b(theme.style.border.width)
+                    .border_color(theme.colors.border.subtle)
+                    .child(
+                        icon_button(
+                            "agent-history-back",
+                            concept(Concept::Back),
+                            t!("agent.history.back"),
+                            true,
+                            cx,
+                        )
+                        .xsmall()
+                        .on_click(cx.listener(|view, _, window, cx| view.close(window, cx))),
+                    )
+                    .child(
+                        typography(div(), TypographyRole::PanelTitle, size, cx)
+                            .child(SharedString::from(t!("agent.history").into_owned())),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .px(padding)
+                    .pt(theme.style.space.control_gap)
+                    .pb(theme.style.space.control_gap)
+                    .child(SearchField::new(&self.search).placeholder(
+                        t!("agent.history.search").into_owned(),
+                        window,
+                        cx,
+                    )),
+            )
+            .child(body)
+    }
+}
+
+fn render_history_range(
+    view: &mut HistoryView,
+    range: Range<usize>,
+    items: &Rc<Vec<HistoryItem>>,
+    current_file: Option<SessionFile>,
+    window: &mut Window,
+    cx: &mut Context<HistoryView>,
+) -> Vec<AnyElement> {
+    items
+        .iter()
+        .take(range.end)
+        .skip(range.start)
+        .map(|item| view.render_item(*item, current_file.clone(), window, cx))
+        .collect()
+}
+
+fn centered_body(body: AnyElement) -> AnyElement {
+    v_flex()
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .items_center()
+        .justify_center()
+        .p_4()
+        .child(body)
+        .into_any_element()
+}
+
+fn session_title(summary: &SessionSummary) -> SharedString {
+    summary
+        .name
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(|name| SharedString::from(name.to_owned()))
+        .unwrap_or_else(|| t!("agent.history.untitled").into_owned().into())
+}
+
+pub(crate) fn can_fork(summary: &SessionSummary) -> bool {
+    !summary.running && !summary.readonly && summary.message_count > 0
+}
+
+pub(crate) fn can_delete(summary: &SessionSummary) -> bool {
+    !summary.running
+}
+
+fn spawn_delete(view: WeakEntity<HistoryView>, handle: AppHandle, file: SessionFile, cx: &mut App) {
+    cx.spawn(async move |cx| {
+        let result = handle.delete_agent_session(&file).await;
+        if let Some(view) = view.upgrade()
+            && let Err(error) = view.update(cx, |view, cx| {
+                view.finish_delete(file, result, cx);
+            })
+        {
+            logging::warn!(reason = ?error, "history view released before a delete finished");
+        }
+    })
+    .detach();
+}
+
+fn filtered_sessions(sessions: &[SessionSummary], query: &str) -> Vec<usize> {
+    let query = query.trim().to_lowercase();
+    sessions
+        .iter()
+        .enumerate()
+        .filter(|(_, summary)| {
+            query.is_empty() || session_title(summary).to_lowercase().contains(&query)
+        })
+        .map(|(index, _)| index)
+        .collect()
+}
+
+fn layout_items(sessions: &[SessionSummary], visible: &[usize]) -> Vec<HistoryItem> {
+    let now = crate::snapshot::snapshot_now_millis() as i64;
+    let mut items = Vec::with_capacity(visible.len() + 4);
+    let mut current = None;
+    for index in visible {
+        let Some(summary) = sessions.get(*index) else {
+            continue;
+        };
+        let group = group_for(summary.modified_ms, now);
+        if current != Some(group) {
+            items.push(HistoryItem::Group(group));
+            current = Some(group);
+        }
+        items.push(HistoryItem::Session(*index));
+    }
+    items
+}
+
+fn group_for(modified_ms: i64, now_ms: i64) -> HistoryGroup {
+    let Some(modified) = DateTime::from_timestamp_millis(modified_ms) else {
+        return HistoryGroup::Older;
+    };
+    let modified = modified.with_timezone(&Local).date_naive();
+    let today = DateTime::from_timestamp_millis(now_ms)
+        .map(|now| now.with_timezone(&Local).date_naive())
+        .unwrap_or(modified);
+    let days = today.signed_duration_since(modified).num_days();
+    match days {
+        i64::MIN..=0 => HistoryGroup::Today,
+        1 => HistoryGroup::Yesterday,
+        2..=6 => HistoryGroup::LastSevenDays,
+        _ => HistoryGroup::Older,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use app::{SessionFile, SessionId, SessionSummary};
+    use chrono::TimeZone as _;
+
+    use super::{HistoryGroup, can_delete, can_fork, filtered_sessions, group_for, layout_items};
+
+    fn summary(name: Option<&str>, modified_ms: i64, running: bool) -> SessionSummary {
+        SessionSummary {
+            file: SessionFile::new(),
+            session_id: SessionId::new(),
+            name: name.map(str::to_owned),
+            modified_ms,
+            message_count: 2,
+            readonly: false,
+            parent_file: None,
+            running,
+            run_id: None,
+        }
+    }
+
+    #[test]
+    fn groups_follow_local_calendar_days() {
+        let now = chrono::Local
+            .with_ymd_and_hms(2026, 7, 15, 12, 0, 0)
+            .single()
+            .expect("local noon")
+            .timestamp_millis();
+        assert_eq!(group_for(now, now), HistoryGroup::Today);
+        assert_eq!(group_for(now - 86_400_000, now), HistoryGroup::Yesterday);
+        assert_eq!(
+            group_for(now - 3 * 86_400_000, now),
+            HistoryGroup::LastSevenDays
+        );
+        assert_eq!(group_for(now - 8 * 86_400_000, now), HistoryGroup::Older);
+        assert_eq!(group_for(now + 86_400_000, now), HistoryGroup::Today);
+    }
+
+    #[test]
+    fn layout_places_one_group_header_before_each_day_bucket() {
+        let now = crate::snapshot::snapshot_now_millis() as i64;
+        let sessions = vec![
+            summary(Some("Latest"), now - 30_000, false),
+            summary(Some("Earlier"), now - 60_000, false),
+        ];
+        let items = layout_items(&sessions, &[0, 1]);
+        assert_eq!(items.len(), 3);
+        assert!(matches!(
+            items[0],
+            super::HistoryItem::Group(HistoryGroup::Today)
+        ));
+        assert!(matches!(items[1], super::HistoryItem::Session(0)));
+        assert!(matches!(items[2], super::HistoryItem::Session(1)));
+    }
+
+    #[test]
+    fn search_matches_titles_ignoring_case_and_missing_text() {
+        let sessions = vec![
+            summary(Some("Rainy Gate"), 3_000, false),
+            summary(Some("雨夜推门"), 2_000, false),
+            summary(None, 1_000, false),
+        ];
+        assert_eq!(filtered_sessions(&sessions, "raint"), Vec::<usize>::new());
+        assert_eq!(filtered_sessions(&sessions, "rain"), vec![0]);
+        assert_eq!(filtered_sessions(&sessions, "雨夜"), vec![1]);
+        assert_eq!(filtered_sessions(&sessions, ""), vec![0, 1, 2]);
+    }
+
+    #[test]
+    fn running_sessions_disable_fork_and_delete() {
+        let running = summary(Some("Running"), 3_000, true);
+        assert!(!can_fork(&running));
+        assert!(!can_delete(&running));
+        let mut empty = summary(Some("Empty"), 3_000, false);
+        empty.message_count = 0;
+        assert!(!can_fork(&empty));
+        assert!(can_delete(&empty));
+        let mut readonly = summary(Some("Readonly"), 3_000, false);
+        readonly.readonly = true;
+        assert!(!can_fork(&readonly));
+        assert!(can_delete(&readonly));
+        let ready = summary(Some("Ready"), 3_000, false);
+        assert!(can_fork(&ready));
+        assert!(can_delete(&ready));
+    }
+}

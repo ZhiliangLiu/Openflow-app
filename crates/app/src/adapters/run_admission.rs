@@ -1137,6 +1137,26 @@ impl AppHandle {
         .await
     }
 
+    pub async fn fork_agent_session_at_end(
+        &self,
+        file: &SessionFile,
+    ) -> Result<ForkedSession, AppError> {
+        let source = self.open_agent_session(Some(file.clone())).await?;
+        let handle = self.clone();
+        self.on_runtime(async move {
+            let manager = AgentManager::for_handle(&handle)?;
+            let (project_id, _, _) = manager.verify_session_project(&source)?;
+            let forked = manager
+                .runtime()
+                .fork_session_at_end(&source)
+                .await
+                .map_err(AppError::from)?;
+            manager.track_session(project_id, &forked.session);
+            Ok(forked)
+        })
+        .await
+    }
+
     async fn request_agent_session(
         &self,
         target: AgentSessionTarget,

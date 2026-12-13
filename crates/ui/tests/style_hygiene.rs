@@ -30,7 +30,7 @@ const CHECK_STD_FS: &str = "std_fs";
 const CHECK_PRINT: &str = "print";
 const CHECK_MOD_RS: &str = "mod_rs";
 
-const CONCEPT_ICONS: [&str; 39] = [
+const CONCEPT_ICONS: [&str; 41] = [
     "House",
     "Folder",
     "FolderOpen",
@@ -70,6 +70,8 @@ const CONCEPT_ICONS: [&str; 39] = [
     "Logs",
     "Palette",
     "Clapperboard",
+    "Clock",
+    "GitFork",
 ];
 
 const SUPERSEDED_ICONS: [&str; 2] = ["X", "Delete"];

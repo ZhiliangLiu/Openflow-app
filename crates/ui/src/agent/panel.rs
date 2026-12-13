@@ -17,6 +17,7 @@ use theme::{AppTheme, ResolvedMode, TypographyRole};
 
 use crate::agent::cards;
 use crate::agent::composer::{Composer, ComposerEvent, ComposerModel, PendingMention};
+use crate::agent::history_and_auto::HistoryView;
 use crate::agent::transcript::{TranscriptModel, TranscriptRow};
 use crate::assets::{EmptyArtScene, empty_art_path};
 use crate::design::brand::BrandBackdrop;
@@ -87,10 +88,11 @@ impl LocateReference {
 
 impl EventEmitter<LocateReference> for AgentPanel {}
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum SessionTarget {
     Current,
     New,
+    Existing(app::SessionFile),
 }
 
 struct ChatError {
@@ -154,6 +156,8 @@ pub struct AgentPanel {
     approvals: Vec<app::PendingApproval>,
     approval_answers: ApprovalAnswers,
     default_selection: Option<app::ModelSelection>,
+    history: Entity<HistoryView>,
+    history_open: bool,
     session: Option<app::SessionHandle>,
     current_file: Option<app::SessionFile>,
     run: Option<app::TaskHandle<app::AgentOutput>>,
@@ -188,6 +192,8 @@ impl AgentPanel {
         let thumbnails = cx.new(|cx| ThumbnailCache::new(handle, MESSAGE_IMAGE_CACHE_BYTES, cx));
         let approvals = app_state.read(cx).approvals().to_vec();
         let window_handle = window.window_handle();
+        let history_panel = cx.weak_entity();
+        let history = cx.new(|cx| HistoryView::new(app_state.clone(), history_panel, window, cx));
         let mut panel = Self {
             app_state: app_state.clone(),
             transcript,
@@ -197,6 +203,8 @@ impl AgentPanel {
             approvals,
             approval_answers: ApprovalAnswers::default(),
             default_selection: None,
+            history,
+            history_open: false,
             session: None,
             current_file: None,
             run: None,
@@ -221,6 +229,8 @@ impl AgentPanel {
                 |this, _, event: &AppStateEvent, cx| match event {
                     AppStateEvent::ProjectChanged => {
                         this.project_generation = this.project_generation.wrapping_add(1);
+                        this.history_open = false;
+                        this.history.update(cx, |history, cx| history.reset(cx));
                         this.session = None;
                         this.current_file = None;
                         this.run = None;
@@ -242,6 +252,9 @@ impl AgentPanel {
                         this.refresh_approvals(cx);
                         this.open_session(cx);
                         this.load_templates(cx);
+                        if this.history_open {
+                            this.history.update(cx, |history, cx| history.refresh(cx));
+                        }
                     }
                     AppStateEvent::PendingInteractionsUpdated => {
                         this.refresh_approvals(cx);
@@ -392,25 +405,99 @@ impl AgentPanel {
         self.open_target(SessionTarget::New, cx);
     }
 
+    #[cfg(test)]
+    pub(crate) fn history_view(&self) -> &Entity<HistoryView> {
+        &self.history
+    }
+
+    pub(crate) fn current_file(&self) -> Option<app::SessionFile> {
+        self.current_file.clone()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn history_open(&self) -> bool {
+        self.history_open
+    }
+
+    pub(crate) fn open_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.app_state.read(cx).project().is_none() {
+            return;
+        }
+        self.history_open = true;
+        let focus = self.history.update(cx, |history, cx| {
+            history.refresh(cx);
+            history.focus_handle()
+        });
+        window.defer(cx, move |window, cx| {
+            window.focus(&focus, cx);
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn close_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.history_open = false;
+        let composer = self.composer.clone();
+        window.defer(cx, move |window, cx| {
+            composer.update(cx, |composer, cx| composer.focus(window, cx));
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn open_history_session(&mut self, file: app::SessionFile, cx: &mut Context<Self>) {
+        if self.opening {
+            return;
+        }
+        self.history_open = false;
+        self.open_target(SessionTarget::Existing(file), cx);
+    }
+
+    pub(crate) fn start_new_chat(&mut self, cx: &mut Context<Self>) {
+        self.history_open = false;
+        self.open_new_session(cx);
+    }
+
+    pub(crate) fn snapshot_show_history(&mut self, cx: &mut Context<Self>) {
+        self.history_open = true;
+        let current = self.current_file.clone();
+        self.history
+            .update(cx, |history, cx| history.snapshot_seed(current, cx));
+        cx.notify();
+    }
+
+    pub(crate) fn snapshot_history_ready(&self) -> bool {
+        self.history_open
+    }
+
     fn is_current_generation(&self, generation: u64, project_generation: u64) -> bool {
         self.generation == generation && self.project_generation == project_generation
     }
 
     fn open_target(&mut self, target: SessionTarget, cx: &mut Context<Self>) {
-        match target {
-            SessionTarget::Current if self.opening => return,
-            SessionTarget::Current | SessionTarget::New => {}
+        let target = match target {
+            SessionTarget::Existing(file) => {
+                self.current_file = Some(file);
+                SessionTarget::Current
+            }
+            target => target,
+        };
+        if matches!(target, SessionTarget::Current) && self.opening {
+            return;
         }
         if self.app_state.read(cx).project().is_none() {
             return;
         }
         let handle = self.app_state.read(cx).handle().clone();
-        let current_file = match target {
+        let fallback_file = match target {
             SessionTarget::Current => self.current_file.clone(),
             SessionTarget::New => {
                 self.current_file = None;
                 None
             }
+            SessionTarget::Existing(_) => None,
+        };
+        let current_file = match target {
+            SessionTarget::Current => self.current_file.clone(),
+            SessionTarget::New | SessionTarget::Existing(_) => None,
         };
         self.generation = self.generation.wrapping_add(1);
         self.session = None;
@@ -426,16 +513,18 @@ impl AgentPanel {
                     None => handle.open_agent_session(None).await,
                 },
                 SessionTarget::New => handle.create_agent_session().await,
+                SessionTarget::Existing(file) => handle.open_agent_session(Some(file)).await,
             };
             let session = match opened {
                 Ok(session) => session,
                 Err(error) => {
+                    let fallback_file = fallback_file.clone();
                     let restored = this.update(cx, |panel, cx| {
                         if !panel.is_current_generation(generation, project_generation) {
                             return None;
                         }
                         panel.opening = false;
-                        panel.current_file = None;
+                        panel.current_file = fallback_file;
                         panel.report_error(error, cx);
                         panel
                             .take_pending_drafts()
@@ -456,11 +545,13 @@ impl AgentPanel {
             let (snapshot, mut events) = match handle.subscribe_agent_session(&session).await {
                 Ok(value) => value,
                 Err(error) => {
+                    let fallback_file = fallback_file.clone();
                     let restored = this.update(cx, |panel, cx| {
                         if !panel.is_current_generation(generation, project_generation) {
                             return None;
                         }
                         panel.opening = false;
+                        panel.current_file = fallback_file;
                         panel.report_error(error, cx);
                         panel
                             .take_pending_drafts()
@@ -641,6 +732,9 @@ impl AgentPanel {
             .update(cx, |composer, cx| composer.set_running(false, cx));
         if let app::RunOutcome::Failed(error) = outcome {
             self.report_error(error.into(), cx);
+        }
+        if self.history_open {
+            self.history.update(cx, |history, cx| history.refresh(cx));
         }
         self.dispatch_pending_prompt(cx);
         cx.notify();
@@ -1163,31 +1257,48 @@ impl AgentPanel {
                 )
             }))
             .child(
-                icon_button(
-                    "agent-session-menu",
-                    concept(Concept::More),
-                    t!("agent.transcript.menu"),
-                    true,
-                    cx,
-                )
-                .flex_shrink_0()
-                .dropdown_menu(move |menu, window, cx| {
-                    let panel = panel.clone();
-                    AppMenu::new()
-                        .item(AppMenuItem::new(new_chat_label.clone()).on_select(
-                            move |_, _, cx| {
-                                if let Err(error) = panel.update(cx, |panel, cx| {
-                                    panel.open_new_session(cx);
-                                }) {
-                                    logging::warn!(
-                                        reason = ?error,
-                                        "agent panel released before new session"
-                                    );
-                                }
-                            },
-                        ))
-                        .build_in(menu, window, cx)
-                }),
+                h_flex()
+                    .flex_shrink_0()
+                    .items_center()
+                    .gap_1()
+                    .child(
+                        icon_button(
+                            "agent-history-button",
+                            concept(Concept::History),
+                            t!("agent.history"),
+                            true,
+                            cx,
+                        )
+                        .on_click(
+                            cx.listener(|panel, _, window, cx| panel.open_history(window, cx)),
+                        ),
+                    )
+                    .child(
+                        icon_button(
+                            "agent-session-menu",
+                            concept(Concept::More),
+                            t!("agent.transcript.menu"),
+                            true,
+                            cx,
+                        )
+                        .dropdown_menu(move |menu, window, cx| {
+                            let panel = panel.clone();
+                            AppMenu::new()
+                                .item(AppMenuItem::new(new_chat_label.clone()).on_select(
+                                    move |_, _, cx| {
+                                        if let Err(error) = panel.update(cx, |panel, cx| {
+                                            panel.open_new_session(cx);
+                                        }) {
+                                            logging::warn!(
+                                                reason = ?error,
+                                                "agent panel released before new session"
+                                            );
+                                        }
+                                    },
+                                ))
+                                .build_in(menu, window, cx)
+                        }),
+                    ),
             )
     }
 
@@ -1930,7 +2041,7 @@ fn image_requests(transcript: &TranscriptModel, scale: f32) -> Vec<ThumbnailRequ
 }
 
 impl Render for AgentPanel {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let transcript = self.transcript.clone();
         let composer = self.composer.clone();
         let thumbnails = self.thumbnails.clone();
@@ -1939,6 +2050,15 @@ impl Render for AgentPanel {
         let panel = cx.weak_entity();
         let theme = cx.global::<AppTheme>();
         let surface = theme.colors.surface.sunken;
+        if self.history_open {
+            return v_flex()
+                .size_full()
+                .min_h_0()
+                .min_w_0()
+                .bg(surface)
+                .child(self.history.clone())
+                .into_any_element();
+        }
         let padding = theme.style.space.panel_padding;
         let model = self.transcript.read(cx);
         let show_header = header_title(model.session_name()).is_some()
@@ -2026,6 +2146,7 @@ impl Render for AgentPanel {
             .children(error)
             .child(self.composer.clone())
             .child(self.reference_details.clone())
+            .into_any_element()
     }
 }
 
@@ -2047,9 +2168,10 @@ mod tests {
     use theme::{AppTheme, ResolvedMode, StyleTheme, ThemePreference, ThemeRegistry};
 
     use super::{
-        AgentPanel, banner_scrim, error_tone, header_title, retry_seconds, suggestion_affordance,
-        tick_retry_remaining,
+        AgentPanel, TranscriptRow, banner_scrim, error_tone, header_title, retry_seconds,
+        suggestion_affordance, tick_retry_remaining,
     };
+    use crate::agent::history_and_auto::{can_delete, can_fork};
     use crate::design::StatusTone;
     use crate::design::icons::{Concept, concept};
     use crate::perf::WorkloadCounters;
@@ -2415,6 +2537,338 @@ mod tests {
         });
         assert!(requests_contain(&provider, "first message"));
         assert!(window.update(|_, cx| panel.read(cx).error.is_none()));
+        runtime.block_on(harness.shutdown()).expect("shutdown");
+    }
+
+    fn wait_for_current_session(
+        runtime: &tokio::runtime::Runtime,
+        window: &mut VisualTestContext,
+        panel: &gpui_kit::Entity<AgentPanel>,
+    ) {
+        wait_until(runtime, window, "the current session", |window| {
+            window.update(|_, cx| {
+                let panel = panel.read(cx);
+                !panel.opening && panel.session.is_some()
+            })
+        });
+    }
+
+    fn send_prompt(
+        runtime: &tokio::runtime::Runtime,
+        window: &mut VisualTestContext,
+        panel: &gpui_kit::Entity<AgentPanel>,
+        provider: &ScriptedTextProvider,
+        prompt: &str,
+        request_count: usize,
+    ) {
+        let selection = test_selection();
+        let prompt = prompt.to_owned();
+        window.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.send(prompt.clone(), Vec::new(), Some(selection), cx);
+            });
+        });
+        wait_until(runtime, window, "the agent request", |_| {
+            provider.recorded_requests().len() == request_count
+        });
+        pump(runtime);
+        window.run_until_parked();
+        wait_until(runtime, window, "the agent reply", |window| {
+            window.update(|_, cx| {
+                let panel = panel.read(cx);
+                panel.run.is_none()
+                    && !panel.opening
+                    && panel
+                        .transcript
+                        .read(cx)
+                        .rows()
+                        .iter()
+                        .any(|row| matches!(row, TranscriptRow::AssistantChunk { .. }))
+            })
+        });
+    }
+
+    fn current_session_file(
+        window: &mut VisualTestContext,
+        panel: &gpui_kit::Entity<AgentPanel>,
+    ) -> app::SessionFile {
+        window
+            .update(|_, cx| {
+                panel
+                    .read(cx)
+                    .session
+                    .as_ref()
+                    .map(|session| session.file().clone())
+            })
+            .expect("the current session")
+    }
+
+    fn seed_two_sessions(
+        runtime: &tokio::runtime::Runtime,
+        window: &mut VisualTestContext,
+        panel: &gpui_kit::Entity<AgentPanel>,
+        provider: &ScriptedTextProvider,
+    ) -> (app::SessionFile, app::SessionFile) {
+        wait_for_current_session(runtime, window, panel);
+        send_prompt(runtime, window, panel, provider, "first question", 1);
+        let first = current_session_file(window, panel);
+        window.update(|_, cx| panel.update(cx, |panel, cx| panel.open_new_session(cx)));
+        wait_until(runtime, window, "the next session", |window| {
+            window.update(|_, cx| {
+                let panel = panel.read(cx);
+                !panel.opening
+                    && panel
+                        .session
+                        .as_ref()
+                        .is_some_and(|session| session.file() != &first)
+            })
+        });
+        let second = current_session_file(window, panel);
+        send_prompt(runtime, window, panel, provider, "second question", 2);
+        (first, second)
+    }
+
+    fn open_history(
+        runtime: &tokio::runtime::Runtime,
+        window: &mut VisualTestContext,
+        panel: &gpui_kit::Entity<AgentPanel>,
+    ) {
+        window.update(|window, cx| {
+            panel.update(cx, |panel, cx| panel.open_history(window, cx));
+        });
+        wait_until(runtime, window, "the history list", |window| {
+            window.update(|_, cx| {
+                let panel = panel.read(cx);
+                let history = panel.history_view().read(cx);
+                panel.history_open() && history.is_loaded() && !history.sessions().is_empty()
+            })
+        });
+    }
+
+    #[gpui_kit::test]
+    fn history_lists_searches_and_opens_sessions(cx: &mut TestAppContext) {
+        let (environment, _directory) = panel_environment();
+        let PanelEnvironment {
+            runtime,
+            harness,
+            provider,
+        } = environment;
+        let handle = harness.handle();
+        let (panel, window) = start_panel(cx, &handle);
+        let (first_file, second_file) = seed_two_sessions(&runtime, window, &panel, &provider);
+        open_history(&runtime, window, &panel);
+        let sessions =
+            window.update(|_, cx| panel.read(cx).history_view().read(cx).sessions().to_vec());
+        assert_eq!(sessions.len(), 2);
+        let groups = window.update(|_, cx| panel.read(cx).history_view().read(cx).group_count(cx));
+        assert_eq!(groups, 1);
+        let first = sessions
+            .iter()
+            .find(|session| session.file == first_file)
+            .expect("the first session");
+        assert!(
+            first
+                .name
+                .as_deref()
+                .is_some_and(|name| name.contains("first question"))
+        );
+        let second = sessions
+            .iter()
+            .find(|session| session.file == second_file)
+            .expect("the second session");
+        assert!(
+            second
+                .name
+                .as_deref()
+                .is_some_and(|name| name.contains("second question"))
+        );
+
+        window.update(|window, cx| {
+            let history = panel.read(cx).history_view().clone();
+            history.update(cx, |history, cx| {
+                history.set_search("first question", window, cx);
+            });
+        });
+        let visible =
+            window.update(|_, cx| panel.read(cx).history_view().read(cx).visible_sessions(cx));
+        assert_eq!(visible.len(), 1);
+        let visible_file = window.update(|_, cx| {
+            panel.read(cx).history_view().read(cx).sessions()[visible[0]]
+                .file
+                .clone()
+        });
+        assert_eq!(visible_file, first_file);
+
+        window.update(|window, cx| {
+            let history = panel.read(cx).history_view().clone();
+            history.update(cx, |history, cx| {
+                history.set_search("", window, cx);
+                let index = history
+                    .sessions()
+                    .iter()
+                    .position(|session| session.file == first_file)
+                    .expect("the first session row");
+                history.open_row(index, cx);
+            });
+        });
+        wait_until(&runtime, window, "the opened session", |window| {
+            window.update(|_, cx| {
+                let panel = panel.read(cx);
+                !panel.history_open()
+                    && panel
+                        .session
+                        .as_ref()
+                        .is_some_and(|session| session.file() == &first_file)
+            })
+        });
+        runtime.block_on(harness.shutdown()).expect("shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn history_forks_and_deletes_conversations(cx: &mut TestAppContext) {
+        let (environment, _directory) = panel_environment();
+        let PanelEnvironment {
+            runtime,
+            harness,
+            provider,
+        } = environment;
+        let handle = harness.handle();
+        let (panel, window) = start_panel(cx, &handle);
+        let (first_file, second_file) = seed_two_sessions(&runtime, window, &panel, &provider);
+        open_history(&runtime, window, &panel);
+        let first_index = window.update(|_, cx| {
+            panel
+                .read(cx)
+                .history_view()
+                .read(cx)
+                .sessions()
+                .iter()
+                .position(|session| session.file == first_file)
+                .expect("the first session row")
+        });
+        window.update(|_, cx| {
+            panel
+                .read(cx)
+                .history_view()
+                .update(cx, |history, cx| history.fork_row(first_index, cx));
+        });
+        wait_until(&runtime, window, "the forked session", |window| {
+            window.update(|_, cx| {
+                let panel = panel.read(cx);
+                !panel.history_open()
+                    && panel.session.as_ref().is_some_and(|session| {
+                        session.file() != &first_file && session.file() != &second_file
+                    })
+            })
+        });
+        let forked_file = current_session_file(window, &panel);
+        let forked = window
+            .update(|_, cx| panel.read(cx).session.clone())
+            .expect("forked session");
+        let (forked_snapshot, _) = runtime
+            .block_on(handle.subscribe_agent_session(&forked))
+            .expect("the forked session");
+        assert_eq!(forked_snapshot.messages.len(), 2);
+
+        open_history(&runtime, window, &panel);
+        let first_index = window.update(|_, cx| {
+            panel
+                .read(cx)
+                .history_view()
+                .read(cx)
+                .sessions()
+                .iter()
+                .position(|session| session.file == first_file)
+                .expect("the first session row")
+        });
+        window.update(|_, cx| {
+            panel.read(cx).history_view().update(cx, |history, cx| {
+                history.confirm_delete_row(first_index, cx)
+            });
+        });
+        wait_until(&runtime, window, "the deleted session", |window| {
+            window.update(|_, cx| {
+                let panel = panel.read(cx);
+                let history = panel.history_view().read(cx);
+                history.is_loaded()
+                    && !history
+                        .sessions()
+                        .iter()
+                        .any(|session| session.file == first_file)
+                    && panel.current_file.as_ref() == Some(&forked_file)
+            })
+        });
+
+        let forked_index = window.update(|_, cx| {
+            panel
+                .read(cx)
+                .history_view()
+                .read(cx)
+                .sessions()
+                .iter()
+                .position(|session| session.file == forked_file)
+                .expect("the forked session row")
+        });
+        window.update(|_, cx| {
+            panel.read(cx).history_view().update(cx, |history, cx| {
+                history.confirm_delete_row(forked_index, cx)
+            });
+        });
+        wait_until(&runtime, window, "the new chat", |window| {
+            window.update(|_, cx| {
+                let panel = panel.read(cx);
+                !panel.history_open()
+                    && panel
+                        .session
+                        .as_ref()
+                        .is_some_and(|session| session.file() != &forked_file)
+            })
+        });
+        runtime.block_on(harness.shutdown()).expect("shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn history_marks_running_sessions_and_blocks_fork_and_delete(cx: &mut TestAppContext) {
+        let (environment, directory) = panel_environment();
+        let PanelEnvironment {
+            runtime, harness, ..
+        } = environment;
+        let handle = harness.handle();
+        harness.install_text_provider(patch_approval_provider());
+        let (panel, window) = start_panel(cx, &handle);
+        let _approval = wait_for_patch_approval(&runtime, window, &panel, &directory);
+        let before = current_session_file(window, &panel);
+        open_history(&runtime, window, &panel);
+        let running_index = window.update(|_, cx| {
+            let sessions = panel.read(cx).history_view().read(cx).sessions();
+            let index = sessions
+                .iter()
+                .position(|session| session.running)
+                .expect("the running session");
+            assert!(!can_fork(&sessions[index]));
+            assert!(!can_delete(&sessions[index]));
+            index
+        });
+        window.update(|_, cx| {
+            panel
+                .read(cx)
+                .history_view()
+                .update(cx, |history, cx| history.fork_row(running_index, cx));
+        });
+        pump(&runtime);
+        window.run_until_parked();
+        let (history_open, sessions, current) = window.update(|_, cx| {
+            let panel = panel.read(cx);
+            (
+                panel.history_open(),
+                panel.history_view().read(cx).sessions().len(),
+                panel.current_file.clone(),
+            )
+        });
+        assert!(history_open);
+        assert_eq!(sessions, 1);
+        assert_eq!(current, Some(before));
+        window.update(|_, cx| panel.update(cx, |panel, cx| panel.stop(cx)));
         runtime.block_on(harness.shutdown()).expect("shutdown");
     }
 

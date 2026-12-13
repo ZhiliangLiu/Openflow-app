@@ -1226,7 +1226,62 @@ async fn fork_agent_session_copies_conversation_and_returns_the_user_draft() {
     app.shutdown().await.expect("shutdown");
 }
 
-#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn fork_agent_session_at_end_uses_the_last_assistant_reply_and_rejects_empty_sessions() {
+    let temp = TempDir::new().expect("temp dir");
+    let project_dir = temp.path().join("project-fork-end");
+    let (mut app, handle) = start_app(&temp).await;
+    create_semantic_project_at(&handle, &project_dir, "project-fork-end").await;
+    let server = FakeProviderServer::start(vec![
+        sse_text_response(None, "First reply"),
+        sse_text_response(None, "Second reply"),
+    ]);
+    let selection = configure_provider(&handle, &server.base_url).await;
+    handle
+        .open_semantic_project(ProjectLocation::new(project_dir.clone()))
+        .await
+        .expect("open project");
+    let session = handle.open_agent_session(None).await.expect("open session");
+    for prompt in ["first question", "second question"] {
+        let task = handle
+            .send_agent_message(AgentMessage::new(
+                session.clone(),
+                UserMessage::new(prompt),
+                RunOptions::new(selection.clone()),
+            ))
+            .await
+            .expect("send message");
+        task.result().await.expect("task result");
+    }
+    let (source, _) = handle
+        .subscribe_agent_session(&session)
+        .await
+        .expect("subscribe source");
+    assert_eq!(source.messages.len(), 4);
+
+    let forked = handle
+        .fork_agent_session_at_end(session.file())
+        .await
+        .expect("fork at the end");
+    assert!(forked.draft.is_none());
+    let (snapshot, _) = handle
+        .subscribe_agent_session(&forked.session)
+        .await
+        .expect("subscribe fork");
+    assert_eq!(snapshot.messages.len(), source.messages.len());
+    assert_eq!(snapshot.messages[2].content, "second question");
+    assert_eq!(snapshot.messages[3].content, "Second reply");
+
+    let empty = handle.create_agent_session().await.expect("empty session");
+    let error = handle
+        .fork_agent_session_at_end(empty.file())
+        .await
+        .expect_err("empty conversation cannot fork");
+    assert_eq!(error.code().as_str(), "agent.fork_point_invalid");
+
+    app.shutdown().await.expect("shutdown");
+}
+
 async fn wait_for_approval(handle: &AppHandle) -> ApprovalId {
     let mut found = None;
     for _ in 0..80 {

@@ -834,6 +834,32 @@ impl AgentRuntime {
         Ok(ForkedSession { session, draft })
     }
 
+    pub async fn fork_session_at_end(
+        &self,
+        source: &SessionHandle,
+    ) -> Result<ForkedSession, AgentError> {
+        let state = self
+            .inner
+            .session_state(source)
+            .ok_or(AgentError::SessionNotFound)?;
+        let entry_id = {
+            let loaded = state
+                .document
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            loaded
+                .document
+                .branch()
+                .into_iter()
+                .rev()
+                .find(|entry| entry.role() == Some("assistant"))
+                .map(|entry| entry.id.clone())
+                .ok_or(AgentError::ForkPointInvalid)?
+        };
+        self.fork_session(source, &entry_id, ForkPoint::Through)
+            .await
+    }
+
     pub async fn list_sessions(
         &self,
         workspace: &crate::contracts::WorkspaceId,
