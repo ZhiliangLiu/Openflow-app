@@ -163,3 +163,42 @@ OPENFLOW_CANVAS_BACKEND=gpui ./target/release/examples/canvas_bench --bench --no
 ```
 
 On hardware macOS / Windows / Linux GPUs, run with `--check-budget --nodes 1000 --edges 3000 --frames 60` to enforce `first <= 500ms`, `p95 <= 16.7ms`, and `p99 <= 33.0ms`. The benchmark runs a static viewport, so its steady-state numbers exercise the frame cache; use the application for pan/zoom gesture validation.
+
+## 8. Phase 2 Audit Fixes & Phase 3 Pan/Zoom Optimizations
+
+### 8.1 Phase 2 Correctness Fixes
+
+1. **Hidden-edge active/running visibility parity (`element.rs`)**: `edge_visible == false` now gates only inactive edges; selected, hovered, highlighted, dragged, and running edges (plus run-motion dots) remain visible in both `WgpuHardware` and `SoftwareRaster`, matching `GpuiBatched`.
+2. **Arc-length run-dot sampling (`element.rs`)**: Replaced index-based interpolation (`sample_edge_progress`) with `render::arc_sample(&geometry.samples, progress)` so pulse dots travel at constant speed along curved Bezier edges.
+3. **Retina 1×/2× grid spacing consistency (`canvas_shaders.wgsl`, `wgpu_canvas.rs`, `element.rs`)**: Precompute `render::grid_spacing(grid_size, viewport.zoom)` in logical pixels on CPU and pass it via `CanvasUniforms.grid_spacing`, removing the physical-pixel doubling loop from WGSL and software raster so the dot grid no longer snaps to 2× density when transitioning between 1× gesture frames and 2× Retina settled frames.
+4. **Premultiplied Porter-Duff border compositing (`canvas_shaders.wgsl`)**: Replaced `max(surface.a, border.a)` in `fs_card` and `fs_circle` with proper premultiplied `border over fill` compositing so `PortEmphasis::Incompatible` (transparent interior with translucent border) preserves a transparent interior instead of tinting it black.
+5. **Software card subpixel AA & dead branch cleanup (`wgpu_canvas.rs`)**: Removed dead `radius <= 0.5` branch in `draw_software_grid` and preserved full subpixel AA on left/right edges when taking the opaque interior scanline fast path in `draw_software_card`.
+6. **Zoom layout quantization consistency (`element.rs`)**: `layout_as_root` `available` space and `measured` back-projection now use `effective_zoom` (matching `scaled_rem_size`), preventing Taffy relayout jitter on every zoom tick during gestures.
+
+### 8.2 Phase 3 Pan/Zoom Architecture
+
+* **Retained World-Space GPU Scene (`element.rs`, `wgpu_canvas.rs`, `canvas_shaders.wgsl`)**:
+  * `GraphData` maintains a monotonic `generation: u64` bumped only on actual node/edge mutations (`replace`, `set_node_measured_size`).
+  * `compute_retained_scene_key` hashes world-space scene state in $O(1 + |\text{selection}| + |\text{preview}| + |\text{running}|)$ time, eliminating per-frame $O(N+E)$ coordinate hashing.
+  * `EdgeInstance`, `CardInstance`, and `CircleInstance` store world-space coordinates and logical sizes; `WgpuCanvasRenderer` skips all vertex-buffer uploads when `scene_key` is unchanged, writing only the 80-byte `CanvasUniforms` during pan and zoom.
+  * `vs_edge`, `vs_card`, and `vs_circle` perform world-to-screen transforms and frustum culling in the vertex stage, and `vs_edge` emits tight Oriented Bounding Box (OBB) quads for diagonal polylines and cubic Beziers to cut fragment overdraw on integrated GPUs (e.g., Intel Iris Plus 655).
+  * `WgpuCanvasRenderer::try_new_hardware(preferred_device_name)` matches GPUI's active GPU via `enumerate_adapters` to avoid waking a mismatched GPU on dual-GPU systems.
+* **Zero GPUI-Only Cloning on Offscreen Path (`element.rs`)**:
+  * When `backend_kind != GpuiBatched`, `prepaint_canvas` skips building GPUI-only `FrameBatches`/`PortPaint` vectors, skips cloning 3,000 `EdgeGeometry` values per frame, and skips `actual_ids`/`overscan_ids` sorting when `on_visible_nodes` is inactive or below `FULL_DETAIL_MIN_ZOOM`.
+* **Incremental Software Rasterizer (`wgpu_canvas.rs`)**:
+  * `SoftwareCanvasRenderer` retains its BGRA framebuffer across frames. On pure integer-pixel pans with unchanged `scene_key`, it shifts the framebuffer in-place (`copy_within`) and rasterizes only the exposed L-shaped dirty strips (verified byte-for-byte identical to full redraw).
+  * `draw_software_card` applies the fast opaque interior scanline fill to all opaque cards (including bordered and category-striped nodes) while keeping exact SDF shading on corners, borders, strips, and subpixel AA edges.
+
+### 8.3 Phase 3 Verified Measurements (Linux `llvmpipe`, Debug `opt-level=0`)
+
+* **Micro-benchmark (`phase3_pan_zoom_microbench`, 1,000 nodes / 3,000 edges / 2,000 ports, 1280×800, debug)**:
+  * Software full redraw p50: `98.12 ms`
+  * Software scroll-blit + L-shaped dirty-strip pan p50: **`3.77 ms`** (**26.0× speedup**, byte-for-byte identical)
+* **Real-window `canvas_bench` (`llvmpipe`, debug, 1280×800, 1,000 nodes / 3,000 edges)**:
+  * Before offscreen `prepaint_canvas` clone elimination: `frame_p50 = 112.191 ms`, `frame_p95 = 396.774 ms`
+  * After offscreen `prepaint_canvas` clone elimination: `frame_p50 = 96.861 ms`, `frame_p95 = 297.101 ms` (remaining ~83–97 ms is `llvmpipe` software X11 window compositing; 50 nodes measures `82.982 ms` on the same host).
+* **Note**: Hardware macOS Metal (MacBook Pro 2018 / Intel Iris Plus 655) pan/zoom FPS must be validated directly on macOS hardware.
+
+### 8.4 Phase 3B Follow-Up Roadmap (macOS Native Zero-Copy Presentation)
+
+Currently, Tier 1 (`WgpuHardware`) copies the BGRA8 offscreen texture to a CPU staging buffer and wraps it in `Arc<RenderImage>` (which GPUI re-uploads to its Metal sprite atlas). On macOS, GPUI exposes `Window::paint_surface(bounds, CFRetained<CVPixelBuffer>)`. A macOS-native follow-up (Phase 3B) can eliminate the GPU→CPU→GPU round-trip by backing the offscreen `wgpu` Metal texture with an `IOSurface`-backed `CVPixelBuffer` (using `wgpu::hal::api::Metal` on `#[cfg(target_os = "macos")]`) and presenting it directly via `window.paint_surface`. This is intentionally deferred to a macOS-compiled follow-up so zero unverified `unsafe` Objective-C/Metal FFI is shipped from Linux.

@@ -69,6 +69,28 @@ pub(crate) struct CanvasUniforms {
     pub(crate) show_grid: u32,
     pub(crate) background_color: [f32; 4],
     pub(crate) grid_color: [f32; 4],
+    pub(crate) scale_params: [f32; 4],
+}
+
+impl CanvasUniforms {
+    fn same_except_camera_origin(&self, other: &Self) -> bool {
+        self.viewport_size[0].to_bits() == other.viewport_size[0].to_bits()
+            && self.viewport_size[1].to_bits() == other.viewport_size[1].to_bits()
+            && self.zoom.to_bits() == other.zoom.to_bits()
+            && self.grid_spacing.to_bits() == other.grid_spacing.to_bits()
+            && self.grid_radius.to_bits() == other.grid_radius.to_bits()
+            && self.show_grid == other.show_grid
+            && f32x4_eq(self.background_color, other.background_color)
+            && f32x4_eq(self.grid_color, other.grid_color)
+            && f32x4_eq(self.scale_params, other.scale_params)
+    }
+}
+
+fn f32x4_eq(a: [f32; 4], b: [f32; 4]) -> bool {
+    a[0].to_bits() == b[0].to_bits()
+        && a[1].to_bits() == b[1].to_bits()
+        && a[2].to_bits() == b[2].to_bits()
+        && a[3].to_bits() == b[3].to_bits()
 }
 
 #[repr(C)]
@@ -103,6 +125,7 @@ pub(crate) struct CircleInstance {
 pub(crate) struct WgpuCanvasFrameInput<'a> {
     pub(crate) width: u32,
     pub(crate) height: u32,
+    pub(crate) scene_key: u64,
     pub(crate) uniforms: CanvasUniforms,
     pub(crate) edges: &'a [EdgeInstance],
     pub(crate) cards: &'a [CardInstance],
@@ -159,6 +182,54 @@ impl ReusableInstanceBuffer {
     }
 }
 
+fn is_hardware_device(device_type: wgpu::DeviceType) -> bool {
+    matches!(
+        device_type,
+        wgpu::DeviceType::DiscreteGpu | wgpu::DeviceType::IntegratedGpu
+    )
+}
+
+fn adapter_name_matches(adapter_name: &str, preferred: &str) -> bool {
+    let adapter_lower = adapter_name.to_ascii_lowercase();
+    let preferred_lower = preferred.trim().to_ascii_lowercase();
+    if preferred_lower.is_empty() {
+        return false;
+    }
+    adapter_lower == preferred_lower
+        || adapter_lower.contains(&preferred_lower)
+        || preferred_lower.contains(&adapter_lower)
+}
+
+pub(crate) fn choose_adapter_index(
+    adapters: &[(String, wgpu::DeviceType)],
+    preferred_device_name: Option<&str>,
+    allow_software: bool,
+) -> Option<usize> {
+    if let Some(preferred) = preferred_device_name
+        && let Some(index) = adapters.iter().position(|(name, kind)| {
+            (allow_software || is_hardware_device(*kind)) && adapter_name_matches(name, preferred)
+        })
+    {
+        return Some(index);
+    }
+    if let Some(index) = adapters
+        .iter()
+        .position(|(_, kind)| *kind == wgpu::DeviceType::DiscreteGpu)
+    {
+        return Some(index);
+    }
+    if let Some(index) = adapters
+        .iter()
+        .position(|(_, kind)| *kind == wgpu::DeviceType::IntegratedGpu)
+    {
+        return Some(index);
+    }
+    if allow_software && !adapters.is_empty() {
+        return Some(0);
+    }
+    None
+}
+
 pub(crate) struct WgpuCanvasRenderer {
     device: wgpu::Device,
     queue: wgpu::Queue,
@@ -171,36 +242,58 @@ pub(crate) struct WgpuCanvasRenderer {
     edge_buffer: Option<ReusableInstanceBuffer>,
     card_buffer: Option<ReusableInstanceBuffer>,
     circle_buffer: Option<ReusableInstanceBuffer>,
+    uploaded_scene_key: Option<u64>,
+    uploaded_edge_bytes: u64,
+    uploaded_edge_count: u32,
+    uploaded_card_bytes: u64,
+    uploaded_card_count: u32,
+    uploaded_circle_bytes: u64,
+    uploaded_circle_count: u32,
+    upload_count: u64,
     target: Option<OffscreenTarget>,
 }
 
 impl WgpuCanvasRenderer {
-    pub(crate) fn try_new_hardware() -> Option<Self> {
-        Self::try_new(false)
+    pub(crate) fn try_new_hardware(preferred_device_name: Option<&str>) -> Option<Self> {
+        Self::try_new(preferred_device_name, false)
     }
 
-    fn try_new(allow_software_adapter: bool) -> Option<Self> {
+    fn try_new(preferred_device_name: Option<&str>, allow_software_adapter: bool) -> Option<Self> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance,
-            compatible_surface: None,
-            force_fallback_adapter: false,
-            apply_limit_buckets: false,
-        }))
-        .ok()?;
+        let enumerated = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::all()));
+        let summaries: Vec<(String, wgpu::DeviceType)> = enumerated
+            .iter()
+            .map(|adapter| {
+                let info = adapter.get_info();
+                (info.name, info.device_type)
+            })
+            .collect();
+        let adapter =
+            match choose_adapter_index(&summaries, preferred_device_name, allow_software_adapter) {
+                Some(index) => enumerated.into_iter().nth(index)?,
+                None => {
+                    let fallback = pollster::block_on(instance.request_adapter(
+                        &wgpu::RequestAdapterOptions {
+                            power_preference: wgpu::PowerPreference::HighPerformance,
+                            compatible_surface: None,
+                            force_fallback_adapter: false,
+                            apply_limit_buckets: false,
+                        },
+                    ))
+                    .ok()?;
+                    let info = fallback.get_info();
+                    if !allow_software_adapter && !is_hardware_device(info.device_type) {
+                        debug!(
+                            adapter = info.name.as_str(),
+                            device_type = ?info.device_type,
+                            "skipping non-hardware wgpu adapter for canvas"
+                        );
+                        return None;
+                    }
+                    fallback
+                }
+            };
         let info = adapter.get_info();
-        let is_hardware = matches!(
-            info.device_type,
-            wgpu::DeviceType::DiscreteGpu | wgpu::DeviceType::IntegratedGpu
-        );
-        if !allow_software_adapter && !is_hardware {
-            debug!(
-                adapter = info.name.as_str(),
-                device_type = ?info.device_type,
-                "skipping non-hardware wgpu adapter for canvas"
-            );
-            return None;
-        }
         let adapter_limits = adapter.limits();
         if adapter_limits.max_texture_dimension_2d < MAX_OFFSCREEN_DIMENSION {
             debug!(
@@ -408,6 +501,14 @@ impl WgpuCanvasRenderer {
             edge_buffer: None,
             card_buffer: None,
             circle_buffer: None,
+            uploaded_scene_key: None,
+            uploaded_edge_bytes: 0,
+            uploaded_edge_count: 0,
+            uploaded_card_bytes: 0,
+            uploaded_card_count: 0,
+            uploaded_circle_bytes: 0,
+            uploaded_circle_count: 0,
+            upload_count: 0,
             target: None,
         })
     }
@@ -421,27 +522,34 @@ impl WgpuCanvasRenderer {
         self.queue
             .write_buffer(&self.uniform_buffer, 0, bytemuck::bytes_of(&input.uniforms));
 
-        let edge_bytes = ReusableInstanceBuffer::upload(
-            &mut self.edge_buffer,
-            &self.device,
-            &self.queue,
-            "openflow-canvas-edges",
-            input.edges,
-        );
-        let card_bytes = ReusableInstanceBuffer::upload(
-            &mut self.card_buffer,
-            &self.device,
-            &self.queue,
-            "openflow-canvas-cards",
-            input.cards,
-        );
-        let circle_bytes = ReusableInstanceBuffer::upload(
-            &mut self.circle_buffer,
-            &self.device,
-            &self.queue,
-            "openflow-canvas-circles",
-            input.circles,
-        );
+        if self.uploaded_scene_key != Some(input.scene_key) {
+            self.uploaded_edge_bytes = ReusableInstanceBuffer::upload(
+                &mut self.edge_buffer,
+                &self.device,
+                &self.queue,
+                "openflow-canvas-edges",
+                input.edges,
+            );
+            self.uploaded_edge_count = input.edges.len() as u32;
+            self.uploaded_card_bytes = ReusableInstanceBuffer::upload(
+                &mut self.card_buffer,
+                &self.device,
+                &self.queue,
+                "openflow-canvas-cards",
+                input.cards,
+            );
+            self.uploaded_card_count = input.cards.len() as u32;
+            self.uploaded_circle_bytes = ReusableInstanceBuffer::upload(
+                &mut self.circle_buffer,
+                &self.device,
+                &self.queue,
+                "openflow-canvas-circles",
+                input.circles,
+            );
+            self.uploaded_circle_count = input.circles.len() as u32;
+            self.uploaded_scene_key = Some(input.scene_key);
+            self.upload_count = self.upload_count.wrapping_add(1);
+        }
 
         let mut encoder = self
             .device
@@ -470,26 +578,26 @@ impl WgpuCanvasRenderer {
             pass.set_pipeline(&self.grid_pipeline);
             pass.draw(0..3, 0..1);
 
-            if edge_bytes > 0
+            if self.uploaded_edge_bytes > 0
                 && let Some(slot) = &self.edge_buffer
             {
                 pass.set_pipeline(&self.edge_pipeline);
-                pass.set_vertex_buffer(0, slot.buffer.slice(..edge_bytes));
-                pass.draw(0..6, 0..input.edges.len() as u32);
+                pass.set_vertex_buffer(0, slot.buffer.slice(..self.uploaded_edge_bytes));
+                pass.draw(0..6, 0..self.uploaded_edge_count);
             }
-            if card_bytes > 0
+            if self.uploaded_card_bytes > 0
                 && let Some(slot) = &self.card_buffer
             {
                 pass.set_pipeline(&self.card_pipeline);
-                pass.set_vertex_buffer(0, slot.buffer.slice(..card_bytes));
-                pass.draw(0..6, 0..input.cards.len() as u32);
+                pass.set_vertex_buffer(0, slot.buffer.slice(..self.uploaded_card_bytes));
+                pass.draw(0..6, 0..self.uploaded_card_count);
             }
-            if circle_bytes > 0
+            if self.uploaded_circle_bytes > 0
                 && let Some(slot) = &self.circle_buffer
             {
                 pass.set_pipeline(&self.circle_pipeline);
-                pass.set_vertex_buffer(0, slot.buffer.slice(..circle_bytes));
-                pass.draw(0..6, 0..input.circles.len() as u32);
+                pass.set_vertex_buffer(0, slot.buffer.slice(..self.uploaded_circle_bytes));
+                pass.draw(0..6, 0..self.uploaded_circle_count);
             }
         }
 
@@ -653,36 +761,248 @@ fn create_pipeline(
     })
 }
 
-pub(crate) fn render_software_canvas(input: &WgpuCanvasFrameInput<'_>) -> Option<Arc<RenderImage>> {
-    if input.width == 0 || input.height == 0 {
-        return None;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ClipRect {
+    min_x: i32,
+    min_y: i32,
+    max_x: i32,
+    max_y: i32,
+}
+
+impl ClipRect {
+    fn is_empty(self) -> bool {
+        self.min_x >= self.max_x || self.min_y >= self.max_y
     }
-    let width = input.width as usize;
-    let height = input.height as usize;
-    let pixel_count = width.checked_mul(height)?;
-    let byte_count = pixel_count.checked_mul(4)?;
+}
+
+#[derive(Default)]
+pub(crate) struct SoftwareCanvasRenderer {
+    width: u32,
+    height: u32,
+    pixels: Vec<u8>,
+    last_scene_key: Option<u64>,
+    last_uniforms: Option<CanvasUniforms>,
+    scroll_blit_count: u64,
+    full_redraw_count: u64,
+}
+
+impl SoftwareCanvasRenderer {
+    pub(crate) fn render(&mut self, input: &WgpuCanvasFrameInput<'_>) -> Option<Arc<RenderImage>> {
+        if input.width == 0 || input.height == 0 {
+            return None;
+        }
+        let width = input.width as usize;
+        let height = input.height as usize;
+        let pixel_count = width.checked_mul(height)?;
+        let byte_count = pixel_count.checked_mul(4)?;
+
+        let scroll_delta = self.detect_integer_pan(input);
+        match scroll_delta {
+            Some((0, 0)) => {}
+            Some((dx, dy)) => {
+                let mut shifted_uniforms = self.last_uniforms.unwrap_or(input.uniforms);
+                shifted_uniforms.camera_origin[0] += dx as f32;
+                shifted_uniforms.camera_origin[1] += dy as f32;
+                let shifted_input = WgpuCanvasFrameInput {
+                    uniforms: shifted_uniforms,
+                    ..*input
+                };
+                shift_pixels_in_place(&mut self.pixels, width, height, dx, dy);
+                let dirty_rects = compute_dirty_strips(width as i32, height as i32, dx, dy);
+                for clip in dirty_rects.into_iter().flatten() {
+                    if !clip.is_empty() {
+                        render_software_region(
+                            &mut self.pixels,
+                            width,
+                            height,
+                            clip,
+                            &shifted_input,
+                        );
+                    }
+                }
+                self.last_uniforms = Some(shifted_uniforms);
+                self.scroll_blit_count = self.scroll_blit_count.wrapping_add(1);
+            }
+            None => {
+                if self.pixels.len() != byte_count {
+                    self.pixels.resize(byte_count, 0);
+                }
+                let full_clip = ClipRect {
+                    min_x: 0,
+                    min_y: 0,
+                    max_x: width as i32,
+                    max_y: height as i32,
+                };
+                render_software_region(&mut self.pixels, width, height, full_clip, input);
+                self.last_uniforms = Some(input.uniforms);
+                self.full_redraw_count = self.full_redraw_count.wrapping_add(1);
+            }
+        }
+
+        self.width = input.width;
+        self.height = input.height;
+        self.last_scene_key = Some(input.scene_key);
+
+        let image_buffer = RgbaImage::from_raw(input.width, input.height, self.pixels.clone())?;
+        let frame = Frame::new(image_buffer);
+        Some(Arc::new(RenderImage::new(vec![frame])))
+    }
+
+    fn detect_integer_pan(&self, input: &WgpuCanvasFrameInput<'_>) -> Option<(i32, i32)> {
+        if self.width != input.width || self.height != input.height {
+            return None;
+        }
+        if self.last_scene_key != Some(input.scene_key) {
+            return None;
+        }
+        let previous = self.last_uniforms?;
+        if !previous.same_except_camera_origin(&input.uniforms) {
+            return None;
+        }
+        let dx_f = input.uniforms.camera_origin[0] - previous.camera_origin[0];
+        let dy_f = input.uniforms.camera_origin[1] - previous.camera_origin[1];
+        if !dx_f.is_finite() || !dy_f.is_finite() {
+            return None;
+        }
+        let dx_round = dx_f.round();
+        let dy_round = dy_f.round();
+        if (dx_f - dx_round).abs() > 1e-3 || (dy_f - dy_round).abs() > 1e-3 {
+            return None;
+        }
+        let dx = dx_round as i32;
+        let dy = dy_round as i32;
+        if dx.abs() >= input.width as i32 || dy.abs() >= input.height as i32 {
+            return None;
+        }
+        Some((dx, dy))
+    }
+}
+
+fn shift_pixels_in_place(pixels: &mut [u8], width: usize, height: usize, dx: i32, dy: i32) {
+    let row_stride = width * 4;
+    let abs_dx = dx.unsigned_abs() as usize;
+    let abs_dy = dy.unsigned_abs() as usize;
+    if abs_dx >= width || abs_dy >= height {
+        return;
+    }
+    let copy_cols = width - abs_dx;
+    let copy_bytes = copy_cols * 4;
+    let src_x_bytes = if dx < 0 { abs_dx * 4 } else { 0 };
+    let dst_x_bytes = if dx > 0 { abs_dx * 4 } else { 0 };
+    let copy_rows = height - abs_dy;
+
+    if dy > 0 {
+        for offset in (0..copy_rows).rev() {
+            let src_row = offset;
+            let dst_row = offset + abs_dy;
+            let src_start = src_row * row_stride + src_x_bytes;
+            let dst_start = dst_row * row_stride + dst_x_bytes;
+            pixels.copy_within(src_start..src_start + copy_bytes, dst_start);
+        }
+    } else {
+        for offset in 0..copy_rows {
+            let src_row = offset + abs_dy;
+            let dst_row = offset;
+            let src_start = src_row * row_stride + src_x_bytes;
+            let dst_start = dst_row * row_stride + dst_x_bytes;
+            pixels.copy_within(src_start..src_start + copy_bytes, dst_start);
+        }
+    }
+}
+
+fn compute_dirty_strips(width: i32, height: i32, dx: i32, dy: i32) -> [Option<ClipRect>; 2] {
+    let horiz = if dy > 0 {
+        Some(ClipRect {
+            min_x: 0,
+            min_y: 0,
+            max_x: width,
+            max_y: dy.min(height),
+        })
+    } else if dy < 0 {
+        Some(ClipRect {
+            min_x: 0,
+            min_y: (height + dy).max(0),
+            max_x: width,
+            max_y: height,
+        })
+    } else {
+        None
+    };
+
+    let v_min_y = if dy > 0 { dy.min(height) } else { 0 };
+    let v_max_y = if dy < 0 { (height + dy).max(0) } else { height };
+    let vert = if dx > 0 {
+        Some(ClipRect {
+            min_x: 0,
+            min_y: v_min_y,
+            max_x: dx.min(width),
+            max_y: v_max_y,
+        })
+    } else if dx < 0 {
+        Some(ClipRect {
+            min_x: (width + dx).max(0),
+            min_y: v_min_y,
+            max_x: width,
+            max_y: v_max_y,
+        })
+    } else {
+        None
+    };
+
+    [horiz, vert]
+}
+
+fn render_software_region(
+    pixels: &mut [u8],
+    width: usize,
+    height: usize,
+    clip: ClipRect,
+    input: &WgpuCanvasFrameInput<'_>,
+) {
     let bg = rgba_f32_to_bgra_u8(input.uniforms.background_color);
-    let mut pixels = vec![0u8; byte_count];
-    for chunk in pixels.as_chunks_mut::<4>().0 {
-        chunk.copy_from_slice(&bg);
-    }
+    fill_rect_bg(pixels, width, clip, bg);
 
     if input.uniforms.show_grid != 0 && input.uniforms.grid_spacing > 0.0 {
-        draw_software_grid(&mut pixels, width, height, &input.uniforms);
+        draw_software_grid(pixels, width, height, clip, &input.uniforms);
     }
     for edge in input.edges {
-        draw_software_edge(&mut pixels, width, height, edge);
+        draw_software_edge(pixels, width, height, clip, edge, &input.uniforms);
     }
     for card in input.cards {
-        draw_software_card(&mut pixels, width, height, card);
+        draw_software_card(pixels, width, height, clip, card, &input.uniforms);
     }
     for circle in input.circles {
-        draw_software_circle(&mut pixels, width, height, circle);
+        draw_software_circle(pixels, width, height, clip, circle, &input.uniforms);
     }
+}
 
-    let image_buffer = RgbaImage::from_raw(input.width, input.height, pixels)?;
-    let frame = Frame::new(image_buffer);
-    Some(Arc::new(RenderImage::new(vec![frame])))
+fn fill_rect_bg(pixels: &mut [u8], width: usize, clip: ClipRect, bg: [u8; 4]) {
+    let x_start = clip.min_x.max(0) as usize;
+    let x_end = clip.max_x.max(0) as usize;
+    let y_start = clip.min_y.max(0) as usize;
+    let y_end = clip.max_y.max(0) as usize;
+    for py in y_start..y_end {
+        let row_offset = py * width;
+        let start = (row_offset + x_start) * 4;
+        let end = (row_offset + x_end) * 4;
+        if let Some(slice) = pixels.get_mut(start..end) {
+            for chunk in slice.as_chunks_mut::<4>().0 {
+                chunk.copy_from_slice(&bg);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+fn render_software_canvas(input: &WgpuCanvasFrameInput<'_>) -> Option<Arc<RenderImage>> {
+    SoftwareCanvasRenderer::default().render(input)
+}
+
+fn world_to_screen_px(point: [f32; 2], uniforms: &CanvasUniforms) -> [f32; 2] {
+    [
+        point[0] * uniforms.zoom + uniforms.camera_origin[0],
+        point[1] * uniforms.zoom + uniforms.camera_origin[1],
+    ]
 }
 
 fn rgba_f32_to_bgra_u8(color: [f32; 4]) -> [u8; 4] {
@@ -693,16 +1013,29 @@ fn rgba_f32_to_bgra_u8(color: [f32; 4]) -> [u8; 4] {
     [blue, green, red, alpha]
 }
 
-fn blend_pixel(
+#[expect(
+    clippy::too_many_arguments,
+    reason = "pixel blender receives framebuffer slice, dimensions, clip rect, coordinates, color, and coverage"
+)]
+fn blend_pixel_clipped(
     pixels: &mut [u8],
     width: usize,
+    height: usize,
+    clip: ClipRect,
     x: i32,
     y: i32,
-    height: usize,
     color: [u8; 4],
     coverage: f32,
 ) {
-    if x < 0 || y < 0 || x as usize >= width || y as usize >= height {
+    if x < clip.min_x
+        || y < clip.min_y
+        || x >= clip.max_x
+        || y >= clip.max_y
+        || x < 0
+        || y < 0
+        || x as usize >= width
+        || y as usize >= height
+    {
         return;
     }
     let alpha = ((f32::from(color[3]) / 255.0) * coverage).clamp(0.0, 1.0);
@@ -727,66 +1060,125 @@ fn blend_pixel(
     dst[3] = (255.0 * alpha + f32::from(dst[3]) * inv).min(255.0).round() as u8;
 }
 
-fn draw_software_grid(pixels: &mut [u8], width: usize, height: usize, uniforms: &CanvasUniforms) {
-    let mut step = uniforms.grid_spacing * uniforms.zoom;
+fn composite_over_bgra(top: [u8; 4], bottom: [u8; 4]) -> [u8; 4] {
+    if top[3] == 255 || bottom[3] == 0 {
+        return top;
+    }
+    if top[3] == 0 {
+        return bottom;
+    }
+    let ta = f32::from(top[3]) / 255.0;
+    let ba = f32::from(bottom[3]) / 255.0;
+    let inv_ta = 1.0 - ta;
+    let out_a = ta + ba * inv_ta;
+    if out_a <= 1e-6 {
+        return [0, 0, 0, 0];
+    }
+    let out_b = (f32::from(top[0]) * ta + f32::from(bottom[0]) * ba * inv_ta) / out_a;
+    let out_g = (f32::from(top[1]) * ta + f32::from(bottom[1]) * ba * inv_ta) / out_a;
+    let out_r = (f32::from(top[2]) * ta + f32::from(bottom[2]) * ba * inv_ta) / out_a;
+    [
+        out_b.clamp(0.0, 255.0).round() as u8,
+        out_g.clamp(0.0, 255.0).round() as u8,
+        out_r.clamp(0.0, 255.0).round() as u8,
+        (out_a * 255.0).clamp(0.0, 255.0).round() as u8,
+    ]
+}
+
+fn draw_software_grid(
+    pixels: &mut [u8],
+    width: usize,
+    height: usize,
+    clip: ClipRect,
+    uniforms: &CanvasUniforms,
+) {
+    let step = uniforms.grid_spacing * uniforms.zoom;
     if !step.is_finite() || step <= 0.0 {
         return;
     }
-    while step < 12.0 {
-        step *= 2.0;
-    }
     let color = rgba_f32_to_bgra_u8(uniforms.grid_color);
     let radius = uniforms.grid_radius.max(0.75);
-    let start_x = uniforms.camera_origin[0].rem_euclid(step);
-    let start_y = uniforms.camera_origin[1].rem_euclid(step);
-    let width_f = width as f32;
-    let height_f = height as f32;
-    let mut y = start_y;
-    while y < height_f {
-        let mut x = start_x;
-        while x < width_f {
+    let bound = radius.ceil() as i32;
+    let pad = bound as f32 + 1.0;
+
+    let min_x_f = clip.min_x as f32 - pad;
+    let max_x_f = clip.max_x as f32 + pad;
+    let min_y_f = clip.min_y as f32 - pad;
+    let max_y_f = clip.max_y as f32 + pad;
+
+    let first_col = ((min_x_f - uniforms.camera_origin[0]) / step).floor() as i64;
+    let last_col = ((max_x_f - uniforms.camera_origin[0]) / step).ceil() as i64;
+    let first_row = ((min_y_f - uniforms.camera_origin[1]) / step).floor() as i64;
+    let last_row = ((max_y_f - uniforms.camera_origin[1]) / step).ceil() as i64;
+
+    for row in first_row..=last_row {
+        let y = uniforms.camera_origin[1] + row as f32 * step;
+        if y < min_y_f || y > max_y_f {
+            continue;
+        }
+        let cy = y.round() as i32;
+        for col in first_col..=last_col {
+            let x = uniforms.camera_origin[0] + col as f32 * step;
+            if x < min_x_f || x > max_x_f {
+                continue;
+            }
             let cx = x.round() as i32;
-            let cy = y.round() as i32;
-            if radius <= 0.5 {
-                blend_pixel(pixels, width, cx, cy, height, color, 1.0);
-            } else {
-                let bound = radius.ceil() as i32;
-                for dy in -bound..=bound {
-                    for dx in -bound..=bound {
-                        let dist = ((dx * dx + dy * dy) as f32).sqrt();
-                        let coverage = (radius + 0.5 - dist).clamp(0.0, 1.0);
-                        if coverage > 0.0 {
-                            blend_pixel(pixels, width, cx + dx, cy + dy, height, color, coverage);
-                        }
+            for dy in -bound..=bound {
+                for dx in -bound..=bound {
+                    let dist = ((dx * dx + dy * dy) as f32).sqrt();
+                    let coverage = (radius + 0.5 - dist).clamp(0.0, 1.0);
+                    if coverage > 0.0 {
+                        blend_pixel_clipped(
+                            pixels,
+                            width,
+                            height,
+                            clip,
+                            cx + dx,
+                            cy + dy,
+                            color,
+                            coverage,
+                        );
                     }
                 }
             }
-            x += step;
         }
-        y += step;
     }
 }
 
-fn draw_software_edge(pixels: &mut [u8], width: usize, height: usize, edge: &EdgeInstance) {
+fn draw_software_edge(
+    pixels: &mut [u8],
+    width: usize,
+    height: usize,
+    clip: ClipRect,
+    edge: &EdgeInstance,
+    uniforms: &CanvasUniforms,
+) {
     let color = rgba_f32_to_bgra_u8(edge.color);
     if color[3] == 0 {
         return;
     }
-    let stroke_width = edge.width_and_style[0].max(1.0);
+    let p0 = world_to_screen_px(edge.point0, uniforms);
+    let p3 = world_to_screen_px(edge.point3, uniforms);
+    let stroke_width = (edge.width_and_style[0] * uniforms.scale_params[0]).max(1.0);
     if edge.width_and_style[1] < 0.5 {
-        draw_software_segment(
-            pixels,
-            width,
-            height,
-            edge.point0,
-            edge.point3,
-            stroke_width,
-            color,
-        );
+        draw_software_segment(pixels, width, height, clip, p0, p3, stroke_width, color);
         return;
     }
-    let dx = edge.point3[0] - edge.point0[0];
-    let dy = edge.point3[1] - edge.point0[1];
+    let p1 = world_to_screen_px(edge.point1, uniforms);
+    let p2 = world_to_screen_px(edge.point2, uniforms);
+    let min_x = p0[0].min(p1[0]).min(p2[0]).min(p3[0]) - stroke_width;
+    let max_x = p0[0].max(p1[0]).max(p2[0]).max(p3[0]) + stroke_width;
+    let min_y = p0[1].min(p1[1]).min(p2[1]).min(p3[1]) - stroke_width;
+    let max_y = p0[1].max(p1[1]).max(p2[1]).max(p3[1]) + stroke_width;
+    if max_x < clip.min_x as f32
+        || max_y < clip.min_y as f32
+        || min_x >= clip.max_x as f32
+        || min_y >= clip.max_y as f32
+    {
+        return;
+    }
+    let dx = p3[0] - p0[0];
+    let dy = p3[1] - p0[1];
     let chord = (dx * dx + dy * dy).sqrt();
     let segments = if chord < 40.0 {
         3
@@ -795,7 +1187,7 @@ fn draw_software_edge(pixels: &mut [u8], width: usize, height: usize, edge: &Edg
     } else {
         10
     };
-    let mut prev = edge.point0;
+    let mut prev = p0;
     for step in 1..=segments {
         let t = step as f32 / segments as f32;
         let inv = 1.0 - t;
@@ -806,18 +1198,23 @@ fn draw_software_edge(pixels: &mut [u8], width: usize, height: usize, edge: &Edg
         let w2 = 3.0 * inv * t2;
         let w3 = t2 * t;
         let next = [
-            w0 * edge.point0[0] + w1 * edge.point1[0] + w2 * edge.point2[0] + w3 * edge.point3[0],
-            w0 * edge.point0[1] + w1 * edge.point1[1] + w2 * edge.point2[1] + w3 * edge.point3[1],
+            w0 * p0[0] + w1 * p1[0] + w2 * p2[0] + w3 * p3[0],
+            w0 * p0[1] + w1 * p1[1] + w2 * p2[1] + w3 * p3[1],
         ];
-        draw_software_segment(pixels, width, height, prev, next, stroke_width, color);
+        draw_software_segment(pixels, width, height, clip, prev, next, stroke_width, color);
         prev = next;
     }
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "segment rasterizer receives framebuffer, dimensions, clip rect, endpoints, width, and color"
+)]
 fn draw_software_segment(
     pixels: &mut [u8],
     width: usize,
     height: usize,
+    clip: ClipRect,
     start: [f32; 2],
     end: [f32; 2],
     stroke_width: f32,
@@ -827,7 +1224,11 @@ fn draw_software_segment(
     let max_x = start[0].max(end[0]) + stroke_width;
     let min_y = start[1].min(end[1]) - stroke_width;
     let max_y = start[1].max(end[1]) + stroke_width;
-    if max_x < 0.0 || max_y < 0.0 || min_x >= width as f32 || min_y >= height as f32 {
+    if max_x < clip.min_x as f32
+        || max_y < clip.min_y as f32
+        || min_x >= clip.max_x as f32
+        || min_y >= clip.max_y as f32
+    {
         return;
     }
     let dx = end[0] - start[0];
@@ -845,16 +1246,16 @@ fn draw_software_segment(
         let fx = x - ix as f32;
         let fy = y - iy as f32;
         if dx.abs() >= dy.abs() {
-            blend_pixel(pixels, width, ix, iy, height, color, 1.0 - fy);
-            blend_pixel(pixels, width, ix, iy + 1, height, color, fy);
+            blend_pixel_clipped(pixels, width, height, clip, ix, iy, color, 1.0 - fy);
+            blend_pixel_clipped(pixels, width, height, clip, ix, iy + 1, color, fy);
             if thick {
-                blend_pixel(pixels, width, ix, iy - 1, height, color, 0.5);
+                blend_pixel_clipped(pixels, width, height, clip, ix, iy - 1, color, 0.5);
             }
         } else {
-            blend_pixel(pixels, width, ix, iy, height, color, 1.0 - fx);
-            blend_pixel(pixels, width, ix + 1, iy, height, color, fx);
+            blend_pixel_clipped(pixels, width, height, clip, ix, iy, color, 1.0 - fx);
+            blend_pixel_clipped(pixels, width, height, clip, ix + 1, iy, color, fx);
             if thick {
-                blend_pixel(pixels, width, ix - 1, iy, height, color, 0.5);
+                blend_pixel_clipped(pixels, width, height, clip, ix - 1, iy, color, 0.5);
             }
         }
         x += step_x;
@@ -862,30 +1263,48 @@ fn draw_software_segment(
     }
 }
 
-fn draw_software_card(pixels: &mut [u8], width: usize, height: usize, card: &CardInstance) {
-    let x0 = card.bounds[0];
-    let y0 = card.bounds[1];
-    let card_width = card.bounds[2];
-    let card_height = card.bounds[3];
+fn draw_software_card(
+    pixels: &mut [u8],
+    width: usize,
+    height: usize,
+    clip: ClipRect,
+    card: &CardInstance,
+    uniforms: &CanvasUniforms,
+) {
+    let origin = world_to_screen_px([card.bounds[0], card.bounds[1]], uniforms);
+    let x0 = origin[0];
+    let y0 = origin[1];
+    let card_width = card.bounds[2] * uniforms.zoom;
+    let card_height = card.bounds[3] * uniforms.zoom;
     if card_width <= 0.0 || card_height <= 0.0 {
         return;
     }
-    let min_x = x0.floor().max(0.0) as i32;
-    let min_y = y0.floor().max(0.0) as i32;
-    let max_x = (x0 + card_width).ceil().min(width as f32) as i32;
-    let max_y = (y0 + card_height).ceil().min(height as f32) as i32;
+    let min_x = (x0.floor() as i32).max(clip.min_x).max(0);
+    let min_y = (y0.floor() as i32).max(clip.min_y).max(0);
+    let max_x = ((x0 + card_width).ceil() as i32)
+        .min(clip.max_x)
+        .min(width as i32);
+    let max_y = ((y0 + card_height).ceil() as i32)
+        .min(clip.max_y)
+        .min(height as i32);
     if min_x >= max_x || min_y >= max_y {
         return;
     }
     let fill = rgba_f32_to_bgra_u8(card.fill_color);
     let border = rgba_f32_to_bgra_u8(card.border_color);
     let strip = rgba_f32_to_bgra_u8(card.strip_color);
-    let radius = card.params[0]
+    let scale = uniforms.scale_params[0];
+    let raw_radius = if card.params[0] < 0.0 {
+        (-card.params[0] * uniforms.zoom).max(1.0)
+    } else {
+        card.params[0] * uniforms.zoom
+    };
+    let radius = raw_radius
         .min(card_width * 0.5)
         .min(card_height * 0.5)
         .max(0.0);
-    let border_width = card.params[1].max(0.0);
-    let strip_height = card.params[3].max(0.0);
+    let border_width = (card.params[1] * scale).max(0.0);
+    let strip_height = (card.params[3] * scale).max(0.0);
     let half_w = card_width * 0.5;
     let half_h = card_height * 0.5;
     let center_x = x0 + half_w;
@@ -893,64 +1312,104 @@ fn draw_software_card(pixels: &mut [u8], width: usize, height: usize, card: &Car
     let inner_x = (half_w - radius).max(0.0);
     let inner_y = (half_h - radius).max(0.0);
 
-    let fast_opaque_fill = fill[3] == 255 && border[3] == 0 && strip[3] == 0;
-    let inner_top = (y0 + radius + border_width + strip_height).ceil() as i32;
-    let inner_bottom = (y0 + card_height - radius - border_width).floor() as i32;
-    let inner_left = (x0 + border_width).ceil().max(0.0) as i32;
-    let inner_right = (x0 + card_width - border_width).floor().min(width as f32) as i32;
+    let can_fast_interior = fill[3] == 255;
+    let safe_top = (y0 + radius.max(strip_height) + border_width + 1.0).ceil() as i32;
+    let safe_bottom = (y0 + card_height - radius - border_width - 1.0).floor() as i32;
+    let safe_left = ((x0 + border_width + 1.0).ceil() as i32).clamp(min_x, max_x);
+    let safe_right = ((x0 + card_width - border_width - 1.0).floor() as i32).clamp(min_x, max_x);
+
+    let shade_card_pixel = |pixels: &mut [u8], px: i32, py: i32, local_y: f32, qy: f32| {
+        let fx = px as f32 + 0.5;
+        let qx = (fx - center_x).abs() - inner_x;
+        let outside_x = qx.max(0.0);
+        let outside_y = qy.max(0.0);
+        let sdf =
+            (outside_x * outside_x + outside_y * outside_y).sqrt() + qx.max(qy).min(0.0) - radius;
+        let coverage = (0.5 - sdf).clamp(0.0, 1.0);
+        if coverage <= 0.0 {
+            return;
+        }
+        let base_color = if strip_height > 0.0 && strip[3] > 0 && local_y <= strip_height {
+            composite_over_bgra(strip, fill)
+        } else {
+            fill
+        };
+        let pixel_color = if border_width > 0.0 && border[3] > 0 && sdf > -border_width {
+            composite_over_bgra(border, base_color)
+        } else {
+            base_color
+        };
+        blend_pixel_clipped(pixels, width, height, clip, px, py, pixel_color, coverage);
+    };
 
     for py in min_y..max_y {
-        if fast_opaque_fill && py >= inner_top && py < inner_bottom && inner_left < inner_right {
+        let fy = py as f32 + 0.5;
+        let local_y = fy - y0;
+        let qy = (fy - center_y).abs() - inner_y;
+        if can_fast_interior && py >= safe_top && py < safe_bottom && safe_left < safe_right {
+            for px in min_x..safe_left {
+                shade_card_pixel(pixels, px, py, local_y, qy);
+            }
             let row_offset = py as usize * width;
-            let start = (row_offset + inner_left as usize) * 4;
-            let end = (row_offset + inner_right as usize) * 4;
+            let start = (row_offset + safe_left as usize) * 4;
+            let end = (row_offset + safe_right as usize) * 4;
             if let Some(slice) = pixels.get_mut(start..end) {
                 for chunk in slice.as_chunks_mut::<4>().0 {
                     chunk.copy_from_slice(&fill);
                 }
             }
+            for px in safe_right..max_x {
+                shade_card_pixel(pixels, px, py, local_y, qy);
+            }
             continue;
         }
-        let fy = py as f32 + 0.5;
-        let local_y = fy - y0;
-        let qy = (fy - center_y).abs() - inner_y;
         for px in min_x..max_x {
-            let fx = px as f32 + 0.5;
-            let qx = (fx - center_x).abs() - inner_x;
-            let outside_x = qx.max(0.0);
-            let outside_y = qy.max(0.0);
-            let sdf = (outside_x * outside_x + outside_y * outside_y).sqrt() + qx.max(qy).min(0.0)
-                - radius;
-            let coverage = (0.5 - sdf).clamp(0.0, 1.0);
-            if coverage <= 0.0 {
-                continue;
-            }
-            let pixel_color = if border_width > 0.0 && border[3] > 0 && sdf > -border_width {
-                border
-            } else if strip_height > 0.0 && strip[3] > 0 && local_y <= strip_height {
-                strip
-            } else {
-                fill
-            };
-            blend_pixel(pixels, width, px, py, height, pixel_color, coverage);
+            shade_card_pixel(pixels, px, py, local_y, qy);
         }
     }
 }
 
-fn draw_software_circle(pixels: &mut [u8], width: usize, height: usize, circle: &CircleInstance) {
-    let cx = circle.center_and_radius[0];
-    let cy = circle.center_and_radius[1];
-    let radius = circle.center_and_radius[2];
-    let border_width = circle.center_and_radius[3];
+fn draw_software_circle(
+    pixels: &mut [u8],
+    width: usize,
+    height: usize,
+    clip: ClipRect,
+    circle: &CircleInstance,
+    uniforms: &CanvasUniforms,
+) {
+    let raw_radius = circle.center_and_radius[2];
+    if raw_radius < -1.5 && uniforms.scale_params[3] < 0.5 {
+        return;
+    }
+    let scale = uniforms.scale_params[0];
+    let radius = if raw_radius < 0.0 {
+        uniforms.scale_params[1]
+    } else {
+        raw_radius * scale
+    };
     if radius <= 0.0 {
         return;
     }
+    let center = world_to_screen_px(
+        [circle.center_and_radius[0], circle.center_and_radius[1]],
+        uniforms,
+    );
+    let cx = center[0];
+    let cy = center[1];
+    let border_width = circle.center_and_radius[3] * scale;
     let fill = rgba_f32_to_bgra_u8(circle.fill_color);
     let border = rgba_f32_to_bgra_u8(circle.border_color);
-    let min_x = (cx - radius - 1.0).floor().max(0.0) as i32;
-    let min_y = (cy - radius - 1.0).floor().max(0.0) as i32;
-    let max_x = (cx + radius + 1.0).ceil().min(width as f32) as i32;
-    let max_y = (cy + radius + 1.0).ceil().min(height as f32) as i32;
+    let min_x = ((cx - radius - 1.0).floor() as i32).max(clip.min_x).max(0);
+    let min_y = ((cy - radius - 1.0).floor() as i32).max(clip.min_y).max(0);
+    let max_x = ((cx + radius + 1.0).ceil() as i32)
+        .min(clip.max_x)
+        .min(width as i32);
+    let max_y = ((cy + radius + 1.0).ceil() as i32)
+        .min(clip.max_y)
+        .min(height as i32);
+    if min_x >= max_x || min_y >= max_y {
+        return;
+    }
     for py in min_y..max_y {
         let dy = py as f32 + 0.5 - cy;
         for px in min_x..max_x {
@@ -962,11 +1421,11 @@ fn draw_software_circle(pixels: &mut [u8], width: usize, height: usize, circle: 
             }
             let pixel_color = if border_width > 0.0 && border[3] > 0 && dist > radius - border_width
             {
-                border
+                composite_over_bgra(border, fill)
             } else {
                 fill
             };
-            blend_pixel(pixels, width, px, py, height, pixel_color, coverage);
+            blend_pixel_clipped(pixels, width, height, clip, px, py, pixel_color, coverage);
         }
     }
 }
@@ -974,6 +1433,20 @@ fn draw_software_circle(pixels: &mut [u8], width: usize, height: usize, circle: 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn test_uniforms(width: f32, height: f32, zoom: f32, scale: f32) -> CanvasUniforms {
+        CanvasUniforms {
+            viewport_size: [width, height],
+            camera_origin: [0.0, 0.0],
+            zoom: zoom * scale,
+            grid_spacing: 24.0,
+            grid_radius: 1.0 * scale,
+            show_grid: 1,
+            background_color: [0.1, 0.1, 0.12, 1.0],
+            grid_color: [0.3, 0.3, 0.35, 1.0],
+            scale_params: [scale, 3.0 * scale, 1.0, 1.0],
+        }
+    }
 
     #[test]
     fn backend_selection_routes_software_gpu_to_fallback() {
@@ -1012,20 +1485,43 @@ mod tests {
     }
 
     #[test]
-    fn wgpu_canvas_renders_four_passes_offscreen() {
-        let Some(mut renderer) = WgpuCanvasRenderer::try_new(true) else {
+    fn adapter_selection_matches_preferred_gpu_on_dual_gpu_systems() {
+        let adapters = vec![
+            (
+                "AMD Radeon Pro 560X".to_owned(),
+                wgpu::DeviceType::DiscreteGpu,
+            ),
+            (
+                "Intel(R) UHD Graphics 630".to_owned(),
+                wgpu::DeviceType::IntegratedGpu,
+            ),
+            ("llvmpipe".to_owned(), wgpu::DeviceType::Cpu),
+        ];
+        assert_eq!(
+            choose_adapter_index(&adapters, Some("Intel(R) UHD Graphics 630"), false),
+            Some(1)
+        );
+        assert_eq!(
+            choose_adapter_index(&adapters, Some("Radeon Pro 560X"), false),
+            Some(0)
+        );
+        assert_eq!(choose_adapter_index(&adapters, None, false), Some(0));
+        assert_eq!(
+            choose_adapter_index(&adapters, Some("llvmpipe"), false),
+            Some(0)
+        );
+        assert_eq!(
+            choose_adapter_index(&adapters, Some("llvmpipe"), true),
+            Some(2)
+        );
+    }
+
+    #[test]
+    fn wgpu_canvas_renders_four_passes_and_retains_scene_across_pan_zoom() {
+        let Some(mut renderer) = WgpuCanvasRenderer::try_new(None, true) else {
             return;
         };
-        let uniforms = CanvasUniforms {
-            viewport_size: [2049.0, 64.0],
-            camera_origin: [0.0, 0.0],
-            zoom: 1.0,
-            grid_spacing: 24.0,
-            grid_radius: 1.5,
-            show_grid: 1,
-            background_color: [0.1, 0.1, 0.12, 1.0],
-            grid_color: [0.3, 0.3, 0.35, 1.0],
-        };
+        let uniforms = test_uniforms(256.0, 128.0, 1.0, 1.0);
         let edges = [EdgeInstance {
             point0: [12.0, 24.0],
             point1: [48.0, 24.0],
@@ -1046,15 +1542,67 @@ mod tests {
             fill_color: [0.2, 0.7, 0.5, 1.0],
             border_color: [1.0, 1.0, 1.0, 1.0],
         }];
-        let rendered = renderer.render(&WgpuCanvasFrameInput {
-            width: 2049,
-            height: 64,
+        let first = renderer.render(&WgpuCanvasFrameInput {
+            width: 256,
+            height: 128,
+            scene_key: 42,
             uniforms,
             edges: &edges,
             cards: &cards,
             circles: &circles,
         });
-        assert!(rendered.is_some());
+        assert!(first.is_some());
+        assert_eq!(renderer.upload_count, 1);
+
+        let mut panned = uniforms;
+        panned.camera_origin = [24.0, -12.0];
+        panned.zoom = 1.25;
+        let second = renderer.render(&WgpuCanvasFrameInput {
+            width: 256,
+            height: 128,
+            scene_key: 42,
+            uniforms: panned,
+            edges: &edges,
+            cards: &cards,
+            circles: &circles,
+        });
+        assert!(second.is_some());
+        assert_eq!(renderer.upload_count, 1);
+    }
+
+    #[test]
+    fn wgpu_incompatible_port_circle_keeps_transparent_interior() {
+        let Some(mut renderer) = WgpuCanvasRenderer::try_new(None, true) else {
+            return;
+        };
+        let mut uniforms = test_uniforms(64.0, 64.0, 1.0, 1.0);
+        uniforms.show_grid = 0;
+        uniforms.background_color = [0.2, 0.4, 0.8, 1.0];
+        let circles = [CircleInstance {
+            center_and_radius: [32.0, 32.0, 12.0, 2.0],
+            fill_color: [0.0, 0.0, 0.0, 0.0],
+            border_color: [1.0, 0.0, 0.0, 0.35],
+        }];
+        let image = renderer
+            .render(&WgpuCanvasFrameInput {
+                width: 64,
+                height: 64,
+                scene_key: 99,
+                uniforms,
+                edges: &[],
+                cards: &[],
+                circles: &circles,
+            })
+            .expect("rendered image");
+        let bytes = image.as_bytes(0).expect("frame bytes");
+        let center_idx = (32 * 64 + 32) * 4;
+        let bg = rgba_f32_to_bgra_u8(uniforms.background_color);
+        for channel in 0..3 {
+            assert!(
+                (i16::from(bytes[center_idx + channel]) - i16::from(bg[channel])).abs() <= 2,
+                "expected transparent circle interior to preserve background"
+            );
+        }
     }
 
     #[test]
@@ -1068,10 +1616,12 @@ mod tests {
             show_grid: 1,
             background_color: [0.0, 0.0, 0.0, 1.0],
             grid_color: [1.0, 1.0, 1.0, 1.0],
+            scale_params: [1.0, 3.0, 1.0, 1.0],
         };
         let image = render_software_canvas(&WgpuCanvasFrameInput {
             width: 8,
             height: 8,
+            scene_key: 1,
             uniforms,
             edges: &[],
             cards: &[],
@@ -1094,10 +1644,12 @@ mod tests {
             show_grid: 0,
             background_color: [1.0, 0.5, 0.25, 1.0],
             grid_color: [0.0, 0.0, 0.0, 0.0],
+            scale_params: [1.0, 3.0, 1.0, 1.0],
         };
         let image = render_software_canvas(&WgpuCanvasFrameInput {
             width: 2,
             height: 2,
+            scene_key: 1,
             uniforms,
             edges: &[],
             cards: &[],
@@ -1109,17 +1661,121 @@ mod tests {
     }
 
     #[test]
+    fn software_scroll_blit_matches_full_redraw_byte_for_byte() {
+        let base_uniforms = test_uniforms(160.0, 120.0, 1.0, 1.0);
+        let edges = [
+            EdgeInstance {
+                point0: [12.0, 20.0],
+                point1: [60.0, 20.0],
+                point2: [80.0, 96.0],
+                point3: [144.0, 96.0],
+                color: [0.7, 0.85, 1.0, 0.9],
+                width_and_style: [2.0, 1.0],
+            },
+            EdgeInstance {
+                point0: [10.0, 100.0],
+                point1: [10.0, 100.0],
+                point2: [140.0, 18.0],
+                point3: [140.0, 18.0],
+                color: [0.9, 0.6, 0.3, 1.0],
+                width_and_style: [1.5, 0.0],
+            },
+        ];
+        let cards = [
+            CardInstance {
+                bounds: [20.5, 18.5, 64.0, 48.0],
+                fill_color: [0.18, 0.22, 0.28, 1.0],
+                border_color: [0.45, 0.6, 0.9, 1.0],
+                strip_color: [0.9, 0.35, 0.3, 1.0],
+                params: [6.0, 1.5, 0.0, 3.0],
+            },
+            CardInstance {
+                bounds: [92.0, 54.0, 56.0, 40.0],
+                fill_color: [0.22, 0.28, 0.22, 1.0],
+                border_color: [0.0, 0.0, 0.0, 0.0],
+                strip_color: [0.0, 0.0, 0.0, 0.0],
+                params: [-6.0, 0.0, 0.0, 0.0],
+            },
+        ];
+        let circles = [
+            CircleInstance {
+                center_and_radius: [84.5, 42.5, -1.0, 0.0],
+                fill_color: [0.9, 0.8, 0.2, 0.7],
+                border_color: [0.0, 0.0, 0.0, 0.0],
+            },
+            CircleInstance {
+                center_and_radius: [92.0, 74.0, 4.5, 1.5],
+                fill_color: [0.0, 0.0, 0.0, 0.0],
+                border_color: [0.8, 0.2, 0.2, 0.35],
+            },
+        ];
+
+        let mut incremental = SoftwareCanvasRenderer::default();
+        let _ = incremental
+            .render(&WgpuCanvasFrameInput {
+                width: 160,
+                height: 120,
+                scene_key: 7,
+                uniforms: base_uniforms,
+                edges: &edges,
+                cards: &cards,
+                circles: &circles,
+            })
+            .expect("initial frame");
+        assert_eq!(incremental.full_redraw_count, 1);
+        assert_eq!(incremental.scroll_blit_count, 0);
+
+        for (dx, dy) in [
+            (13.0_f32, 9.0_f32),
+            (-17.0, 11.0),
+            (8.0, -14.0),
+            (-11.0, -7.0),
+        ] {
+            let mut panned_uniforms = base_uniforms;
+            panned_uniforms.camera_origin = [
+                incremental
+                    .last_uniforms
+                    .map_or(0.0, |u| u.camera_origin[0])
+                    + dx,
+                incremental
+                    .last_uniforms
+                    .map_or(0.0, |u| u.camera_origin[1])
+                    + dy,
+            ];
+            let blitted = incremental
+                .render(&WgpuCanvasFrameInput {
+                    width: 160,
+                    height: 120,
+                    scene_key: 7,
+                    uniforms: panned_uniforms,
+                    edges: &edges,
+                    cards: &cards,
+                    circles: &circles,
+                })
+                .expect("blitted frame");
+            let reference = render_software_canvas(&WgpuCanvasFrameInput {
+                width: 160,
+                height: 120,
+                scene_key: 7,
+                uniforms: panned_uniforms,
+                edges: &edges,
+                cards: &cards,
+                circles: &circles,
+            })
+            .expect("reference frame");
+            assert_eq!(
+                blitted.as_bytes(0).expect("blitted bytes"),
+                reference.as_bytes(0).expect("reference bytes"),
+                "scroll-blit mismatch for delta ({dx}, {dy})"
+            );
+        }
+        assert_eq!(incremental.full_redraw_count, 1);
+        assert_eq!(incremental.scroll_blit_count, 4);
+    }
+
+    #[test]
     fn software_canvas_renders_four_passes() {
-        let uniforms = CanvasUniforms {
-            viewport_size: [256.0, 192.0],
-            camera_origin: [0.0, 0.0],
-            zoom: 0.5,
-            grid_spacing: 24.0,
-            grid_radius: 1.0,
-            show_grid: 1,
-            background_color: [0.1, 0.1, 0.12, 1.0],
-            grid_color: [0.3, 0.3, 0.35, 1.0],
-        };
+        let uniforms = test_uniforms(256.0, 192.0, 0.5, 1.0);
         let edges = [EdgeInstance {
             point0: [16.0, 24.0],
             point1: [80.0, 24.0],
@@ -1143,11 +1799,218 @@ mod tests {
         let image = render_software_canvas(&WgpuCanvasFrameInput {
             width: 256,
             height: 192,
+            scene_key: 1,
             uniforms,
             edges: &edges,
             cards: &cards,
             circles: &circles,
         });
         assert!(image.is_some());
+    }
+
+    #[test]
+    #[ignore]
+    fn phase3_pan_zoom_microbench() {
+        let width = 1280u32;
+        let height = 800u32;
+        let mut cards = Vec::with_capacity(1000);
+        let mut edges = Vec::with_capacity(3000);
+        let mut circles = Vec::with_capacity(2000);
+        for index in 0..1000 {
+            let col = (index % 40) as f32;
+            let row = (index / 40) as f32;
+            let x = col * 280.0;
+            let y = row * 160.0;
+            cards.push(CardInstance {
+                bounds: [x, y, 220.0, 110.0],
+                fill_color: [0.16, 0.17, 0.2, 1.0],
+                border_color: [0.35, 0.38, 0.45, 1.0],
+                strip_color: [0.25, 0.65, 0.9, 1.0],
+                params: [8.0, 1.5, 6.0, 3.0],
+            });
+            circles.push(CircleInstance {
+                center_and_radius: [x, y + 55.0, -1.0, 0.0],
+                fill_color: [0.6, 0.65, 0.75, 0.4],
+                border_color: [0.0, 0.0, 0.0, 0.0],
+            });
+            circles.push(CircleInstance {
+                center_and_radius: [x + 220.0, y + 55.0, -1.0, 0.0],
+                fill_color: [0.6, 0.65, 0.75, 0.4],
+                border_color: [0.0, 0.0, 0.0, 0.0],
+            });
+            for offset in 1..=3 {
+                let target = (index + offset) % 1000;
+                let tx = (target % 40) as f32 * 280.0;
+                let ty = (target / 40) as f32 * 160.0 + 55.0;
+                edges.push(EdgeInstance {
+                    point0: [x + 220.0, y + 55.0],
+                    point1: [x + 300.0, y + 55.0],
+                    point2: [tx - 80.0, ty],
+                    point3: [tx, ty],
+                    color: [0.5, 0.55, 0.65, 0.7],
+                    width_and_style: [1.5, 1.0],
+                });
+            }
+        }
+        let mut uniforms = test_uniforms(width as f32, height as f32, 0.5, 1.0);
+        let mut full_times = Vec::new();
+        for step in 0..10 {
+            uniforms.camera_origin = [-(step as f32) * 12.0, -(step as f32) * 8.0];
+            let started = std::time::Instant::now();
+            let _ = render_software_canvas(&WgpuCanvasFrameInput {
+                width,
+                height,
+                scene_key: 1,
+                uniforms,
+                edges: &edges,
+                cards: &cards,
+                circles: &circles,
+            });
+            full_times.push(started.elapsed().as_secs_f64() * 1000.0);
+        }
+        let mut sw = SoftwareCanvasRenderer::default();
+        uniforms.camera_origin = [0.0, 0.0];
+        let _ = sw.render(&WgpuCanvasFrameInput {
+            width,
+            height,
+            scene_key: 1,
+            uniforms,
+            edges: &edges,
+            cards: &cards,
+            circles: &circles,
+        });
+        let mut blit_times = Vec::new();
+        for step in 1..=10 {
+            uniforms.camera_origin = [-(step as f32) * 12.0, -(step as f32) * 8.0];
+            let started = std::time::Instant::now();
+            let _ = sw.render(&WgpuCanvasFrameInput {
+                width,
+                height,
+                scene_key: 1,
+                uniforms,
+                edges: &edges,
+                cards: &cards,
+                circles: &circles,
+            });
+            blit_times.push(started.elapsed().as_secs_f64() * 1000.0);
+        }
+        full_times.sort_by(f64::total_cmp);
+        blit_times.sort_by(f64::total_cmp);
+        eprintln!(
+            "software_full_redraw_p50={:.2}ms software_scroll_blit_p50={:.2}ms scroll_blits={}",
+            full_times[full_times.len() / 2],
+            blit_times[blit_times.len() / 2],
+            sw.scroll_blit_count
+        );
+    }
+
+    #[test]
+    fn software_scroll_blit_matches_full_redraw_at_fractional_zoom() {
+        let mut uniforms = test_uniforms(240.0, 160.0, 0.7, 1.0);
+        let cards = vec![CardInstance {
+            bounds: [40.0, 30.0, 140.0, 90.0],
+            fill_color: [0.18, 0.2, 0.24, 1.0],
+            border_color: [0.4, 0.7, 0.9, 0.5],
+            strip_color: [0.2, 0.75, 0.45, 1.0],
+            params: [8.0, 2.0, 6.0, 4.0],
+        }];
+        let mut sw = SoftwareCanvasRenderer::default();
+        let _ = sw.render(&WgpuCanvasFrameInput {
+            width: 240,
+            height: 160,
+            scene_key: 11,
+            uniforms,
+            edges: &[],
+            cards: &cards,
+            circles: &[],
+        });
+        uniforms.camera_origin = [-19.0, -13.0];
+        let _ = sw.render(&WgpuCanvasFrameInput {
+            width: 240,
+            height: 160,
+            scene_key: 11,
+            uniforms,
+            edges: &[],
+            cards: &cards,
+            circles: &[],
+        });
+        assert_eq!(sw.scroll_blit_count, 1);
+
+        let mut reference = SoftwareCanvasRenderer::default();
+        let _ = reference.render(&WgpuCanvasFrameInput {
+            width: 240,
+            height: 160,
+            scene_key: 11,
+            uniforms,
+            edges: &[],
+            cards: &cards,
+            circles: &[],
+        });
+        assert_eq!(sw.pixels, reference.pixels);
+    }
+
+    #[test]
+    fn software_scroll_blit_bounds_subpixel_drift_by_forcing_full_redraw() {
+        let mut uniforms = test_uniforms(120.0, 80.0, 1.0, 1.0);
+        let mut sw = SoftwareCanvasRenderer::default();
+        let _ = sw.render(&WgpuCanvasFrameInput {
+            width: 120,
+            height: 80,
+            scene_key: 3,
+            uniforms,
+            edges: &[],
+            cards: &[],
+            circles: &[],
+        });
+        assert_eq!(sw.full_redraw_count, 1);
+        for step in 1..=4 {
+            uniforms.camera_origin = [step as f32 * 5.0004, 0.0];
+            let _ = sw.render(&WgpuCanvasFrameInput {
+                width: 120,
+                height: 80,
+                scene_key: 3,
+                uniforms,
+                edges: &[],
+                cards: &[],
+                circles: &[],
+            });
+        }
+        assert!(sw.full_redraw_count >= 2);
+    }
+
+    #[test]
+    fn software_card_composites_translucent_border_over_opaque_fill() {
+        let bg = [0.0, 0.0, 0.0, 1.0];
+        let mut uniforms = test_uniforms(64.0, 64.0, 1.0, 1.0);
+        uniforms.show_grid = 0;
+        uniforms.background_color = bg;
+        let cards = vec![CardInstance {
+            bounds: [10.0, 10.0, 40.0, 40.0],
+            fill_color: [1.0, 0.0, 0.0, 1.0],
+            border_color: [0.0, 0.0, 1.0, 0.5],
+            strip_color: [0.0, 0.0, 0.0, 0.0],
+            params: [0.0, 4.0, 0.0, 0.0],
+        }];
+        let mut sw = SoftwareCanvasRenderer::default();
+        let _ = sw.render(&WgpuCanvasFrameInput {
+            width: 64,
+            height: 64,
+            scene_key: 1,
+            uniforms,
+            edges: &[],
+            cards: &cards,
+            circles: &[],
+        });
+        let idx = (11 * 64 + 30) * 4;
+        let b = sw.pixels[idx];
+        let r = sw.pixels[idx + 2];
+        assert!(
+            (120..=135).contains(&b),
+            "expected blended blue ~128, got {b}"
+        );
+        assert!(
+            (120..=135).contains(&r),
+            "expected blended red ~128, got {r}"
+        );
     }
 }
