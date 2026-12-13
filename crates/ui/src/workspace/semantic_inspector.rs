@@ -3308,46 +3308,57 @@ impl Render for SemanticInspector {
                 panel.child(
                     InlineAlert::new("semantic-inspector-error", error).tone(StatusTone::Danger),
                 )
-            })
-            .child(section_divider())
-            .child({
-                let panel = cx.entity().downgrade();
-                let name = row.display_name().to_owned();
-                HoldToConfirmButton::new(
-                    "semantic-inspector-delete",
-                    t!(
-                        "workspace.inspector.delete_object",
-                        name = name,
-                        count = references
-                    ),
-                )
-                .on_confirm(move |window, cx| {
-                    if let Some(panel) = panel.upgrade() {
-                        panel.update(cx, |inspector, cx| {
-                            inspector.delete_selected(window, cx);
-                        });
-                    }
-                })
-                .xsmall()
-                .into_any_element()
             });
+        let footer = {
+            let panel = cx.entity().downgrade();
+            let name = row.display_name().to_owned();
+            v_flex()
+                .w_full()
+                .px(theme.style.layout.inspector_padding)
+                .py(theme.style.space.section_gap)
+                .border_t(theme.style.border.divider_width)
+                .border_color(theme.border_hairline())
+                .child(
+                    HoldToConfirmButton::new(
+                        "semantic-inspector-delete",
+                        t!(
+                            "workspace.inspector.delete_object",
+                            name = name,
+                            count = references
+                        ),
+                    )
+                    .on_confirm(move |window, cx| {
+                        if let Some(panel) = panel.upgrade() {
+                            panel.update(cx, |inspector, cx| {
+                                inspector.delete_selected(window, cx);
+                            });
+                        }
+                    })
+                    .xsmall(),
+                )
+        };
         v_flex()
             .size_full()
             .min_h_0()
             .bg(theme.colors.surface.panel)
             .child(
-                ScrollRegion::new("semantic-inspector-scroll").child(
-                    v_flex()
-                        .id("semantic-inspector")
-                        .test_support()
-                        .w_full()
-                        .min_w_0()
-                        .px(theme.style.layout.inspector_padding)
-                        .pt(theme.style.layout.inspector_padding)
-                        .pb(theme.style.layout.section_gap)
-                        .child(inspector),
+                div().flex_1().min_h_0().w_full().child(
+                    ScrollRegion::new("semantic-inspector-scroll")
+                        .scrollbar(true)
+                        .child(
+                            v_flex()
+                                .id("semantic-inspector")
+                                .test_support()
+                                .w_full()
+                                .min_w_0()
+                                .px(theme.style.layout.inspector_padding)
+                                .pt(theme.style.layout.inspector_padding)
+                                .pb(theme.style.layout.section_gap)
+                                .child(inspector),
+                        ),
                 ),
             )
+            .child(footer)
             .child(self.reference_details.clone())
             .into_any_element()
     }
@@ -4841,11 +4852,24 @@ impl SemanticInspector {
 }
 
 impl SemanticInspector {
+    fn media_identity(&self, media: &MediaEntry) -> String {
+        format!(
+            "{}-{}-{}-{}",
+            self.selected.as_deref().unwrap_or_default(),
+            self.selected_variant.as_deref().unwrap_or_default(),
+            media.id,
+            media.source
+        )
+    }
+
     fn media_request(&self, media: &MediaEntry, window: &Window) -> Option<ThumbnailRequest> {
         let path = app::WorkspacePath::parse(&media.source).ok()?;
         Some(ThumbnailRequest::new(
             MediaItem::new(
-                SharedString::from(format!("semantic-inspector-media-{}", media.id)),
+                SharedString::from(format!(
+                    "semantic-inspector-media-{}",
+                    self.media_identity(media)
+                )),
                 media.name.clone(),
                 image_asset_type(&media.source),
                 MediaSource::ProjectFile(path),
@@ -4872,6 +4896,7 @@ impl SemanticInspector {
     ) -> AnyElement {
         let theme = cx.global::<AppTheme>().clone();
         let source = app::WorkspacePath::parse(&media.source).ok();
+        let identity = self.media_identity(media);
         let request = self.media_request(media, window);
         let presentation = request
             .as_ref()
@@ -4886,7 +4911,7 @@ impl SemanticInspector {
         let menu_panel = panel.downgrade();
         let menu_id = media.id.clone();
         let menu = icon_button(
-            SharedString::from(format!("semantic-media-menu-{}", media.id)),
+            SharedString::from(format!("semantic-media-menu-{identity}")),
             Icon::new(concept(Concept::More)),
             t!("workspace.inspector.media_actions"),
             !self.saving,
@@ -4950,7 +4975,7 @@ impl SemanticInspector {
         });
         let preview = match source {
             Some(path) => MediaFrame::new(
-                SharedString::from(format!("semantic-inspector-frame-{}", media.id)),
+                SharedString::from(format!("semantic-inspector-frame-{identity}")),
                 MediaSource::ProjectFile(path),
             )
             .asset_type(image_asset_type(&media.source))
@@ -4972,7 +4997,7 @@ impl SemanticInspector {
             let media_id = media_id.clone();
             let path = media.source.clone();
             action_button(
-                SharedString::from(format!("semantic-media-restore-{}", media.id)),
+                SharedString::from(format!("semantic-media-restore-{identity}")),
                 !self.saving,
                 cx,
             )
@@ -4992,7 +5017,7 @@ impl SemanticInspector {
             let panel = panel.clone();
             let media_id = media_id.clone();
             action_button(
-                SharedString::from(format!("semantic-media-replace-{}", media.id)),
+                SharedString::from(format!("semantic-media-replace-{identity}")),
                 !self.saving,
                 cx,
             )
@@ -5014,8 +5039,7 @@ impl SemanticInspector {
             .variant(SurfaceVariant::Card)
             .padding(theme.style.space.control_gap)
             .interactive(SharedString::from(format!(
-                "semantic-media-card-{}",
-                media.id
+                "semantic-media-card-{identity}"
             )))
             .selected(selected)
             .min_w_0()
@@ -5055,7 +5079,7 @@ impl SemanticInspector {
             .when(missing, |card| {
                 card.child(
                     InlineAlert::new(
-                        SharedString::from(format!("semantic-media-missing-{}", media.id)),
+                        SharedString::from(format!("semantic-media-missing-{identity}")),
                         t!("workspace.inspector.media_missing"),
                     )
                     .tone(StatusTone::Warning)
@@ -5080,8 +5104,7 @@ impl SemanticInspector {
         };
         div()
             .id(SharedString::from(format!(
-                "semantic-media-drag-{}",
-                media.id
+                "semantic-media-drag-{identity}"
             )))
             .w_full()
             .min_w_0()
@@ -5919,16 +5942,19 @@ mod tests {
     use std::rc::Rc;
 
     use app::SemanticModelParameterType;
+    use app::WorkspacePath;
 
     use super::{
         AppState, DiffLine, ParameterControl, PendingEdit, SemanticInspector,
-        SemanticInspectorEvent, alias_replacement, description_replacement, empty_state_variant,
-        entity_name_value_range, line_diff, media_reorder_replacement, parameter_control,
-        parse_parameter_lines, pending_replacement, variant_element_range, variant_name_attribute,
+        SemanticInspectorEvent, ThumbnailRequest, alias_replacement, description_replacement,
+        empty_state_variant, entity_name_value_range, line_diff, media_reorder_replacement,
+        media_rows, parameter_control, parse_parameter_lines, pending_replacement,
+        variant_element_range, variant_name_attribute,
     };
     use crate::design::EmptyStateVariant;
-    use gpui_kit::AppContext as _;
-    use gpui_kit::Focusable as _;
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{AppContext as _, Focusable as _, ScrollDelta, ScrollEvent, point, px, size};
+    use std::time::Duration;
 
     #[test]
     fn name_attribute_range_targets_the_value_only() {
@@ -6462,6 +6488,191 @@ mod tests {
         let text = String::from_utf8(bytes).expect("utf8");
         assert!(text.contains("model=\"next-model\""));
         drop(subscription);
+        project
+            .runtime
+            .block_on(project.harness.shutdown())
+            .expect("test shutdown");
+    }
+
+    fn inspector_media_request(
+        window: &mut gpui_kit::VisualTestContext,
+        inspector: &gpui_kit::Entity<SemanticInspector>,
+        address: &str,
+        variant: &str,
+    ) -> ThumbnailRequest {
+        window.update(|window, cx| {
+            let snapshot = inspector
+                .read(cx)
+                .app_state
+                .read(cx)
+                .semantic_snapshot()
+                .cloned()
+                .expect("semantic snapshot");
+            let media = media_rows(&snapshot, address, variant)
+                .into_iter()
+                .next()
+                .expect("media row");
+            inspector
+                .read(cx)
+                .media_request(&media, window)
+                .expect("thumbnail request")
+        })
+    }
+
+    fn wait_for_media_image(
+        window: &mut gpui_kit::VisualTestContext,
+        runtime: &tokio::runtime::Runtime,
+        inspector: &gpui_kit::Entity<SemanticInspector>,
+        request: &ThumbnailRequest,
+    ) -> usize {
+        for _ in 0..600 {
+            window.run_until_parked();
+            window.update(|window, cx| {
+                window.draw(cx).clear(cx);
+            });
+            window.run_until_parked();
+            let image = window.update(|_, cx| {
+                inspector
+                    .read(cx)
+                    .thumbnails
+                    .read(cx)
+                    .presentation(request)
+                    .image()
+                    .map(|image| image.id.0)
+            });
+            if let Some(image) = image {
+                return image;
+            }
+            runtime.block_on(async {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            });
+        }
+        panic!("media image never became ready");
+    }
+
+    #[gpui_kit::test]
+    fn switching_entities_reloads_media_that_reuses_a_member_id(cx: &mut gpui_kit::TestAppContext) {
+        let project = start_inspector_project(cx);
+        let handle = project.harness.handle();
+        let media_directory = project._directory.path().join("media");
+        std::fs::create_dir_all(&media_directory).expect("media directory");
+        image::RgbaImage::from_pixel(4, 4, image::Rgba([220, 40, 30, 255]))
+            .save(media_directory.join("hero.png"))
+            .expect("hero image");
+        image::RgbaImage::from_pixel(4, 4, image::Rgba([30, 40, 220, 255]))
+            .save(media_directory.join("other.png"))
+            .expect("other image");
+        let hero = "<entity id=\"hero\" kind=\"character\" name=\"Hero\"><variant id=\"default\" name=\"Young\"><desc /><media id=\"portrait\" src=\"media/hero.png\" name=\"Hero\" /></variant></entity>";
+        let other = "<entity id=\"other\" kind=\"character\" name=\"Other\"><variant id=\"default\" name=\"Young\"><desc /><media id=\"portrait\" src=\"media/other.png\" name=\"Other\" /></variant></entity>";
+        project
+            .runtime
+            .block_on(handle.write_project_file(&project.path, hero, None))
+            .expect("hero written");
+        let other_path = WorkspacePath::parse("entities/other.xml").expect("entity path");
+        project
+            .runtime
+            .block_on(handle.write_project_file(&other_path, other, None))
+            .expect("other written");
+        project
+            .runtime
+            .block_on(handle.refresh_semantic_snapshot())
+            .expect("snapshot refreshed");
+        cx.update(|cx| project.state.update(cx, |state, cx| state.resync(cx)));
+        let (inspector, window) = cx.add_window_view(|window, cx| {
+            SemanticInspector::new(project.state.clone(), window, cx)
+        });
+        window.update(|window, cx| {
+            inspector.update(cx, |inspector, cx| inspector.select("hero", window, cx));
+        });
+        let hero_request = inspector_media_request(window, &inspector, "hero", "default");
+        let hero_image = wait_for_media_image(window, &project.runtime, &inspector, &hero_request);
+        window.update(|window, cx| {
+            inspector.update(cx, |inspector, cx| inspector.select("other", window, cx));
+        });
+        let other_request = inspector_media_request(window, &inspector, "other", "default");
+        let other_image =
+            wait_for_media_image(window, &project.runtime, &inspector, &other_request);
+        assert_ne!(
+            hero_request.item.id(),
+            other_request.item.id(),
+            "entities that reuse a media member id must not share a thumbnail cache key"
+        );
+        assert_ne!(
+            hero_image, other_image,
+            "switching entities kept the previous entity's decoded image"
+        );
+        project
+            .runtime
+            .block_on(project.harness.shutdown())
+            .expect("test shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn inspector_details_scroll_under_a_pinned_delete_footer(cx: &mut gpui_kit::TestAppContext) {
+        let project = start_inspector_project(cx);
+        let description = "Rain soaked the inn.\n".repeat(80);
+        let source = format!(
+            "<entity id=\"hero\" kind=\"character\" name=\"Hero\"><variant id=\"default\" name=\"Young\"><desc>{description}</desc></variant></entity>"
+        );
+        project
+            .runtime
+            .block_on(
+                project
+                    .harness
+                    .handle()
+                    .write_project_file(&project.path, &source, None),
+            )
+            .expect("long entity written");
+        project
+            .runtime
+            .block_on(project.harness.handle().refresh_semantic_snapshot())
+            .expect("snapshot refreshed");
+        cx.update(|cx| project.state.update(cx, |state, cx| state.resync(cx)));
+        let (inspector, window) = cx.add_window_view(|window, cx| {
+            SemanticInspector::new(project.state.clone(), window, cx)
+        });
+        window.simulate_resize(size(px(960.), px(700.)));
+        window.update(|window, cx| {
+            inspector.update(cx, |inspector, cx| inspector.select("hero", window, cx));
+        });
+        for _ in 0..2 {
+            window.update(|window, cx| {
+                window.draw(cx).clear(cx);
+            });
+            window.run_until_parked();
+        }
+        let scroll = window.update(|window, _| window.find("semantic-inspector-scroll").bounds());
+        let content = window.update(|window, _| window.find("semantic-inspector").bounds());
+        let footer = window.update(|window, _| window.find("semantic-inspector-delete").bounds());
+        assert!(
+            content.size.height > scroll.size.height,
+            "the long inspector details should overflow the scroll area"
+        );
+        assert!(
+            footer.top() >= scroll.bottom(),
+            "the delete action should sit outside and below the scroll area"
+        );
+        window.simulate_event(ScrollEvent {
+            position: scroll.origin + point(px(8.), px(8.)),
+            delta: ScrollDelta::Pixels(point(px(0.), px(-300.))),
+            ..Default::default()
+        });
+        window.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+        let scrolled_content =
+            window.update(|window, _| window.find("semantic-inspector").bounds());
+        let pinned_footer =
+            window.update(|window, _| window.find("semantic-inspector-delete").bounds());
+        assert!(
+            scrolled_content.top() < content.top(),
+            "the wheel should scroll the inspector details"
+        );
+        assert_eq!(
+            pinned_footer.top(),
+            footer.top(),
+            "the delete footer should stay pinned while the details scroll"
+        );
         project
             .runtime
             .block_on(project.harness.shutdown())

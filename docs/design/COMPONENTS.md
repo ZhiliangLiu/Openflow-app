@@ -246,7 +246,7 @@ Each component lists the tokens it reads, its states and motion, and the existin
 | Item | Content |
 | --- | --- |
 | Purpose | Main scroll container for pages and panels: shows a hairline under the fixed header after scrolling, a divider above the fixed footer, and saves and restores scroll position |
-| API | `ScrollRegion::new(id).restore_key(…).header_edge(bool).footer_edge(bool).child(…)` |
+| API | `ScrollRegion::new(id).restore_key(…).header_edge(bool).footer_edge(bool).scrollbar(bool).child(…)` |
 | Tokens | `border.hairline`, `border.subtle` |
 
 #### FeatureRow and HorizontalScroller
