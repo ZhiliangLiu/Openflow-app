@@ -11,21 +11,72 @@ file_tree.tab.assets:
 file_tree.tab.skills:
   en: 'Skills'
   zh-CN: '技能'
+file_tree.skill.protocol_entity:
+  en: "Entity XML protocol"
+  zh-CN: "实体 XML 协议"
+file_tree.skill.protocol_entity.description:
+  en: "Openflow V2 entity XML schema under entities/*.xml: kinds, variants, media bindings, aliases, and validation rules."
+  zh-CN: "entities/*.xml 下的 Openflow V2 实体 XML 架构：种类、变体、媒体绑定、别名与校验规则。"
+file_tree.skill.protocol_gen_node:
+  en: "Generation node XML protocol"
+  zh-CN: "生成节点 XML 协议"
+file_tree.skill.protocol_gen_node.description:
+  en: "Openflow V2 generation node XML schema under nodes/*.xml: text-gen, image-gen, video-gen, audio-gen, params, inputs, prompt, and markers."
+  zh-CN: "nodes/*.xml 下的 Openflow V2 生成节点 XML 架构：text-gen、image-gen、video-gen、audio-gen、参数、输入、提示词与标记。"
+file_tree.skill.protocol_doc:
+  en: "Document Markdown protocol"
+  zh-CN: "文档 Markdown 协议"
+file_tree.skill.protocol_doc.description:
+  en: "Openflow V2 document format under docs/*.md: YAML front matter, symbol IDs, heading anchors, and cross-references."
+  zh-CN: "docs/*.md 下的 Openflow V2 文档格式：YAML front matter、符号 ID、标题锚点与交叉引用。"
+file_tree.skill.protocol_mentions:
+  en: "Mentions and selectors protocol"
+  zh-CN: "语义引用与选择器协议"
+file_tree.skill.protocol_mentions.description:
+  en: "Openflow V2 semantic reference syntax @{...}: symbol addresses, media paths, and #selectors."
+  zh-CN: "Openflow V2 语义引用语法 @{...}：符号地址、媒体路径与 #选择器。"
+file_tree.skill.protocol_canvas:
+  en: "Canvas V2 view protocol"
+  zh-CN: "画布 V2 纯视图协议"
+file_tree.skill.protocol_canvas.description:
+  en: "Openflow V2 pure-view canvas model under canvases/*.json: node types, layout tools, and separation from semantic data."
+  zh-CN: "canvases/*.json 下的 Openflow V2 纯视图画布模型：节点类型、布局工具以及与语义数据的分离。"
+file_tree.skill.protocol_manifest:
+  en: "Project manifest protocol"
+  zh-CN: "项目清单协议"
+file_tree.skill.protocol_manifest.description:
+  en: "Openflow V2 project manifest schema in openflow.toml: schema_version, metadata, creative_defaults, and model_defaults."
+  zh-CN: "openflow.toml 中的 Openflow V2 项目清单架构：schema_version、metadata、creative_defaults 与 model_defaults。"
 file_tree.skill.workflow:
   en: "Video production workflow"
   zh-CN: "视频制作工作流"
+file_tree.skill.workflow.description:
+  en: "Turn an idea, novel, script, or assignment into a video, from the brief to delivery."
+  zh-CN: "把想法、小说、剧本或任务转化为视频，覆盖从需求简报到交付的全过程。"
 file_tree.skill.asset_design:
   en: "Asset design"
   zh-CN: "资产设计"
+file_tree.skill.asset_design.description:
+  en: "Extract, define, and maintain reusable project entities (character, location, prop, style, voice) and their variants in Openflow V2."
+  zh-CN: "在 Openflow V2 中提取、定义并维护可复用的项目实体（人物、地点、道具、风格、声音）及其变体。"
 file_tree.skill.storyboard_shot:
   en: "Storyboard and shot design"
   zh-CN: "分镜与镜头设计"
+file_tree.skill.storyboard_shot.description:
+  en: "Break scripts into shot tables, define framing, camera movement, and continuity, and materialize shot generation nodes."
+  zh-CN: "把剧本拆成镜头表，定义构图、运镜与连续性，并落地为镜头生成节点。"
 file_tree.skill.video_prompting:
   en: "Video prompt syntax"
   zh-CN: "视频提示词规范"
+file_tree.skill.video_prompting.description:
+  en: "Model-specific video prompt syntax and structural constraints for Seedance and MiniMax H3 generation nodes."
+  zh-CN: "面向 Seedance 与 MiniMax H3 生成节点的模型专属视频提示词语法与结构约束。"
 file_tree.skill.project_migration:
   en: "Project migration guide"
   zh-CN: "项目迁移指南"
+file_tree.skill.project_migration.description:
+  en: "Migrate a legacy Openflow project into a new semantic project during a supervised migration turn."
+  zh-CN: "在受监督的迁移回合中，将旧版 Openflow 项目迁移为新的语义项目。"
 file_tree.action.new_file:
   en: 'New file…'
   zh-CN: '新建文件…'
@@ -116,45 +167,87 @@ file_tree.template.scope.project:
 file_tree.template.builtin.character_profile:
   en: 'Character profile'
   zh-CN: '人物设定'
+file_tree.template.builtin.character_profile.description:
+  en: 'Structured realistic character appearance and personality skeleton for entity <desc>.'
+  zh-CN: '用于实体 <desc> 的结构化写实人物外貌与性格骨架。'
 file_tree.template.builtin.character_variant_state:
   en: 'Character variant state'
   zh-CN: '人物变体状态'
+file_tree.template.builtin.character_variant_state.description:
+  en: 'Delta skeleton for costume, age, or injury variants of an existing character.'
+  zh-CN: '用于为已有角色创建服装、年龄或受伤状态变体的增量骨架。'
 file_tree.template.builtin.doc_script_scene:
   en: 'Script scene'
   zh-CN: '剧本场次'
+file_tree.template.builtin.doc_script_scene.description:
+  en: 'Standard screenplay scene format with visible actions and dialogue.'
+  zh-CN: '标准剧本场次格式，包含可见动作与对白。'
 file_tree.template.builtin.doc_storyboard_table:
   en: 'Storyboard table'
   zh-CN: '分镜表'
+file_tree.template.builtin.doc_storyboard_table.description:
+  en: 'Structured shot breakdown table for docs/*.md.'
+  zh-CN: '用于 docs/*.md 的结构化镜头拆解表。'
 file_tree.template.builtin.framing_location_establishing:
   en: 'Location establishing shot'
   zh-CN: '场景建立空镜'
+file_tree.template.builtin.framing_location_establishing.description:
+  en: '3/4 wide spatial establishing view preset for empty location reference images.'
+  zh-CN: '用于空场景参考图的 3/4 广角空间建立视图预设。'
 file_tree.template.builtin.lighting_cinematic_mood:
   en: 'Cinematic mood lighting'
   zh-CN: '电影氛围布光'
+file_tree.template.builtin.lighting_cinematic_mood.description:
+  en: 'Directional key and rim lighting preset for narrative keyframes.'
+  zh-CN: '用于叙事关键帧的定向主光与轮廓光布光预设。'
 file_tree.template.builtin.lighting_studio_neutral:
   en: 'Studio neutral lighting'
   zh-CN: '中性棚拍柔光'
+file_tree.template.builtin.lighting_studio_neutral.description:
+  en: 'Even, color-accurate studio softbox lighting preset for asset references.'
+  zh-CN: '用于素材参考的均匀、色彩准确的中性棚拍柔光箱布光预设。'
 file_tree.template.builtin.location_scene_design:
   en: 'Location scene design'
   zh-CN: '场景设计'
+file_tree.template.builtin.location_scene_design.description:
+  en: 'Spatial layout, architecture, materials, and lighting skeleton for location entities.'
+  zh-CN: '用于场景实体的空间布局、建筑、材质与灯光骨架。'
 file_tree.template.builtin.portrait_front_closeup:
   en: 'Front portrait close-up'
   zh-CN: '正面肖像特写'
+file_tree.template.builtin.portrait_front_closeup.description:
+  en: 'Clean front-facing head portrait framing preset for character reference images.'
+  zh-CN: '用于角色参考图的干净正面头部肖像构图预设。'
 file_tree.template.builtin.prop_design:
   en: 'Prop design'
   zh-CN: '道具设计'
+file_tree.template.builtin.prop_design.description:
+  en: 'Shape, scale, material, and marking skeleton for story-critical prop entities.'
+  zh-CN: '用于剧情关键道具实体的造型、比例、材质与标记骨架。'
 file_tree.template.builtin.sheet_character_turnaround:
   en: 'Character turnaround sheet'
   zh-CN: '人物四视图'
+file_tree.template.builtin.sheet_character_turnaround.description:
+  en: 'Horizontal four-view character reference sheet preset.'
+  zh-CN: '横向四视图角色参考图预设。'
 file_tree.template.builtin.sheet_prop_2x2:
   en: 'Prop 2x2 reference sheet'
   zh-CN: '道具 2×2 多角度图'
+file_tree.template.builtin.sheet_prop_2x2.description:
+  en: '2x2 multi-angle prop reference sheet preset.'
+  zh-CN: '2×2 多角度道具参考图预设。'
 file_tree.template.builtin.style_art_direction:
   en: 'Global art direction'
   zh-CN: '全局美术风格'
+file_tree.template.builtin.style_art_direction.description:
+  en: 'Project-wide visual style skeleton for style entities.'
+  zh-CN: '用于风格实体的项目级视觉风格骨架。'
 file_tree.template.builtin.voice_profile:
   en: 'Voice profile'
   zh-CN: '声音设定'
+file_tree.template.builtin.voice_profile.description:
+  en: 'Speaker timbre, pacing, and delivery skeleton for voice entities.'
+  zh-CN: '用于声音实体的音色、节奏与表达骨架。'
 file_tree.template.loading:
   en: 'Loading templates…'
   zh-CN: '正在载入模板…'
