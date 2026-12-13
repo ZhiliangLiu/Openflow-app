@@ -1,0 +1,933 @@
+diff --git a/crates/ui/src/home/new_project.rs b/crates/ui/src/home/new_project.rs
+index 93a9288..ef14334 100644
+--- a/crates/ui/src/home/new_project.rs
++++ b/crates/ui/src/home/new_project.rs
+@@ -4,7 +4,6 @@ use std::rc::Rc;
+ use gpui_kit::base::{h_flex, v_flex};
+ use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
+ use gpui_kit::component::label::Label;
+-use gpui_kit::component::tooltip::Tooltip;
+ use gpui_kit::component::{Icon, Sizable, Size, WindowExt};
+ use gpui_kit::prelude::FluentBuilder;
+ use gpui_kit::*;
+@@ -1417,7 +1416,7 @@ impl Render for NewProjectDialog {
+         let aspect_ratio =
+             SegmentedControl::new("new-project-aspect-ratio", self.aspect_ratio.clone())
+                 .full_width(true)
+-                .small()
++                .with_size(size)
+                 .item(SegmentedItem::text("16:9".to_owned(), "16:9"))
+                 .item(SegmentedItem::text("9:16".to_owned(), "9:16"))
+                 .item(SegmentedItem::text("1:1".to_owned(), "1:1"))
+@@ -1429,7 +1428,7 @@ impl Render for NewProjectDialog {
+                 }));
+         let resolution = SegmentedControl::new("new-project-resolution", self.resolution.clone())
+             .full_width(true)
+-            .small()
++            .with_size(size)
+             .item(SegmentedItem::text("720p".to_owned(), "720p"))
+             .item(SegmentedItem::text("1080p".to_owned(), "1080p"))
+             .item(SegmentedItem::text("2160p".to_owned(), "2160p"))
+@@ -1441,7 +1440,7 @@ impl Render for NewProjectDialog {
+             }));
+         let frame_rate = SegmentedControl::new("new-project-frame-rate", self.fps)
+             .full_width(true)
+-            .small()
++            .with_size(size)
+             .item(SegmentedItem::text(24, "24"))
+             .item(SegmentedItem::text(30, "30"))
+             .item(SegmentedItem::text(60, "60"))
+@@ -1527,7 +1526,6 @@ impl Render for NewProjectDialog {
+             false,
+             cx,
+         ));
+-        let reason = self.disabled_reason(cx);
+         v_flex()
+             .id("new-project-dialog")
+             .w_full()
+@@ -1538,20 +1536,6 @@ impl Render for NewProjectDialog {
+             .child(creative_field)
+             .child(models_field)
+             .child(prompt_field)
+-            .when_some(reason, |body, reason| {
+-                let text = reason.clone();
+-                body.child(
+-                    typography(
+-                        div().id("new-project-disabled-reason").test_support(),
+-                        TypographyRole::Caption,
+-                        size,
+-                        cx,
+-                    )
+-                    .text_color(theme.colors.text.muted)
+-                    .child(reason)
+-                    .tooltip(move |window, cx| Tooltip::new(text.clone()).build(window, cx)),
+-                )
+-            })
+             .when(non_empty && !prompt_empty, |body| {
+                 body.child(
+                     InlineAlert::new("new-project-nonempty", t!("projects.new.non_empty_warn"))
+@@ -1682,7 +1666,11 @@ mod tests {
+         window.update(|window, cx| {
+             window.draw(cx).clear(cx);
+             assert!(window.has_active_dialog(cx));
+-            assert!(window.try_find("new-project-disabled-reason").is_some());
++            assert!(
++                window
++                    .try_find(("new-project", "disabled-reason"))
++                    .is_some()
++            );
+         });
+         let projects = runtime
+             .block_on(handle.list_projects())
+diff --git a/crates/ui/src/home/projects.rs b/crates/ui/src/home/projects.rs
+index a7fcf98..3fe1c2a 100644
+--- a/crates/ui/src/home/projects.rs
++++ b/crates/ui/src/home/projects.rs
+@@ -317,9 +317,12 @@ fn sort_project_indices(
+ }
+ 
+ pub(crate) fn project_metadata([canvases, opened]: [Option<&str>; 2]) -> Option<String> {
+-    let canvases = canvases.filter(|part| !part.is_empty())?;
+-    let opened = opened.filter(|part| !part.is_empty())?;
+-    Some(format!("{canvases} · {opened}"))
++    let parts: Vec<&str> = [canvases, opened]
++        .into_iter()
++        .flatten()
++        .filter(|part| !part.is_empty())
++        .collect();
++    (!parts.is_empty()).then(|| parts.join(" · "))
+ }
+ 
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+@@ -2835,14 +2838,23 @@ mod tests {
+     }
+ 
+     #[test]
+-    fn project_metadata_requires_both_values() {
++    fn project_metadata_joins_present_values() {
+         assert_eq!(
+             project_metadata([Some("2 canvases"), Some("just now")]),
+             Some("2 canvases · just now".to_owned())
+         );
+-        assert_eq!(project_metadata([Some("2 canvases"), None]), None);
+-        assert_eq!(project_metadata([None, Some("just now")]), None);
+-        assert_eq!(project_metadata([Some(""), Some("just now")]), None);
++        assert_eq!(
++            project_metadata([Some("2 canvases"), None]),
++            Some("2 canvases".to_owned())
++        );
++        assert_eq!(
++            project_metadata([None, Some("just now")]),
++            Some("just now".to_owned())
++        );
++        assert_eq!(
++            project_metadata([Some(""), Some("just now")]),
++            Some("just now".to_owned())
++        );
+         assert_eq!(project_metadata([None, None]), None);
+     }
+ 
+diff --git a/crates/ui/src/home/welcome.rs b/crates/ui/src/home/welcome.rs
+index 0d03c07..20fd439 100644
+--- a/crates/ui/src/home/welcome.rs
++++ b/crates/ui/src/home/welcome.rs
+@@ -698,7 +698,7 @@ impl Render for WelcomeView {
+                             .items_center()
+                             .gap(theme.style.space.control_gap)
+                             .child(
+-                                typography(div(), TypographyRole::Caption, size, cx)
++                                typography(div(), TypographyRole::Metadata, size, cx)
+                                     .text_color(theme.colors.text.muted)
+                                     .child(self.step_label()),
+                             )
+@@ -713,7 +713,7 @@ impl Render for WelcomeView {
+                                     .w(theme.style.size_metrics(size).button_height * 3.)
+                                     .h(theme.style.focus_ring_width() * 2.)
+                                     .rounded(theme.style.radius.full)
+-                                    .bg(theme.colors.surface.sunken)
++                                    .bg(theme.colors.state.pressed)
+                                     .overflow_hidden()
+                                     .child(
+                                         div()
+diff --git a/crates/ui/src/plugin_ui.rs b/crates/ui/src/plugin_ui.rs
+index 58f0a38..96ffe7c 100644
+--- a/crates/ui/src/plugin_ui.rs
++++ b/crates/ui/src/plugin_ui.rs
+@@ -665,7 +665,7 @@ pub(crate) fn show_install_confirmation(
+         let mut body = v_flex()
+             .w_full()
+             .min_w_0()
+-            .gap(cx.global::<AppTheme>().style.layout.section_gap)
++            .gap(cx.global::<AppTheme>().style.space.section_gap)
+             .child(field_value(
+                 t!("plugins.permission.source").into(),
+                 SharedString::from(dialog_source.clone()),
+@@ -913,10 +913,10 @@ pub(crate) fn show_uninstall_confirmation(
+                     });
+                 }
+             });
+-        let mut body = v_flex().w_full().min_w_0();
+-        if let Some(error) = state.error.clone() {
+-            body = body.child(error_alert("plugin-uninstall-error", error));
+-        }
++        let error_banner = state
++            .error
++            .clone()
++            .map(|error| error_alert("plugin-uninstall-error", error));
+         let state = dialog_state.clone();
+         let handle = dialog_app_state.read(cx).handle().clone();
+         let plugin_id = plugin.plugin().clone();
+@@ -927,12 +927,15 @@ pub(crate) fn show_uninstall_confirmation(
+         let cancel_restore = dialog_restore.clone();
+         let confirm_fallback = dialog_fallback.clone();
+         let cancel_fallback = dialog_fallback.clone();
+-        AppDialog::new("plugin-uninstall")
++        let mut dialog = AppDialog::new("plugin-uninstall")
+             .variant(DialogVariant::Destructive)
+             .size(DialogSize::Small)
+             .title(t!("plugins.uninstall.title", name = name.clone()))
+-            .subtitle(t!("plugins.uninstall.body"))
+-            .child(body)
++            .subtitle(t!("plugins.uninstall.body"));
++        if let Some(banner) = error_banner {
++            dialog = dialog.child(banner);
++        }
++        dialog
+             .actions(
+                 DialogActions::new()
+                     .leading(delete)
+@@ -1012,10 +1015,10 @@ pub(crate) fn show_delete_data_confirmation(
+     restore.focus(window, cx);
+     window.open_app_dialog(cx, move |_, cx| {
+         let state = dialog_state.borrow();
+-        let mut body = v_flex().w_full().min_w_0();
+-        if let Some(error) = state.error.clone() {
+-            body = body.child(error_alert("plugin-delete-data-error", error));
+-        }
++        let error_banner = state
++            .error
++            .clone()
++            .map(|error| error_alert("plugin-delete-data-error", error));
+         let state = dialog_state.clone();
+         let handle = dialog_app_state.read(cx).handle().clone();
+         let plugin_id = plugin.plugin().clone();
+@@ -1026,12 +1029,15 @@ pub(crate) fn show_delete_data_confirmation(
+         let cancel_restore = dialog_restore.clone();
+         let confirm_fallback = dialog_fallback.clone();
+         let cancel_fallback = dialog_fallback.clone();
+-        AppDialog::new("plugin-delete-data")
++        let mut dialog = AppDialog::new("plugin-delete-data")
+             .variant(DialogVariant::Destructive)
+-            .size(DialogSize::Small)
++            .size(DialogSize::Medium)
+             .title(t!("plugins.delete_data.title", name = name.clone()))
+-            .subtitle(t!("plugins.delete_data.body"))
+-            .child(body)
++            .subtitle(t!("plugins.delete_data.body"));
++        if let Some(banner) = error_banner {
++            dialog = dialog.child(banner);
++        }
++        dialog
+             .actions(
+                 DialogActions::new()
+                     .cancel(t!("shell.action.cancel"))
+@@ -1126,7 +1132,7 @@ pub(crate) fn show_plugin_action_confirmation(
+         let mut body = v_flex()
+             .w_full()
+             .min_w_0()
+-            .gap(theme.style.layout.section_gap)
++            .gap(theme.style.space.section_gap)
+             .child(
+                 Field::new(t!("plugins.action.node")).child(
+                     typography(
+diff --git a/crates/ui/src/settings/logs.rs b/crates/ui/src/settings/logs.rs
+index 0e67aae..badd38d 100644
+--- a/crates/ui/src/settings/logs.rs
++++ b/crates/ui/src/settings/logs.rs
+@@ -987,7 +987,6 @@ impl LogsDiagnosticsPage {
+                     .justify_between()
+                     .items_center()
+                     .gap(theme.style.space.section_gap)
+-                    .p(theme.style.space.panel_padding)
+                     .child(
+                         v_flex()
+                             .min_w_0()
+@@ -1072,8 +1071,9 @@ impl Render for LogsDiagnosticsPage {
+             });
+         let row_count = self.table.read(cx).delegate().rows.len();
+         let metrics = theme.style.size_metrics(theme.style.default_size);
+-        let body_height =
+-            metrics.table_row_height * ((row_count + 1).min(VISIBLE_LOG_ROWS + 1) as f32);
++        let body_height = metrics.table_row_height
++            * ((row_count + 1).min(VISIBLE_LOG_ROWS + 1) as f32)
++            + theme.style.space.panel_padding * 2.;
+         let body = if self.unavailable {
+             div()
+                 .p(theme.style.space.panel_padding)
+diff --git a/crates/ui/src/settings/models.rs b/crates/ui/src/settings/models.rs
+index dd44c2d..20ea053 100644
+--- a/crates/ui/src/settings/models.rs
++++ b/crates/ui/src/settings/models.rs
+@@ -245,7 +245,7 @@ fn availability_badge(state: MediaAvailability) -> (StatusTone, String) {
+             t!("models.media.status_ready").into_owned(),
+         ),
+         MediaAvailability::NeedsConfiguration => (
+-            StatusTone::Neutral,
++            StatusTone::Warning,
+             t!("models.media.status_unconfigured").into_owned(),
+         ),
+         MediaAvailability::SourceDisabled => (
+@@ -1376,13 +1376,17 @@ impl Render for ModelEditor {
+             .w_full()
+             .min_w_0()
+             .gap(theme.style.space.section_gap)
+-            .child(
+-                Field::new(t!("models.text.model_id")).required().child(
+-                    input_field(&self.model_id, true, false, window, cx)
++            .child({
++                let mut field = Field::new(t!("models.text.model_id"));
++                if !editing {
++                    field = field.required();
++                }
++                field.child(
++                    input_field(&self.model_id, !editing, false, window, cx)
+                         .readonly(editing)
+                         .aria_label(t!("models.text.model_id").into_owned()),
+-                ),
+-            )
++                )
++            })
+             .child(
+                 Field::new(t!("models.text.model_label")).required().child(
+                     input_field(&self.label, true, false, window, cx)
+@@ -3715,15 +3719,7 @@ impl MediaModelsPage {
+                 media_type,
+             );
+             let status = availability_badge(availability);
+-            let missing = entry.missing_fields();
+-            let mut status_cell = v_flex().min_w_0().gap_0p5();
+-            status_cell = status_cell.child(StatusBadge::new(status.0, status.1));
+-            if !missing.is_empty() {
+-                status_cell = status_cell.child(caption(
+-                    t!("models.media.missing_fields", fields = missing.join(", ")),
+-                    cx,
+-                ));
+-            }
++            let status_cell = div().min_w_0().child(StatusBadge::new(status.0, status.1));
+             let row = TableRow::new(format!("media-model-row-{provider}-{model_id}"))
+                 .cell(model.label.clone())
+                 .cell(entry.descriptor().label.clone())
+diff --git a/crates/ui/src/settings/plugins.rs b/crates/ui/src/settings/plugins.rs
+index 037c27c..92d19d9 100644
+--- a/crates/ui/src/settings/plugins.rs
++++ b/crates/ui/src/settings/plugins.rs
+@@ -611,9 +611,12 @@ impl PluginsSettingsPage {
+                 .variant(EmptyStateVariant::Inline),
+             );
+         } else {
+-            for summary in &plugins {
+-                card = card.child(self.render_row(summary, cx));
++            let count = plugins.len();
++            let mut rows = v_flex().w_full();
++            for (index, summary) in plugins.iter().enumerate() {
++                rows = rows.child(self.render_row(summary, index + 1 < count, cx));
+             }
++            card = card.child(rows);
+         }
+         let open_page = action_button("settings-plugins-open", true, cx)
+             .outline()
+@@ -639,6 +642,7 @@ impl PluginsSettingsPage {
+             .child(
+                 SettingRow::new(t!("settings.plugins.local_models.title"))
+                     .description(t!("settings.plugins.local_models.description"))
++                    .divider(false)
+                     .control(
+                         StatusBadge::new(
+                             StatusTone::Neutral,
+@@ -670,7 +674,12 @@ impl PluginsSettingsPage {
+         }
+     }
+ 
+-    fn render_row(&mut self, summary: &app::InstalledPlugin, cx: &mut Context<Self>) -> AnyElement {
++    fn render_row(
++        &mut self,
++        summary: &app::InstalledPlugin,
++        divider: bool,
++        cx: &mut Context<Self>,
++    ) -> AnyElement {
+         let theme = cx.global::<AppTheme>().clone();
+         let plugin_id = summary.plugin().clone();
+         let name = SharedString::from(summary.name().to_owned());
+@@ -792,14 +801,14 @@ impl PluginsSettingsPage {
+         let mut control = h_flex()
+             .items_center()
+             .flex_wrap()
+-            .gap(theme.style.space.control_gap)
+-            .child(switch);
++            .gap(theme.style.space.control_gap);
+         if let Some(configure) = configure {
+             control = control.child(configure);
+         }
+-        control = control.child(menu);
++        control = control.child(switch).child(menu);
+         SettingRow::new(name)
+             .description(SharedString::from(description))
++            .divider(divider)
+             .control(control)
+             .into_any_element()
+     }
+diff --git a/crates/ui/src/settings/shell_and_general.rs b/crates/ui/src/settings/shell_and_general.rs
+index b461949..5512052 100644
+--- a/crates/ui/src/settings/shell_and_general.rs
++++ b/crates/ui/src/settings/shell_and_general.rs
+@@ -2567,7 +2567,7 @@ impl SettingsShell {
+                 theme.style.layout.page_padding_x
+             }
+         };
+-        let cap = theme.style.layout.reading_width + padding_x * 2.;
++        let _ = padding_x;
+         let plugin_detail =
+             section == SettingsSection::Plugins && self.plugins_page.read(cx).is_detail();
+         let plugin_title = (section == SettingsSection::Plugins)
+@@ -2597,7 +2597,7 @@ impl SettingsShell {
+             .h_full()
+             .items_start()
+             .track_focus(&self.page_focus)
+-            .child(v_flex().w_full().max_w(cap).h_full().min_h_0().child(page))
++            .child(v_flex().w_full().flex_1().h_full().min_h_0().child(page))
+             .into_any_element()
+     }
+ 
+diff --git a/crates/ui/src/shell/root.rs b/crates/ui/src/shell/root.rs
+index 30e701c..91923d0 100644
+--- a/crates/ui/src/shell/root.rs
++++ b/crates/ui/src/shell/root.rs
+@@ -1562,12 +1562,12 @@ impl AppShell {
+                             .when(!collapsed, |row| {
+                                 row.child(
+                                     typography(
+-                                        Label::new(name),
++                                        div().min_w_0().truncate(),
+                                         TypographyRole::Caption,
+                                         ControlSize::Small,
+                                         cx,
+                                     )
+-                                    .truncate(),
++                                    .child(name),
+                                 )
+                             }),
+                     )
+diff --git a/crates/ui/src/workspace/creative_studio_view.rs b/crates/ui/src/workspace/creative_studio_view.rs
+index 4486ee8..8595fb8 100644
+--- a/crates/ui/src/workspace/creative_studio_view.rs
++++ b/crates/ui/src/workspace/creative_studio_view.rs
+@@ -1412,9 +1412,9 @@ impl CreativeStudioPanel {
+                     .outline()
+                     .when(selected, |button| {
+                         button
+-                            .bg(theme.colors.text.primary)
+-                            .text_color(theme.colors.surface.panel)
+-                            .border_color(theme.colors.text.primary)
++                            .bg(theme.colors.state.selected)
++                            .text_color(theme.colors.accent.text)
++                            .border_color(theme.colors.accent.default)
+                     })
+                     .toggled(selected)
+                     .selected(selected)
+@@ -2844,7 +2844,7 @@ fn cut_side_block(
+             SharedString::from(format!("{id_prefix}-{}", side.node_id)),
+             media_source,
+             asset_type,
+-            MediaFit::Cover,
++            MediaFit::Contain,
+             LIGHTBOX_CARD_MIN_WIDTH,
+             cx,
+         )))
+diff --git a/crates/ui/src/workspace/file_tree.rs b/crates/ui/src/workspace/file_tree.rs
+index ec5c53a..6f54d1b 100644
+--- a/crates/ui/src/workspace/file_tree.rs
++++ b/crates/ui/src/workspace/file_tree.rs
+@@ -5,7 +5,6 @@ use std::time::Duration;
+ 
+ use gpui_kit::assets::IconName;
+ use gpui_kit::base::{h_flex, v_flex};
+-use gpui_kit::component::button::ButtonVariants as _;
+ use gpui_kit::component::input::{Input, InputEvent, InputState};
+ use gpui_kit::component::label::Label;
+ use gpui_kit::component::menu::{ContextMenuExt, PopupMenu};
+@@ -683,7 +682,7 @@ impl LeftSidebarPanel {
+                                     .child(
+                                         icon_button(
+                                             ElementId::Name(format!("template-edit-{id}").into()),
+-                                            Icon::new(concept(Concept::Personalization)).xsmall(),
++                                            Icon::new(concept(Concept::Edit)).xsmall(),
+                                             edit_tooltip,
+                                             true,
+                                             cx,
+@@ -1113,7 +1112,7 @@ impl LeftSidebarPanel {
+                     .child(
+                         icon_button(
+                             "file-tree-new-file",
+-                            Icon::new(IconName::FilePlus),
++                            concept(Concept::NewFile),
+                             new_file_label,
+                             true,
+                             cx,
+@@ -1126,7 +1125,7 @@ impl LeftSidebarPanel {
+                     .child(
+                         icon_button(
+                             "file-tree-new-folder",
+-                            Icon::new(IconName::FolderPlus),
++                            concept(Concept::NewFolder),
+                             new_folder_label,
+                             true,
+                             cx,
+@@ -1150,7 +1149,7 @@ impl LeftSidebarPanel {
+                     .child(
+                         icon_button(
+                             "file-tree-show-hidden",
+-                            IconName::Eye,
++                            concept(Concept::ShowHidden),
+                             t!("file_tree.action.show_hidden").into_owned(),
+                             true,
+                             cx,
+@@ -1258,21 +1257,26 @@ impl Render for LeftSidebarPanel {
+                     )
+                     .into_any_element()
+             }
+-            LeftTab::Assets => {
+-                let theme = cx.global::<AppTheme>();
+-                typography(
+-                    Label::new(t!("file_tree.assets.empty")),
+-                    TypographyRole::Caption,
+-                    theme.style.default_size,
+-                    cx,
++            LeftTab::Assets => v_flex()
++                .flex_1()
++                .w_full()
++                .min_h_0()
++                .p(cx.global::<AppTheme>().style.space.panel_padding)
++                .child(
++                    EmptyState::new(
++                        "file-tree-assets-empty",
++                        Icon::new(concept(Concept::AssetLibrary)),
++                        t!("file_tree.assets.empty"),
++                    )
++                    .variant(EmptyStateVariant::Inline),
+                 )
+-                .text_color(theme.colors.text.muted)
+-                .into_any_element()
+-            }
++                .into_any_element(),
+             LeftTab::Library => self.library.clone().cached(full_size()).into_any_element(),
+             LeftTab::Templates => self.templates_tab(cx),
+             LeftTab::Skills => {
+-                let mut list = v_flex().w_full().gap_1();
++                let theme = cx.global::<AppTheme>().clone();
++                let size = control_size(cx);
++                let mut rows = Vec::new();
+                 for skill in &self.skills {
+                     if skill.name.starts_with("protocol/") {
+                         continue;
+@@ -1289,26 +1293,64 @@ impl Render for LeftSidebarPanel {
+                     } else {
+                         skill.description.clone().into()
+                     };
+-                    let tooltip = if description.is_empty() {
+-                        label.clone()
+-                    } else {
+-                        description
+-                    };
+-                    list = list.child(
+-                        action_button(format!("skill-{name}"), true, cx)
+-                            .ghost()
+-                            .with_size(control_size(cx))
+-                            .w_full()
+-                            .label(label)
+-                            .tooltip(tooltip)
+-                            .on_click(cx.listener(move |_, _, _, cx| {
+-                                cx.emit(FileTreeEvent::InsertSkill(name.clone()));
+-                            })),
+-                    );
++                    let row = Row::new(SharedString::from(format!("skill-{name}")))
++                        .with_size(size)
++                        .multiline()
++                        .label(label.clone())
++                        .hide_label()
++                        .child(
++                            v_flex()
++                                .flex_1()
++                                .min_w_0()
++                                .gap(px(2.))
++                                .child(
++                                    typography(div().truncate(), TypographyRole::Control, size, cx)
++                                        .text_color(theme.colors.text.primary)
++                                        .child(label),
++                                )
++                                .when(!description.is_empty(), |col| {
++                                    col.child(
++                                        typography(
++                                            div().truncate(),
++                                            TypographyRole::Caption,
++                                            size,
++                                            cx,
++                                        )
++                                        .text_color(theme.colors.text.muted)
++                                        .child(description),
++                                    )
++                                }),
++                        )
++                        .on_click(cx.listener(move |_, _, _, cx| {
++                            cx.emit(FileTreeEvent::InsertSkill(name.clone()));
++                        }));
++                    rows.push(row);
++                }
++                if rows.is_empty() {
++                    v_flex()
++                        .flex_1()
++                        .w_full()
++                        .min_h_0()
++                        .p(theme.style.space.panel_padding)
++                        .child(
++                            EmptyState::new(
++                                "file-tree-skills-empty",
++                                Icon::new(concept(Concept::Generate)),
++                                t!("file_tree.tab.skills"),
++                            )
++                            .variant(EmptyStateVariant::Inline),
++                        )
++                        .into_any_element()
++                } else {
++                    ScrollRegion::new("file-tree-skills-scroll")
++                        .child(
++                            v_flex()
++                                .w_full()
++                                .gap(theme.style.space.control_gap)
++                                .children(rows),
++                        )
++                        .into_any_element()
+                 }
+-                ScrollRegion::new("file-tree-skills-scroll")
+-                    .child(list)
+-                    .into_any_element()
+             }
+         };
+         let theme = cx.global::<AppTheme>().clone();
+diff --git a/crates/ui/src/workspace/project_history.rs b/crates/ui/src/workspace/project_history.rs
+index d0ce964..b8706c8 100644
+--- a/crates/ui/src/workspace/project_history.rs
++++ b/crates/ui/src/workspace/project_history.rs
+@@ -1314,7 +1314,8 @@ impl Render for ProjectHistoryPanel {
+                                     .w_full()
+                                     .gap_2()
+                                     .child(
+-                                        typography(div(), TypographyRole::SectionTitle, size, cx)
++                                        typography(div(), TypographyRole::Control, size, cx)
++                                            .font_weight(FontWeight::SEMIBOLD)
+                                             .text_color(theme.colors.text.primary)
+                                             .child(t!("project_history.history.preview_heading")),
+                                     )
+@@ -1403,21 +1404,33 @@ fn render_plan(plan: &RestorePlan, cx: &mut Context<ProjectHistoryPanel>) -> Any
+                 .flex_wrap()
+                 .child(
+                     StatusBadge::new(
+-                        StatusTone::Success,
++                        if added > 0 {
++                            StatusTone::Success
++                        } else {
++                            StatusTone::Neutral
++                        },
+                         localize_count("project_history.history.summary.added", added),
+                     )
+                     .variant(StatusBadgeVariant::Soft),
+                 )
+                 .child(
+                     StatusBadge::new(
+-                        StatusTone::Info,
++                        if modified > 0 {
++                            StatusTone::Info
++                        } else {
++                            StatusTone::Neutral
++                        },
+                         localize_count("project_history.history.summary.modified", modified),
+                     )
+                     .variant(StatusBadgeVariant::Soft),
+                 )
+                 .child(
+                     StatusBadge::new(
+-                        StatusTone::Danger,
++                        if deleted > 0 {
++                            StatusTone::Danger
++                        } else {
++                            StatusTone::Neutral
++                        },
+                         localize_count("project_history.history.summary.deleted", deleted),
+                     )
+                     .variant(StatusBadgeVariant::Soft),
+@@ -1492,7 +1505,7 @@ fn render_change_list(rows: Vec<AnyElement>, cx: &mut Context<ProjectHistoryPane
+         .child(
+             h_flex()
+                 .w_full()
+-                .px(theme.style.space.panel_padding)
++                .px(theme.style.space.control_padding_x)
+                 .py(theme.style.space.control_gap)
+                 .child(
+                     typography(div(), TypographyRole::Caption, size, cx)
+@@ -1763,6 +1776,7 @@ fn history_change_row(
+                     this.confirm_restore_file(restore_path.clone(), window, cx);
+                 })),
+         )
++        .reserve_trailing_actions()
+         .region_focused(region_focused)
+         .selected(selected)
+         .on_click(cx.listener(move |this, _, _, cx| {
+diff --git a/crates/ui/src/workspace/project_trash.rs b/crates/ui/src/workspace/project_trash.rs
+index 109a8b6..5c84160 100644
+--- a/crates/ui/src/workspace/project_trash.rs
++++ b/crates/ui/src/workspace/project_trash.rs
+@@ -467,10 +467,13 @@ impl Render for ProjectTrashPanel {
+                 v_flex()
+                     .w_full()
+                     .gap(theme.style.space.control_gap)
++                    .pb(theme.style.space.control_gap)
++                    .border_b(theme.style.border.divider_width)
++                    .border_color(theme.border_hairline())
+                     .child(
+                         typography(
+                             div().w_full().min_w_0().truncate(),
+-                            TypographyRole::Caption,
++                            TypographyRole::Metadata,
+                             size,
+                             cx,
+                         )
+@@ -571,7 +574,10 @@ fn trash_entry_row(
+     let theme = cx.global::<AppTheme>().clone();
+     let size = Size::Small;
+     let id = entry.id().clone();
+-    let (icon, _) = asset_type(entry_asset_type(entry.original_path().as_str()));
++    let (icon, category) = asset_type(entry_asset_type(entry.original_path().as_str()));
++    let icon_color = category
++        .map(|category| theme.category(category))
++        .unwrap_or(theme.colors.text.muted);
+     let restore_id = SharedString::from(format!("project-trash-restore-{}", id.as_str()));
+     let restore_entry_id = id.clone();
+     let restore = action_button(restore_id, !busy, cx)
+@@ -593,19 +599,19 @@ fn trash_entry_row(
+     )))
+     .with_size(size)
+     .multiline()
+-    .leading(Icon::new(icon).small().text_color(theme.colors.text.muted))
++    .leading(Icon::new(icon).small().text_color(icon_color))
+     .child(
+         v_flex()
+             .flex_1()
+             .min_w_0()
+-            .gap_0p5()
++            .gap(theme.style.space.control_gap)
+             .child(
+                 typography(div().truncate(), TypographyRole::Control, size, cx)
+                     .text_color(theme.colors.text.primary)
+                     .child(entry.original_path().as_str().to_owned()),
+             )
+             .child(
+-                typography(div().truncate(), TypographyRole::Caption, size, cx)
++                typography(div().truncate(), TypographyRole::Metadata, size, cx)
+                     .text_color(theme.colors.text.muted)
+                     .child(meta),
+             ),
+diff --git a/crates/ui/src/workspace/search.rs b/crates/ui/src/workspace/search.rs
+index 1a00fa9..2054372 100644
+--- a/crates/ui/src/workspace/search.rs
++++ b/crates/ui/src/workspace/search.rs
+@@ -7,7 +7,7 @@ use gpui_kit::component::button::ButtonVariants as _;
+ use gpui_kit::component::checkbox::Checkbox;
+ use gpui_kit::component::input::{Input, InputEvent, InputState};
+ use gpui_kit::component::label::Label;
+-use gpui_kit::component::{Icon, Selectable as _, Sizable, Size};
++use gpui_kit::component::{Icon, Sizable, Size};
+ use gpui_kit::prelude::FluentBuilder;
+ use gpui_kit::*;
+ use rust_i18n::t;
+@@ -398,13 +398,12 @@ fn result_row(row: &SearchRow, panel: Entity<ProjectSearchPanel>, cx: &mut App)
+                 .trailing(
+                     typography(
+                         Label::new(localize_count("doc.search.matches", *match_count)),
+-                        TypographyRole::Caption,
++                        TypographyRole::Metadata,
+                         theme.style.default_size,
+                         cx,
+                     )
+                     .text_color(muted),
+                 )
+-                .selected(*selected)
+                 .into_any_element()
+         }
+         SearchRow::Match {
+@@ -419,6 +418,7 @@ fn result_row(row: &SearchRow, panel: Entity<ProjectSearchPanel>, cx: &mut App)
+             Row::new(SharedString::from(format!(
+                 "search-match-row-{file_index}-{line}-{column}"
+             )))
++            .depth(1)
+             .on_click({
+                 let panel = panel.clone();
+                 move |_, _, cx| {
+@@ -430,26 +430,57 @@ fn result_row(row: &SearchRow, panel: Entity<ProjectSearchPanel>, cx: &mut App)
+                     .w_full()
+                     .min_w_0()
+                     .items_center()
+-                    .gap_2()
++                    .gap(theme.style.space.control_padding_x)
+                     .child(
+                         typography(
+-                            Label::new(format!("{line}:{column}")),
++                            div().w(px(52.)).flex_shrink_0().text_right(),
+                             TypographyRole::Metadata,
+                             theme.style.default_size,
+                             cx,
+                         )
+-                        .text_color(muted),
++                        .text_color(muted)
++                        .child(format!("{line}:{column}")),
+                     )
+                     .child(
+-                        typography(
+-                            Label::new(format!("{before}{matched}{after}")),
+-                            TypographyRole::Control,
+-                            theme.style.default_size,
+-                            cx,
+-                        )
+-                        .truncate()
+-                        .flex_1()
+-                        .highlights(matched.clone()),
++                        h_flex()
++                            .flex_1()
++                            .min_w_0()
++                            .overflow_hidden()
++                            .items_center()
++                            .child(
++                                typography(
++                                    div().flex_shrink_0(),
++                                    TypographyRole::Code,
++                                    theme.style.default_size,
++                                    cx,
++                                )
++                                .text_color(theme.colors.text.secondary)
++                                .child(SharedString::from(before.trim_start().to_owned())),
++                            )
++                            .child(
++                                typography(
++                                    div()
++                                        .flex_shrink_0()
++                                        .px(px(2.))
++                                        .rounded(theme.style.radius.xs)
++                                        .bg(theme.colors.accent.subtle),
++                                    TypographyRole::Code,
++                                    theme.style.default_size,
++                                    cx,
++                                )
++                                .text_color(theme.colors.accent.text)
++                                .child(matched.clone()),
++                            )
++                            .child(
++                                typography(
++                                    div().flex_1().min_w_0().truncate(),
++                                    TypographyRole::Code,
++                                    theme.style.default_size,
++                                    cx,
++                                )
++                                .text_color(theme.colors.text.secondary)
++                                .child(after.clone()),
++                            ),
+                     ),
+             )
+             .into_any_element()
+@@ -561,7 +592,7 @@ impl Render for ProjectSearchPanel {
+                             !self.replacing && !self.selected.is_empty(),
+                             cx,
+                         )
+-                        .ghost()
++                        .outline()
+                         .with_size(control_size(cx))
+                         .label(if self.replacing {
+                             t!("doc.search.replacing")
+diff --git a/crates/ui/src/workspace/semantic_inspector.rs b/crates/ui/src/workspace/semantic_inspector.rs
+index 2564d47..b3f1542 100644
+--- a/crates/ui/src/workspace/semantic_inspector.rs
++++ b/crates/ui/src/workspace/semantic_inspector.rs
+@@ -3288,7 +3288,7 @@ impl Render for SemanticInspector {
+             let category_value =
+                 EntityCategory::from_kind(row.entity_kind().map(|kind| kind.as_str()));
+             action_button("semantic-inspector-category", !self.saving, cx)
+-                .xsmall()
++                .with_size(theme.style.default_size)
+                 .outline()
+                 .dropdown_caret(true)
+                 .label(category.clone())
+@@ -5145,7 +5145,7 @@ impl SemanticInspector {
+                 .min_w_0()
+                 .flex()
+                 .flex_col()
+-                .h(theme.style.size_metrics(ComponentSize::Medium).input_height * 5.)
++                .h(theme.style.size_metrics(ComponentSize::Medium).input_height * 3.)
+                 .rounded(theme.style.radius.md)
+                 .bg(theme.colors.surface.sunken)
+                 .border(theme.style.border.control_width)
+@@ -6199,7 +6199,7 @@ fn no_selection(cx: &mut Context<SemanticInspector>) -> AnyElement {
+         .child(
+             EmptyState::new(
+                 "semantic-inspector-empty",
+-                Icon::new(concept(Concept::Projects)),
++                Icon::new(concept(Concept::Inspector)),
+                 t!("workspace.inspector.empty_title"),
+             )
+             .variant(empty_state_variant(true))
+diff --git a/crates/ui/src/workspace/workspace.rs b/crates/ui/src/workspace/workspace.rs
+index b60423e..2086b0a 100644
+--- a/crates/ui/src/workspace/workspace.rs
++++ b/crates/ui/src/workspace/workspace.rs
+@@ -3017,7 +3017,7 @@ Cut closer on @{linxiao} pushing the wooden door, continuing @{shot}.
+                             .ghost()
+                             .with_size(size)
+                             .text_color(theme.colors.text.muted)
+-                            .icon(Icon::new(IconName::ChevronLeft))
++                            .icon(Icon::new(concept(Concept::Back)))
+                             .label(t!("workspace.tab.projects"))
+                             .on_click(
+                                 cx.listener(|_, _, _, cx| cx.emit(Navigate(Route::Projects))),
+@@ -3051,13 +3051,13 @@ Cut closer on @{linxiao} pushing the wooden door, continuing @{shot}.
+                             }),
+                     )
+                     .item(
+-                        AppMenuItem::new(t!("workspace.tab.close_others")).on_select(
+-                            move |_, _, cx| {
++                        AppMenuItem::new(t!("workspace.tab.close_others"))
++                            .disabled(context_targets.len() <= 1)
++                            .on_select(move |_, _, cx| {
+                                 run_workspace_action(&close_others, cx, |this, window, cx| {
+                                     this.close_others(close_others_target.clone(), window, cx)
+                                 });
+-                            },
+-                        ),
++                            }),
+                     )
+                     .item(AppMenuItem::new(t!("workspace.tab.close_all")).on_select(
+                         move |_, _, cx| {
+@@ -5178,7 +5178,8 @@ impl Render for WorkspaceShell {
+         let has_document_type = document_type.is_some();
+         let theme = cx.global::<AppTheme>().clone();
+         let run_active = self.run_active(cx);
+-        let drawer_primary = self.history_open
++        let drawer_primary = self.show_search
++            || self.history_open
+             || self.trash_open
+             || self.template_preview_open
+             || self.creative_studio.read(cx).is_drawer_open()
+@@ -5325,7 +5326,7 @@ impl Render for WorkspaceShell {
+                         row.child(
+                             typography(
+                                 Label::new(nodes_edges.clone()),
+-                                TypographyRole::Caption,
++                                TypographyRole::Metadata,
+                                 theme.style.default_size,
+                                 cx,
+                             )
