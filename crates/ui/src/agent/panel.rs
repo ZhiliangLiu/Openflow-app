@@ -3196,11 +3196,7 @@ mod tests {
         wait_for_current_session(&runtime, window, &panel);
         let first = current_session_file(window, &panel);
 
-        window.update(|window, cx| window.render_frame(cx));
-        let bounds = window
-            .debug_bounds("agent-new-chat")
-            .expect("the header New chat button");
-        window.simulate_click(bounds.center(), gpui_kit::Modifiers::default());
+        window.update(|window, cx| window.click("agent-new-chat", cx));
         wait_until(&runtime, window, "a new chat from the header", |window| {
             window.update(|_, cx| {
                 let panel = panel.read(cx);
@@ -3235,6 +3231,22 @@ mod tests {
                         .session
                         .as_ref()
                         .is_some_and(|session| session.file() != &second)
+                    && matches!(panel.transcript.read(cx).rows(), [TranscriptRow::Welcome])
+            })
+        });
+        let third = current_session_file(window, &panel);
+
+        open_history(&runtime, window, &panel);
+        window.update(|window, cx| window.click("agent-history-new-chat", cx));
+        wait_until(&runtime, window, "a new chat from history", |window| {
+            window.update(|_, cx| {
+                let panel = panel.read(cx);
+                !panel.history_open()
+                    && !panel.opening
+                    && panel
+                        .session
+                        .as_ref()
+                        .is_some_and(|session| session.file() != &third)
                     && matches!(panel.transcript.read(cx).rows(), [TranscriptRow::Welcome])
             })
         });
