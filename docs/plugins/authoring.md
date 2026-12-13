@@ -515,7 +515,7 @@ The descriptor `rules` array is validated by `app` when the catalog binds. Each 
  "options":[{"value":"global","label":"Global"},{"value":"eu","label":"Europe"}]}
 ```
 
-`type` is `input`, `number` with optional `minimum` and `maximum`, `boolean`, or `select` with a non-empty `options` array. Set `"required": true` to reject a save that omits the field with `providers.invalid_config`; the settings editor marks the field as required. Field names are unique, cannot be empty, and cannot be secret-like (`apiKey`, `secret`, `token`, `authorization`, `source`, `apiKeyRef`, or any name containing `password` or `credential`). Unknown rule properties and wrong value types reject the catalog with `providers.invalid_config`.
+`type` is `input`, `number` with optional `minimum` and `maximum`, `boolean`, or `select` with a non-empty `options` array. Set `"required": true` to reject a save that omits the field with `providers.invalid_config`; the settings editor marks the field as required. Field names are unique, cannot be empty, and cannot be secret-like (`apiKey`, `secret`, `token`, `authorization`, `source`, `apiKeyRef`, or any name containing `password` or `credential`). Unknown rule properties, a non-boolean `required`, and invalid numeric bounds reject the catalog with `providers.invalid_config`.
 
 Artifacts are `artifact::remote(remote-artifact)` with an https URL and an optional expiry, `artifact::inline(inline-artifact)` with the media type and the encoded bytes, or, in 1.1.0 packages, `artifact::staged(staged-artifact)` with a staging handle from `host-media.stage` or `host-http.send-staged`. Inline bytes count against the per-call memory budget and are limited to 2 MiB per item and in total; stage larger results.
 
