@@ -18,7 +18,17 @@ Openflow 将语言推理、图像/视频/音频生成与外部工具生态拆分
   - **OpenAI Responses**：OpenAI Responses API 协议，适合需要最新推理与工具调用能力的模型。
   - **Anthropic Messages**：Claude 系列原生 Messages API 协议。
 - **Base URL 与自定义请求头**：可填写官方地址或私有中转/企业网关地址。需要附加鉴权头或路由标识时，在`自定义请求头`中按每行 `名称: 值` 的格式填写（请求头名称不可重复）。
-- **API 密钥与系统钥匙串存储**：输入的 `API 密钥`不会以明文写入普通配置文件，而是加密存储在操作系统的原生钥匙串/凭据管理器中（macOS Keychain、Windows Credential Manager、Linux Secret Service）。后续编辑供应商时，密钥框留空即可保留已保存的密钥。
+- **API 密钥与本地凭据文件存储**：输入的 `API 密钥`不会写入项目文件或日志，而是保存在 Openflow 的本地凭据文件中。后续编辑供应商时，密钥框留空即可保留已保存的密钥。
+
+### 凭据存储
+
+Openflow 不会把 API 密钥以明文写入项目文件或日志。供应商密钥与连接器密钥保存在本地凭据文件：
+
+- **macOS**：`~/Library/Application Support/Openflow/credentials.json`
+- **Windows**：`%LOCALAPPDATA%\Openflow\data\credentials.json`
+- **Linux**：`${XDG_DATA_HOME:-~/.local/share}/openflow/data/credentials.json`
+
+该文件在 macOS 与 Linux 上以 `0600` 权限创建，仅当前用户可读，每次保存都会原子替换。文件内容为明文：以同一用户身份运行的其他进程，以及主目录或应用数据目录的备份，都能读取其中的密钥，请像保护密码一样保护该文件。Openflow 会在首次读取时自动把旧版系统钥匙串中的条目迁移到该文件，并在复制成功后删除旧条目。编辑已有供应商时，密钥框留空即可保留已保存的密钥。
 
 ### 自动拉取模型与参数配置
 
