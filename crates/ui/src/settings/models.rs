@@ -21,7 +21,7 @@ use crate::design::{
     DialogVariant, EmptyState, EmptyStateVariant, Field, FieldRow, FormActions, InlineAlert,
     MultiStateButton, Row, SectionHeader, SegmentedControl, SegmentedItem, SimpleTable,
     StatusBadge, StatusTone, Surface, TableColumn, TableRow, action_button, select_style,
-    typography,
+    selection_switch, typography,
 };
 use crate::format;
 use crate::i18n::localize_count;
