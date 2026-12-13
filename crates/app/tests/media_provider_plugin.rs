@@ -6,10 +6,11 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use app::{
-    App, AppConfig, AppHandle, CancellationToken, ImageRequest, InstalledPlugin, LogConfig,
-    MediaInput, MediaProviderChange, MediaProviderSettings, MediaProviderSource, MediaRequest,
-    MediaSelection, PlatformPorts, PluginEnableRequest, PluginGeneration, PluginId,
-    PluginInstallRequest, ProjectPatch, ProjectTransaction, SymbolId, TaskId, WorkspacePath,
+    App, AppConfig, AppHandle, CancellationToken, ImageRequest, InstalledPlugin, KeyBalance,
+    LogConfig, MediaInput, MediaProviderChange, MediaProviderSettings, MediaProviderSource,
+    MediaRequest, MediaSelection, NewSemanticProject, PlatformPorts, PluginEnableRequest,
+    PluginGeneration, PluginId, PluginInstallRequest, ProjectPatch, ProjectTransaction, SymbolId,
+    TaskId, WorkspacePath,
 };
 use serde_json::{Map, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -158,7 +159,7 @@ async fn create_project(handle: &AppHandle, temp: &tempfile::TempDir, name: &str
     let directory = temp.path().join(name);
     std::fs::create_dir_all(&directory).expect("project directory");
     handle
-        .create_semantic_project(app::NewSemanticProject::new(directory.clone(), name))
+        .create_semantic_project(NewSemanticProject::new(directory.clone(), name))
         .await
         .expect("create semantic project");
     directory
@@ -821,7 +822,10 @@ async fn legacy_media_provider_compatibility_uses_the_same_adapter() {
         .find(|entry| entry.descriptor().id == LEGACY_PROVIDER)
         .expect("legacy provider");
     assert!(entry.is_ready());
-    assert!(matches!(entry.source(), MediaProviderSource::Plugin { .. }));
+    match entry.source() {
+        MediaProviderSource::Plugin { .. } => {}
+        other => panic!("expected plugin source, got {other:?}"),
+    }
 
     create_project(&handle, &temp, "legacy-e2e").await;
     write_image_node(&handle, LEGACY_PROVIDER, "fake-image", "legacy prompt").await;
@@ -864,7 +868,7 @@ async fn legacy_media_provider_compatibility_uses_the_same_adapter() {
     let balance = balance.balance();
     assert_eq!(balance.balance, 10.0);
     assert_eq!(balance.unit, "USD");
-    assert_eq!(balance.key_balance, app::KeyBalance::Unlimited);
+    assert_eq!(balance.key_balance, KeyBalance::Unlimited);
     app.shutdown().await.expect("shutdown");
 }
 
