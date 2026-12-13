@@ -1448,6 +1448,7 @@ impl PluginHandle {
             auth: None,
             dispatch: None,
             generate_timeout: None,
+            download_budget: None,
         })
     }
 
@@ -1481,7 +1482,8 @@ impl PluginHandle {
             deadline,
             cancel.clone(),
         )
-        .with_provider_context(provider.auth, provider.dispatch);
+        .with_provider_context(provider.auth, provider.dispatch, provider.download_budget);
+        let deadline_handle = context.deadline_handle();
         let permit = match tokio::time::timeout_at(deadline.into(), pool.acquire_owned()).await
         {
             Err(_) => return Err(timeout_error()),
@@ -1501,7 +1503,7 @@ impl PluginHandle {
                 Err(_) => Err(stale_handle()),
             },
             () = cancel.cancelled() => Err(cancelled_error()),
-            () = tokio::time::sleep_until(deadline.into()) => Err(timeout_error()),
+            () = deadline_handle.expired() => Err(timeout_error()),
         };
         drop(permit);
         result
@@ -1609,6 +1611,7 @@ impl HandleShared {
 struct ProviderCall {
     auth: Option<Arc<ProviderAuth>>,
     dispatch: Option<ProviderDispatch>,
+    download_budget: Option<Duration>,
 }
 
 #[derive(Clone)]
@@ -1618,6 +1621,7 @@ pub struct ProviderHandle {
     auth: Option<Arc<ProviderAuth>>,
     dispatch: Option<ProviderDispatch>,
     generate_timeout: Option<Duration>,
+    download_budget: Option<Duration>,
 }
 
 impl ProviderHandle {
@@ -1640,6 +1644,11 @@ impl ProviderHandle {
         self
     }
 
+    pub fn with_download_budget(mut self, budget: Duration) -> Self {
+        self.download_budget = Some(budget);
+        self
+    }
+
     pub fn lease_media(&self, leases: Vec<MediaLease>) -> Result<MediaLeaseGuard, PluginError> {
         self.handle.scope().lease_media(leases)
     }
@@ -1648,6 +1657,7 @@ impl ProviderHandle {
         ProviderCall {
             auth: self.auth.clone(),
             dispatch: self.dispatch.clone(),
+            download_budget: self.download_budget,
         }
     }
 
@@ -2978,11 +2988,12 @@ async fn race_call<T, E, F>(
 where
     F: Future<Output = wasmtime::Result<Result<T, E>>>,
 {
+    let deadline = call.deadline_handle();
     tokio::select! {
         biased;
         () = shared.cancel.cancelled() => CallOutcome::Stopped,
         () = call.cancellation().cancelled() => CallOutcome::Cancelled,
-        () = tokio::time::sleep_until(call.deadline().into()) => CallOutcome::TimedOut,
+        () = deadline.expired() => CallOutcome::TimedOut,
         result = future => CallOutcome::Guest(result.map(|result| result.map_err(map_failure))),
     }
 }
@@ -3203,6 +3214,7 @@ impl StoreData {
         if !staging_fits(&self.call_staging, 0) {
             return Ok(Err(resource_limit()));
         }
+        call.extend_for_staged_download();
         let services = self.meta.services.clone();
         let response = match services.http_send_staged(&call, request).await {
             Ok(response) => response,

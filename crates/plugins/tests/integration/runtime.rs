@@ -11,7 +11,8 @@ use plugins::test_support::{
     NODE_ACTION_LOCALE_EN, NODE_ACTION_MANIFEST, SETTINGS_LOCALE_EN, SETTINGS_MANIFEST,
     interactive_limits, interactive_minimal, media_minimal, media_v1_1_bind_purity,
     media_v1_1_bounds, media_v1_1_failure, media_v1_1_media_body, media_v1_1_minimal,
-    media_v1_1_send_staged, media_v1_1_unknown_staged, media_v1_2_http_slow, package,
+    media_v1_1_send_staged, media_v1_1_unknown_staged, media_v1_2_http_resume, media_v1_2_http_slow,
+    media_v1_2_send_staged, media_v1_2_staged_failure, package,
 };
 use plugins::*;
 use semver::Version;
@@ -1081,6 +1082,8 @@ struct MediaTestHost {
     config: Mutex<ConfigSnapshot>,
     requests: Mutex<Vec<PluginHttpRequest>>,
     staged: Mutex<Vec<(PluginMediaType, String, Vec<u8>)>>,
+    http_delay: Mutex<Option<Duration>>,
+    staged_delay: Mutex<Option<Duration>>,
     staging: StagingFile,
 }
 
@@ -1090,6 +1093,8 @@ impl MediaTestHost {
             config: Mutex::new(ConfigSnapshot::new("config-1", "{}")),
             requests: Mutex::new(Vec::new()),
             staged: Mutex::new(Vec::new()),
+            http_delay: Mutex::new(None),
+            staged_delay: Mutex::new(None),
             staging: StagingFile::new(
                 "staging-token",
                 ".openflow/tasks/staging/fixture/0.png",
@@ -1100,11 +1105,38 @@ impl MediaTestHost {
             ),
         }
     }
+
+    fn set_http_delay(&self, delay: Duration) {
+        *lock(&self.http_delay) = Some(delay);
+    }
+
+    fn set_staged_delay(&self, delay: Duration) {
+        *lock(&self.staged_delay) = Some(delay);
+    }
 }
 
 impl Default for MediaTestHost {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+async fn delayed<T>(
+    cancel: CancellationToken,
+    deadline: Instant,
+    delay: Option<Duration>,
+    value: T,
+) -> Result<T, PluginError> {
+    let Some(delay) = delay else {
+        return Ok(value);
+    };
+    tokio::select! {
+        biased;
+        () = cancel.cancelled() => Err(PluginError::new(PluginErrorCode::Cancelled)),
+        () = tokio::time::sleep_until(deadline.into()) => {
+            Err(PluginError::new(PluginErrorCode::Timeout))
+        }
+        () = tokio::time::sleep(delay) => Ok(value),
     }
 }
 
@@ -1149,21 +1181,38 @@ impl HostServices for MediaTestHost {
 
     fn http_send(
         &self,
-        _call: &CallContext,
+        call: &CallContext,
         request: PluginHttpRequest,
     ) -> HostFuture<'_, PluginHttpResponse> {
         lock(&self.requests).push(request);
-        Box::pin(async { Ok(PluginHttpResponse::new(200, Vec::new(), Vec::new())) })
+        let cancel = call.cancellation().clone();
+        let deadline = call.deadline();
+        let delay = *lock(&self.http_delay);
+        Box::pin(async move {
+            delayed(cancel, deadline, delay, PluginHttpResponse::new(200, Vec::new(), Vec::new()))
+                .await
+        })
     }
 
     fn http_send_staged(
         &self,
-        _call: &CallContext,
+        call: &CallContext,
         request: PluginHttpRequest,
     ) -> HostFuture<'_, PluginStagedResponse> {
         lock(&self.requests).push(request);
+        let cancel = call.cancellation().clone();
+        let deadline = call.deadline();
+        let delay = *lock(&self.staged_delay);
         let staging = self.staging.clone();
-        Box::pin(async move { Ok(PluginStagedResponse::new(200, Vec::new(), staging)) })
+        Box::pin(async move {
+            delayed(
+                cancel,
+                deadline,
+                delay,
+                PluginStagedResponse::new(200, Vec::new(), staging),
+            )
+            .await
+        })
     }
 
     fn stage_media(
@@ -1181,6 +1230,10 @@ impl HostServices for MediaTestHost {
 
 fn media_v1_1_package(component: Vec<u8>) -> Vec<u8> {
     package(MEDIA_V1_1_MANIFEST, &component, &[("en", MEDIA_LOCALE_EN)])
+}
+
+fn media_v1_2_package(component: Vec<u8>) -> Vec<u8> {
+    package(MEDIA_V1_2_MANIFEST, &component, &[("en", MEDIA_LOCALE_EN)])
 }
 
 fn media_generate_request(reference: Option<MediaHandle>) -> ProviderGenerateRequest {
@@ -1300,6 +1353,114 @@ async fn a_generate_timeout_leaves_the_plugin_active() -> Result<(), Box<dyn Err
         PluginErrorCode::Timeout | PluginErrorCode::Cancelled
     ));
     assert_eq!(handle.state(), PluginState::Active);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_resume_staged_download_runs_past_the_resume_timeout_within_its_download_budget(
+) -> Result<(), Box<dyn Error>> {
+    let host = PluginHost::new(
+        HostConfig::new(tokio::runtime::Handle::current())
+            .with_provider_resume_timeout(Duration::from_millis(200))
+            .with_max_inflight_calls(1),
+    )?;
+    let services = Arc::new(MediaTestHost::new());
+    services.set_staged_delay(Duration::from_millis(600));
+    let handle = load_package(
+        &host,
+        media_v1_2_package(media_v1_2_send_staged()),
+        services.clone(),
+    )
+    .await?;
+    let provider = handle
+        .provider("example-media-v12")?
+        .with_download_budget(Duration::from_secs(5));
+    let task = ProviderTaskData::new(Some("task-1".to_owned()), "{}");
+    let waiting = provider
+        .resume(task.clone(), CancellationToken::new())
+        .await?;
+    assert_eq!(waiting, ProviderPoll::Waiting(None));
+    let completed = provider.resume(task, CancellationToken::new()).await?;
+    match completed {
+        ProviderPoll::Completed(artifacts) => match artifacts.first() {
+            Some(ProviderArtifact::Staged { staging }) => {
+                assert_eq!(staging.token(), "staging-token");
+            }
+            other => {
+                return Err(std::io::Error::other(format!(
+                    "expected staged artifact, got {other:?}"
+                ))
+                .into());
+            }
+        },
+        other => {
+            return Err(
+                std::io::Error::other(format!("expected completed poll, got {other:?}")).into(),
+            );
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_resume_without_a_staged_download_is_cut_at_the_resume_timeout(
+) -> Result<(), Box<dyn Error>> {
+    let host = PluginHost::new(
+        HostConfig::new(tokio::runtime::Handle::current())
+            .with_provider_resume_timeout(Duration::from_millis(200))
+            .with_max_inflight_calls(1),
+    )?;
+    let services = Arc::new(MediaTestHost::new());
+    services.set_http_delay(Duration::from_millis(600));
+    let handle = load_package(
+        &host,
+        media_v1_2_package(media_v1_2_http_resume()),
+        services.clone(),
+    )
+    .await?;
+    let provider = handle
+        .provider("example-media-v12")?
+        .with_download_budget(Duration::from_secs(5));
+    let task = ProviderTaskData::new(Some("task-1".to_owned()), "{}");
+    provider
+        .resume(task.clone(), CancellationToken::new())
+        .await?;
+    let error = provider
+        .resume(task, CancellationToken::new())
+        .await
+        .expect_err("a resume without a staged download keeps the resume timeout");
+    assert_eq!(error.code(), PluginErrorCode::Timeout);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_resume_staged_download_longer_than_its_download_budget_times_out(
+) -> Result<(), Box<dyn Error>> {
+    let host = PluginHost::new(
+        HostConfig::new(tokio::runtime::Handle::current())
+            .with_provider_resume_timeout(Duration::from_millis(200))
+            .with_max_inflight_calls(1),
+    )?;
+    let services = Arc::new(MediaTestHost::new());
+    services.set_staged_delay(Duration::from_secs(2));
+    let handle = load_package(
+        &host,
+        media_v1_2_package(media_v1_2_staged_failure()),
+        services.clone(),
+    )
+    .await?;
+    let provider = handle
+        .provider("example-media-v12")?
+        .with_download_budget(Duration::from_millis(500));
+    let task = ProviderTaskData::new(Some("task-1".to_owned()), "{}");
+    provider
+        .resume(task.clone(), CancellationToken::new())
+        .await?;
+    let error = provider
+        .resume(task, CancellationToken::new())
+        .await
+        .expect_err("a staged download longer than the download budget times out");
+    assert_eq!(error.code(), PluginErrorCode::Timeout);
     Ok(())
 }
 

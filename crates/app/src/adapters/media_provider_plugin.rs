@@ -757,6 +757,8 @@ async fn register_wasm_provider(
     };
     let generate_timeout = (instance.handle.manifest().wit_version() >= &Version::new(1, 2, 0))
         .then_some(parsed.descriptor.timeouts.generate);
+    let download_budget = (instance.handle.manifest().wit_version() >= &Version::new(1, 2, 0))
+        .then_some(parsed.descriptor.timeouts.download);
     let adapter = WasmMediaProvider::new(
         provider_id,
         provider,
@@ -766,6 +768,7 @@ async fn register_wasm_provider(
         granted_origins,
         WasmProviderTiming {
             generate: generate_timeout,
+            download: download_budget,
             readiness,
         },
     );
@@ -1972,6 +1975,7 @@ impl Default for WasmLimits {
 #[derive(Clone, Copy, Debug)]
 struct WasmProviderTiming {
     generate: Option<Duration>,
+    download: Option<Duration>,
     readiness: Duration,
 }
 
@@ -2003,6 +2007,9 @@ impl WasmMediaProvider {
         }
         if let Some(timeout) = timing.generate {
             provider = provider.with_generate_timeout(timeout);
+        }
+        if let Some(budget) = timing.download {
+            provider = provider.with_download_budget(budget);
         }
         Self {
             provider,

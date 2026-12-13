@@ -228,7 +228,23 @@ pub fn media_v1_1_failure(code: &str) -> Vec<u8> {
 }
 
 pub fn media_v1_2_http_slow() -> Vec<u8> {
-    let wat = media_v1_1_wat(&MediaV1_1Behavior::HttpSlow).replace("@1.1.0", "@1.2.0");
+    media_v1_2(MediaV1_1Behavior::HttpSlow)
+}
+
+pub fn media_v1_2_send_staged() -> Vec<u8> {
+    media_v1_2(MediaV1_1Behavior::SendStaged)
+}
+
+pub fn media_v1_2_staged_failure() -> Vec<u8> {
+    media_v1_2(MediaV1_1Behavior::StagedFailure)
+}
+
+pub fn media_v1_2_http_resume() -> Vec<u8> {
+    media_v1_2(MediaV1_1Behavior::HttpResume)
+}
+
+fn media_v1_2(behavior: MediaV1_1Behavior) -> Vec<u8> {
+    let wat = media_v1_1_wat(&behavior).replace("@1.1.0", "@1.2.0");
     build_component("media-provider-plugin", "wit/v1_2", &wat)
 }
 
@@ -639,8 +655,10 @@ enum MediaV1_1Behavior {
     BindPurity,
     MediaBody,
     SendStaged,
+    StagedFailure,
     UnknownStaged,
     HttpSlow,
+    HttpResume,
     Failure(String),
 }
 
@@ -783,6 +801,51 @@ const MEDIA_V1_1_UNKNOWN_RESUME: &str = r#"    (i32.store8 (global.get $artifact
     (i32.store offset=12 (global.get $artifact) (global.get $unknown_length))
 "#;
 
+const MEDIA_V1_1_STAGED_FAILURE_RESUME: &str = r#"    (call $http-send-staged
+      (i32.const 0)
+      (global.get $url) (global.get $url_length)
+      (i32.const 0) (i32.const 0)
+      (i32.const 0) (i32.const 0) (i32.const 0)
+      (i32.const 0)
+      (global.get $scratch))
+    (if (i32.ne (i32.load8_u (global.get $scratch)) (i32.const 0))
+      (then
+        (i32.store8 (global.get $result) (i32.const 1))
+        (i32.store offset=4 (global.get $result) (i32.load offset=4 (global.get $scratch)))
+        (i32.store offset=8 (global.get $result) (i32.load offset=8 (global.get $scratch)))
+        (i32.store offset=12 (global.get $result) (i32.load offset=12 (global.get $scratch)))
+        (i32.store offset=16 (global.get $result) (i32.load offset=16 (global.get $scratch)))
+        (i32.store offset=20 (global.get $result) (i32.load offset=20 (global.get $scratch)))
+        (return (global.get $result))))
+    (i32.store8 (global.get $artifact) (i32.const 2))
+    (i32.store offset=8 (global.get $artifact) (i32.load offset=20 (global.get $scratch)))
+    (i32.store offset=12 (global.get $artifact) (i32.load offset=24 (global.get $scratch)))
+"#;
+
+const MEDIA_V1_1_HTTP_RESUME: &str = r#"    (call $http-send
+      (i32.const 0)
+      (global.get $url) (global.get $url_length)
+      (i32.const 0) (i32.const 0)
+      (i32.const 0)
+      (i32.const 0) (i32.const 0)
+      (i32.const 0)
+      (global.get $scratch))
+    (if (i32.ne (i32.load8_u (global.get $scratch)) (i32.const 0))
+      (then
+        (i32.store8 (global.get $result) (i32.const 1))
+        (i32.store offset=4 (global.get $result) (i32.load offset=4 (global.get $scratch)))
+        (i32.store offset=8 (global.get $result) (i32.load offset=8 (global.get $scratch)))
+        (i32.store offset=12 (global.get $result) (i32.load offset=12 (global.get $scratch)))
+        (i32.store offset=16 (global.get $result) (i32.load offset=16 (global.get $scratch)))
+        (i32.store offset=20 (global.get $result) (i32.load offset=20 (global.get $scratch)))
+        (return (global.get $result))))
+    (i32.store8 (global.get $result) (i32.const 0))
+    (i32.store8 offset=4 (global.get $result) (i32.const 0))
+    (i32.store8 offset=8 (global.get $result) (i32.const 0))
+    (i32.store offset=12 (global.get $result) (i32.const 0))
+    (return (global.get $result))
+"#;
+
 const MEDIA_V1_1_COMPLETED_RESUME: &str = r#"    (i32.store8 (global.get $result) (i32.const 0))
     (i32.store8 offset=4 (global.get $result) (i32.const 1))
     (i32.store offset=8 (global.get $result) (global.get $artifact))
@@ -826,6 +889,8 @@ fn media_v1_1_wat(behavior: &MediaV1_1Behavior) -> String {
         MediaV1_1Behavior::Minimal
         | MediaV1_1Behavior::BindPurity
         | MediaV1_1Behavior::SendStaged
+        | MediaV1_1Behavior::StagedFailure
+        | MediaV1_1Behavior::HttpResume
         | MediaV1_1Behavior::UnknownStaged => MEDIA_V1_1_PENDING_GENERATE.to_owned(),
     };
     let resume_body = match behavior {
@@ -834,6 +899,8 @@ fn media_v1_1_wat(behavior: &MediaV1_1Behavior) -> String {
         }
         MediaV1_1Behavior::BindPurity => MEDIA_V1_1_STAGED_RESUME,
         MediaV1_1Behavior::SendStaged => MEDIA_V1_1_SEND_STAGED_RESUME,
+        MediaV1_1Behavior::StagedFailure => MEDIA_V1_1_STAGED_FAILURE_RESUME,
+        MediaV1_1Behavior::HttpResume => MEDIA_V1_1_HTTP_RESUME,
         MediaV1_1Behavior::UnknownStaged | MediaV1_1Behavior::Failure(_) => {
             MEDIA_V1_1_UNKNOWN_RESUME
         }

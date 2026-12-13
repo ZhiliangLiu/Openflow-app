@@ -421,6 +421,8 @@ The host leases reference files to the guest for one provider call and hands the
 
 Large results never travel inline. `host-media.stage(media-type, mime-type, bytes)` writes the bytes under the project workspace and returns an opaque `staging-handle`; `host-http.send-staged(request)` performs a normal request and writes its response body to the same staging store. Return the handle as `artifact::staged(staged-artifact)` from `generate` or `resume`. A staged artifact must carry a handle created during the same guest call; an unknown token fails the call with `plugins.stale_handle`. The host caps one staged file at 100 MiB and accepts at most eight staged files and 256 MiB per call. Inline artifacts remain limited to 2 MiB per item and in total; a larger inline result is rejected.
 
+In a 1.2.0 package a `resume` call that performs a `send-staged` download may run up to the catalog `downloadMs` (at most 5 minutes) instead of the 60-second resume cap, so a large result on a slow link can finish in one poll. The transfer is bounded by that same call deadline, and a `resume` call that does no staged download keeps the cap.
+
 Staging handles are opaque. Never persist or compare them. The host records the staging file in the task checkpoint before delivering it, so recovery re-delivers the recorded file without calling `generate` or `resume` and without downloading again.
 
 #### Bound auth
@@ -452,14 +454,14 @@ For a 1.1.0 media call the host preserves the following guest `failure.code` val
 
 Return these as `failure { code: "providers.rate_limited", detail-key: none }`; the full `providers.` prefix is required. Any other code keeps the 1.0.0 behavior, including the existing `plugins.*` codes. Plugin, configuration, lease and UI failures keep their `plugins.*` meaning.
 
-The host owns the call deadlines; a guest cannot extend them. Provider calls use these host caps, and the catalog `timeouts` may only lower them, except that a 1.2.0 catalog may raise the generate and task budgets within their caps:
+The host owns the call deadlines; a guest cannot extend them. Provider calls use these host caps, and the catalog `timeouts` may only lower them, except that a 1.2.0 catalog may raise the generate and task budgets within their caps, and the host raises one `resume` call that performs a `host-http.send-staged` download to the catalog `downloadMs` (at most 5 minutes) when that is later than the resume deadline. A 1.1.0 package keeps the 60-second resume cap and its catalog `downloadMs` still bounds only host-side downloads of remote artifacts:
 
 | Call | Host deadline |
 | --- | --- |
 | `bind` | 15 s |
 | `generate` | 60 s; `generateMs` sets the call budget from 1 ms to 20 minutes |
 | readiness retries | No call of their own; `readinessMs` (default 0) caps the repeated `generate` attempts up to 60 minutes |
-| `resume` | 60 s |
+| `resume` | 60 s; a 1.2.0 catalog may raise a resume that performs a `send-staged` download to `downloadMs`, at most 5 minutes |
 | `cancel` | 30 s |
 | `price` | 8 s |
 | `balance` | 20 s |
@@ -958,7 +960,7 @@ During development, either bump the patch version for each package or uninstall 
 | Budget | Value |
 | --- | --- |
 | General call timeout | 10 seconds |
-| Provider `bind` / `generate` / `resume` / `cancel` / `price` / `balance` | 15 / 60 / 60 / 30 / 8 / 20 seconds; a 1.2.0 catalog may raise `generate` to 20 minutes and the task budget to 2 hours |
+| Provider `bind` / `generate` / `resume` / `cancel` / `price` / `balance` | 15 / 60 / 60 / 30 / 8 / 20 seconds; a 1.2.0 catalog may raise `generate` to 20 minutes, the task budget to 2 hours, and a `resume` call that stages a download to its `downloadMs` (at most 5 minutes) |
 | Activation timeout | 5 seconds |
 | Deactivation timeout | 500 milliseconds |
 | Fuel per call (interactive and browser) | 10,000,000 units |

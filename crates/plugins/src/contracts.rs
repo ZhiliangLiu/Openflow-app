@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
@@ -1746,16 +1746,57 @@ pub enum CallPurpose {
     ProviderBalance,
 }
 
+#[derive(Debug)]
+pub(crate) struct CallDeadline {
+    deadline: Mutex<Instant>,
+}
+
+impl CallDeadline {
+    fn new(deadline: Instant) -> Self {
+        Self {
+            deadline: Mutex::new(deadline),
+        }
+    }
+
+    pub(crate) fn current(&self) -> Instant {
+        match self.deadline.lock() {
+            Ok(deadline) => *deadline,
+            Err(poisoned) => *poisoned.into_inner(),
+        }
+    }
+
+    fn extend_to(&self, deadline: Instant) {
+        let mut current = match self.deadline.lock() {
+            Ok(current) => current,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if deadline > *current {
+            *current = deadline;
+        }
+    }
+
+    pub(crate) async fn expired(&self) {
+        loop {
+            let deadline = self.current();
+            tokio::time::sleep_until(deadline.into()).await;
+            if self.current() <= deadline {
+                return;
+            }
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct CallContext {
     plugin: PluginId,
     digest: PackageDigest,
     generation: PluginGeneration,
     purpose: CallPurpose,
-    deadline: Instant,
+    deadline: Arc<CallDeadline>,
     cancel: CancellationToken,
     provider_auth: Option<Arc<ProviderAuth>>,
     dispatch: Option<ProviderDispatch>,
+    download_budget: Option<Duration>,
 }
 
 impl CallContext {
@@ -1772,10 +1813,11 @@ impl CallContext {
             digest,
             generation,
             purpose,
-            deadline,
+            deadline: Arc::new(CallDeadline::new(deadline)),
             cancel,
             provider_auth: None,
             dispatch: None,
+            download_budget: None,
         }
     }
 
@@ -1783,10 +1825,26 @@ impl CallContext {
         mut self,
         provider_auth: Option<Arc<ProviderAuth>>,
         dispatch: Option<ProviderDispatch>,
+        download_budget: Option<Duration>,
     ) -> Self {
         self.provider_auth = provider_auth;
         self.dispatch = dispatch;
+        self.download_budget = download_budget;
         self
+    }
+
+    pub(crate) fn deadline_handle(&self) -> Arc<CallDeadline> {
+        self.deadline.clone()
+    }
+
+    pub(crate) fn extend_for_staged_download(&self) {
+        if self.purpose != CallPurpose::ProviderResume {
+            return;
+        }
+        let Some(budget) = self.download_budget else {
+            return;
+        };
+        self.deadline.extend_to(Instant::now() + budget);
     }
 
     pub fn provider_auth(&self) -> Option<&Arc<ProviderAuth>> {
@@ -1814,7 +1872,7 @@ impl CallContext {
     }
 
     pub fn deadline(&self) -> Instant {
-        self.deadline
+        self.deadline.current()
     }
 
     pub fn cancellation(&self) -> &CancellationToken {
@@ -1822,14 +1880,14 @@ impl CallContext {
     }
 
     pub fn remaining(&self) -> Duration {
-        self.deadline.saturating_duration_since(Instant::now())
+        self.deadline().saturating_duration_since(Instant::now())
     }
 
     pub fn check(&self) -> Result<(), PluginError> {
         if self.cancel.is_cancelled() {
             return Err(PluginError::new(PluginErrorCode::Cancelled));
         }
-        if Instant::now() >= self.deadline {
+        if Instant::now() >= self.deadline() {
             return Err(PluginError::new(PluginErrorCode::Timeout));
         }
         Ok(())
