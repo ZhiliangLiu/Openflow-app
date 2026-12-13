@@ -23,7 +23,7 @@ Open **Settings > Text models** to manage the language model providers that powe
    - **Provider ID** — Unique identifier for the provider (`Provider ID and display name are required.`).
    - **Display name** — Human-readable label shown across model pickers.
    - **Base URL** — Custom endpoint URL (for proxies, gateways, or self-hosted compatible servers).
-   - **API key** — Stored securely in your operating system keyring. When editing an existing provider, leave this field empty to keep the stored key (`Leave empty to keep the stored key.`).
+   - **API key** — Stored in the local Openflow credentials file. When editing an existing provider, leave this field empty to keep the stored key (`Leave empty to keep the stored key.`).
    - **Custom request headers** — Optional extra HTTP headers entered one per line as `Name: value`. Every header requires a unique, valid name.
 4. Save the provider (`Model settings saved`).
 
@@ -35,13 +35,15 @@ Open **Settings > Text models** to manage the language model providers that powe
   - **Context** and **Max output** token limits (positive integers, or leave empty to **Inherit** the model catalog value).
   - **Reasoning**: Choose **From model catalog**, **Disabled**, or **Custom levels** (where every enabled reasoning level other than `off` specifies its **Wire value**).
 
-### Secure Credential Storage
+### Credential Storage
 
-Openflow never writes API keys in plain text to project files or logs. Provider keys and connector secrets are stored in your operating system's native credential store:
+Openflow never writes API keys in plain text to project files or logs. Provider keys and connector secrets are stored in a local credentials file:
 
-- **macOS**: Keychain
-- **Windows**: Credential Manager
-- **Linux**: Secret Service (for example, GNOME Keyring or KWallet)
+- **macOS**: `~/Library/Application Support/Openflow/credentials.json`
+- **Windows**: `%LOCALAPPDATA%\Openflow\data\credentials.json`
+- **Linux**: `${XDG_DATA_HOME:-~/.local/share}/openflow/data/credentials.json`
+
+The file is created with mode `0600` on macOS and Linux, so only your user account can read it, and every save replaces it atomically. It is stored in plain text: other processes running as the same user, and backups of your home or application-data directory, can read the keys. Protect the file like a password. Openflow migrates entries from the previous OS keychain automatically the first time they are read and removes each old entry after the copy succeeds. Editing an existing provider with an empty API key field keeps the saved key.
 
 ---
 

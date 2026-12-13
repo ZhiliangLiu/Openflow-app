@@ -306,8 +306,8 @@ task.stage.app.text_replace:
   en: 'Replacing text…'
   zh-CN: '正在替换文件…'
 error.app.credential_store_unavailable:
-  en: 'The system credential store is unavailable.'
-  zh-CN: '系统凭据库不可用。'
+  en: 'The local credentials file is unavailable or cannot be read.'
+  zh-CN: '本地凭据文件不可用或无法读取。'
 error.app.update_source_unavailable:
   en: 'No update source is configured for this build.'
   zh-CN: '此构建未配置更新源。'

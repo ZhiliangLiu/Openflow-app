@@ -1,0 +1,45 @@
+name: Rust workspace tests
+
+on:
+  schedule:
+    - cron: '0 0,12 * * *'
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: '0'
+  RUSTFLAGS: '-C debuginfo=0'
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Install Linux media and graphics dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            ffmpeg fonts-noto-cjk libasound2-dev libfontconfig1-dev \
+            libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
+            gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-libav \
+            libwayland-dev libx11-xcb-dev libxcb1-dev libxcb-randr0-dev \
+            libxcb-xfixes0-dev libxkbcommon-x11-dev mesa-vulkan-drivers
+
+      - name: Install FFmpeg on macOS
+        if: runner.os == 'macOS'
+        run: |
+          if ! command -v ffmpeg || ! command -v ffprobe; then
+            brew install ffmpeg
+          fi
+
+      - name: Run workspace tests including doctests
+        run: cargo test --workspace --locked --no-fail-fast

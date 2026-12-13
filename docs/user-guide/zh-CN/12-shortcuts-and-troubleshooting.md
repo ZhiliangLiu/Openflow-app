@@ -145,14 +145,14 @@
 
 ## 常见故障排查
 
-### 1. 凭据与系统钥匙串错误
+### 1. 凭据与本地凭据文件错误
 
-- **症状**：保存 API 密钥失败，或调用模型时提示`无法连接到供应商：密钥无效`、无法读取系统凭据。
+- **症状**：保存 API 密钥失败，或调用模型时提示`无法连接到供应商：密钥无效`、`本地凭据文件不可用或无法读取。`
 - **排查步骤**：
-  1. 在`设置` → `文字模型`或`媒体模型`中重新粘贴有效密钥并保存，确认 `Base URL` 与`协议`选择无误（例如 OpenAI Completions、OpenAI Responses 或 Anthropic Messages）。
-  2. **macOS**：检查"钥匙串访问"中是否拒绝了 Openflow 的访问授权，重新允许访问登录钥匙串。
-  3. **Linux**：确认桌面环境已运行 Secret Service 守护进程（如 `gnome-keyring-daemon` 或 KWallet）且当前登录会话已解锁。
-  4. **Windows**：确认 Windows 凭据管理器服务正常运行，且当前账户拥有写入权限。
+  1. 在`设置` → `文字模型`或`媒体模型`中重新粘贴有效密钥并保存，确认 `Base URL` 与`协议`选择无误（例如 OpenAI Completions、OpenAI Responses 或 Anthropic Messages）。编辑已有供应商时，密钥框留空会保留已保存的密钥。
+  2. 检查本地凭据文件是否存在、当前账户是否拥有读写权限：macOS `~/Library/Application Support/Openflow/credentials.json`，Windows `%LOCALAPPDATA%\Openflow\data\credentials.json`，Linux `${XDG_DATA_HOME:-~/.local/share}/openflow/data/credentials.json`。必要时修正文件所有者或权限，确保仅当前用户可读。
+  3. 若文件被手工修改或截断而损坏，先将其移走备份，再重新保存密钥；Openflow 不会覆盖无法解析的文件。若磁盘已满，请释放空间后重试。
+  4. 从旧版本升级后，系统钥匙串中的密钥会在首次读取时自动迁移；若迁移后仍缺少密钥，请重新输入。
 
 ### 2. 媒体供应商来源已停用
 

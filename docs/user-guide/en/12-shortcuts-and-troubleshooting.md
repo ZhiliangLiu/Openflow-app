@@ -151,14 +151,14 @@ Press `Cmd+P` (macOS) or `Ctrl+P` (Windows/Linux) to launch the palette pre-scop
 
 ## Troubleshooting
 
-### Missing or Rejected API Keys and Keyring Errors
+### Missing or Rejected API Keys and Credential File Errors
 
-- **Symptoms**: `The provider rejected the key. Update it in provider settings.`, `The search service rejected the key.`, or `The system credential store is unavailable.`
+- **Symptoms**: `The provider rejected the key. Update it in provider settings.`, `The search service rejected the key.`, or `The local credentials file is unavailable or cannot be read.`
 - **Resolution**:
   1. Open **Settings > Text models**, **Settings > Media models**, or **Settings > Connectors** and re-enter the API key. Remember that leaving the **API key** field blank keeps the previously stored value.
-  2. On **Linux**, confirm that a Secret Service daemon (such as `gnome-keyring-daemon` or KWallet) is running and unlocked for your desktop session.
-  3. On **macOS**, open Keychain Access if prompted to grant Openflow permission to read its stored credentials.
-  4. On **Windows**, verify Windows Credential Manager is accessible for your user account.
+  2. Check that the local credentials file exists and that your user account can read and write it: macOS `~/Library/Application Support/Openflow/credentials.json`, Windows `%LOCALAPPDATA%\Openflow\data\credentials.json`, Linux `${XDG_DATA_HOME:-~/.local/share}/openflow/data/credentials.json`. Fix the file owner or permissions if needed; only your user should be able to read it.
+  3. If the file was edited by hand or truncated and is corrupt, move it aside as a backup and save the key again; Openflow does not overwrite a file it cannot parse. If the disk is full, free space and retry.
+  4. After upgrading from an older build, keys from the OS keychain migrate automatically the first time they are read. If a key is still missing, enter it again.
 
 ### Disabled Media Provider Source
 

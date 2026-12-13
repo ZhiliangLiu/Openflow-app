@@ -89,7 +89,7 @@ Internal: `app`, `logging`, and `library/node-graph`, `library/theme`, `library/
 | System dialogs | `rfd` | Checked 2026-12-08: `0.18.0` (with `xdg-portal`, MIT, see [migration plan §3](../../migration/MIGRATION_PLAN.md#3-module-migration-and-dependency-selection)); select files, folders and save locations, implementing `Dialogs` |
 | Native menus | GPUI `cx.set_menus`, GPUI Kit `menu::AppMenuBar` and `native_menu::NativeMenu` | The macOS native menu bar, the Windows and Linux application menu bar fallback, and platform-native context menus; shortcut bindings must come before `cx.set_menus` |
 | Single instance | `interprocess`, `rustix` | `interprocess = 2.4.11` (0BSD OR Apache-2.0); `rustix` is used only for verifying the peer's effective user on Unix. The endpoint accepts only per-user local connections, bounded typed launch forwarding and receipt confirmation; no TCP listener is opened |
-| Secrets | `keyring` (used by `app`) | Checked 2026-12-08: `4.2.0` (MIT OR Apache-2.0). API keys are written to the system credential store by `app`; `ui` does not access them directly |
+| Secrets | `keyring` (used by `app`) | Checked 2026-12-08: `4.2.0` (MIT OR Apache-2.0). API keys are stored in the local credentials file by `app`; `keyring` is used only to read and remove legacy entries. `ui` does not access secrets directly |
 | Packaging | `cargo-packager` and its updater | Installation, updates and the legacy data root are in [migration plan §3.2](../../migration/MIGRATION_PLAN.md#32-distribution-and-legacy-data-directories); update checks and signature verification are in `app` |
 
 Use `cargo tree -d` and `cargo metadata --locked` to confirm that packages exchanging `Entity`, `App`, `Window` or `AnyElement` resolve to the same GPUI source and version. Do not introduce `gpui-shell` or any other JS runtime.
@@ -774,7 +774,7 @@ Business calls use `app::AppHandle` and the event subscription interface; requir
 | `general.agentNotificationsEnabled`, `general.assetFoldersExpanded`, `general.canvasEdgeAnimationEnabled`, `general.canvasEdgeColorMode`, `general.canvasEdgeColor`, `general.canvasShortcuts`, `general.nodeMenu` | General and canvas settings | Legacy keys |
 | `documentExtensions`, `personalization.memoryEnabled`, `agentNodeTools`, `agentSystemPrompt`, `mediaCostReminders`, `ffmpeg.mode`, `ffmpeg.source` | Document associations, personalization, Agent tool permissions, cost reminders and FFmpeg | Legacy keys |
 
-API keys are saved to the system credential store by `app`, and `settings.json` keeps only provider configuration and credential references; reads happen in the background on demand, and a stable error is returned when the credential store is unavailable. Toonflow keys do not need migration.
+API keys are saved to the local credentials file by `app`, and `settings.json` keeps only provider configuration and opaque credential references; reads happen in the background on demand, and `app.credential_store_unavailable` is returned when the file is unreadable or corrupt. Legacy keychain entries migrate on first access. Toonflow keys do not need migration.
 
 ### Concurrency and threading
 

@@ -82,10 +82,13 @@ impl App {
             semantic_settings.as_ref(),
         )
         .await;
-        let credentials = config
-            .credential_store
-            .clone()
-            .unwrap_or_else(|| Arc::new(crate::credentials::SystemCredentialStore::new()));
+        let credentials = config.credential_store.clone().unwrap_or_else(|| {
+            Arc::new(crate::credentials::FileCredentialStore::new(
+                config.data_directory.join("credentials.json"),
+                Some(Arc::new(crate::credentials::SystemCredentialStore::new())
+                    as Arc<dyn CredentialStore>),
+            ))
+        });
         let updates = Arc::new(crate::updates::UpdateCoordinator::new(
             config.update_config.clone(),
         ));

@@ -1427,12 +1427,19 @@ pub struct TextModelsPage {
     error: Option<app::AppError>,
     reload_generation: u64,
     _editor_subscription: Option<Subscription>,
+    _settings_subscription: Subscription,
 }
 
 impl TextModelsPage {
     pub fn new(app_state: Entity<AppState>, _window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let settings_subscription =
+            cx.subscribe(&app_state, |page, _, event: &AppStateEvent, cx| {
+                if let AppStateEvent::SettingsChanged = event {
+                    page.reload(cx);
+                }
+            });
         let mut page = Self {
-            app_state: app_state.clone(),
+            app_state,
             settings: None,
             selected_provider: None,
             selected_model: None,
@@ -1441,6 +1448,7 @@ impl TextModelsPage {
             error: None,
             reload_generation: 0,
             _editor_subscription: None,
+            _settings_subscription: settings_subscription,
         };
         page.reload(cx);
         page
@@ -1688,8 +1696,10 @@ impl TextModelsPage {
         };
         let revision = settings.revision().clone();
         let handle = self.app_state.read(cx).handle().clone();
+        let page = cx.entity();
         window.open_app_dialog(cx, move |_, _| {
             let handle = handle.clone();
+            let page = page.clone();
             let provider = provider.clone();
             let revision = revision.clone();
             AppDialog::new("text-provider-delete")
@@ -1704,6 +1714,7 @@ impl TextModelsPage {
                 )
                 .on_confirm(move |_, _, cx| {
                     let handle = handle.clone();
+                    let page = page.clone();
                     let provider = provider.clone();
                     let revision = revision.clone();
                     cx.spawn(async move |cx| {
@@ -1713,9 +1724,19 @@ impl TextModelsPage {
                                 app::TextProviderChange::Remove { provider },
                             )
                             .await;
-                        if let Err(error) = result {
-                            logging::warn!(error.code = %error.code(), "text provider removal failed");
-                            crate::i18n::notify_async_error(cx, &error);
+                        match result {
+                            Ok(settings) => page.update(cx, |page, cx| {
+                                page.settings = Some(settings);
+                                page.sync_selection();
+                                cx.notify();
+                            }),
+                            Err(error) => {
+                                logging::warn!(error.code = %error.code(), "text provider removal failed");
+                                crate::i18n::notify_async_error(cx, &error);
+                                if error.code().as_str() == "providers.invalid_config" {
+                                    page.update(cx, |page, cx| page.reload(cx));
+                                }
+                            }
                         }
                         cx.update(|cx| cx.refresh_windows());
                     })
@@ -2483,7 +2504,8 @@ impl ConfigureEditor {
                 }
             }
             Err(error) => {
-                self.error = Some(error);
+                self.error = Some(error.clone());
+                ErrorCenter::report("settings.models", error, cx);
                 cx.notify();
             }
         }
@@ -3257,7 +3279,10 @@ impl MediaModelsPage {
                             page.settings = Some(settings);
                             page.notice = Some(t!("models.media.saved").into_owned());
                         }
-                        Err(error) => page.error = Some(error),
+                        Err(error) => {
+                            page.error = Some(error.clone());
+                            ErrorCenter::report("settings.models", error, cx);
+                        }
                     }
                     cx.notify();
                 });
@@ -3315,7 +3340,10 @@ impl MediaModelsPage {
                 this.update(cx, |page, cx| {
                     match result {
                         Ok(settings) => page.settings = Some(settings),
-                        Err(error) => page.error = Some(error),
+                        Err(error) => {
+                            page.error = Some(error.clone());
+                            ErrorCenter::report("settings.models", error, cx);
+                        }
                     }
                     cx.notify();
                 });
@@ -4381,16 +4409,124 @@ impl Render for MediaModelsPage {
 
 #[cfg(test)]
 mod tests {
+    extern crate gpui_kit as gpui;
+
     use std::collections::BTreeSet;
+    use std::time::Duration;
+
+    use app::test_support::TestAppHarness;
+    use app::{ModelConfig, Protocol, ProviderConfig, TextProviderChange};
+    use gpui_kit::component::{Root, WindowExt as _};
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{AppContext as _, TestAppContext, VisualTestContext};
+    use theme::{ThemePreference, ThemeRegistry};
 
     use serde_json::json;
 
     use super::{
-        AddProviderBody, HeaderProblem, MediaAvailability, RuleNumberError, add_provider_body,
-        format_legacy_config_keys, media_availability, model_availability, parse_request_headers,
-        parse_rule_number, reserved_rule_field, selected_discovered_count, short_digest,
-        source_disabled, source_plugin_id, truncate_sha256, valid_api_key_header,
+        AddProviderBody, HeaderProblem, MediaAvailability, RuleNumberError, TextModelsPage,
+        add_provider_body, format_legacy_config_keys, media_availability, model_availability,
+        parse_request_headers, parse_rule_number, reserved_rule_field, selected_discovered_count,
+        short_digest, source_disabled, source_plugin_id, truncate_sha256, valid_api_key_header,
     };
+    use crate::state::AppState;
+
+    fn pump(runtime: &tokio::runtime::Runtime, window: &mut VisualTestContext, rounds: usize) {
+        for _ in 0..rounds {
+            window.run_until_parked();
+            runtime.block_on(async {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            });
+        }
+        window.run_until_parked();
+    }
+
+    fn test_provider(id: &str) -> ProviderConfig {
+        ProviderConfig::new(
+            id,
+            "https://example.com/v1".parse().expect("url"),
+            Protocol::OpenAiCompletions,
+        )
+        .with_label(id)
+        .with_models(vec![ModelConfig::new("model-a", "Model A")])
+    }
+
+    #[gpui_kit::test]
+    fn confirmed_provider_delete_updates_the_page_and_store(cx: &mut TestAppContext) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime");
+        let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+        let handle = harness.handle();
+        runtime.block_on(async {
+            let settings = handle
+                .text_provider_settings()
+                .await
+                .expect("text providers");
+            handle
+                .apply_text_provider_settings(
+                    settings.revision().clone(),
+                    TextProviderChange::Upsert {
+                        config: test_provider("colab-client"),
+                        api_key: None,
+                    },
+                )
+                .await
+                .expect("seed provider");
+        });
+        cx.update(|cx| {
+            cx.set_reduce_motion(true);
+            gpui_kit::init(cx);
+            theme::install(
+                ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None),
+                cx,
+            );
+        });
+        let mut page_slot = None;
+        let (_, window) = cx.add_window_view(|window, cx| {
+            let app_state = cx.new(|cx| AppState::new(handle.clone(), cx));
+            let page = cx.new(|cx| TextModelsPage::new(app_state, window, cx));
+            page_slot = Some(page.clone());
+            Root::new(page, window, cx)
+        });
+        let page = page_slot.expect("text models page");
+        pump(&runtime, window, 10);
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            page.update(cx, |page, cx| {
+                page.snapshot_open_provider_editor(window, cx)
+            })
+            .expect("provider editor");
+        });
+        pump(&runtime, window, 5);
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            window.click("text-provider-delete", cx);
+        });
+        pump(&runtime, window, 10);
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(window.has_active_dialog(cx), "delete confirmation is open");
+            window.click("text-provider-delete-primary", cx);
+        });
+        pump(&runtime, window, 40);
+        let stored = runtime
+            .block_on(handle.text_provider_settings())
+            .expect("text providers");
+        assert!(
+            stored.providers().is_empty(),
+            "store still lists the deleted provider"
+        );
+        window.update(|_, cx| {
+            let settings = page.read(cx).settings.as_ref().expect("page settings");
+            assert!(
+                settings.providers().is_empty(),
+                "page still lists the deleted provider"
+            );
+        });
+        runtime.block_on(harness.shutdown()).expect("test shutdown");
+    }
 
     #[test]
     fn api_keys_use_http_header_characters() {

@@ -101,6 +101,17 @@ fn execute(
     })
 }
 
+fn insert_pasted(
+    cx: &mut VisualTestContext,
+    host: &Entity<Host>,
+    text: &str,
+) -> Result<(), EditError> {
+    cx.update(|window, cx| {
+        let editor = host.read(cx).editor.clone();
+        editor.update(cx, |editor, cx| editor.insert_pasted_text(text, window, cx))
+    })
+}
+
 fn set_read_only(cx: &mut VisualTestContext, host: &Entity<Host>) {
     host.update(cx, |host, cx| {
         host.editor.update(cx, |editor, cx| {
@@ -252,6 +263,37 @@ fn paste_in_code_block_host_inserts_plain_text(cx: &mut TestAppContext) {
     execute(test_cx, &host, EditorCommand::InsertText(pasted)).expect("paste inserts");
     let source = edited_source(test_cx, &host).unwrap_or_default();
     assert!(source.contains("a\nbcode"), "{source}");
+}
+
+#[gpui_kit::test]
+fn insert_pasted_text_parses_markdown_in_a_paragraph(cx: &mut TestAppContext) {
+    let (host, test_cx) = mount(cx, "start\n");
+    draw(test_cx);
+    click_text(test_cx, "start", px(60.), Modifiers::default());
+    insert_pasted(test_cx, &host, "# 标题\n\n第一段").expect("paste inserts");
+    let source = edited_source(test_cx, &host).unwrap_or_default();
+    assert!(source.contains("# 标题\n\n第一段"), "{source}");
+}
+
+#[gpui_kit::test]
+fn insert_pasted_text_keeps_a_code_block_plain(cx: &mut TestAppContext) {
+    let (host, test_cx) = mount(cx, "```\ncode\n```\n");
+    draw(test_cx);
+    click_text(test_cx, "code", px(0.5), Modifiers::default());
+    insert_pasted(test_cx, &host, "a\nb").expect("paste inserts");
+    let source = edited_source(test_cx, &host).unwrap_or_default();
+    assert!(source.contains("a\nbcode"), "{source}");
+    assert_eq!(source.matches("```").count(), 2, "{source}");
+}
+
+#[gpui_kit::test]
+fn insert_pasted_text_is_ignored_in_read_only_mode(cx: &mut TestAppContext) {
+    let (host, test_cx) = mount(cx, "start\n");
+    set_read_only(test_cx, &host);
+    draw(test_cx);
+    click_text(test_cx, "start", px(60.), Modifiers::default());
+    insert_pasted(test_cx, &host, "paste").expect("read only paste is a no-op");
+    assert_eq!(edited_source(test_cx, &host), None);
 }
 
 #[gpui_kit::test]
