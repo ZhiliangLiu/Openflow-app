@@ -63,6 +63,7 @@ Async work uses Tokio. All business crates are allowed (`types`, `logging`, `can
 | Serialization | `serde`, `serde_json` | Recovery records and legacy settings values that must be written to disk |
 | Errors | `types`'s `AppError` | Returned directly by the public API; no separate error type is defined |
 | File changes | Notifications provided by [workspace](workspace.md) | External change notices; saving still verifies the content revision |
+| Project deletion | `trash` 5.4.1 | MIT; moves a project folder to the system Trash or Recycle Bin. macOS uses `DeleteMethod::NsFileManager` so deletion needs no Automation permission (2026-12-13) |
 
 ## Design
 
@@ -136,7 +137,7 @@ When watching is unavailable or the stream ends, record `app.workspace_watcher_u
 
 - **Create a project.** `create_project` takes a name, an optional description and creative defaults. It writes the canonical manifest, the initial canvas and the first Git commit into the authorized empty directory, then registers by manifest ID. After a failed creation, recheck what was written and the originally allocated ID, and continue this creation. The pending first Agent message is handed to the UI through `take_pending_agent_message` after a successful open.
 - **Relocate.** `relocate_project` accepts the authorized directory the user selects again, verifies that its manifest ID matches the original registration, then replaces the path for that ID. If both the old and new directories exist with different file identities, treat it as a copy.
-- **Remove from recent projects.** `forget_project` removes the registration by ID and keeps the directory and files. The currently open project returns `app.project_is_open`.
+- **Delete a project.** `delete_project(directory, move_to_trash)` removes the registration by ID. With `move_to_trash` false it keeps the directory and files, exactly like `forget_project`. With `move_to_trash` true it first validates that the directory is registered, is not a symlink, is not the open project, is not held by another instance's edit lease and is not an application data or installation directory, checks that it still contains the `openflow.toml` manifest, then moves the folder to the system Trash or Recycle Bin. The registration is removed only after the move succeeds; a failed move returns `app.project_trash_failed` and keeps the registration. A folder that is already gone only loses its registration. The currently open project returns `app.project_is_open`.
 - **Leave the project**: on close or switch, first stop accepting new operations, then wait for in-flight canvas operations (saving, arrangement, canvas copy, asset attachment, deletion) to finish, for at most 10 seconds; cancellable operations that still have not finished are cancelled, and non-cancellable writes keep waiting for their end. Then call `close_session` on each Agent session of the project to release run state. If saving fails, the project stays open and an error is returned; only after the user explicitly chooses to discard unsaved changes does `close_project_discarding_unsaved` drop them and close.
 
 ### Legacy route entries
@@ -521,6 +522,7 @@ impl AppHandle {
     pub async fn create_project(&self, request: NewProject) -> Result<ProjectSummary, AppError>;
     pub async fn relocate_project(&self, previous: &Path, location: ProjectLocation) -> Result<ProjectSummary, AppError>;
     pub async fn forget_project(&self, directory: &Path) -> Result<(), AppError>;
+    pub async fn delete_project(&self, directory: &Path, move_to_trash: bool) -> Result<(), AppError>;
     pub async fn close_project_discarding_unsaved(&self) -> Result<(), AppError>;
     pub fn take_pending_agent_message(&self) -> Option<PendingAgentMessage>;
     pub async fn check_project_directory(&self, directory: &Path) -> Result<ProjectDirectoryStatus, AppError>;
@@ -1600,7 +1602,9 @@ After a successful open, register `Ready` first, then emit `PrevizStudioChanged`
 | `app.conflict` | Revision conflict (canvas save, document save, settings write, personalization document save); `external_change` of canvases and documents provides the verified disk revision or missing state |
 | `app.lock_directory_unavailable`, `app.project_in_installation`, `app.project_contains_application_directory` | The fixed lock directory of the current user cannot be determined; the candidate project is inside the application installation directory; the candidate project is an ancestor of, or the same directory as, the installation, data or lock directory |
 | `app.runtime_unavailable` | No Tokio runtime was provided and none could be obtained |
-| `app.project_not_empty`, `app.project_is_open` | Creation with an initial message requires an empty folder; the current project cannot be removed from the recent list |
+| `app.project_not_empty`, `app.project_is_open` | Creation with an initial message requires an empty folder; the current project cannot be deleted |
+| `app.project_not_registered`, `app.project_not_openflow` | The folder is not in the project registry, or it no longer contains the `openflow.toml` manifest, so deletion refuses to touch it |
+| `app.project_trash_failed` | The folder could not be moved to the system Trash or Recycle Bin; the registration is kept |
 | `app.operation_in_progress` | A non-cancellable canvas operation had not finished within the deadline when leaving the project |
 | `app.logging_unavailable`, `app.worker_failed` | Logging initialization failed (the application degrades and continues, recorded in the capability snapshot), or an asynchronous task owned by the application could not complete |
 | `app.workspace_watcher_unavailable` | Project file change watching is unavailable; manual reload and save conflict checks remain |

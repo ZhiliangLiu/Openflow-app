@@ -7,6 +7,7 @@ use std::time::Instant;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{Scrollbar, VirtualListScrollHandle, h_flex, v_flex, v_virtual_list};
 use gpui_kit::component::button::ButtonVariants;
+use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu, PopupMenu};
 use gpui_kit::component::{Disableable, Icon, Sizable, Size as ControlSize, WindowExt};
@@ -84,7 +85,7 @@ enum ProjectAction {
     Export,
     Reveal,
     Relocate,
-    Remove,
+    Delete,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -730,7 +731,7 @@ impl ProjectsView {
             ProjectAction::Export => self.export_project(project, cx),
             ProjectAction::Reveal => self.reveal_project(project, cx),
             ProjectAction::Relocate => self.relocate_project(project, cx),
-            ProjectAction::Remove => self.confirm_remove(project, window, cx),
+            ProjectAction::Delete => self.confirm_delete(project, window, cx),
         }
     }
 
@@ -856,11 +857,19 @@ impl ProjectsView {
         .detach();
     }
 
-    fn forget_project(&mut self, project: app::ProjectSummary, cx: &mut Context<Self>) {
+    fn delete_project(
+        &mut self,
+        project: app::ProjectSummary,
+        move_to_trash: bool,
+        cx: &mut Context<Self>,
+    ) {
         let handle = self.app_state.read(cx).handle().clone();
         cx.spawn(async move |_, cx| {
-            if let Err(error) = handle.forget_project(project.directory()).await {
-                cx.update(|cx| ErrorCenter::report("projects.remove", error, cx));
+            if let Err(error) = handle
+                .delete_project(project.directory(), move_to_trash)
+                .await
+            {
+                cx.update(|cx| ErrorCenter::report("projects.delete", error, cx));
             }
         })
         .detach();
@@ -876,7 +885,7 @@ impl ProjectsView {
         .detach();
     }
 
-    fn confirm_remove(
+    fn confirm_delete(
         &mut self,
         project: app::ProjectSummary,
         window: &mut Window,
@@ -884,29 +893,36 @@ impl ProjectsView {
     ) {
         let view = cx.weak_entity();
         let name: SharedString = project.name().to_owned().into();
-        let title = t!("projects.remove.title", name = name.clone()).into_owned();
-        let body = t!("projects.remove.body").into_owned();
-        let confirm = t!("projects.remove.confirm").into_owned();
+        let title = t!("projects.delete.title", name = name.clone()).into_owned();
+        let body = t!("projects.delete.body").into_owned();
+        let confirm = t!("projects.delete.confirm").into_owned();
         let cancel = t!("shell.action.cancel").into_owned();
         let captured = project.clone();
+        let options = cx.new(|_| DeleteProjectOptions {
+            directory: captured.directory().to_path_buf(),
+            move_to_trash: false,
+        });
         window.open_app_dialog(cx, move |_, _| {
             let view = view.clone();
             let project = captured.clone();
-            AppDialog::new("projects-remove")
+            let options = options.clone();
+            AppDialog::new("projects-delete")
                 .variant(DialogVariant::Destructive)
                 .size(DialogSize::Small)
                 .title(title.clone())
                 .subtitle(body.clone())
+                .child(options.clone())
                 .actions(
                     DialogActions::new()
                         .cancel(cancel.clone())
                         .primary(confirm.clone()),
                 )
                 .on_confirm(move |_, _, cx| {
+                    let move_to_trash = options.read(cx).move_to_trash;
                     if let Some(view) = view.upgrade() {
                         view.update(cx, |view, cx| {
                             if !view.is_current(&project, cx) {
-                                view.forget_project(project.clone(), cx);
+                                view.delete_project(project.clone(), move_to_trash, cx);
                             }
                         });
                     }
@@ -1060,6 +1076,18 @@ impl ProjectsView {
         Ok(())
     }
 
+    pub(crate) fn snapshot_open_delete(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let Some(project) = self.app_state.read(cx).projects().first().cloned() else {
+            return Err("no project is registered".to_owned());
+        };
+        self.confirm_delete(project, window, cx);
+        Ok(())
+    }
+
     fn new_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let dialog = show_new_project_dialog(None, self.app_state.clone(), window, cx);
         self._new_project_dialog = Some(cx.subscribe(&dialog, |_, _, event: &Navigate, cx| {
@@ -1076,14 +1104,14 @@ impl ProjectsView {
     ) -> impl IntoElement {
         let view = cx.weak_entity();
         let label: SharedString = t!("projects.card.more").into_owned().into();
-        let remove_label: SharedString = t!("projects.action.remove").into_owned().into();
-        let remove_label = if is_current {
+        let delete_label: SharedString = t!("projects.action.delete").into_owned().into();
+        let delete_label = if is_current {
             SharedString::from(format!(
-                "{remove_label} — {}",
-                t!("projects.remove.current_reason")
+                "{delete_label} — {}",
+                t!("projects.delete.current_reason")
             ))
         } else {
-            remove_label
+            delete_label
         };
         let missing = matches_missing(self.detail_for(project.directory()));
         let directory = project.directory().to_path_buf();
@@ -1190,8 +1218,8 @@ impl ProjectsView {
                 )
                 .separator()
                 .item(
-                    item(remove_label.clone(), ProjectAction::Remove, !is_current)
-                        .concept(Concept::Close)
+                    item(delete_label.clone(), ProjectAction::Delete, !is_current)
+                        .concept(Concept::Delete)
                         .danger(),
                 )
                 .build(menu)
@@ -1593,6 +1621,57 @@ struct CardData {
     canvases: Option<String>,
     opened: Option<String>,
     cover: Option<PathBuf>,
+}
+
+struct DeleteProjectOptions {
+    directory: PathBuf,
+    move_to_trash: bool,
+}
+
+impl Render for DeleteProjectOptions {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.global::<AppTheme>();
+        let size = theme.style.default_size;
+        let trash_label = if cfg!(target_os = "windows") {
+            t!("projects.delete.move_to_trash_windows")
+        } else {
+            t!("projects.delete.move_to_trash")
+        };
+        v_flex()
+            .w_full()
+            .min_w_0()
+            .gap(theme.style.space.control_gap)
+            .child(
+                Checkbox::new("projects-delete-trash")
+                    .checked(self.move_to_trash)
+                    .label(trash_label.into_owned())
+                    .on_click(cx.listener(|this, checked, _, cx| {
+                        this.move_to_trash = *checked;
+                        cx.notify();
+                    })),
+            )
+            .child(
+                typography(div(), TypographyRole::Caption, size, cx)
+                    .text_color(theme.colors.text.secondary)
+                    .child(t!("projects.delete.keep_hint").into_owned()),
+            )
+            .child(
+                typography(div(), TypographyRole::Caption, size, cx)
+                    .text_color(theme.colors.text.secondary)
+                    .child(t!("projects.delete.trash_hint").into_owned()),
+            )
+            .child(
+                typography(div(), TypographyRole::Caption, size, cx)
+                    .text_color(theme.colors.text.muted)
+                    .child(
+                        t!(
+                            "projects.delete.folder",
+                            path = self.directory.display().to_string()
+                        )
+                        .into_owned(),
+                    ),
+            )
+    }
 }
 
 struct RenameState {
@@ -2333,13 +2412,14 @@ mod tests {
     use gpui_kit::component::{Icon, Root, WindowExt as _};
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
-        AnyElement, AppContext as _, Context, ElementId, IntoElement, ParentElement as _, Render,
-        ScrollStrategy, Styled as _, TestAppContext, Window, div, point, px, size,
+        AnyElement, AppContext as _, Context, ElementId, IntoElement, Modifiers,
+        ParentElement as _, Render, ScrollStrategy, Styled as _, TestAppContext, Window, div,
+        point, px, size,
     };
     use theme::{ThemePreference, ThemeRegistry};
 
     use super::{
-        ProjectCount, ProjectFilter, ProjectSort, ProjectsView, RenameState,
+        DeleteProjectOptions, ProjectCount, ProjectFilter, ProjectSort, ProjectsView, RenameState,
         arranged_project_indices, filter_row_height, grid_columns, metadata_height,
         project_card_surface, project_count, project_filter_ids, project_metadata,
         rename_has_invalid_characters, rename_stem_selection, uniform_grid_rows,
@@ -2590,7 +2670,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn cancelling_project_removal_makes_no_app_call(cx: &mut TestAppContext) {
+    fn cancelling_project_delete_makes_no_app_call(cx: &mut TestAppContext) {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -2598,13 +2678,13 @@ mod tests {
         let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
         install_test_theme(cx);
         let handle = harness.handle();
-        let directory = harness.data_directory().join("remove-cancel-project");
+        let directory = harness.data_directory().join("delete-cancel-project");
         std::fs::create_dir_all(&directory).expect("project directory");
         let project =
             runtime
                 .block_on(handle.create_semantic_project(app::NewSemanticProject::new(
                     directory,
-                    "Remove Cancel",
+                    "Delete Cancel",
                 )))
                 .expect("create project");
         let app_state = cx.update(|cx| cx.new(|cx| AppState::new(handle.clone(), cx)));
@@ -2619,7 +2699,7 @@ mod tests {
         window.update(|window, cx| {
             window.render_frame(cx);
             projects.update(cx, |view, cx| {
-                view.confirm_remove(project.clone(), window, cx)
+                view.confirm_delete(project.clone(), window, cx)
             });
         });
         window.run_until_parked();
@@ -2641,6 +2721,26 @@ mod tests {
         let listed = remaining.first().expect("registered project");
         assert_eq!(listed.directory(), project.directory());
         runtime.block_on(harness.shutdown()).expect("test shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn delete_dialog_starts_with_the_trash_option_unchecked(cx: &mut TestAppContext) {
+        install_test_theme(cx);
+        let (options, window) = cx.add_window_view(|_, _| DeleteProjectOptions {
+            directory: Path::new("/Projects/Night Courier").to_path_buf(),
+            move_to_trash: false,
+        });
+        window.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            assert!(!options.read(cx).move_to_trash);
+            let bounds = window.find("projects-delete-trash").bounds();
+            window.simulate_click(bounds.center(), Modifiers::default());
+        });
+        window.run_until_parked();
+        window.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            assert!(options.read(cx).move_to_trash);
+        });
     }
 
     #[gpui_kit::test]

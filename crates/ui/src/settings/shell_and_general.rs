@@ -980,6 +980,7 @@ impl SettingsShell {
             | SnapshotOverlay::WorkspaceFileTreeContextMenu
             | SnapshotOverlay::WorkspaceTabContextMenu
             | SnapshotOverlay::ProjectsRename
+            | SnapshotOverlay::ProjectsDelete
             | SnapshotOverlay::LegacyMigration
             | SnapshotOverlay::LegacyMigrationResult
             | SnapshotOverlay::MediaViewer

@@ -31,7 +31,7 @@ Use the page header to open or create projects and `More actions` beside a card 
 | `Export archive…` | Card / row menu | Exports the project folder as a portable ZIP archive via a background task. |
 | `Show in Finder` / `Show in File Explorer` / `Show in file manager` | Card / row menu | Opens the project directory in your operating system's file manager. |
 | `Relocate…` | Card / row menu or `Folder not found` prompt | Rebinds a moved project folder on disk without losing registration history. |
-| `Remove from recent…` | Card / row menu | Removes the project from Openflow's recent list while keeping the folder and all files intact on disk. Close the project first if it is currently open. |
+| `Delete project…` | Card / row menu | Asks what happens to the folder and shows its path. Leave `Also move the project folder to the Trash` unchecked to remove only the project from Openflow's list and keep the folder and all files on disk. Check it to also move the folder to the system Trash (`Recycle Bin` on Windows), where you can restore it. Close the project first if it is currently open. |
 
 If you open a folder whose project ID already matches another registered location (`This project already exists elsewhere`), Openflow lets you either **Open as copy** (assigning a distinct copy) or **Relocate original** (updating the existing registration to the new folder).
 

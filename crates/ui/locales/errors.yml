@@ -93,11 +93,17 @@ error.app.document_too_large:
   en: 'Personalization document cannot exceed 20,000 characters.'
   zh-CN: '个性化文档不能超过 20,000 个字符。'
 error.app.project_is_open:
-  en: 'Close the current project before removing it.'
-  zh-CN: '请先关闭当前项目再移除。'
+  en: 'Close the current project before deleting it.'
+  zh-CN: '请先关闭当前项目再删除。'
+error.app.project_not_openflow:
+  en: 'This folder is not an Openflow project. Nothing was deleted.'
+  zh-CN: '该文件夹不是 Openflow 项目，未执行任何删除。'
 error.app.project_not_registered:
   en: 'This folder is not in your project list.'
   zh-CN: '此文件夹不在项目列表中。'
+error.app.project_trash_failed:
+  en: 'The project folder could not be moved to the system Trash. The project is still in your list.'
+  zh-CN: '无法将项目文件夹移到系统回收站，项目仍在列表中。'
 error.app.asset_move_into_self:
   en: 'Cannot move a folder into itself or its subfolder.'
   zh-CN: '不能将文件夹移动到自身或其子目录。'
