@@ -264,7 +264,7 @@ fn selection_layout_preserves_parent_links_and_group_bounds() {
 #[test]
 fn layout_fixture_is_usable() {
     let fixture: Value =
-        serde_json::from_slice(include_bytes!("fixtures/legacy-layout.json")).unwrap();
+        serde_json::from_slice(include_bytes!("../fixtures/legacy-layout.json")).unwrap();
     let document =
         CanvasDocumentV2::parse(&serde_json::to_vec(&fixture["document"]).unwrap()).unwrap();
     let lines = projection_lines(&fixture["projectionLines"]);
@@ -532,7 +532,7 @@ const DAGRE_RANKS: &[&[&[&str]]] = &[
 
 fn multirow_layout() -> MultirowLayout {
     let fixture: Value =
-        serde_json::from_slice(include_bytes!("fixtures/layout-multirow.json")).unwrap();
+        serde_json::from_slice(include_bytes!("../fixtures/layout-multirow.json")).unwrap();
     let document =
         CanvasDocumentV2::parse(&serde_json::to_vec(&fixture["document"]).unwrap()).unwrap();
     let lines = projection_lines(&fixture["projectionLines"]);
