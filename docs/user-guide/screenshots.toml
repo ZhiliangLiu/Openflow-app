@@ -1,0 +1,255 @@
+# Single source of truth for every Product User Guide screenshot.
+#
+# To add a screenshot: add an entry here, reference it from the chapter in both
+# en/ and zh-CN/, then run `python3 scripts/user-guide-screenshots.py --only <id>`.
+#
+# Each entry sets exactly one of `route` or `overlay`: a ui_snapshot slug
+# (`cargo run -p ui --example ui_snapshot -- --help`). Output lands at
+# docs/user-guide/assets/screenshots/<locale>/<id>.png.
+
+[capture]
+locales = ["en", "zh-CN"]
+mode = "light"
+# Routes with their own window height (settings-appearance-full,
+# creative-studio-lightbox, pose-studio-inspector) override the height.
+size = "1280x800"
+
+[[screenshot]]
+id = "welcome-wizard"
+route = "welcome"
+chapter = "01-getting-started.md"
+shows = "全窗口首次运行向导（Welcome 路由不再显示侧栏）：Welcome to Openflow 标题、语言选择、文本模型设置提示、创建/打开项目动作。"
+
+[[screenshot]]
+id = "home-overview"
+route = "home"
+chapter = "01-getting-started.md"
+shows = "Home 页：左侧栏（搜索触发框、页脚分隔线）、中央 composer（项目/文本模型选择器）、四张 Quick start 卡片、Continue creating、Get started checklist、任务队列、Assistant activity。"
+
+[[screenshot]]
+id = "projects-directory"
+route = "projects"
+chapter = "02-projects-and-workspace.md"
+shows = "Projects 目录：搜索、All / Current project 过滤、Last opened / Name 排序、Grid/List 切换、统一响应式项目网格、header 计数 pill、只拼接可用字段的元数据、锚定的卡片操作。"
+
+[[screenshot]]
+id = "new-project-dialog"
+overlay = "new-project"
+chapter = "02-projects-and-workspace.md"
+shows = "New project 对话框：Project name、Description、Choose folder、Creative defaults（Aspect ratio / Resolution / Frame rate / Content language，使用默认尺寸的整宽 SegmentedControl）、Default models。"
+
+[[screenshot]]
+id = "legacy-migration-dialog"
+overlay = "legacy-migration"
+chapter = "02-projects-and-workspace.md"
+shows = "Legacy project migration 对话框：旧画布数量、源目录只读保留说明、Migrate with AI。"
+
+[[screenshot]]
+id = "workspace-overview"
+route = "workspace"
+chapter = "02-projects-and-workspace.md"
+shows = "Workspace 主视图：Titlebar（搜索、无边框保存徽章、Share、Run、`More` 菜单；Version history / Trash / Creative Studio 收在 `More` 内，不再有单独 History 按钮）、Canvas/Document/Split 分段控件、Tab bar、左面板、中央画布/文档、右面板（Inspector/Assistant）、状态栏。"
+
+[[screenshot]]
+id = "workspace-version-history"
+overlay = "workspace-version-history"
+chapter = "02-projects-and-workspace.md"
+shows = "Version history 抽屉：overlay 只显示一层 `Version history` 标题；检查点输入 + 带标签的 Create checkpoint 按钮；双行检查点条目（标题 + HEAD 徽章 + 作者/时间/短哈希）；变更摘要 pills、受影响文件容器、diff 与底部的 Restore project。"
+
+[[screenshot]]
+id = "workspace-trash"
+overlay = "workspace-trash"
+chapter = "02-projects-and-workspace.md"
+shows = "Trash 抽屉：overlay 只显示一层 `Trash` 标题；条目计数/总大小摘要位于 purge 动作上方；按资源类型显示的图标；双行条目（路径/原因/大小/剩余天数）；Restore 与紧凑 purge 子工具栏。"
+
+[[screenshot]]
+id = "semantic-library"
+route = "semantic-library"
+chapter = "03-semantic-library-and-entities.md"
+shows = "Library 左面板：按实测宽度 2–3 列的虚拟化网格、搜索框、单行换行的筛选 chips、New entity / Import image、固定高度卡片与奇数行 spacer（不拉伸）。"
+
+[[screenshot]]
+id = "semantic-inspector"
+route = "semantic-inspector"
+chapter = "03-semantic-library-and-entities.md"
+shows = "Workspace 右面板 Inspector：surface.panel、项目 ID 折叠 Disclosure、分区/类目 Tag、provider/model 子标签、按类型的参数控件、提示词 focus ring、仅生成节点显示的 Locate on canvas。"
+
+[[screenshot]]
+id = "semantic-canvas"
+route = "semantic-canvas"
+chapter = "04-canvas-and-generation.md"
+shows = "Semantic Canvas：无全宽画布 header；左上浮动 Add node 工具条；实体引用卡与生成节点（类目色条、单一边框）；Input/Prompt Bezier 边；左/下角唯一实时缩放；圆角浮动 MiniMap；底部紧凑单行 Run Bar。"
+
+[[screenshot]]
+id = "canvas-add-node-menu"
+overlay = "canvas-add-node-menu"
+chapter = "04-canvas-and-generation.md"
+shows = "Add node 菜单：内容自适应宽度；实体/Reference/Media/Note/Group/Previz 卡与 Text/Image/Video/Audio 生成节点；安全动作在前。"
+
+[[screenshot]]
+id = "semantic-generation"
+route = "semantic-generation"
+chapter = "04-canvas-and-generation.md"
+shows = "选中生成节点的画布：Inspector 中的 generation recipe（typed 参数）、Run Bar 的 plan/gate/outcome 区域限高滚动、Automatic cascade / Step with gate、Candidate takes 条。"
+
+[[screenshot]]
+id = "canvas-context-menu"
+overlay = "canvas-context-menu"
+chapter = "04-canvas-and-generation.md"
+shows = "画布右键菜单：内容自适应；Copy address / Arrange / Group 等安全动作在前，Remove 使用 danger 并在最后；无悬挂分隔线。"
+
+[[screenshot]]
+id = "document-editor"
+route = "document"
+chapter = "05-documents-and-scripts.md"
+shows = "文档编辑器 Rich text 模式：紧凑工具栏（模式在左、动作在右，不再重复文件名；Save 仅 dirty 时出现）、写作面上下 `editor_padding_y`、600 标题、行内引用 pills、storyboard 表格、左侧 Outline。"
+
+[[screenshot]]
+id = "document-reference-picker"
+route = "document-reference-picker"
+chapter = "05-documents-and-scripts.md"
+shows = "文档编辑器 + caret 处的 `@` 浮层：标题/快捷键提示分层、预览区 hairline 分隔、分类参考、键盘提示栏；浮层在窗口内翻转/夹取。"
+
+[[screenshot]]
+id = "task-center"
+overlay = "task-center"
+chapter = "06-ai-assistant-skills-and-templates.md"
+shows = "Background tasks 浮层：固定 header + 活动数徽章、`Clear completed`、关闭 `×`/Esc；active/recent 分组；紧凑行按钮；亚秒完成显示 `<1s`；内部滚动、浮起阴影。"
+
+[[screenshot]]
+id = "assistant-panel"
+route = "assistant-panel"
+chapter = "06-ai-assistant-skills-and-templates.md"
+shows = "Workspace 右面板 Assistant：真实对话轮次；`@{}` 引用显示为可读名称（代码跨度保留原文）；默认上下文提及在 pending 托盘、不占用输入缓冲；Outline/Primary 发送态；复制按钮 hover/focus 显现；header 菜单。"
+
+[[screenshot]]
+id = "templates-tab-preview"
+route = "templates-tab-preview"
+chapter = "06-ai-assistant-skills-and-templates.md"
+shows = "左面板 Templates：筛选条、All/Drafting/Fragment、分组与 scope 徽章；Template preview 抽屉只有一层 overlay 标题，内置模板隐藏刷新与 `builtin://` URI，标题本地化。"
+
+[[screenshot]]
+id = "creative-studio-rough-cut"
+route = "creative-studio-rough-cut"
+chapter = "07-creative-studio-workflows.md"
+shows = "Creative Studio 底部抽屉 Rough-Cut & Animatic Strip：单一 shell/close/border、分组 8 图标工具栏与 tooltip、Video/Animatic/Placeholder 片段、Cut-Point Inspector、镜头数/时长/视频覆盖率、MP4 预览与 NLE 导出；画布按抽屉 inset 让出空间。"
+
+[[screenshot]]
+id = "creative-studio-lightbox"
+route = "creative-studio-lightbox"
+chapter = "07-creative-studio-workflows.md"
+shows = "Synced Take Triage lightbox：同一抽屉 shell；多候选 take 的 Adopted/Shortlisted/Rejected/Pending；Pin-to-Fix 3×3 网格与选区块；Check Continuity；快捷键 footer。"
+
+[[screenshot]]
+id = "creative-studio-matrix-shoot"
+route = "creative-studio-matrix-shoot"
+chapter = "07-creative-studio-workflows.md"
+shows = "Matrix Shoot 抽屉：sweep 轴、组合网格（可勾选行、等宽金额）、Estimated total / Projected spend 与 budget cap、A3 Warning InlineAlert、sticky footer 的 Dispatch Matrix Shoot（按选中行派发）。"
+
+[[screenshot]]
+id = "creative-studio-audio-first"
+route = "creative-studio-audio-first"
+chapter = "07-creative-studio-workflows.md"
+shows = "Audio-First Timing & SRT：按镜头分组的对白行、Measured/Estimated 徽章、Entity Voice Binding、Generate Scratch WAVs、Export SRT、SRT 预览。"
+
+[[screenshot]]
+id = "previz-view"
+route = "previz"
+chapter = "08-pose-studio-and-previz.md"
+shows = "Previz 路由：InlineAlert 提示、默认尺寸的 Aspect ratio / Duration 分段控件、场景描述、禁用状态的 Generate 与不可用说明、空预览画布。"
+
+[[screenshot]]
+id = "pose-studio-inspector"
+route = "pose-studio-inspector"
+chapter = "08-pose-studio-and-previz.md"
+shows = "画布选中生成节点 + Inspector 的 3D Pose Studio：带身份徽章的物理人偶、Pose Preset、Mannequin/Depth/OpenPose 切换、Character-to-Mannequin Mapping、XPBD 摘要、Adopt to Image Node。"
+
+[[screenshot]]
+id = "assets-library"
+route = "assets"
+chapter = "09-assets-and-media-viewer.md"
+shows = "Assets：全高网格/行卡片、无永久虚线画廊边框、frameless drop target、去重且零计数淡化的类型筛选、单一计数、紧凑工具栏与分组、统一缩略图状态、右侧详情面板（A1 Close header）。"
+
+[[screenshot]]
+id = "media-viewer"
+overlay = "media-viewer"
+chapter = "09-assets-and-media-viewer.md"
+shows = "Media viewer：transport 安全留白、等宽时间码、浮层胶囊边框/阴影、统一按钮；顶栏 compare 仅图片、队列上下项；stage 对称留白与柔和阴影；File info 面板。"
+
+[[screenshot]]
+id = "media-viewer-compare"
+overlay = "media-viewer-compare"
+chapter = "09-assets-and-media-viewer.md"
+shows = "Compare images：两侧文件名徽章位于图内、近分隔线淡出；分隔线/手柄方向图标、深色描边、`cursor_col_resize`、宽命中区；对称 stage 留白；顶栏显示双方文件名、队列导航与标准 Exit。"
+
+[[screenshot]]
+id = "settings-text-models"
+route = "settings-text-models"
+chapter = "10-models-connectors-and-plugins.md"
+shows = "Settings > Text models：provider 条、flush 表格（header/内边距/等宽列）、详情卡、三个 footer 动作；没有重复的 header Configure。"
+
+[[screenshot]]
+id = "settings-media-models"
+route = "settings-media-models"
+chapter = "10-models-connectors-and-plugins.md"
+shows = "Settings > Media models：provider/类型筛选（All/Image/Video/Audio）使用 L3 边框 + 2px 轨道，内置 Volcengine 模型、Ready/Setup needed、Balance/Cost reminder、详情面板与唯一 footer Configure。"
+
+[[screenshot]]
+id = "settings-connectors"
+route = "settings-connectors"
+chapter = "10-models-connectors-and-plugins.md"
+shows = "Settings > Connectors：条件化 search credentials、MCP servers 状态、A2A teams、Browser 路径、Web search/fetch、卡片 chrome、dirty 保存、inset 只读摘要；空态使用 Inline EmptyState。"
+
+[[screenshot]]
+id = "settings-add-connector"
+overlay = "settings-add-connector"
+chapter = "10-models-connectors-and-plugins.md"
+shows = "Add connector 对话框：header/body hairline、可折叠 FormSection、Name/Transport、命令或 URL、Arguments/Environment/Headers、Import JSON（textarea 高度 88、等宽字体）。"
+
+[[screenshot]]
+id = "plugins-installed"
+route = "plugins-installed"
+chapter = "10-models-connectors-and-plugins.md"
+shows = "Plugins 路由：示例插件卡片、状态徽章、启用开关与更多操作菜单。"
+
+[[screenshot]]
+id = "settings-general"
+route = "settings-general"
+chapter = "11-settings-and-customization.md"
+shows = "Settings > General：Preferences 卡（Language、Appearance mode、Assistant notifications、Expand asset folders）与 Canvas 卡（Connection animation、Connection highlight）；两张卡都有顶部 hairline，末行不重复分隔线。"
+
+[[screenshot]]
+id = "settings-appearance"
+route = "settings-appearance-full"
+chapter = "11-settings-and-customization.md"
+shows = "Settings > Appearance：三组 ChoiceCard 整宽铺满（风格/配色/外观模式），System 使用左亮右暗双拼预览；强调色包含 Theme default 色点、预设色点、垂直分隔与 100% 真实色的自定义预览；Display and motion 卡完整露出。"
+
+[[screenshot]]
+id = "settings-personalization"
+route = "settings-personalization"
+chapter = "11-settings-and-customization.md"
+shows = "Settings > Personalization：AGENTS.md 指令编辑器与字符计数、Local memory 开关/编辑器、Save memory、Danger zone 删除本地记忆。"
+
+[[screenshot]]
+id = "settings-logs"
+route = "settings-logs-seeded"
+chapter = "11-settings-and-customization.md"
+shows = "Settings > Logs & diagnostics：时间范围、级别筛选、搜索、Export diagnostics、Time/Level/Source/Event 日志表（seeded fixture）。"
+
+[[screenshot]]
+id = "settings-about"
+route = "settings-about"
+chapter = "11-settings-and-customization.md"
+shows = "Settings > About：Openflow Desktop、版本、Apache-2.0、GitHub 链接、数据目录与 Show in Finder；App updates 区域保留 Updates 行分隔线再显示 GitHub/release notes。"
+
+[[screenshot]]
+id = "command-palette"
+overlay = "command-palette"
+chapter = "12-shortcuts-and-troubleshooting.md"
+shows = "Command Palette：圆角 overlay 正确裁切（依赖 Surface inner-clip）；右侧 token Kbd 键帽；footer 分组 `↑↓ / ↵ / Esc`；占位符 `Search projects and commands…` / `搜索项目和命令…`（U+2026）；default-size 行、组间距与底部缓冲。"
+
+[[screenshot]]
+id = "quick-open"
+overlay = "quick-open"
+chapter = "12-shortcuts-and-troubleshooting.md"
+shows = "Quick Open 的 `@` 项目文件模式：画布、Markdown 脚本、项目内资源；Kbd 提示与内容自适应宽度。"

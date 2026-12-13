@@ -104,12 +104,7 @@ Openflow 支持通过 Model Context Protocol（MCP）接入本地进程或远端
 
 侧边栏的`插件`页面用于管理已安装的插件包。每张卡片显示插件名称、ID 与版本、状态徽章、启用开关，以及在插件提供设置页时显示`配置…`操作。
 
-> **[Screenshot Placeholder: `plugins-installed`]**
->
-> - **Target path:** `docs/user-guide/assets/screenshots/zh-CN/plugins-installed.png`
-> - **Capture method:** `cargo run -p ui --example ui_snapshot -- --routes plugins-installed --overlays none --locale zh-CN --modes light --size 1280x800 --out /tmp/openflow-snapshots/1280x800-zh-CN`
-> - **What to show:** `插件`页面中的示例插件卡片、状态徽章、启用开关与更多操作菜单。
-> - **Replace this block with:** `![插件页面中的已安装插件卡片](../assets/screenshots/zh-CN/plugins-installed.png)`
+![插件页面中的已安装插件卡片](../assets/screenshots/zh-CN/plugins-installed.png)
 
 #### 安装插件
 

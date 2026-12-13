@@ -122,12 +122,7 @@ Under **Browser**, click **Choose…** to select the **Executable path** of a Ch
 
 The **Plugins** sidebar route manages installed plugin packages. Each card shows the plugin name, id and version, a status badge, an enable switch and a **Configure…** action when the plugin contributes a settings page.
 
-> **[Screenshot Placeholder: `plugins-installed`]**
->
-> - **Target path:** `docs/user-guide/assets/screenshots/en/plugins-installed.png`
-> - **Capture method:** `cargo run -p ui --example ui_snapshot -- --routes plugins-installed --overlays none --locale en --modes light --size 1280x800 --out /tmp/openflow-snapshots/1280x800-en`
-> - **What to show:** the Plugins route with the fixture plugin card, its status badge, enable switch and overflow menu.
-> - **Replace this block with:** `![Plugins page with an installed plugin card](../assets/screenshots/en/plugins-installed.png)`
+![Plugins page with an installed plugin card](../assets/screenshots/en/plugins-installed.png)
 
 #### Installing a Plugin
 

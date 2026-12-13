@@ -56,33 +56,24 @@ As soon as any stubbed or restricted feature ships, remove the limitation note a
 
 ## Screenshot Workflow and Placeholder Format
 
-The complete 40-group bilingual capture list, current `ui_snapshot` routes/overlays, per-route window heights and the copy/verify steps live in [SCREENSHOT_CHECKLIST.md](SCREENSHOT_CHECKLIST.md). Regenerate the full set after the final UI build/test pass, not from an intermediate branch.
+Every screenshot is listed once in [screenshots.toml](screenshots.toml) and rendered headlessly by `ui_snapshot` through `scripts/user-guide-screenshots.py`; [SCREENSHOT_CHECKLIST.md](SCREENSHOT_CHECKLIST.md) describes the fields and the workflow. Never keep a second list of screenshots anywhere else.
 
-Do **not** write broken Markdown image links (`![](...)`) for screenshots that do not exist on disk yet. Until a PNG is captured and committed, insert the exact standardized placeholder blockquote below at the target location:
+- After a UI change, run `python3 scripts/user-guide-screenshots.py` (or `--only <id>,<id>`) once the final build/test pass is green, then review the changed PNGs.
+- Before committing any change under `docs/user-guide/`, run `python3 scripts/user-guide-screenshots.py --check`; it needs no build and must pass.
+- To add a screenshot, add a `[[screenshot]]` entry, link it from the same chapter in both `en/` and `zh-CN/` with identical `<id>` values, and generate it with `--only <id>`. Screenshots that `ui_snapshot` cannot reach get a new route or overlay in `crates/ui/examples/ui_snapshot.rs`; hand-captured PNGs are not committed.
+
+Do **not** write broken Markdown image links (`![](...)`) for screenshots that do not exist on disk yet. Until a PNG is generated, insert the exact standardized placeholder blockquote below at the target location:
 
 ```markdown
 > **[Screenshot Placeholder: `<id>`]**
 >
 > - **Target path:** `docs/user-guide/assets/screenshots/<locale>/<id>.png`
-> - **Capture method:** `<ui_snapshot command OR Live app capture>`
+> - **Capture method:** `Add to docs/user-guide/screenshots.toml, then run python3 scripts/user-guide-screenshots.py --only <id>`
 > - **What to show:** <precise description of the UI state to capture>
 > - **Replace this block with:** `![<alt text>](../assets/screenshots/<locale>/<id>.png)`
 ```
 
-Rules for capturing and replacing screenshots:
-
-1. **Target paths**: Save English screenshots to `docs/user-guide/assets/screenshots/en/<id>.png` and Simplified Chinese screenshots to `docs/user-guide/assets/screenshots/zh-CN/<id>.png` using identical `<id>` values.
-2. **Deterministic capture via `ui_snapshot`**: Prefer the headless snapshot harness whenever a route or overlay is supported:
-   ```bash
-   cargo run -p ui --example ui_snapshot -- \
-     --routes <route-slug> \
-     --locale en \
-     --modes light \
-     --size 1280x800
-   ```
-   For dialogs, sheets, and menus supported as overlays, pass `--overlays <overlay-slug>` (for example, `--overlays new-project`, `--overlays task-center`, `--overlays workspace-version-history`, `--overlays workspace-trash`). Re-run with `--locale zh-CN` for Chinese screenshots.
-3. **Live app capture**: For interactive states that require a live session (such as an active AI Assistant conversation with `@` mention chips or an open `TemplatePreviewPanel`), capture a clean `1280x800` light-mode window screenshot in each locale with representative sample content and no personal credentials or API keys visible.
-4. **Replacing placeholders**: Once the PNG is committed at `docs/user-guide/assets/screenshots/<locale>/<id>.png`, replace the entire placeholder blockquote with `![<alt text>](../assets/screenshots/<locale>/<id>.png)`.
+Once the PNG exists, replace the entire placeholder blockquote with `![<alt text>](../assets/screenshots/<locale>/<id>.png)`; `--check` fails while a placeholder remains for an existing PNG.
 
 ## Link Hygiene and `docs/AGENTS.md` Compliance
 
