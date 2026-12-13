@@ -302,6 +302,16 @@ fn trim_to_height(plan: &mut CardPlan, limit: f32, metrics: &CardMetrics) {
             plan.title_overlay = false;
         }
     }
+    if plan.required_height(metrics) > limit && plan.title_lines > 1 {
+        plan.title_lines = 1;
+        if let Some(title) = plan
+            .rows
+            .iter_mut()
+            .find(|row| row.kind == CardRowKind::Title)
+        {
+            title.height = metrics.title_line;
+        }
+    }
 }
 
 fn tag_block_height(rows: usize, metrics: &CardMetrics) -> f32 {
@@ -524,6 +534,16 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![CardRowKind::Title]
         );
+        let one_line = plan_card(
+            CardTier::Full,
+            2,
+            &content,
+            224.0,
+            Some(metrics.title_line),
+            &metrics,
+        );
+        assert_eq!(one_line.title_lines, 1);
+        assert_eq!(one_line.rows[0].height, metrics.title_line);
     }
 
     #[test]
