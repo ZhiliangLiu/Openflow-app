@@ -2616,7 +2616,7 @@ fn provider_error_from_value(data: &Value, secret: &str) -> ProviderError {
     match provider_error_type(data).unwrap_or("") {
         "authentication_error" => ProviderError::Unauthorized { status: 401 },
         "permission_error" => ProviderError::Unauthorized { status: 403 },
-        "rate_limit_error" => ProviderError::RateLimited {
+        "rate_limit_error" | "rate_limit_exceeded" => ProviderError::RateLimited {
             retry_after_seconds: None,
         },
         "server_error" | "api_error" => ProviderError::Server { status: 500 },
@@ -2770,6 +2770,8 @@ fn context_length_exceeded(body: &str) -> bool {
         "too many tokens",
         "reduce the length",
         "request too large",
+        "prompt is too long",
+        "exceed context limit",
     ]
     .iter()
     .any(|pattern| body.contains(pattern))

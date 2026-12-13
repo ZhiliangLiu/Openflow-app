@@ -544,6 +544,113 @@ async fn chat_completions_400_context_length_maps_to_request_too_large() {
 }
 
 #[tokio::test]
+async fn anthropic_400_prompt_too_long_maps_to_request_too_large() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .respond_with(ResponseTemplate::new(400).set_body_json(json!({
+            "type": "error",
+            "error": {
+                "type": "invalid_request_error",
+                "message": "prompt is too long: 213462 tokens > 200000 maximum"
+            }
+        })))
+        .mount(&server)
+        .await;
+    let client = client(&server, Protocol::AnthropicMessages, "fixture").await;
+    let error = client
+        .stream(
+            TextRequest::new(
+                "fixture",
+                vec![Message::new(
+                    MessageRole::User,
+                    vec![MessageBlock::text("Hi")],
+                )],
+            ),
+            CancellationToken::new(),
+        )
+        .await
+        .err()
+        .unwrap();
+    assert!(matches!(
+        error,
+        ProviderError::RequestTooLarge {
+            budget: RequestBudget::Upstream,
+            ..
+        }
+    ));
+}
+
+#[tokio::test]
+async fn chat_completions_plain_400_stays_bad_response() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(ResponseTemplate::new(400).set_body_json(json!({
+            "error": {
+                "message": "invalid parameter: temperature",
+                "type": "invalid_request_error",
+                "code": "invalid_parameter"
+            }
+        })))
+        .mount(&server)
+        .await;
+    let client = client(&server, Protocol::OpenAiCompletions, "fixture").await;
+    let error = client
+        .stream(
+            TextRequest::new(
+                "fixture",
+                vec![Message::new(
+                    MessageRole::User,
+                    vec![MessageBlock::text("Hi")],
+                )],
+            ),
+            CancellationToken::new(),
+        )
+        .await
+        .err()
+        .unwrap();
+    assert!(matches!(error, ProviderError::BadResponse { .. }));
+    assert!(!error.retryable());
+}
+
+#[tokio::test]
+async fn responses_in_stream_rate_limit_code_is_retryable() {
+    let server = MockServer::start().await;
+    let body = sse(&[(
+        "error",
+        r#"{"type":"error","code":"rate_limit_exceeded","message":"slow down"}"#,
+    )]);
+    Mock::given(method("POST"))
+        .and(path("/v1/responses"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "text/event-stream")
+                .set_body_string(body),
+        )
+        .mount(&server)
+        .await;
+    let client = client(&server, Protocol::OpenAiResponses, "fixture").await;
+    let events = collect(
+        client,
+        TextRequest::new(
+            "fixture",
+            vec![Message::new(
+                MessageRole::User,
+                vec![MessageBlock::text("Hi")],
+            )],
+        ),
+    )
+    .await;
+    let error = events
+        .into_iter()
+        .find_map(Result::err)
+        .expect("stream error");
+    assert!(matches!(error, ProviderError::RateLimited { .. }));
+    assert!(error.retryable());
+}
+
+#[tokio::test]
 async fn chat_completions_in_stream_server_error_is_retryable() {
     let server = MockServer::start().await;
     let body = sse(&[(
