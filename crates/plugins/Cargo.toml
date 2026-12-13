@@ -25,7 +25,6 @@ url.workspace = true
 unicode-normalization.workspace = true
 uuid = { workspace = true, features = ["v4"] }
 tokio.workspace = true
-futures = "0.3"
 wat = { workspace = true, optional = true }
 wit-component = { workspace = true, optional = true }
 wit-parser = { workspace = true, optional = true }
