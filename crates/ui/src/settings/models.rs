@@ -3614,7 +3614,14 @@ impl MediaModelsPage {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         if self.settings.is_none() {
-            return v_flex().into_any_element();
+            return if self.error.is_some() {
+                v_flex().into_any_element()
+            } else {
+                v_flex()
+                    .p(cx.global::<AppTheme>().style.space.panel_padding)
+                    .child(caption(t!("settings.editor.loading"), cx))
+                    .into_any_element()
+            };
         }
         let mut table = SimpleTable::new("media-models-table")
             .flush(true)
