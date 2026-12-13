@@ -1,6 +1,7 @@
 pub mod agent;
 pub mod assets;
 pub mod bench_fixtures;
+pub mod builtin_names;
 pub mod canvas;
 pub mod cli;
 pub mod design;

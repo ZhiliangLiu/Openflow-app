@@ -732,6 +732,7 @@ struct PlaygroundProps {
     row_depth: usize,
     row_leading: bool,
     row_trailing: bool,
+    row_instant: bool,
     table_flush: bool,
     table_empty: bool,
     table_selected: usize,
@@ -841,6 +842,7 @@ impl Default for PlaygroundProps {
             row_depth: 0,
             row_leading: true,
             row_trailing: true,
+            row_instant: false,
             table_flush: true,
             table_empty: false,
             table_selected: 0,
@@ -2370,6 +2372,9 @@ impl ComponentGalleryView {
                 if p.row_trailing {
                     row = row.trailing(caption("2.4 KB", cx));
                 }
+                if p.row_instant {
+                    row = row.instant_selection();
+                }
                 v_flex()
                     .w_full()
                     .max_w(px(420.))
@@ -3545,6 +3550,15 @@ impl ComponentGalleryView {
                 self.bool_control_row("Selected", "prop-row-sel", p.selected, cx, |p, v| {
                     p.selected = v;
                 }),
+                self.bool_control_row(
+                    "Instant selection",
+                    "prop-row-instant",
+                    p.row_instant,
+                    cx,
+                    |p, v| {
+                        p.row_instant = v;
+                    },
+                ),
                 self.bool_control_row("Disabled", "prop-row-dis", p.disabled, cx, |p, v| {
                     p.disabled = v;
                 }),

@@ -23,7 +23,7 @@ use project_model::{
 use rust_i18n::t;
 use theme::{AppTheme, TypographyRole};
 
-use crate::agent::panel::{AgentPanel, LocateMention, LocateReference};
+use crate::agent::panel::{AgentPanel, LocateMention, LocateReference, OpenSkill};
 use crate::assets::{EmptyArtScene, empty_art_path};
 use crate::canvas::nodes::semantic::{SemanticCanvasEvent, SemanticCanvasPanel};
 use crate::canvas::run_bar::RunBarPhase;
@@ -572,6 +572,18 @@ impl WorkspaceShell {
             },
         );
         shell._subscriptions.push(reference_subscription);
+        let skill_subscription = cx.subscribe_in(
+            &shell.agent,
+            window,
+            |this, _, event: &OpenSkill, window, cx| match app::WorkspacePath::parse(event.path()) {
+                Ok(path) => this.open_target(WorkspaceTabTarget::Document(path), false, window, cx),
+                Err(error) => logging::debug!(
+                    reason = ?error,
+                    "agent skill document path rejected"
+                ),
+            },
+        );
+        shell._subscriptions.push(skill_subscription);
         let studio_subscription = cx.subscribe_in(
             &shell.creative_studio,
             window,

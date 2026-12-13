@@ -320,6 +320,15 @@ impl HistoryView {
         }
     }
 
+    fn open_forked_session(&mut self, forked: app::ForkedSession, cx: &mut Context<Self>) {
+        let Some(panel) = self.panel.upgrade() else {
+            return;
+        };
+        if let Err(error) = panel.update(cx, |panel, cx| panel.open_forked_session(forked, cx)) {
+            logging::warn!(reason = ?error, "agent panel released before opening a fork");
+        }
+    }
+
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(panel) = self.panel.upgrade() else {
             return;
@@ -367,7 +376,7 @@ impl HistoryView {
             if let Err(error) = this.update(cx, |view, cx| {
                 view.forking = false;
                 match result {
-                    Ok(forked) => view.open_file(forked.session.file().clone(), cx),
+                    Ok(forked) => view.open_forked_session(forked, cx),
                     Err(error) => ErrorCenter::report("agent.history", error, cx),
                 }
                 cx.notify();

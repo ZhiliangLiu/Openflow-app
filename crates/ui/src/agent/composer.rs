@@ -15,6 +15,7 @@ use rust_i18n::t;
 
 use theme::{AppTheme, FocusRingPlacement, TypographyRole};
 
+use crate::builtin_names::{builtin_template_description, builtin_template_name};
 use crate::design::icons::{Concept, concept};
 use crate::design::{
     ActionState, MENTION_WINDOW, MentionAcceptance, MentionCandidate, MentionCandidateKind,
@@ -81,6 +82,7 @@ pub struct PendingMention {
     pub reference: Option<app::MentionCandidateRef>,
     pub template_kind: Option<app::TemplateKind>,
     pub default_source: Option<String>,
+    pub restored: Option<app::AgentMention>,
 }
 
 impl PendingMention {
@@ -247,9 +249,19 @@ fn matches_template(entry: &app::TemplateEntry, query: &str) -> bool {
     if query.is_empty() {
         return true;
     }
-    entry.id().to_ascii_lowercase().contains(&query)
+    if entry.id().to_ascii_lowercase().contains(&query)
         || entry.display_name().to_ascii_lowercase().contains(&query)
         || entry.description().to_ascii_lowercase().contains(&query)
+    {
+        return true;
+    }
+    entry.scope() == app::TemplateScope::Builtin
+        && (builtin_template_name(entry.id(), entry.display_name())
+            .to_ascii_lowercase()
+            .contains(&query)
+            || builtin_template_description(entry.id(), entry.description())
+                .to_ascii_lowercase()
+                .contains(&query))
 }
 
 fn unified_candidates(
@@ -467,11 +479,16 @@ impl Composer {
         cx: &mut Context<Self>,
     ) {
         let key = format!("template:{}", entry.id());
+        let label = if entry.scope() == app::TemplateScope::Builtin {
+            builtin_template_name(entry.id(), entry.display_name())
+        } else {
+            entry.display_name().to_owned()
+        };
         push_pending_mention(
             &mut self.pending_mentions,
             PendingMention {
                 key: key.clone(),
-                label: entry.display_name().to_owned(),
+                label,
                 reference: Some(app::MentionCandidateRef::Template {
                     id: entry.id().to_owned(),
                     kind: entry.kind(),
@@ -479,6 +496,7 @@ impl Composer {
                 }),
                 template_kind: Some(entry.kind()),
                 default_source: None,
+                restored: None,
             },
         );
         self.focus(window, cx);
@@ -550,6 +568,7 @@ impl Composer {
                 reference: None,
                 template_kind: None,
                 default_source: Some(source),
+                restored: None,
             },
         );
         cx.notify();
@@ -829,6 +848,7 @@ impl Composer {
                         reference: Some(app::MentionCandidateRef::Template { id, kind, scope }),
                         template_kind: Some(kind),
                         default_source: None,
+                        restored: None,
                     },
                 );
                 self.dismiss_mention();
@@ -849,6 +869,7 @@ impl Composer {
                         reference: Some(reference),
                         template_kind: None,
                         default_source: None,
+                        restored: None,
                     },
                 );
                 self.dismiss_mention();
@@ -1089,7 +1110,14 @@ impl Composer {
                             concept(Concept::AssetLibrary)
                         }
                         Some(_) => concept(Concept::Document),
-                        None => concept(Concept::Personalization),
+                        None => match item.restored.as_ref().map(|mention| &mention.source) {
+                            Some(app::MentionSource::Canvas { .. }) => concept(Concept::Canvas),
+                            Some(app::MentionSource::Asset { .. }) => {
+                                concept(Concept::AssetLibrary)
+                            }
+                            Some(app::MentionSource::Template { .. }) => concept(Concept::Document),
+                            None => concept(Concept::Personalization),
+                        },
                     };
                     let kind_badge = item.template_kind.map(|kind| match kind {
                         app::TemplateKind::Drafting => {
@@ -1727,6 +1755,7 @@ mod tests {
             }),
             template_kind: Some(app::TemplateKind::Drafting),
             default_source: None,
+            restored: None,
         }
     }
 
@@ -1737,6 +1766,7 @@ mod tests {
             reference: None,
             template_kind: None,
             default_source: Some(source.to_owned()),
+            restored: None,
         }
     }
 
