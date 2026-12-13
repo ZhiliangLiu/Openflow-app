@@ -3877,9 +3877,7 @@ impl MediaModelsPage {
             }
             detail = detail.child(alert);
         }
-        detail
-            .child(caption(t!("models.media.select_model"), cx))
-            .into_any_element()
+        detail.into_any_element()
     }
 
     fn render_detail(&self, cx: &mut Context<Self>) -> AnyElement {
