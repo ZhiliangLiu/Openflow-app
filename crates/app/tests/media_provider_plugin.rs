@@ -218,15 +218,8 @@ fn candidate_hash(record: &Value) -> String {
         .to_owned()
 }
 
-fn plugin_generation(handle: &AppHandle, plugin: &str) -> PluginGeneration {
-    handle
-        .plugin_inventory()
-        .expect("inventory")
-        .plugins()
-        .iter()
-        .find(|installed| installed.plugin().as_str() == plugin)
-        .expect("installed plugin")
-        .generation()
+fn inventory_generation(handle: &AppHandle) -> PluginGeneration {
+    handle.plugin_inventory().expect("inventory").generation()
 }
 
 fn rule_has_no_secret(settings: &Map<String, Value>, secret: &str) -> bool {
@@ -708,7 +701,7 @@ async fn disabling_the_plugin_mid_resume_keeps_the_result_unknown() {
     handle
         .set_plugin_enabled(PluginEnableRequest::new(
             plugin,
-            plugin_generation(&handle, PLUGIN),
+            inventory_generation(&handle),
             false,
         ))
         .await
