@@ -246,6 +246,23 @@ pub(crate) fn check_project_location(
     Ok(())
 }
 
+pub(crate) fn check_project_deletion_location(root: &WorkspaceRoot) -> Result<(), AppError> {
+    let home = crate::directories::DirectoryEnvironment::current().home;
+    if home
+        .as_deref()
+        .is_some_and(|home| home_is_inside_or_equal(root.path(), home))
+    {
+        return Err(app_error("app.project_is_home_directory"));
+    }
+    Ok(())
+}
+
+fn home_is_inside_or_equal(path: &Path, home: &Path) -> bool {
+    let path = canonicalize_deepest(path);
+    let home = canonicalize_deepest(home);
+    home.starts_with(path)
+}
+
 fn is_ancestor_or_equal(ancestor: &Path, descendant: &Path) -> bool {
     let descendant = canonicalize_deepest(descendant);
     descendant == ancestor || descendant.starts_with(ancestor)
@@ -305,6 +322,19 @@ mod tests {
     use std::fs;
 
     use super::*;
+
+    #[test]
+    fn home_directory_and_its_ancestors_are_detected() {
+        let root = tempfile::tempdir().expect("root");
+        let home = root.path().join("home");
+        fs::create_dir_all(home.join("projects/example")).expect("home");
+        assert!(home_is_inside_or_equal(root.path(), &home));
+        assert!(home_is_inside_or_equal(&home, &home));
+        assert!(!home_is_inside_or_equal(
+            &home.join("projects/example"),
+            &home
+        ));
+    }
 
     async fn scan(files: &[(&str, &[u8])]) -> Option<LegacyProjectScan> {
         scan_with_limit(files, MAX_LEGACY_SCAN_ENTRIES).await

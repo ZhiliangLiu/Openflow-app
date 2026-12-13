@@ -126,7 +126,7 @@ fn interactive_component(
 }
 
 fn component_from_world(world_name: &str, text: &str) -> Result<Vec<u8>, Box<dyn Error>> {
-    let mut resolve = wit_parser::Resolve::new();
+    let mut resolve = wit_parser::Resolve::default();
     let wit_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("wit");
     let (package, _sources) = resolve.push_path(&wit_path)?;
     let world = resolve.select_world(&[package], Some(world_name))?;
@@ -136,6 +136,7 @@ fn component_from_world(world_name: &str, text: &str) -> Result<Vec<u8>, Box<dyn
         &resolve,
         world,
         wit_component::StringEncoding::UTF8,
+        false,
     )?;
     let bytes = wit_component::ComponentEncoder::default()
         .module(&module)?

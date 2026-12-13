@@ -81,6 +81,13 @@ const PROJECT_FILE_DIRECTORIES: [&str; 1] = [".openflow/trash"];
 const CREATED_PARENT_DIRECTORIES: [&str; 2] = ["media", ".openflow"];
 const MAXIMUM_SOURCE_DEPTH: u32 = 32;
 
+fn is_os_metadata_name(name: &str) -> bool {
+    matches!(
+        name,
+        ".DS_Store" | ".localized" | "Thumbs.db" | "desktop.ini" | "Icon\r"
+    )
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum SemanticRenameRequest {
@@ -2214,7 +2221,12 @@ impl AppHandle {
         super::project_checks::check_project_location(&self.0, &root)?;
         let workspace = Workspace::new(root.clone());
         let root_path = WorkspacePath::parse("")?;
-        if !workspace.list(&root_path).await?.is_empty() {
+        if workspace
+            .list(&root_path)
+            .await?
+            .iter()
+            .any(|entry| !is_os_metadata_name(entry.path().as_str()))
+        {
             return Err(app_error("app.project_not_empty"));
         }
         let id = ProjectId::new();

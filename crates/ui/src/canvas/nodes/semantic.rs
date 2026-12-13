@@ -1705,7 +1705,8 @@ impl SemanticCanvasPanel {
                 | AppStateEvent::RepositoryChanged
                 | AppStateEvent::TrashChanged
                 | AppStateEvent::UpdateChanged
-                | AppStateEvent::PluginSettingsChanged { .. } => {}
+                | AppStateEvent::PluginSettingsChanged { .. }
+                | AppStateEvent::SessionOpenRequested => {}
             },
         );
         self._subscriptions.push(subscription);

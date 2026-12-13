@@ -479,7 +479,12 @@ impl RenderOnce for GenerationFrame {
                     let breath = theme.style.motion.slow * 4;
                     div()
                         .size_full()
-                        .child(GenerativeArt::new(seed).tone(ArtTone::Soft).size_full())
+                        .child(
+                            GenerativeArt::new(seed)
+                                .tone(ArtTone::Soft)
+                                .size_full()
+                                .rounded(theme.style.radius.sm),
+                        )
                         .with_animation(
                             ElementId::NamedChild(Arc::new(id.clone()), "queued-breath".into()),
                             Animation::new(breath).repeat(),
@@ -499,7 +504,12 @@ impl RenderOnce for GenerationFrame {
                     let aura = div()
                         .absolute()
                         .inset_0()
-                        .child(GenerativeArt::new(seed).tone(ArtTone::Soft).size_full())
+                        .child(
+                            GenerativeArt::new(seed)
+                                .tone(ArtTone::Soft)
+                                .size_full()
+                                .rounded(theme.style.radius.sm),
+                        )
                         .with_animation(
                             ElementId::NamedChild(Arc::new(id.clone()), "running-breath".into()),
                             Animation::new(breath).repeat(),
@@ -683,7 +693,8 @@ impl RunningLayer {
                     div().absolute().inset_0().opacity(0.26).child(
                         GenerativeArt::new(self.seed)
                             .tone(ArtTone::Soft)
-                            .size_full(),
+                            .size_full()
+                            .rounded(theme.style.radius.sm),
                     ),
                 )
             })

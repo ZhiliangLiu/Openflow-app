@@ -27,6 +27,7 @@ pub enum PluginAvailability {
 pub enum AppStateEvent {
     SnapshotReplaced,
     ProjectChanged,
+    SessionOpenRequested,
     ProjectsListChanged,
     DocumentChanged,
     TasksUpdated,
@@ -64,6 +65,7 @@ pub struct AppState {
     semantic_snapshot: Option<Arc<SemanticSnapshot>>,
     semantic_candidates: HashMap<app::SymbolId, Vec<app::CandidateTake>>,
     active_canvas: Option<WorkspacePath>,
+    pending_agent_session: Option<app::SessionFile>,
     resync_count: u64,
     update_status: UpdateStatus,
     queue: Vec<AppEventDelivery>,
@@ -103,6 +105,7 @@ impl AppState {
             semantic_snapshot: handle.semantic_snapshot().ok(),
             semantic_candidates: HashMap::new(),
             active_canvas: local_state_canvas(&handle),
+            pending_agent_session: None,
             resync_count: 0,
             update_status: handle.update_status(),
             snapshot,
@@ -268,8 +271,17 @@ impl AppState {
                 cx.emit(AppStateEvent::DocumentChanged);
                 false
             }
-            AppEvent::SemanticSnapshotChanged { snapshot, .. } => {
+            AppEvent::SemanticSnapshotChanged {
+                snapshot, paths, ..
+            } => {
                 self.semantic_snapshot = Some(snapshot);
+                let open_documents = self.handle.open_document_paths();
+                for path in paths {
+                    if !is_template_path(&path) || open_documents.contains(&path) {
+                        continue;
+                    }
+                    cx.emit(AppStateEvent::ExternalChange { path, change: None });
+                }
                 true
             }
             AppEvent::SemanticCandidatesChanged {
@@ -357,6 +369,15 @@ impl AppState {
 
     pub fn set_active_canvas(&mut self, canvas: Option<WorkspacePath>) {
         self.active_canvas = canvas;
+    }
+
+    pub fn open_agent_session(&mut self, file: app::SessionFile, cx: &mut gpui_kit::Context<Self>) {
+        self.pending_agent_session = Some(file);
+        cx.emit(AppStateEvent::SessionOpenRequested);
+    }
+
+    pub fn take_pending_agent_session(&mut self) -> Option<app::SessionFile> {
+        self.pending_agent_session.take()
     }
 
     pub fn semantic_snapshot_version(&self) -> Option<u64> {
@@ -603,6 +624,11 @@ impl AppState {
 
 const FINISHED_TASKS_KEPT: usize = 20;
 
+pub(crate) fn is_template_path(path: &WorkspacePath) -> bool {
+    path.as_str().starts_with(".agents/templates/")
+        || path.as_str().starts_with(".openflow/templates/")
+}
+
 fn local_state_canvas(handle: &AppHandle) -> Option<WorkspacePath> {
     let state = handle.local_project_state().ok()?;
     WorkspacePath::parse(state.last_canvas()?).ok()
@@ -641,11 +667,23 @@ impl gpui_kit::EventEmitter<AppStateEvent> for AppState {}
 
 #[cfg(test)]
 mod tests {
-    use super::{is_finished, prune_oldest_finished};
-    use app::{AppError, ErrorCode, TaskState};
+    use super::{is_finished, is_template_path, prune_oldest_finished};
+    use app::{AppError, ErrorCode, TaskState, WorkspacePath};
 
     fn test_error() -> AppError {
         AppError::new(ErrorCode::from_static("ui.task_pruning"))
+    }
+
+    #[test]
+    fn only_template_paths_are_flagged() {
+        let project = WorkspacePath::parse(".agents/templates/lighting/neon-rain.md")
+            .expect("project template path");
+        let legacy = WorkspacePath::parse(".openflow/templates/lighting/neon-rain.md")
+            .expect("legacy template path");
+        let document = WorkspacePath::parse("docs/neon-rain.md").expect("document path");
+        assert!(is_template_path(&project));
+        assert!(is_template_path(&legacy));
+        assert!(!is_template_path(&document));
     }
 
     #[test]

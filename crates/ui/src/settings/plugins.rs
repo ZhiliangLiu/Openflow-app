@@ -143,7 +143,8 @@ impl PluginsSettingsPage {
                     | AppStateEvent::UpdateChanged
                     | AppStateEvent::RepositoryChanged
                     | AppStateEvent::TrashChanged
-                    | AppStateEvent::PluginNodeStatusChanged { .. } => {}
+                    | AppStateEvent::PluginNodeStatusChanged { .. }
+                    | AppStateEvent::SessionOpenRequested => {}
                 },
             ),
         );

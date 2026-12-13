@@ -286,6 +286,53 @@ async fn open_template_in_editor_copies_builtin_once_and_opens_project_files() {
 }
 
 #[tokio::test]
+async fn template_written_in_the_authored_format_parses_as_a_project_template() {
+    let temp = tempfile::tempdir().expect("temp");
+    let (mut app, handle) = common::start_app(&temp).await;
+    let (_, project) = common::create_project(&handle, &temp, "templates").await;
+    let path = project.join(".agents/templates/lighting/neon-rain.md");
+    std::fs::create_dir_all(path.parent().expect("template directory"))
+        .expect("template directory");
+    std::fs::write(
+        &path,
+        "---\nname: Neon rain lighting\nkind: fragment\ndescription: 'Wet neon street lighting preset.'\n---\n潮湿夜街，霓虹{主色／辅色}侧光，地面反光，{雨量}。\n",
+    )
+    .expect("template file");
+
+    let listed = handle.list_templates().await.expect("templates");
+    let entry = listed
+        .iter()
+        .find(|entry| entry.id() == "lighting/neon-rain")
+        .expect("project template");
+    assert_eq!(entry.display_name(), "Neon rain lighting");
+    assert_eq!(entry.kind(), TemplateKind::Fragment);
+    assert_eq!(entry.description(), "Wet neon street lighting preset.");
+    assert_eq!(entry.scope(), TemplateScope::Project);
+    assert_eq!(entry.location(), ".agents/templates/lighting/neon-rain.md");
+
+    let document = handle
+        .read_template("lighting/neon-rain")
+        .await
+        .expect("read template");
+    assert_eq!(
+        document.body(),
+        "潮湿夜街，霓虹{主色／辅色}侧光，地面反光，{雨量}。"
+    );
+
+    let page = handle
+        .mention_candidates(MentionQuery::new(MentionScope::Templates))
+        .await
+        .expect("mentions");
+    assert!(
+        page.items()
+            .iter()
+            .any(|item| item.label() == "template:lighting/neon-rain")
+    );
+
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
 async fn creative_skill_default_templates_all_exist() {
     let temp = tempfile::tempdir().expect("tempdir");
     let (mut app, handle) = common::start_app(&temp).await;

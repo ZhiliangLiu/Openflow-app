@@ -114,3 +114,29 @@ async fn builtin_protocol_skills_are_read_only_and_creative_skills_follow_preced
 
     app.shutdown().await.expect("shutdown");
 }
+
+#[tokio::test]
+async fn template_authoring_builtin_skill_is_listed_with_its_guide() {
+    let temp = tempfile::tempdir().expect("temp");
+    let (mut app, handle) = common::start_app(&temp).await;
+    common::create_project(&handle, &temp, "skills").await;
+
+    let skills = handle.list_skills().await.expect("skills");
+    let skill = skills
+        .iter()
+        .find(|skill| skill.name == "template-authoring")
+        .expect("template authoring skill");
+    assert_eq!(skill.display_name, "Create template");
+    assert!(!skill.disable_model_invocation);
+    assert_eq!(
+        skill.location,
+        "builtin://skills/template-authoring/SKILL.md"
+    );
+    assert!(
+        skill
+            .description
+            .contains("project template saved under .agents/templates")
+    );
+
+    app.shutdown().await.expect("shutdown");
+}

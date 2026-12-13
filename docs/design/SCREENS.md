@@ -196,6 +196,7 @@ All settings pages: PageScaffold `Reading`; cards are Surface Card + SectionHead
 | `hover-primary-button` | Hover is `accent.hover`, cursor is the arrow | Kit `Button` projection |
 | `new-project` | Form AppDialog Medium; footer unified DialogActions; disabled "创建" (Create) uses the Kit disabled style with a reason Tooltip; path row same height; placeholder gives an example | AppDialog, Field |
 | `projects-rename` | Form AppDialog Small; unified top-edge position; name stem preselected | AppDialog |
+| `projects-delete` | Destructive AppDialog Small; checkbox unchecked by default; checked state, both consequence hints and the project folder path are visible without scrolling; Cancel keeps the project | AppDialog Destructive, Checkbox |
 | `workspace-file-rename` | Same as above, title `ModalTitle` 16; input has a focus ring; file name stem preselected | AppDialog |
 | `workspace-file-delete-confirm` | Destructive AppDialog: danger icon, title `删除"画布1.json"？` (Delete "canvas1.json"?), one sentence on consequences (whether the disk file is deleted, whether recoverable), button "删除文件" (Delete file) | AppDialog Destructive |
 | `settings-add-connector` | Form AppDialog Large; all top labels; parameters and environment variables are Textarea; "导入 MCP JSON" (Import MCP JSON) goes into a collapsed-by-default group; test connection failure uses input rejection feedback | Field, FormSection, input rejection pattern |

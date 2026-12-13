@@ -400,12 +400,14 @@ fn token_swatches(theme: &AppTheme) -> [(&'static str, gpui_kit::Hsla); 30] {
 fn main() {
     gpui_kit::application().run(|cx| {
         gpui_kit::init(cx);
-        if gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+        let opened = gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
             cx.new(|cx| Gallery::new(window, cx))
+        });
+        cx.spawn(async move |cx| {
+            if opened.await.is_err() {
+                cx.update(|cx| cx.quit());
+            }
         })
-        .is_err()
-        {
-            cx.quit();
-        }
+        .detach();
     });
 }

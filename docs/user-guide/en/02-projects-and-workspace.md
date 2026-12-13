@@ -31,7 +31,7 @@ Use the page header to open or create projects and `More actions` beside a card 
 | `Export archive…` | Card / row menu | Exports the project folder as a portable ZIP archive via a background task. |
 | `Show in Finder` / `Show in File Explorer` / `Show in file manager` | Card / row menu | Opens the project directory in your operating system's file manager. |
 | `Relocate…` | Card / row menu or `Folder not found` prompt | Rebinds a moved project folder on disk without losing registration history. |
-| `Remove from recent…` | Card / row menu | Removes the project from Openflow's recent list while keeping the folder and all files intact on disk. Close the project first if it is currently open. |
+| `Delete project…` | Card / row menu | Asks what happens to the folder and shows its path. Leave `Also move the project folder to the Trash` unchecked to remove only the project from Openflow's list and keep the folder and all files on disk. Check it to also move the folder to the system Trash (`Recycle Bin` on Windows), where you can restore it. Close the project first if it is currently open. |
 
 If you open a folder whose project ID already matches another registered location (`This project already exists elsewhere`), Openflow lets you either **Open as copy** (assigning a distinct copy) or **Relocate original** (updating the existing registration to the new folder).
 
@@ -79,10 +79,12 @@ The supervised migration workflow keeps your original project untouched:
 
 1. Click `Migrate with AI…` and choose an empty target folder for the new V2 project.
 2. Openflow initializes the new V2 workspace and mounts the original folder **read-only** at `legacy/`.
-3. The AI Assistant launches a supervised migration session guided by the built-in `project-migration` skill (`Project migration guide`), mapping legacy canvases, entities, prompts, and media into the new V2 structure and recording `Adopted outputs`.
+3. The new project opens with the migration session focused in the **Assistant** panel, showing the live checklist, tool calls, and transcript while it works. The AI Assistant follows the built-in `project-migration` skill (`Project migration guide`), mapping legacy canvases, entities, prompts, and media into the new V2 structure and recording `Adopted outputs`.
 4. Review the **Migration result** dialog:
    - If blocking diagnostics or unresolved media references remain, click `Keep editing` to resolve them with the Assistant or in the Inspector.
    - Once there are zero blocking diagnostics and every media reference resolves, click `Finish migration` to create an initial checkpoint and detach the legacy mount.
+
+An unfinished migration stays tied to its project: after closing the result dialog or restarting Openflow, reopening the project focuses that same migration session with its saved transcript, so you can continue where it stopped. Once the migration is finished, reopening the project starts a new Assistant session instead.
 
 ## Workspace Shell Layout
 

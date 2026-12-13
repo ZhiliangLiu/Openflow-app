@@ -382,30 +382,36 @@ fn main() {
                     next_event: 0,
                 })
             });
-            let Ok((handle, view)) = opened else {
-                logging::error!("failed to open benchmark window");
-                std::process::exit(1);
-            };
-            if bench {
-                println!("chat-bench chars={chars} rate={rate} frames={frames}");
-            }
-            let state = Rc::new(RefCell::new(BenchState {
-                frames,
-                recorded: 0,
-                warmup: 5,
-                started,
-                last: started,
-                first_frame_ms: None,
-                timer: FrameTimer::new(frames),
-                check,
-            }));
-            let weak = view.downgrade();
-            if let Err(error) = handle.update(cx, |_, window, cx| {
-                schedule_frame(window, cx, state, weak, counters_for_window);
-            }) {
-                logging::error!(reason = ?error, "benchmark window unavailable");
-                std::process::exit(1);
-            }
+            cx.spawn(async move |cx| {
+                let Ok((handle, view)) = opened.await else {
+                    logging::error!("failed to open benchmark window");
+                    std::process::exit(1);
+                };
+                if bench {
+                    println!("chat-bench chars={chars} rate={rate} frames={frames}");
+                }
+                let state = Rc::new(RefCell::new(BenchState {
+                    frames,
+                    recorded: 0,
+                    warmup: 5,
+                    started,
+                    last: started,
+                    first_frame_ms: None,
+                    timer: FrameTimer::new(frames),
+                    check,
+                }));
+                let weak = view.downgrade();
+                let scheduled = cx.update(|cx| {
+                    handle.update(cx, |_, window, cx| {
+                        schedule_frame(window, cx, state, weak, counters_for_window);
+                    })
+                });
+                if let Err(error) = scheduled {
+                    logging::error!(reason = ?error, "benchmark window unavailable");
+                    std::process::exit(1);
+                }
+            })
+            .detach();
         });
 }
 

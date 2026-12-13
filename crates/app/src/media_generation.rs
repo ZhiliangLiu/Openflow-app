@@ -3305,58 +3305,62 @@ impl AppHandle {
             )
             .await?;
         let imported_revision = imported.revision().clone();
-        let mut patches = Vec::new();
-        match workspace.stat(&output_path).await? {
-            Some(entry) if entry.entry_type() == EntryType::File => {
-                patches.push(ProjectPatch::delete(temp_path.clone(), imported_revision));
+        let commit_result: Result<TransactionReceipt, AppError> = async {
+            let mut patches = Vec::new();
+            match workspace.stat(&output_path).await? {
+                Some(entry) if entry.entry_type() == EntryType::File => {
+                    patches.push(ProjectPatch::delete(temp_path.clone(), imported_revision));
+                }
+                Some(_) => {
+                    return Err(app_error("project_model.output_owner_conflict"));
+                }
+                None => {
+                    patches.push(ProjectPatch::move_file(
+                        temp_path.clone(),
+                        output_path.clone(),
+                        imported_revision,
+                    ));
+                }
             }
-            Some(_) => {
-                return Err(app_error("project_model.output_owner_conflict"));
+            if let Some((old_source, _, _)) = &existing_output {
+                let old_path = WorkspacePath::parse(old_source)?;
+                if old_path != output_path
+                    && !superseded_output_is_referenced(
+                        &workspace,
+                        &semantic,
+                        &old_path,
+                        std::slice::from_ref(&result_json),
+                        &cancel,
+                    )
+                    .await?
+                {
+                    append_superseded_output_trash(
+                        &workspace,
+                        &node_name,
+                        &old_path,
+                        &cancel,
+                        &mut patches,
+                    )
+                    .await?;
+                }
             }
-            None => {
-                patches.push(ProjectPatch::move_file(
-                    temp_path.clone(),
-                    output_path.clone(),
-                    imported_revision,
-                ));
-            }
-        }
-        if let Some((old_source, _, _)) = &existing_output {
-            let old_path = WorkspacePath::parse(old_source)?;
-            if old_path != output_path
-                && !superseded_output_is_referenced(
-                    &workspace,
-                    &semantic,
-                    &old_path,
-                    std::slice::from_ref(&result_json),
-                    &cancel,
-                )
-                .await?
-            {
-                append_superseded_output_trash(
-                    &workspace,
+            let expected_json_revision = existing_output
+                .as_ref()
+                .map(|(_, _, revision)| revision.clone());
+            patches.push(ProjectPatch::write(
+                result_json.clone(),
+                output_record_bytes_with_provenance(
                     &node_name,
-                    &old_path,
-                    &cancel,
-                    &mut patches,
-                )
-                .await?;
-            }
+                    output_path.as_str(),
+                    Some(&provenance),
+                )?,
+                expected_json_revision,
+            ));
+            let transaction = ProjectTransaction::new(epoch).with_patches(patches);
+            self.commit_project_edit(transaction, cancel.clone()).await
         }
-        let expected_json_revision = existing_output
-            .as_ref()
-            .map(|(_, _, revision)| revision.clone());
-        patches.push(ProjectPatch::write(
-            result_json.clone(),
-            output_record_bytes_with_provenance(
-                &node_name,
-                output_path.as_str(),
-                Some(&provenance),
-            )?,
-            expected_json_revision,
-        ));
-        let transaction = ProjectTransaction::new(epoch).with_patches(patches);
-        let receipt = match self.commit_project_edit(transaction, cancel.clone()).await {
+        .await;
+        let receipt = match commit_result {
             Ok(receipt) => receipt,
             Err(error) => {
                 if let Ok(target) = workspace.prepare_deletion(&temp_path, false).await

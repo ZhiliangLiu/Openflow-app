@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs::DirBuilder;
 use std::io::Read as _;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -223,6 +223,20 @@ impl ManagedBrowserOriginPolicy {
             }
         }
         false
+    }
+
+    pub fn allows_plain_http_url(&self, raw_url: &str) -> bool {
+        if !self.allow_loopback_for_testing {
+            return false;
+        }
+        let Ok(parsed) = Url::parse(raw_url.trim()) else {
+            return false;
+        };
+        if parsed.scheme() != "http" || !parsed.username().is_empty() || parsed.password().is_some()
+        {
+            return false;
+        }
+        !matches!(self.classify_url(raw_url), ManagedOriginClass::Denied)
     }
 
     pub fn allows_download_url(&self, raw_url: &str) -> bool {
@@ -1018,15 +1032,15 @@ async fn handle_proxy_connection(
     }
     let parsed =
         Url::parse(target).map_err(|_| ConnectorError::new(ConnectorErrorCode::ProtocolError))?;
+    if !policy.allows_plain_http_url(target) {
+        write_proxy_error(client, "403 Forbidden").await;
+        return Err(ConnectorError::new(ConnectorErrorCode::PermissionDenied));
+    }
     let host = parsed
         .host_str()
         .ok_or_else(|| ConnectorError::new(ConnectorErrorCode::ProtocolError))?
         .to_owned();
     let port = parsed.port_or_known_default().unwrap_or(80);
-    if !policy.allows_egress_host_port(&host, port) {
-        write_proxy_error(client, "403 Forbidden").await;
-        return Err(ConnectorError::new(ConnectorErrorCode::PermissionDenied));
-    }
     let mut upstream =
         connect_validated_egress(&host, port, policy.allow_loopback_for_testing()).await?;
     let path_and_query = match parsed.query() {
@@ -1035,11 +1049,12 @@ async fn handle_proxy_connection(
     };
     let mut forward = format!("{method} {path_and_query} HTTP/1.1\r\n");
     for header in extra_headers {
-        if !header.to_ascii_lowercase().starts_with("proxy-") {
+        let lower = header.to_ascii_lowercase();
+        if !lower.starts_with("proxy-") && !lower.starts_with("connection:") {
             forward.push_str(&header);
         }
     }
-    forward.push_str("\r\n");
+    forward.push_str("Connection: close\r\n\r\n");
     upstream
         .write_all(forward.as_bytes())
         .await
@@ -1318,6 +1333,7 @@ impl ManagedBrowserSession {
         let max_file = config.max_download_file_bytes;
         let max_staging = config.max_staging_bytes;
         tasks.push(tokio::spawn(async move {
+            let mut emitted_guids = HashSet::new();
             while let Some(event) = progress.next().await {
                 match event.state {
                     DownloadProgressState::Completed => {
@@ -1328,6 +1344,7 @@ impl ManagedBrowserSession {
                             max_staging,
                         );
                         if let Ok(Some(record)) = completed
+                            && emitted_guids.insert(event.guid.clone())
                             && progress_events
                                 .send(ManagedBrowserEvent::DownloadCompleted(record))
                                 .is_err()
@@ -1394,13 +1411,20 @@ impl ManagedBrowserSession {
         let browser = browser_guard
             .as_ref()
             .ok_or_else(|| ConnectorError::new(ConnectorErrorCode::BrowserDisconnected))?;
-        let page = browser
-            .new_page(CreateTargetParams::new(normalized.as_str()))
+        let page = run_bounded(
+            context,
+            browser.new_page(CreateTargetParams::new(normalized.as_str())),
+        )
+        .await?
+        .map_err(|_| ConnectorError::new(ConnectorErrorCode::BrowserNavigationFailed))?;
+        let page_enabled = run_bounded(context, page.execute(PageEnableParams::default()))
             .await
-            .map_err(|_| ConnectorError::new(ConnectorErrorCode::BrowserNavigationFailed))?;
-        if page.execute(PageEnableParams::default()).await.is_err()
-            || page.execute(DomEnableParams::default()).await.is_err()
-        {
+            .is_ok_and(|result| result.is_ok());
+        let dom_enabled = page_enabled
+            && run_bounded(context, page.execute(DomEnableParams::default()))
+                .await
+                .is_ok_and(|result| result.is_ok());
+        if !dom_enabled {
             if page.close().await.is_err() {
                 logging::debug!("connectors.failed_to_close_a_partially_enabled_managed_tab");
             }
@@ -1408,7 +1432,11 @@ impl ManagedBrowserSession {
                 ConnectorErrorCode::BrowserNavigationFailed,
             ));
         }
-        let frame_id = current_main_frame_id(&page).await.unwrap_or_default();
+        let frame_id = run_bounded(context, current_main_frame_id(&page))
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .unwrap_or_default();
         let target_id = page.target_id().clone();
         let tab_id = ManagedTabId::new(Uuid::new_v4().to_string());
         let generation = self.document_generation.fetch_add(1, Ordering::SeqCst);
@@ -1450,7 +1478,7 @@ impl ManagedBrowserSession {
                 .ok_or_else(|| ConnectorError::new(ConnectorErrorCode::BrowserTabUnavailable))?;
             (entry.page.clone(), entry.last_origin.clone())
         };
-        let current_url = match page.url().await {
+        let current_url = match run_bounded(context, page.url()).await? {
             Ok(Some(url)) => url,
             Ok(None) | Err(_) => return Ok(ManagedPageState::Unavailable),
         };
@@ -1461,7 +1489,10 @@ impl ManagedBrowserSession {
                     self.config.origin_policy.allow_loopback_for_testing(),
                 ) && origin != last_origin
                 {
-                    let frame_id = current_main_frame_id(&page).await.ok();
+                    let frame_id = run_bounded(context, current_main_frame_id(&page))
+                        .await
+                        .ok()
+                        .and_then(Result::ok);
                     let generation = self.document_generation.fetch_add(1, Ordering::SeqCst);
                     let mut tabs = self.tabs.lock().await;
                     if let Some(entry) = tabs.get_mut(tab_id) {
@@ -1489,14 +1520,18 @@ impl ManagedBrowserSession {
     ) -> Result<bool, ConnectorError> {
         let selector = validate_css_selector(selector)?;
         let page = self.ready_page(tab_id, context).await?;
-        let root = page
-            .execute(GetDocumentParams::builder().depth(0).build())
-            .await
-            .map_err(|_| ConnectorError::new(ConnectorErrorCode::BrowserNavigationFailed))?;
-        let found = page
-            .execute(QuerySelectorParams::new(root.root.node_id, selector))
-            .await
-            .map_err(|_| ConnectorError::new(ConnectorErrorCode::BrowserNavigationFailed))?;
+        let root = run_bounded(
+            context,
+            page.execute(GetDocumentParams::builder().depth(0).build()),
+        )
+        .await?
+        .map_err(|_| ConnectorError::new(ConnectorErrorCode::BrowserNavigationFailed))?;
+        let found = run_bounded(
+            context,
+            page.execute(QuerySelectorParams::new(root.root.node_id, selector)),
+        )
+        .await?
+        .map_err(|_| ConnectorError::new(ConnectorErrorCode::BrowserNavigationFailed))?;
         Ok(*found.node_id.inner() != 0)
     }
 
@@ -1512,79 +1547,112 @@ impl ManagedBrowserSession {
             return Err(ConnectorError::new(ConnectorErrorCode::TooLarge));
         }
         let page = self.ready_page(tab_id, context).await?;
-        let root = page
-            .execute(GetDocumentParams::builder().depth(0).build())
-            .await
-            .map_err(|_| ConnectorError::new(ConnectorErrorCode::BrowserNavigationFailed))?;
-        let found = page
-            .execute(QuerySelectorParams::new(root.root.node_id, selector))
-            .await
-            .map_err(|_| ConnectorError::new(ConnectorErrorCode::BrowserNavigationFailed))?;
+        let root = run_bounded(
+            context,
+            page.execute(GetDocumentParams::builder().depth(0).build()),
+        )
+        .await?
+        .map_err(|_| ConnectorError::new(ConnectorErrorCode::BrowserNavigationFailed))?;
+        let found = run_bounded(
+            context,
+            page.execute(QuerySelectorParams::new(root.root.node_id, selector)),
+        )
+        .await?
+        .map_err(|_| ConnectorError::new(ConnectorErrorCode::BrowserNavigationFailed))?;
         if *found.node_id.inner() == 0 {
             return Err(ConnectorError::new(
                 ConnectorErrorCode::BrowserReferenceStale,
             ));
         }
-        let described = page
-            .execute(
+        let described = run_bounded(
+            context,
+            page.execute(
                 DescribeNodeParams::builder()
                     .node_id(found.node_id)
                     .depth(0)
                     .build(),
-            )
-            .await
-            .map_err(|_| ConnectorError::new(ConnectorErrorCode::BrowserReferenceStale))?;
+            ),
+        )
+        .await?
+        .map_err(|_| ConnectorError::new(ConnectorErrorCode::BrowserReferenceStale))?;
         if !is_editable_dom_node(&described.node) {
             return Err(ConnectorError::new(ConnectorErrorCode::PermissionDenied));
         }
-        page.execute(FocusParams::builder().node_id(found.node_id).build())
-            .await
-            .map_err(|_| ConnectorError::new(ConnectorErrorCode::BrowserInputStale))?;
+        run_bounded(
+            context,
+            page.execute(FocusParams::builder().node_id(found.node_id).build()),
+        )
+        .await?
+        .map_err(|_| ConnectorError::new(ConnectorErrorCode::BrowserInputStale))?;
         let modifier = if cfg!(target_os = "macos") { 4 } else { 2 };
-        page.execute(
-            DispatchKeyEventParams::builder()
-                .r#type(DispatchKeyEventType::KeyDown)
-                .key("a")
-                .code("KeyA")
-                .modifiers(modifier)
-                .build()
-                .map_err(|_| ConnectorError::invalid_request())?,
+        let mut select_all = DispatchKeyEventParams::builder()
+            .r#type(DispatchKeyEventType::KeyDown)
+            .key("a")
+            .code("KeyA")
+            .windows_virtual_key_code(65)
+            .native_virtual_key_code(65)
+            .modifiers(modifier);
+        if cfg!(target_os = "macos") {
+            select_all = select_all.commands(["selectAll".to_owned()]);
+        }
+        run_bounded(
+            context,
+            page.execute(
+                select_all
+                    .build()
+                    .map_err(|_| ConnectorError::invalid_request())?,
+            ),
         )
-        .await
+        .await?
         .map_err(|_| ConnectorError::new(ConnectorErrorCode::BrowserInputStale))?;
-        page.execute(
-            DispatchKeyEventParams::builder()
-                .r#type(DispatchKeyEventType::KeyUp)
-                .key("a")
-                .code("KeyA")
-                .modifiers(modifier)
-                .build()
-                .map_err(|_| ConnectorError::invalid_request())?,
+        run_bounded(
+            context,
+            page.execute(
+                DispatchKeyEventParams::builder()
+                    .r#type(DispatchKeyEventType::KeyUp)
+                    .key("a")
+                    .code("KeyA")
+                    .windows_virtual_key_code(65)
+                    .native_virtual_key_code(65)
+                    .modifiers(modifier)
+                    .build()
+                    .map_err(|_| ConnectorError::invalid_request())?,
+            ),
         )
-        .await
+        .await?
         .map_err(|_| ConnectorError::new(ConnectorErrorCode::BrowserInputStale))?;
-        page.execute(
-            DispatchKeyEventParams::builder()
-                .r#type(DispatchKeyEventType::KeyDown)
-                .key("Backspace")
-                .code("Backspace")
-                .build()
-                .map_err(|_| ConnectorError::invalid_request())?,
+        run_bounded(
+            context,
+            page.execute(
+                DispatchKeyEventParams::builder()
+                    .r#type(DispatchKeyEventType::KeyDown)
+                    .key("Backspace")
+                    .code("Backspace")
+                    .windows_virtual_key_code(8)
+                    .native_virtual_key_code(8)
+                    .build()
+                    .map_err(|_| ConnectorError::invalid_request())?,
+            ),
         )
-        .await
+        .await?
         .map_err(|_| ConnectorError::new(ConnectorErrorCode::BrowserInputStale))?;
-        page.execute(
-            DispatchKeyEventParams::builder()
-                .r#type(DispatchKeyEventType::KeyUp)
-                .key("Backspace")
-                .code("Backspace")
-                .build()
-                .map_err(|_| ConnectorError::invalid_request())?,
+        run_bounded(
+            context,
+            page.execute(
+                DispatchKeyEventParams::builder()
+                    .r#type(DispatchKeyEventType::KeyUp)
+                    .key("Backspace")
+                    .code("Backspace")
+                    .windows_virtual_key_code(8)
+                    .native_virtual_key_code(8)
+                    .build()
+                    .map_err(|_| ConnectorError::invalid_request())?,
+            ),
         )
-        .await
+        .await?
         .map_err(|_| ConnectorError::new(ConnectorErrorCode::BrowserInputStale))?;
-        page.execute(InputInsertTextParams::new(value))
-            .await
+        run_bounded(context, page.execute(InputInsertTextParams::new(value)))
+            .await?
             .map_err(|_| ConnectorError::new(ConnectorErrorCode::BrowserInputStale))?;
         Ok(())
     }
@@ -1617,75 +1685,99 @@ impl ManagedBrowserSession {
             verified_files.push(canonical.to_string_lossy().into_owned());
         }
         let page = self.ready_page(tab_id, context).await?;
-        let root = page
-            .execute(GetDocumentParams::builder().depth(0).build())
-            .await
-            .map_err(|_| ConnectorError::new(ConnectorErrorCode::BrowserNavigationFailed))?;
-        let found = page
-            .execute(QuerySelectorParams::new(root.root.node_id, selector))
-            .await
-            .map_err(|_| ConnectorError::new(ConnectorErrorCode::BrowserNavigationFailed))?;
-        if *found.node_id.inner() != 0 {
-            let described = page
-                .execute(
-                    DescribeNodeParams::builder()
-                        .node_id(found.node_id)
-                        .depth(0)
-                        .build(),
-                )
-                .await
-                .map_err(|_| ConnectorError::new(ConnectorErrorCode::BrowserReferenceStale))?;
-            if is_file_input_dom_node(&described.node) {
+        let root = run_bounded(
+            context,
+            page.execute(GetDocumentParams::builder().depth(0).build()),
+        )
+        .await?
+        .map_err(|_| ConnectorError::new(ConnectorErrorCode::BrowserNavigationFailed))?;
+        let found = run_bounded(
+            context,
+            page.execute(QuerySelectorParams::new(root.root.node_id, selector)),
+        )
+        .await?
+        .map_err(|_| ConnectorError::new(ConnectorErrorCode::BrowserNavigationFailed))?;
+        if *found.node_id.inner() == 0 {
+            return Err(ConnectorError::new(
+                ConnectorErrorCode::BrowserReferenceStale,
+            ));
+        }
+        let described = run_bounded(
+            context,
+            page.execute(
+                DescribeNodeParams::builder()
+                    .node_id(found.node_id)
+                    .depth(0)
+                    .build(),
+            ),
+        )
+        .await?
+        .map_err(|_| ConnectorError::new(ConnectorErrorCode::BrowserReferenceStale))?;
+        if is_file_input_dom_node(&described.node) {
+            run_bounded(
+                context,
                 page.execute(
                     SetFileInputFilesParams::builder()
                         .files(verified_files)
                         .node_id(found.node_id)
                         .build()
                         .map_err(|_| ConnectorError::invalid_request())?,
-                )
-                .await
-                .map_err(|_| ConnectorError::new(ConnectorErrorCode::BrowserInputStale))?;
-                return Ok(());
-            }
+                ),
+            )
+            .await?
+            .map_err(|_| ConnectorError::new(ConnectorErrorCode::BrowserInputStale))?;
+            return Ok(());
         }
-        page.execute(SetInterceptFileChooserDialogParams {
-            enabled: true,
-            cancel: Some(false),
-        })
-        .await
+        run_bounded(
+            context,
+            page.execute(SetInterceptFileChooserDialogParams {
+                enabled: true,
+                cancel: Some(false),
+            }),
+        )
+        .await?
         .map_err(|_| ConnectorError::new(ConnectorErrorCode::BrowserInputStale))?;
         let attach_result = async {
-            let mut listener = page
-                .event_listener::<EventFileChooserOpened>()
-                .await
-                .map_err(|_| ConnectorError::new(ConnectorErrorCode::BrowserInputStale))?;
-            let event = tokio::time::timeout(FILE_CHOOSER_TIMEOUT, listener.next())
-                .await
-                .map_err(|_| ConnectorError::timeout())?
+            let mut listener =
+                run_bounded(context, page.event_listener::<EventFileChooserOpened>())
+                    .await?
+                    .map_err(|_| ConnectorError::new(ConnectorErrorCode::BrowserInputStale))?;
+            let chooser_deadline = context
+                .deadline()
+                .min(Instant::now() + FILE_CHOOSER_TIMEOUT);
+            let chooser_context =
+                RequestContext::new(chooser_deadline, context.cancellation().clone());
+            let event = run_bounded(&chooser_context, listener.next())
+                .await?
                 .ok_or_else(|| ConnectorError::new(ConnectorErrorCode::BrowserInputStale))?;
             let backend_node_id = event
                 .backend_node_id
                 .ok_or_else(|| ConnectorError::new(ConnectorErrorCode::BrowserReferenceStale))?;
-            let described = page
-                .execute(
+            let described = run_bounded(
+                context,
+                page.execute(
                     DescribeNodeParams::builder()
                         .backend_node_id(backend_node_id)
                         .depth(0)
                         .build(),
-                )
-                .await
-                .map_err(|_| ConnectorError::new(ConnectorErrorCode::BrowserReferenceStale))?;
+                ),
+            )
+            .await?
+            .map_err(|_| ConnectorError::new(ConnectorErrorCode::BrowserReferenceStale))?;
             if !is_file_input_dom_node(&described.node) {
                 return Err(ConnectorError::new(ConnectorErrorCode::PermissionDenied));
             }
-            page.execute(
-                SetFileInputFilesParams::builder()
-                    .files(verified_files)
-                    .backend_node_id(backend_node_id)
-                    .build()
-                    .map_err(|_| ConnectorError::invalid_request())?,
+            run_bounded(
+                context,
+                page.execute(
+                    SetFileInputFilesParams::builder()
+                        .files(verified_files)
+                        .backend_node_id(backend_node_id)
+                        .build()
+                        .map_err(|_| ConnectorError::invalid_request())?,
+                ),
             )
-            .await
+            .await?
             .map_err(|_| ConnectorError::new(ConnectorErrorCode::BrowserInputStale))?;
             Ok(())
         }
@@ -1719,7 +1811,7 @@ impl ManagedBrowserSession {
                 .ok_or_else(|| ConnectorError::new(ConnectorErrorCode::BrowserTabUnavailable))?;
             (entry.page.clone(), entry.document_generation)
         };
-        let (main_frame_id, frame_ids) = current_frame_ids(&page).await?;
+        let (main_frame_id, frame_ids) = run_bounded(context, current_frame_ids(&page)).await??;
         Ok(lock_tracker(&self.tracker).arm_capture(
             tab_id.clone(),
             main_frame_id,
@@ -1747,7 +1839,8 @@ impl ManagedBrowserSession {
                 ConnectorErrorCode::BrowserTabUnavailable,
             ));
         };
-        if page.close().await.is_err() {
+        let close_result = run_bounded(context, page.close()).await;
+        if close_result.is_err() || close_result.is_ok_and(|result| result.is_err()) {
             logging::debug!("connectors.failed_to_close_a_managed_browser_tab_cleanly");
         }
         self.tabs.lock().await.remove(tab_id);
@@ -1759,7 +1852,7 @@ impl ManagedBrowserSession {
         if self.shutting_down.swap(true, Ordering::SeqCst) {
             return;
         }
-        self.closed.store(true, Ordering::SeqCst);
+        let was_closed = self.closed.swap(true, Ordering::SeqCst);
         lock_tracker(&self.tracker).invalidate_all();
         self.tabs.lock().await.clear();
         if let Some(mut browser) = self.browser.lock().await.take()
@@ -1785,10 +1878,11 @@ impl ManagedBrowserSession {
         for handle in handles {
             handle.abort();
         }
-        if self
-            .events
-            .send(ManagedBrowserEvent::BrowserClosed)
-            .is_err()
+        if !was_closed
+            && self
+                .events
+                .send(ManagedBrowserEvent::BrowserClosed)
+                .is_err()
         {
             logging::debug!("connectors.no_managed_browser_close_listeners");
         }
@@ -1862,6 +1956,26 @@ pub async fn launch_plain_signin_browser(
     command
         .spawn()
         .map_err(|_| ConnectorError::new(ConnectorErrorCode::BrowserLaunchFailed))
+}
+
+async fn run_bounded<T, F>(context: &RequestContext, future: F) -> Result<T, ConnectorError>
+where
+    F: std::future::Future<Output = T>,
+{
+    if context.cancellation().is_cancelled() {
+        return Err(ConnectorError::cancelled());
+    }
+    let now = Instant::now();
+    if now >= context.deadline() {
+        return Err(ConnectorError::timeout());
+    }
+    let remaining = context.deadline().saturating_duration_since(now);
+    tokio::select! {
+        biased;
+        _ = context.cancellation().cancelled() => Err(ConnectorError::cancelled()),
+        _ = tokio::time::sleep(remaining) => Err(ConnectorError::timeout()),
+        output = future => Ok(output),
+    }
 }
 
 async fn current_main_frame_id(page: &Page) -> Result<String, ConnectorError> {
@@ -2091,6 +2205,21 @@ mod tests {
             canonical_origin("http://127.0.0.1:8080/page", true).expect("loopback"),
             "http://127.0.0.1:8080"
         );
+    }
+
+    #[test]
+    fn plain_http_is_limited_to_declared_loopback_origins() {
+        let policy = ManagedBrowserOriginPolicy::with_loopback(
+            ["http://127.0.0.1:8080".to_owned()],
+            Vec::<String>::new(),
+            Vec::<String>::new(),
+            true,
+        )
+        .expect("policy");
+        assert!(policy.allows_plain_http_url("http://127.0.0.1:8080/page"));
+        assert!(!policy.allows_plain_http_url("http://127.0.0.1:8081/page"));
+        assert!(!policy.allows_plain_http_url("http://user:pass@127.0.0.1:8080/"));
+        assert!(!policy.allows_plain_http_url("https://127.0.0.1:8080/page"));
     }
 
     #[test]
@@ -2472,6 +2601,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn run_bounded_times_out_on_the_request_deadline() {
+        let context = RequestContext::new(
+            Instant::now() + Duration::from_millis(1),
+            CancellationToken::new(),
+        );
+        let result = run_bounded(&context, tokio::time::sleep(Duration::from_secs(1))).await;
+        assert!(matches!(
+            result,
+            Err(error) if error.kind() == ConnectorErrorCode::Timeout
+        ));
+    }
+
+    #[tokio::test]
+    async fn run_bounded_observes_cancellation() {
+        let cancel = CancellationToken::new();
+        cancel.cancel();
+        let context = RequestContext::new(Instant::now() + Duration::from_secs(1), cancel);
+        let result = run_bounded(&context, tokio::time::sleep(Duration::from_secs(1))).await;
+        assert!(matches!(
+            result,
+            Err(error) if error.kind() == ConnectorErrorCode::Cancelled
+        ));
+    }
+
+    #[tokio::test]
     async fn egress_proxy_rejects_unapproved_host() {
         let policy = ManagedBrowserOriginPolicy::with_loopback(
             ["https://allowed.example.com".to_owned()],
@@ -2484,6 +2638,29 @@ mod tests {
         let mut stream = TcpStream::connect(proxy.address()).await.expect("connect");
         stream
             .write_all(b"CONNECT blocked.example.com:443 HTTP/1.1\r\nHost: blocked.example.com:443\r\n\r\n")
+            .await
+            .expect("write");
+        let mut response = Vec::new();
+        stream.read_to_end(&mut response).await.expect("read");
+        let text = String::from_utf8_lossy(&response);
+        assert!(text.starts_with("HTTP/1.1 403 Forbidden"));
+        proxy.stop().await;
+    }
+
+    #[tokio::test]
+    async fn egress_proxy_rejects_plaintext_http_for_https_origin() {
+        let policy = ManagedBrowserOriginPolicy::new(
+            ["https://allowed.example.com".to_owned()],
+            Vec::<String>::new(),
+            Vec::<String>::new(),
+        )
+        .expect("policy");
+        let proxy = ManagedEgressProxy::start(policy).await.expect("proxy");
+        let mut stream = TcpStream::connect(proxy.address()).await.expect("connect");
+        stream
+            .write_all(
+                b"GET http://allowed.example.com:443/secret HTTP/1.1\r\nHost: allowed.example.com:443\r\n\r\n",
+            )
             .await
             .expect("write");
         let mut response = Vec::new();

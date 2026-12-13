@@ -246,7 +246,7 @@ Each component lists the tokens it reads, its states and motion, and the existin
 | Item | Content |
 | --- | --- |
 | Purpose | Main scroll container for pages and panels: shows a hairline under the fixed header after scrolling, a divider above the fixed footer, and saves and restores scroll position |
-| API | `ScrollRegion::new(id).restore_key(…).header_edge(bool).footer_edge(bool).child(…)` |
+| API | `ScrollRegion::new(id).restore_key(…).header_edge(bool).footer_edge(bool).scrollbar(bool).child(…)` |
 | Tokens | `border.hairline`, `border.subtle` |
 
 #### FeatureRow and HorizontalScroller
@@ -356,9 +356,10 @@ Replaces: the text segmented control and accent color text buttons in `settings/
 | Item | Content |
 | --- | --- |
 | Purpose | All interactive list rows: inside nav items, file tree, search results, recent projects, table rows, menu-style lists |
-| API | `Row::new(id).leading(…).child(…).trailing(…).trailing_actions(…).depth(usize).selected(bool).disabled(bool).on_click(…)` |
+| API | `Row::new(id).leading(…).child(…).trailing(…).trailing_actions(…).reserve_trailing_actions().depth(usize).selected(bool).disabled(bool).instant_selection().on_click(…)` |
 | Tokens | `size_metrics(size).list_row_height`; `state.hover/pressed/selected` through `state_layer()`; `accent.text`; inset focus ring; `radius.sm` |
-| Rules | Selected list rows show an indicator and `FontWeight::MEDIUM`. `.multiline()` lets the row grow with its content. Reveal trailing actions on hover or focus and keep them visible on selection. |
+| Rules | Selected list rows show an indicator and `FontWeight::MEDIUM`. `.multiline()` lets the row grow with its content. Trailing actions overlay the trailing edge on hover, focus or selection, so they add no resting width and cover the trailing metadata underneath. `.reserve_trailing_actions()` keeps a flowing placeholder instead, for rows whose trailing columns must not move, such as project list tables. |
+| Motion | Persistent click-selected lists use the default `motion.normal` selection mix. Keyboard-highlight lists call `.instant_selection()` so the background, text color and indicator change in the same frame, as [Interaction Guidelines · Interaction States](UX_GUIDELINES.md#interaction-states) requires. |
 | Replaces | `design.rs:262` `list_row`, `design.rs:284` `focusable_row`, `settings.rs:233` `table_row`, `workspace/file_tree.rs:819` `file_row`, `workspace/search.rs:345` `result_row`, the two hand-written hover usages in `shell/root.rs` (`:235-236`, `:330-331`), `agent/panel.rs:544-545`, `home/home.rs:834-835`, and all `.blend(state.*)` overlays |
 
 #### NavItem and AppSidebar

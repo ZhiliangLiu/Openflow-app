@@ -93,7 +93,7 @@ Waves: 1 contracts and scaffolding, 2 in-module fixes, 3 app assembly, 4 verific
 | APP-2 | app | 2 | APP-1, CV-1, CV-6 | `crates/app/src/{runtime,canvas_slot,project,save}.rs`, `crates/app/tests/runtime_bridge.rs` |
 | APP-3 | app | 2 | APP-1 | `crates/app/src/{startup,directories}.rs`, `crates/app/tests/{startup,directories}.rs` |
 | APP-4 | app | 3 | APP-2 | `crates/app/src/{watcher,project_checks}.rs`, `crates/app/tests/project_scope.rs` |
-| APP-5 | app | 3 | APP-2 | `crates/app/src/{project_library,operations}.rs`, `crates/app/tests/project_lifecycle.rs` |
+| APP-5 | app | 3 | APP-2 | `crates/app/src/{project_library,project_checks,operations}.rs`, `crates/app/tests/project_lifecycle.rs` |
 | APP-6 | app | 3 | APP-2, CN-5 | `crates/app/src/platform_entry.rs`, `crates/app/src/adapters/{dialogs,file_manager,url_opener,project_export,project_clone,chat_image}.rs`, `crates/app/tests/route_entrypoints.rs` |
 | APP-7 | app | 3 | APP-2, CN-2, CN-3 | `crates/app/src/adapters/{connector_settings,connector_approvals}.rs`, `crates/app/tests/connectors_integration.rs` |
 | APP-8 | app | 3 | APP-7, CN-5, CN-6, CN-7 | `crates/app/src/adapters/{connector_tools,remote_team,browser_view,plugin_http}.rs`, `crates/app/tests/connectors_tools.rs` |
@@ -1886,15 +1886,15 @@ Dependency edges between crates must follow the [migration rules](../AGENTS.md#w
 ### APP-5
 **Project library operations and leaving projects**
 
-- **Purpose**: Create, relocate and remove from the recent list, and coordinate in-flight operations when leaving a project.
+- **Purpose**: Create, relocate and delete projects, optionally moving their folder to the system Trash, and coordinate in-flight operations when leaving a project.
 - **Prerequisites**: APP-2.
-- **Files**: Modify `crates/app/src/{project_library,operations}.rs`, create `crates/app/tests/project_lifecycle.rs`.
-- **Interfaces**: `create_project`, `relocate_project`, `forget_project`, `close_project_discarding_unsaved`, `take_pending_agent_message`; error codes `app.project_not_empty`, `app.project_is_open`, `app.operation_in_progress`.
-- **Steps**: Implement per [project library operations](../../architecture/modules/app.md#project-library-operations); the in-flight operation registry supports cancellation; closing waits up to 10 seconds, and non-cancellable writes continue to be awaited.
-- **Caveats and pitfalls**: A new empty canvas is created exclusively and leaves no file on failure; `forget` does not delete files; after discarding, new operations must still be refused until closed.
-- **Tests**: `create_empty_non_empty_and_with_message`, `relocate_replaces_recent_entry`, `forget_keeps_files_and_rejects_open_project`, `leave_waits_and_cancels_in_flight_operations`, `discard_then_close`.
-- **Completion criteria**: `cargo test -p app --locked --test project_lifecycle` passes, plus the common completion criteria.
-- **Logging**: Creating, relocating, removing and closing log `info` (project scope ID), without paths.
+- **Files**: Modify `crates/app/src/{project_library,project_checks,operations}.rs`, create `crates/app/tests/project_lifecycle.rs`; the Trash seam tests live in the `#[cfg(test)]` module of `crates/app/src/project_library.rs`.
+- **Interfaces**: `create_project`, `relocate_project`, `forget_project`, `delete_project`, `close_project_discarding_unsaved`, `take_pending_agent_message`; error codes `app.project_not_empty`, `app.project_is_open`, `app.project_not_registered`, `app.project_not_openflow`, `app.project_trash_failed`, `app.project_is_home_directory`, `app.operation_in_progress`.
+- **Steps**: Implement per [project library operations](../../architecture/modules/app.md#project-library-operations); the in-flight operation registry supports cancellation; closing waits up to 10 seconds, and non-cancellable writes continue to be awaited. Deletion without the Trash option only unregisters and keeps the files; with it, validate registration, symlinks, the open project, the home directory, the edit lease and the manifest, move the folder to the system Trash, and remove the registration only after the move succeeds. Tests observe the move through an injected seam instead of the real Trash.
+- **Caveats and pitfalls**: A new empty canvas is created exclusively and leaves no file on failure; deletion without the Trash option does not delete files; a failed move keeps the registration; a missing folder only loses its registration; after discarding, new operations must still be refused until closed.
+- **Tests**: `create_empty_non_empty_and_with_message`, `relocate_replaces_recent_entry`, `forget_keeps_files_and_rejects_open_project`, `delete_project_without_trash_keeps_files_and_removes_registration`, `delete_project_with_trash_moves_the_folder_and_removes_registration`, `trash_failure_keeps_the_project_registered`, `delete_project_refuses_the_open_project_before_trashing`, `delete_project_refuses_a_symlink`, `delete_project_refuses_a_folder_without_a_manifest`, `delete_project_removes_a_registration_whose_folder_is_gone`, `leave_waits_and_cancels_in_flight_operations`, `discard_then_close`.
+- **Completion criteria**: `cargo test -p app --locked --test project_lifecycle` and `cargo test -p app --locked --lib` pass, plus the common completion criteria.
+- **Logging**: Creating, relocating, deleting, moving a folder to the Trash and closing log `info` (project scope ID), without paths.
 - **i18n**: Copy for new stable codes is defined by `ui`.
 - **master source**: `apps/web/src/pages/home/index.vue`, `apps/web/src/stores/workspace.ts`, `apps/web/src/pages/workspace/index.vue`.
 - **Closed issue**: [app-project-lifecycle-coverage](../../../archive/issues/app-project-lifecycle-coverage.md).

@@ -166,7 +166,11 @@ impl TemplateAdapter {
         document: &[u8],
         secret: Secret<String>,
     ) -> Result<Arc<dyn MediaProviderPlugin>, ProviderError> {
-        let identity = format!("template-{:x}", Sha256::digest(document));
+        let digest: String = Sha256::digest(document)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        let identity = format!("template-{digest}");
         let value: Value = serde_json::from_slice(document).map_err(|error| {
             ProviderError::invalid_config(format!("template is not valid JSON: {error}"))
         })?;

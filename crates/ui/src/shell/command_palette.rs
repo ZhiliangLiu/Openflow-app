@@ -115,7 +115,7 @@ impl PaletteCommand {
         }
     }
 
-    fn available_in(&self, focus: Option<&FocusHandle>, window: &Window) -> bool {
+    fn available_in(&self, focus: Option<&FocusHandle>, window: &Window, cx: &App) -> bool {
         let action: &dyn Action = match self {
             Self::ToggleLeftPanel => &ToggleLeftPanel,
             Self::ToggleRightPanel => &ToggleRightPanel,
@@ -125,7 +125,7 @@ impl PaletteCommand {
             _ => return true,
         };
         focus.is_some_and(|focus| {
-            window.is_action_available_in(action, focus)
+            window.is_action_available_in(action, focus, cx)
                 && (!matches!(self, Self::ToggleLeftPanel)
                     || window
                         .highest_precedence_binding_for_action_in(action, focus)
@@ -486,7 +486,8 @@ impl CommandPalette {
                 | AppStateEvent::PluginsChanged
                 | AppStateEvent::PluginSettingsChanged { .. }
                 | AppStateEvent::PluginNodeStatusChanged { .. }
-                | AppStateEvent::UpdateChanged => {}
+                | AppStateEvent::UpdateChanged
+                | AppStateEvent::SessionOpenRequested => {}
             },
         );
         let entries = build_entries(app_state.read(cx));
@@ -651,7 +652,7 @@ impl CommandPalette {
         else {
             return;
         };
-        if !command.available_in(self.previous_focus.as_ref(), window)
+        if !command.available_in(self.previous_focus.as_ref(), window, cx)
             || self
                 .entries
                 .iter()
@@ -1185,7 +1186,7 @@ impl Render for CommandPalette {
                 indices.retain(|index| {
                     entries[*index]
                         .command
-                        .available_in(self.previous_focus.as_ref(), window)
+                        .available_in(self.previous_focus.as_ref(), window, cx)
                 });
                 !indices.is_empty()
             });

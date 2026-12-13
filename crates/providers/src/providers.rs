@@ -31,6 +31,7 @@ pub const LOG_EVENTS: logging::LogEvents = logging::LogEvents::new(&[
     "providers.model_list_finished",
     "providers.model_list_request_started",
     "providers.read_only_request_retry",
+    "providers.request_failed",
     "providers.retrying_text_request_after_stale_file_references",
     "providers.stale_file_references_removed",
     "providers.template_contains_unknown_top_level_fields",

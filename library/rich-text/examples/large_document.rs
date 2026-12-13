@@ -232,9 +232,12 @@ fn main() {
             schedule_frames(window, view.clone());
             view
         });
-        if let Err(error) = opened {
-            tracing::error!(error = %error, "failed to open large document window");
-            cx.quit();
-        }
+        cx.spawn(async move |cx| {
+            if let Err(error) = opened.await {
+                tracing::error!(error = %error, "failed to open large document window");
+                cx.update(|cx| cx.quit());
+            }
+        })
+        .detach();
     });
 }

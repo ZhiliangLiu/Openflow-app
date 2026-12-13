@@ -45,6 +45,7 @@ pub const LOG_EVENTS: logging::LogEvents = logging::LogEvents::new(&[
     "agent.command_cleanup_failed",
     "agent.command_wait_failed",
     "agent.compaction_failed",
+    "agent.context_compaction_started",
     "agent.finish_reason_unknown",
     "agent.foreign_agent_session_file_ignored",
     "agent.foreign_agent_session_refused",

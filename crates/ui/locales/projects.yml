@@ -17,9 +17,9 @@ projects.action.reveal:
 projects.action.relocate:
   en: 'Relocate…'
   zh-CN: '重新定位…'
-projects.action.remove:
-  en: 'Remove from recent…'
-  zh-CN: '从最近列表移除…'
+projects.action.delete:
+  en: 'Delete project…'
+  zh-CN: '删除项目…'
 projects.search.placeholder:
   en: 'Search projects'
   zh-CN: '搜索项目'
@@ -170,18 +170,33 @@ projects.filter.clear:
 projects.status.unavailable:
   en: 'Details unavailable'
   zh-CN: '暂时无法获取详情'
-projects.remove.title:
-  en: 'Remove “%{name}” from recent projects?'
-  zh-CN: '从最近项目中移除“%{name}”？'
-projects.remove.body:
-  en: 'The project folder and its files will stay on disk.'
-  zh-CN: '项目文件夹及其文件会保留在磁盘上。'
-projects.remove.confirm:
-  en: 'Remove from recent'
-  zh-CN: '从最近列表移除'
-projects.remove.current_reason:
-  en: 'Close this project to remove it from recent projects.'
-  zh-CN: '关闭此项目后即可从最近项目中移除。'
+projects.delete.title:
+  en: 'Delete “%{name}”?'
+  zh-CN: '删除“%{name}”？'
+projects.delete.body:
+  en: 'Openflow will remove this project from its list. Its folder can stay on disk or move to the system Trash (Recycle Bin on Windows).'
+  zh-CN: 'Openflow 会将此项目从列表中移除。项目文件夹可以保留在磁盘上，也可以移到系统回收站。'
+projects.delete.keep_hint:
+  en: 'Unchecked: only the list entry is removed. The folder and all files stay on disk.'
+  zh-CN: '不勾选：仅移除列表记录，项目文件夹及其所有文件会保留在磁盘上。'
+projects.delete.trash_hint:
+  en: 'Checked: the folder moves to the system Trash (Recycle Bin on Windows) and can be restored from there.'
+  zh-CN: '勾选：项目文件夹将移到系统回收站，之后可从回收站恢复。'
+projects.delete.move_to_trash:
+  en: 'Also move the project folder to the Trash'
+  zh-CN: '同时将项目文件夹移到回收站'
+projects.delete.move_to_trash_windows:
+  en: 'Also move the project folder to the Recycle Bin'
+  zh-CN: '同时将项目文件夹移到回收站'
+projects.delete.folder:
+  en: 'Folder: %{path}'
+  zh-CN: '文件夹：%{path}'
+projects.delete.confirm:
+  en: 'Delete project'
+  zh-CN: '删除项目'
+projects.delete.current_reason:
+  en: 'Close this project to delete it.'
+  zh-CN: '关闭此项目后即可删除。'
 projects.action.reveal_windows:
   en: 'Show in File Explorer'
   zh-CN: '在文件资源管理器中显示'

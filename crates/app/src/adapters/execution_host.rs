@@ -1410,6 +1410,32 @@ mod tests {
             json!("unchanged")
         );
 
+        let template = b"---\nname: Neon rain lighting\nkind: fragment\n---\nNeon {light}.\n";
+        let created = handle
+            .apply_agent_file_batch(
+                epoch.clone(),
+                AgentTurnKey::new(RunId::new(), "nested-create"),
+                vec![WorkspaceFileEdit::Create {
+                    path: ".agents/templates/lighting/neon-rain.md".to_owned(),
+                    bytes: template.to_vec(),
+                }],
+                CancellationToken::new(),
+            )
+            .await
+            .expect("nested create");
+        assert!(!created.failed);
+        assert_eq!(
+            std::fs::read(directory.join(".agents/templates/lighting/neon-rain.md"))
+                .expect("nested template"),
+            template.as_slice()
+        );
+        let templates = handle.list_templates().await.expect("templates");
+        assert!(
+            templates
+                .iter()
+                .any(|template| template.id() == "lighting/neon-rain")
+        );
+
         let stale = handle
             .apply_agent_file_batch(
                 epoch.clone(),

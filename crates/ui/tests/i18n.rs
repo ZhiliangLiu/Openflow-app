@@ -26,7 +26,7 @@ fn locale_files_have_matching_keys() {
                 zh += 1;
             }
             assert!(
-                !line.contains("..."),
+                !line.replace("@{...}", "").contains("..."),
                 "three-dot ellipsis in {:?}",
                 entry.path()
             );

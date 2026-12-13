@@ -693,7 +693,7 @@ impl PrevizHomeView {
 | `crates/ui/src/home/projects.rs` | Modify | `ProjectsView` (A2 grid, A3 list, A5 welcome, A6 empty state, paging and row menus) |
 | `crates/ui/src/home/new_project.rs` | Modify | `open_new_project_dialog` (A4 form + A8 non-empty warning with prompt and switching) |
 | `crates/ui/locales/projects.yml` | Modify | A2–A6, A8 and project action menus, directory check error entries |
-| `crates/ui/tests/projects.rs` | Create | Grid/list toggle persistence, search/sort/paging, relocate missing directories, rename, export unopened projects, rejecting removal of the current project, A4/A8 four directory states, A5 language switching |
+| `crates/ui/tests/projects.rs` | Create | Grid/list toggle persistence, search/sort/paging, relocate missing directories, rename, export unopened projects, rejecting deletion of the current project, A4/A8 four directory states, A5 language switching |
 
 - **Interface**
 
@@ -724,7 +724,7 @@ pub fn open_new_project_dialog(
      - Export archive…: generate a sanitized file name through `project_export_file_name` → `select_save_file` → call `export_project` for the current project and `export_registered_project` for unopened projects;
      - Show in Finder: call `FileManager::reveal`;
      - Relocate…: choose a directory and call `relocate_project` (this is the project card's primary action when the directory is missing);
-     - Remove from recent: no confirmation, no file deletion, calling `forget_project`; disabled with `error.app.project_is_open` for the currently open project.
+     - Delete project…: a destructive dialog showing the folder path and an unchecked-by-default "Also move the project folder to the Trash" checkbox (`Recycle Bin` on Windows), with both outcome hints; confirming calls `delete_project` with the checkbox value; disabled with `error.app.project_is_open` for the currently open project.
   3. `open_new_project_dialog` (A4/A8): project folder (readonly `Input` + "Choose folder…"), hint copy and a multiline initial prompt. After choosing a directory, asynchronously call `check_project_directory` (with a request sequence number to prevent stale results from overwriting):
      - Does not exist or is not writable: inline error under the field, primary button disabled;
      - Empty folder: primary button "Create project" (`primary`);
@@ -734,8 +734,8 @@ pub fn open_new_project_dialog(
 - **Cautions and pitfalls**
   - Cache `project_overview` by directory and `last_opened_ms`, and scan only the 12 items visible on the current page, never scanning hundreds of historical projects concurrently on the first frame.
   - A4/A8 dialogs open with `window.open_dialog` with a focus trap, and closing with Escape returns focus to the trigger button.
-- **Logging**　Log `logging::debug!(action = "projects.rename" | "projects.export" | "projects.relocate" | "projects.forget" | "projects.create")`, without directory paths or project names.
-- **i18n**　Fill in `crates/ui/locales/projects.yml`:
+- **Logging**　Log `logging::debug!(action = "projects.rename" | "projects.export" | "projects.relocate" | "projects.delete" | "projects.create")`, without directory paths or project names.
+- **i18n**　Fill in `crates/ui/locales/projects.yml`. The delete dialog uses `projects.delete.title`, `projects.delete.body`, `projects.delete.keep_hint`, `projects.delete.trash_hint`, `projects.delete.move_to_trash` and `projects.delete.move_to_trash_windows`, `projects.delete.folder`, `projects.delete.confirm` and `projects.delete.current_reason` from the same file:
 
 | Key | en | zh-CN | Reused legacy key |
 |---|---|---|---|
@@ -745,7 +745,7 @@ pub fn open_new_project_dialog(
 | `projects.action.export` | Export archive… | 导出项目包… | 打包导出 ZIP |
 | `projects.action.reveal` | Show in Finder | 在访达中显示 | 以资源管理器打开 |
 | `projects.action.relocate` | Relocate… | 重新定位… | 重新选择 |
-| `projects.action.remove` | Remove from recent | 从最近列表移除 | 移除项目 |
+| `projects.action.delete` | Delete project… | 删除项目… | 移除项目 |
 | `projects.search.placeholder` | Search projects | 搜索项目 | — |
 | `projects.filter.all` | All | 全部 | 全部 |
 | `projects.filter.current` | Open project | 当前项目 | — |
@@ -761,7 +761,7 @@ pub fn open_new_project_dialog(
 | `projects.welcome.title` | Welcome to Openflow | 欢迎使用 Openflow | — |
 | `projects.empty.title` | No projects yet | 暂无项目 | — |
 
-- **Tests**　`crates/ui/tests/projects.rs`: cover the grid/list toggle and `ui.projects.view` persistence, search/sort/12-item paging, opening a missing directory triggering relocation, rename calling `rename_project` (blank validation), exporting a non-current project calling `export_registered_project`, removal of the current project being disabled, button copy and submission behavior for the four A4/A8 directory states, and A5 language switching refreshing immediately.
+- **Tests**　`crates/ui/tests/projects.rs`: cover the grid/list toggle and `ui.projects.view` persistence, search/sort/12-item paging, opening a missing directory triggering relocation, rename calling `rename_project` (blank validation), exporting a non-current project calling `export_registered_project`, deletion of the current project being disabled, canceling the delete dialog making no app call, the delete dialog starting with the Trash option unchecked, button copy and submission behavior for the four A4/A8 directory states, and A5 language switching refreshing immediately.
 - **Completion conditions**　`cargo test -p ui --test projects --locked` is fully green; check visuals against all 12 light and dark prototype frames A2/A3/A4/A5/A6/A8.
 
 ---
