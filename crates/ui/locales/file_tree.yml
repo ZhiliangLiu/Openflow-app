@@ -52,19 +52,19 @@ file_tree.skill.workflow:
   zh-CN: "视频制作工作流"
 file_tree.skill.workflow.description:
   en: "Turn an idea, novel, script, or assignment into a video, from the brief to delivery."
-  zh-CN: "把想法、小说、剧本或任务转化为视频，从需求简报一直到交付。"
+  zh-CN: "把想法、小说、剧本或任务转化为视频，覆盖从需求简报到交付的全过程。"
 file_tree.skill.asset_design:
   en: "Asset design"
   zh-CN: "资产设计"
 file_tree.skill.asset_design.description:
   en: "Extract, define, and maintain reusable project entities (character, location, prop, style, voice) and their variants in Openflow V2."
-  zh-CN: "提取、定义并维护可复用的项目实体（人物、地点、道具、风格、声音）及其 Openflow V2 变体。"
+  zh-CN: "在 Openflow V2 中提取、定义并维护可复用的项目实体（人物、地点、道具、风格、声音）及其变体。"
 file_tree.skill.storyboard_shot:
   en: "Storyboard and shot design"
   zh-CN: "分镜与镜头设计"
 file_tree.skill.storyboard_shot.description:
   en: "Break scripts into shot tables, define framing, camera movement, and continuity, and materialize shot generation nodes."
-  zh-CN: "把剧本拆成镜头表，定义构图、运镜与连续性，并落地生成镜头节点。"
+  zh-CN: "把剧本拆成镜头表，定义构图、运镜与连续性，并落地为镜头生成节点。"
 file_tree.skill.video_prompting:
   en: "Video prompt syntax"
   zh-CN: "视频提示词规范"

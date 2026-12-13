@@ -18,7 +18,8 @@ use rust_i18n::t;
 use theme::{AppTheme, TypographyRole};
 
 use crate::builtin_names::{
-    builtin_skill_name, builtin_template_description, builtin_template_name,
+    builtin_skill_description, builtin_skill_name, builtin_template_description,
+    builtin_template_name,
 };
 use crate::design::dialog::AppDialogWindowExt;
 use crate::design::icons::{Concept, concept};
@@ -1286,18 +1287,29 @@ impl Render for LeftSidebarPanel {
                         continue;
                     }
                     let name = skill.name.clone();
-                    let label: SharedString = if skill.location.starts_with("builtin://") {
+                    let builtin = skill.location.starts_with("builtin://");
+                    let label: SharedString = if builtin {
                         builtin_skill_name(&name, &skill.display_name).into()
                     } else {
                         skill.display_name.clone().into()
+                    };
+                    let description: SharedString = if builtin {
+                        builtin_skill_description(&name, &skill.description).into()
+                    } else {
+                        skill.description.clone().into()
+                    };
+                    let tooltip = if description.is_empty() {
+                        label.clone()
+                    } else {
+                        description
                     };
                     list = list.child(
                         action_button(format!("skill-{name}"), true, cx)
                             .ghost()
                             .with_size(control_size(cx))
                             .w_full()
-                            .label(label.clone())
-                            .tooltip(label)
+                            .label(label)
+                            .tooltip(tooltip)
                             .on_click(cx.listener(move |_, _, _, cx| {
                                 cx.emit(FileTreeEvent::InsertSkill(name.clone()));
                             })),

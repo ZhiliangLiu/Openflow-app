@@ -205,9 +205,9 @@ impl MentionCandidate {
                 let builtin = *scope == app::TemplateScope::Builtin;
                 Some(Self {
                     label: if builtin {
-                        builtin_template_name(id, item.label())
+                        builtin_template_name(id, &detail)
                     } else {
-                        item.label().to_owned()
+                        detail.clone()
                     },
                     address: format!("template:{id}"),
                     insert_text: format!("@template:{id}"),
