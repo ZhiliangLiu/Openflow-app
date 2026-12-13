@@ -17,7 +17,7 @@ use rich_text::{EditorEvent, RichTextEditor};
 use rust_i18n::t;
 use theme::{AppTheme, Elevation, FocusRingPlacement, TypographyRole};
 
-use app::{escape_xml_attribute, escape_xml_text};
+use app::{CancellationToken, escape_xml_attribute, escape_xml_text};
 
 use crate::canvas::nodes::semantic::{
     SemanticCardStatus, SemanticInspectorTarget, media_asset_type,
@@ -232,6 +232,7 @@ pub struct SemanticInspector {
     pending_card: Option<SemanticInspectorTarget>,
     media_cache: BTreeMap<String, app::MediaFileInfo>,
     card_load: u64,
+    card_cancel: Option<CancellationToken>,
     selected_variant: Option<String>,
     selected_media: BTreeSet<String>,
     name_input: Entity<InputState>,
@@ -485,6 +486,7 @@ impl SemanticInspector {
             pending_card: None,
             media_cache: BTreeMap::new(),
             card_load: 0,
+            card_cancel: None,
             selected_variant: None,
             selected_media: BTreeSet::new(),
             name_input,
@@ -612,6 +614,7 @@ impl SemanticInspector {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.cancel_card_load();
         self.pending_card = None;
         self.pending_selection = None;
         self.selected = None;
@@ -666,6 +669,7 @@ impl SemanticInspector {
                 if let Some(path) = workspace_path {
                     self.load_media_details(path, cached, window, cx);
                 }
+                self.snapshot_version = self.app_state.read(cx).semantic_snapshot_version();
             }
             SemanticInspectorTarget::Scene { title, src } => {
                 self.canvas_card = Some(CanvasCardSelection::Scene(SceneCardSelection {
@@ -673,12 +677,31 @@ impl SemanticInspector {
                     src,
                 }));
                 self.card_load = self.card_load.wrapping_add(1);
+                self.snapshot_version = self.app_state.read(cx).semantic_snapshot_version();
             }
             SemanticInspectorTarget::Address(address) => {
                 self.select_now(address, window, cx);
                 return;
             }
         }
+        cx.notify();
+    }
+
+    fn refresh_media_card(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(CanvasCardSelection::Media(card)) = &mut self.canvas_card else {
+            return;
+        };
+        let app_state = self.app_state.clone();
+        card.generation = card
+            .workspace_path
+            .as_ref()
+            .and_then(|path| generation_source_for_media(app_state.read(cx), path));
+        let Some(path) = card.workspace_path.clone() else {
+            cx.notify();
+            return;
+        };
+        let cached = card.details.clone();
+        self.load_media_details(path, cached, window, cx);
         cx.notify();
     }
 
@@ -689,17 +712,19 @@ impl SemanticInspector {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(cancel) = self.card_cancel.take() {
+            cancel.cancel();
+        }
+        let cancel = CancellationToken::new();
+        self.card_cancel = Some(cancel.clone());
         self.card_load = self.card_load.wrapping_add(1);
         let token = self.card_load;
         let handle = self.app_state.read(cx).handle().clone();
+        let known_revision = cached.and_then(|details| details.revision().cloned());
         cx.spawn_in(window, async move |this, cx| {
-            if let Some(cached) = cached.as_ref()
-                && let Ok(Some(current)) = handle.project_file_revision(&path).await
-                && cached.revision() == Some(&current)
-            {
-                return;
-            }
-            let result = handle.inspect_media_file(&path).await;
+            let result = handle
+                .inspect_media_file(&path, known_revision, cancel)
+                .await;
             let Some(this) = this.upgrade() else {
                 return;
             };
@@ -714,7 +739,7 @@ impl SemanticInspector {
                     return;
                 }
                 match result {
-                    Ok(info) => {
+                    Ok(Some(info)) => {
                         inspector
                             .media_cache
                             .insert(card.path.clone(), info.clone());
@@ -722,6 +747,7 @@ impl SemanticInspector {
                         card.loading = false;
                         card.error = None;
                     }
+                    Ok(None) => {}
                     Err(error) => {
                         card.loading = false;
                         card.error = Some(crate::i18n::localize_error(&error).message.into());
@@ -734,6 +760,12 @@ impl SemanticInspector {
             }
         })
         .detach();
+    }
+
+    fn cancel_card_load(&mut self) {
+        if let Some(cancel) = self.card_cancel.take() {
+            cancel.cancel();
+        }
     }
 
     fn media_file_changed(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -784,6 +816,7 @@ impl SemanticInspector {
     }
 
     fn select_now(&mut self, address: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.cancel_card_load();
         self.canvas_card = None;
         self.pending_card = None;
         let variant = self
@@ -822,6 +855,7 @@ impl SemanticInspector {
     }
 
     pub fn clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.cancel_card_load();
         self.selected = None;
         self.canvas_card = None;
         self.pending_card = None;
@@ -1578,13 +1612,8 @@ impl SemanticInspector {
     fn sync_from_snapshot(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let snapshot = self.app_state.read(cx).semantic_snapshot().cloned();
         self.snapshot_version = snapshot.as_ref().map(|snapshot| snapshot.version());
-        if let Some(CanvasCardSelection::Media(card)) = &mut self.canvas_card {
-            let app_state = self.app_state.clone();
-            card.generation = card
-                .workspace_path
-                .as_ref()
-                .and_then(|path| generation_source_for_media(app_state.read(cx), path));
-            cx.notify();
+        if matches!(&self.canvas_card, Some(CanvasCardSelection::Media(_))) {
+            self.refresh_media_card(window, cx);
             return;
         }
         let Some(address) = self.selected.clone() else {
@@ -6310,10 +6339,15 @@ fn card_info_label(text: impl Into<SharedString>, size: Size, cx: &App) -> AnyEl
 }
 
 fn card_info_value(text: impl Into<SharedString>, size: Size, cx: &App) -> AnyElement {
-    typography(div().min_w_0(), TypographyRole::Metadata, size, cx)
-        .text_color(cx.global::<AppTheme>().colors.text.primary)
-        .child(text.into())
-        .into_any_element()
+    typography(
+        div().min_w_0().truncate(),
+        TypographyRole::Metadata,
+        size,
+        cx,
+    )
+    .text_color(cx.global::<AppTheme>().colors.text.primary)
+    .child(text.into())
+    .into_any_element()
 }
 
 fn card_copyable_value(path: SharedString, id: ElementId, size: Size, cx: &App) -> AnyElement {
@@ -6416,13 +6450,23 @@ impl SemanticInspector {
             || MediaSource::Placeholder(MediaState::Missing),
             MediaSource::ProjectFile,
         );
+        let preview_focus_ring =
+            theme.focus_ring(FocusRingPlacement::Outset, theme.colors.surface.panel);
         let preview = div()
             .id("semantic-inspector-card-preview")
             .w_full()
             .when(card.workspace_path.is_some(), |preview| {
                 preview
                     .role(Role::Button)
+                    .tab_index(0)
                     .aria_label(t!("assets.action.preview").into_owned())
+                    .focus_visible(move |style| style.shadow(preview_focus_ring))
+                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                        if event.keystroke.key == "enter" || event.keystroke.key == "space" {
+                            this.preview_selected_media(cx);
+                            cx.stop_propagation();
+                        }
+                    }))
                     .on_click(cx.listener(|this, _, _, cx| this.preview_selected_media(cx)))
             })
             .child(
@@ -7495,6 +7539,71 @@ mod tests {
             }
             assert!(inspector.has_selection());
             assert_eq!(inspector.selected_address(), None);
+        });
+        project
+            .runtime
+            .block_on(project.harness.shutdown())
+            .expect("test shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn media_cards_reload_when_the_file_changes_on_disk(cx: &mut gpui_kit::TestAppContext) {
+        let project = start_inspector_project(cx);
+        let original = crate::bench_fixtures::generated_png(7, 320, 200);
+        write_media_fixture(&project, "media/imports/photo.png", original.as_ref());
+        let (inspector, window) = cx.add_window_view(|window, cx| {
+            SemanticInspector::new(project.state.clone(), window, cx)
+        });
+        window.update(|window, cx| {
+            inspector.update(cx, |inspector, cx| {
+                inspector.select_target(
+                    SemanticInspectorTarget::Media {
+                        node: "media-card".to_owned(),
+                        title: "photo.png".to_owned(),
+                        path: "media/imports/photo.png".to_owned(),
+                    },
+                    window,
+                    cx,
+                );
+            });
+        });
+        wait_for_inspector(window, &project.runtime, &inspector, |inspector| {
+            !media_card(inspector).loading
+        });
+        window.update(|_, cx| {
+            let card = media_card(inspector.read(cx));
+            assert_eq!(
+                card.details
+                    .as_ref()
+                    .and_then(app::MediaFileInfo::size_bytes),
+                Some(original.len() as u64)
+            );
+        });
+        let changed = crate::bench_fixtures::generated_png(11, 640, 400);
+        write_media_fixture(&project, "media/imports/photo.png", changed.as_ref());
+        let handle = project.harness.handle();
+        let extra = app::WorkspacePath::parse("entities/extra.xml").expect("extra path");
+        project
+            .runtime
+            .block_on(handle.write_project_file(
+                &extra,
+                "<entity id=\"extra\" kind=\"character\" name=\"Extra\">\n  <variant id=\"default\" name=\"Default\">\n    <desc>extra</desc>\n  </variant>\n</entity>",
+                None,
+            ))
+            .expect("extra written");
+        project
+            .runtime
+            .block_on(handle.refresh_semantic_snapshot())
+            .expect("snapshot refreshed");
+        cx.update(|cx| {
+            project.state.update(cx, |state, cx| state.resync(cx));
+        });
+        wait_for_inspector(window, &project.runtime, &inspector, |inspector| {
+            media_card(inspector)
+                .details
+                .as_ref()
+                .and_then(app::MediaFileInfo::size_bytes)
+                == Some(changed.len() as u64)
         });
         project
             .runtime
