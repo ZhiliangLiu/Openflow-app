@@ -279,7 +279,7 @@ impl AppHandle {
         };
         let mut revision = expected;
         for attempt in 0..SETTINGS_WRITE_ATTEMPTS {
-            let Some((path, value, pending_credential, message)) =
+            let Some((path, value, pending_credential)) =
                 prepare_media_provider_write(&store, &change)?
             else {
                 publish_settings(self);
@@ -305,7 +305,15 @@ impl AppHandle {
                     if let Some(key) = credential_to_delete {
                         self.apply_credential_deletes(std::iter::once(&key));
                     }
-                    logging::info!(operation = %message, "media provider settings applied");
+                    match &change {
+                        MediaProviderChange::Configure { provider, .. } => {
+                            logging::info!(provider = %provider, "app.provider_settings_updated");
+                        }
+                        MediaProviderChange::Clear { provider } => {
+                            logging::info!(provider = %provider, "app.provider_settings_cleared");
+                        }
+                        _ => {}
+                    }
                     publish_settings(self);
                     return media_provider_settings_from(self, &store).await;
                 }
@@ -751,15 +759,7 @@ fn media_provider_map(settings: &Map<String, Value>) -> BTreeMap<String, Map<Str
 fn prepare_media_provider_write<'a>(
     store: &workspace::SettingsStore,
     change: &'a MediaProviderChange,
-) -> Result<
-    Option<(
-        Vec<&'a str>,
-        Value,
-        Option<PendingCredentialOp>,
-        &'static str,
-    )>,
-    AppError,
-> {
+) -> Result<Option<(Vec<&'a str>, Value, Option<PendingCredentialOp>)>, AppError> {
     let write = match change {
         MediaProviderChange::Configure {
             provider,
@@ -824,7 +824,6 @@ fn prepare_media_provider_write<'a>(
                 vec!["settings", "mediaProviderConfigs", provider.as_str()],
                 Value::Object(existing),
                 pending_credential,
-                "app.provider_settings_updated",
             )
         }
         MediaProviderChange::Clear { provider } => {
@@ -842,7 +841,6 @@ fn prepare_media_provider_write<'a>(
                 vec!["settings", "mediaProviderConfigs"],
                 Value::Object(object),
                 pending_credential,
-                "app.provider_settings_cleared",
             )
         }
         MediaProviderChange::SetCostReminder { provider, reminder } => (
@@ -852,7 +850,6 @@ fn prepare_media_provider_write<'a>(
                 "reminderAmount": reminder.amount,
             }),
             None,
-            "provider cost reminder updated",
         ),
         MediaProviderChange::RemoveLegacy { .. } => return Ok(None),
     };
