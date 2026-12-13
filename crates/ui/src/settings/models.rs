@@ -629,6 +629,9 @@ impl ProviderEditor {
             cx.notify();
             return;
         };
+        if !self.validate_key(cx) {
+            return;
+        }
         for model in models {
             if config.models.iter().all(|existing| existing.id != model.id) {
                 config.models.push(
@@ -640,7 +643,7 @@ impl ProviderEditor {
         self.apply(
             app::TextProviderChange::Upsert {
                 config: config.clone(),
-                api_key: None,
+                api_key: self.api_key(cx),
             },
             Some(config),
             cx,
@@ -659,7 +662,8 @@ impl ProviderEditor {
             let result = handle.apply_text_provider_settings(revision, change).await;
             if let Some(this) = this.upgrade() {
                 this.update(cx, |editor, cx| match result {
-                    Ok(_) => {
+                    Ok(settings) => {
+                        editor.revision = settings.revision().clone();
                         if let Some(config) = persisted {
                             editor.original = Some(config);
                         }
@@ -1024,7 +1028,10 @@ impl ModelEditor {
             let result = handle.apply_text_provider_settings(revision, change).await;
             if let Some(this) = this.upgrade() {
                 this.update(cx, |editor, cx| match result {
-                    Ok(_) => cx.emit(ModelEditorEvent::Saved),
+                    Ok(settings) => {
+                        editor.revision = settings.revision().clone();
+                        cx.emit(ModelEditorEvent::Saved);
+                    }
                     Err(error) => {
                         editor.error = Some(crate::i18n::localize_error(&error).message.into());
                         ErrorCenter::report("settings.models", error, cx);
