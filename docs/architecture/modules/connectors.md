@@ -27,7 +27,7 @@ The verification baseline is `master` at `c37a11f8bb07708d879f1ca047214c5e2fe5ba
 - It does not provide an unrestricted HTTP egress. HTTP outbound traffic has exactly four kinds: the fixed official addresses of search services, read-only web pages of `WebClient::fetch`, restricted downloads of `WebClient::download`, and plugin requests of `WebClient::request` limited to hosts declared in the plugin manifest. Beyond these, `app` and other modules do not initiate HTTP through this module.
 - It does not migrate inbound MCP / A2A services, control channels or the stdio bridge.
 - It does not own or render the browser view. `connectors` only produces frames, state and input results; the view, pausing and forwarding are handled by `app` and `ui`.
-- It does not persist browser data, search bodies or remote attachments. Only settings and MCPB installation records are written to disk.
+- Agent `BrowserClient` does not persist browser data, search bodies or remote attachments; only settings and MCPB installation records are written to disk by `connectors`. Plugin `ManagedBrowserSession` launches Chromium with a per-plugin profile directory explicitly supplied and owned by `app`.
 - It does not register Agent tools. Tool names, parameters, descriptions and result projection are done by `app`.
 
 ## Allowed dependencies
@@ -305,6 +305,15 @@ Browser error stable codes are `connectors.browser_busy`, `connectors.browser_mi
 #### Browser acceptance
 
 Ordinary tests use a fake CDP to verify generations, identity, strict action fields, pagination boundaries, timeouts and cancellation, the queue and frame backpressure. The prototype uses a local Chromium and a loopback static page to verify browser discovery and exit, iframe snapshots, stale references, tabs and popups, filling and input release, real history, session isolation, screenshots and live frames. Verify input dimensions, launch and cleanup on three platforms, recording local versions, first-frame latency and buffer counts. Real-browser cases also cover: a site with a self-signed certificate is rejected, requests from a popup to a local server are recorded to confirm the residual window, and two owners' browser processes are independent of each other. CI without an installed browser still runs ordinary tests, and real-browser environment acceptance is recorded separately.
+
+#### Managed headful browser sessions for plugins
+
+`ManagedBrowserSession` provides a separate, opt-in headful Chromium runtime for `browser-plugin` WebAssembly plugins, isolated from the headless Agent `BrowserClient`:
+
+- **Dedicated per-plugin profile and staging**: `app` injects a dedicated per-plugin persistent `profile_dir` (for signed-in web sessions) and a per-session `staging_dir` (`uploads/` and `downloads/`, owner-only permissions). `ManagedBrowserSession` never shares the user's everyday browser profile or the Agent `BrowserClient` ephemeral profile.
+- **Origin-confined loopback egress proxy**: `ManagedEgressProxy` binds on `127.0.0.1` with an ephemeral port and enforces `ManagedBrowserOriginPolicy` (exact canonical HTTPS origins declared in the plugin manifest for `control_origins`, `external_origins`, and `signin_origins`; no wildcards, subdomain matches, credentials, or private/loopback IP targets unless explicitly enabled for tests). WebRTC non-proxied UDP is disabled via Chromium flags (`--force-webrtc-ip-handling-policy=disable_non_proxied_udp`, `--disable-quic`).
+- **Structured DOM, file attachment, and download attribution**: Exposes only bounded, non-script primitives (`open_tab`, `close_tab`, `query_state`, `element_present`, `fill_text`, `attach_files`, `arm_capture`, `disarm_capture`) with strict CSS selector validation and no arbitrary JavaScript evaluation or cookie export. Downloads use CDP `Browser.setDownloadBehavior(AllowAndName)` into the private staging directory; `DownloadAttributionTracker` matches downloads strictly by GUID and frame, rejects symlinks and path traversal, verifies SHA-256 and magic-byte MIME sniffing, deduplicates completed GUIDs, and marks target-switch races as ambiguous for host confirmation.
+- **Plain sign-in helper**: `launch_plain_signin_browser` opens the plugin's persistent profile in a standard Chromium window without remote debugging flags so the user can complete interactive sign-in or verification when an origin rejects DevTools-attached sessions.
 
 ### Web search and page reading
 

@@ -135,6 +135,7 @@ Once unlocked, you can customize the **Assistant system prompt** (leave empty or
 - **Time range**: **Last 15 minutes**, **Last 30 minutes**, **Last 1 hour**, **Last 24 hours**, or **Last 7 days**.
 - **Level**: **All levels**, **Error**, **Warn**, **Info**, **Debug**, or **Trace**.
 - **Search logs**: Filter rows across **Time**, **Level**, **Source**, and **Event**.
+- **Event column**: Shows the registered event name, or the source file and line (for example `crates/ui/src/state/preferences.rs:126`) for an event without a registered name, so a row still points at the code that wrote it.
 
 ### Exporting a Diagnostics Bundle
 

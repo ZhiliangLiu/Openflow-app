@@ -139,6 +139,7 @@ interface host-browser {
   }
 
   open-tab: func(url: string) -> result<tab-lease, failure>;
+  close-tab: func(tab: tab-lease) -> result<_, failure>;
   query-state: func(tab: tab-lease) -> result<page-state, failure>;
   element-present: func(tab: tab-lease, selector: string) -> result<bool, failure>;
   fill-text: func(tab: tab-lease, selector: string, value: string) -> result<_, failure>;

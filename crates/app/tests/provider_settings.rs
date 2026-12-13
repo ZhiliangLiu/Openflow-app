@@ -121,3 +121,46 @@ async fn text_provider_settings_preserve_fields_and_reject_invalid_config() {
     assert!(removed.providers().is_empty());
     app.shutdown().await.expect("shutdown");
 }
+
+#[tokio::test]
+async fn text_provider_save_retries_after_unrelated_settings_change() {
+    let temp = tempfile::tempdir().expect("temp");
+    let (mut app, handle) = common::start_app(&temp).await;
+    let settings = handle.settings().await.expect("settings");
+    let stale = settings.revision().clone();
+    handle
+        .update_settings(
+            settings.revision().clone(),
+            SettingsPatch::default().with_path(
+                vec!["settings".into(), "ui".into(), "theme".into()],
+                Value::String("dark".into()),
+            ),
+        )
+        .await
+        .expect("unrelated settings change");
+    let applied = handle
+        .apply_text_provider_settings(
+            stale,
+            TextProviderChange::Upsert {
+                config: provider("openai"),
+                api_key: Some("secret".into()),
+            },
+        )
+        .await
+        .expect("save after stale revision");
+    assert_eq!(applied.providers().len(), 1);
+    assert!(applied.providers()[0].has_api_key());
+    let value = handle.settings().await.expect("settings");
+    let settings_value = value
+        .value("settings")
+        .and_then(Value::as_object)
+        .expect("settings");
+    assert_eq!(settings_value["ui"]["theme"], "dark");
+    assert_eq!(settings_value["customProviders"][0]["id"], "openai");
+    assert_eq!(
+        settings_value["customProviders"][0]["apiKeyRef"],
+        "keyring:v1:text-provider:openai"
+    );
+    assert!(settings_value["customProviders"][0].get("apiKey").is_none());
+    app.shutdown().await.expect("shutdown");
+}

@@ -222,6 +222,8 @@ impl LogRecord {
     pub fn target(&self) -> &str {
         &self.target
     }
+    /// The registered event name, or `file:line` for a first-party event whose
+    /// message literal is not a registered event name.
     pub fn message(&self) -> &str {
         &self.message
     }
