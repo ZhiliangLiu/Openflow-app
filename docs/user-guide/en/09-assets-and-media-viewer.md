@@ -37,7 +37,7 @@ Use the toolbar across the top of the library to narrow and arrange large asset 
 - **Add to canvas**: Select a media file and click **Add to canvas** to place it onto the currently open canvas (`Added to canvas`). Open a canvas first if none is active.
 - **Reveal in file manager**: Click **Reveal in Finder** (macOS) or **Show in file manager** (Windows/Linux) to locate the underlying file on disk.
 - **Multi-select and Bulk Delete**: Toggle **Select assets** (or select multiple cards) to act on several items at once:
-  - Click **Compare images** when two images are selected to launch **Compare** mode directly.
+  - Select two items under **Images** and click **Compare images** to launch **Compare** mode directly.
   - Click **Delete** to permanently remove selected items. For bulk deletion, Openflow opens a confirmation dialog (`Permanently delete {count} assets?`) with a **Hold to delete {count} assets** safety button—press and hold the button until the progress ring completes. Assets still referenced by active canvas nodes are automatically retained (`{count} assets are still referenced and were kept`).
 
 ---

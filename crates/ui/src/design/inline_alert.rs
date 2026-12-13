@@ -82,6 +82,7 @@ impl RenderOnce for InlineAlert {
         let metrics = theme.style.size_metrics(size);
         let color = self.tone.color(theme);
         let parent_id = Arc::new(self.id.clone());
+        let single_line = self.detail.is_none() && self.title.is_none();
         let alert = typography(
             Alert::new(
                 ElementId::NamedChild(parent_id.clone(), "message".into()),
@@ -120,7 +121,6 @@ impl RenderOnce for InlineAlert {
                 .flex_shrink_0()
                 .on_click(on_close)
             });
-        let single_line = self.detail.is_none() && self.title.is_none();
         h_flex()
             .id(self.id)
             .test_support()

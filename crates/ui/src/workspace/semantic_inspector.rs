@@ -4616,14 +4616,13 @@ impl SemanticInspector {
                             .when_some(editor, |panel, editor| panel.child(editor))
                             .when_some(picker, |panel, picker| panel.child(picker))
                             .child(
-                                h_flex()
+                                v_flex()
                                     .w_full()
-                                    .items_center()
-                                    .justify_between()
+                                    .min_w_0()
                                     .gap(theme.style.space.control_gap)
                                     .child(
                                         typography(
-                                            div(),
+                                            div().w_full(),
                                             TypographyRole::Caption,
                                             ComponentSize::Small,
                                             cx,
@@ -4636,6 +4635,8 @@ impl SemanticInspector {
                                     )
                                     .child(
                                         h_flex()
+                                            .w_full()
+                                            .justify_end()
                                             .gap(theme.style.space.control_gap)
                                             .child(
                                                 action_button(

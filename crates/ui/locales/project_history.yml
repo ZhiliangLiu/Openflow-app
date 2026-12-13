@@ -272,27 +272,3 @@ project_trash.purge.retained_one:
 project_trash.error.title:
   en: 'Trash unavailable'
   zh-CN: '回收站不可用'
-canvas.semantic.snap_to_grid:
-  en: 'Snap to grid'
-  zh-CN: '吸附到网格'
-pose.studio.no_pin:
-  en: 'The selected joint has no pin.'
-  zh-CN: '所选关节尚未钉选。'
-pose.studio.bind_all:
-  en: 'Bind every mannequin to a character first.'
-  zh-CN: '请先为每个人偶绑定角色。'
-pose.studio.busy:
-  en: 'Wait for the pose to finish loading or saving.'
-  zh-CN: '请等待姿势加载或保存完成。'
-pose.studio.subject_limit:
-  en: 'The scene has reached its mannequin limit.'
-  zh-CN: '人偶数量已达上限。'
-pose.studio.one_subject:
-  en: 'Keep at least one mannequin in the scene.'
-  zh-CN: '场景中至少要保留一个人偶。'
-pose.studio.needs_partner:
-  en: 'Add another mannequin to pin to a partner.'
-  zh-CN: '请先添加另一个人偶作为搭档。'
-pose.studio.no_characters:
-  en: 'Create a character before binding a mannequin.'
-  zh-CN: '请先创建角色，再绑定人偶。'

@@ -5429,7 +5429,7 @@ mod tests {
         assert_eq!(source.matches(title_header).count(), 3);
         assert_eq!(source.matches(no_header).count(), 1);
         assert_eq!(source.matches(tag_badge).count(), 0);
-        assert_eq!(source.matches(child_padding).count(), 1);
+        assert_eq!(source.matches(child_padding).count(), 0);
         assert_eq!(source.matches(padded_off).count(), 0);
     }
 

@@ -45,6 +45,7 @@ const ROUGH_CUT_THUMBNAIL_WIDTH: Pixels = px(64.);
 const MATRIX_SELECTION_COLUMN_WIDTH: Pixels = px(40.);
 const MATRIX_COST_COLUMN_WIDTH: Pixels = px(96.);
 const MATRIX_BADGE_LIMIT: usize = 3;
+const THUMBNAIL_CACHE_BYTES: usize = 64 << 20;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct DrawerNavEntry {
@@ -360,7 +361,7 @@ impl CreativeStudioPanel {
         });
         let input = inline_prompt_input.clone();
         let handle = app_state.read(cx).handle().clone();
-        let cache = cx.new(|cx| ThumbnailCache::new(handle.clone(), 64 * 1024 * 1024, cx));
+        let cache = cx.new(|cx| ThumbnailCache::new(handle.clone(), THUMBNAIL_CACHE_BYTES, cx));
         let extractor = ExtractionService::ensure(cx, Some(handle));
         let mut subscriptions = vec![
             cx.observe(&cache, |_, _, cx| cx.notify()),

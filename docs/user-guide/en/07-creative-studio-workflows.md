@@ -23,7 +23,7 @@ When one or more unlocked nodes are selected on the canvas, press `Cmd+K` (macOS
 | Drawer | Primary Purpose | Key Outputs |
 | --- | --- | --- |
 | **Rough-Cut & Animatic Strip** | Project ordered shots onto a linear timeline, inspect cut boundaries, render MP4 previews, and export to external NLEs | MP4 preview, `.otio`, `.fcpxml`, CapCut `.json` |
-| **Synced Take Triage** | Review up to four takes side by side with synchronized playback, keyboard triage, Pin-to-Fix markup, and continuity checks | Adopted take, shortlisted/rejected statuses, regional fix prompts |
+| **Synced Take Triage** | Review up to four takes side by side with synchronized playback, keyboard triage, Regional Markup Fix, and continuity checks | Adopted take, shortlisted/rejected statuses, regional fix prompts |
 | **Matrix Shoot** | Sweep up to 24 combinations across model, prompt suffix, seed, and parameter axes under budget guardrails | Parallel batch generation runs |
 | **Entity Visual Bible** | Audit every entity and variant across all shots in a unified contact sheet, check continuity, and bind default voices | Continuity reports, entity voice bindings |
 | **Audio-First Timing & SRT** | Extract script dialogue, bind character voices, compute shot target durations, write placeholder WAVs, and export subtitles | Scratch `.wav` tracks, `.srt` subtitle files |
@@ -79,7 +79,9 @@ Export the timeline structure directly from the drawer toolbar into any of three
 
 The **Synced Take Triage** drawer opens a multi-take lightbox for comparing up to four generated takes of a node at once, triaging them with single-key shortcuts, annotating regional issues, and running visual continuity checks.
 
-![Synced Take Triage lightbox and Pin-to-Fix controls](../assets/screenshots/en/creative-studio-lightbox.png)
+![Synced Take Triage lightbox and Regional Markup Fix controls](../assets/screenshots/en/creative-studio-lightbox.png)
+
+The rough-cut timeline and take cards show thumbnails of project images or video posters when available. Choose `Open Preview…` on a take card to inspect the media.
 
 ### Take Statuses and Keyboard Triage
 
@@ -96,9 +98,9 @@ Each take carries one of four statuses: **Pending**, **Shortlisted**, **Rejected
 
 You can also click **Adopt** directly on a take card. If the target node is locked, unlock it before adopting a new take.
 
-### Pin-to-Fix Regional Markup
+### Regional Markup Fix
 
-When a take is close to final but has a localized defect, use **Pin-to-Fix Regional Markup** to target the exact area for regeneration:
+When a take is close to final but has a localized defect, use **Regional Markup Fix** to target the exact area for regeneration:
 
 1. Focus the take you want to annotate.
 2. Select the target frame region using the grid zone selector (`Grid Zone (col, row)`), which maps to a normalized bounding box on the frame.
@@ -112,7 +114,7 @@ When a take is close to final but has a localized defect, use **Pin-to-Fix Regio
    - `Artifact` — Rendering glitches, warping, or compression artifacts
    - `Other` — Any other localized issue
 4. Enter a concise note in `Describe what to fix in the selected region…` and click **Pin Issue**. The take card updates its annotation badge (`{count} annotations`).
-5. Click **Send Fix to Agent** to compile your pinned regions, timestamps, and categories into a targeted local-fix instruction for the AI assistant.
+5. Click **Send Fix to Assistant** to compile your pinned regions, timestamps, and categories into a targeted local-fix instruction for the AI assistant.
 
 ### Visual Continuity Checks
 
@@ -125,6 +127,8 @@ Click **Check Continuity** inside the triage drawer to run the **Visual Continui
 The **Matrix Shoot** drawer runs systematic parameter sweeps across a grid of up to **24 cells** so you can compare models, prompt variations, seeds, and parameters in parallel while staying inside your budget.
 
 ![Matrix Shoot parameter grid and budget guardrails](../assets/screenshots/en/creative-studio-matrix-shoot.png)
+
+Compare the model and prompt suffix across rows, then check the seed and parameter badges to see how the combinations differ.
 
 Each new plan starts with every row selected. Clear rows you want to skip. As you scroll, the fixed footer shows the selected count, estimated cost and dispatch action.
 

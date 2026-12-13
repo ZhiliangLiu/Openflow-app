@@ -2697,7 +2697,7 @@ impl ComponentGalleryView {
                         this.props.click_count += 1;
                         let confirm_entity = entity.clone();
                         let cancel_entity = entity.clone();
-                        window.open_app_dialog(cx, move |_, cx| {
+                        window.open_app_dialog(cx, move |_, _| {
                             let confirm_entity = confirm_entity.clone();
                             let cancel_entity = cancel_entity.clone();
                             let (title, subtitle, primary, reason) = if destructive {

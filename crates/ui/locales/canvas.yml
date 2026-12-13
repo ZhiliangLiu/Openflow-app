@@ -264,3 +264,6 @@ canvas.semantic.zoom_out:
 canvas.semantic.reset_zoom:
   en: 'Reset zoom'
   zh-CN: '重置缩放'
+canvas.semantic.snap_to_grid:
+  en: 'Snap to grid'
+  zh-CN: '吸附到网格'

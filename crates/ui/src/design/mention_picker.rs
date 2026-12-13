@@ -1482,6 +1482,8 @@ mod tests {
         assert!(title.size.width > Pixels::ZERO);
         assert!(title.size.height > Pixels::ZERO);
         assert!(title.bottom() <= hint.origin.y);
+        assert!(hint.size.height > title.size.height);
+        assert!(hint.origin.x >= popover.origin.x);
         assert!(hint.bottom() <= popover.bottom());
         assert!(hint.right() <= popover.right());
     }

@@ -38,6 +38,8 @@ Select any entity in `Library` or on a canvas to open it in the right-panel `Ins
 
 ![Semantic Entity Inspector](../assets/screenshots/en/semantic-inspector.png)
 
+Click `Copy ID` beside the entity ID to copy it to the clipboard.
+
 ### Aliases
 
 Aliases make entities easy to find in search and `@` autocomplete without changing their stable IDs (`Aliases help search and never change references.`).

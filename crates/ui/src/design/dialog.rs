@@ -88,13 +88,13 @@ impl DialogActions {
         let theme = cx.global::<AppTheme>();
         let metrics = theme.style.size_metrics(theme.style.default_size);
         let primary_disabled = self.primary_disabled;
-        let disabled_reason = self
-            .primary_disabled_reason
-            .filter(|_| primary_disabled && self.primary.is_some());
         let cancel = super::action_button(format!("{id}-cancel"), true, cx)
             .outline()
             .label(self.cancel_label())
             .on_click(|_, window, cx| window.dispatch_action(Box::new(Cancel), cx));
+        let disabled_reason = self
+            .primary_disabled_reason
+            .filter(|_| primary_disabled && self.primary.is_some());
         let primary = self.primary.map(|label| {
             let button = super::action_button(format!("{id}-primary"), !primary_disabled, cx)
                 .label(label.clone())
