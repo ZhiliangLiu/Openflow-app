@@ -328,9 +328,20 @@ impl DocumentPanel {
                 EditorEvent::ReferenceJumpRequested(source) => {
                     panel.jump_from_chip(editor, source.clone(), window, cx);
                 }
-                EditorEvent::LinkActivated(_)
-                | EditorEvent::ImageRequested(_)
-                | EditorEvent::PasteRequested { .. } => {}
+                EditorEvent::PasteRequested { text, .. } => {
+                    if let Some(text) = text.as_ref().filter(|text| !text.is_empty()) {
+                        let editor = editor.clone();
+                        let text = text.clone();
+                        window.defer(cx, move |window, cx| {
+                            if let Err(error) = editor.update(cx, |editor, cx| {
+                                editor.insert_pasted_text(&text, window, cx)
+                            }) {
+                                logging::warn!(reason = ?error, "document paste refused");
+                            }
+                        });
+                    }
+                }
+                EditorEvent::LinkActivated(_) | EditorEvent::ImageRequested(_) => {}
                 _ => {}
             },
         ));

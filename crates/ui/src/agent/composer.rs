@@ -385,29 +385,44 @@ impl Composer {
             }
         };
         let input_subscription = input.as_ref().map(|input| {
-            cx.subscribe(input, |_, _, event: &EditorEvent, cx| match event {
-                EditorEvent::Changed => {
-                    let composer = cx.weak_entity();
-                    cx.defer(move |cx| {
-                        if let Some(composer) = composer.upgrade() {
-                            composer.update(cx, |composer, cx| {
-                                composer.refresh_mention(cx);
-                                cx.notify();
+            cx.subscribe_in(
+                input,
+                window,
+                |_, editor, event: &EditorEvent, window, cx| match event {
+                    EditorEvent::Changed => {
+                        let composer = cx.weak_entity();
+                        cx.defer(move |cx| {
+                            if let Some(composer) = composer.upgrade() {
+                                composer.update(cx, |composer, cx| {
+                                    composer.refresh_mention(cx);
+                                    cx.notify();
+                                });
+                            }
+                        });
+                    }
+                    EditorEvent::ReferenceActivated(source) => {
+                        cx.emit(ComposerEvent::ReferenceActivated(source.clone()));
+                    }
+                    EditorEvent::ReferenceJumpRequested(source) => {
+                        cx.emit(ComposerEvent::ReferenceJumpRequested(source.clone()));
+                    }
+                    EditorEvent::PasteRequested { text, .. } => {
+                        if let Some(text) = text.as_ref().filter(|text| !text.is_empty()) {
+                            let editor = editor.clone();
+                            let text = text.clone();
+                            window.defer(cx, move |window, cx| {
+                                if let Err(error) = editor.update(cx, |editor, cx| {
+                                    editor.insert_pasted_text(&text, window, cx)
+                                }) {
+                                    logging::warn!(reason = ?error, "composer paste refused");
+                                }
                             });
                         }
-                    });
-                }
-                EditorEvent::ReferenceActivated(source) => {
-                    cx.emit(ComposerEvent::ReferenceActivated(source.clone()));
-                }
-                EditorEvent::ReferenceJumpRequested(source) => {
-                    cx.emit(ComposerEvent::ReferenceJumpRequested(source.clone()));
-                }
-                EditorEvent::LinkActivated(_)
-                | EditorEvent::ImageRequested(_)
-                | EditorEvent::PasteRequested { .. } => {}
-                _ => {}
-            })
+                    }
+                    EditorEvent::LinkActivated(_) | EditorEvent::ImageRequested(_) => {}
+                    _ => {}
+                },
+            )
         });
         let input_observation = input
             .as_ref()
@@ -1595,9 +1610,9 @@ mod tests {
     use gpui_kit::component::Size;
     use gpui_kit::test::{TestInput, TestWindowExt as _};
     use gpui_kit::{
-        AppContext, Bounds, Context, ElementInputHandler, Entity, IntoElement, ParentElement as _,
-        Pixels, Render, Styled as _, Subscription, TestAppContext, VisualTestContext, Window, div,
-        px,
+        AppContext, Bounds, ClipboardItem, Context, ElementInputHandler, Entity, IntoElement,
+        ParentElement as _, Pixels, Render, Styled as _, Subscription, TestAppContext,
+        VisualTestContext, Window, div, px,
     };
 
     use theme::{AppTheme, ThemePreference, ThemeRegistry, TypographyRole};
@@ -1674,6 +1689,28 @@ mod tests {
         assert_eq!(outgoing_text("draft", &defaults), "@{linxiao} draft");
         assert_eq!(outgoing_text("", &defaults), "@{linxiao}");
         assert_eq!(outgoing_text("draft", &[]), "draft");
+    }
+
+    #[gpui_kit::test]
+    fn pasting_markdown_inserts_text_into_the_composer(cx: &mut TestAppContext) {
+        let (composer, window) = test_composer(cx);
+        composer.update_in(window, |composer, window, cx| {
+            composer.set_value("start", window, cx);
+            composer.focus(window, cx);
+        });
+        draw(window);
+        window.update(|_, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string("# 标题\n\n第一段".to_string()));
+        });
+        let paste = if cfg!(target_os = "macos") {
+            "cmd-v"
+        } else {
+            "ctrl-v"
+        };
+        window.simulate_keystrokes(paste);
+        window.run_until_parked();
+        let text = composer.read_with(window, |composer, cx| composer.text(cx));
+        assert!(text.contains("# 标题\n\n第一段"), "{text}");
     }
 
     #[gpui_kit::test]
