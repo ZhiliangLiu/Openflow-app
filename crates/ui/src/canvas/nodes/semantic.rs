@@ -73,7 +73,7 @@ const MENU_ESTIMATE_HEIGHT: f32 = 200.0;
 const ZOOM_STEP_FACTOR: f32 = 1.25;
 const CARD_WIDTH_BUCKET_PX: f32 = 4.0;
 const CARD_DEFAULT_WIDTH_REMS: f32 = 16.0;
-const PREVIEW_CONTENT_HEIGHT_RATIO: f32 = 0.65;
+const PREVIEW_CONTENT_HEIGHT_RATIO: f32 = 0.55;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ProjectionPurpose {
@@ -2239,6 +2239,14 @@ impl SemanticCanvasPanel {
         self.viewport
     }
 
+    pub fn snapshot_set_zoom(&mut self, zoom: f32, cx: &mut Context<Self>) {
+        self.viewport.zoom = zoom.clamp(
+            app::Viewport::MIN_ZOOM as f32,
+            app::Viewport::MAX_ZOOM as f32,
+        );
+        cx.notify();
+    }
+
     pub fn notice(&self) -> Option<&SharedString> {
         self.notice.as_ref()
     }
@@ -2793,11 +2801,18 @@ impl SemanticCanvasPanel {
         let cache = self.thumbnail_cache.clone();
         let dialog_id = format!("canvas-image-preview-{}", node.as_str());
         let title = item.label().clone();
+        let painted = self
+            .thumbnails
+            .borrow()
+            .get(node)
+            .and_then(|thumbnail| thumbnail.presentation.clone());
         open_preview_dialog(dialog_id, title, true, window, cx, move |_window, cx| {
-            let presentation = cache
-                .read(cx)
-                .best_contained(&item)
-                .map(ThumbnailPresentation::instant);
+            let presentation = painted.clone().or_else(|| {
+                cache
+                    .read(cx)
+                    .best_contained(&item)
+                    .map(ThumbnailPresentation::instant)
+            });
             MediaFrame::new(item.id().clone(), item.source().clone())
                 .asset_type(item.asset_type())
                 .fit(MediaFit::Contain)
@@ -5604,6 +5619,27 @@ mod tests {
             panel.update(cx, |panel, cx| {
                 panel.handle_event(
                     &node_graph::GraphEvent::SelectionChanged(Selection::new(
+                        vec![
+                            node_graph::NodeId::new("hero-card"),
+                            node_graph::NodeId::new("media-card"),
+                        ],
+                        Vec::new(),
+                    )),
+                    window,
+                    cx,
+                );
+                panel.handle_event(
+                    &node_graph::GraphEvent::NodeClicked(node_graph::NodeId::new("hero-card")),
+                    window,
+                    cx,
+                );
+            });
+        });
+        assert!(events.borrow().is_empty());
+        window.update(|window, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.handle_event(
+                    &node_graph::GraphEvent::SelectionChanged(Selection::new(
                         vec![node_graph::NodeId::new("hero-card")],
                         Vec::new(),
                     )),
@@ -5627,6 +5663,7 @@ mod tests {
                 SemanticCanvasEvent::OpenInspector(address) if address == "hero"
             )));
         });
+        events.borrow_mut().clear();
         window.update(|window, cx| {
             assert!(!window.has_active_dialog(cx));
             panel.update(cx, |panel, cx| {
@@ -5638,6 +5675,7 @@ mod tests {
             });
             assert!(window.has_active_dialog(cx));
         });
+        assert!(events.borrow().is_empty());
         drop(probe);
         runtime.block_on(harness.shutdown()).expect("shutdown");
     }

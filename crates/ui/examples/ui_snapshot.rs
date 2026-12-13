@@ -671,6 +671,20 @@ const SEMANTIC_ROUTE_SPECS: &[RouteSpec] = &[
     },
     RouteSpec {
         route: Route::Workspace,
+        slug: "semantic-canvas-50",
+        aliases: &[],
+        fixture: FixtureState::SemanticCanvas,
+        window_height: None,
+    },
+    RouteSpec {
+        route: Route::Workspace,
+        slug: "semantic-canvas-25",
+        aliases: &[],
+        fixture: FixtureState::SemanticCanvas,
+        window_height: None,
+    },
+    RouteSpec {
+        route: Route::Workspace,
         slug: "semantic-generation",
         aliases: &[],
         fixture: FixtureState::SemanticGeneration,
@@ -1816,6 +1830,37 @@ fn open_snapshot_canvas(
     }
 }
 
+fn semantic_canvas_zoom(slug: &str) -> Option<f32> {
+    match slug {
+        "semantic-canvas-50" => Some(0.5),
+        "semantic-canvas-25" => Some(0.25),
+        _ => None,
+    }
+}
+
+fn set_snapshot_canvas_zoom(
+    window_handle: AnyWindowHandle,
+    shell: &Entity<AppShell>,
+    zoom: f32,
+    cx: &mut HeadlessAppContext,
+) {
+    let result = cx.update_window(window_handle, |_, _, cx| {
+        shell.update(cx, |shell, cx| {
+            let Some(workspace) = shell.workspace().cloned() else {
+                return;
+            };
+            workspace.update(cx, |workspace, cx| {
+                if let Some(panel) = workspace.semantic_canvas_panel().cloned() {
+                    panel.update(cx, |panel, cx| panel.snapshot_set_zoom(zoom, cx));
+                }
+            });
+        });
+    });
+    if let Err(error) = result {
+        eprintln!("failed to set the snapshot canvas zoom: {error}");
+    }
+}
+
 fn resync_snapshot_state(shell: &Entity<AppShell>, cx: &mut HeadlessAppContext) {
     cx.update(|cx| {
         shell.update(cx, |shell, cx| shell.snapshot_resync(cx));
@@ -2058,6 +2103,11 @@ fn capture_route_inner(
             });
         })
         .map_err(|error| format!("failed to open semantic panel: {error}"))?;
+        settle(cx, ROUTE_SETTLE_DELAY);
+        pump_frames(window_handle, POST_SETTLE_FRAMES, Some(POINTER_AWAY), cx)?;
+    }
+    if let Some(zoom) = semantic_canvas_zoom(slug) {
+        set_snapshot_canvas_zoom(window_handle, shell, zoom, cx);
         settle(cx, ROUTE_SETTLE_DELAY);
         pump_frames(window_handle, POST_SETTLE_FRAMES, Some(POINTER_AWAY), cx)?;
     }

@@ -310,6 +310,11 @@ fn click_without_drag_reports_node_clicked(cx: &mut TestAppContext) {
     assert_eq!(clicked, vec![NodeId::new("a")]);
     clear_events(&host, cx);
     drag(cx, (100.0, 50.0), (140.0, 90.0), 6);
+    assert!(
+        !events(&host, cx)
+            .iter()
+            .any(|event| matches!(event, GraphEvent::NodeClicked(_)))
+    );
     clear_events(&host, cx);
     drag(cx, (400.0, 250.0), (440.0, 290.0), 6);
     assert!(
