@@ -780,6 +780,13 @@ impl AgentPanel {
                 }
                 panel.session = Some(session.clone());
                 panel.current_file = Some(session.file().clone());
+                if panel
+                    .session_name_override
+                    .as_ref()
+                    .is_some_and(|(file, _)| file != session.file())
+                {
+                    panel.session_name_override = None;
+                }
                 let running = snapshot.running;
                 panel.session_running = running;
                 let context_usage = snapshot.context_usage.clone();

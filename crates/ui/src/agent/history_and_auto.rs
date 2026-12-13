@@ -353,14 +353,12 @@ impl HistoryView {
         if self.renaming.is_some() {
             return;
         }
-        let Some(index) = self
+        let Some(summary) = self
             .sessions
             .iter()
-            .position(|summary| summary.file == file)
+            .find(|summary| summary.file == file)
+            .cloned()
         else {
-            return;
-        };
-        let Some(summary) = self.sessions.get(index).cloned() else {
             return;
         };
         if summary.running || summary.readonly {
@@ -370,7 +368,6 @@ impl HistoryView {
             .chars()
             .take(RENAME_MAX_CHARS)
             .collect();
-        self.renaming = None;
         let prefill = original.clone();
         let input = cx.new(|cx| InputState::new(window, cx).default_value(prefill.clone()));
         let range = 0..prefill.len();
@@ -1258,8 +1255,7 @@ mod tests {
     use gpui_kit::base::v_flex;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
-        AppContext as _, Context, Pixels, Render, TestAppContext, VisualTestContext, WeakEntity,
-        Window, px,
+        AppContext as _, Context, Pixels, Render, TestAppContext, WeakEntity, Window, px,
     };
     use theme::{AppTheme, ThemePreference, ThemeRegistry};
 
@@ -1447,7 +1443,7 @@ mod tests {
     }
 
     fn assert_history_row_bounds(
-        window: &mut VisualTestContext,
+        window: &mut Window,
         file: &SessionFile,
         expected_height: Pixels,
     ) {
