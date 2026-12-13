@@ -483,6 +483,7 @@ async fn plugin_fixture_installs_selects_and_configures_without_exposing_the_sec
     select_provider(&handle, &installed, PROVIDER).await;
     let applied =
         configure_provider(&handle, fixture_rules(""), Some(FIXTURE_SECRET.to_owned())).await;
+    assert_eq!(applied.providers().len(), 1);
     let entry = applied
         .providers()
         .iter()
@@ -892,6 +893,7 @@ async fn malformed_catalog_and_unknown_staging_leave_stable_failures() {
         .unwrap_err();
     assert_eq!(error.code().as_str(), "providers.invalid_config");
     let settings = handle.media_provider_settings().await.expect("settings");
+    assert_eq!(settings.providers().len(), 1);
     let entry = settings
         .providers()
         .iter()
@@ -908,6 +910,7 @@ async fn malformed_catalog_and_unknown_staging_leave_stable_failures() {
         .expect("settings file");
     assert!(!stored.contains("\"region\""));
     assert!(!stored.contains(FIXTURE_SECRET));
+    assert!(!credentials.contains_secret(FIXTURE_SECRET));
     app.shutdown().await.expect("shutdown");
 
     let temp = tempfile::tempdir().expect("temp");

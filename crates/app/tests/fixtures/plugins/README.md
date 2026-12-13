@@ -21,11 +21,12 @@ cargo install wasm-tools --version 1.264.0 --locked
 ```
 
 The script prints each SHA-256 and must reproduce the table above. The 1.0.0 compatibility
-package comes from the existing example: build its core module, run `wasm-tools component new`
-and `wasm-tools validate`, copy `plugin.toml`, `plugin.wasm`, and `i18n/` into a staging
-directory, and archive those four entries with Deflated compression, timestamp
-`2020-01-01T00:00:00Z`, and mode `0644`. See `examples/plugins/mediaProvider/README.md` for the
-full command sequence.
+package comes from the existing example unchanged: build its core module with the committed
+`Cargo.lock`, run `wasm-tools component new` and `wasm-tools validate`, copy `plugin.toml`,
+`plugin.wasm`, and `i18n/` into a staging directory, and archive those four entries with the
+fixed-timestamp Deflated writer in `examples/plugins/mediaProviderV11/build.sh`, so the digest
+stays `d9bfd5e059957b3df37295652735a681eed48eb2172d92411eed4eed25b37666`. See
+`examples/plugins/mediaProvider/README.md` for the build commands.
 
 The fixtures contain no secrets and make no network requests unless a test configures the
 fixture's loopback `baseUrl` rule.
