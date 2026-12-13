@@ -31,6 +31,7 @@ pub struct Row {
     selected: bool,
     disabled: bool,
     multiline: bool,
+    instant_selection: bool,
     size: Option<Size>,
 }
 
@@ -51,6 +52,7 @@ impl Row {
             selected: false,
             disabled: false,
             multiline: false,
+            instant_selection: false,
             size: None,
         }
     }
@@ -77,6 +79,11 @@ impl Row {
 
     pub fn multiline(mut self) -> Self {
         self.multiline = true;
+        self
+    }
+
+    pub fn instant_selection(mut self) -> Self {
+        self.instant_selection = true;
         self
     }
 
@@ -268,6 +275,16 @@ pub(super) fn selected_foreground(theme: &AppTheme, region_focused: bool) -> Hsl
     }
 }
 
+fn selection_factor(animate: bool, selected: bool, transitioned: impl FnOnce() -> f32) -> f32 {
+    if animate {
+        transitioned()
+    } else if selected {
+        1.
+    } else {
+        0.
+    }
+}
+
 fn render_row(row: Row, profile: RowProfile, window: &mut Window, cx: &mut App) -> AnyElement {
     let theme = cx.global::<AppTheme>().clone();
     let disabled = row.disabled;
@@ -296,21 +313,21 @@ fn render_row(row: Row, profile: RowProfile, window: &mut Window, cx: &mut App) 
     let group = SharedString::from(format!("{}-group", row.id));
     let base = theme.colors.surface.panel;
     let selected_base = theme.state_layer(base, Interaction::Selected);
-    let factor = if profile.animate_selection {
-        crate::motion::transition(
-            (row.id.clone(), SharedString::from("row-selected")),
-            if selected { 1. } else { 0. },
-            MotionDuration::Normal,
-            MotionEasing::Move,
-            MotionChannel::Spatial,
-            window,
-            cx,
-        )
-    } else if selected {
-        1.
-    } else {
-        0.
-    };
+    let factor = selection_factor(
+        profile.animate_selection && !row.instant_selection,
+        selected,
+        || {
+            crate::motion::transition(
+                (row.id.clone(), SharedString::from("row-selected")),
+                if selected { 1. } else { 0. },
+                MotionDuration::Normal,
+                MotionEasing::Move,
+                MotionChannel::Spatial,
+                window,
+                cx,
+            )
+        },
+    );
     let background = crate::motion::mix(&theme, base, selected_base, factor);
     let hover = if selected {
         theme.state_layer(selected_base, Interaction::Hover)
@@ -446,6 +463,7 @@ mod tests {
     use super::list_profile;
     use super::navigation_profile;
     use super::selected_foreground;
+    use super::selection_factor;
     use super::table_profile;
     use gpui_kit::component::Disableable as _;
     use gpui_kit::component::Selectable as _;
@@ -630,6 +648,23 @@ mod tests {
         });
         assert_eq!(action_clicks.get(), 1);
         assert_eq!(row_clicks.get(), 0);
+    }
+
+    #[test]
+    fn instant_selection_skips_the_selection_transition() {
+        assert!(!Row::new("row").instant_selection);
+        assert!(Row::new("row").instant_selection().instant_selection);
+        let mut transition_called = false;
+        assert_eq!(
+            selection_factor(false, true, || {
+                transition_called = true;
+                0.25
+            }),
+            1.
+        );
+        assert!(!transition_called);
+        assert_eq!(selection_factor(false, false, || 0.25), 0.);
+        assert_eq!(selection_factor(true, true, || 0.25), 0.25);
     }
 
     #[test]

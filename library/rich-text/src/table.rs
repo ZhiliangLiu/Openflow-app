@@ -51,7 +51,7 @@ pub(crate) fn parse_table_html(raw: &str) -> Result<TableGrid, EditError> {
     let NodeData::Element { name, attrs, .. } = &root.data else {
         return Err(refuse("unknown_markup"));
     };
-    if name.local.as_ref() != "table" || !attributes_allowed(&attrs.borrow(), &["style"]) {
+    if name.local.as_str() != "table" || !attributes_allowed(&attrs.borrow(), &["style"]) {
         return Err(refuse("unknown_markup"));
     }
     if contains_nested_table(root) {
@@ -65,7 +65,7 @@ pub(crate) fn parse_table_html(raw: &str) -> Result<TableGrid, EditError> {
         let NodeData::Element { name, attrs, .. } = &child.data else {
             return Err(refuse("unknown_markup"));
         };
-        match name.local.as_ref() {
+        match name.local.as_str() {
             "colgroup" => {
                 if !attributes_allowed(&attrs.borrow(), &[]) {
                     return Err(refuse("unknown_markup"));
@@ -83,7 +83,7 @@ pub(crate) fn parse_table_html(raw: &str) -> Result<TableGrid, EditError> {
                     let NodeData::Element { name, attrs, .. } = &row.data else {
                         return Err(refuse("unknown_markup"));
                     };
-                    if name.local.as_ref() != "tr" || !attributes_allowed(&attrs.borrow(), &[]) {
+                    if name.local.as_str() != "tr" || !attributes_allowed(&attrs.borrow(), &[]) {
                         return Err(refuse("unknown_markup"));
                     }
                     rows.push(parse_row(row)?);
@@ -429,7 +429,7 @@ fn parse_colgroup(node: &Handle) -> Result<(), EditError> {
         let NodeData::Element { name, attrs, .. } = &child.data else {
             return Err(refuse("unknown_markup"));
         };
-        if name.local.as_ref() != "col" || !attributes_allowed(&attrs.borrow(), &["style"]) {
+        if name.local.as_str() != "col" || !attributes_allowed(&attrs.borrow(), &["style"]) {
             return Err(refuse("unknown_markup"));
         }
     }
@@ -445,7 +445,7 @@ fn parse_row(node: &Handle) -> Result<TableRow, EditError> {
         let NodeData::Element { name, attrs, .. } = &child.data else {
             return Err(refuse("unknown_markup"));
         };
-        match name.local.as_ref() {
+        match name.local.as_str() {
             "th" => cells.push(parse_cell(child, true, &attrs.borrow())?),
             "td" => cells.push(parse_cell(child, false, &attrs.borrow())?),
             _ => return Err(refuse("unknown_markup")),
@@ -460,7 +460,7 @@ fn parse_cell(node: &Handle, header: bool, attrs: &[Attribute]) -> Result<TableC
     let mut col_widths = None;
     let mut align = None;
     for attribute in attrs {
-        match attribute.name.local.as_ref() {
+        match attribute.name.local.as_str() {
             "colspan" => col_span = parse_span(attribute.value.as_ref())?,
             "rowspan" => row_span = parse_span(attribute.value.as_ref())?,
             "colwidth" => {
@@ -533,7 +533,7 @@ fn parse_cell_content(node: &Handle) -> Result<Vec<Leaf>, EditError> {
     let children = node.children.borrow().clone();
     let only_paragraphs = children.iter().all(|child| {
         is_ignorable(child)
-            || matches!(&child.data, NodeData::Element { name, .. } if name.local.as_ref() == "p")
+            || matches!(&child.data, NodeData::Element { name, .. } if name.local.as_str() == "p")
     });
     if only_paragraphs {
         let mut paragraphs = Vec::new();
@@ -565,12 +565,12 @@ fn is_ignorable(node: &Handle) -> bool {
 fn attributes_allowed(attrs: &[Attribute], allowed: &[&str]) -> bool {
     attrs
         .iter()
-        .all(|attribute| allowed.contains(&attribute.name.local.as_ref()))
+        .all(|attribute| allowed.contains(&attribute.name.local.as_str()))
 }
 
 fn contains_nested_table(node: &Handle) -> bool {
     node.children.borrow().iter().any(|child| {
-        matches!(&child.data, NodeData::Element { name, .. } if name.local.as_ref() == "table")
+        matches!(&child.data, NodeData::Element { name, .. } if name.local.as_str() == "table")
             || contains_nested_table(child)
     })
 }

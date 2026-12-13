@@ -13,6 +13,7 @@ use gpui_kit::{
 use rust_i18n::t;
 use theme::{AppTheme, TypographyRole};
 
+use crate::builtin_names::builtin_template_name;
 use crate::design::icons::{Concept, concept};
 use crate::design::toast::Toast;
 use crate::design::{
@@ -452,36 +453,10 @@ impl Render for TemplatePreviewPanel {
 }
 
 fn template_display_name(scope: app::TemplateScope, id: &str, source_name: &str) -> String {
-    if scope == app::TemplateScope::Builtin
-        && let Some(key) = builtin_title_key(id)
-    {
-        return t!(key).into_owned();
+    if scope == app::TemplateScope::Builtin {
+        return builtin_template_name(id, source_name);
     }
     source_name.to_owned()
-}
-
-fn builtin_title_key(id: &str) -> Option<&'static str> {
-    match id {
-        "character/profile" => Some("file_tree.template.builtin.character_profile"),
-        "character/variant-state" => Some("file_tree.template.builtin.character_variant_state"),
-        "doc/script-scene" => Some("file_tree.template.builtin.doc_script_scene"),
-        "doc/storyboard-table" => Some("file_tree.template.builtin.doc_storyboard_table"),
-        "framing/location-establishing" => {
-            Some("file_tree.template.builtin.framing_location_establishing")
-        }
-        "lighting/cinematic-mood" => Some("file_tree.template.builtin.lighting_cinematic_mood"),
-        "lighting/studio-neutral" => Some("file_tree.template.builtin.lighting_studio_neutral"),
-        "location/scene-design" => Some("file_tree.template.builtin.location_scene_design"),
-        "portrait/front-closeup" => Some("file_tree.template.builtin.portrait_front_closeup"),
-        "prop/design" => Some("file_tree.template.builtin.prop_design"),
-        "sheet/character-turnaround" => {
-            Some("file_tree.template.builtin.sheet_character_turnaround")
-        }
-        "sheet/prop-2x2" => Some("file_tree.template.builtin.sheet_prop_2x2"),
-        "style/art-direction" => Some("file_tree.template.builtin.style_art_direction"),
-        "voice/profile" => Some("file_tree.template.builtin.voice_profile"),
-        _ => None,
-    }
 }
 
 fn preview_location(scope: app::TemplateScope, location: &str) -> Option<&str> {
@@ -573,6 +548,7 @@ fn push_literal_markdown(text: &str, output: &mut String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::builtin_names::builtin_template_description;
     use crate::i18n::{LocalePreference, scope_locale};
 
     #[test]
@@ -604,10 +580,18 @@ mod tests {
     #[test]
     fn built_in_titles_are_localized_with_a_source_name_fallback() {
         let locales = [
-            (LocalePreference::En, "Character profile"),
-            (LocalePreference::ZhCn, "人物设定"),
+            (
+                LocalePreference::En,
+                "Character profile",
+                "Structured realistic character appearance and personality skeleton for entity <desc>.",
+            ),
+            (
+                LocalePreference::ZhCn,
+                "人物设定",
+                "用于实体 <desc> 的结构化写实人物外貌与性格骨架。",
+            ),
         ];
-        for (locale, expected) in locales {
+        for (locale, expected_name, expected_description) in locales {
             let _locale_guard = scope_locale(locale, None);
             assert_eq!(
                 template_display_name(
@@ -615,7 +599,7 @@ mod tests {
                     "character/profile",
                     "Character profile"
                 ),
-                expected
+                expected_name
             );
             assert_eq!(
                 template_display_name(
@@ -641,6 +625,14 @@ mod tests {
                 ),
                 "Character profile"
             );
+            assert_eq!(
+                builtin_template_description("character/profile", "Source description"),
+                expected_description
+            );
+            assert_eq!(
+                builtin_template_description("unknown/template", "Unknown description"),
+                "Unknown description"
+            );
         }
     }
 
@@ -662,11 +654,19 @@ mod tests {
             "style/art-direction",
             "voice/profile",
         ];
-        for id in ids {
-            assert!(
-                builtin_title_key(id).is_some(),
-                "missing title key for {id}"
-            );
+        assert_eq!(ids.len(), 14);
+        for locale in [LocalePreference::En, LocalePreference::ZhCn] {
+            let _locale_guard = scope_locale(locale, None);
+            for id in ids {
+                assert!(
+                    !template_display_name(app::TemplateScope::Builtin, id, "").is_empty(),
+                    "missing title key for {id}"
+                );
+                assert!(
+                    !builtin_template_description(id, "").is_empty(),
+                    "missing description key for {id}"
+                );
+            }
         }
     }
 

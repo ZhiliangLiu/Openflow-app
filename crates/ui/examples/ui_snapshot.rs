@@ -1534,6 +1534,7 @@ fn overlay_gesture(overlay: SnapshotOverlay, window_size: WindowSize) -> Pointer
         | SnapshotOverlay::WorkspaceFileRename
         | SnapshotOverlay::WorkspaceFileDeleteConfirm
         | SnapshotOverlay::ProjectsRename
+        | SnapshotOverlay::ProjectsDelete
         | SnapshotOverlay::LegacyMigration
         | SnapshotOverlay::LegacyMigrationResult
         | SnapshotOverlay::MediaViewer
@@ -2471,7 +2472,7 @@ fn open_snapshot_window(
     window_size: WindowSize,
     cx: &mut HeadlessAppContext,
 ) -> Result<(AnyWindowHandle, Entity<AppShell>, Entity<UiPreferences>), String> {
-    cx.update(|cx| {
+    let (preferences, opened) = cx.update(|cx| {
         gpui_kit::init(cx);
         cx.set_reduce_motion(true);
         let app_state = cx.new({
@@ -2506,13 +2507,19 @@ fn open_snapshot_window(
             icon: window_icon(),
             ..WindowOptions::default()
         };
-        let (window_handle, shell) = gpui_kit::open_window(window_options, cx, {
+        let opened = gpui_kit::open_window(window_options, cx, {
             let preferences = preferences.clone();
             move |window, cx| {
                 cx.new(|cx| AppShell::new(app_state, preferences, errors, None, None, window, cx))
             }
-        })
+        });
+        (preferences, opened)
+    });
+    let (window_handle, shell) = cx
+        .foreground_executor
+        .block_test(opened)
         .map_err(|error| format!("failed to open snapshot window: {error}"))?;
+    cx.update(|cx| {
         window_handle
             .update(cx, |_, window, _| window.activate_window())
             .map_err(|error| format!("failed to activate snapshot window: {error}"))?;
@@ -2550,7 +2557,7 @@ fn open_gallery_window(
     style: StyleTheme,
     cx: &mut HeadlessAppContext,
 ) -> Result<(AnyWindowHandle, Entity<GalleryView>), String> {
-    cx.update(|cx| {
+    let opened = cx.update(|cx| {
         let options = snapshot_window_options(
             "Openflow design gallery",
             WindowSize {
@@ -2558,10 +2565,15 @@ fn open_gallery_window(
                 height: page.height(style),
             },
         );
-        let (window_handle, view) = gpui_kit::open_window(options, cx, move |window, cx| {
+        gpui_kit::open_window(options, cx, move |window, cx| {
             cx.new(|cx| GalleryView::new(handle, page, window, cx))
         })
+    });
+    let (window_handle, view) = cx
+        .foreground_executor
+        .block_test(opened)
         .map_err(|error| format!("failed to open gallery window: {error}"))?;
+    cx.update(|cx| {
         window_handle
             .update(cx, |_, window, _| window.activate_window())
             .map_err(|error| format!("failed to activate gallery window: {error}"))?;

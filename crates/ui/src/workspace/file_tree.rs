@@ -17,6 +17,10 @@ use gpui_kit::*;
 use rust_i18n::t;
 use theme::{AppTheme, TypographyRole};
 
+use crate::builtin_names::{
+    builtin_skill_description, builtin_skill_name, builtin_template_description,
+    builtin_template_name,
+};
 use crate::design::dialog::AppDialogWindowExt;
 use crate::design::icons::{Concept, concept};
 use crate::design::{
@@ -27,6 +31,7 @@ use crate::design::{
 use crate::i18n::localize_error;
 use crate::motion::{self, MotionChannel, MotionDuration, MotionEasing};
 use crate::shell::root::control_size;
+use crate::state::app_state::is_template_path;
 use crate::state::{AppState, AppStateEvent, ErrorCenter};
 use crate::workspace::semantic_library::SemanticLibrary;
 
@@ -226,7 +231,12 @@ impl LeftSidebarPanel {
                     this.load_skills(cx);
                     this.load_templates(cx);
                 }
-                AppStateEvent::ExternalChange { path, .. } => this.invalidate_external(path, cx),
+                AppStateEvent::ExternalChange { path, .. } => {
+                    this.invalidate_external(path, cx);
+                    if is_template_path(path) {
+                        this.load_templates(cx);
+                    }
+                }
                 AppStateEvent::ProjectsListChanged
                 | AppStateEvent::DocumentChanged
                 | AppStateEvent::TasksUpdated
@@ -477,6 +487,13 @@ impl LeftSidebarPanel {
                     || entry.id().to_ascii_lowercase().contains(&query)
                     || entry.display_name().to_ascii_lowercase().contains(&query)
                     || entry.description().to_ascii_lowercase().contains(&query)
+                    || (entry.scope() == app::TemplateScope::Builtin
+                        && (builtin_template_name(entry.id(), entry.display_name())
+                            .to_ascii_lowercase()
+                            .contains(&query)
+                            || builtin_template_description(entry.id(), entry.description())
+                                .to_ascii_lowercase()
+                                .contains(&query)))
             })
             .collect();
         let filter_row = h_flex()
@@ -597,6 +614,16 @@ impl LeftSidebarPanel {
                 list = list.child(SectionHeader::new(heading));
                 for entry in items {
                     let id = entry.id().to_owned();
+                    let display_name = if entry.scope() == app::TemplateScope::Builtin {
+                        builtin_template_name(&id, entry.display_name())
+                    } else {
+                        entry.display_name().to_owned()
+                    };
+                    let description = if entry.scope() == app::TemplateScope::Builtin {
+                        builtin_template_description(&id, entry.description())
+                    } else {
+                        entry.description().to_owned()
+                    };
                     let preview_id = id.clone();
                     let insert_id = id.clone();
                     let edit_id = id.clone();
@@ -623,7 +650,7 @@ impl LeftSidebarPanel {
                                     .xsmall()
                                     .text_color(muted),
                             )
-                            .label(entry.display_name().to_owned())
+                            .label(display_name.clone())
                             .hide_label()
                             .child(
                                 v_flex()
@@ -636,9 +663,9 @@ impl LeftSidebarPanel {
                                             size,
                                             cx,
                                         )
-                                        .child(SharedString::from(entry.display_name().to_owned())),
+                                        .child(SharedString::from(display_name)),
                                     )
-                                    .when(!entry.description().is_empty(), |col| {
+                                    .when(!description.is_empty(), |col| {
                                         col.child(
                                             typography(
                                                 div().min_w_0().truncate(),
@@ -647,9 +674,7 @@ impl LeftSidebarPanel {
                                                 cx,
                                             )
                                             .text_color(muted)
-                                            .child(
-                                                SharedString::from(entry.description().to_owned()),
-                                            ),
+                                            .child(SharedString::from(description)),
                                         )
                                     }),
                             )
@@ -1269,21 +1294,29 @@ impl Render for LeftSidebarPanel {
                         continue;
                     }
                     let name = skill.name.clone();
-                    let label: SharedString = match name.as_str() {
-                        "workflow" => t!("file_tree.skill.workflow").into(),
-                        "asset-design" => t!("file_tree.skill.asset_design").into(),
-                        "storyboard-shot" => t!("file_tree.skill.storyboard_shot").into(),
-                        "video-prompting" => t!("file_tree.skill.video_prompting").into(),
-                        "project-migration" => t!("file_tree.skill.project_migration").into(),
-                        _ => skill.display_name.as_str().into(),
+                    let builtin = skill.location.starts_with("builtin://");
+                    let label: SharedString = if builtin {
+                        builtin_skill_name(&name, &skill.display_name).into()
+                    } else {
+                        skill.display_name.clone().into()
+                    };
+                    let description: SharedString = if builtin {
+                        builtin_skill_description(&name, &skill.description).into()
+                    } else {
+                        skill.description.clone().into()
+                    };
+                    let tooltip = if description.is_empty() {
+                        label.clone()
+                    } else {
+                        description
                     };
                     list = list.child(
                         action_button(format!("skill-{name}"), true, cx)
                             .ghost()
                             .with_size(control_size(cx))
                             .w_full()
-                            .label(label.clone())
-                            .tooltip(label)
+                            .label(label)
+                            .tooltip(tooltip)
                             .on_click(cx.listener(move |_, _, _, cx| {
                                 cx.emit(FileTreeEvent::InsertSkill(name.clone()));
                             })),

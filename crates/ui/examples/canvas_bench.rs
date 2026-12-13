@@ -318,31 +318,39 @@ fn main() {
                 let canvas = cx.new(|cx| SemanticCanvasPanel::from_view(app_state, view, cx));
                 cx.new(|_| BenchView { canvas })
             });
-            let Ok((handle, window_view)) = opened else {
-                logging::error!("failed to open benchmark window");
-                std::process::exit(1);
-            };
-            if bench {
-                println!("canvas-bench nodes={nodes} edges={edges} zoom={zoom:.3} frames={frames}");
-            }
-            let canvas = window_view.read(cx).canvas.clone();
-            let state = Rc::new(RefCell::new(BenchState {
-                frames,
-                requested_edges: edges,
-                recorded: 0,
-                warmup: 5,
-                started,
-                last: started,
-                first_frame_ms: None,
-                timer: FrameTimer::new(frames),
-                check,
-            }));
-            if let Err(error) = handle.update(cx, |_, window, cx| {
-                schedule_frame(window, cx, state, canvas);
-            }) {
-                logging::error!(reason = ?error, "benchmark window unavailable");
-                std::process::exit(1);
-            }
+            cx.spawn(async move |cx| {
+                let Ok((handle, window_view)) = opened.await else {
+                    logging::error!("failed to open benchmark window");
+                    std::process::exit(1);
+                };
+                if bench {
+                    println!(
+                        "canvas-bench nodes={nodes} edges={edges} zoom={zoom:.3} frames={frames}"
+                    );
+                }
+                let canvas = cx.update(|cx| window_view.read(cx).canvas.clone());
+                let state = Rc::new(RefCell::new(BenchState {
+                    frames,
+                    requested_edges: edges,
+                    recorded: 0,
+                    warmup: 5,
+                    started,
+                    last: started,
+                    first_frame_ms: None,
+                    timer: FrameTimer::new(frames),
+                    check,
+                }));
+                let scheduled = cx.update(|cx| {
+                    handle.update(cx, |_, window, cx| {
+                        schedule_frame(window, cx, state, canvas);
+                    })
+                });
+                if let Err(error) = scheduled {
+                    logging::error!(reason = ?error, "benchmark window unavailable");
+                    std::process::exit(1);
+                }
+            })
+            .detach();
         });
 }
 
