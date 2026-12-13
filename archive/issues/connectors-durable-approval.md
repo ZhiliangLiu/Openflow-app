@@ -19,7 +19,7 @@ Every startup requires re-approving all stdio servers, or the implementer invent
 ## Suggested next steps
 
 1. Implement the digest function in `mcp.rs`, implemented by [remediation `CN-2`](../../docs/migration/tasks/remediation.md#cn-2); recording and comparison on the `app` side are implemented by [`APP-7`](../../docs/migration/tasks/remediation.md#app-7).
-2. Closing condition: `cargo test -p connectors --locked --test mcp approval_digest_tracks_configuration` and `cargo test -p app --locked --test connectors_integration persists_grant_by_digest_and_invalidates_on_change` pass.
+2. Closing condition: `cargo test -p connectors --locked --test integration mcp::approval_digest_tracks_configuration` and `cargo test -p app --locked --test integration connectors_integration::persists_grant_by_digest_and_invalidates_on_change` pass.
 
 ## Related
 

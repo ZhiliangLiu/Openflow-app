@@ -21,7 +21,7 @@ A model calling `write_stdin` gets a tool failure instead of command output; com
 1. Build a minimal Rust reproduction that keeps the `Child`, the reader thread and `sandbox-exec` together, print the child's fd state, and confirm whether the stdin write end is closed by `sandbox-exec`.
 2. If `sandbox-exec` does not support this pipe arrangement, switch to a PTY (see Codex `utils/pty`) or keep separate ownership of `ChildStdin` in the session.
 3. Restore the `write_stdin_continues_a_running_command` test in `crates/agent/src/codex_tools.rs` and add it to `crates/agent/tests/tools.rs`.
-4. Closing condition: `cargo test -p agent --locked --lib codex_tools` and `cargo test -p agent --locked --test tools` cover writing, waiting, ending and cancellation.
+4. Closing condition: `cargo test -p agent --locked --lib codex_tools` and `cargo test -p agent --locked --test integration tools::` cover writing, waiting, ending and cancellation.
 
 ## Related
 

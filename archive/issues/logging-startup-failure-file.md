@@ -20,7 +20,7 @@ When user directory permissions are abnormal or the log directory is occupied, t
 
 1. LOG-1 adds the `record_startup_failure` signature, and LOG-3 implements fixed five-line content, 0600 permissions, rejection of links and rename-based replacement in `crates/logging/src/handle.rs`.
 2. `app` calls it when `init` fails and continues starting (owned by [APP-3](../../docs/migration/tasks/remediation.md#app-3)).
-3. Closing condition: `cargo test -p logging --locked --test logging` covers the startup failure file content after an unavailable log directory, symlink rejection and repeated writes; the `app` integration test covers startup when logging is unavailable.
+3. Closing condition: `cargo test -p logging --locked --test integration logging::` covers the startup failure file content after an unavailable log directory, symlink rejection and repeated writes; the `app` integration test covers startup when logging is unavailable.
 
 ## Related
 

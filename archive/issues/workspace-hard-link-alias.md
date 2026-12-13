@@ -21,7 +21,7 @@ Users who use hard links get a misleading "filesystem not supported" message whe
 1. Add `AmbiguousAlias` in `error.rs` (declared by [WS-1](../../docs/migration/tasks/remediation.md#ws-1)), and return it for the multiple-candidate case in `platform.rs` ([WS-6](../../docs/migration/tasks/remediation.md#ws-6)).
 2. Add tests: exact hard-link spelling succeeds, alias spelling returns `AmbiguousAlias`, covering read, write, copy and delete.
 3. Retry and copy in `app` and `ui` are handled by those modules' work orders.
-4. Closing condition: `cargo test -p workspace --locked --test paths --test files` passes, and the error code table matches the module specification.
+4. Closing condition: `cargo test -p workspace --locked --test integration -- paths:: files::` passes, and the error code table matches the module specification.
 
 ## Related
 

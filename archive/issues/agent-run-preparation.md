@@ -21,7 +21,7 @@ A session whose first message carries an attachment or skill has no stable name 
 
 1. [AG-1](../../docs/migration/tasks/remediation.md#ag-1) adds error codes, `SkillEntry::display_name` and the priority contract; [AG-7](../../docs/migration/tasks/remediation.md#ag-7) implements automatic naming, thinking-level validation and the empty-branch compaction error; [AG-6](../../docs/migration/tasks/remediation.md#ag-6) implements `/skill:` expansion and resource priority.
 2. `SkillCatalog` in `app` reads `AGENTS.md` in the workspace root per the specification, and places the `agentSystemPrompt` setting in `HostEnvironment`.
-3. Closing condition: `cargo test -p agent --locked --test lifecycle naming` and `cargo test -p agent --locked --test context skill` pass, covering the four automatic-naming triggers, 60-character truncation, `off` normalization, unsupported levels, empty-branch compaction and skill expansion.
+3. Closing condition: `cargo test -p agent --locked --test integration lifecycle::naming` and `cargo test -p agent --locked --test integration context::skill` pass, covering the four automatic-naming triggers, 60-character truncation, `off` normalization, unsupported levels, empty-branch compaction and skill expansion.
 
 ## Related
 

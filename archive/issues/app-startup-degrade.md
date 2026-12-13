@@ -19,7 +19,7 @@ Environment problems such as an unwritable log directory make the whole app fail
 ## Suggested next steps
 
 1. Per [project opening and locks](../../docs/architecture/modules/app.md#project-opening-and-locks) and [degradation and failures](../../docs/architecture/modules/app.md#degradation-and-failures), implemented by [remediation `APP-3`](../../docs/migration/tasks/remediation.md#app-3).
-2. Closing condition: `cargo test -p app --locked --test startup` covers startup continuing when logging fails, the capability snapshot containing `app.logging_unavailable`, the startup failure file content, and a lock directory failure only making `open_project` fail.
+2. Closing condition: `cargo test -p app --locked --test integration startup::` covers startup continuing when logging fails, the capability snapshot containing `app.logging_unavailable`, the startup failure file content, and a lock directory failure only making `open_project` fail.
 
 ## Related
 

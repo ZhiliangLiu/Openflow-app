@@ -19,7 +19,7 @@ When the app exits or switches projects, multiple poorly behaved MCP servers can
 ## Suggested next steps
 
 1. Per [remediation `CN-6`](../../docs/migration/tasks/remediation.md#cn-6), close concurrently and apply the deadline.
-2. Closing condition: `cargo test -p connectors --locked --test mcp close_runs_connections_concurrently_within_deadline` passes.
+2. Closing condition: `cargo test -p connectors --locked --test integration mcp::close_runs_connections_concurrently_within_deadline` passes.
 
 ## Related
 

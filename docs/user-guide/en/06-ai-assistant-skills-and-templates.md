@@ -45,7 +45,7 @@ A batched skill read shows `Read skills` with up to three names and a `+N` count
 
 ### Composer: `@` Mentions, `/` Skills, Context Chips, and Attachments
 
-The composer (`Continue… @ to mention nodes or files, / for skills`) supports rich structured context:
+The composer (`Continue… @ to mention nodes or files, / for skills`) supports rich structured context and grows with your message up to eight lines; longer text scrolls inside the input and a vertical scrollbar appears.
 
 - **`@` mentions (`Insert mention`)**: Reference `Project references` (entities, variants, documents, generation nodes) or `Browse context` across `Templates`, `Canvases` (`Current canvas`, `Other canvases`), and `Assets` (`Global assets`). Selected mentions appear as removable chips (`Remove <label>`). Pressing `↑`/`↓` moves the highlight immediately, and built-in template names and descriptions follow the app language.
 - **`/` skills**: Type `/` to invoke any built-in or project skill directly in the turn.

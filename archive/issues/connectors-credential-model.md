@@ -19,7 +19,7 @@ Credentials may leak through `Debug`, error chains or logs; callers cannot know 
 ## Suggested next steps
 
 1. Rework per the [credential model](../../docs/architecture/modules/connectors.md#credential-model), implemented by [remediation `CN-2`](../../docs/migration/tasks/remediation.md#cn-2), and remove `with_bearer_token`.
-2. Closing condition: `cargo test -p connectors --locked --test mcp diagnostics_do_not_expose_credentials` passes, and `McpConnectConfig`'s `Debug` output contains no header values.
+2. Closing condition: `cargo test -p connectors --locked --test integration mcp::diagnostics_do_not_expose_credentials` passes, and `McpConnectConfig`'s `Debug` output contains no header values.
 
 ## Related
 

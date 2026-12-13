@@ -58,4 +58,4 @@ Items marked **[machine-checked]** are checked by `crates/ui/tests/style_hygiene
 ## Verification
 
 28. Affected routes and overlays are re-screenshotted with `ui_snapshot`: Light / Dark, `zh-CN` / `en`, 1280 wide and 960 × 700, compared line by line against the screen goals. → [Screen Goals](SCREENS.md)
-29. `cargo test -p ui --test style_hygiene --test i18n` passes; new exceptions are written into the test's exception list with the reason.
+29. `cargo test -p ui --test integration -- style_hygiene:: i18n::` passes; new exceptions are written into the test's exception list with the reason.

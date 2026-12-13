@@ -24,7 +24,7 @@ When one line of a session file is corrupted, the user cannot view the existing 
 1. In [AG-4](../../docs/migration/tasks/remediation.md#ag-4), add read-only partial parsing to `SessionDocument`: collect the structurally confirmable prefix entries line by line, stop at the first line that cannot be confirmed, and keep the original bytes and error position.
 2. `list_sessions` no longer fails for a single bad file and returns a read-only entry with the confirmable header information; [AG-7](../../docs/migration/tasks/remediation.md#ag-7) makes `open_session` return a handle for read-only documents, projects only confirmed entries into the snapshot, returns `agent.session_invalid` for all write commands, and leaves the original file bytes unchanged.
 3. Cover with truncated-line, bad-JSON, duplicate-ID, future-version and duplicate-parent fixtures, together with a directory containing one bad file and several good files.
-4. Closing condition: `cargo test -p agent --locked --test session_files` passes, asserting that the list still returns all good files, the bad file is a read-only entry, and the original file bytes are unchanged.
+4. Closing condition: `cargo test -p agent --locked --test integration session_files::` passes, asserting that the list still returns all good files, the bad file is a read-only entry, and the original file bytes are unchanged.
 
 ## Related
 

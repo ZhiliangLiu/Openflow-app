@@ -120,7 +120,7 @@ This batch is executed by the `app` owner after [providers](providers.md) and [a
 - **Files** Create (fill the scaffolding stubs) `crates/app/src/tasks.rs` and `crates/app/tests/task_integration.rs`. Do not modify shared files.
 - **Interfaces** Implement `AppHandle::{task,cancel,answer_question,answer_approval}` and `AppSnapshot::{tasks,pending_questions,pending_approvals}`.
 - **Steps** Register a task before consuming business events. Notify subscribers only after a question or approval is registered. Verify the project, run and request ID, and remove pending entries atomically at the end. `answer_approval` accepts only approve, deny and abort for Agent approvals, and returns `agent.approval_invalid` when the request has expired. A terminal state is readable through a new subscription after it is committed. Logging records task IDs and terminal-state categories. Localization is derived from `AppError` stable codes and task states.
-- **Tests and completion criteria** `cargo test -p app --locked --test task_integration` passes. Cover cancellation racing with success, lagging re-subscription, duplicate replies and stale replies across a project switch. After the same `TaskId` is resumed, the old handle keeps the original execution's terminal state, and stale cancellation and late events do not affect the new execution.
+- **Tests and completion criteria** `cargo test -p app --locked --test integration task_integration::` passes. Cover cancellation racing with success, lagging re-subscription, duplicate replies and stale replies across a project switch. After the same `TaskId` is resumed, the old handle keeps the original execution's terminal state, and stale cancellation and late events do not affect the new execution.
 
 ### I2 Assemble Agent sessions and tools
 
@@ -129,7 +129,7 @@ This batch is executed by the `app` owner after [providers](providers.md) and [a
 - **Files** Fill the scaffolding stubs `crates/app/src/adapters/{session_store,attachment_store,skill_catalog,team_catalog,automation_store,clock,question_sink,execution_host,model_resolver,model_stream,run_admission,canvas_tools,tool_provider}.rs`, and create `crates/app/tests/agent_integration.rs`. Do not modify shared files or `Cargo.toml`.
 - **Interfaces** Implement `AppHandle::{open_agent_session,subscribe_agent_session,send_agent_message,apply_agent_command}` (method bodies go in `impl AppHandle` blocks in the adapter files), the host ports defined by `agent` (including `QuestionSink::approve` and the macOS-only `ExecutionHost` and `WorkspaceFiles`, see the [app specification](../../architecture/modules/app.md#agent-assembly)), `ModelResolver`, the per-run `ToolProvider` (aggregating canvas, workspace files (`read`, `ls`, `find`, `grep`, plus `write` and `edit` in non-read-only mode), media tools, with connectors (including the three MCP resource tools) and plugin tools supplied by their own tasks) and the model stream adapter for the real `TextClient`. Plain-text attachments are read by `app` (at most 400 000 bytes, 100 000 characters, BOM removed, illegal UTF-8 rejected) and then embedded in the user message. Use the existing `AppHandle::undo` and the save interface.
 - **Steps** Obtain the pending handle, then bind project, session, canvas and run, and only then start the model stream. Host ports use `workspace` to validate paths, file identity and write revisions. Canvas calls are submitted after the application queue re-checks authorization. `execution_host.rs` computes protected paths (`.agent/` and all canvas files) from the canvas list of the current project at each run; `WorkspaceFiles` writes go through `workspace`'s atomic publication and revision comparison; `Scheduled` runs register no approvals; after a command ends, compare open canvases once for external changes. Switching projects or quitting the application cancels the associated runs and pending requests. Automation holds the data root lease in a separate namespace until finishing. Logging records only tasks, session identifiers and result categories. Localization reuses the module's stable codes.
-- **Tests and completion criteria** `cargo test -p app --locked --test agent_integration` passes. Using local streaming responses and a temporary old project, verify that neither sending nor start-class commands issue a model request before binding, thinking, canvas modification, undo, save and reopen, model streaming and cancelling a pending answer, subscription recovery, disk write conflicts, late calls and the scheduling lease. On macOS also test the three replies for command and patch approvals, cancellation and project switching invalidating approvals, rejection of writes outside the sandbox and to protected paths, the external change notice after a command modifies files, and the absence of a notice for patch writes; session files written by `master` are read-only in the list and opening them returns `agent.session_invalid`.
+- **Tests and completion criteria** `cargo test -p app --locked --test integration agent_integration::` passes. Using local streaming responses and a temporary old project, verify that neither sending nor start-class commands issue a model request before binding, thinking, canvas modification, undo, save and reopen, model streaming and cancelling a pending answer, subscription recovery, disk write conflicts, late calls and the scheduling lease. On macOS also test the three replies for command and patch approvals, cancellation and project switching invalidating approvals, rejection of writes outside the sandbox and to protected paths, the external change notice after a command modifies files, and the absence of a notice for patch writes; session files written by `master` are read-only in the list and opening them returns `agent.session_invalid`.
 
 ### I3 Assemble media tasks and recovery
 
@@ -295,7 +295,7 @@ ui ─AppHandle─▶ contracts / runtime
   - Verify that `GenerationCost`'s `Approve`/`Deny`/`Abort`, duplicate replies and project switches return `app.request_expired`, while an expired `AgentCommand` still returns `agent.approval_invalid`.
   - With a controllable clock, simulate 4 concurrently active tasks (and a 1000-node run executed in batches of 4) each emitting dozens of progress updates per second; with per-task 50 ms coalescing (rate ≤ 80 per second), a single subscriber on a 256-capacity channel does not receive `ResyncRequired`, and always eventually receives the latest progress together with all terminal, question and approval events (terminal states, questions and approvals are never coalesced or swallowed).
   - Verify that `NodeRunChanged` updates changing only progress are coalesced over 50 ms, while state transitions (`Running` → `Succeeded`/`Failed`) are published immediately.
-- **Completion criteria** `cargo test -p app --locked --test ui_support_events` and `cargo test -p app --locked --test task_integration` all pass.
+- **Completion criteria** `cargo test -p app --locked --test integration ui_support_events::` and `cargo test -p app --locked --test integration task_integration::` all pass.
 
 ### U3 Session management, skills, automation and mention candidates
 
@@ -337,7 +337,7 @@ ui ─AppHandle─▶ contracts / runtime
   - `list_skills` merges project and global skills; `automations` and `update_automation` round-trip.
   - `mention_candidates`: `CurrentCanvas` multi-output expansion, label truncation, paging cursors, `app.stale_cursor` after an edit, the 2000-node scan limit, `ProjectCanvases` skipping `assets` and `.agent`, and `CanvasFile` reading an unopened canvas.
   - `resolve_mention`: canvas text (embedded and `textPath`), media output, a node without output returning `app.node_input_missing`, more than 100 000 characters returning `app.file_too_large`, a missing node returning `app.not_found`, and passing `CanvasFile`/`AssetDirectory` returning `agent.mention_invalid`.
-- **Completion criteria** `cargo test -p app --locked --test agent_queries` all pass.
+- **Completion criteria** `cargo test -p app --locked --test integration agent_queries::` all pass.
 
 ### U4 Providers, model settings and balance queries
 
@@ -376,7 +376,7 @@ ui ─AppHandle─▶ contracts / runtime
   - `discover_text_models`: successful model discovery, 401 returning `providers.unauthorized`, task cancellation returning `app.cancelled` with the settings file unchanged.
   - Media provider configure/clear/cost reminder default (`enabled: true, amount: 30.0`) and modification: writes land in `settings.mediaProviderConfigs` and `settings.mediaCostReminders` and `media_provider_plugin` can read them immediately; legacy `.ts` scanning, rejection of a wrong confirmation code (`app.legacy_provider_confirmation_required`) and deletion with the correct file name.
   - `media_balance`: the first query writes the cache, `fresh: false` hits the cache (`from_cache() == true`), `fresh: true` forces a refresh, the cache is automatically invalidated by connection revision after changing the key, an unsupported provider returns `providers.unsupported`, timeout and cancellation.
-- **Completion criteria** `cargo test -p app --locked --test provider_settings` all pass.
+- **Completion criteria** `cargo test -p app --locked --test integration provider_settings::` all pass.
 
 ### U5 Document sessions
 
@@ -412,7 +412,7 @@ ui ─AppHandle─▶ contracts / runtime
   - The same file and a case alias (on a case-insensitive filesystem) reuse the same `DocumentId`.
   - Concurrent `save_document` calls execute serially; an external modification causes `app.conflict` and `DocumentSaveFailed`, and separately `Reload` (issuing a new ID and publishing `DocumentReloaded`, with the old ID expiring), `SaveCopy` (exclusive creation without changing the original session) and `Overwrite` (including a second modification conflicting again and exclusive rebuilding after the file was moved away).
   - The file watcher triggers `ExternalChange` (modification and removal), coordination of renaming/deleting an open document's session, and closing the project unregistering all document sessions.
-- **Completion criteria** `cargo test -p app --locked --test documents` all pass.
+- **Completion criteria** `cargo test -p app --locked --test integration documents::` all pass.
 
 ### U6 Project overview, rename, export and canvas arrangement
 
@@ -447,7 +447,7 @@ ui ─AppHandle─▶ contracts / runtime
   - `rename_project`: renaming an unopened project and the currently open project, publishing `ProjectsChanged` (and `ProjectChanged` as well for the open project), a blank name returning `workspace.invalid_name`, an unregistered directory returning `workspace.not_found`.
   - `export_registered_project`: exporting an unopened registered project (including read-only export while it is also locked by another process), exporting the currently open project waits for unsaved saves first, an unregistered project returns `app.not_found`, cancellation returns `app.cancelled`.
   - `create_canvas` exclusive creation and name collision; `arrange_canvas` committing once normally and being undoable, and a concurrent edit triggering `canvas.stale_arrangement`.
-- **Completion criteria** `cargo test -p app --locked --test project_overview` all pass.
+- **Completion criteria** `cargo test -p app --locked --test integration project_overview::` all pass.
 
 ### U7 Global asset library and canvas asset conversion
 
@@ -489,7 +489,7 @@ ui ─AppHandle─▶ contracts / runtime
   - `create_asset_directory`, `rename_asset` moving into its own subtree returning `app.asset_move_into_self`, renaming/deleting the root directory returning `workspace.protected`, and the recursive and non-recursive rules of `delete_asset`.
   - `add_asset_to_canvas` and `import_files_to_canvas`: the four node types and `outputs`/`textSnapshot` for image/audio/video/text, the on-disk path `assets/<node ID>/<UUID>.<extension>`, the 32 px offset, a single undo step, and cleanup of copied files when a single item fails.
   - `save_selection_to_assets`: a single item with a given file name, precise saving of the selected output of a multi-output node through `with_output_id`, batch name suffixing, and no overwriting on name collision.
-- **Completion criteria** `cargo test -p app --locked --test asset_library` all pass.
+- **Completion criteria** `cargo test -p app --locked --test integration asset_library::` all pass.
 
 ### U8 Canvas run orchestration, quoting and cost confirmation
 
@@ -550,7 +550,7 @@ ui ─AppHandle─▶ contracts / runtime
   - `TestAppHarness::start` and `start_with_ports` starting up, creating a project, operating a canvas and shutting down cleanly.
   - `RecordingPlatformPorts` recording `open_url`, `reveal_project_entry` and `select_save_file` and returning preset results.
   - `ScriptedTextProvider` and `ScriptedMediaProvider` injection and request recording (model stream stepping, error injection, scripted generation/quote/balance responses).
-- **Completion criteria** `cargo test -p app --features test-support --locked --test test_support_smoke` passes, and `cargo build -p app --locked` (without `test-support`) compiles without linking `tempfile`.
+- **Completion criteria** `cargo test -p app --features test-support --locked --test integration test_support_smoke::` passes, and `cargo build -p app --locked` (without `test-support`) compiles without linking `tempfile`.
 
 ### U10 Project full-text search and replace
 
@@ -584,7 +584,7 @@ ui ─AppHandle─▶ contracts / runtime
   - Skipping `.agent/`, known binary extensions, files containing `\0`, illegal UTF-8, files over 2 MiB and canvas JSON, asserting that each count is accurate.
   - The four hard limits of 1000 directories / 1000 files / 20 MiB of text / 500 matches, `truncated`, `limit_reached` and the per-file `exceeded_cap`; read failure counts and keeping at most the first 5 `read_errors`; cancellation returning partial results with `cancelled == true` and the task terminal state being `TaskState::Cancelled`.
   - A successful replace preserves the UTF-8 BOM; multi-file serial replacement; revision drift returns `SkippedConflict`; text drift returns `SkippedMismatch`; canvas JSON / `exceeded_cap` / overlapping ranges return `Failed(app.replace_mismatch)`; cancellation mid-way does not roll back written files and the remaining files are `NotProcessed`.
-- **Completion criteria** `cargo test -p app --locked --test text_search` all pass.
+- **Completion criteria** `cargo test -p app --locked --test integration text_search::` all pass.
 
 ### U11 Personalization documents, local memory and node tool permissions
 
@@ -619,7 +619,7 @@ ui ─AppHandle─▶ contracts / runtime
   - `delete_local_memory` deletes the memory while `AGENTS.md` is fully preserved, and repeated calls return `Ok(())` idempotently.
   - `SkillCatalog::load` integration: `AGENTS.md` populates `global_instructions`, `memories/memory.md` populates `memory`, disabling through `SettingsPatch::default().with_path(vec!["settings".into(), "personalization".into(), "memoryEnabled".into()], Value::Bool(false))` makes `memory` `None` while the disk file remains, and a corrupt file degrades without blocking.
   - `ToolProvider` integration: `["settings", "agentNodeTools"]` allows everything by default; through `SettingsPatch::with_path`, turning off `allowImage`/`allowVideo`/`allowAudio` blocks `generateImage`/`generateVideo`/`generateAudio` (with or without the `node:` prefix) and the corresponding additional names respectively; a top-level `agentNodeTools` fallback is honored; invalid names and redundant entries beyond 100 are ignored.
-- **Completion criteria** `cargo test -p app --locked --test personalization` all pass.
+- **Completion criteria** `cargo test -p app --locked --test integration personalization::` all pass.
 
 ### U12 Merge review and overall acceptance
 

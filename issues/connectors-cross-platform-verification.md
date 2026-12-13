@@ -19,7 +19,7 @@ There is no evidence about platform-specific child process leaks, launch failure
 ## Suggested next steps
 
 1. Share [remediation `CN-8`](../docs/migration/tasks/remediation.md#cn-8) with [`connectors-mcp-stdio-test-server`](../archive/issues/connectors-mcp-stdio-test-server.md): first complete the portable test binary, then run it on all three platforms.
-2. Closing condition: `cargo test -p connectors --locked --test mcp` and `cargo test -p connectors --locked --test browser -- --ignored` pass on macOS, Windows and Linux respectively, and the result table (OS version, browser version, leftover process count of 0) is attached to the change description; failing items are fixed and rerun, leaving no unregistered differences.
+2. Closing condition: `cargo test -p connectors --locked --test integration mcp::` and `cargo test -p connectors --locked --test integration browser:: -- --ignored` pass on macOS, Windows and Linux respectively, and the result table (OS version, browser version, leftover process count of 0) is attached to the change description; failing items are fixed and rerun, leaving no unregistered differences.
 
 ## Related
 

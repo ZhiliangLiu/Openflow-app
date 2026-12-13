@@ -226,7 +226,7 @@ Pre-declare the following cross-wave `pub(crate)` stubs in the corresponding par
 - **Logging**　In `ui::run` log startup and exit with `logging::info!(has_workspace_arg, protocol_url_count, "ui startup")`; never log the complete `--data-dir` or `--workspace` path or the raw `openflow://` URL.
 - **i18n**　Only create the 21 `_version: 2` locale file shells; CLI argument errors print standard English phrases before logging and localization initialization.
 - **Tests**　Create `crates/ui/tests/cli.rs` testing valid arguments, repeated flags, unknown flags, `openflow://` link collection and empty-argument defaults.
-- **Completion conditions**　`cargo build -p ui`, `cargo test -p ui --test cli` and `cargo tree -d -p ui` (confirming no duplicate GPUI packages) all pass; `cargo metadata --locked --no-deps --format-version 1` shows `ui`'s direct workspace dependencies are only `app`, `logging`, `theme`, `node-graph` and `rich-text`.
+- **Completion conditions**　`cargo build -p ui`, `cargo test -p ui --test integration cli::` and `cargo tree -d -p ui` (confirming no duplicate GPUI packages) all pass; `cargo metadata --locked --no-deps --format-version 1` shows `ui`'s direct workspace dependencies are only `app`, `logging`, `theme`, `node-graph` and `rich-text`.
 
 ---
 
@@ -296,7 +296,7 @@ pub fn localize_palette_error(error: &theme::PaletteError) -> String;
 | `task.stage.app.text_replace` | Replacing text… | 正在替换文件… | — |
 
 - **Tests**　`crates/ui/tests/i18n.rs`: assert that the `en` and `zh-CN` key sets are exactly equal, the `%{...}` placeholder sets of each key are equal, no `...` remains and `en` translations contain no CJK characters; parse the stable error codes in `docs/architecture/modules/{workspace,canvas,app,providers,agent,connectors}.md` and assert they all exist in `errors.yml`; test `localize_error` parameter substitution, `external_quote` passthrough, unknown code fallback and deduplication.
-- **Completion conditions**　`cargo test -p ui --test i18n --locked` is fully green.
+- **Completion conditions**　`cargo test -p ui --test integration i18n:: --locked` is fully green.
 
 ---
 
@@ -481,7 +481,7 @@ pub struct FramePercentiles {
 - **Logging**　When `FrameTimer` exceeds 16.7 ms for 30 consecutive frames, emit one `logging::warn!(p95_ms, "frame budget exceeded")`; per-frame diagnostics are `trace` only.
 - **i18n**　No i18n (the performance counters and benchmark CLI target developers and CI and do not enter the application UI).
 - **Tests**　`crates/ui/tests/perf_fixtures.rs`: verify the 1000-node fixture's node count/edge count/image ratio/acyclicity, the million-character fixture's total character count ≥ 1_000_000, `WorkloadCounters::diff` precision and `FrameTimer` percentile computation.
-- **Completion conditions**　`cargo test -p ui --test perf_fixtures --locked` is fully green; `cargo build -p ui --examples --locked` compiles.
+- **Completion conditions**　`cargo test -p ui --test integration perf_fixtures:: --locked` is fully green; `cargo build -p ui --examples --locked` compiles.
 
 ---
 
@@ -906,7 +906,7 @@ pub struct WorkspaceShell { }
 | `workspace.status.nodes_edges` | %{nodes} nodes · %{edges} edges | 节点 %{nodes} · 连线 %{edges} | — |
 
 - **Tests**　`crates/ui/tests/workspace_shell.rs`: test preview tab replacement and double-click pinning, duplicate-name tabs showing parent paths, reopening from the 20-entry close stack with ⌘⇧T, split switching and column width/collapse restoration across restarts, leaving a project with a failed save triggering the "Unsaved project changes" confirmation, and exporting the project archive and cancelling.
-- **Completion conditions**　`cargo test -p ui --test workspace_shell --locked` is fully green; check the workspace shell's light and dark visuals against B1 `34:14284`/`39:20219` and C2 `39:16476`/`39:22193`.
+- **Completion conditions**　`cargo test -p ui --test integration workspace_shell:: --locked` is fully green; check the workspace shell's light and dark visuals against B1 `34:14284`/`39:20219` and C2 `39:16476`/`39:22193`.
 
 ---
 
@@ -1074,7 +1074,7 @@ impl CanvasProjection {
   - Moving 1 node: `rebuilt_nodes == 1`, `graph_replaced == true`, `reference_index_rebuilt == false`;
   - Batch updating 50 `NodeRunState`s: `graph_replaced == false`, `projection_runs == 0`;
   - `ReferenceIndex::ordered_references` matches `data.referenceOrder` and 1000 adjacency queries take < 1 ms.
-- **Completion conditions**　`cargo test -p ui --test canvas_projection --locked` is fully green and all workload count assertions pass.
+- **Completion conditions**　`cargo test -p ui --test integration canvas_projection:: --locked` is fully green and all workload count assertions pass.
 
 ---
 
@@ -1413,7 +1413,7 @@ impl TranscriptModel {
   - a 100,000-character thinking card in the collapsed state constructs zero `TextViewState`s, and inserts virtualized chunks correctly after expanding;
   - the first screen of a million-character snapshot is ready in < 300 ms, and the visible last-row anchor is unchanged after `splice`ing history;
   - changing `ui.fontScale` triggers `remeasure`.
-- **Completion conditions**　`cargo test -p ui --test agent_transcript --locked` is fully green; run `cargo run -p ui --release --example chat_bench -- --chars 1000000 --rate 6000 --bench --check-budget` in a real window and confirm streaming frame time p95 ≤ 16.7 ms, composer key-to-paint p95 ≤ 16.7 ms, open to last screen visible ≤ 300 ms and scrolling p95 ≤ 16.7 ms.
+- **Completion conditions**　`cargo test -p ui --test integration agent_transcript:: --locked` is fully green; run `cargo run -p ui --release --example chat_bench -- --chars 1000000 --rate 6000 --bench --check-budget` in a real window and confirm streaming frame time p95 ≤ 16.7 ms, composer key-to-paint p95 ≤ 16.7 ms, open to last screen visible ≤ 300 ms and scrolling p95 ≤ 16.7 ms.
 
 ---
 
@@ -2216,7 +2216,7 @@ pub fn clamp_window_bounds(
 | `update.deb_managed` | Updates are managed by your system package manager. | 当前安装由系统包管理器管理，请通过系统更新升级。 | — |
 
 - **Tests**　`crates/ui/tests/desktop_integration.rs`: cover off-screen coordinate clamping and the minimum 960×600, switching the language calling `sync_keymap_and_menus` to update menu labels, cold-start `openflow://` queues not dispatching before ready and dispatching in order after ready, installation being forbidden when plugins are not assembled, the results of a second instance forwarding successfully and not receiving an acknowledgment, clicking "Cancel" not closing when the window has unsaved edits, and `.deb` channel copy assertions.
-- **Completion conditions**　`cargo test -p ui --test desktop_integration --locked` is fully green.
+- **Completion conditions**　`cargo test -p ui --test integration desktop_integration:: --locked` is fully green.
 
 ---
 
@@ -2278,12 +2278,12 @@ Completion conditions checklist (corresponding to [migration rules › Completio
 |---|---|
 | Contracts and dependency boundaries | `cargo metadata --locked --no-deps --format-version 1` verifies that `ui`'s direct workspace dependencies are only `app`, `logging`, `theme`, `node-graph` and `rich-text`; `cargo tree -d -p ui` confirms GPUI comes from a single source and version |
 | Formatting, lint and zero warnings | `cargo fmt --check`, `cargo clippy -p ui --all-targets --locked -- --deny warnings` |
-| Static hygiene and design rules | `cargo test -p ui --test style_hygiene --locked` (zero `mod.rs`, zero hardcoded colors, zero non-geometry `px(`, zero animation timers scattered in views, zero `std::fs`, zero comments, no misuse of `Link`) |
-| Localization completeness | `cargo test -p ui --test i18n --locked` (all `t!` keys, all business stable error codes `error.<code>`, all stage codes `task.stage.<code>`, consistent placeholders, no `...`, no Chinese in English) |
+| Static hygiene and design rules | `cargo test -p ui --test integration style_hygiene:: --locked` (zero `mod.rs`, zero hardcoded colors, zero non-geometry `px(`, zero animation timers scattered in views, zero `std::fs`, zero comments, no misuse of `Link`) |
+| Localization completeness | `cargo test -p ui --test integration i18n:: --locked` (all `t!` keys, all business stable error codes `error.<code>`, all stage codes `task.stage.<code>`, consistent placeholders, no `...`, no Chinese in English) |
 | All-screen features, motion and interaction scripts | `cargo test -p ui --locked` (covering the screens and degradations within the delivery scope, focus and Escape, IME `TestInput` composition, 85%–125% `rem` scaling, scale preserved across theme switches, `reduced_motion` degradation and zero idle repaint, cancellation and delete confirmation) |
-| Canvas 1000-node + reference performance | `cargo test -p ui --test canvas_projection --locked` + `canvas_bench --nodes 1000 --edges 3000 --bench --check-budget` (p95 ≤ 16.7 ms, p99 ≤ 33 ms, first frame ≤ 500 ms, per-command projection ≤ 2 ms, select-all ≤ 50 ms) |
-| AI million-character streaming performance | `cargo test -p ui --test agent_transcript --locked` + `chat_bench --chars 1000000 --rate 6000 --bench --check-budget` (streaming, scrolling and keypresses p95 ≤ 16.7 ms, open to last screen ≤ 300 ms, zero streaming notifications to the composer) |
-| Real `app`/`canvas` integration | `cargo test -p ui --test e2e_acceptance --locked` (covering all gaps in [`issues/canvas-app-ui-integration.md`](../../../archive/issues/canvas-app-ui-integration.md)) |
+| Canvas 1000-node + reference performance | `cargo test -p ui --test integration canvas_projection:: --locked` + `canvas_bench --nodes 1000 --edges 3000 --bench --check-budget` (p95 ≤ 16.7 ms, p99 ≤ 33 ms, first frame ≤ 500 ms, per-command projection ≤ 2 ms, select-all ≤ 50 ms) |
+| AI million-character streaming performance | `cargo test -p ui --test integration agent_transcript:: --locked` + `chat_bench --chars 1000000 --rate 6000 --bench --check-budget` (streaming, scrolling and keypresses p95 ≤ 16.7 ms, open to last screen ≤ 300 ms, zero streaming notifications to the composer) |
+| Real `app`/`canvas` integration | `cargo test -p ui --test integration e2e_acceptance:: --locked` (covering all gaps in [`issues/canvas-app-ui-integration.md`](../../../archive/issues/canvas-app-ui-integration.md)) |
 | Visual and three-platform manual tests (outside CI) | Check light and dark frames per this section's scope; record real-hardware macOS / Windows / Linux IME Pinyin composition, high DPI, native menus, shortcuts, protocol links, single instance and packaged install/upgrade/uninstall results |
 
 ## 8. Open questions

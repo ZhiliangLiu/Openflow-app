@@ -18,7 +18,7 @@ Unmigrated custom providers are unavailable in the new application; there is no 
 
 1. `app` implements the inventory (without reading or executing source code) and provides UI for selecting a source per ID and confirming deletion file by file.
 2. Per [PRV-6](../../docs/migration/tasks/remediation.md#prv-6), add a single-active-source registration test in `providers`.
-3. Closing condition: the single-active-source case in `cargo test -p providers --locked --test legacy_checkpoint` passes; the `app` inventory test on a fixture directory containing TS sources obtains file names, IDs, SHA-256 values and configuration keys without executing any script.
+3. Closing condition: the single-active-source case in `cargo test -p providers --locked --test integration legacy_checkpoint::` passes; the `app` inventory test on a fixture directory containing TS sources obtains file names, IDs, SHA-256 values and configuration keys without executing any script.
 
 ## Related
 

@@ -22,7 +22,7 @@ The UI may show duplicate text on resubscription, miss the final increment or lo
 1. After the [agent work order](../../docs/migration/tasks/agent.md) is complete, use blocking models and controllable broadcast capacity in `crates/agent/tests/resubscribe.rs` to construct concurrent snapshot and increment cases, and assert monotonic sequence numbers with no duplicate blocks.
 2. Pause a subscriber, then resume it; assert that it receives `ResyncRequired` once, ends the stream, and recovers from a new snapshot.
 3. Cover a suspended tool question, cancellation, failure terminal states and subagent event forwarding.
-4. Closing condition: `cargo test -p agent --locked --test resubscribe` passes and asserts that the final snapshot matches the projection of the persisted session record log.
+4. Closing condition: `cargo test -p agent --locked --test integration resubscribe::` passes and asserts that the final snapshot matches the projection of the persisted session record log.
 
 ## Related
 

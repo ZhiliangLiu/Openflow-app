@@ -18,7 +18,7 @@ HTTPS sites visited by the agent or user through the browser give no warning und
 ## Suggested next steps
 
 1. Per [remediation `CN-1`](../../docs/migration/tasks/remediation.md#cn-1), switch to `Browser::connect_with_config` and set `ignore_https_errors: false`, mapping certificate errors to `connectors.browser_navigation_failed`.
-2. Closing condition: `cargo test -p connectors --locked --test browser tls_errors_fail_navigation` passes; `cargo test -p connectors --locked --test browser -- --ignored` passes on macOS.
+2. Closing condition: `cargo test -p connectors --locked --test integration browser::tls_errors_fail_navigation` passes; `cargo test -p connectors --locked --test integration browser:: -- --ignored` passes on macOS.
 
 ## Related
 

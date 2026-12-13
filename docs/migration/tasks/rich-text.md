@@ -1054,7 +1054,7 @@ Serialization rules: the first output block writes the block gap of the document
   - `find_and_replace_all_update_edited_source`: `find` returns the match count and selects the first, and `replace_all` updates `edited_source`.
   - `render_without_app_theme_uses_builtin_fallback`: opening and rendering a frame without setting `AppTheme` does not crash.
   - `editor_root_exposes_multiline_text_role`: `window.find("rich-text-editor").role() == Some(Role::MultilineTextInput)`.
-- **Done criteria** `cargo test -p rich-text --test editor` reports 12 passed; `cargo build -p rich-text` succeeds with only `dead_code` warnings remaining.
+- **Done criteria** `cargo test -p rich-text --test integration editor::` reports 12 passed; `cargo build -p rich-text` succeeds with only `dead_code` warnings remaining.
 
 ### Task 8 Input methods
 
@@ -1101,7 +1101,7 @@ Serialization rules: the first output block writes the block gap of the document
   - `text_input_is_refused_in_read_only_mode`: `accepts_text_input` is false and `window.input("a")` does not change the content.
   - `newline_commit_splits_block`
   - `plain_typing_inserts_text_and_coalesces_undo`: after `window.input("abc")` one Mod+Z reverts three characters.
-- **Done criteria** `cargo test -p rich-text --test ime` reports 12 passed; `cargo build -p rich-text` succeeds.
+- **Done criteria** `cargo test -p rich-text --test integration ime::` reports 12 passed; `cargo build -p rich-text` succeeds.
 
 ### Task 9 Find and replace engine
 
@@ -1165,7 +1165,7 @@ Serialization rules: the first output block writes the block gap of the document
   - `images_render_as_placeholder_and_emit_image_requested_once`: for an inline document containing only an image paragraph, one `ImageRequested(src)` is received after the first frame and no repeat on further rendering; after calling `provide_image` the image source resolves.
   - `task_checkbox_click_toggles_and_undoes`: after clicking the first checkbox of `- [ ] 任务`, `edited_source` contains `- [x]`, and after Mod+Z it is `None`. The task list in the large fixture is outside the first screen of the virtual list, so the click test uses a minimal document.
   - `paste_emits_paste_requested_and_host_inserts_blocks`, `paste_in_code_block_host_inserts_plain_text`, `paste_with_image_only_reports_paths`, `paste_is_ignored_in_read_only_mode`, `file_drop_emits_paste_requested_with_paths`
-- **Done criteria** `cargo test -p rich-text --test interaction` reports 10 passed; `cargo test -p rich-text --test editor` still all passes; `cargo build -p rich-text` succeeds.
+- **Done criteria** `cargo test -p rich-text --test integration interaction::` reports 10 passed; `cargo test -p rich-text --test integration editor::` still all passes; `cargo build -p rich-text` succeeds.
 
 ### Task 11 Complex tables
 
@@ -1208,7 +1208,7 @@ Serialization rules: the first output block writes the block gap of the document
 - **Tests**
   - `table.rs` unit tests: `legacy_table_parses_spans_headers_and_paragraphs` (the fixture table: 3 columns and 4 rows, `(1,0)` spans two rows, `(0,1)` spans two columns, `(1,1)` has two paragraphs, and the first cell of row 4 is a header), `table_map_rejects_overlaps`, `nested_or_unknown_table_markup_is_rejected`, `insert_and_delete_rows_and_columns_respect_spans`, `merge_and_split_cells`, `merge_rejects_partial_span_cover`, `gfm_table_stays_compact_until_merge`, `written_table_reparses_to_same_grid`.
   - `tests/table.rs`: `opens_legacy_table_in_rich_mode`, `unedited_legacy_table_round_trips_bytes` (`edited_source() == None` after opening), `editing_cell_rewrites_only_table_block` (after changing one cell, the headings, paragraphs and image line are identical to the original), `written_table_reopens_with_same_structure` (open `edited_source` again and compare the grid), `tab_moves_between_cells_and_adds_row_at_end`, `cell_selection_is_rectangular_across_spans` (drag-select and copy, and the clipboard contains the text of each cell in the rectangle), `table_edits_undo_and_redo`.
-- **Done criteria** `cargo test -p rich-text --lib table::tests` reports 8 passed and `cargo test -p rich-text --test table` reports 8 passed; in `cargo test -p rich-text --test editor`, `opening_without_edits_reports_no_edited_source` takes the `Ok` branch for `complex-html-table.md`; `cargo build -p rich-text 2>&1 | grep -E 'src/table(_view)?\.rs'` produces no output.
+- **Done criteria** `cargo test -p rich-text --lib table::tests` reports 8 passed and `cargo test -p rich-text --test integration table::` reports 8 passed; in `cargo test -p rich-text --test integration editor::`, `opening_without_edits_reports_no_edited_source` takes the `Ok` branch for `complex-html-table.md`; `cargo build -p rich-text 2>&1 | grep -E 'src/table(_view)?\.rs'` produces no output.
 
 ### Task 12 Examples, manual acceptance and final acceptance
 

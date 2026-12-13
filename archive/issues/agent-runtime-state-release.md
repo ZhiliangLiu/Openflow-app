@@ -24,7 +24,7 @@ A long-running app keeps growing memory as projects are switched and automations
 2. After reaching a terminal state, `RunControl` is retained by weak reference until `Done` is taken by an observer, then released; `stop` returns `agent.run_not_found` for a released run, and started run handles, subscriptions and `RunCompletion` can still observe the terminal state after the session closes.
 3. `app` calls `close_session` when a project closes.
 4. Cover open/close/reopen, re-fetching a terminal state, sending after close, closing during a run and cleanup of many runs.
-5. Closing condition: `cargo test -p agent --locked --test lifecycle` passes, asserting that the same session can be reopened after close and that entries in both maps return to zero.
+5. Closing condition: `cargo test -p agent --locked --test integration lifecycle::` passes, asserting that the same session can be reopened after close and that entries in both maps return to zero.
 
 ## Related
 

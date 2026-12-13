@@ -28,7 +28,7 @@ If the process crashes during submission, the user may be guided to resubmit and
 1. [PRV-1](../../docs/migration/tasks/remediation.md#prv-1) settles the contract first: `remote_id` becomes `Option`, `legacy_task_data`, save-failure progress codes, and the merge semantics description of `TaskCheckpointSink`.
 2. [PRV-2](../../docs/migration/tasks/remediation.md#prv-2) implements the recovery state machine: `Prepared` without a remote ID returns `ResultUnknown`; recovery still works when identity changes or is missing; the three save failures follow the specification table; a download failure returns `ResultUnknown`; mixed bytes are not written to `assets`.
 3. Add a case for each item above in `tests/media_recovery.rs`.
-4. Closing condition: `cargo test -p providers --locked --test media_recovery` passes.
+4. Closing condition: `cargo test -p providers --locked --test integration media_recovery::` passes.
 
 ## Related
 

@@ -339,7 +339,7 @@ This package has no ports, no fake implementations and no adapters: the system a
   | `style_tokens_match_spec_tables` | `insta::assert_snapshot!` on `format!("Precision\n{:#?}\nTactile\n{:#?}", ...)`. Review it to match the spec's value tables item by item. |
   | `default_size_matches_control_height` | Precision: `default_size == Size::Small`, `space.control_height == space.row_height == px(24.)`; Tactile: `Size::Medium`, `px(32.)`. |
 
-- **Completion criteria**　`cargo test -p theme --test style` reports 2 passed, 0 failed, with snapshots reviewed and committed; `cargo build -p theme` exits 0.
+- **Completion criteria**　`cargo test -p theme --test integration style::` reports 2 passed, 0 failed, with snapshots reviewed and committed; `cargo build -p theme` exits 0.
 
 ### T4 Built-in palettes
 
@@ -465,7 +465,7 @@ This package has no ports, no fake implementations and no adapters: the system a
   | `accent_override_round_trips_as_rrggbb` | `{"accent_override":"#409EFF"}` reads as `Some` and serializes to `"accent_override": "#409eff"`; `"#409eff80"` and `"#fff"` read as `None`; `null` reads as `None`. |
   | `resolved_mode_displays_lowercase` | `ResolvedMode::Light.to_string()` is `light` and `Dark` is `dark`. |
 
-- **Completion criteria**　`cargo test -p theme --test preference` reports 5 passed, 0 failed, with snapshots reviewed and committed; `cargo build -p theme` exits 0.
+- **Completion criteria**　`cargo test -p theme --test integration preference::` reports 5 passed, 0 failed, with snapshots reviewed and committed; `cargo build -p theme` exits 0.
 
 ### T7 Theme composition
 
@@ -608,7 +608,7 @@ This package has no ports, no fake implementations and no adapters: the system a
 
   `PaletteError` is `#[non_exhaustive]`, and tests use forms such as `assert!(matches!(result, Err(PaletteError::MissingToken { mode: ResolvedMode::Dark, token: "text/muted" })))`.
 
-- **Completion criteria**　`cargo test -p theme --test registry` reports 13 passed, 0 failed; `cargo build -p theme` exits 0 with no warnings.
+- **Completion criteria**　`cargo test -p theme --test integration registry::` reports 13 passed, 0 failed; `cargo build -p theme` exits 0 with no warnings.
 
 ### T9 Kit projection tests and call order
 

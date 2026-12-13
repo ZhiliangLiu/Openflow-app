@@ -26,7 +26,7 @@ Team sessions cannot let members communicate directly, so the user must relay me
 3. When a child session has a pending question, the parent run reports that child agent as `inputRequired` and pauses the rest of the batch; reuse the semantics of the old `hasPendingAgentQuestion`.
 4. For reading team definitions and member materials, see [agent-team-definition](agent-team-definition.md).
 5. Use a fake team directory, a fake question port and a scripted model to cover member listing, peer message round trips, `inputRequired` recovery and rejection of forged parent-child relationships.
-6. Closing condition: `cargo test -p agent --locked --test team` passes.
+6. Closing condition: `cargo test -p agent --locked --test integration team::` passes.
 
 ## Related
 

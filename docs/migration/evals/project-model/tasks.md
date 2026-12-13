@@ -45,7 +45,7 @@ Runs on a local machine signed in to Vibe. The Python 3 standard library handles
 ```sh
 python3 docs/migration/evals/project-model/run.py
 python3 docs/migration/evals/project-model/run.py --report
-cargo test -p project-model --test format_eval
+cargo test -p project-model --test integration format_eval::
 ```
 
 `--case <task ID>` runs a single task. Each attempt saves OpenCode's JSONL, standard error, file snapshot, session ID and token counts. Each trial's `record.json` points at the attempt used for scoring; a resumed run skips completed trials, and `--jobs 2` runs two in parallel. After the quota recovers, `--retry-unscored` reruns excluded or aborted trials and archives the old records under `runs/previous/`. Raw logs keep the failure reason, and a sample that exhausts its retries is listed as excluded. The evaluation parser is bounded by the fields and references the task set covers; the production project parser comes with a later task.

@@ -19,7 +19,7 @@ Very large canvases may freeze the interface during editing, saving or switching
 1. Per [CV-9](../docs/migration/tasks/remediation.md#cv-9), generate synthetic canvases with 2k and 5k nodes, and measure parse, single-node move, batch move, undo/redo, `to_bytes`, `shared_document` and the save chain for time and peak memory on the same macOS device.
 2. Run the old version on the same device for comparison, recording inputs, versions, file sizes and measurement method.
 3. Write the measurements as a test marked `#[ignore]` in `crates/canvas/tests/performance.rs`, so they are not just one-off numbers.
-4. Closing condition: `cargo test -p canvas --release --test performance -- --ignored --nocapture` outputs each metric and it is written into the acceptance record; when a threshold from the migration plan is exceeded, optimize and re-measure in the same fix.
+4. Closing condition: `cargo test -p canvas --release --test integration performance:: -- --ignored --nocapture` outputs each metric and it is written into the acceptance record; when a threshold from the migration plan is exceeded, optimize and re-measure in the same fix.
 
 ## Related
 

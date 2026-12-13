@@ -18,7 +18,7 @@ Invalid or forged mentions enter the model context; files referenced by media me
 
 1. [AG-1](../../docs/migration/tasks/remediation.md#ag-1) adds `AttachmentStore::snapshot_media`, `MentionMedia` and `agent.mention_invalid`; the video and document blocks in `providers` are provided by [PRV-1](../../docs/migration/tasks/remediation.md#prv-1).
 2. [AG-6](../../docs/migration/tasks/remediation.md#ag-6) implements validation and snapshotting in `mentions.rs` and video projection in `context.rs`; `app` implements `snapshot_media` (non-empty and no larger than 100 MB, verify after copying, clean up this copy on failure).
-3. Closing condition: `cargo test -p agent --locked --test context mention` passes, covering every validation rule listed in the specification, snapshot copying and cleanup, video blocks, and the explanatory text when video is unsupported.
+3. Closing condition: `cargo test -p agent --locked --test integration context::mention` passes, covering every validation rule listed in the specification, snapshot copying and cleanup, video blocks, and the explanatory text when video is unsupported.
 
 ## Related
 

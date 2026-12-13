@@ -25,7 +25,7 @@ When several scheduled tasks become due at the same time, later tasks are delaye
 2. Before claiming, check whether the session is busy, and retry after about 3 seconds if it is; on storage read/write errors, back off with increasing intervals; match directories uniformly through `AutomationStore::workspace_for_directory`; when claiming, keep only the most recent 30 entries in `runs`.
 3. `stop_automations` propagates cancellation to all in-flight runs and waits within the overall deadline, returning `agent.shutdown_timeout` on timeout.
 4. With an advanceable clock and scripted models, trigger two tasks at the same time and assert that both model requests start before the first run finishes; cover updates during a run, cancellation, busy-session retry, storage error backoff and cancellation of all runs.
-5. Closing condition: `cargo test -p agent --locked --test automation` passes.
+5. Closing condition: `cargo test -p agent --locked --test integration automation::` passes.
 
 ## Related
 

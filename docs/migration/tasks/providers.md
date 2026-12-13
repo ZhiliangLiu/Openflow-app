@@ -63,7 +63,7 @@ MediaRequest → MediaClient → adapter submit and query → TaskEvent → app
 - **Steps**　Build sanitized SSE samples for OpenAI Chat, OpenAI Responses and Anthropic per the official documentation; cover text, thinking, interleaved tool fragments, parallel calls, usage, finish reasons, errors and cancellation. From pi-ai 0.85.1 extract `id`, `provider`, `api`, `reasoning`, `contextWindow`, `maxTokens`, `thinkingLevelMap`, `thinkingFormat` and the reasoning fields in `compat`. From the legacy limit table extract complete IDs and limits, preserving normalization, suffixes, date aliases and distilled-name exclusion rules.
 - **Caveats**　Do not write real secrets, signed URLs, prompts or replies into fixtures. Catalog data keeps only fields used by this module; record the source and the MIT license.
 - **Logging and localization**　No logging, no i18n; this task produces only static data and fixtures.
-- **Tests and completion criteria**　`cargo test -p providers --test text_protocols --test text_config` passes; `jq empty src/model_catalog.json src/model_limits.json` passes.
+- **Tests and completion criteria**　`cargo test -p providers --test integration -- text_protocols:: text_config::` passes; `jq empty src/model_catalog.json src/model_limits.json` passes.
 
 ### T2 Fix interfaces and crate assembly
 
@@ -85,7 +85,7 @@ MediaRequest → MediaClient → adapter submit and query → TaskEvent → app
 - **Steps**　Implement `getProviderBaseUrl` address normalization, auth headers and custom header overrides, text and image budgets, SSE parsing and cancellation. For Chat, assemble by tool index; for Responses, keep output item IDs and call IDs; for Anthropic, close blocks by content block and signature. Model lists handle Anthropic cursor pagination and a 30-second timeout. `model_limits` follows the order: legacy table, catalog, user configuration, fallback; `model_reasoning` preserves the relay-station intersection and the Anthropic adaptive switch.
 - **Caveats**　Do not write prompts, replies or request bodies to logs; sanitize secrets and URL query parameters in error messages first. A pre-cancel returns `Cancelled`; a broken stream missing the finish marker returns `BadResponse`.
 - **Logging and localization**　`debug` records protocol, model ID, byte count and duration; deltas and fragments are at most `trace`. Error codes are localized by `ui`; no UI copy is returned.
-- **Tests and completion criteria**　`cargo test -p providers --test text_protocols --test text_config` passes. Cover three-protocol event sequences, interleaved tools, thinking, usage, finish reasons, cancellation, budgets, pagination and model capabilities.
+- **Tests and completion criteria**　`cargo test -p providers --test integration -- text_protocols:: text_config::` passes. Cover three-protocol event sequences, interleaved tools, thinking, usage, finish reasons, cancellation, budgets, pagination and model capabilities.
 
 ### T4 Media flow and checkpoints
 
@@ -96,7 +96,7 @@ MediaRequest → MediaClient → adapter submit and query → TaskEvent → app
 - **Steps**　After `Started`, save `Prepared` first; a save failure before sending returns `NotSubmitted`. After acceptance, save `Accepted`; if saving fails, keep the remote ID in memory, continue polling and downloading, and emit `providers.checkpoint_unsaved`, without attempting remote cancellation; a failure saving the result list returns `ResultUnknown`. Time each of the three deadlines declared by the adapter (submit, task, download). Save the result count and persistable URLs first (write `assets` only when all are URLs), then download the URLs as bytes; a download failure returns `ResultUnknown`, and 401/403/404/410 first refreshes the address once. Recovery prefers verified indices and saved assets, without replaying the submission; `Prepared` with no remote ID returns `ResultUnknown`. Validate duplicate/out-of-range indices. When the identity or connection revision changes, recovery is still allowed; only re-submission is prohibited.
 - **Caveats**　Signed URLs may enter the local checkpoint but must not enter logs; the `Verified` set only skips downloads and does not delete checkpoint evidence; the per-item media limit is 100 MiB; when cancelling a local wait without remote confirmation, use `ResultUnknown`.
 - **Logging and localization**　The `task_id` field records start, submit, poll, download and terminal state; checkpoint failures and unknown results are logged at `warn`; prompts and file contents are not recorded.
-- **Tests and completion criteria**　`cargo test -p providers --test media_recovery` passes. Cover pre-send failure, continuing after a save failure post-acceptance, result-save failure, recovery after an identity change, download timeout and refresh, verified indices, duplicate indices and round-tripping of legacy asset fields.
+- **Tests and completion criteria**　`cargo test -p providers --test integration media_recovery::` passes. Cover pre-send failure, continuing after a save failure post-acceptance, result-save failure, recovery after an identity change, download timeout and refresh, verified indices, duplicate indices and round-tripping of legacy asset fields.
 
 ### T5 Adapter sources
 
@@ -107,7 +107,7 @@ MediaRequest → MediaClient → adapter submit and query → TaskEvent → app
 - **Steps**　Register a template only after full validation: version, ID, label/icon/rules, base URL, authentication conflicts, model uniqueness, paths, request methods, status classification, JSON Pointers and `assetOrigins`. Implement synchronous assets, asynchronous remote ID/polling, price and balance. `volcengine` exposes Seedream and Seedance through one provider and supports `baseUrl`, `videoModel` and `imageModel` overrides; images are synchronous, videos asynchronous, cancellation uses DELETE; price and balance are unsupported.
 - **Caveats**　Template GETs carry no JSON body; asynchronous polling is GET only; remote IDs are single-segment percent-encoded; do not write credentials or URL query parameters into errors.
 - **Logging and localization**　Reuse T4's `task_id` logging; unknown template fields are logged at `debug`. Error codes reuse `providers.*`.
-- **Tests and completion criteria**　`cargo test -p providers --test media_adapters` passes. Cover template sync, async, price, balance, duplicate models, invalid paths and authentication conflicts; Volcengine images, videos, cancellation and continuing after a save failure post-acceptance.
+- **Tests and completion criteria**　`cargo test -p providers --test integration media_adapters::` passes. Cover template sync, async, price, balance, duplicate models, invalid paths and authentication conflicts; Volcengine images, videos, cancellation and continuing after a save failure post-acceptance.
 
 ### T6 Review and handoff
 

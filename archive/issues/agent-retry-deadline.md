@@ -18,7 +18,7 @@ A rate-limiting provider may leave the run unresponsive for a long time; after t
 
 1. In [AG-5](../../docs/migration/tasks/remediation.md#ag-5), cap `retry_wait` at 60 seconds (beyond that, do not wait and return that attempt's error), let only `steering` user messages wake the wait, and rebuild the request before sending after waking.
 2. With an advanceable clock and a scripted model, cover `Retry-After` values of 59, 60 and 61 seconds, `followUp` not waking the wait, and the request including the steering message after a `steering` wake.
-3. Closing condition: `cargo test -p agent --locked --test retry deadline` passes.
+3. Closing condition: `cargo test -p agent --locked --test integration retry::deadline` passes.
 
 ## Related
 

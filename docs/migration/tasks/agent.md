@@ -115,7 +115,7 @@ AutomationStore → durable claim → RunAdmission → same run entry point
 - **Logging**　Session open completion at `info` (file count and bytes), read duration at `debug`, failures recorded by the caller. **i18n**　Reuse existing session error code keys.
 - **Codex source**　Not copied; an item is a subset of the message object defined by Openflow, with field semantics referencing `ResponseItem` in `codex-rs/protocol/src/models.rs`.
 - **master source**　`master:apps/server/src/agent/runtime/sessions.ts` (read `getAgentTaskId`, history operations, session naming), keeping only behavior and not Pi's tree-shaped JSONL.
-- **Completion criteria**　`cargo test -p agent --locked --test session_files` exits 0.
+- **Completion criteria**　`cargo test -p agent --locked --test integration session_files::` exits 0.
 
 ### AGX-4 Model adaptation
 
@@ -131,7 +131,7 @@ AutomationStore → durable claim → RunAdmission → same run entry point
 - **Tests**　`model_client.rs`: a scripted `ModelStream` covering text, thinking, fragmented tool arguments for the three protocols, truncated batches not being dispatched, cancellation, retryable classification and replay scope.
 - **Logging**　Request start and end at `debug`, recording only protocol, block count and duration. **i18n**　None.
 - **Codex source**　Not copied; the call shape of `core/src/client*.rs` is adapted for reference only.
-- **Completion criteria**　`cargo test -p agent --locked --test model_client` exits 0.
+- **Completion criteria**　`cargo test -p agent --locked --test integration model_client::` exits 0.
 
 ### AGX-5 Sandbox and command parsing
 
@@ -148,7 +148,7 @@ AutomationStore → durable claim → RunAdmission → same run entry point
 - **Tests**　`sandbox.rs` (macOS only): writes inside the root succeed; writes outside the root are denied; writes under `protected_paths` are denied; any write under `ReadOnly` is denied; network connections are denied. Unit tests in `sandbox` cover profiles, cancellation and sensitive environment filtering.
 - **Logging**　Sandbox selection and denials at `debug`, recording only sandbox type, exit category and duration. **i18n**　None.
 - **Codex source**　`codex-rs/sandboxing/src/seatbelt*.sbpl` (already copied, AGX-1); `sandboxing/src/seatbelt.rs` and `shell-command/` are behavior references only; sandbox invocation and known safety decisions are written by this task.
-- **Completion criteria**　`cargo test -p agent --locked --lib -- sandbox` and `cargo test -p agent --locked --test sandbox` exit 0 on macOS.
+- **Completion criteria**　`cargo test -p agent --locked --lib -- sandbox` and `cargo test -p agent --locked --test integration sandbox::` exit 0 on macOS.
 
 ### AGX-6 Patches and file port
 
@@ -164,7 +164,7 @@ AutomationStore → durable claim → RunAdmission → same run entry point
 - **Tests**　`patch.rs`: add, modify, delete, move; paths outside the root and protected paths rejected; revision conflicts leave the original file unchanged.
 - **Logging**　Patch application at `info` (file count, added and removed lines, duration; no paths or content). **i18n**　None.
 - **Codex source**　The patch syntax in `apply-patch/src/parser.rs` and `apply-patch/src/lib.rs` is a behavior reference only; parsing and application are written by this task, with writes going through `WorkspaceFiles`.
-- **Completion criteria**　`cargo test -p agent --locked --lib -- patch` and `cargo test -p agent --locked --test patch` exit 0.
+- **Completion criteria**　`cargo test -p agent --locked --lib -- patch` and `cargo test -p agent --locked --test integration patch::` exit 0.
 
 ### AGX-7 Context and compaction
 
@@ -180,7 +180,7 @@ AutomationStore → durable claim → RunAdmission → same run entry point
 - **Tests**　`compaction.rs`: trigger points, replaced history shape, summary failure and cancellation, projection of `compaction` records, bias on Chinese long conversations.
 - **Logging**　Compaction start and end at `info` (tokens before and after, duration). **i18n**　Reuse `agent.compaction_failed` and `agent.nothing_to_compact`.
 - **Codex source**　Not copied; context projection and compaction are written by Openflow, with token estimation referencing `compact_token_budget.rs`.
-- **Completion criteria**　`cargo test -p agent --locked --lib -- compaction` and `cargo test -p agent --locked --test compaction` exit 0.
+- **Completion criteria**　`cargo test -p agent --locked --lib -- compaction` and `cargo test -p agent --locked --test integration compaction::` exit 0.
 
 ### AGX-8 Tool framework and built-in tools
 
@@ -198,7 +198,7 @@ AutomationStore → durable claim → RunAdmission → same run entry point
 - **Tests**　`tools.rs`: approval approve, deny, abort and cancel; a late reply returns `agent.approval_invalid`; `Scheduled` never requests approval; known-safe commands skip approval; output truncation; parallel versus sequential; plan mode reduced to read-only; duplicate host tool names; `update_plan` events, rebuilding the latest checklist from history after re-subscription, and plan-mode rejection.
 - **Logging**　Tool start and end at `debug` (call ID, tool name, duration, exit category), approval requests and decisions at `info` (only IDs and decision categories). **i18n**　Reuse the keys from AGX-2.
 - **Codex source**　Not copied; tool registration, routing, parallel scheduling, commands, patches, images, tool search and the checklist are written by Openflow, with behavior referencing `core/src/tools/` and `core/src/unified_exec/`.
-- **Completion criteria**　`cargo test -p agent --locked --lib -- codex_tools` and `cargo test -p agent --locked --test tools` exit 0.
+- **Completion criteria**　`cargo test -p agent --locked --lib -- codex_tools` and `cargo test -p agent --locked --test integration tools::` exit 0.
 
 ### AGX-9 Turn loop and runtime
 
@@ -215,7 +215,7 @@ AutomationStore → durable claim → RunAdmission → same run entry point
 - **Logging**　Run start, cancellation and terminal state at `info` with durations, retries and recovery at `debug`; each run opens a span carrying `run_id` and `session_id`. **i18n**　Follow the Agent stable error codes.
 - **Codex source**　Not copied; the turn loop, retries, session commits and subscriptions are written by Openflow, with behavior referencing `core/src/codex_thread.rs` and `core/src/tasks/`.
 - **master source**　`master:apps/server/src/agent/runtime/sessions.ts` (queues, cancellation, run registration), `types.ts` (`AgentEvent`). Keep event names, fields and queue semantics; discard the HTTP shell and multi-tenancy.
-- **Completion criteria**　`cargo test -p agent --locked --test runtime --test lifecycle --test retry` and `cargo test -p agent --locked --lib -- session turn` exit 0.
+- **Completion criteria**　`cargo test -p agent --locked --test integration -- runtime:: lifecycle:: retry::` and `cargo test -p agent --locked --lib -- session turn` exit 0.
 
 ### AGX-10 Sub-agents and teams
 
@@ -232,7 +232,7 @@ AutomationStore → durable claim → RunAdmission → same run entry point
 - **Logging**　Parent and child run IDs, states and durations at `info`; authorization denials log stable codes. **i18n**　Follow the stable codes for teams and sub-agents.
 - **Codex source**　Not copied; sub-agent tools, mailboxes, waiting and interruption are written by Openflow, with behavior referencing `core/src/agent/` and `multi_agents_v2`.
 - **master source**　`master:apps/server/src/agent/runtime/subAgent.ts`, `delegation.ts`. Keep the semantics of team members, delegation authorization and remote team continuation; discard the `subAgent tasks[]` tool shape.
-- **Completion criteria**　`cargo test -p agent --locked --test team` and `cargo test -p agent --locked --lib -- team` exit 0.
+- **Completion criteria**　`cargo test -p agent --locked --test integration team::` and `cargo test -p agent --locked --lib -- team` exit 0.
 
 ### AGX-11 Openflow tools and mode migration
 
@@ -249,7 +249,7 @@ AutomationStore → durable claim → RunAdmission → same run entry point
 - **Logging**　Follow the original events. **i18n**　Follow the original stable codes.
 - **Codex source**　None.
 - **master source**　`master:apps/server/src/agent/runtime/plan.ts`, `goal.ts`, `automations.ts`. Behavior unchanged; only the tool interface and launch entry point change.
-- **Completion criteria**　`cargo test -p agent --locked --test automation --test temporary` and `cargo test -p agent --locked --lib -- modes builtin_tools` exit 0.
+- **Completion criteria**　`cargo test -p agent --locked --test integration -- automation:: temporary::` and `cargo test -p agent --locked --lib -- modes builtin_tools` exit 0.
 
 ### AGX-12 Cleanup and dependency edges
 

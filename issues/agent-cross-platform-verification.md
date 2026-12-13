@@ -24,7 +24,7 @@ Cross-process claiming may dispatch duplicates; after sleep, timers may be misse
 1. After the [agent work order](../docs/migration/tasks/agent.md) is complete, use a real `AutomationStore` adapter (temporary directory plus file lock) in `crates/agent/tests/automation_process.rs` to start two child processes competing for the same data root, and assert that only one claims successfully.
 2. Use an advanceable real clock to cover `next_schedule_at`, the 60-second recheck and the exit deadline; reuse the fixed samples for time zones and daylight saving.
 3. Run the same sample set once each on macOS, Windows and Linux, and record platform differences in this file.
-4. Closing condition: `cargo test -p agent --locked --test automation_process` and `cargo test -p agent --locked --test automation` pass on all three platforms with the differences resolved; `cargo test -p app --locked` also passes.
+4. Closing condition: `cargo test -p agent --locked --test automation_process` and `cargo test -p agent --locked --test integration automation::` pass on all three platforms with the differences resolved; `cargo test -p app --locked` also passes.
 
 ## Related
 

@@ -18,7 +18,7 @@ After a user changes a secret or address, old checkpoints still look matching, o
 
 1. [PRV-1](../../docs/migration/tasks/remediation.md#prv-1) removes `register_plugin` without configuration, renames the configured registration to `register_plugin`, and forbids deriving one item from the other.
 2. Add two cases to `tests/media_recovery.rs`: "connection revision changes while identity stays the same" and "identity changes while connection revision stays the same".
-3. Closing condition: `cargo test -p providers --locked --test media_recovery` passes, and `rg "register_plugin_with_config" crates` returns no results.
+3. Closing condition: `cargo test -p providers --locked --test integration media_recovery::` passes, and `rg "register_plugin_with_config" crates` returns no results.
 
 ## Related
 

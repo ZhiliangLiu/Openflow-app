@@ -1,0 +1,796 @@
+use crate::common;
+
+use app::{
+    AppHandle, CanvasDocumentV2, CanvasNode, CanvasNodeData, CreativeDefaults, NewSemanticProject,
+    Point, ProjectPatch, ProjectTransaction, ReferenceView, SemanticCanvasEdit,
+    SemanticCanvasMount, SemanticEntityRequest, SemanticImageDrop, SemanticImagePlacement,
+    SemanticInputBindingRequest, SemanticInputRemoval, SemanticMediaImport, SemanticMediaMount,
+    SemanticSnapshot, SymbolId, ViewPatch, WorkspacePath,
+};
+use types::CancellationToken;
+
+const ENTITY_XML: &str = r#"<entity id="linxiao" kind="character" name="林霄">
+  <variant id="default" name="少年">
+    <desc>黑发微乱。</desc>
+    <media id="primary" src="media/imports/portrait.png" name="正面照" />
+  </variant>
+</entity>
+"#;
+
+const GENERATION_XML: &str = r#"<video-gen id="shot" name="街景">
+  <params model="image-preview" provider="studio" />
+  <prompt>@{linxiao} 站在门口。</prompt>
+</video-gen>
+"#;
+
+const TEXT_GENERATION_XML: &str = r#"<text-gen id="talk" name="旁白">
+  <params model="text-preview" provider="studio" />
+  <prompt>@{linxiao} 推门。</prompt>
+</text-gen>
+"#;
+
+fn path(text: &str) -> WorkspacePath {
+    WorkspacePath::parse(text).expect("workspace path")
+}
+
+async fn create_project(handle: &AppHandle, temp: &tempfile::TempDir) -> WorkspacePath {
+    let directory = temp.path().join("semantic-canvas");
+    std::fs::create_dir_all(&directory).expect("project directory");
+    handle
+        .create_semantic_project(
+            NewSemanticProject::new(directory, "Canvas API")
+                .with_creative_defaults(CreativeDefaults::default()),
+        )
+        .await
+        .expect("create semantic project");
+    path("canvases/main.json")
+}
+
+async fn write(handle: &AppHandle, text: &str, contents: &str) {
+    handle
+        .write_project_file(&path(text), contents, None)
+        .await
+        .expect("write project file");
+}
+
+async fn write_bytes(handle: &AppHandle, text: &str, contents: Vec<u8>) {
+    let epoch = handle.project_epoch().expect("project epoch");
+    handle
+        .commit_project_edit(
+            ProjectTransaction::new(epoch).with_patch(ProjectPatch::write(
+                path(text),
+                contents,
+                None,
+            )),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("write project bytes");
+}
+
+async fn refresh(handle: &AppHandle) -> std::sync::Arc<SemanticSnapshot> {
+    handle
+        .refresh_semantic_snapshot()
+        .await
+        .expect("refresh snapshot");
+    handle.semantic_snapshot().expect("semantic snapshot")
+}
+
+async fn read(handle: &AppHandle, text: &str) -> String {
+    let bytes = handle
+        .read_project_file(&path(text))
+        .await
+        .expect("read project file");
+    String::from_utf8(bytes).expect("utf-8 project file")
+}
+
+fn reference_node(id: &str, target: &str, x: f64, y: f64) -> CanvasNode {
+    CanvasNode::new(
+        app::NodeId::parse(id).expect("node id"),
+        CanvasNodeData::Reference(ReferenceView::new(target.to_owned()).expect("reference target")),
+        Point::new(x, y).expect("point"),
+    )
+}
+
+#[tokio::test]
+async fn open_returns_the_document_revision_and_snapshot_version() {
+    let temp = tempfile::tempdir().expect("temp");
+    let (_app, handle) = common::start_app(&temp).await;
+    let canvas = create_project(&handle, &temp).await;
+    write(&handle, "entities/linxiao.xml", ENTITY_XML).await;
+    let snapshot = refresh(&handle).await;
+
+    let view = handle
+        .open_semantic_canvas(&canvas)
+        .await
+        .expect("canvas view");
+    assert_eq!(view.path(), &canvas);
+    assert_eq!(view.document().id(), "main");
+    assert_eq!(view.snapshot_version(), snapshot.version());
+    assert_eq!(
+        view.revision().as_str(),
+        handle
+            .semantic_source_revision(&canvas)
+            .expect("revision")
+            .expect("source revision")
+            .as_str()
+    );
+}
+
+#[tokio::test]
+async fn checked_canvas_edits_commit_one_undo_step() {
+    let temp = tempfile::tempdir().expect("temp");
+    let (_app, handle) = common::start_app(&temp).await;
+    let canvas = create_project(&handle, &temp).await;
+    write(&handle, "entities/linxiao.xml", ENTITY_XML).await;
+    refresh(&handle).await;
+    let view = handle
+        .open_semantic_canvas(&canvas)
+        .await
+        .expect("canvas view");
+
+    let edit = SemanticCanvasEdit::new(canvas.clone())
+        .expected_revision(view.revision().clone())
+        .with_patch(ViewPatch::AddNode {
+            index: 0,
+            node: reference_node("c1", "linxiao", 20.0, 30.0),
+        });
+    let receipt = handle
+        .apply_semantic_canvas_edit(edit, CancellationToken::new())
+        .await
+        .expect("canvas edit");
+    assert_eq!(receipt.node_ids().len(), 1);
+    let text = read(&handle, "canvases/main.json").await;
+    assert!(text.contains("\"id\": \"c1\""));
+    assert!(text.contains("\"target\": \"linxiao\""));
+
+    let stale = SemanticCanvasEdit::new(canvas)
+        .expected_revision(view.revision().clone())
+        .with_patch(ViewPatch::AddNode {
+            index: 0,
+            node: reference_node("c2", "linxiao", 0.0, 0.0),
+        });
+    let error = match handle
+        .apply_semantic_canvas_edit(stale, CancellationToken::new())
+        .await
+    {
+        Ok(_) => panic!("stale edit accepted"),
+        Err(error) => error,
+    };
+    assert_eq!(error.code().as_str(), "project_model.revision_conflict");
+
+    handle
+        .undo_project()
+        .await
+        .expect("undo")
+        .expect("undo step");
+    let text = read(&handle, "canvases/main.json").await;
+    assert!(!text.contains("\"id\": \"c1\""));
+}
+
+#[tokio::test]
+async fn create_entity_on_canvas_is_one_transaction_and_one_undo() {
+    let temp = tempfile::tempdir().expect("temp");
+    let (_app, handle) = common::start_app(&temp).await;
+    let canvas = create_project(&handle, &temp).await;
+    refresh(&handle).await;
+
+    let mount = SemanticCanvasMount::new(canvas.clone(), Point::new(120.0, 80.0).expect("point"));
+    let mounted = handle
+        .create_semantic_entity_on_canvas(
+            SemanticEntityRequest::new("师父", "character"),
+            mount,
+            CancellationToken::new(),
+        )
+        .await
+        .expect("create and mount");
+    let entity_path = mounted.entity().path().as_str().to_owned();
+    let node_id = mounted
+        .canvas()
+        .node_ids()
+        .first()
+        .expect("mounted node")
+        .as_str()
+        .to_owned();
+    assert!(read(&handle, &entity_path).await.contains("师父"));
+    let text = read(&handle, "canvases/main.json").await;
+    assert!(text.contains(&format!("\"id\": \"{node_id}\"")));
+    assert!(text.contains(&format!(
+        "\"target\": \"{}\"",
+        mounted.entity().id().as_str()
+    )));
+
+    handle
+        .undo_project()
+        .await
+        .expect("undo")
+        .expect("undo step");
+    assert!(handle.read_project_file(&path(&entity_path)).await.is_err());
+    let text = read(&handle, "canvases/main.json").await;
+    assert!(!text.contains(&format!("\"id\": \"{node_id}\"")));
+}
+
+#[tokio::test]
+async fn role_bindings_replace_single_value_roles() {
+    let temp = tempfile::tempdir().expect("temp");
+    let (_app, handle) = common::start_app(&temp).await;
+    create_project(&handle, &temp).await;
+    write(&handle, "entities/linxiao.xml", ENTITY_XML).await;
+    write_bytes(
+        &handle,
+        "media/imports/portrait.png",
+        vec![0x89, b'P', b'N', b'G'],
+    )
+    .await;
+    write(&handle, "nodes/shot.xml", GENERATION_XML).await;
+    refresh(&handle).await;
+    let shot = SymbolId::parse("shot").expect("node id");
+
+    handle
+        .bind_semantic_generation_input(
+            SemanticInputBindingRequest::new(shot.clone(), "first-frame", "linxiao"),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("first binding");
+    let text = read(&handle, "nodes/shot.xml").await;
+    assert!(text.contains("<inputs>"));
+    assert!(text.contains("role=\"first-frame\" target=\"linxiao\""));
+
+    handle
+        .bind_semantic_generation_input(
+            SemanticInputBindingRequest::new(shot.clone(), "reference-image", "linxiao"),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("second binding");
+    let text = read(&handle, "nodes/shot.xml").await;
+    assert!(text.contains("role=\"first-frame\" target=\"linxiao\""));
+    assert!(text.contains("role=\"reference-image\" target=\"linxiao\""));
+
+    handle
+        .bind_semantic_generation_input(
+            SemanticInputBindingRequest::new(shot.clone(), "first-frame", "linxiao/default"),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("replacement binding");
+    let text = read(&handle, "nodes/shot.xml").await;
+    assert!(text.contains("role=\"first-frame\" target=\"linxiao/default\""));
+    assert!(!text.contains("role=\"first-frame\" target=\"linxiao\""));
+    assert!(text.contains("role=\"reference-image\" target=\"linxiao\""));
+
+    let error = handle
+        .bind_semantic_generation_input(
+            SemanticInputBindingRequest::new(shot, "first-frame", "missing"),
+            CancellationToken::new(),
+        )
+        .await
+        .expect_err("missing target rejected");
+    assert!(error.code().as_str().starts_with("project_model.ref."));
+}
+
+#[tokio::test]
+async fn text_generation_accepts_an_attachment_binding() {
+    let temp = tempfile::tempdir().expect("temp");
+    let (_app, handle) = common::start_app(&temp).await;
+    create_project(&handle, &temp).await;
+    write(&handle, "entities/linxiao.xml", ENTITY_XML).await;
+    write_bytes(
+        &handle,
+        "media/imports/portrait.png",
+        vec![0x89, b'P', b'N', b'G'],
+    )
+    .await;
+    write(&handle, "nodes/talk.xml", TEXT_GENERATION_XML).await;
+    refresh(&handle).await;
+    let talk = SymbolId::parse("talk").expect("node id");
+
+    handle
+        .bind_semantic_generation_input(
+            SemanticInputBindingRequest::new(talk, "attachment", "linxiao"),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("attachment binding");
+    let text = read(&handle, "nodes/talk.xml").await;
+    assert!(text.contains("role=\"attachment\" target=\"linxiao\""));
+}
+
+#[tokio::test]
+async fn removing_a_projection_line_deletes_the_matching_input() {
+    let temp = tempfile::tempdir().expect("temp");
+    let (_app, handle) = common::start_app(&temp).await;
+    create_project(&handle, &temp).await;
+    write(&handle, "entities/linxiao.xml", ENTITY_XML).await;
+    write_bytes(
+        &handle,
+        "media/imports/portrait.png",
+        vec![0x89, b'P', b'N', b'G'],
+    )
+    .await;
+    write(&handle, "nodes/shot.xml", GENERATION_XML).await;
+    refresh(&handle).await;
+    let shot = SymbolId::parse("shot").expect("node id");
+
+    handle
+        .bind_semantic_generation_input(
+            SemanticInputBindingRequest::new(shot.clone(), "first-frame", "linxiao"),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("first binding");
+    handle
+        .bind_semantic_generation_input(
+            SemanticInputBindingRequest::new(shot.clone(), "reference-image", "linxiao"),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("second binding");
+
+    handle
+        .remove_semantic_generation_inputs(
+            vec![SemanticInputRemoval::new(
+                shot,
+                vec!["first-frame".to_owned()],
+                "linxiao",
+            )],
+            CancellationToken::new(),
+        )
+        .await
+        .expect("input removed");
+    let text = read(&handle, "nodes/shot.xml").await;
+    assert!(!text.contains("role=\"first-frame\""));
+    assert!(text.contains("role=\"reference-image\" target=\"linxiao\""));
+
+    handle
+        .undo_project()
+        .await
+        .expect("undo")
+        .expect("undo step");
+    let text = read(&handle, "nodes/shot.xml").await;
+    assert!(text.contains("role=\"first-frame\" target=\"linxiao\""));
+}
+
+#[tokio::test]
+async fn binding_a_role_replaces_a_self_closing_inputs_element() {
+    let temp = tempfile::tempdir().expect("temp");
+    let (_app, handle) = common::start_app(&temp).await;
+    create_project(&handle, &temp).await;
+    write(&handle, "entities/linxiao.xml", ENTITY_XML).await;
+    write_bytes(
+        &handle,
+        "media/imports/portrait.png",
+        vec![0x89, b'P', b'N', b'G'],
+    )
+    .await;
+    write(
+        &handle,
+        "nodes/poster.xml",
+        r#"<image-gen id="poster" name="海报">
+  <params model="image-preview" provider="studio" />
+  <inputs />
+  <prompt>@{linxiao} 站在门口。</prompt>
+</image-gen>
+"#,
+    )
+    .await;
+    refresh(&handle).await;
+    let poster = SymbolId::parse("poster").expect("node id");
+
+    handle
+        .bind_semantic_generation_input(
+            SemanticInputBindingRequest::new(poster, "reference-image", "linxiao"),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("input bound");
+
+    let text = read(&handle, "nodes/poster.xml").await;
+    assert!(!text.contains("<inputs />"));
+    assert!(text.contains("<ref role=\"reference-image\" target=\"linxiao\" />"));
+    assert_eq!(text.matches("<ref ").count(), 1);
+}
+
+#[tokio::test]
+async fn binding_a_role_ignores_commented_out_inputs() {
+    let temp = tempfile::tempdir().expect("temp");
+    let (_app, handle) = common::start_app(&temp).await;
+    create_project(&handle, &temp).await;
+    write(&handle, "entities/linxiao.xml", ENTITY_XML).await;
+    write_bytes(
+        &handle,
+        "media/imports/portrait.png",
+        vec![0x89, b'P', b'N', b'G'],
+    )
+    .await;
+    let comment =
+        "<!-- example: <inputs><ref role=\"reference-image\" target=\"inn\" /></inputs> -->";
+    write(
+        &handle,
+        "nodes/poster.xml",
+        &format!(
+            r#"<image-gen id="poster" name="海报">
+  <params model="image-preview" provider="studio" />
+  {comment}
+  <prompt>@{{linxiao}} 站在门口。</prompt>
+</image-gen>
+"#
+        ),
+    )
+    .await;
+    refresh(&handle).await;
+    let poster = SymbolId::parse("poster").expect("node id");
+
+    handle
+        .bind_semantic_generation_input(
+            SemanticInputBindingRequest::new(poster, "reference-image", "linxiao"),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("input bound");
+
+    let text = read(&handle, "nodes/poster.xml").await;
+    assert!(text.contains(comment), "the comment must stay untouched");
+    assert_eq!(text.matches("<ref ").count(), 2);
+}
+
+#[tokio::test]
+async fn removing_one_selector_keeps_the_other_binding() {
+    let temp = tempfile::tempdir().expect("temp");
+    let (_app, handle) = common::start_app(&temp).await;
+    create_project(&handle, &temp).await;
+    write(
+        &handle,
+        "entities/hero.xml",
+        r#"<entity id="hero" kind="character" name="Hero">
+  <variant id="default" name="Young">
+    <desc>Black hair.</desc>
+  </variant>
+  <variant id="armor" name="Armored">
+    <desc>Steel plate.</desc>
+  </variant>
+</entity>
+"#,
+    )
+    .await;
+    write(
+        &handle,
+        "nodes/poster.xml",
+        r#"<image-gen id="poster" name="Poster">
+  <params model="image-preview" provider="studio" />
+  <inputs>
+    <ref role="reference-image" target="hero/default" />
+    <ref role="reference-image" target="hero/armor" />
+  </inputs>
+  <prompt>poster</prompt>
+</image-gen>
+"#,
+    )
+    .await;
+    refresh(&handle).await;
+    let poster = SymbolId::parse("poster").expect("node id");
+
+    handle
+        .remove_semantic_generation_inputs(
+            vec![SemanticInputRemoval::new(
+                poster,
+                vec!["reference-image".to_owned()],
+                "hero/armor",
+            )],
+            CancellationToken::new(),
+        )
+        .await
+        .expect("input removed");
+
+    let text = read(&handle, "nodes/poster.xml").await;
+    assert!(!text.contains("target=\"hero/armor\""));
+    assert!(text.contains("target=\"hero/default\""));
+}
+
+#[tokio::test]
+async fn viewport_updates_do_not_enter_undo() {
+    let temp = tempfile::tempdir().expect("temp");
+    let (_app, handle) = common::start_app(&temp).await;
+    let canvas = create_project(&handle, &temp).await;
+    let viewport = app::Viewport::new(12.0, 34.0, 1.5).expect("viewport");
+    handle
+        .set_semantic_canvas_viewport(canvas.clone(), viewport)
+        .await
+        .expect("viewport saved");
+    let state = handle.local_project_state().expect("local state");
+    assert_eq!(state.viewport(canvas.as_str()), Some(viewport));
+    assert!(handle.undo_project().await.expect("undo").is_none());
+}
+
+#[tokio::test]
+async fn image_drop_as_media_nodes_is_one_undo_step() {
+    let temp = tempfile::tempdir().expect("temp");
+    let (_app, handle) = common::start_app(&temp).await;
+    let canvas = create_project(&handle, &temp).await;
+    refresh(&handle).await;
+    let before = read(&handle, "canvases/main.json").await;
+    let first = temp.path().join("first.png");
+    let second = temp.path().join("second.png");
+    std::fs::write(&first, b"first-image").expect("first image");
+    std::fs::write(&second, b"second-image").expect("second image");
+
+    let request = SemanticImageDrop::new(
+        canvas,
+        Point::new(64.0, 72.0).expect("point"),
+        vec![first, second],
+        SemanticImagePlacement::MediaNode,
+    );
+    let dropped = handle
+        .place_semantic_images_on_canvas(request, CancellationToken::new())
+        .await
+        .expect("drop media nodes");
+    assert_eq!(dropped.canvas().node_ids().len(), 2);
+    assert!(dropped.entities().is_empty());
+
+    let text = read(&handle, "canvases/main.json").await;
+    let document = CanvasDocumentV2::parse(text.as_bytes()).expect("canvas parsed");
+    assert_eq!(document.nodes().len(), 2);
+    let positions = document
+        .nodes()
+        .iter()
+        .map(|node| (node.position().x(), node.position().y()))
+        .collect::<Vec<_>>();
+    assert_eq!(positions, vec![(64.0, 72.0), (64.0 + 288.0, 72.0)]);
+    let imported = document
+        .nodes()
+        .iter()
+        .filter_map(|node| match node.data() {
+            CanvasNodeData::Media(media) => Some(media.src().to_owned()),
+            CanvasNodeData::Reference(_)
+            | CanvasNodeData::Note(_)
+            | CanvasNodeData::Group(_)
+            | CanvasNodeData::Previz(_) => None,
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(imported.len(), 2);
+    for media_path in &imported {
+        handle
+            .read_project_file(&path(media_path))
+            .await
+            .expect("imported media readable");
+    }
+
+    handle
+        .undo_project()
+        .await
+        .expect("undo")
+        .expect("undo step");
+    assert_eq!(read(&handle, "canvases/main.json").await, before);
+    for media_path in imported {
+        assert!(handle.read_project_file(&path(&media_path)).await.is_err());
+    }
+}
+
+#[tokio::test]
+async fn image_drop_as_entities_is_one_undo_step() {
+    let temp = tempfile::tempdir().expect("temp");
+    let (_app, handle) = common::start_app(&temp).await;
+    let canvas = create_project(&handle, &temp).await;
+    refresh(&handle).await;
+    let before = read(&handle, "canvases/main.json").await;
+    let first = temp.path().join("林霄.png");
+    let second = temp.path().join("shadow.png");
+    std::fs::write(&first, b"hero-image").expect("hero image");
+    std::fs::write(&second, b"shadow-image").expect("shadow image");
+
+    let request = SemanticImageDrop::new(
+        canvas,
+        Point::new(40.0, 60.0).expect("point"),
+        vec![first, second],
+        SemanticImagePlacement::Entity,
+    )
+    .with_category("character");
+    let dropped = handle
+        .place_semantic_images_on_canvas(request, CancellationToken::new())
+        .await
+        .expect("drop entities");
+    assert_eq!(dropped.canvas().node_ids().len(), 2);
+    assert_eq!(dropped.entities().len(), 2);
+    for (entity, expected_name) in dropped.entities().iter().zip(["林霄", "shadow"]) {
+        let text = read(&handle, entity.path().as_str()).await;
+        assert!(text.contains("kind=\"character\""));
+        assert!(text.contains(&format!("name=\"{expected_name}\"")));
+        assert!(text.contains(&format!(
+            "media/imports/{}-primary.png",
+            entity.id().as_str()
+        )));
+        handle
+            .read_project_file(&path(&format!(
+                "media/imports/{}-primary.png",
+                entity.id().as_str()
+            )))
+            .await
+            .expect("entity media readable");
+    }
+    let text = read(&handle, "canvases/main.json").await;
+    let document = CanvasDocumentV2::parse(text.as_bytes()).expect("canvas parsed");
+    assert!(document.nodes().iter().all(|node| matches!(
+        node.data(),
+        CanvasNodeData::Reference(view)
+            if dropped
+                .entities()
+                .iter()
+                .any(|entity| entity.id().as_str() == view.target())
+    )));
+    let positions = document
+        .nodes()
+        .iter()
+        .map(|node| (node.position().x(), node.position().y()))
+        .collect::<Vec<_>>();
+    assert_eq!(positions, vec![(40.0, 60.0), (40.0 + 288.0, 60.0)]);
+
+    handle
+        .undo_project()
+        .await
+        .expect("undo")
+        .expect("undo step");
+    assert_eq!(read(&handle, "canvases/main.json").await, before);
+    for entity in dropped.entities() {
+        assert!(handle.read_project_file(entity.path()).await.is_err());
+        assert!(
+            handle
+                .read_project_file(&path(&format!(
+                    "media/imports/{}-primary.png",
+                    entity.id().as_str()
+                )))
+                .await
+                .is_err()
+        );
+    }
+}
+
+#[tokio::test]
+async fn image_drop_refuses_unsupported_files_without_writing() {
+    let temp = tempfile::tempdir().expect("temp");
+    let (_app, handle) = common::start_app(&temp).await;
+    let canvas = create_project(&handle, &temp).await;
+    refresh(&handle).await;
+    let before = read(&handle, "canvases/main.json").await;
+    let valid = temp.path().join("valid.png");
+    let source = temp.path().join("notes.txt");
+    std::fs::write(&valid, b"image").expect("image file");
+    std::fs::write(&source, b"not an image").expect("text file");
+
+    let request = SemanticImageDrop::new(
+        canvas.clone(),
+        Point::new(10.0, 20.0).expect("point"),
+        vec![valid.clone(), source],
+        SemanticImagePlacement::MediaNode,
+    );
+    let error = match handle
+        .place_semantic_images_on_canvas(request, CancellationToken::new())
+        .await
+    {
+        Ok(_) => panic!("unsupported file accepted"),
+        Err(error) => error,
+    };
+    assert_eq!(error.code().as_str(), "agent.attachment_invalid");
+    assert_eq!(read(&handle, "canvases/main.json").await, before);
+    let imports = temp
+        .path()
+        .join("semantic-canvas")
+        .join("media")
+        .join("imports");
+    if let Ok(entries) = std::fs::read_dir(&imports) {
+        assert_eq!(entries.count(), 0);
+    }
+
+    let missing = temp.path().join("missing.png");
+    let request = SemanticImageDrop::new(
+        canvas,
+        Point::new(10.0, 20.0).expect("point"),
+        vec![valid, missing],
+        SemanticImagePlacement::Entity,
+    );
+    let error = match handle
+        .place_semantic_images_on_canvas(request, CancellationToken::new())
+        .await
+    {
+        Ok(_) => panic!("missing file accepted"),
+        Err(error) => error,
+    };
+    assert_eq!(error.code().as_str(), "agent.attachment_read_failed");
+    assert_eq!(read(&handle, "canvases/main.json").await, before);
+}
+
+#[tokio::test]
+async fn cancelled_image_drop_writes_nothing() {
+    let temp = tempfile::tempdir().expect("temp");
+    let (_app, handle) = common::start_app(&temp).await;
+    let canvas = create_project(&handle, &temp).await;
+    refresh(&handle).await;
+    let before = read(&handle, "canvases/main.json").await;
+    let source = temp.path().join("cancel.png");
+    std::fs::write(&source, b"cancelled-image").expect("image file");
+
+    for placement in [
+        SemanticImagePlacement::MediaNode,
+        SemanticImagePlacement::Entity,
+    ] {
+        let cancel = CancellationToken::new();
+        cancel.cancel();
+        let request = SemanticImageDrop::new(
+            canvas.clone(),
+            Point::new(10.0, 20.0).expect("point"),
+            vec![source.clone()],
+            placement,
+        );
+        let result = handle
+            .place_semantic_images_on_canvas(request, cancel)
+            .await;
+        assert!(result.is_err(), "a cancelled drop must fail");
+        assert_eq!(read(&handle, "canvases/main.json").await, before);
+    }
+    let imports = temp
+        .path()
+        .join("semantic-canvas")
+        .join("media")
+        .join("imports");
+    if let Ok(entries) = std::fs::read_dir(&imports) {
+        assert_eq!(entries.count(), 0);
+    }
+}
+
+#[tokio::test]
+async fn imported_media_mounts_as_one_undo_step() {
+    let temp = tempfile::tempdir().expect("temp");
+    let (_app, handle) = common::start_app(&temp).await;
+    let canvas = create_project(&handle, &temp).await;
+    let source = temp.path().join("portrait.png");
+    std::fs::write(&source, b"png").expect("source media");
+    let imported = handle
+        .import_semantic_media(SemanticMediaImport::new(source), CancellationToken::new())
+        .await
+        .expect("import media");
+    assert!(imported.path().as_str().starts_with("media/imports/"));
+    assert!(
+        temp.path()
+            .join("semantic-canvas")
+            .join(imported.path().as_str())
+            .is_file()
+    );
+    let view = handle
+        .open_semantic_canvas(&canvas)
+        .await
+        .expect("open canvas");
+    let mounted = handle
+        .mount_semantic_media(
+            SemanticMediaMount::new(
+                canvas.clone(),
+                view.revision().clone(),
+                imported.path().clone(),
+                Point::new(40.0, 60.0).expect("point"),
+            ),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("mount media");
+    assert_eq!(mounted.node_ids().len(), 1);
+    let view = handle
+        .open_semantic_canvas(&canvas)
+        .await
+        .expect("reopen canvas");
+    assert!(view.document().nodes().iter().any(|node| matches!(
+        node.data(),
+        CanvasNodeData::Media(media) if media.src() == imported.path().as_str()
+    )));
+    handle.undo_project().await.expect("undo");
+    let view = handle
+        .open_semantic_canvas(&canvas)
+        .await
+        .expect("canvas after undo");
+    assert!(
+        !view
+            .document()
+            .nodes()
+            .iter()
+            .any(|node| matches!(node.data(), CanvasNodeData::Media(_)))
+    );
+}

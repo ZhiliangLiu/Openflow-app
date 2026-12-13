@@ -21,7 +21,7 @@ MCPB installation cannot publish or verify the complete file tree, and uninstall
 
 1. Per [executable bundles](../../docs/architecture/modules/workspace.md#executable-bundles), implement the two async methods in `crates/workspace/src/archive.rs` and `prepare_deletion_expecting` in `crates/workspace/src/operations.rs`; the types are declared first by [WS-1](../../docs/migration/tasks/remediation.md#ws-1), and the implementation is per [WS-5](../../docs/migration/tasks/remediation.md#ws-5) and [WS-4](../../docs/migration/tasks/remediation.md#ws-4).
 2. Cover rejection of entries outside the archive, directories, links, reparse points and case-duplicate entry names, as well as post-publication tree replacement and deletion identity conflicts.
-3. Closing condition: `cargo test -p workspace --locked --test archive` and `cargo test -p workspace --locked --test operations` pass, and the `connectors` MCPB publication and deletion integration tests pass.
+3. Closing condition: `cargo test -p workspace --locked --test integration archive::` and `cargo test -p workspace --locked --test integration operations::` pass, and the `connectors` MCPB publication and deletion integration tests pass.
 
 ## Related
 

@@ -18,7 +18,7 @@ On Windows the project lease is unavailable or its behavior undefined, so two in
 
 ## Suggested next steps
 
-1. Per [remediation `APP-10`](../docs/migration/tasks/remediation.md#app-10), first implement the Windows file lock and identity check for the `workspace` lease, then run `cargo test -p app --locked --test lock_contention` once each on macOS, Windows and Linux.
+1. Per [remediation `APP-10`](../docs/migration/tasks/remediation.md#app-10), first implement the Windows file lock and identity check for the `workspace` lease, then run `cargo test -p app --locked --test integration lock_contention::` once each on macOS, Windows and Linux.
 2. Closing condition: when two processes compete for the same project on all three platforms, only one succeeds, and the result is recorded in the change description; if Windows still cannot implement it, mark it explicitly as unsupported in the module specification's "Open questions".
 
 ## Related

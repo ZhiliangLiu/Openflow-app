@@ -1,0 +1,16 @@
+mod automation;
+mod compaction;
+mod context;
+mod lifecycle;
+mod logging;
+mod model_client;
+mod patch;
+mod prompt;
+mod resubscribe;
+mod retry;
+mod runtime;
+mod sandbox;
+mod session_files;
+mod team;
+mod temporary;
+mod tools;

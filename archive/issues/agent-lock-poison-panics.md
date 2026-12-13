@@ -19,7 +19,7 @@ If any code holding these locks panics (including copied upstream code or a defe
 
 1. Owned by `agent`. While rewriting `runtime.rs`, `turn.rs` and `context.rs` in [AGX-9](../../docs/migration/tasks/agent.md#agx-9-turn-loop-and-runtime), change these 49 sites uniformly to the existing `unwrap_or_else(|poisoned| poisoned.into_inner())` pattern in the file, or extract a shared locking helper; do not switch to another panic-prone pattern.
 2. Judge data consistency separately after the `document` lock is poisoned: during poisoning the document may be halfway through `mutate`, so `commit_checked` should return a stable error such as `AgentError::SessionInvalid` instead of continuing to write to disk; the other locks can take their inner value directly.
-3. Closing condition: `rg 'expect\("agent [a-z ]*lock"\)' crates/agent/src` produces no output; `cargo test -p agent --locked --lib` gains `poisoned_session_locks_do_not_panic` (in `#[cfg(test)]`, have one thread panic while holding a lock, then call snapshot, `send`, `stop` and `close_session`, asserting that they return a result or a stable error without panicking), and `cargo test -p agent --locked --test runtime --test lifecycle` passes.
+3. Closing condition: `rg 'expect\("agent [a-z ]*lock"\)' crates/agent/src` produces no output; `cargo test -p agent --locked --lib` gains `poisoned_session_locks_do_not_panic` (in `#[cfg(test)]`, have one thread panic while holding a lock, then call snapshot, `send`, `stop` and `close_session`, asserting that they return a result or a stable error without panicking), and `cargo test -p agent --locked --test integration -- runtime:: lifecycle::` passes.
 
 ## Related
 

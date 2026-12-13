@@ -20,7 +20,7 @@ Files that are not user data appear in the interface; garbage accumulates in the
 
 1. [WS-2](../../docs/migration/tasks/remediation.md#ws-2) adds a unified name check, applies it everywhere, and implements the cleanup method.
 2. Cover the acceptance row "staged names and permissions".
-3. Closing condition: `cargo test -p workspace --locked --test files --test operations` passes.
+3. Closing condition: `cargo test -p workspace --locked --test integration -- files:: operations::` passes.
 
 ## Related
 
