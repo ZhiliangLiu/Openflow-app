@@ -303,6 +303,11 @@ impl AppHandle {
                         }
                     }
                 }
+                for rule in &descriptor.rules {
+                    if let Some(field) = rule.get("field").and_then(Value::as_str) {
+                        existing.remove(field);
+                    }
+                }
                 for (key, value) in settings {
                     if !is_secret_key(&key) && key != "apiKeyRef" {
                         existing.insert(key, value);
@@ -1601,6 +1606,37 @@ mod app_tests {
         let cleared = std::fs::read_to_string(handle.storage_paths().data().join("settings.json"))
             .expect("settings file");
         assert!(!cleared.contains("sk-test-secret"));
+    }
+
+    #[tokio::test]
+    async fn clearing_an_optional_rule_removes_it_from_stored_settings() {
+        let harness = harness_with_media_provider().await;
+        let handle = harness.handle();
+        let media = handle.media_provider_settings().await.expect("settings");
+        let mut rule_values = Map::new();
+        rule_values.insert("baseUrl".to_owned(), json!("https://media.example.com"));
+        handle
+            .apply_media_provider_settings(
+                media.revision().clone(),
+                configure_change(rule_values, Some("sk-keep".to_owned())),
+            )
+            .await
+            .expect("configure");
+        let current = handle.media_provider_settings().await.expect("settings");
+        let cleared = handle
+            .apply_media_provider_settings(
+                current.revision().clone(),
+                configure_change(Map::new(), None),
+            )
+            .await
+            .expect("clear optional rule");
+        let entry = cleared
+            .providers()
+            .iter()
+            .find(|entry| entry.descriptor().id == "scripted-media")
+            .expect("configured provider");
+        assert!(entry.settings().get("baseUrl").is_none());
+        assert!(entry.has_api_key());
     }
 
     #[tokio::test]

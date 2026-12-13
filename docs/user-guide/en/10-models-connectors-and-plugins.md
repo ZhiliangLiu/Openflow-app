@@ -84,7 +84,7 @@ Click **Configure provider…** in the details pane and fill the fields declared
 - **Switch fields** toggle a boolean option.
 - **Select fields** choose one of the declared values.
 
-Required fields carry a marker. Submitting validates every field, marks each invalid field, and keeps the dialog open; a rejected save shows the localized error without echoing field values.
+Required fields carry a marker. Submitting validates every field, marks each invalid field, and keeps the dialog open; a rejected save shows the localized error without echoing field values. Clearing an optional field and saving removes its stored value.
 
 The **API key** field appears only when the provider needs a host-injected secret. The key is stored in your operating system keyring, never in project files or settings JSON. When a key is already saved, the field is empty and shows **Leave empty to keep the stored key.** Saving the form without a key keeps the stored one.
 
