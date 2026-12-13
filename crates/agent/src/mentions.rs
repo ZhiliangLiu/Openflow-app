@@ -55,11 +55,7 @@ pub(crate) fn validate_mentions(
             return Err(AgentError::MentionInvalid);
         }
     }
-    let marker_ids = extract_marker_ids(content)?;
-    if marker_ids.len() != mention_ids.len() {
-        return Err(AgentError::MentionInvalid);
-    }
-    for marker_id in marker_ids {
+    for marker_id in extract_marker_ids(content)? {
         if !mention_ids.contains(marker_id.as_str()) {
             return Err(AgentError::MentionInvalid);
         }

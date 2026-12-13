@@ -1508,7 +1508,7 @@ Dependency edges between crates must follow the [migration rules](../AGENTS.md#w
 - **Files**: Modify `crates/agent/src/context.rs`, `attachments.rs`, `mentions.rs`; create `crates/agent/tests/context.rs`.
 - **Interfaces**: `mentions::validate(prompt, mentions) -> Result<(), AgentError>`, `mentions::snapshot(store, workspace, mentions, saved) -> Result<SnapshotResult, AgentError>`; `Attachment` gains `content: Option<String>` (only for `text/plain`).
 - **Steps**:
-  1. Implement mention validation rule by rule per the specification (UUID, source, `dataType` matching the value, depth ≤32, ≤10 000 elements, serialization ≤100 000, at most 20 mentions, total length ≤500 000, body markers corresponding one-to-one with the list), returning `agent.mention_invalid` on failure.
+  1. Implement mention validation rule by rule per the specification (UUID, source, `dataType` matching the value, depth ≤32, ≤10 000 elements, serialization ≤100 000, at most 20 mentions, total length ≤500 000, every body marker matching a mention ID and appearing at most once, mentions allowed without a marker), returning `agent.mention_invalid` on failure.
   2. Mention snapshots: copy media and asset mentions through `AttachmentStore::snapshot_media`, not copying content already saved under the same content, and cleaning up this run's copies on failure; write the result into `openflowUserMessage`.
   3. Text attachments: `build_context` puts `content` into the attachment JSON; overruns and invalid UTF-8 are rejected by `app` at send time, and `agent` returns `agent.attachment_invalid` for over-limit `content`.
   4. Video attachments and video mentions are projected as `MessageBlock::Video`; when the provider does not support them, send an explanatory text.
