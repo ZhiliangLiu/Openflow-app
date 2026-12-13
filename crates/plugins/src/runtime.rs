@@ -24,6 +24,7 @@ use crate::scope::{MediaLeaseGuard, PluginScope};
 use crate::ui_schema::{UiEvent, UiEventKind, UiEventValue, UiSnapshot, UiTree};
 
 const HOSTCALL_FUEL: usize = 262_144;
+const MEDIA_HOSTCALL_FUEL: usize = MAX_CALL_STAGING_BYTES as usize + 1024 * 1024;
 const MAX_COMPONENT_HANDLES: usize = 4_096;
 const MAX_TABLE_ELEMENTS: usize = 10_000;
 const FAULT_LIMIT: usize = 3;
@@ -1063,7 +1064,10 @@ fn new_store(
     store
         .set_fuel(call_fuel(config, world))
         .map_err(|_| capability_unavailable())?;
-    store.set_hostcall_fuel(HOSTCALL_FUEL);
+    store.set_hostcall_fuel(match world {
+        PluginWorld::MediaProvider => MEDIA_HOSTCALL_FUEL,
+        PluginWorld::Interactive | PluginWorld::Browser => HOSTCALL_FUEL,
+    });
     store.set_max_component_handles(MAX_COMPONENT_HANDLES);
     store
         .fuel_async_yield_interval(Some(1_000_000))
