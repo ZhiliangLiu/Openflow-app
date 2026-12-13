@@ -946,6 +946,32 @@ async fn mixed_url_and_staged_results_record_both() {
 }
 
 #[tokio::test]
+async fn mixed_byte_and_staged_results_are_not_partially_checkpointed() {
+    let sink = Sink::new();
+    let adapter = FakeAdapter::new(GenerateMode::Sync(vec![
+        byte_asset(0, MediaType::Image, &[1], "image/png"),
+        staged_asset(
+            1,
+            ".openflow/tasks/staging/run-f/1.png",
+            "hash-f",
+            4,
+            "image/png",
+        ),
+    ]));
+    let client = media_client(adapter, sink.clone());
+    let events =
+        collect(client.generate(TaskId::new(), image_request(), CancellationToken::new())).await;
+    assert!(matches!(
+        events.last(),
+        Some(TaskEvent::Succeeded { output, .. }) if output.len() == 2
+    ));
+    let checkpoint = sink.latest().unwrap();
+    assert_eq!(checkpoint.asset_count, Some(2));
+    assert!(checkpoint.assets.is_empty());
+    assert!(checkpoint.files.is_empty());
+}
+
+#[tokio::test]
 async fn resume_merges_checkpoint_urls_and_files() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))

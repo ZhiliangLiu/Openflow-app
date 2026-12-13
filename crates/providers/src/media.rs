@@ -766,6 +766,12 @@ fn checkpoint_assets(assets: &[GeneratedMedia]) -> Vec<CheckpointAsset> {
 }
 
 fn checkpoint_files(assets: &[GeneratedMedia]) -> Vec<CheckpointFile> {
+    if assets
+        .iter()
+        .any(|asset| matches!(asset.source, MediaSource::Bytes(_)))
+    {
+        return Vec::new();
+    }
     assets
         .iter()
         .filter_map(|asset| {
