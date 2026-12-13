@@ -4133,10 +4133,6 @@ fn settle_canvas_thumbnails(
     }
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "a semantic card render needs its scene, viewport and interaction state"
-)]
 fn semantic_card_element(
     card: &SemanticCard,
     panel: WeakEntity<SemanticCanvasPanel>,
