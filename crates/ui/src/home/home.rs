@@ -12,13 +12,13 @@ use gpui_kit::base::motion::MotionStatus;
 use gpui_kit::base::{ElementExt as _, h_flex, v_flex};
 use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::input::{Textarea, TextareaState};
-use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::menu::DropdownMenu;
 use gpui_kit::component::progress::Progress;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Disableable as _, Icon, Sizable as _, Size};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
+use rich_text::ReferenceCategory;
 use rust_i18n::t;
 use theme::{AppTheme, Category, TypographyRole};
 
@@ -28,9 +28,10 @@ use crate::design::media::cache::{DecodeTier, ThumbnailCache, ThumbnailRequest};
 use crate::design::media::frame::{MediaFit, MediaFrame, MediaItem, MediaSource, MediaState};
 use crate::design::toast::Toast;
 use crate::design::{
-    AppMenu, AppMenuItem, CoverArt, DropZone, EmptyState, EmptyStateVariant, Field, IconButton,
-    InlineAlert, PageScaffold, PageWidth, Row, ScrollRegion, SectionHeader, SegmentedControl,
-    SegmentedItem, StatusBadge, StatusDot, StatusTone, Surface, action_button, typography,
+    AppMenu, AppMenuItem, CoverArt, DropZone, EmptyState, EmptyStateVariant, FeatureRow, Field,
+    HorizontalScroller, IconButton, InlineAlert, PageScaffold, PageWidth, ReferenceChip, Row,
+    ScrollRegion, SectionHeader, SegmentedControl, SegmentedItem, StatusBadge, StatusDot,
+    StatusTone, Surface, action_button, typography,
 };
 use crate::format;
 use crate::home::new_project::{
@@ -1158,20 +1159,6 @@ impl HomeView {
         let button_height = theme.style.size_metrics(Size::Medium).button_height;
         let slot_height = title_line.max(button_height);
         let greeting = greeting_key(crate::snapshot::snapshot_local_now().hour());
-        let shortcut = window
-            .highest_precedence_binding_for_action_in_context(
-                &OpenCommandPalette,
-                KeyContext::default(),
-            )
-            .and_then(|binding| {
-                binding.keystrokes().first().map(|key| {
-                    Kbd::format(&Keystroke {
-                        modifiers: *key.modifiers(),
-                        key: key.key().into(),
-                        key_char: None,
-                    })
-                })
-            });
         let palette_label = t!("home.command_palette");
         h_flex()
             .id("home-greeting")
@@ -1199,14 +1186,6 @@ impl HomeView {
                             .icon(Icon::new(concept(Concept::Search)))
                             .label(palette_label.clone())
                             .accessibility_label(palette_label)
-                            .when_some(shortcut, |button, shortcut| {
-                                button.child(
-                                    div()
-                                        .id("home-command-shortcut")
-                                        .test_support()
-                                        .child(Kbd::label(shortcut).appearance(false)),
-                                )
-                            })
                             .on_click(|_, window, cx| {
                                 window.dispatch_action(Box::new(OpenCommandPalette), cx);
                             }),
@@ -1533,6 +1512,52 @@ impl HomeView {
             .id("home-composer")
             .test_support()
             .child(field)
+            .child(
+                h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(style.space.control_gap)
+                    .child(
+                        typography(div(), TypographyRole::Caption, size, cx)
+                            .text_color(muted)
+                            .child(t!("home.composer.try")),
+                    )
+                    .children(
+                        [
+                            (
+                                "home.quickstart.storyboard",
+                                "home.quickstart.storyboard_prompt",
+                                ReferenceCategory::Document,
+                            ),
+                            (
+                                "home.quickstart.character",
+                                "home.quickstart.character_prompt",
+                                ReferenceCategory::Entity,
+                            ),
+                            (
+                                "home.quickstart.img2vid",
+                                "home.quickstart.img2vid_prompt",
+                                ReferenceCategory::Media,
+                            ),
+                        ]
+                        .into_iter()
+                        .map(|(title, key, category)| {
+                            let label = t!(title).into_owned();
+                            ReferenceChip::new(
+                                ElementId::Name(format!("home-suggestion-{key}").into()),
+                                label.clone(),
+                                label,
+                                category,
+                            )
+                            .preview(t!(key).into_owned())
+                            .on_click(cx.listener(
+                                move |this, _, window, cx| this.fill_template(key, window, cx),
+                            ))
+                        }),
+                    ),
+            )
             .when(self.text_models_failed, |column| {
                 column.child(
                     InlineAlert::new("home-model-error", t!("home.composer.model_failed"))
@@ -1681,14 +1706,7 @@ impl HomeView {
                                         None => this.open_new_project(None, window, cx),
                                     },
                                 ));
-                            match prompt_key {
-                                Some(key) => div()
-                                    .id(ElementId::Name(format!("home-suggestion-{key}").into()))
-                                    .test_support()
-                                    .child(card)
-                                    .into_any_element(),
-                                None => card.into_any_element(),
-                            }
+                            card.into_any_element()
                         },
                     )),
             )
@@ -1710,30 +1728,29 @@ impl HomeView {
             .cloned()
             .collect::<Vec<_>>();
         let compact = window_class == WindowClass::Compact;
-        let body = div()
-            .id(if compact {
-                "home-continue-compact"
-            } else {
-                "home-continue"
-            })
-            .test_support()
-            .w_full()
-            .min_w_0()
-            .when(projects.len() == 1, |grid| {
-                grid.max_w(layout.reading_width / 2.)
-            })
-            .grid()
-            .grid_cols(recent_columns(window_class, projects.len()))
-            .gap(if compact {
-                layout.grid_gutter_compact
-            } else {
-                layout.grid_gutter
-            })
-            .children(
-                projects
-                    .iter()
-                    .map(|project| self.project_card(project, current.as_deref(), window, cx)),
-            );
+        let mut cards = projects
+            .iter()
+            .map(|project| self.project_card(project, current.as_deref(), window, cx));
+        let body = if compact {
+            HorizontalScroller::new("home-continue-compact")
+                .fade_color(theme.home_background())
+                .children(cards)
+                .into_any_element()
+        } else {
+            let feature = cards.next();
+            div()
+                .w_full()
+                .min_w_0()
+                .when(projects.len() == 1, |grid| {
+                    grid.max_w(layout.reading_width / 2.)
+                })
+                .child(
+                    FeatureRow::new("home-continue")
+                        .when_some(feature, |row, card| row.feature(card))
+                        .items(cards.collect()),
+                )
+                .into_any_element()
+        };
         v_flex()
             .w_full()
             .min_w_0()
@@ -2203,7 +2220,19 @@ impl HomeView {
             .w_full()
             .min_w_0()
             .gap(style.space.control_gap)
-            .child(SectionHeader::new(t!("home.activity.title")))
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap(style.space.control_gap)
+                    .child(
+                        Icon::new(concept(Concept::Assistant))
+                            .with_size(style.size_metrics(size).icon),
+                    )
+                    .child(
+                        typography(div(), TypographyRole::SectionTitle, size, cx)
+                            .child(t!("home.activity.title")),
+                    ),
+            )
             .child(h_flex().w_full().min_w_0().child(filter));
         let body = if let Some(empty) = empty_kind {
             let empty_state = EmptyState::new(
@@ -2476,6 +2505,7 @@ impl Render for PrevizHomeView {
                     .relative()
                     .mx_auto()
                     .w(px(preview_width))
+                    .max_w_full()
                     .h(px(preview_height))
                     .flex_shrink_0()
                     .child(
@@ -2486,6 +2516,7 @@ impl Render for PrevizHomeView {
                         .asset_type(app::AssetType::Image)
                         .fit(MediaFit::Contain)
                         .show_state_icon(false)
+                        .show_state_copy(false)
                         .fill_container(),
                     )
                     .child(
@@ -2507,6 +2538,13 @@ impl Render for PrevizHomeView {
                         .w_full()
                         .min_w_0()
                         .gap(style.space.section_gap)
+                        .child(
+                            InlineAlert::new(
+                                "previz-generate-unavailable",
+                                t!("scene.generate.unavailable"),
+                            )
+                            .tone(StatusTone::Info),
+                        )
                         .child(Field::new(t!("scene.description.label")).child(
                             crate::design::textarea_style(
                                 Textarea::new(&self.description),
@@ -2518,13 +2556,6 @@ impl Render for PrevizHomeView {
                         ))
                         .child(Field::new(t!("home.previz.ratio")).child(ratio_control))
                         .child(Field::new(t!("home.previz.duration")).child(duration_control))
-                        .child(
-                            InlineAlert::new(
-                                "previz-generate-unavailable",
-                                t!("scene.generate.unavailable"),
-                            )
-                            .tone(StatusTone::Info),
-                        )
                         .child(h_flex().justify_end().child(generate)),
                 ),
             )
@@ -2582,15 +2613,6 @@ fn greeting_key(hour: u32) -> &'static str {
         0..=11 => "home.greeting.morning",
         12..=17 => "home.greeting.afternoon",
         _ => "home.greeting.evening",
-    }
-}
-
-fn recent_columns(class: WindowClass, count: usize) -> u16 {
-    match (class, count) {
-        (_, 0 | 1) => 1,
-        (WindowClass::Compact, _) | (_, 2) => 2,
-        (_, 3) => 3,
-        _ => 4,
     }
 }
 
@@ -2911,24 +2933,11 @@ mod tests {
     }
 
     #[test]
-    fn recent_cards_share_columns_and_wrap_at_compact_width() {
-        let regular = WindowClass::from_width(px(1280.));
-        let compact = WindowClass::from_width(px(960.));
-        for count in 1..=4 {
-            assert_eq!(usize::from(super::recent_columns(regular, count)), count);
-            assert_eq!(
-                usize::from(super::recent_columns(compact, count)),
-                count.min(2)
-            );
-        }
-    }
-
-    #[test]
     fn recent_metadata_omits_unavailable_fields() {
         assert_eq!(super::project_metadata([None, Some("")]), None);
         assert_eq!(
             super::project_metadata([Some("2 canvases"), None]).as_deref(),
-            Some("2 canvases")
+            None
         );
         assert_eq!(
             super::project_metadata([Some("2 canvases"), Some("now")]).as_deref(),
@@ -3246,9 +3255,7 @@ mod tests {
             let composer = window.find("home-composer").bounds();
             assert_close(greeting.left(), composer.left(), "intro left edge");
             assert_close(greeting.right(), composer.right(), "intro right edge");
-            let palette = window.find("home-command-palette").bounds();
-            let shortcut = window.find("home-command-shortcut").bounds();
-            assert_close(palette.center().y, shortcut.center().y, "shortcut center");
+            assert!(window.try_find("home-command-shortcut").is_none());
             assert_eq!(window.find("home-start").disabled(), Some(true));
             for id in [
                 "home-project-picker",
@@ -3263,7 +3270,7 @@ mod tests {
                 let card = window.find(format!("home-quick-{name}")).bounds();
                 let suggestions = window.find_all(alias);
                 assert_eq!(suggestions.len(), 1);
-                assert_close(suggestions[0].bounds().top(), card.top(), "one prompt row");
+                assert!(suggestions[0].bounds().top() < card.top());
             }
             assert!(window.try_find("home-activity-empty").is_some());
             assert!(window.try_find("home-tasks-panel").is_none());

@@ -43,7 +43,7 @@ assets.action.select:
   zh-CN: '选择素材'
 assets.action.compare:
   en: 'Compare images'
-  zh-CN: '对比图像'
+  zh-CN: '对比图片'
 assets.action.retry:
   en: 'Retry'
   zh-CN: '重试'
@@ -55,7 +55,7 @@ assets.filter.all:
   zh-CN: '全部'
 assets.filter.image:
   en: 'Images'
-  zh-CN: '图像'
+  zh-CN: '图片'
 assets.filter.video:
   en: 'Videos'
   zh-CN: '视频'
@@ -130,7 +130,7 @@ assets.empty:
   zh-CN: '暂无素材'
 assets.empty.drop:
   en: 'Drag images, videos, or audio here to import them.'
-  zh-CN: '将图像、视频或音频拖到这里导入。'
+  zh-CN: '将图片、视频或音频拖到这里导入。'
 assets.empty.no_project:
   en: 'Open a project to browse its assets'
   zh-CN: '打开项目后浏览素材'
@@ -175,7 +175,7 @@ assets.preferences.failed:
   zh-CN: '无法保存素材库视图'
 assets.viewer.unavailable:
   en: 'Image preview is unavailable'
-  zh-CN: '无法预览图像'
+  zh-CN: '无法预览图片'
 
 assets.viewer.reveal:
   en: 'Reveal in Finder'

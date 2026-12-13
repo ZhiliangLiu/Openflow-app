@@ -315,16 +315,10 @@ fn sort_project_indices(
     indices
 }
 
-pub(crate) fn project_metadata<'a>(
-    parts: impl IntoIterator<Item = Option<&'a str>>,
-) -> Option<String> {
-    let joined = parts
-        .into_iter()
-        .flatten()
-        .filter(|part| !part.is_empty())
-        .collect::<Vec<_>>()
-        .join(" · ");
-    (!joined.is_empty()).then_some(joined)
+pub(crate) fn project_metadata([canvases, opened]: [Option<&str>; 2]) -> Option<String> {
+    let canvases = canvases.filter(|part| !part.is_empty())?;
+    let opened = opened.filter(|part| !part.is_empty())?;
+    Some(format!("{canvases} · {opened}"))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1419,7 +1413,7 @@ impl ProjectsView {
                     .min_w_0()
                     .gap(gap)
                     .p(padding)
-                    .pr(theme.style.size_metrics(size).button_height)
+                    .pr(padding + theme.style.size_metrics(size).button_height + gap)
                     .child(
                         typography(div(), TypographyRole::Control, size, cx)
                             .font_weight(FontWeight::MEDIUM)
@@ -1527,8 +1521,8 @@ impl ProjectsView {
             "project-row-{}",
             data.directory.display()
         )));
-        let canvases = project_metadata([data.canvases.as_deref()]);
-        let opened = project_metadata([data.opened.as_deref()]);
+        let canvases = data.canvases;
+        let opened = data.opened;
         let detail = h_flex()
             .flex_shrink_0()
             .items_center()
@@ -2743,25 +2737,15 @@ mod tests {
     }
 
     #[test]
-    fn project_metadata_drops_missing_values() {
+    fn project_metadata_requires_both_values() {
         assert_eq!(
             project_metadata([Some("2 canvases"), Some("just now")]),
             Some("2 canvases · just now".to_owned())
         );
-        assert_eq!(
-            project_metadata([Some("2 canvases"), None]),
-            Some("2 canvases".to_owned())
-        );
-        assert_eq!(
-            project_metadata([None, Some("just now")]),
-            Some("just now".to_owned())
-        );
-        assert_eq!(
-            project_metadata([Some(""), Some("just now")]),
-            Some("just now".to_owned())
-        );
-        assert_eq!(project_metadata([None::<&str>, None]), None);
-        assert_eq!(project_metadata(Vec::<Option<&str>>::new()), None);
+        assert_eq!(project_metadata([Some("2 canvases"), None]), None);
+        assert_eq!(project_metadata([None, Some("just now")]), None);
+        assert_eq!(project_metadata([Some(""), Some("just now")]), None);
+        assert_eq!(project_metadata([None, None]), None);
     }
 
     #[test]
