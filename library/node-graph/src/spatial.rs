@@ -3,8 +3,7 @@ use std::hash::Hash;
 
 use crate::contracts::{NodeId, Point, PortRef, PortSide, Rect};
 
-const INDEX_CELL_SIZE: f32 = 256.0;
-const INDEX_MAX_CELLS_PER_ITEM: u128 = 64;
+const RTREE_MAX_ENTRIES: usize = 16;
 const PORT_CELL_SIZE: f32 = 32.0;
 const PORT_QUERY_MAX_RADIUS: f32 = 1024.0;
 
@@ -16,19 +15,228 @@ struct IndexEntry<K> {
     sequence: u64,
 }
 
+#[derive(Clone, Debug)]
+struct BranchChild<K> {
+    bounds: Rect,
+    node: Box<RTreeNode<K>>,
+}
+
+#[derive(Clone, Debug)]
+enum RTreeNode<K> {
+    Leaf(Vec<IndexEntry<K>>),
+    Branch(Vec<BranchChild<K>>),
+}
+
+impl<K: Clone + Eq> RTreeNode<K> {
+    fn bounds(&self) -> Option<Rect> {
+        match self {
+            Self::Leaf(entries) => entries_bounds(entries),
+            Self::Branch(children) => children_bounds(children),
+        }
+    }
+
+    fn insert(&mut self, entry: IndexEntry<K>) -> Option<RTreeNode<K>> {
+        match self {
+            Self::Leaf(entries) => {
+                entries.push(entry);
+                if entries.len() <= RTREE_MAX_ENTRIES {
+                    return None;
+                }
+                let split_at = entries.len() / 2;
+                let total = entries_bounds(entries).unwrap_or_default();
+                let split_x = total.size.width >= total.size.height;
+                entries.sort_by(|left, right| {
+                    let left_center = if split_x {
+                        left.rect.origin.x + left.rect.size.width * 0.5
+                    } else {
+                        left.rect.origin.y + left.rect.size.height * 0.5
+                    };
+                    let right_center = if split_x {
+                        right.rect.origin.x + right.rect.size.width * 0.5
+                    } else {
+                        right.rect.origin.y + right.rect.size.height * 0.5
+                    };
+                    left_center.total_cmp(&right_center)
+                });
+                let right_entries = entries.split_off(split_at);
+                Some(Self::Leaf(right_entries))
+            }
+            Self::Branch(children) => {
+                let mut best_index = 0usize;
+                let mut best_enlargement = f32::INFINITY;
+                let mut best_area = f32::INFINITY;
+                for (index, child) in children.iter().enumerate() {
+                    let existing_area = rect_area(child.bounds);
+                    let enlarged_area = rect_area(child.bounds.union(&entry.rect));
+                    let enlargement = enlarged_area - existing_area;
+                    if enlargement < best_enlargement
+                        || (enlargement == best_enlargement && existing_area < best_area)
+                    {
+                        best_index = index;
+                        best_enlargement = enlargement;
+                        best_area = existing_area;
+                    }
+                }
+                let split = if let Some(child) = children.get_mut(best_index) {
+                    child.bounds = child.bounds.union(&entry.rect);
+                    child.node.insert(entry)
+                } else {
+                    None
+                };
+                if let Some(sibling) = split {
+                    if let Some(child) = children.get_mut(best_index)
+                        && let Some(bounds) = child.node.bounds()
+                    {
+                        child.bounds = bounds;
+                    }
+                    let sibling_bounds = sibling.bounds().unwrap_or_default();
+                    children.push(BranchChild {
+                        bounds: sibling_bounds,
+                        node: Box::new(sibling),
+                    });
+                }
+                if children.len() <= RTREE_MAX_ENTRIES {
+                    return None;
+                }
+                let split_at = children.len() / 2;
+                let total = children_bounds(children).unwrap_or_default();
+                let split_x = total.size.width >= total.size.height;
+                children.sort_by(|left, right| {
+                    let left_center = if split_x {
+                        left.bounds.origin.x + left.bounds.size.width * 0.5
+                    } else {
+                        left.bounds.origin.y + left.bounds.size.height * 0.5
+                    };
+                    let right_center = if split_x {
+                        right.bounds.origin.x + right.bounds.size.width * 0.5
+                    } else {
+                        right.bounds.origin.y + right.bounds.size.height * 0.5
+                    };
+                    left_center.total_cmp(&right_center)
+                });
+                let right_children = children.split_off(split_at);
+                Some(Self::Branch(right_children))
+            }
+        }
+    }
+
+    fn remove(&mut self, key: &K, rect: Rect) -> bool {
+        match self {
+            Self::Leaf(entries) => {
+                let before = entries.len();
+                entries.retain(|entry| entry.key != *key);
+                entries.len() != before
+            }
+            Self::Branch(children) => {
+                let mut removed_index = None;
+                for (index, child) in children.iter_mut().enumerate() {
+                    if !child.bounds.intersects(&rect) {
+                        continue;
+                    }
+                    if child.node.remove(key, rect) {
+                        removed_index = Some(index);
+                        break;
+                    }
+                }
+                let Some(index) = removed_index else {
+                    return false;
+                };
+                let is_empty = children
+                    .get(index)
+                    .is_some_and(|child| child.node.is_empty());
+                if is_empty {
+                    children.remove(index);
+                } else if let Some(child) = children.get_mut(index)
+                    && let Some(bounds) = child.node.bounds()
+                {
+                    child.bounds = bounds;
+                }
+                true
+            }
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        match self {
+            Self::Leaf(entries) => entries.is_empty(),
+            Self::Branch(children) => children.is_empty(),
+        }
+    }
+
+    fn query_rect<'a>(&'a self, area: Rect, out: &mut Vec<&'a IndexEntry<K>>) {
+        match self {
+            Self::Leaf(entries) => {
+                for entry in entries {
+                    if entry.rect.intersects(&area) {
+                        out.push(entry);
+                    }
+                }
+            }
+            Self::Branch(children) => {
+                for child in children {
+                    if child.bounds.intersects(&area) {
+                        child.node.query_rect(area, out);
+                    }
+                }
+            }
+        }
+    }
+
+    fn query_point<'a>(&'a self, point: Point, out: &mut Vec<&'a IndexEntry<K>>) {
+        match self {
+            Self::Leaf(entries) => {
+                for entry in entries {
+                    if entry.rect.contains(point) {
+                        out.push(entry);
+                    }
+                }
+            }
+            Self::Branch(children) => {
+                for child in children {
+                    if child.bounds.contains(point) {
+                        child.node.query_point(point, out);
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn rect_area(rect: Rect) -> f32 {
+    rect.size.width.max(0.0) * rect.size.height.max(0.0)
+}
+
+fn entries_bounds<K>(entries: &[IndexEntry<K>]) -> Option<Rect> {
+    let mut iterator = entries.iter();
+    let first = iterator.next()?;
+    let mut bounds = first.rect;
+    for entry in iterator {
+        bounds = bounds.union(&entry.rect);
+    }
+    Some(bounds)
+}
+
+fn children_bounds<K>(children: &[BranchChild<K>]) -> Option<Rect> {
+    let mut iterator = children.iter();
+    let first = iterator.next()?;
+    let mut bounds = first.bounds;
+    for child in iterator {
+        bounds = bounds.union(&child.bounds);
+    }
+    Some(bounds)
+}
+
 pub(crate) struct SpatialIndex<K> {
-    cells: HashMap<(i32, i32), Vec<IndexEntry<K>>>,
+    root: RTreeNode<K>,
     items: HashMap<K, IndexEntry<K>>,
-    oversized: Vec<IndexEntry<K>>,
     next_sequence: u64,
 }
 
 impl<K> Default for SpatialIndex<K> {
     fn default() -> Self {
         Self {
-            cells: HashMap::new(),
+            root: RTreeNode::Leaf(Vec::new()),
             items: HashMap::new(),
-            oversized: Vec::new(),
             next_sequence: 0,
         }
     }
@@ -73,36 +281,26 @@ impl<K: Clone + Eq + Hash> SpatialIndex<K> {
         let Some(entry) = self.items.remove(key) else {
             return;
         };
-        if cell_count(entry.rect, INDEX_CELL_SIZE) > INDEX_MAX_CELLS_PER_ITEM {
-            self.oversized.retain(|item| item.key != *key);
-        } else {
-            for cell in cell_keys(entry.rect, INDEX_CELL_SIZE) {
-                let mut empty = false;
-                if let Some(bucket) = self.cells.get_mut(&cell) {
-                    bucket.retain(|item| item.key != *key);
-                    empty = bucket.is_empty();
-                }
-                if empty {
-                    self.cells.remove(&cell);
-                }
-            }
+        self.root.remove(key, entry.rect);
+        if let RTreeNode::Branch(children) = &mut self.root
+            && children.len() == 1
+            && let Some(only) = children.pop()
+        {
+            self.root = *only.node;
         }
     }
 
     pub(crate) fn query(&self, area: Rect) -> Vec<K> {
         let mut found = Vec::new();
-        for cell in cell_keys(area, INDEX_CELL_SIZE) {
-            if let Some(bucket) = self.cells.get(&cell) {
-                found.extend(bucket.iter().filter(|entry| entry.rect.intersects(&area)));
-            }
-        }
-        found.extend(
-            self.oversized
-                .iter()
-                .filter(|entry| entry.rect.intersects(&area)),
-        );
+        self.root.query_rect(area, &mut found);
         found.sort_by_key(|entry| (entry.order, entry.sequence));
-        found.dedup_by(|a, b| a.key == b.key);
+        found.into_iter().map(|entry| entry.key.clone()).collect()
+    }
+
+    pub(crate) fn query_point(&self, point: Point) -> Vec<K> {
+        let mut found = Vec::new();
+        self.root.query_point(point, &mut found);
+        found.sort_by_key(|entry| (entry.order, entry.sequence));
         found.into_iter().map(|entry| entry.key.clone()).collect()
     }
 
@@ -115,14 +313,22 @@ impl<K: Clone + Eq + Hash> SpatialIndex<K> {
     }
 
     fn place(&mut self, entry: IndexEntry<K>) {
-        if cell_count(entry.rect, INDEX_CELL_SIZE) > INDEX_MAX_CELLS_PER_ITEM {
-            self.oversized.push(entry.clone());
-        } else {
-            for cell in cell_keys(entry.rect, INDEX_CELL_SIZE) {
-                self.cells.entry(cell).or_default().push(entry.clone());
-            }
+        self.items.insert(entry.key.clone(), entry.clone());
+        if let Some(sibling) = self.root.insert(entry) {
+            let old_root = std::mem::replace(&mut self.root, RTreeNode::Leaf(Vec::new()));
+            let left_bounds = old_root.bounds().unwrap_or_default();
+            let right_bounds = sibling.bounds().unwrap_or_default();
+            self.root = RTreeNode::Branch(vec![
+                BranchChild {
+                    bounds: left_bounds,
+                    node: Box::new(old_root),
+                },
+                BranchChild {
+                    bounds: right_bounds,
+                    node: Box::new(sibling),
+                },
+            ]);
         }
-        self.items.insert(entry.key.clone(), entry);
     }
 }
 
@@ -283,26 +489,6 @@ fn cell_coordinate(value: f32, size: f32) -> i32 {
 
 fn cell_range(min: f32, max: f32, size: f32) -> (i32, i32) {
     (cell_coordinate(min, size), cell_coordinate(max, size))
-}
-
-fn cell_count(rect: Rect, size: f32) -> u128 {
-    let (min_x, max_x) = cell_range(rect.origin.x, rect.right(), size);
-    let (min_y, max_y) = cell_range(rect.origin.y, rect.bottom(), size);
-    let columns = (max_x as i64 - min_x as i64 + 1) as u128;
-    let rows = (max_y as i64 - min_y as i64 + 1) as u128;
-    columns * rows
-}
-
-fn cell_keys(rect: Rect, size: f32) -> Vec<(i32, i32)> {
-    let (min_x, max_x) = cell_range(rect.origin.x, rect.right(), size);
-    let (min_y, max_y) = cell_range(rect.origin.y, rect.bottom(), size);
-    let mut keys = Vec::new();
-    for x in min_x..=max_x {
-        for y in min_y..=max_y {
-            keys.push((x, y));
-        }
-    }
-    keys
 }
 
 fn point_cell(point: Point, size: f32) -> (i32, i32) {
