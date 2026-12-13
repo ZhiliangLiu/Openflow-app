@@ -17,8 +17,8 @@ use crate::agent::markdown_block::parse_markdown_blocks_cached;
 use crate::agent::tool_details::{self, ToolPresentation};
 use crate::agent::virtual_index::{
     BlockMetrics, DETAIL_CHUNK_BYTES, DETAIL_CHUNK_MAX_LINES, ESTIMATED_ROW_HEIGHT_PX,
-    HeightFenwickTree, MAX_RESIDENT_TEXT_VIEWS, PooledRowKey, STREAM_SEAL_BYTES, TextViewSlotPool,
-    TranscriptIndex, VIEWPORT_OVERSCAN_AFTER, VIEWPORT_OVERSCAN_BEFORE, split_detail_chunks,
+    STREAM_SEAL_BYTES, TranscriptIndex, VIEWPORT_OVERSCAN_AFTER, VIEWPORT_OVERSCAN_BEFORE,
+    split_detail_chunks,
 };
 use crate::design::mention_picker::reference_display_name;
 use crate::design::reference_addresses;
@@ -49,7 +49,6 @@ pub enum TranscriptRow {
         from_automation: bool,
     },
     AssistantChunk {
-        pool_id: u64,
         entry_id: SharedString,
         chunk_ix: usize,
         display: Arc<str>,
@@ -73,11 +72,9 @@ pub enum TranscriptRow {
         full: bool,
     },
     ThinkingDetailChunk {
-        pool_id: u64,
         parent_entry_id: SharedString,
         chunk_ix: usize,
         content: Arc<str>,
-        text_view: Option<Entity<TextViewState>>,
         show_more: bool,
     },
     ToolCall {
@@ -85,11 +82,9 @@ pub enum TranscriptRow {
         row: ToolRow,
     },
     ToolDetailChunk {
-        pool_id: u64,
         parent_tool_id: SharedString,
         chunk_ix: usize,
         content: Arc<str>,
-        text_view: Option<Entity<TextViewState>>,
         show_more: bool,
     },
     BrowserTurn {
@@ -181,33 +176,6 @@ impl TranscriptRow {
     fn clear_entrance(&mut self) {
         if let Self::AssistantChunk { entered_at, .. } = self {
             *entered_at = None;
-        }
-    }
-
-    fn pooled_key(&self) -> Option<PooledRowKey> {
-        match self {
-            Self::AssistantChunk {
-                pool_id,
-                sealed: true,
-                ..
-            } => Some(PooledRowKey::AssistantChunk(*pool_id)),
-            Self::ThinkingDetailChunk { pool_id, .. } => {
-                Some(PooledRowKey::ThinkingDetail(*pool_id))
-            }
-            Self::ToolDetailChunk { pool_id, .. } => Some(PooledRowKey::ToolDetail(*pool_id)),
-            Self::AssistantChunk { sealed: false, .. }
-            | Self::Welcome
-            | Self::UserMessage { .. }
-            | Self::AssistantReferences { .. }
-            | Self::ThinkingCard { .. }
-            | Self::ToolCall { .. }
-            | Self::BrowserTurn { .. }
-            | Self::CommandCall { .. }
-            | Self::Approval { .. }
-            | Self::Question { .. }
-            | Self::PlanChecklist { .. }
-            | Self::SubAgent { .. }
-            | Self::StatusNotice { .. } => None,
         }
     }
 
@@ -353,10 +321,24 @@ pub fn split_markdown_chunks(source: &str, max_bytes: usize) -> Vec<String> {
         })
         .collect::<Vec<_>>()
         .join("\n");
+    let mut chunks = split_markdown_source(source, max_bytes);
+    if !link_definitions.is_empty() {
+        let prefix = format!("{link_definitions}\n");
+        for chunk in chunks.iter_mut().skip(1) {
+            chunk.insert_str(0, &prefix);
+        }
+    }
+    chunks
+}
+
+fn split_markdown_source(source: &str, max_bytes: usize) -> Vec<String> {
     let mut chunks = Vec::new();
     let mut current = String::new();
     let mut fence: Option<&str> = None;
     for line in source.split_inclusive('\n') {
+        if current.len() + line.len() > max_bytes && fence.is_none() && !current.is_empty() {
+            chunks.push(std::mem::take(&mut current));
+        }
         let trimmed = line.trim_start();
         let opens_fence = trimmed.starts_with("```") || trimmed.starts_with("~~~");
         if opens_fence {
@@ -370,15 +352,6 @@ pub fn split_markdown_chunks(source: &str, max_bytes: usize) -> Vec<String> {
                 None => Some(marker),
                 other => other,
             };
-        }
-        let would_exceed = current.len() + line.len() > max_bytes;
-        if would_exceed && fence.is_none() && !current.is_empty() {
-            chunks.push(current);
-            current = String::new();
-            if !link_definitions.is_empty() {
-                current.push_str(&link_definitions);
-                current.push('\n');
-            }
         }
         current.push_str(line);
     }
@@ -621,7 +594,7 @@ fn prepare_rows(messages: Vec<SessionMessage>) -> Vec<PreparedRow> {
                 for part in message.parts {
                     match part {
                         MessagePart::Text { content, .. } => {
-                            for chunk in split_markdown_chunks(&content, MARKDOWN_CHUNK_BYTES) {
+                            for chunk in split_markdown_source(&content, MARKDOWN_CHUNK_BYTES) {
                                 prepared.push(PreparedRow {
                                     entry_id: entry_id.clone(),
                                     chunk_ix,
@@ -670,7 +643,6 @@ fn build_prepared_row(
     row: PreparedRow,
     snapshot: Option<&SemanticSnapshot>,
     skills: &[app::SkillEntry],
-    next_pool_id: &mut u64,
 ) -> TranscriptRow {
     match row.content {
         PreparedContent::User {
@@ -684,10 +656,7 @@ fn build_prepared_row(
         },
         PreparedContent::Text(text) => {
             let display = Arc::<str>::from(readable_references_markdown(&text, snapshot));
-            let pool_id = *next_pool_id;
-            *next_pool_id = next_pool_id.wrapping_add(1);
             TranscriptRow::AssistantChunk {
-                pool_id,
                 entry_id: row.entry_id,
                 chunk_ix: row.chunk_ix,
                 display,
@@ -735,10 +704,6 @@ pub struct TranscriptModel {
     counters: Arc<WorkloadCounters>,
     rows: Vec<TranscriptRow>,
     index: TranscriptIndex,
-    height_tree: HeightFenwickTree,
-    text_pool: TextViewSlotPool,
-    pool_row_map: HashMap<PooledRowKey, usize>,
-    next_pool_id: u64,
     image_generation: u64,
     expanded_tools: HashSet<SharedString>,
     scroller: Entity<MessageScrollerState>,
@@ -771,7 +736,7 @@ impl EventEmitter<TranscriptEvent> for TranscriptModel {}
 impl TranscriptModel {
     pub fn new(counters: Arc<WorkloadCounters>, cx: &mut Context<Self>) -> Self {
         let scroller = cx.new(|cx| {
-            MessageScrollerState::new(0, cx).with_uniform_item_height(px(ESTIMATED_ROW_HEIGHT_PX))
+            MessageScrollerState::new(1, cx).with_uniform_item_height(px(ESTIMATED_ROW_HEIGHT_PX))
         });
         let subscription = cx.observe(&scroller, |this, scroller, cx| {
             let mut changed = false;
@@ -790,10 +755,6 @@ impl TranscriptModel {
             counters,
             rows: vec![TranscriptRow::Welcome],
             index: TranscriptIndex::default(),
-            height_tree: HeightFenwickTree::new(),
-            text_pool: TextViewSlotPool::new(MAX_RESIDENT_TEXT_VIEWS),
-            pool_row_map: HashMap::new(),
-            next_pool_id: 1,
             image_generation: 0,
             expanded_tools: HashSet::new(),
             scroller,
@@ -824,12 +785,6 @@ impl TranscriptModel {
         model
     }
 
-    fn alloc_pool_id(&mut self) -> u64 {
-        let id = self.next_pool_id;
-        self.next_pool_id = self.next_pool_id.wrapping_add(1);
-        id
-    }
-
     fn set_session_name(&mut self, name: Option<SharedString>, cx: &mut Context<Self>) {
         if self.session_name != name {
             self.session_name = name;
@@ -839,13 +794,7 @@ impl TranscriptModel {
 
     fn rebuild_indices(&mut self) {
         self.index.clear();
-        self.pool_row_map.clear();
-        let mut heights = Vec::with_capacity(self.rows.len());
         for (index, row) in self.rows.iter().enumerate() {
-            heights.push(row.estimated_height_px());
-            if let Some(key) = row.pooled_key() {
-                self.pool_row_map.insert(key, index);
-            }
             match row {
                 TranscriptRow::UserMessage { view, .. } => {
                     self.index
@@ -898,7 +847,6 @@ impl TranscriptModel {
                 | TranscriptRow::StatusNotice { .. } => {}
             }
         }
-        self.height_tree.rebuild_from(&heights);
     }
 
     fn viewport_window_range(&self, cx: &App) -> Range<usize> {
@@ -988,32 +936,15 @@ impl TranscriptModel {
     pub fn resident_text_view_count(&self) -> usize {
         self.rows
             .iter()
-            .filter(|row| match row {
-                TranscriptRow::AssistantChunk { text_view, .. }
-                | TranscriptRow::ThinkingDetailChunk { text_view, .. }
-                | TranscriptRow::ToolDetailChunk { text_view, .. } => text_view.is_some(),
-                TranscriptRow::Welcome
-                | TranscriptRow::UserMessage { .. }
-                | TranscriptRow::AssistantReferences { .. }
-                | TranscriptRow::ThinkingCard { .. }
-                | TranscriptRow::ToolCall { .. }
-                | TranscriptRow::BrowserTurn { .. }
-                | TranscriptRow::CommandCall { .. }
-                | TranscriptRow::Approval { .. }
-                | TranscriptRow::Question { .. }
-                | TranscriptRow::PlanChecklist { .. }
-                | TranscriptRow::SubAgent { .. }
-                | TranscriptRow::StatusNotice { .. } => false,
-            })
+            .filter(|row| matches!(row, TranscriptRow::AssistantChunk { text_view: Some(_), .. }))
             .count()
     }
 
-    pub fn total_text_view_slots(&self) -> usize {
-        self.text_pool.total_slots()
-    }
-
     pub fn estimated_total_height(&self) -> f64 {
-        self.height_tree.total_height()
+        self.rows
+            .iter()
+            .map(|row| f64::from(row.estimated_height_px()))
+            .sum()
     }
 
     pub fn set_semantic_snapshot(
@@ -1096,33 +1027,30 @@ impl TranscriptModel {
     ) {
         let start = header_index.saturating_add(1);
         let end = start.saturating_add(old_count).min(self.rows.len());
-        for row in self.rows.get(start..end).unwrap_or(&[]) {
-            if let Some(key) = row.pooled_key() {
-                self.text_pool.release(key);
-            }
-        }
         let new_count = new_rows.len();
         self.rows.splice(start..end, new_rows);
-        if let Some(active) = self.active_text_row {
-            if active >= end {
-                self.active_text_row = Some(active - (end - start) + new_count);
+        if end != start + new_count {
+            for active in [&mut self.active_text_row, &mut self.active_thinking_row]
+                .into_iter()
+                .flatten()
+            {
+                if *active >= end {
+                    *active = *active - (end - start) + new_count;
+                }
             }
+            self.rebuild_indices();
         }
-        if let Some(active) = self.active_thinking_row {
-            if active >= end {
-                self.active_thinking_row = Some(active - (end - start) + new_count);
-            }
-        }
-        self.rebuild_indices();
         self.scroller.update(cx, |scroller, cx| {
-            scroller.splice(start..end, new_count, cx);
-            scroller.remeasure_items(header_index..header_index + 1, cx);
+            let shared_end = end.min(start + new_count);
+            if end != start + new_count {
+                scroller.splice(shared_end..end, start + new_count - shared_end, cx);
+            }
+            scroller.remeasure_items(header_index..shared_end, cx);
         });
         self.sync_viewport_window(cx);
     }
 
     fn build_thinking_detail_rows(
-        &mut self,
         parent_entry_id: &SharedString,
         source: &str,
         show_more_on_last: bool,
@@ -1131,13 +1059,10 @@ impl TranscriptModel {
         let last_index = chunks.len().saturating_sub(1);
         let mut rows = Vec::with_capacity(chunks.len());
         for (chunk_ix, content) in chunks.into_iter().enumerate() {
-            let pool_id = self.alloc_pool_id();
             rows.push(TranscriptRow::ThinkingDetailChunk {
-                pool_id,
                 parent_entry_id: parent_entry_id.clone(),
                 chunk_ix,
                 content,
-                text_view: None,
                 show_more: show_more_on_last && chunk_ix == last_index,
             });
         }
@@ -1145,7 +1070,6 @@ impl TranscriptModel {
     }
 
     fn build_tool_detail_rows(
-        &mut self,
         parent_tool_id: &SharedString,
         source: &str,
         show_more_on_last: bool,
@@ -1154,13 +1078,10 @@ impl TranscriptModel {
         let last_index = chunks.len().saturating_sub(1);
         let mut rows = Vec::with_capacity(chunks.len());
         for (chunk_ix, content) in chunks.into_iter().enumerate() {
-            let pool_id = self.alloc_pool_id();
             rows.push(TranscriptRow::ToolDetailChunk {
-                pool_id,
                 parent_tool_id: parent_tool_id.clone(),
                 chunk_ix,
                 content,
-                text_view: None,
                 show_more: show_more_on_last && chunk_ix == last_index,
             });
         }
@@ -1197,7 +1118,7 @@ impl TranscriptModel {
             };
             let new_rows = match body_spec {
                 Some((markdown, show_more)) if !markdown.is_empty() => {
-                    self.build_tool_detail_rows(&tool_id, &markdown, show_more)
+                    Self::build_tool_detail_rows(&tool_id, &markdown, show_more)
                 }
                 _ => Vec::new(),
             };
@@ -1237,7 +1158,7 @@ impl TranscriptModel {
                 from_automation: false,
             },
         }];
-        for (chunk_ix, chunk) in split_markdown_chunks(assistant, MARKDOWN_CHUNK_BYTES)
+        for (chunk_ix, chunk) in split_markdown_source(assistant, MARKDOWN_CHUNK_BYTES)
             .into_iter()
             .enumerate()
         {
@@ -1552,16 +1473,13 @@ impl TranscriptModel {
             return;
         }
         self.rows.clear();
-        self.text_pool.clear_bindings();
         let snapshot = self.semantic_snapshot.clone();
         let snapshot_core = snapshot.as_deref().map(|snapshot| snapshot.core());
         let skills = &self.skills;
-        let mut next_pool_id = self.next_pool_id;
         let built = prepared
             .into_iter()
-            .map(|row| build_prepared_row(row, snapshot_core, skills, &mut next_pool_id))
+            .map(|row| build_prepared_row(row, snapshot_core, skills))
             .collect::<Vec<_>>();
-        self.next_pool_id = next_pool_id;
         self.rows.extend(built);
         if self.rows.is_empty() {
             self.rows.push(TranscriptRow::Welcome);
@@ -1770,7 +1688,7 @@ impl TranscriptModel {
                 let new_rows = if markdown.is_empty() {
                     Vec::new()
                 } else {
-                    self.build_tool_detail_rows(&tool_key, &markdown, show_more)
+                    Self::build_tool_detail_rows(&tool_key, &markdown, show_more)
                 };
                 self.splice_detail_rows(index, old_count, new_rows, cx);
             } else {
@@ -1873,7 +1791,9 @@ impl TranscriptModel {
         if text.is_empty() {
             return;
         }
-        if !self.active_has_references && text.contains("@{") {
+        if !self.active_has_references
+            && (text.contains("@{") || (self.active_text.ends_with('@') && text.starts_with('{')))
+        {
             self.active_has_references = true;
         }
         self.active_text.push_str(text);
@@ -1882,10 +1802,8 @@ impl TranscriptModel {
             let text_view = cx.new(|cx| TextViewState::markdown("", cx));
             let chunk_ix = self.stream_chunk_ix;
             self.stream_chunk_ix = self.stream_chunk_ix.saturating_add(1);
-            let pool_id = self.alloc_pool_id();
             self.note_new_row(cx);
             self.rows.push(TranscriptRow::AssistantChunk {
-                pool_id,
                 entry_id: SharedString::from(LIVE_ENTRY_ID),
                 chunk_ix,
                 display: Arc::from(""),
@@ -1957,9 +1875,7 @@ impl TranscriptModel {
         let display_changed = display != self.active_display;
         let display_arc = Arc::<str>::from(display.as_str());
         let source = SharedString::from(raw);
-        let mut sealed_pool_id = None;
         if let Some(TranscriptRow::AssistantChunk {
-            pool_id,
             display: row_display,
             text_view,
             sealed,
@@ -1974,11 +1890,6 @@ impl TranscriptModel {
             *sealed = true;
             *row_source = source;
             *text_view = None;
-            sealed_pool_id = Some(*pool_id);
-        }
-        if let Some(pool_id) = sealed_pool_id {
-            self.pool_row_map
-                .insert(PooledRowKey::AssistantChunk(pool_id), index);
         }
         self.active_display.clear();
         self.active_has_references = false;
@@ -2021,36 +1932,18 @@ impl TranscriptModel {
             return;
         };
         let elapsed_seconds = self.thinking_elapsed_seconds(cx.background_executor().now());
-        let over_preview = self.thinking_text.len() > tool_details::PREVIEW_MAX_BYTES;
-        let mut expanded_entry = None;
         if let Some(TranscriptRow::ThinkingCard {
-            entry_id,
             elapsed_seconds: row_elapsed,
-            streaming,
             expanded,
+            full,
             truncated,
             ..
         }) = self.rows.get_mut(index)
         {
             *row_elapsed = elapsed_seconds;
-            *streaming = true;
-            if over_preview {
-                *truncated = true;
+            if *expanded && (*full || !*truncated) {
+                self.refresh_thinking_details(index, cx);
             }
-            if *expanded && !*truncated {
-                expanded_entry = Some(entry_id.clone());
-            }
-        }
-        if let Some(entry_id) = expanded_entry {
-            let old_count = self
-                .index
-                .thinking_detail_counts
-                .get(&entry_id)
-                .copied()
-                .unwrap_or(0);
-            let preview = self.thinking_text.clone();
-            let new_rows = self.build_thinking_detail_rows(&entry_id, &preview, false);
-            self.splice_detail_rows(index, old_count, new_rows, cx);
         }
         self.counters.transcript_row_remeasured();
         self.scroller.update(cx, |scroller, cx| {
@@ -2122,16 +2015,12 @@ impl TranscriptModel {
         let (preview, truncated) = tool_details::markdown_preview(&text);
         let full_text = Arc::<str>::from(text.as_str());
         let preview = Arc::<str>::from(preview);
-        let mut expanded_refresh = None;
         if let Some(TranscriptRow::ThinkingCard {
-            entry_id,
             streaming,
             elapsed_seconds: row_elapsed,
-            expanded,
             preview: row_preview,
             full_text: row_text,
             truncated: row_truncated,
-            full,
             ..
         }) = self.rows.get_mut(index)
         {
@@ -2140,24 +2029,9 @@ impl TranscriptModel {
             *row_preview = preview;
             *row_text = full_text;
             *row_truncated = truncated;
-            if *expanded {
-                let source = if *full {
-                    row_text.clone()
-                } else {
-                    row_preview.clone()
-                };
-                expanded_refresh = Some((entry_id.clone(), source, *row_truncated && !*full));
-            }
         }
-        if let Some((entry_id, source, show_more)) = expanded_refresh {
-            let old_count = self
-                .index
-                .thinking_detail_counts
-                .get(&entry_id)
-                .copied()
-                .unwrap_or(0);
-            let new_rows = self.build_thinking_detail_rows(&entry_id, &source, show_more);
-            self.splice_detail_rows(index, old_count, new_rows, cx);
+        if matches!(self.rows.get(index), Some(TranscriptRow::ThinkingCard { expanded: true, .. })) {
+            self.refresh_thinking_details(index, cx);
         } else {
             self.scroller.update(cx, |scroller, cx| {
                 scroller.remeasure_items(index..index + 1, cx);
@@ -2179,79 +2053,62 @@ impl TranscriptModel {
         }
     }
 
-    pub fn toggle_thinking(&mut self, entry_id: &str, cx: &mut Context<Self>) {
-        let entry_key = SharedString::from(entry_id);
-        let Some(&index) = self.index.thinking_index.get(&entry_key) else {
-            return;
-        };
-        let active_preview = (self.active_thinking_row == Some(index))
-            .then(|| tool_details::markdown_preview(&self.thinking_text).0);
-        let mut expand_spec = None;
-        if let Some(TranscriptRow::ThinkingCard {
+    fn refresh_thinking_details(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(TranscriptRow::ThinkingCard {
+            entry_id,
             expanded,
             preview,
             full_text,
             truncated,
             full,
             ..
-        }) = self.rows.get_mut(index)
-        {
-            *expanded = !*expanded;
-            if *expanded {
-                let source = if *full {
-                    full_text.clone()
-                } else if let Some(active) = active_preview.as_ref() {
-                    Arc::<str>::from(active.as_str())
+        }) = self.rows.get_mut(index) else {
+            return;
+        };
+        let entry_id = entry_id.clone();
+        let old_count = self.index.thinking_detail_counts.get(&entry_id).copied().unwrap_or(0);
+        let new_rows = if *expanded {
+            let source = if self.active_thinking_row == Some(index) {
+                if *full {
+                    Arc::<str>::from(self.thinking_text.as_str())
                 } else {
-                    preview.clone()
-                };
-                expand_spec = Some((source, *truncated && !*full));
-            }
-        }
-        let old_count = self
-            .index
-            .thinking_detail_counts
-            .get(&entry_key)
-            .copied()
-            .unwrap_or(0);
-        if let Some((source, show_more)) = expand_spec {
-            let new_rows = self.build_thinking_detail_rows(&entry_key, &source, show_more);
-            self.splice_detail_rows(index, old_count, new_rows, cx);
+                    let (text, clipped) = tool_details::markdown_preview(&self.thinking_text);
+                    *truncated = clipped;
+                    Arc::from(text)
+                }
+            } else if *full {
+                full_text.clone()
+            } else {
+                preview.clone()
+            };
+            let show_more = *truncated && !*full;
+            Self::build_thinking_detail_rows(&entry_id, &source, show_more)
         } else {
-            self.splice_detail_rows(index, old_count, Vec::new(), cx);
+            Vec::new()
+        };
+        self.splice_detail_rows(index, old_count, new_rows, cx);
+    }
+
+    pub fn toggle_thinking(&mut self, entry_id: &str, cx: &mut Context<Self>) {
+        let Some(&index) = self.index.thinking_index.get(&SharedString::from(entry_id)) else {
+            return;
+        };
+        if let Some(TranscriptRow::ThinkingCard { expanded, .. }) = self.rows.get_mut(index) {
+            *expanded = !*expanded;
+            self.refresh_thinking_details(index, cx);
+            cx.notify();
         }
-        cx.notify();
     }
 
     pub fn show_more_thinking(&mut self, entry_id: &str, cx: &mut Context<Self>) {
-        let entry_key = SharedString::from(entry_id);
-        let Some(&index) = self.index.thinking_index.get(&entry_key) else {
+        let Some(&index) = self.index.thinking_index.get(&SharedString::from(entry_id)) else {
             return;
         };
-        let mut expand_source = None;
-        if let Some(TranscriptRow::ThinkingCard {
-            full,
-            full_text,
-            expanded,
-            ..
-        }) = self.rows.get_mut(index)
-        {
+        if let Some(TranscriptRow::ThinkingCard { full, .. }) = self.rows.get_mut(index) {
             *full = true;
-            if *expanded {
-                expand_source = Some(full_text.clone());
-            }
+            self.refresh_thinking_details(index, cx);
+            cx.notify();
         }
-        if let Some(source) = expand_source {
-            let old_count = self
-                .index
-                .thinking_detail_counts
-                .get(&entry_key)
-                .copied()
-                .unwrap_or(0);
-            let new_rows = self.build_thinking_detail_rows(&entry_key, &source, false);
-            self.splice_detail_rows(index, old_count, new_rows, cx);
-        }
-        cx.notify();
     }
 
     pub fn show_more_tool(&mut self, tool_id: &str, cx: &mut Context<Self>) {
@@ -2274,7 +2131,7 @@ impl TranscriptModel {
                 .get(&tool_key)
                 .copied()
                 .unwrap_or(0);
-            let new_rows = self.build_tool_detail_rows(&tool_key, &markdown, false);
+            let new_rows = Self::build_tool_detail_rows(&tool_key, &markdown, false);
             self.splice_detail_rows(index, old_count, new_rows, cx);
         }
         cx.notify();
@@ -2398,7 +2255,6 @@ mod tests {
         cx.update(|cx| {
             let model = cx.new(|cx| TranscriptModel::new(Arc::new(WorkloadCounters::new()), cx));
             model.update(cx, |_, _| {
-                let mut next_pool_id = 1;
                 let row = build_prepared_row(
                     PreparedRow {
                         entry_id: SharedString::from("assistant-1"),
@@ -2407,7 +2263,6 @@ mod tests {
                     },
                     Some(&snapshot),
                     &[],
-                    &mut next_pool_id,
                 );
                 match row {
                     TranscriptRow::AssistantChunk { source, sealed, .. } => {
@@ -2588,6 +2443,7 @@ mod tests {
         let chunks = split_markdown_chunks(&source, 1024);
         assert!(chunks.len() > 1);
         assert!(chunks[1..].iter().all(|chunk| chunk.contains("[id]:")));
+        assert_eq!(super::split_markdown_source(&source, 1024).concat(), source);
     }
 
     fn tool_call(
@@ -2678,6 +2534,48 @@ mod tests {
             TranscriptRow::UserMessage { entry_id, view, .. }
                 if entry_id.as_ref() == "user-9" && view.id == "user-9"
         )));
+    }
+
+    #[gpui_kit::test]
+    fn reference_opener_can_span_stream_flushes(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let model = cx.new(|cx| TranscriptModel::new(Arc::new(WorkloadCounters::new()), cx));
+            model.update(cx, |model, cx| {
+                model.append_active_text("见 @", cx);
+                model.append_active_text("{linxiao}", cx);
+                assert!(model.active_has_references);
+                model.seal_active_text(cx);
+                assert!(!model.active_has_references);
+            });
+        });
+    }
+
+    #[gpui_kit::test]
+    fn expanded_thinking_stays_live_across_preview_limit(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let model = cx.new(|cx| TranscriptModel::new(Arc::new(WorkloadCounters::new()), cx));
+            model.update(cx, |model, cx| {
+                model.pending_thinking.push_str("start");
+                model.flush_frame(cx);
+                let entry_id = model.index.thinking_index.keys().next().cloned().unwrap_or_default();
+                model.toggle_thinking(&entry_id, cx);
+                model.pending_thinking.push_str(&"a".repeat(9000));
+                model.flush_frame(cx);
+                assert!(matches!(model.rows.last(), Some(TranscriptRow::ThinkingDetailChunk {
+                    show_more: true, ..
+                })));
+                model.show_more_thinking(&entry_id, cx);
+                model.pending_thinking.push_str("end");
+                model.flush_frame(cx);
+                assert!(matches!(model.rows.last(), Some(TranscriptRow::ThinkingDetailChunk {
+                    content, show_more: false, ..
+                }) if content.ends_with("end")));
+                model.finish_thinking(cx);
+                assert_eq!(model.rows.len(), model.scroller.read(cx).item_count());
+                model.toggle_thinking(&entry_id, cx);
+                assert_eq!(model.scroller.read(cx).item_count(), 1);
+            });
+        });
     }
 
     #[gpui_kit::test]
@@ -2785,9 +2683,13 @@ mod tests {
                 content: turn_body.clone(),
                 parts: vec![
                     app::MessagePart::Thinking {
+                        id: format!("thinking-{index}"),
+                        collapsed: true,
                         content: "推理步骤分析与镜头校验记录\n".repeat(300),
                     },
                     app::MessagePart::Text {
+                        id: format!("text-{index}"),
+                        collapsed: false,
                         content: turn_body.clone(),
                     },
                 ],
@@ -2817,7 +2719,7 @@ mod tests {
             assert_eq!(state.rows().len(), prepared_count);
             assert!(
                 state.resident_text_view_count() == 0,
-                "resident text views exceeded pool cap: {}",
+                "unexpected resident text views: {}",
                 state.resident_text_view_count()
             );
             assert!(state.estimated_total_height() > 10_000.0);
@@ -2848,6 +2750,10 @@ mod tests {
                 .filter(|row| matches!(row, TranscriptRow::ThinkingDetailChunk { .. }))
                 .count();
             assert!(detail_chunks > 2);
+            let last = state.rows.len() - 1;
+            assert!(state.is_assistant_turn_tail(last));
+            assert!(state.is_last_assistant_chunk(last));
+            assert_eq!(state.scroller.read(cx).item_count(), state.rows.len());
             assert_eq!(state.resident_text_view_count(), 0);
         });
         cx.update(|cx| {
