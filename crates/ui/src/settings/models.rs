@@ -2473,14 +2473,15 @@ impl ConfigureEditor {
 }
 
 fn reserved_rule_field(field: &str) -> bool {
+    let field = field.to_ascii_lowercase();
     matches!(
-        field,
-        "apiKey"
+        field.as_str(),
+        "apikey"
             | "api_key"
             | "secret"
             | "token"
             | "authorization"
-            | "apiKeyRef"
+            | "apikeyref"
             | "source"
             | "headers"
     ) || field.contains("password")
