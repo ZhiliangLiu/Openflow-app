@@ -15,8 +15,9 @@ use crate::contracts::{
     BrowserPageState, CallContext, CallPurpose, CaptureLease, ConfigSnapshot, DownloadHandle,
     HostEvent, HostServices, InspectedPackage, Localization, MediaHandle, MediaLease,
     MediaLeaseBody, NodeActionInput, NodeBinding, NodeLease, PackageDigest, PermissionGrants,
-    PluginError, PluginErrorCode, PluginGeneration, PluginHttpMethod, PluginHttpRequest,
-    PluginHttpResponse, PluginId, PluginManifest, PluginMediaType, PluginStagedResponse,
+    PluginAudioFormat, PluginError, PluginErrorCode, PluginGeneration, PluginHttpMethod,
+    PluginHttpRequest, PluginHttpResponse, PluginId, PluginManifest, PluginMediaType,
+    PluginStagedResponse,
     PluginState, PluginSummary, PluginWorld, ProviderAuth, ProviderDispatch, StagingFile, TabLease,
 };
 use crate::package::{VerifiedPackage, inspect_package};
@@ -30,9 +31,10 @@ const MAX_TABLE_ELEMENTS: usize = 10_000;
 const FAULT_LIMIT: usize = 3;
 const FAULT_WINDOW: Duration = Duration::from_secs(600);
 const MAX_MEDIA_READ_BYTES: u32 = 4 * 1024 * 1024;
+const MAX_AUDIO_CONVERSION_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_CALL_STAGING_FILES: usize = 8;
 const MAX_CALL_STAGING_BYTES: u64 = 256 * 1024 * 1024;
-const PROVIDER_DOMAIN_CODES: [&str; 11] = [
+const PROVIDER_DOMAIN_CODES: [&str; 12] = [
     "providers.unauthorized",
     "providers.rate_limited",
     "providers.server_error",
@@ -44,6 +46,7 @@ const PROVIDER_DOMAIN_CODES: [&str; 11] = [
     "providers.invalid_config",
     "providers.request_too_large",
     "providers.cancelled",
+    "providers.audio_conversion_unavailable",
 ];
 
 mod interactive_abi {
@@ -73,6 +76,15 @@ mod media_abi_v1_1 {
     });
 }
 
+mod media_abi_v1_2 {
+    wasmtime::component::bindgen!({
+        path: "wit/v1_2",
+        world: "media-provider-plugin",
+        imports: { default: async | trappable },
+        exports: { default: async },
+    });
+}
+
 mod browser_abi {
     wasmtime::component::bindgen!({
         path: "wit",
@@ -89,6 +101,7 @@ pub struct HostConfig {
     general_timeout: Duration,
     provider_bind_timeout: Duration,
     provider_generate_timeout: Duration,
+    provider_generate_long_timeout: Duration,
     provider_resume_timeout: Duration,
     provider_cancel_timeout: Duration,
     provider_price_timeout: Duration,
@@ -97,6 +110,7 @@ pub struct HostConfig {
     deactivation_timeout: Duration,
     max_queued_calls: usize,
     max_inflight_calls: usize,
+    max_long_inflight_calls: usize,
     max_live_stores: usize,
     max_memory_bytes: usize,
     media_max_memory_bytes: usize,
@@ -113,6 +127,7 @@ impl HostConfig {
             general_timeout: Duration::from_secs(10),
             provider_bind_timeout: Duration::from_secs(15),
             provider_generate_timeout: Duration::from_secs(60),
+            provider_generate_long_timeout: Duration::from_secs(20 * 60),
             provider_resume_timeout: Duration::from_secs(60),
             provider_cancel_timeout: Duration::from_secs(30),
             provider_price_timeout: Duration::from_secs(8),
@@ -121,6 +136,7 @@ impl HostConfig {
             deactivation_timeout: Duration::from_millis(500),
             max_queued_calls: 32,
             max_inflight_calls: 8,
+            max_long_inflight_calls: 2,
             max_live_stores: 16,
             max_memory_bytes: 64 * 1024 * 1024,
             media_max_memory_bytes: 512 * 1024 * 1024,
@@ -147,6 +163,11 @@ impl HostConfig {
 
     pub fn with_provider_generate_timeout(mut self, timeout: Duration) -> Self {
         self.provider_generate_timeout = timeout;
+        self
+    }
+
+    pub fn with_provider_generate_long_timeout(mut self, timeout: Duration) -> Self {
+        self.provider_generate_long_timeout = timeout;
         self
     }
 
@@ -187,6 +208,11 @@ impl HostConfig {
 
     pub fn with_max_inflight_calls(mut self, calls: usize) -> Self {
         self.max_inflight_calls = calls;
+        self
+    }
+
+    pub fn with_max_long_inflight_calls(mut self, calls: usize) -> Self {
+        self.max_long_inflight_calls = calls;
         self
     }
 
@@ -485,6 +511,7 @@ enum MediaArtifact {
 
 enum MediaSubmission {
     Pending(ProviderTaskData),
+    Deferred(Option<f32>),
     Completed(Vec<MediaArtifact>),
 }
 
@@ -498,6 +525,7 @@ enum MediaPoll {
 #[derive(Clone, Debug, PartialEq)]
 pub enum ProviderSubmission {
     Pending(ProviderTaskData),
+    Deferred(Option<f32>),
     Completed(Vec<ProviderArtifact>),
 }
 
@@ -566,10 +594,12 @@ pub struct PluginHost {
     interactive_linker: Linker<StoreData>,
     media_linker: Linker<StoreData>,
     media_linker_v1_1: Linker<StoreData>,
+    media_linker_v1_2: Linker<StoreData>,
     browser_linker: Linker<StoreData>,
     config: HostConfig,
     compile_semaphore: Arc<Semaphore>,
     inflight: Arc<Semaphore>,
+    long_inflight: Arc<Semaphore>,
     live_stores: Arc<Semaphore>,
     compiled: Mutex<HashMap<PackageDigest, Arc<Component>>>,
     state: Mutex<HostState>,
@@ -609,6 +639,12 @@ impl PluginHost {
             |data| data,
         )
         .map_err(|_| capability_unavailable())?;
+        let mut media_linker_v1_2 = Linker::<StoreData>::new(&engine);
+        media_abi_v1_2::MediaProviderPlugin::add_to_linker::<StoreData, HasSelf<StoreData>>(
+            &mut media_linker_v1_2,
+            |data| data,
+        )
+        .map_err(|_| capability_unavailable())?;
         let mut browser_linker = Linker::<StoreData>::new(&engine);
         browser_abi::BrowserPlugin::add_to_linker::<StoreData, HasSelf<StoreData>>(
             &mut browser_linker,
@@ -619,6 +655,7 @@ impl PluginHost {
         let ticker = EpochTicker::spawn(&engine, &config.runtime, config.epoch_tick);
         let compile_semaphore = Arc::new(Semaphore::new(1));
         let inflight = Arc::new(Semaphore::new(config.max_inflight_calls.max(1)));
+        let long_inflight = Arc::new(Semaphore::new(config.max_long_inflight_calls.max(1)));
         let live_stores = Arc::new(Semaphore::new(config.max_live_stores.max(1)));
 
         Ok(Self {
@@ -626,10 +663,12 @@ impl PluginHost {
             interactive_linker,
             media_linker,
             media_linker_v1_1,
+            media_linker_v1_2,
             browser_linker,
             config,
             compile_semaphore,
             inflight,
+            long_inflight,
             live_stores,
             compiled: Mutex::new(HashMap::new()),
             state: Mutex::new(HostState {
@@ -704,6 +743,7 @@ impl PluginHost {
             &self.interactive_linker,
             &self.media_linker,
             &self.media_linker_v1_1,
+            &self.media_linker_v1_2,
             &self.browser_linker,
             &self.config,
             &component,
@@ -715,6 +755,7 @@ impl PluginHost {
             interactive_linker: self.interactive_linker.clone(),
             media_linker: self.media_linker.clone(),
             media_linker_v1_1: self.media_linker_v1_1.clone(),
+            media_linker_v1_2: self.media_linker_v1_2.clone(),
             browser_linker: self.browser_linker.clone(),
             component,
             config: self.config.clone(),
@@ -730,9 +771,11 @@ impl PluginHost {
             faults: Mutex::new(Vec::new()),
             sender,
             inflight: self.inflight.clone(),
+            long_inflight: self.long_inflight.clone(),
             general_timeout: self.config.general_timeout,
             provider_bind_timeout: self.config.provider_bind_timeout,
             provider_generate_timeout: self.config.provider_generate_timeout,
+            provider_generate_long_timeout: self.config.provider_generate_long_timeout,
             provider_resume_timeout: self.config.provider_resume_timeout,
             provider_cancel_timeout: self.config.provider_cancel_timeout,
             provider_price_timeout: self.config.provider_price_timeout,
@@ -903,7 +946,9 @@ impl PluginHost {
     }
 
     fn check_media(&self, component: &Component, wit_version: &Version) -> Result<(), PluginError> {
-        let guest_export = if *wit_version == Version::new(1, 1, 0) {
+        let guest_export = if *wit_version == Version::new(1, 2, 0) {
+            "openflow:plugin/guest-media-provider@1.2.0"
+        } else if *wit_version == Version::new(1, 1, 0) {
             "openflow:plugin/guest-media-provider@1.1.0"
         } else {
             "openflow:plugin/guest-media-provider@1.0.0"
@@ -915,7 +960,13 @@ impl PluginHost {
         {
             return Err(incompatible_version());
         }
-        if *wit_version == Version::new(1, 1, 0) {
+        if *wit_version == Version::new(1, 2, 0) {
+            let pre = self
+                .media_linker_v1_2
+                .instantiate_pre(component)
+                .map_err(|_| incompatible_version())?;
+            media_abi_v1_2::MediaProviderPluginPre::new(pre).map_err(|_| incompatible_version())?;
+        } else if *wit_version == Version::new(1, 1, 0) {
             let pre = self
                 .media_linker_v1_1
                 .instantiate_pre(component)
@@ -978,9 +1029,11 @@ struct HandleShared {
     faults: Mutex<Vec<Instant>>,
     sender: mpsc::Sender<Command>,
     inflight: Arc<Semaphore>,
+    long_inflight: Arc<Semaphore>,
     general_timeout: Duration,
     provider_bind_timeout: Duration,
     provider_generate_timeout: Duration,
+    provider_generate_long_timeout: Duration,
     provider_resume_timeout: Duration,
     provider_cancel_timeout: Duration,
     provider_price_timeout: Duration,
@@ -1009,6 +1062,7 @@ struct Reactivator {
     interactive_linker: Linker<StoreData>,
     media_linker: Linker<StoreData>,
     media_linker_v1_1: Linker<StoreData>,
+    media_linker_v1_2: Linker<StoreData>,
     browser_linker: Linker<StoreData>,
     component: Arc<Component>,
     config: HostConfig,
@@ -1035,6 +1089,7 @@ impl Reactivator {
             &self.interactive_linker,
             &self.media_linker,
             &self.media_linker_v1_1,
+            &self.media_linker_v1_2,
             &self.browser_linker,
             &self.config,
             &self.component,
@@ -1108,6 +1163,7 @@ async fn activate_world(
     interactive_linker: &Linker<StoreData>,
     media_linker: &Linker<StoreData>,
     media_linker_v1_1: &Linker<StoreData>,
+    media_linker_v1_2: &Linker<StoreData>,
     browser_linker: &Linker<StoreData>,
     config: &HostConfig,
     component: &Component,
@@ -1163,7 +1219,20 @@ async fn activate_world(
             WorldInstance::Interactive(bindings)
         }
         PluginWorld::MediaProvider => {
-            let bindings = if meta.manifest.wit_version() == &Version::new(1, 1, 0) {
+            let bindings = if meta.manifest.wit_version() == &Version::new(1, 2, 0) {
+                let pre = media_linker_v1_2
+                    .instantiate_pre(component)
+                    .map_err(|_| incompatible_version())?;
+                let pre = media_abi_v1_2::MediaProviderPluginPre::new(pre)
+                    .map_err(|_| incompatible_version())?;
+                match pre.instantiate_async(&mut store).await {
+                    Ok(bindings) => MediaGuest::V1_2(bindings),
+                    Err(error) => {
+                        let exceeded = store.data().limits.exceeded();
+                        return Err(classify_call_error(&error, &call, exceeded));
+                    }
+                }
+            } else if meta.manifest.wit_version() == &Version::new(1, 1, 0) {
                 let pre = media_linker_v1_1
                     .instantiate_pre(component)
                     .map_err(|_| incompatible_version())?;
@@ -1291,6 +1360,7 @@ impl PluginHandle {
             CallPurpose::RenderSettings,
             cancel,
             ProviderCall::default(),
+            None,
             |context, reply| Command::RenderSettings { context, reply },
         )
         .await
@@ -1308,6 +1378,7 @@ impl PluginHandle {
             CallPurpose::SettingsEvent,
             cancel,
             ProviderCall::default(),
+            None,
             move |context, reply| Command::SettingsEvent {
                 context,
                 event,
@@ -1328,6 +1399,7 @@ impl PluginHandle {
             CallPurpose::NodeAction,
             cancel,
             ProviderCall::default(),
+            None,
             move |context, reply| Command::InvokeNodeAction {
                 context,
                 action_id,
@@ -1344,6 +1416,7 @@ impl PluginHandle {
             CallPurpose::HostEvent,
             cancel,
             ProviderCall::default(),
+            None,
             move |context, reply| Command::NotifyHostEvent {
                 context,
                 event,
@@ -1374,6 +1447,7 @@ impl PluginHandle {
             provider_id: provider_id.to_owned(),
             auth: None,
             dispatch: None,
+            generate_timeout: None,
         })
     }
 
@@ -1382,12 +1456,23 @@ impl PluginHandle {
         purpose: CallPurpose,
         cancel: CancellationToken,
         provider: ProviderCall,
+        timeout_override: Option<Duration>,
         build: impl FnOnce(CallContext, oneshot::Sender<Result<T, PluginError>>) -> Command,
     ) -> Result<T, PluginError> {
         if self.state() != PluginState::Active {
             return Err(stale_handle());
         }
-        let deadline = Instant::now() + self.shared.timeout_for(purpose);
+        let base = self.shared.timeout_for(purpose);
+        let timeout = timeout_override
+            .filter(|_| purpose == CallPurpose::ProviderGenerate)
+            .map(|timeout| timeout.min(self.shared.provider_generate_long_timeout))
+            .unwrap_or(base);
+        let pool = if timeout > self.shared.provider_generate_timeout {
+            self.shared.long_inflight.clone()
+        } else {
+            self.shared.inflight.clone()
+        };
+        let deadline = Instant::now() + timeout;
         let context = CallContext::new(
             self.id().clone(),
             self.digest().clone(),
@@ -1397,11 +1482,7 @@ impl PluginHandle {
             cancel.clone(),
         )
         .with_provider_context(provider.auth, provider.dispatch);
-        let permit = match tokio::time::timeout_at(
-            deadline.into(),
-            self.shared.inflight.clone().acquire_owned(),
-        )
-        .await
+        let permit = match tokio::time::timeout_at(deadline.into(), pool.acquire_owned()).await
         {
             Err(_) => return Err(timeout_error()),
             Ok(Err(_)) => return Err(stale_handle()),
@@ -1536,6 +1617,7 @@ pub struct ProviderHandle {
     provider_id: String,
     auth: Option<Arc<ProviderAuth>>,
     dispatch: Option<ProviderDispatch>,
+    generate_timeout: Option<Duration>,
 }
 
 impl ProviderHandle {
@@ -1550,6 +1632,11 @@ impl ProviderHandle {
 
     pub fn with_dispatch(mut self, dispatch: ProviderDispatch) -> Self {
         self.dispatch = Some(dispatch);
+        self
+    }
+
+    pub fn with_generate_timeout(mut self, timeout: Duration) -> Self {
+        self.generate_timeout = Some(timeout);
         self
     }
 
@@ -1578,6 +1665,7 @@ impl ProviderHandle {
                 CallPurpose::ProviderBind,
                 cancel,
                 self.provider_call(),
+                None,
                 move |context, reply| Command::ProviderBind {
                     context,
                     provider_id,
@@ -1598,6 +1686,7 @@ impl ProviderHandle {
                 CallPurpose::ProviderGenerate,
                 cancel,
                 self.provider_call(),
+                self.generate_timeout,
                 move |context, reply| Command::ProviderGenerate {
                     context,
                     request,
@@ -1617,6 +1706,7 @@ impl ProviderHandle {
                 CallPurpose::ProviderResume,
                 cancel,
                 self.provider_call(),
+                None,
                 move |context, reply| Command::ProviderResume {
                     context,
                     task,
@@ -1636,6 +1726,7 @@ impl ProviderHandle {
                 CallPurpose::ProviderCancel,
                 cancel,
                 self.provider_call(),
+                None,
                 move |context, reply| Command::ProviderCancel {
                     context,
                     task,
@@ -1655,6 +1746,7 @@ impl ProviderHandle {
                 CallPurpose::ProviderPrice,
                 cancel,
                 self.provider_call(),
+                None,
                 move |context, reply| Command::ProviderPrice {
                     context,
                     request,
@@ -1670,6 +1762,7 @@ impl ProviderHandle {
                 CallPurpose::ProviderBalance,
                 cancel,
                 self.provider_call(),
+                None,
                 |context, reply| Command::ProviderBalance { context, reply },
             )
             .await
@@ -1770,6 +1863,7 @@ enum WorldInstance {
 enum MediaGuest {
     V1_0(media_abi::MediaProviderPlugin),
     V1_1(media_abi_v1_1::MediaProviderPlugin),
+    V1_2(media_abi_v1_2::MediaProviderPlugin),
 }
 
 impl MediaGuest {
@@ -1788,6 +1882,11 @@ impl MediaGuest {
                 .call_activate(store)
                 .await
                 .map(|result| result.map_err(media_v1_1_failure)),
+            Self::V1_2(bindings) => bindings
+                .openflow_plugin_guest_lifecycle()
+                .call_activate(store)
+                .await
+                .map(|result| result.map_err(media_v1_2_failure)),
         }
     }
 
@@ -1800,6 +1899,12 @@ impl MediaGuest {
                     .await
             }
             Self::V1_1(bindings) => {
+                bindings
+                    .openflow_plugin_guest_lifecycle()
+                    .call_deactivate(store)
+                    .await
+            }
+            Self::V1_2(bindings) => {
                 bindings
                     .openflow_plugin_guest_lifecycle()
                     .call_deactivate(store)
@@ -1824,6 +1929,11 @@ impl MediaGuest {
                 .call_on_host_event(store, &media_host_event_v1_1(event))
                 .await
                 .map(|result| result.map_err(media_v1_1_failure)),
+            Self::V1_2(bindings) => bindings
+                .openflow_plugin_guest_lifecycle()
+                .call_on_host_event(store, &media_host_event_v1_2(event))
+                .await
+                .map(|result| result.map_err(media_v1_2_failure)),
         }
     }
 
@@ -1860,6 +1970,21 @@ impl MediaGuest {
                         .map(provider_catalog_v1_1)
                         .map_err(media_v1_1_failure)
                 }),
+            Self::V1_2(bindings) => bindings
+                .openflow_plugin_guest_media_provider()
+                .call_bind(
+                    store,
+                    &media_abi_v1_2::exports::openflow::plugin::guest_media_provider::Binding {
+                        provider_id: provider_id.to_owned(),
+                        settings_json: settings_json.to_owned(),
+                    },
+                )
+                .await
+                .map(|result| {
+                    result
+                        .map(provider_catalog_v1_2)
+                        .map_err(media_v1_2_failure)
+                }),
         }
     }
 
@@ -1883,6 +2008,15 @@ impl MediaGuest {
                         .map(media_submission_v1_1)
                         .map_err(media_v1_1_failure)
                 }),
+            Self::V1_2(bindings) => bindings
+                .openflow_plugin_guest_media_provider()
+                .call_generate(store, &media_generate_request_v1_2(request))
+                .await
+                .map(|result| {
+                    result
+                        .map(media_submission_v1_2)
+                        .map_err(media_v1_2_failure)
+                }),
         }
     }
 
@@ -1902,6 +2036,11 @@ impl MediaGuest {
                 .call_resume(store, &media_task_data_v1_1(task))
                 .await
                 .map(|result| result.map(media_poll_v1_1).map_err(media_v1_1_failure)),
+            Self::V1_2(bindings) => bindings
+                .openflow_plugin_guest_media_provider()
+                .call_resume(store, &media_task_data_v1_2(task))
+                .await
+                .map(|result| result.map(media_poll_v1_2).map_err(media_v1_2_failure)),
         }
     }
 
@@ -1925,6 +2064,15 @@ impl MediaGuest {
                         .map(media_cancel_outcome_v1_1)
                         .map_err(media_v1_1_failure)
                 }),
+            Self::V1_2(bindings) => bindings
+                .openflow_plugin_guest_media_provider()
+                .call_cancel(store, &media_task_data_v1_2(task))
+                .await
+                .map(|result| {
+                    result
+                        .map(media_cancel_outcome_v1_2)
+                        .map_err(media_v1_2_failure)
+                }),
         }
     }
 
@@ -1944,6 +2092,11 @@ impl MediaGuest {
                 .call_price(store, &media_price_request_v1_1(request))
                 .await
                 .map(|result| result.map_err(media_v1_1_failure)),
+            Self::V1_2(bindings) => bindings
+                .openflow_plugin_guest_media_provider()
+                .call_price(store, &media_price_request_v1_2(request))
+                .await
+                .map(|result| result.map_err(media_v1_2_failure)),
         }
     }
 
@@ -1962,6 +2115,11 @@ impl MediaGuest {
                 .call_balance(store)
                 .await
                 .map(|result| result.map_err(media_v1_1_failure)),
+            Self::V1_2(bindings) => bindings
+                .openflow_plugin_guest_media_provider()
+                .call_balance(store)
+                .await
+                .map(|result| result.map_err(media_v1_2_failure)),
         }
     }
 }
@@ -3086,6 +3244,34 @@ impl StoreData {
         Ok(Ok(staging))
     }
 
+    async fn host_convert_audio(
+        &mut self,
+        bytes: Vec<u8>,
+        format: PluginAudioFormat,
+        sample_rate: Option<u32>,
+        bitrate_kbps: Option<u16>,
+    ) -> wasmtime::Result<Result<Vec<u8>, PluginError>> {
+        let call = self.require_call()?;
+        if !matches!(
+            call.purpose(),
+            CallPurpose::ProviderGenerate | CallPurpose::ProviderResume
+        ) {
+            return Ok(Err(permission_denied()));
+        }
+        if bytes.is_empty() || bytes.len() as u64 > MAX_AUDIO_CONVERSION_BYTES {
+            return Ok(Err(resource_limit()));
+        }
+        if sample_rate.is_some_and(|rate| !(8_000..=48_000).contains(&rate))
+            || bitrate_kbps.is_some_and(|rate| !matches!(rate, 64 | 96 | 128 | 192))
+        {
+            return Ok(Err(permission_denied()));
+        }
+        let services = self.meta.services.clone();
+        Ok(services
+            .convert_audio(&call, bytes, format, sample_rate, bitrate_kbps)
+            .await)
+    }
+
     fn leased_media_for_call(&self, token: &str) -> Result<MediaLease, PluginError> {
         let call = self.call.as_ref().ok_or_else(permission_denied)?;
         if !matches!(
@@ -3394,6 +3580,15 @@ impl HostFailure for media_abi_v1_1::openflow::plugin::types::Failure {
     }
 }
 
+impl HostFailure for media_abi_v1_2::openflow::plugin::types::Failure {
+    fn from_plugin(meta: &PluginMeta, error: PluginError) -> Self {
+        Self {
+            code: error.code().as_str().to_owned(),
+            detail_key: permitted_detail(meta, &error),
+        }
+    }
+}
+
 impl HostFailure for browser_abi::openflow::plugin::types::Failure {
     fn from_plugin(meta: &PluginMeta, error: PluginError) -> Self {
         Self {
@@ -3471,6 +3666,7 @@ macro_rules! impl_host_core {
 impl_host_core!(interactive_abi);
 impl_host_core!(media_abi);
 impl_host_core!(media_abi_v1_1);
+impl_host_core!(media_abi_v1_2);
 impl_host_core!(browser_abi);
 
 macro_rules! impl_host_http {
@@ -3587,8 +3783,42 @@ fn media_http_request_v1_1(
     Ok(request.with_bound_auth(value.use_bound_auth))
 }
 
-macro_rules! impl_host_http_v1_1 {
-    ($abi:ident) => {
+fn media_http_request_v1_2(
+    data: &StoreData,
+    value: media_abi_v1_2::openflow::plugin::host_http::Request,
+) -> Result<PluginHttpRequest, PluginError> {
+    let method = match value.method {
+        media_abi_v1_2::openflow::plugin::host_http::Method::Get => PluginHttpMethod::Get,
+        media_abi_v1_2::openflow::plugin::host_http::Method::Post => PluginHttpMethod::Post,
+        media_abi_v1_2::openflow::plugin::host_http::Method::Put => PluginHttpMethod::Put,
+        media_abi_v1_2::openflow::plugin::host_http::Method::Patch => PluginHttpMethod::Patch,
+        media_abi_v1_2::openflow::plugin::host_http::Method::Delete => PluginHttpMethod::Delete,
+    };
+    let mut request = PluginHttpRequest::new(method, value.url);
+    for header in value.headers {
+        request = request.with_header(&header.name, &header.value)?;
+    }
+    match value.body {
+        media_abi_v1_2::openflow::plugin::host_http::Body::Empty => {}
+        media_abi_v1_2::openflow::plugin::host_http::Body::Bytes(bytes) => {
+            request = request.with_body(bytes);
+        }
+        media_abi_v1_2::openflow::plugin::host_http::Body::Multipart(_) => {
+            return Err(capability_unavailable());
+        }
+        media_abi_v1_2::openflow::plugin::host_http::Body::Media(media) => {
+            let lease = data
+                .leased_media_for_call(&media.token)
+                .map_err(|_| permission_denied())?;
+            request = request
+                .with_media_body(MediaLeaseBody::new(lease.mime_type(), lease.bytes_shared()));
+        }
+    }
+    Ok(request.with_bound_auth(value.use_bound_auth))
+}
+
+macro_rules! impl_host_http_media {
+    ($abi:ident, $request_fn:ident) => {
         impl $abi::openflow::plugin::host_http::Host for StoreData {
             async fn send(
                 &mut self,
@@ -3599,7 +3829,7 @@ macro_rules! impl_host_http_v1_1 {
                     $abi::openflow::plugin::types::Failure,
                 >,
             > {
-                let request = match media_http_request_v1_1(self, value) {
+                let request = match $request_fn(self, value) {
                     Ok(request) => request,
                     Err(error) => {
                         return Ok(Err(
@@ -3642,7 +3872,7 @@ macro_rules! impl_host_http_v1_1 {
                     $abi::openflow::plugin::types::Failure,
                 >,
             > {
-                let request = match media_http_request_v1_1(self, value) {
+                let request = match $request_fn(self, value) {
                     Ok(request) => request,
                     Err(error) => {
                         return Ok(Err(
@@ -3682,10 +3912,11 @@ macro_rules! impl_host_http_v1_1 {
     };
 }
 
-impl_host_http_v1_1!(media_abi_v1_1);
+impl_host_http_media!(media_abi_v1_1, media_http_request_v1_1);
+impl_host_http_media!(media_abi_v1_2, media_http_request_v1_2);
 
 macro_rules! impl_host_media {
-    ($abi:ident) => {
+    ($abi:ident, $to_wit:ident, $from_wit:ident) => {
         impl $abi::openflow::plugin::host_media::Host for StoreData {
             async fn info(
                 &mut self,
@@ -3708,7 +3939,7 @@ macro_rules! impl_host_media {
                     }
                 };
                 Ok(Ok($abi::openflow::plugin::types::MediaInfo {
-                    media_type: media_v1_1_media_type(lease.binding().media_type()),
+                    media_type: $to_wit(lease.binding().media_type()),
                     mime_type: lease.mime_type().to_owned(),
                     size_bytes: lease.bytes().len() as u64,
                 }))
@@ -3767,7 +3998,7 @@ macro_rules! impl_host_media {
                 >,
             > {
                 match self
-                    .host_stage_media(media_v1_1_media_type_from_wit(media_type), mime_type, bytes)
+                    .host_stage_media($from_wit(media_type), mime_type, bytes)
                     .await
                 {
                     Ok(Ok(staging)) => Ok(Ok($abi::openflow::plugin::types::StagingHandle {
@@ -3786,7 +4017,146 @@ macro_rules! impl_host_media {
     };
 }
 
-impl_host_media!(media_abi_v1_1);
+impl_host_media!(
+    media_abi_v1_1,
+    media_v1_1_media_type,
+    media_v1_1_media_type_from_wit
+);
+
+macro_rules! impl_host_media_v1_2 {
+    ($abi:ident, $to_wit:ident, $from_wit:ident) => {
+        impl $abi::openflow::plugin::host_media::Host for StoreData {
+            async fn info(
+                &mut self,
+                media: $abi::openflow::plugin::types::MediaHandle,
+            ) -> wasmtime::Result<
+                Result<
+                    $abi::openflow::plugin::types::MediaInfo,
+                    $abi::openflow::plugin::types::Failure,
+                >,
+            > {
+                let lease = match self.leased_media_for_call(&media.token) {
+                    Ok(lease) => lease,
+                    Err(error) => {
+                        return Ok(Err(
+                            <$abi::openflow::plugin::types::Failure as HostFailure>::from_plugin(
+                                self.meta.as_ref(),
+                                error,
+                            ),
+                        ));
+                    }
+                };
+                Ok(Ok($abi::openflow::plugin::types::MediaInfo {
+                    media_type: $to_wit(lease.binding().media_type()),
+                    mime_type: lease.mime_type().to_owned(),
+                    size_bytes: lease.bytes().len() as u64,
+                }))
+            }
+
+            async fn read(
+                &mut self,
+                media: $abi::openflow::plugin::types::MediaHandle,
+                offset: u64,
+                length: u32,
+            ) -> wasmtime::Result<Result<Vec<u8>, $abi::openflow::plugin::types::Failure>> {
+                let lease = match self.leased_media_for_call(&media.token) {
+                    Ok(lease) => lease,
+                    Err(error) => {
+                        return Ok(Err(
+                            <$abi::openflow::plugin::types::Failure as HostFailure>::from_plugin(
+                                self.meta.as_ref(),
+                                error,
+                            ),
+                        ));
+                    }
+                };
+                let bytes = lease.bytes();
+                let length = length.min(MAX_MEDIA_READ_BYTES);
+                let end = match offset.checked_add(u64::from(length)) {
+                    Some(end) if end <= bytes.len() as u64 => end,
+                    Some(_) | None => {
+                        return Ok(Err(
+                            <$abi::openflow::plugin::types::Failure as HostFailure>::from_plugin(
+                                self.meta.as_ref(),
+                                permission_denied(),
+                            ),
+                        ));
+                    }
+                };
+                let (Ok(start), Ok(end)) = (usize::try_from(offset), usize::try_from(end)) else {
+                    return Ok(Err(
+                        <$abi::openflow::plugin::types::Failure as HostFailure>::from_plugin(
+                            self.meta.as_ref(),
+                            permission_denied(),
+                        ),
+                    ));
+                };
+                Ok(Ok(bytes[start..end].to_vec()))
+            }
+
+            async fn stage(
+                &mut self,
+                media_type: $abi::openflow::plugin::types::MediaType,
+                mime_type: String,
+                bytes: Vec<u8>,
+            ) -> wasmtime::Result<
+                Result<
+                    $abi::openflow::plugin::types::StagingHandle,
+                    $abi::openflow::plugin::types::Failure,
+                >,
+            > {
+                match self
+                    .host_stage_media($from_wit(media_type), mime_type, bytes)
+                    .await
+                {
+                    Ok(Ok(staging)) => Ok(Ok($abi::openflow::plugin::types::StagingHandle {
+                        token: staging.token().to_owned(),
+                    })),
+                    Ok(Err(error)) => Ok(Err(
+                        <$abi::openflow::plugin::types::Failure as HostFailure>::from_plugin(
+                            self.meta.as_ref(),
+                            error,
+                        ),
+                    )),
+                    Err(error) => Err(error),
+                }
+            }
+
+            async fn convert_audio(
+                &mut self,
+                bytes: Vec<u8>,
+                options: $abi::openflow::plugin::host_media::AudioConversion,
+            ) -> wasmtime::Result<
+                Result<Vec<u8>, $abi::openflow::plugin::types::Failure>,
+            > {
+                let format = match options.format {
+                    $abi::openflow::plugin::host_media::AudioFormat::Mp3 => {
+                        PluginAudioFormat::Mp3
+                    }
+                };
+                match self
+                    .host_convert_audio(bytes, format, options.sample_rate, options.bitrate_kbps)
+                    .await
+                {
+                    Ok(Ok(bytes)) => Ok(Ok(bytes)),
+                    Ok(Err(error)) => Ok(Err(
+                        <$abi::openflow::plugin::types::Failure as HostFailure>::from_plugin(
+                            self.meta.as_ref(),
+                            error,
+                        ),
+                    )),
+                    Err(error) => Err(error),
+                }
+            }
+        }
+    };
+}
+
+impl_host_media_v1_2!(
+    media_abi_v1_2,
+    media_v1_2_media_type,
+    media_v1_2_media_type_from_wit
+);
 
 impl browser_abi::openflow::plugin::host_node::Host for StoreData {
     async fn read_input(
@@ -4266,6 +4636,13 @@ fn media_v1_1_failure(failure: media_abi_v1_1::openflow::plugin::types::Failure)
     }
 }
 
+fn media_v1_2_failure(failure: media_abi_v1_2::openflow::plugin::types::Failure) -> GuestFailure {
+    GuestFailure {
+        code: failure.code,
+        detail_key: failure.detail_key,
+    }
+}
+
 fn provider_domain_code(code: &str) -> Option<String> {
     PROVIDER_DOMAIN_CODES
         .contains(&code)
@@ -4274,7 +4651,7 @@ fn provider_domain_code(code: &str) -> Option<String> {
 
 fn guest_failure(meta: &PluginMeta, failure: GuestFailure) -> PluginError {
     if meta.manifest.world() == PluginWorld::MediaProvider
-        && meta.manifest.wit_version() == &Version::new(1, 1, 0)
+        && meta.manifest.wit_version() >= &Version::new(1, 1, 0)
         && let Some(domain) = provider_domain_code(&failure.code)
     {
         let mut error = PluginError::new(PluginErrorCode::Trap).with_domain_code(domain);
@@ -4388,6 +4765,26 @@ fn media_v1_1_media_type_from_wit(
     }
 }
 
+fn media_v1_2_media_type(
+    media_type: PluginMediaType,
+) -> media_abi_v1_2::openflow::plugin::types::MediaType {
+    match media_type {
+        PluginMediaType::Image => media_abi_v1_2::openflow::plugin::types::MediaType::Image,
+        PluginMediaType::Video => media_abi_v1_2::openflow::plugin::types::MediaType::Video,
+        PluginMediaType::Audio => media_abi_v1_2::openflow::plugin::types::MediaType::Audio,
+    }
+}
+
+fn media_v1_2_media_type_from_wit(
+    media_type: media_abi_v1_2::openflow::plugin::types::MediaType,
+) -> PluginMediaType {
+    match media_type {
+        media_abi_v1_2::openflow::plugin::types::MediaType::Image => PluginMediaType::Image,
+        media_abi_v1_2::openflow::plugin::types::MediaType::Video => PluginMediaType::Video,
+        media_abi_v1_2::openflow::plugin::types::MediaType::Audio => PluginMediaType::Audio,
+    }
+}
+
 fn interactive_host_event(event: HostEvent) -> interactive_abi::openflow::plugin::types::HostEvent {
     match event {
         HostEvent::NodeCancelled(lease) => {
@@ -4469,6 +4866,35 @@ fn media_host_event_v1_1(event: &HostEvent) -> media_abi_v1_1::openflow::plugin:
         }
         HostEvent::BrowserClosed => {
             media_abi_v1_1::openflow::plugin::types::HostEvent::BrowserClosed
+        }
+    }
+}
+
+fn media_host_event_v1_2(event: &HostEvent) -> media_abi_v1_2::openflow::plugin::types::HostEvent {
+    match event {
+        HostEvent::NodeCancelled(lease) => {
+            media_abi_v1_2::openflow::plugin::types::HostEvent::NodeCancelled(
+                media_abi_v1_2::openflow::plugin::types::NodeLease {
+                    token: lease.token().to_owned(),
+                },
+            )
+        }
+        HostEvent::DownloadCompleted(download) => {
+            media_abi_v1_2::openflow::plugin::types::HostEvent::DownloadCompleted(
+                media_abi_v1_2::openflow::plugin::types::DownloadReady {
+                    capture: media_abi_v1_2::openflow::plugin::types::CaptureLease {
+                        token: download.capture().token().to_owned(),
+                    },
+                    download: media_abi_v1_2::openflow::plugin::types::DownloadHandle {
+                        token: download.download().token().to_owned(),
+                    },
+                    media_type: media_v1_2_media_type(download.media_type()),
+                    size_bytes: download.size_bytes(),
+                },
+            )
+        }
+        HostEvent::BrowserClosed => {
+            media_abi_v1_2::openflow::plugin::types::HostEvent::BrowserClosed
         }
     }
 }
@@ -4565,6 +4991,30 @@ fn provider_catalog_v1_1(
     )
 }
 
+fn provider_catalog_v1_2(
+    catalog: media_abi_v1_2::exports::openflow::plugin::guest_media_provider::Catalog,
+) -> ProviderCatalog {
+    let mappings = catalog
+        .legacy_mappings
+        .into_iter()
+        .map(|mapping| {
+            let mut mapped = LegacyMapping::new(mapping.format_id, mapping.media_type_key);
+            if let Some(key) = mapping.remote_id_key {
+                mapped = mapped.with_remote_id_key(key);
+            }
+            if let Some(key) = mapping.model_key {
+                mapped = mapped.with_model_key(key);
+            }
+            mapped
+        })
+        .collect();
+    ProviderCatalog::new(
+        catalog.descriptor_json,
+        catalog.model_schemas_json,
+        mappings,
+    )
+}
+
 fn media_generate_request(
     request: &ProviderGenerateRequest,
 ) -> media_abi::exports::openflow::plugin::guest_media_provider::GenerateRequest {
@@ -4617,6 +5067,33 @@ fn media_generate_request_v1_1(
     }
 }
 
+fn media_generate_request_v1_2(
+    request: &ProviderGenerateRequest,
+) -> media_abi_v1_2::exports::openflow::plugin::guest_media_provider::GenerateRequest {
+    media_abi_v1_2::exports::openflow::plugin::guest_media_provider::GenerateRequest {
+        model_id: request.model_id.clone(),
+        media_type: media_v1_2_media_type(request.media_type),
+        prompt: request.prompt.clone(),
+        negative_prompt: request.negative_prompt.clone(),
+        mode: request.mode.clone(),
+        parameters_json: request.parameters_json.clone(),
+        references: request
+            .references
+            .iter()
+            .map(
+                |reference| media_abi_v1_2::openflow::plugin::types::Reference {
+                    role: reference.role.clone(),
+                    media: media_abi_v1_2::openflow::plugin::types::MediaHandle {
+                        token: reference.media.token().to_owned(),
+                    },
+                    media_type: media_v1_2_media_type(reference.media_type),
+                },
+            )
+            .collect(),
+        reference_order: request.reference_order.clone(),
+    }
+}
+
 fn media_task_data(
     task: &ProviderTaskData,
 ) -> media_abi::exports::openflow::plugin::guest_media_provider::TaskData {
@@ -4630,6 +5107,15 @@ fn media_task_data_v1_1(
     task: &ProviderTaskData,
 ) -> media_abi_v1_1::exports::openflow::plugin::guest_media_provider::TaskData {
     media_abi_v1_1::exports::openflow::plugin::guest_media_provider::TaskData {
+        remote_id: task.remote_id.clone(),
+        extra_json: task.extra_json.clone(),
+    }
+}
+
+fn media_task_data_v1_2(
+    task: &ProviderTaskData,
+) -> media_abi_v1_2::exports::openflow::plugin::guest_media_provider::TaskData {
+    media_abi_v1_2::exports::openflow::plugin::guest_media_provider::TaskData {
         remote_id: task.remote_id.clone(),
         extra_json: task.extra_json.clone(),
     }
@@ -4652,6 +5138,17 @@ fn media_price_request_v1_1(
     media_abi_v1_1::exports::openflow::plugin::guest_media_provider::PriceRequest {
         model_id: request.model_id.clone(),
         media_type: request.media_type.map(media_v1_1_media_type),
+        parameters_json: request.parameters_json.clone(),
+        reference_metadata_json: request.reference_metadata_json.clone(),
+    }
+}
+
+fn media_price_request_v1_2(
+    request: &ProviderPriceRequest,
+) -> media_abi_v1_2::exports::openflow::plugin::guest_media_provider::PriceRequest {
+    media_abi_v1_2::exports::openflow::plugin::guest_media_provider::PriceRequest {
+        model_id: request.model_id.clone(),
+        media_type: request.media_type.map(media_v1_2_media_type),
         parameters_json: request.parameters_json.clone(),
         reference_metadata_json: request.reference_metadata_json.clone(),
     }
@@ -4680,6 +5177,22 @@ fn media_submission_v1_1(
         media_abi_v1_1::exports::openflow::plugin::guest_media_provider::Submission::Completed(
             artifacts,
         ) => MediaSubmission::Completed(artifacts.into_iter().map(media_artifact_v1_1).collect()),
+    }
+}
+
+fn media_submission_v1_2(
+    submission: media_abi_v1_2::exports::openflow::plugin::guest_media_provider::Submission,
+) -> MediaSubmission {
+    match submission {
+        media_abi_v1_2::exports::openflow::plugin::guest_media_provider::Submission::Pending(
+            task,
+        ) => MediaSubmission::Pending(ProviderTaskData::new(task.remote_id, task.extra_json)),
+        media_abi_v1_2::exports::openflow::plugin::guest_media_provider::Submission::Deferred(
+            after,
+        ) => MediaSubmission::Deferred(after),
+        media_abi_v1_2::exports::openflow::plugin::guest_media_provider::Submission::Completed(
+            artifacts,
+        ) => MediaSubmission::Completed(artifacts.into_iter().map(media_artifact_v1_2).collect()),
     }
 }
 
@@ -4726,6 +5239,30 @@ fn media_artifact_v1_1(
     }
 }
 
+fn media_artifact_v1_2(
+    artifact: media_abi_v1_2::exports::openflow::plugin::guest_media_provider::Artifact,
+) -> MediaArtifact {
+    match artifact {
+        media_abi_v1_2::exports::openflow::plugin::guest_media_provider::Artifact::Remote(
+            remote,
+        ) => MediaArtifact::Remote {
+            url: remote.url,
+            expires_at_unix_ms: remote.expires_at_unix_ms,
+        },
+        media_abi_v1_2::exports::openflow::plugin::guest_media_provider::Artifact::Inline(
+            inline,
+        ) => MediaArtifact::Inline {
+            media_type: media_v1_2_media_type_from_wit(inline.media_type),
+            bytes: inline.bytes,
+        },
+        media_abi_v1_2::exports::openflow::plugin::guest_media_provider::Artifact::Staged(
+            staged,
+        ) => MediaArtifact::Staged {
+            token: staged.staging.token,
+        },
+    }
+}
+
 fn media_poll(poll: media_abi::exports::openflow::plugin::guest_media_provider::Poll) -> MediaPoll {
     match poll {
         media_abi::exports::openflow::plugin::guest_media_provider::Poll::Waiting(progress) => {
@@ -4757,6 +5294,25 @@ fn media_poll_v1_1(
             MediaPoll::Failed
         }
         media_abi_v1_1::exports::openflow::plugin::guest_media_provider::Poll::Cancelled => {
+            MediaPoll::Cancelled
+        }
+    }
+}
+
+fn media_poll_v1_2(
+    poll: media_abi_v1_2::exports::openflow::plugin::guest_media_provider::Poll,
+) -> MediaPoll {
+    match poll {
+        media_abi_v1_2::exports::openflow::plugin::guest_media_provider::Poll::Waiting(
+            progress,
+        ) => MediaPoll::Waiting(progress),
+        media_abi_v1_2::exports::openflow::plugin::guest_media_provider::Poll::Completed(
+            artifacts,
+        ) => MediaPoll::Completed(artifacts.into_iter().map(media_artifact_v1_2).collect()),
+        media_abi_v1_2::exports::openflow::plugin::guest_media_provider::Poll::Failed => {
+            MediaPoll::Failed
+        }
+        media_abi_v1_2::exports::openflow::plugin::guest_media_provider::Poll::Cancelled => {
             MediaPoll::Cancelled
         }
     }
@@ -4800,6 +5356,25 @@ fn media_cancel_outcome_v1_1(
     }
 }
 
+fn media_cancel_outcome_v1_2(
+    outcome: media_abi_v1_2::exports::openflow::plugin::guest_media_provider::CancelOutcome,
+) -> ProviderCancelOutcome {
+    match outcome {
+        media_abi_v1_2::exports::openflow::plugin::guest_media_provider::CancelOutcome::Cancelled => {
+            ProviderCancelOutcome::Cancelled
+        }
+        media_abi_v1_2::exports::openflow::plugin::guest_media_provider::CancelOutcome::AlreadyFinished => {
+            ProviderCancelOutcome::AlreadyFinished
+        }
+        media_abi_v1_2::exports::openflow::plugin::guest_media_provider::CancelOutcome::Unsupported => {
+            ProviderCancelOutcome::Unsupported
+        }
+        media_abi_v1_2::exports::openflow::plugin::guest_media_provider::CancelOutcome::Unconfirmed => {
+            ProviderCancelOutcome::Unconfirmed
+        }
+    }
+}
+
 fn resolve_media_artifact(
     artifact: MediaArtifact,
     staging: &HashMap<String, StagingFile>,
@@ -4830,6 +5405,7 @@ fn resolve_media_submission(
 ) -> Result<ProviderSubmission, PluginError> {
     match submission {
         MediaSubmission::Pending(task) => Ok(ProviderSubmission::Pending(task)),
+        MediaSubmission::Deferred(after) => Ok(ProviderSubmission::Deferred(after)),
         MediaSubmission::Completed(artifacts) => Ok(ProviderSubmission::Completed(
             artifacts
                 .into_iter()

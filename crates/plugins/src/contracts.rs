@@ -160,6 +160,11 @@ impl PluginMediaType {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PluginAudioFormat {
+    Mp3,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PluginState {
     Pending,
     Active,
@@ -392,6 +397,7 @@ pub struct PermissionSet {
     browser_signin_origins: BTreeSet<String>,
     browser_attach: bool,
     browser_capture: bool,
+    loopback: bool,
 }
 
 impl PermissionSet {
@@ -449,8 +455,17 @@ impl PermissionSet {
         self
     }
 
+    pub fn with_loopback(mut self, enabled: bool) -> Self {
+        self.loopback = enabled;
+        self
+    }
+
     pub fn network_origins(&self) -> &BTreeSet<String> {
         &self.network_origins
+    }
+
+    pub fn loopback(&self) -> bool {
+        self.loopback
     }
 
     pub fn node_read(&self) -> bool {
@@ -525,6 +540,9 @@ impl PermissionSet {
         if self.browser_capture {
             lines.push(PermissionLine::BrowserCapture);
         }
+        if self.loopback {
+            lines.push(PermissionLine::Loopback);
+        }
         lines
     }
 
@@ -538,6 +556,7 @@ impl PermissionSet {
             && self.browser_signin_origins.is_empty()
             && !self.browser_attach
             && !self.browser_capture
+            && !self.loopback
     }
 }
 
@@ -552,6 +571,7 @@ pub struct PermissionGrants {
     browser_signin_origins: BTreeSet<String>,
     browser_attach: bool,
     browser_capture: bool,
+    loopback: bool,
 }
 
 impl PermissionGrants {
@@ -566,6 +586,7 @@ impl PermissionGrants {
             browser_signin_origins: declared.browser_signin_origins.clone(),
             browser_attach: declared.browser_attach,
             browser_capture: declared.browser_capture,
+            loopback: declared.loopback,
         }
     }
 
@@ -596,6 +617,7 @@ impl PermissionGrants {
                 .collect(),
             browser_attach: self.browser_attach && declared.browser_attach,
             browser_capture: self.browser_capture && declared.browser_capture,
+            loopback: self.loopback && declared.loopback,
         }
     }
 
@@ -653,8 +675,17 @@ impl PermissionGrants {
         self
     }
 
+    pub fn with_loopback(mut self, enabled: bool) -> Self {
+        self.loopback = enabled;
+        self
+    }
+
     pub fn permits_origin(&self, canonical_origin: &str) -> bool {
         self.network_origins.contains(canonical_origin)
+    }
+
+    pub fn permits_loopback(&self) -> bool {
+        self.loopback
     }
 
     pub fn network_origins(&self) -> &BTreeSet<String> {
@@ -741,6 +772,9 @@ impl PermissionGrants {
         if self.browser_capture {
             lines.push(PermissionLine::BrowserCapture);
         }
+        if self.loopback {
+            lines.push(PermissionLine::Loopback);
+        }
         lines
     }
 
@@ -754,6 +788,7 @@ impl PermissionGrants {
             && self.browser_signin_origins.is_empty()
             && !self.browser_attach
             && !self.browser_capture
+            && !self.loopback
     }
 
     pub fn canonical_permissions(&self) -> Vec<String> {
@@ -775,6 +810,7 @@ impl PermissionGrants {
                 }
                 PermissionLine::BrowserAttach => "browser_attach".to_owned(),
                 PermissionLine::BrowserCapture => "browser_capture".to_owned(),
+                PermissionLine::Loopback => "loopback".to_owned(),
             })
             .collect()
     }
@@ -791,6 +827,7 @@ pub enum PermissionLine {
     BrowserSigninOrigin(String),
     BrowserAttach,
     BrowserCapture,
+    Loopback,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -1265,6 +1302,7 @@ pub struct ProviderAuth {
     origin: String,
     path_prefixes: Vec<String>,
     header: String,
+    scheme: Option<String>,
     secret: Secret<String>,
 }
 
@@ -1274,6 +1312,7 @@ impl Clone for ProviderAuth {
             origin: self.origin.clone(),
             path_prefixes: self.path_prefixes.clone(),
             header: self.header.clone(),
+            scheme: self.scheme.clone(),
             secret: Secret::new(self.secret.expose().clone()),
         }
     }
@@ -1290,8 +1329,14 @@ impl ProviderAuth {
             origin: origin.into(),
             path_prefixes,
             header: header.into(),
+            scheme: None,
             secret,
         }
+    }
+
+    pub fn with_scheme(mut self, scheme: impl Into<String>) -> Self {
+        self.scheme = Some(scheme.into());
+        self
     }
 
     pub fn origin(&self) -> &str {
@@ -1304,6 +1349,10 @@ impl ProviderAuth {
 
     pub fn header(&self) -> &str {
         &self.header
+    }
+
+    pub fn scheme(&self) -> Option<&str> {
+        self.scheme.as_deref()
     }
 
     pub fn secret(&self) -> &Secret<String> {
@@ -2025,6 +2074,17 @@ pub trait HostServices: Send + Sync {
         _mime_type: String,
         _bytes: Vec<u8>,
     ) -> HostFuture<'_, StagingFile> {
+        Box::pin(async { Err(PluginError::new(PluginErrorCode::CapabilityUnavailable)) })
+    }
+
+    fn convert_audio(
+        &self,
+        _call: &CallContext,
+        _bytes: Vec<u8>,
+        _format: PluginAudioFormat,
+        _sample_rate: Option<u32>,
+        _bitrate_kbps: Option<u16>,
+    ) -> HostFuture<'_, Vec<u8>> {
         Box::pin(async { Err(PluginError::new(PluginErrorCode::CapabilityUnavailable)) })
     }
 

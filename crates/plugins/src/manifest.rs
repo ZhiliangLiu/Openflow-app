@@ -43,6 +43,11 @@ pub fn parse_manifest(toml: &str) -> Result<PluginManifest, PluginError> {
         return Err(incompatible_version());
     }
     let permissions = document.permissions.build()?;
+    if permissions.loopback()
+        && (world != PluginWorld::MediaProvider || wit_version < Version::new(1, 2, 0))
+    {
+        return Err(incompatible_version());
+    }
     let contributions = document.contributions.build(world)?;
     let config_fields = build_config_fields(document.config.fields)?;
     Ok(PluginManifest::builder(
@@ -63,7 +68,9 @@ pub fn supports_wit_version(world: PluginWorld, version: &Version) -> bool {
     match world {
         PluginWorld::Interactive | PluginWorld::Browser => *version == Version::new(1, 0, 0),
         PluginWorld::MediaProvider => {
-            *version == Version::new(1, 0, 0) || *version == Version::new(1, 1, 0)
+            *version == Version::new(1, 0, 0)
+                || *version == Version::new(1, 1, 0)
+                || *version == Version::new(1, 2, 0)
         }
     }
 }
@@ -465,6 +472,8 @@ struct PermissionsDocument {
     browser_attach: bool,
     #[serde(default)]
     browser_capture: bool,
+    #[serde(default)]
+    loopback: bool,
 }
 
 impl PermissionsDocument {
@@ -478,7 +487,8 @@ impl PermissionsDocument {
             .with_browser_external_origins(build_origin_set(self.browser_external_origins)?)
             .with_browser_signin_origins(build_origin_set(self.browser_signin_origins)?)
             .with_browser_attach(self.browser_attach)
-            .with_browser_capture(self.browser_capture))
+            .with_browser_capture(self.browser_capture)
+            .with_loopback(self.loopback))
     }
 }
 
