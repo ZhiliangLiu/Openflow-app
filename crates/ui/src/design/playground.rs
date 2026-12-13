@@ -282,7 +282,7 @@ pub const CATALOG: &[StoryEntry] = &[
         name: "SegmentedControl",
         category: StoryCategory::Inputs,
         origin: ComponentOrigin::Custom,
-        module_path: "design::segmented::SegmentedControl",
+        module_path: "design::segmented::{SegmentedControl, SegmentedItem}",
         summary: "Mutually exclusive segmented selector with spring indicator motion.",
         icon: Concept::AutoArrange,
     },
@@ -390,7 +390,7 @@ pub const CATALOG: &[StoryEntry] = &[
         name: "SimpleTable",
         category: StoryCategory::Collections,
         origin: ComponentOrigin::Custom,
-        module_path: "design::table::SimpleTable",
+        module_path: "design::table::{SimpleTable, TableColumn, TableRow}",
         summary: "Structured table with fixed/flex columns, selection and empty state fallback.",
         icon: Concept::Logs,
     },
@@ -477,7 +477,7 @@ pub const CATALOG: &[StoryEntry] = &[
     },
     StoryEntry {
         id: StoryId::Dialog,
-        name: "AppDialog",
+        name: "AppDialog & DialogActions",
         category: StoryCategory::Overlays,
         origin: ComponentOrigin::Custom,
         module_path: "design::dialog::{AppDialog, DialogActions}",
@@ -696,6 +696,16 @@ struct PlaygroundProps {
     form_collapsible: bool,
     switch_checked: bool,
     segmented_value: &'static str,
+    media_copy: bool,
+    mention_compact: bool,
+    segment_full: bool,
+    table_mono: bool,
+    disclosure_border: bool,
+    hero_subtitle: bool,
+    nav_title: bool,
+    choice_preview: bool,
+    surface_clip: bool,
+    badge_roll: bool,
     segmented_icon_mode: bool,
     mention_count: usize,
     reference_broken: bool,
@@ -795,6 +805,16 @@ impl Default for PlaygroundProps {
             form_collapsible: false,
             switch_checked: true,
             segmented_value: "canvas",
+            media_copy: false,
+            mention_compact: true,
+            segment_full: false,
+            table_mono: true,
+            disclosure_border: false,
+            hero_subtitle: true,
+            nav_title: true,
+            choice_preview: true,
+            surface_clip: true,
+            badge_roll: true,
             segmented_icon_mode: false,
             mention_count: 3,
             reference_broken: false,
@@ -833,8 +853,8 @@ impl Default for PlaygroundProps {
             rolling_count: 9,
             badge_attention: false,
             task_icon_only: false,
-            alert_title: true,
-            alert_detail: true,
+            alert_title: false,
+            alert_detail: false,
             alert_dismissible: false,
             alert_dismissed: false,
             empty_variant: EmptyStateVariant::Page,
@@ -849,7 +869,7 @@ impl Default for PlaygroundProps {
             toast_action: true,
             dialog_variant: DialogVariant::Form,
             dialog_size: DialogSize::Medium,
-            dialog_primary_disabled: false,
+            dialog_primary_disabled: true,
             overlay_present: true,
             overlay_side: OverlaySideKind::Left,
             overlay_width: 300,
@@ -858,7 +878,7 @@ impl Default for PlaygroundProps {
             media_state: MediaStateKind::Loading,
             media_fit: MediaFit::Contain,
             media_backdrop: MediaBackdrop::Checker,
-            media_filmstrip: false,
+            media_filmstrip: true,
             media_viewer: false,
             hero_variant: HeroHeaderVariant::Display,
             hero_wash: true,
@@ -1519,7 +1539,11 @@ impl ComponentGalleryView {
                 let view = cx.entity().downgrade();
                 div()
                     .w_full()
-                    .max_w(px(520.))
+                    .max_w(if p.mention_compact {
+                        px(220.)
+                    } else {
+                        px(520.)
+                    })
                     .child(
                         MentionPicker::new("demo-mention-picker", &self.mention_state).on_pick(
                             move |index, _, cx| {
@@ -1683,6 +1707,7 @@ impl ComponentGalleryView {
             }
             StoryId::SegmentedControl => {
                 let mut seg = SegmentedControl::new("demo-segmented", p.segmented_value)
+                    .full_width(p.segment_full)
                     .with_size(p.size)
                     .disabled(p.disabled)
                     .on_change(cx.listener(|this, value: &&'static str, _, cx| {
@@ -1713,7 +1738,7 @@ impl ComponentGalleryView {
                         .item(SegmentedItem::text("document", "Document"))
                         .item(SegmentedItem::text("agent", "Agent"));
                 }
-                seg.into_any_element()
+                v_flex().w_full().child(seg).into_any_element()
             }
             StoryId::ChoiceAndSwatch => {
                 let swatches = [
@@ -1731,7 +1756,11 @@ impl ComponentGalleryView {
                             .gap(theme.style.space.control_gap)
                             .child(
                                 ChoiceCard::new("demo-choice-precision", "Precision")
-                                    .preview(ThemePreview::new(theme).style(StyleTheme::Precision))
+                                    .when(p.choice_preview, |card| {
+                                        card.preview(
+                                            ThemePreview::new(theme).style(StyleTheme::Precision),
+                                        )
+                                    })
                                     .selected(p.choice_style == StyleTheme::Precision)
                                     .disabled(p.disabled)
                                     .on_click(cx.listener(|this, _, _, cx| {
@@ -1743,7 +1772,11 @@ impl ComponentGalleryView {
                             )
                             .child(
                                 ChoiceCard::new("demo-choice-tactile", "Tactile")
-                                    .preview(ThemePreview::new(theme).style(StyleTheme::Tactile))
+                                    .when(p.choice_preview, |card| {
+                                        card.preview(
+                                            ThemePreview::new(theme).style(StyleTheme::Tactile),
+                                        )
+                                    })
                                     .selected(p.choice_style == StyleTheme::Tactile)
                                     .disabled(p.disabled)
                                     .on_click(cx.listener(|this, _, _, cx| {
@@ -1845,6 +1878,9 @@ impl ComponentGalleryView {
                 if p.surface_interactive {
                     Surface::new()
                         .variant(p.surface_variant)
+                        .when(p.surface_clip, |surface| {
+                            surface.padding(gpui_kit::Pixels::ZERO).overflow_hidden()
+                        })
                         .interactive("demo-surface-interactive")
                         .w(px(260.))
                         .h(px(110.))
@@ -1864,6 +1900,9 @@ impl ComponentGalleryView {
                 } else {
                     Surface::new()
                         .variant(p.surface_variant)
+                        .when(p.surface_clip, |surface| {
+                            surface.padding(gpui_kit::Pixels::ZERO).overflow_hidden()
+                        })
                         .w(px(260.))
                         .h(px(110.))
                         .child(caption(format!("{:?} surface", p.surface_variant), cx))
@@ -2205,6 +2244,12 @@ impl ComponentGalleryView {
                             .child("Openflow"),
                         )
                     });
+                let recent = NavSection::new("demo-sidebar-recent");
+                let recent = if p.nav_title {
+                    recent.title(t!("shell.sidebar.recent").into_owned())
+                } else {
+                    recent
+                };
                 let sidebar = AppSidebar::new("demo-sidebar")
                     .collapsed(collapsed)
                     .header(header)
@@ -2264,8 +2309,7 @@ impl ComponentGalleryView {
                             ),
                     )
                     .section(
-                        NavSection::new("demo-sidebar-recent")
-                            .title("Recent")
+                        recent
                             .hide_when_collapsed(true)
                             .item(
                                 NavItem::new(
@@ -2340,11 +2384,12 @@ impl ComponentGalleryView {
                     .into_any_element()
             }
             StoryId::SimpleTable => {
+                let kind = TableColumn::new("kind", "Kind").width(ColumnWidth::Fixed(px(110.)));
                 let mut table = SimpleTable::new("demo-table")
                     .with_size(p.size)
                     .flush(p.table_flush)
                     .column(TableColumn::new("name", "Name").width(ColumnWidth::Flex(1.)))
-                    .column(TableColumn::new("kind", "Kind").width(ColumnWidth::Fixed(px(110.))))
+                    .column(if p.table_mono { kind.mono() } else { kind })
                     .column(
                         TableColumn::new("status", "Status").width(ColumnWidth::Fixed(px(120.))),
                     )
@@ -2390,6 +2435,7 @@ impl ComponentGalleryView {
                 .child(
                     Disclosure::new("demo-disclosure")
                         .with_size(p.size)
+                        .bordered(p.disclosure_border)
                         .expanded(p.disclosure_expanded)
                         .disabled(p.disabled)
                         .summary("Advanced generation parameters")
@@ -2434,7 +2480,11 @@ impl ComponentGalleryView {
             StoryId::CountAndTaskButton => h_flex()
                 .items_center()
                 .gap(theme.style.space.section_gap)
-                .child(CountBadge::new(p.badge_count).attention(p.badge_attention))
+                .child(
+                    CountBadge::new(p.badge_count)
+                        .when(p.badge_roll, |badge| badge.id("demo-count-badge"))
+                        .attention(p.badge_attention),
+                )
                 .child(
                     TaskCenterButton::new("demo-task-center-btn")
                         .count(p.badge_count)
@@ -2496,15 +2546,15 @@ impl ComponentGalleryView {
                 }
                 let mut alert = InlineAlert::new(
                     "demo-inline-alert",
-                    "Provider credentials need verification before running generation tasks.",
+                    t!("projects.new.name_required").into_owned(),
                 )
                 .tone(p.status_tone)
                 .dismissible(p.alert_dismissible);
                 if p.alert_title {
-                    alert = alert.title(SharedString::from(format!("{:?} alert", p.status_tone)));
+                    alert = alert.title(t!("projects.new.title").into_owned());
                 }
                 if p.alert_detail {
-                    alert = alert.detail("Check Settings -> Text Models to refresh the token.");
+                    alert = alert.detail(t!("projects.new.folder_hint").into_owned());
                 }
                 if p.alert_dismissible {
                     alert = alert.on_close(cx.listener(|this, _, _, cx| {
@@ -2635,9 +2685,14 @@ impl ComponentGalleryView {
                 let dialog_size = p.dialog_size;
                 let primary_disabled = p.dialog_primary_disabled;
                 let entity = cx.entity().downgrade();
+                let destructive = variant == DialogVariant::Destructive;
                 action_button("demo-dialog-trigger", true, cx)
-                    .primary()
-                    .label("Open live AppDialog")
+                    .outline()
+                    .label(if destructive {
+                        t!("projects.action.remove").into_owned()
+                    } else {
+                        t!("projects.new.title").into_owned() + "…"
+                    })
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.props.click_count += 1;
                         let confirm_entity = entity.clone();
@@ -2645,22 +2700,35 @@ impl ComponentGalleryView {
                         window.open_app_dialog(cx, move |_, cx| {
                             let confirm_entity = confirm_entity.clone();
                             let cancel_entity = cancel_entity.clone();
+                            let (title, subtitle, primary, reason) = if destructive {
+                                (
+                                    t!(
+                                        "projects.remove.title",
+                                        name = t!("projects.new.name_placeholder").into_owned()
+                                    )
+                                    .into_owned(),
+                                    t!("projects.remove.body").into_owned(),
+                                    t!("projects.remove.confirm").into_owned(),
+                                    t!("projects.remove.current_reason").into_owned(),
+                                )
+                            } else {
+                                (
+                                    t!("projects.new.title").into_owned(),
+                                    t!("projects.new.folder_hint").into_owned(),
+                                    t!("projects.new.create").into_owned(),
+                                    t!("projects.new.name_required").into_owned(),
+                                )
+                            };
                             AppDialog::new("playground-live-dialog")
                                 .variant(variant)
                                 .size(dialog_size)
-                                .title(SharedString::from(format!("{variant:?} dialog")))
-                                .subtitle(
-                                    "Opened through Window::open_app_dialog and Root overlay.",
-                                )
+                                .title(title)
+                                .subtitle(subtitle)
                                 .actions(
                                     DialogActions::new()
-                                        .cancel("Cancel")
-                                        .primary(if variant == DialogVariant::Destructive {
-                                            "Delete"
-                                        } else {
-                                            "Confirm"
-                                        })
-                                        .primary_disabled(primary_disabled),
+                                        .primary(primary)
+                                        .primary_disabled(primary_disabled)
+                                        .primary_disabled_reason(Some(reason.into())),
                                 )
                                 .on_confirm(move |_, _, cx| {
                                     if let Some(view) = confirm_entity.upgrade() {
@@ -2681,10 +2749,6 @@ impl ComponentGalleryView {
                                         });
                                     }
                                 })
-                                .child(caption(
-                                    "Press Escape or click Cancel/Confirm to test focus return.",
-                                    cx,
-                                ))
                         });
                         this.props.last_event =
                             SharedString::from(format!("Opened {variant:?} ({dialog_size:?})"));
@@ -2751,7 +2815,7 @@ impl ComponentGalleryView {
             StoryId::MediaFrame => {
                 let state = p.media_state.to_state();
                 let tile_size = if p.media_filmstrip {
-                    size(px(72.), px(72.))
+                    size(px(96.), px(48.))
                 } else {
                     size(px(260.), px(148.))
                 };
@@ -2760,6 +2824,7 @@ impl ComponentGalleryView {
                     .state(state)
                     .fit(p.media_fit)
                     .filmstrip(p.media_filmstrip)
+                    .show_state_copy(p.media_copy)
                     .viewer(p.media_viewer)
                     .backdrop(p.media_backdrop)
                     .paint_size(Some(tile_size))
@@ -2788,7 +2853,9 @@ impl ComponentGalleryView {
             StoryId::HeroAndBrand => {
                 let mut hero = HeroHeader::new("demo-hero", "Welcome back to Openflow")
                     .variant(p.hero_variant)
-                    .subtitle("Compose workflows, documents and generative media natively.")
+                    .when(p.hero_subtitle, |hero| {
+                        hero.subtitle(t!("home.subtitle").into_owned())
+                    })
                     .wash(p.hero_wash);
                 if p.hero_art {
                     hero = hero.art(Some(GenerativeArt::new(p.art_seed).tone(p.art_tone)));
@@ -3122,6 +3189,13 @@ impl ComponentGalleryView {
                 }),
             ],
             StoryId::MentionPicker => vec![
+                self.bool_control_row(
+                    "compact",
+                    "prop-mention_compact",
+                    p.mention_compact,
+                    cx,
+                    |p, v| p.mention_compact = v,
+                ),
                 self.prop_row(
                     "Candidates",
                     SegmentedControl::new("prop-mention-count", p.mention_count)
@@ -3181,6 +3255,13 @@ impl ComponentGalleryView {
                 }),
             ],
             StoryId::SegmentedControl => vec![
+                self.bool_control_row(
+                    "full_width",
+                    "prop-segment_full",
+                    p.segment_full,
+                    cx,
+                    |p, v| p.segment_full = v,
+                ),
                 self.size_control_row("prop-seg-size", cx),
                 self.bool_control_row(
                     "Icon-only items",
@@ -3195,15 +3276,24 @@ impl ComponentGalleryView {
                     p.disabled = v;
                 }),
             ],
-            StoryId::ChoiceAndSwatch => vec![self.bool_control_row(
-                "Disabled",
-                "prop-choice-disabled",
-                p.disabled,
-                cx,
-                |p, v| {
-                    p.disabled = v;
-                },
-            )],
+            StoryId::ChoiceAndSwatch => vec![
+                self.bool_control_row(
+                    "preview",
+                    "prop-choice_preview",
+                    p.choice_preview,
+                    cx,
+                    |p, v| p.choice_preview = v,
+                ),
+                self.bool_control_row(
+                    "Disabled",
+                    "prop-choice-disabled",
+                    p.disabled,
+                    cx,
+                    |p, v| {
+                        p.disabled = v;
+                    },
+                ),
+            ],
             StoryId::Forms => vec![
                 self.bool_control_row("Required", "prop-fm-req", p.field_required, cx, |p, v| {
                     p.field_required = v;
@@ -3235,6 +3325,13 @@ impl ComponentGalleryView {
             ],
             StoryId::Surface => {
                 let mut rows = vec![
+                    self.bool_control_row(
+                        "overflow_hidden",
+                        "prop-surface_clip",
+                        p.surface_clip,
+                        cx,
+                        |p, v| p.surface_clip = v,
+                    ),
                     self.prop_row(
                         "SurfaceVariant",
                         SegmentedControl::new("prop-surf-var", p.surface_variant)
@@ -3399,15 +3496,20 @@ impl ComponentGalleryView {
                     },
                 ),
             ],
-            StoryId::Sidebar => vec![self.bool_control_row(
-                "Collapsed",
-                "prop-sidebar-collapsed",
-                p.sidebar_collapsed,
-                cx,
-                |p, v| {
-                    p.sidebar_collapsed = v;
-                },
-            )],
+            StoryId::Sidebar => vec![
+                self.bool_control_row("title", "prop-nav_title", p.nav_title, cx, |p, v| {
+                    p.nav_title = v
+                }),
+                self.bool_control_row(
+                    "Collapsed",
+                    "prop-sidebar-collapsed",
+                    p.sidebar_collapsed,
+                    cx,
+                    |p, v| {
+                        p.sidebar_collapsed = v;
+                    },
+                ),
+            ],
             StoryId::RowAndListRow => vec![
                 self.size_control_row("prop-row-size", cx),
                 self.prop_row(
@@ -3448,6 +3550,9 @@ impl ComponentGalleryView {
                 }),
             ],
             StoryId::SimpleTable => vec![
+                self.bool_control_row("mono", "prop-table_mono", p.table_mono, cx, |p, v| {
+                    p.table_mono = v
+                }),
                 self.size_control_row("prop-tbl-size", cx),
                 self.bool_control_row(
                     "Flush edges",
@@ -3469,6 +3574,13 @@ impl ComponentGalleryView {
                 ),
             ],
             StoryId::Disclosure => vec![
+                self.bool_control_row(
+                    "bordered",
+                    "prop-disclosure_border",
+                    p.disclosure_border,
+                    cx,
+                    |p, v| p.disclosure_border = v,
+                ),
                 self.size_control_row("prop-disc-size", cx),
                 self.bool_control_row(
                     "Expanded",
@@ -3510,6 +3622,13 @@ impl ComponentGalleryView {
                 ),
             ],
             StoryId::CountAndTaskButton => vec![
+                self.bool_control_row(
+                    "RollingNumber",
+                    "prop-badge_roll",
+                    p.badge_roll,
+                    cx,
+                    |p, v| p.badge_roll = v,
+                ),
                 self.prop_row(
                     "Count",
                     SegmentedControl::new("prop-cnt-val", p.badge_count)
@@ -3754,7 +3873,7 @@ impl ComponentGalleryView {
                         })),
                 ),
                 self.bool_control_row(
-                    "Primary disabled",
+                    "primary_disabled",
                     "prop-dlg-dis",
                     p.dialog_primary_disabled,
                     cx,
@@ -3819,6 +3938,13 @@ impl ComponentGalleryView {
                 ),
             ],
             StoryId::MediaFrame => vec![
+                self.bool_control_row(
+                    "show_state_copy",
+                    "prop-media_copy",
+                    p.media_copy,
+                    cx,
+                    |p, v| p.media_copy = v,
+                ),
                 self.prop_row(
                     "MediaState",
                     h_flex()
@@ -3895,6 +4021,13 @@ impl ComponentGalleryView {
                 ),
             )],
             StoryId::HeroAndBrand => vec![
+                self.bool_control_row(
+                    "subtitle",
+                    "prop-hero_subtitle",
+                    p.hero_subtitle,
+                    cx,
+                    |p, v| p.hero_subtitle = v,
+                ),
                 self.prop_row(
                     "HeroHeaderVariant",
                     SegmentedControl::new("prop-hero-var", p.hero_variant)

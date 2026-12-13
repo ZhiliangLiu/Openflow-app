@@ -311,6 +311,7 @@ fn input_dimensions<T: Styled>(input: T, size: Size, cx: &App) -> T {
     input
         .h(scaled(metrics.input_height, cx))
         .px(scaled(metrics.input_padding_x, cx))
+        .py_0()
 }
 
 pub fn tab_style(tab: Tab, size: Size, enabled: bool, cx: &App) -> Tab {
@@ -379,14 +380,15 @@ pub fn selection_switch(
     let surface = if checked {
         theme.colors.accent.default
     } else {
-        theme.colors.state.pressed
+        theme.colors.surface.sunken
     };
     let thumb = if checked {
         theme.colors.text.on_accent
     } else {
-        theme.colors.surface.raised
+        theme.colors.text.muted
     };
-    let inset = px(2.);
+    let stroke = theme.style.border.width;
+    let inset = stroke * 2.;
     let track_height = scaled(metrics.switch_height, cx);
     let track_width = scaled(metrics.switch_width, cx);
 
@@ -397,7 +399,13 @@ pub fn selection_switch(
         .flex_shrink_0()
         .w(track_width)
         .h(track_height)
-        .p(inset)
+        .p(inset - stroke)
+        .border(stroke)
+        .border_color(if checked {
+            surface
+        } else {
+            theme.colors.border.default
+        })
         .rounded(theme.style.radius.full)
         .bg(surface)
         .flex()
