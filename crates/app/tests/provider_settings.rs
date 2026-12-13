@@ -1,6 +1,9 @@
 mod common;
 
-use app::{ModelConfig, Protocol, ProviderConfig, SettingsPatch, TextProviderChange};
+use app::{
+    CostReminder, MediaProviderChange, ModelConfig, Protocol, ProviderConfig, SettingsPatch,
+    TextProviderChange,
+};
 use serde_json::Value;
 
 fn provider(id: &str) -> ProviderConfig {
@@ -162,5 +165,53 @@ async fn text_provider_save_retries_after_unrelated_settings_change() {
         "keyring:v1:text-provider:openai"
     );
     assert!(settings_value["customProviders"][0].get("apiKey").is_none());
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn media_provider_save_retries_after_unrelated_settings_change() {
+    let temp = tempfile::tempdir().expect("temp");
+    let (mut app, handle) = common::start_app(&temp).await;
+    let media = handle
+        .media_provider_settings()
+        .await
+        .expect("media settings");
+    let stale = media.revision().clone();
+    let settings = handle.settings().await.expect("settings");
+    handle
+        .update_settings(
+            settings.revision().clone(),
+            SettingsPatch::default().with_path(
+                vec!["settings".into(), "ui".into(), "theme".into()],
+                Value::String("dark".into()),
+            ),
+        )
+        .await
+        .expect("unrelated settings change");
+    let applied = handle
+        .apply_media_provider_settings(
+            stale,
+            MediaProviderChange::SetCostReminder {
+                provider: "test-provider".to_owned(),
+                reminder: CostReminder::new(true, 1.0),
+            },
+        )
+        .await
+        .expect("save after stale revision");
+    let value = handle.settings().await.expect("settings");
+    assert_eq!(applied.revision(), value.revision());
+    let settings_value = value
+        .value("settings")
+        .and_then(Value::as_object)
+        .expect("settings");
+    assert_eq!(settings_value["ui"]["theme"], "dark");
+    assert_eq!(
+        settings_value["mediaCostReminders"]["test-provider"]["remindersEnabled"],
+        true
+    );
+    assert_eq!(
+        settings_value["mediaCostReminders"]["test-provider"]["reminderAmount"],
+        1.0
+    );
     app.shutdown().await.expect("shutdown");
 }
