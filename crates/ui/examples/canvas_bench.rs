@@ -67,9 +67,47 @@ impl BudgetVerdict {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BenchMode {
+    Static,
+    Pan,
+    Zoom,
+    Drag,
+    Fit,
+    SelectAll,
+}
+
+impl BenchMode {
+    fn parse(value: &str) -> Option<Self> {
+        match value {
+            "static" => Some(Self::Static),
+            "pan" => Some(Self::Pan),
+            "zoom" => Some(Self::Zoom),
+            "drag" => Some(Self::Drag),
+            "fit" => Some(Self::Fit),
+            "select-all" => Some(Self::SelectAll),
+            _ => None,
+        }
+    }
+
+    fn slug(self) -> &'static str {
+        match self {
+            Self::Static => "static",
+            Self::Pan => "pan",
+            Self::Zoom => "zoom",
+            Self::Drag => "drag",
+            Self::Fit => "fit",
+            Self::SelectAll => "select-all",
+        }
+    }
+}
+
 struct BenchState {
     frames: usize,
     requested_edges: usize,
+    mode: BenchMode,
+    base_zoom: f32,
+    step: usize,
     recorded: usize,
     warmup: usize,
     started: Instant,
@@ -128,10 +166,14 @@ fn schedule_frame(
                 None => "unknown".to_owned(),
             };
             let projection = canvas.read(cx).projection();
-            let requested_edges = state.borrow().requested_edges;
+            let (requested_edges, mode, base_zoom) = {
+                let state = state.borrow();
+                (state.requested_edges, state.mode, state.base_zoom)
+            };
             let projected_edges = projection.lines().len();
             println!(
-                "canvas-real-window frames={recorded} nodes={} edges={projected_edges} requested_edges={requested_edges} renderer={renderer} first={first_frame_ms:.3}ms frame_p50={:.3}ms frame_p95={:.3}ms frame_p99={:.3}ms frame_max={:.3}ms budget={} first_budget={FIRST_FRAME_BUDGET_MS:.1}ms p95_budget={FRAME_P95_BUDGET_MS:.1}ms p99_budget={FRAME_P99_BUDGET_MS:.1}ms",
+                "canvas-real-window mode={} zoom={base_zoom:.3} frames={recorded} nodes={} edges={projected_edges} requested_edges={requested_edges} renderer={renderer} first={first_frame_ms:.3}ms frame_p50={:.3}ms frame_p95={:.3}ms frame_p99={:.3}ms frame_max={:.3}ms budget={} first_budget={FIRST_FRAME_BUDGET_MS:.1}ms p95_budget={FRAME_P95_BUDGET_MS:.1}ms p99_budget={FRAME_P99_BUDGET_MS:.1}ms",
+                mode.slug(),
                 projection.cards().len(),
                 percentiles.p50_ms,
                 percentiles.p95_ms,
@@ -157,9 +199,86 @@ fn schedule_frame(
                 0
             });
         }
-        canvas.update(cx, |_, cx| cx.notify());
+        let (mode, step, base_zoom) = {
+            let mut state = state.borrow_mut();
+            let step = state.step;
+            state.step += 1;
+            (state.mode, step, state.base_zoom)
+        };
+        apply_mode_step(mode, step, base_zoom, &canvas, window, cx);
         schedule_frame(window, cx, state, canvas);
     });
+}
+
+fn apply_mode_step(
+    mode: BenchMode,
+    step: usize,
+    base_zoom: f32,
+    canvas: &Entity<SemanticCanvasPanel>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    match mode {
+        BenchMode::Static => {
+            canvas.update(cx, |_, cx| cx.notify());
+        }
+        BenchMode::Pan => {
+            let direction = if (step / 30).is_multiple_of(2) {
+                1.0
+            } else {
+                -1.0
+            };
+            canvas.update(cx, |panel, cx| {
+                panel.pan_viewport(12.0 * direction, 6.0 * direction, cx);
+            });
+        }
+        BenchMode::Zoom => {
+            let phase = (step % 60) as f32 / 60.0;
+            let wave = (phase * std::f32::consts::TAU).sin();
+            let target_zoom = (base_zoom * (1.0 + 0.35 * wave)).clamp(0.2, 8.0);
+            canvas.update(cx, |panel, cx| {
+                panel.set_zoom(target_zoom, cx);
+            });
+        }
+        BenchMode::Drag => {
+            let direction = if (step / 20).is_multiple_of(2) {
+                1.0
+            } else {
+                -1.0
+            };
+            canvas.update(cx, |panel, cx| {
+                panel.preview_drag_first_node(8.0 * direction, 4.0 * direction, cx);
+            });
+        }
+        BenchMode::Fit => {
+            if step.is_multiple_of(2) {
+                canvas.update(cx, |panel, cx| {
+                    panel.set_zoom((base_zoom * 1.5).clamp(0.2, 8.0), cx);
+                });
+            } else {
+                canvas.read(cx).fit_to_view(window);
+                canvas.update(cx, |_, cx| cx.notify());
+            }
+        }
+        BenchMode::SelectAll => {
+            if step.is_multiple_of(2) {
+                canvas.update(cx, |panel, cx| {
+                    panel.select_all(cx);
+                });
+            } else {
+                canvas.update(cx, |panel, cx| {
+                    panel.clear_selection(cx);
+                });
+            }
+        }
+    }
+}
+
+fn resolve_zoom(nodes: usize, requested_zoom: Option<f64>) -> f64 {
+    match requested_zoom {
+        Some(zoom) if zoom.is_finite() => zoom.clamp(0.2, 8.0),
+        _ => grid_zoom(nodes),
+    }
 }
 
 fn fit_zoom(width: f64, height: f64) -> f64 {
@@ -186,6 +305,7 @@ async fn prepare_project(
     directory: &Path,
     nodes: usize,
     edges: usize,
+    requested_zoom: Option<f64>,
 ) -> Result<(SemanticCanvasView, f64), AppError> {
     handle
         .create_semantic_project(
@@ -213,12 +333,13 @@ async fn prepare_project(
         .await?;
     handle.refresh_semantic_snapshot().await?;
     let path = WorkspacePath::parse("canvases/main.json")?;
-    let viewport = Viewport::new(0.0, 0.0, grid_zoom(nodes))?;
+    let zoom = resolve_zoom(nodes, requested_zoom);
+    let viewport = Viewport::new(0.0, 0.0, zoom)?;
     handle
         .set_semantic_canvas_viewport(path.clone(), viewport)
         .await?;
     let view = handle.open_semantic_canvas(&path).await?;
-    Ok((view, grid_zoom(nodes)))
+    Ok((view, zoom))
 }
 
 fn grid_zoom(nodes: usize) -> f64 {
@@ -233,6 +354,8 @@ fn main() {
     let mut nodes = 1000usize;
     let mut edges = 3000usize;
     let mut frames = 60usize;
+    let mut mode = BenchMode::Static;
+    let mut requested_zoom: Option<f64> = None;
     let mut bench = false;
     let mut check = false;
     let mut arguments = std::env::args().skip(1);
@@ -255,6 +378,36 @@ fn main() {
                     .next()
                     .and_then(|value| value.parse().ok())
                     .unwrap_or(frames);
+            }
+            "--mode" => {
+                let Some(value) = arguments.next() else {
+                    eprintln!("canvas-bench missing value for --mode");
+                    std::process::exit(1);
+                };
+                match BenchMode::parse(&value) {
+                    Some(parsed) => mode = parsed,
+                    None => {
+                        eprintln!(
+                            "canvas-bench invalid --mode value: {value} (expected static|pan|zoom|drag|fit|select-all)"
+                        );
+                        std::process::exit(1);
+                    }
+                }
+            }
+            "--zoom" => {
+                let Some(value) = arguments.next() else {
+                    eprintln!("canvas-bench missing value for --zoom");
+                    std::process::exit(1);
+                };
+                match value.parse::<f64>() {
+                    Ok(parsed) if parsed.is_finite() && parsed > 0.0 => {
+                        requested_zoom = Some(parsed);
+                    }
+                    _ => {
+                        eprintln!("canvas-bench invalid --zoom value: {value}");
+                        std::process::exit(1);
+                    }
+                }
             }
             "--bench" => bench = true,
             "--check-budget" => {
@@ -288,7 +441,13 @@ fn main() {
         eprintln!("canvas-bench project directory unavailable: {error}");
         std::process::exit(1);
     }
-    let (view, zoom) = match runtime.block_on(prepare_project(&handle, &directory, nodes, edges)) {
+    let (view, zoom) = match runtime.block_on(prepare_project(
+        &handle,
+        &directory,
+        nodes,
+        edges,
+        requested_zoom,
+    )) {
         Ok(prepared) => prepared,
         Err(error) => {
             eprintln!("canvas-bench project preparation failed: {error:?}");
@@ -325,13 +484,17 @@ fn main() {
                 };
                 if bench {
                     println!(
-                        "canvas-bench nodes={nodes} edges={edges} zoom={zoom:.3} frames={frames}"
+                        "canvas-bench mode={} nodes={nodes} edges={edges} zoom={zoom:.3} frames={frames}",
+                        mode.slug()
                     );
                 }
                 let canvas = cx.update(|cx| window_view.read(cx).canvas.clone());
                 let state = Rc::new(RefCell::new(BenchState {
                     frames,
                     requested_edges: edges,
+                    mode,
+                    base_zoom: zoom as f32,
+                    step: 0,
                     recorded: 0,
                     warmup: 5,
                     started,
@@ -357,7 +520,8 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::{
-        BudgetVerdict, DENSE_COLUMN_SPACING, DENSE_GRID_COLUMNS, DENSE_ROW_SPACING, fit_zoom,
+        BenchMode, BudgetVerdict, DENSE_COLUMN_SPACING, DENSE_GRID_COLUMNS, DENSE_ROW_SPACING,
+        fit_zoom, resolve_zoom,
     };
 
     #[test]
@@ -389,5 +553,20 @@ mod tests {
         assert!(!BudgetVerdict::new(false, true).failed());
         assert_eq!(BudgetVerdict::new(false, false).slug(), "fail");
         assert!(BudgetVerdict::new(false, false).failed());
+    }
+
+    #[test]
+    fn parses_all_interaction_modes_and_zoom_override() {
+        assert_eq!(BenchMode::parse("static"), Some(BenchMode::Static));
+        assert_eq!(BenchMode::parse("pan"), Some(BenchMode::Pan));
+        assert_eq!(BenchMode::parse("zoom"), Some(BenchMode::Zoom));
+        assert_eq!(BenchMode::parse("drag"), Some(BenchMode::Drag));
+        assert_eq!(BenchMode::parse("fit"), Some(BenchMode::Fit));
+        assert_eq!(BenchMode::parse("select-all"), Some(BenchMode::SelectAll));
+        assert_eq!(BenchMode::parse("unknown"), None);
+        assert!((resolve_zoom(1000, Some(1.0)) - 1.0).abs() < 1e-9);
+        assert!((resolve_zoom(1000, Some(0.05)) - 0.2).abs() < 1e-9);
+        assert!((resolve_zoom(1000, Some(12.0)) - 8.0).abs() < 1e-9);
+        assert!((resolve_zoom(1000, None) - 0.2).abs() < 1e-9);
     }
 }

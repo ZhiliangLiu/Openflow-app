@@ -78,7 +78,7 @@ impl AppHandle {
                 matches = report.total_matches,
                 truncated = report.truncated,
                 cancelled = report.cancelled,
-                "project text search finished"
+                "app.project_text_search_finished"
             );
             drop(result_tx.send(Ok(report)));
         });
@@ -141,7 +141,7 @@ impl AppHandle {
                 files = report.replaced_files,
                 matches = report.replaced_matches,
                 stopped = report.stopped,
-                "project text replace finished"
+                "app.project_text_replace_finished"
             );
             drop(result_tx.send(Ok(report)));
         });

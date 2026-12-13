@@ -756,7 +756,7 @@ pub(crate) fn storage_error(error: WorkspaceError) -> plugins::PluginError {
         other => {
             logging::warn!(
                 error = %other.code(),
-                "plugin storage operation failed"
+                "app.plugin_storage_operation_failed"
             );
             unavailable_error()
         }

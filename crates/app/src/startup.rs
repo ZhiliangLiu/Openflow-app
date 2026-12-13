@@ -27,7 +27,15 @@ impl App {
         let environment = crate::directories::DirectoryEnvironment::current();
         let startup_directory = crate::directories::startup_directory(&environment);
         let installation = WorkspaceRoot::open(&config.installation_directory).await?;
-        let log_config = config.log_config.clone();
+        let log_config = config
+            .log_config
+            .clone()
+            .with_events(agent::LOG_EVENTS)
+            .with_events(providers::LOG_EVENTS)
+            .with_events(connectors::LOG_EVENTS)
+            .with_events(workspace::LOG_EVENTS)
+            .with_events(canvas::LOG_EVENTS)
+            .with_events(crate::LOG_EVENTS);
         let logging = runtime
             .spawn_blocking(move || logging::init(log_config))
             .await
@@ -150,7 +158,7 @@ impl App {
                         Err(error) if error.code().as_str() == "project_model.legacy_project" => {
                             logging::warn!(
                                 error.code = %error.code(),
-                                "remembered project is a legacy project"
+                                "app.remembered_project_is_a_legacy_project"
                             );
                             handle.state().refused_legacy_project =
                                 Some(project.directory().to_path_buf());
@@ -166,7 +174,7 @@ impl App {
         if let Err(error) = handle.0.plugins.start(&handle, plugin_storage).await {
             handle.state().capability_unavailable(error);
         }
-        logging::info!("application started");
+        logging::info!("app.started");
         Ok(Self {
             handle,
             logs,
@@ -191,7 +199,7 @@ impl App {
                 if let Err(error) = handle.close_connector_clients().await {
                     logging::warn!(
                         error.code = %error.code(),
-                        "connector clients shutdown failed"
+                        "app.connector_clients_shutdown_failed"
                     );
                 }
                 Ok(())
@@ -204,7 +212,7 @@ impl App {
         };
         let guard = self.log_guard.take();
         let runtime = self.handle.0.runtime.clone();
-        logging::info!("application stopped");
+        logging::info!("app.stopped");
         runtime
             .spawn_blocking(move || {
                 let outcome = logs.flush(Duration::from_secs(2));

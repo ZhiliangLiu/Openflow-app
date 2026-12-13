@@ -6,8 +6,8 @@ use std::sync::Weak;
 
 use agent::{
     AgentMention, FrozenProjectContext, ImageReference, MentionSource, MessagePart,
-    ProjectAgentContext, SessionHandle, SessionMessageRole, SkillCatalog, SkillEntry, UserMessage,
-    WorkspaceId,
+    ModelResolveRequest, ModelResolver, ProjectAgentContext, SessionHandle, SessionMessageRole,
+    SkillCatalog, SkillEntry, UserMessage, WorkspaceId,
 };
 use canvas::{CanvasNode, CanvasNodeData};
 use project_model::{
@@ -18,6 +18,8 @@ use serde_json::{Value, json};
 use types::CancellationToken;
 use workspace::{EntryType, WorkspaceError, WorkspacePath};
 
+use crate::adapters::model_resolver::SettingsModelResolver;
+use crate::adapters::model_stream::provider_values_from_settings;
 use crate::adapters::run_admission::AgentManager;
 use crate::*;
 
@@ -111,7 +113,7 @@ impl AppHandle {
         let path = WorkspacePath::parse(&format!(".openflow/sessions/{}", file.as_str()))?;
         let target = workspace.prepare_deletion(&path, false).await?;
         workspace.remove(target.confirmed_by_user()).await?;
-        logging::info!(session_file = %file, "agent session deleted");
+        logging::info!(session_file = %file, "app.agent_session_deleted");
         Ok(())
     }
 
@@ -126,22 +128,67 @@ impl AppHandle {
         Ok(resources.skills)
     }
 
+    async fn resolve_automation_protocol(&self, input: &mut AutomationInput) {
+        if input.protocol.is_some() {
+            return;
+        }
+        let values = provider_values_from_settings(self);
+        let Ok(resolver) = SettingsModelResolver::from_settings(&values) else {
+            return;
+        };
+        let request = ModelResolveRequest::new(input.provider_id.clone(), input.model_id.clone());
+        if let Ok(selection) = resolver.resolve(request, CancellationToken::new()).await {
+            input.protocol = Some(selection.protocol);
+        }
+    }
+
+    async fn backfill_automation_protocols(&self, tasks: &mut [Automation]) {
+        if !tasks.iter().any(|task| task.input.protocol.is_none()) {
+            return;
+        }
+        let values = provider_values_from_settings(self);
+        let Ok(resolver) = SettingsModelResolver::from_settings(&values) else {
+            return;
+        };
+        for task in tasks {
+            if task.input.protocol.is_some() {
+                continue;
+            }
+            let request = ModelResolveRequest::new(
+                task.input.provider_id.clone(),
+                task.input.model_id.clone(),
+            );
+            if let Ok(selection) = resolver.resolve(request, CancellationToken::new()).await {
+                task.input.protocol = Some(selection.protocol);
+            }
+        }
+    }
+
     async fn automations_in_runtime(&self) -> Result<Vec<Automation>, AppError> {
         let manager = AgentManager::for_handle(self)?;
         let (_, _, workspace_id, _) = manager.ensure_current_project()?;
-        Ok(manager.runtime().automations(workspace_id).await?)
+        manager.start_automations().await?;
+        let mut tasks = manager.runtime().automations(workspace_id).await?;
+        self.backfill_automation_protocols(&mut tasks).await;
+        Ok(tasks)
     }
 
     async fn update_automation_in_runtime(
         &self,
-        command: AutomationCommand,
+        mut command: AutomationCommand,
     ) -> Result<Vec<Automation>, AppError> {
         let manager = AgentManager::for_handle(self)?;
         let (_, _, workspace_id, _) = manager.ensure_current_project()?;
-        Ok(manager
+        manager.start_automations().await?;
+        if let AutomationCommand::Save { input, .. } = &mut command {
+            self.resolve_automation_protocol(input).await;
+        }
+        let mut tasks = manager
             .runtime()
             .update_automation(workspace_id, command)
-            .await?)
+            .await?;
+        self.backfill_automation_protocols(&mut tasks).await;
+        Ok(tasks)
     }
 
     async fn mention_candidates_in_runtime(

@@ -99,7 +99,7 @@ impl ArrangementInput {
         logging::debug!(
             count = arrangement.positions.len(),
             duration_ms = started.elapsed().as_millis() as u64,
-            "canvas arrangement completed"
+            "canvas.arrangement_completed"
         );
         Ok(arrangement)
     }

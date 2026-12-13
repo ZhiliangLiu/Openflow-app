@@ -27,4 +27,4 @@ The UI cannot export projects, clone project bundles, import chat images, copy f
 - [app work order](../../docs/migration/tasks/app.md)
 - [remediation APP-6](../../docs/migration/tasks/remediation.md#app-6)
 - [workspace module specification](../../docs/architecture/modules/workspace.md)
-- [app-connectors-boundary](../../issues/app-connectors-boundary.md)
+- [app-connectors-boundary](app-connectors-boundary.md)

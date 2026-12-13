@@ -463,7 +463,7 @@ impl PluginCoordinator {
             return Ok(());
         }
         if self.shared.set(Arc::downgrade(&handle.0)).is_err() {
-            logging::warn!("plugin coordinator shared handle already initialized");
+            logging::warn!("app.plugin_coordinator_shared_handle_already_initialized");
         }
         let storage = match storage {
             Ok(storage) => Arc::new(storage),
@@ -478,7 +478,7 @@ impl PluginCoordinator {
             .unwrap_or_else(|error| error.into_inner()) = Some(storage.clone());
         let runtime = handle.0.runtime.clone();
         if self.runtime.set(runtime.clone()).is_err() {
-            logging::warn!("plugin coordinator runtime already initialized");
+            logging::warn!("app.plugin_coordinator_runtime_already_initialized");
         }
         let host = match plugins::PluginHost::new(plugins::HostConfig::new(runtime)) {
             Ok(host) => Arc::new(host),
@@ -489,12 +489,12 @@ impl PluginCoordinator {
             }
         };
         if self.host.set(host).is_err() {
-            logging::warn!("plugin host already initialized");
+            logging::warn!("app.plugin_host_already_initialized");
         }
         let services: Arc<dyn plugins::HostServices> =
             Arc::new(AppPluginHost::new(Arc::downgrade(&handle.0)));
         if self.services.set(services).is_err() {
-            logging::warn!("plugin host services already initialized");
+            logging::warn!("app.plugin_host_services_already_initialized");
         }
         match self.load_enabled(handle, &storage).await {
             Ok(()) => Ok(()),
@@ -568,7 +568,7 @@ impl PluginCoordinator {
                     let error = AppError::from(error);
                     logging::warn!(
                         error = %error.code().as_str(),
-                        "plugin node cancellation failed"
+                        "app.plugin_node_cancellation_failed"
                     );
                     if let Ok(app) = self.handle() {
                         self.mark_runtime_fault(&app, &handle, &error);
@@ -1896,7 +1896,7 @@ impl PluginCoordinator {
                                     .unwrap_or_else(|error| error.into_inner())
                                     .remove(record.download_id().as_str());
                                 discard_staged_capture(record.staged_path());
-                                logging::debug!("browser plugin download notification failed");
+                                logging::debug!("app.browser_plugin_download_notification_failed");
                             }
                         }
                         connectors::ManagedBrowserEvent::BrowserClosed => {
@@ -1906,7 +1906,7 @@ impl PluginCoordinator {
                                 .await
                                 .is_err()
                             {
-                                logging::debug!("browser plugin close notification failed");
+                                logging::debug!("app.browser_plugin_close_notification_failed");
                             }
                             break;
                         }
@@ -2138,7 +2138,7 @@ impl PluginCoordinator {
         if let Err(error) = storage.sweep_candidates(&referenced, &cancel).await {
             logging::warn!(
                 error = %error.code().as_str(),
-                "plugin package sweep failed"
+                "app.plugin_package_sweep_failed"
             );
         }
         self.state_mut().plugins = records;
@@ -2214,7 +2214,7 @@ impl PluginCoordinator {
         match host.load(bytes, grants, services).await {
             Ok(handle) => {
                 if binding.runtime_generation.set(handle.generation()).is_err() {
-                    logging::warn!("plugin binding runtime generation already initialized");
+                    logging::warn!("app.plugin_binding_runtime_generation_already_initialized");
                 }
                 Ok(LoadOutcome {
                     handle,
@@ -3511,7 +3511,7 @@ impl PluginCoordinator {
                     Ok(Err(error)) => {
                         logging::warn!(
                             error = %error.code().as_str(),
-                            "plugin node cancellation failed"
+                            "app.plugin_node_cancellation_failed"
                         );
                     }
                     Err(_) => {}
@@ -3867,11 +3867,11 @@ async fn unload_bounded(
         Ok(Err(error)) => {
             logging::warn!(
                 error = %error.code().as_str(),
-                "plugin generation unload failed"
+                "app.plugin_generation_unload_failed"
             );
         }
         Err(_) => {
-            logging::warn!("plugin generation unload timed out");
+            logging::warn!("app.plugin_generation_unload_timed_out");
         }
     }
 }
@@ -4318,7 +4318,7 @@ impl AppHandle {
                 {
                     logging::warn!(
                         error = %error.code(),
-                        "plugin node action cancel failed"
+                        "app.plugin_node_action_cancel_failed"
                     );
                 }
                 cancel_token.cancel();
@@ -4386,7 +4386,7 @@ fn build_origin_policy(
 
 fn discard_staged_capture(path: &std::path::Path) {
     if std::fs::remove_file(path).is_err() {
-        logging::debug!("failed to remove an adopted browser capture");
+        logging::debug!("app.failed_to_remove_an_adopted_browser_capture");
     }
 }
 
@@ -4428,7 +4428,7 @@ fn write_private_snapshot(path: &std::path::Path, bytes: &[u8]) -> std::io::Resu
     if let Err(error) = file.write_all(bytes).and_then(|()| file.sync_all()) {
         drop(file);
         if std::fs::remove_file(path).is_err() {
-            logging::debug!("failed to remove a partially written upload snapshot");
+            logging::debug!("app.failed_to_remove_a_partially_written_upload_snapshot");
         }
         return Err(error);
     }

@@ -1,0 +1,24 @@
+{
+  "providerId": "legacy-colab",
+  "providerData": {
+    "jobId": "colab-complete-01",
+    "kind": "image"
+  },
+  "assetCount": 2,
+  "files": [
+    {
+      "index": 0,
+      "path": "assets/media0001.bin",
+      "hash": "sha256-fixture-0",
+      "mimeType": "image/png",
+      "mediaType": "image"
+    },
+    {
+      "index": 1,
+      "path": "assets/media0002.bin",
+      "hash": "sha256-fixture-1",
+      "mimeType": "image/png",
+      "mediaType": "image"
+    }
+  ]
+}

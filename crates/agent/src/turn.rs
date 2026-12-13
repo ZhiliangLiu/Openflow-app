@@ -76,6 +76,7 @@ impl RuntimeInner {
         logical: &mut TurnState,
     ) -> Result<Turn, AgentError> {
         let mut attempt = 0usize;
+        let mut offload_rebuilds = 0usize;
         let mut retry_message: Option<String> = None;
         let mut context_compacted = false;
         loop {
@@ -90,10 +91,30 @@ impl RuntimeInner {
             {
                 Ok(stream) => stream,
                 Err(error) => {
-                    if !context_compacted && is_context_overflow(&error) {
+                    if matches!(
+                        &error,
+                        providers::ProviderError::RequestTooLarge {
+                            budget: providers::RequestBudget::Images
+                                | providers::RequestBudget::Request,
+                            ..
+                        }
+                    ) {
+                        if offload_rebuilds >= crate::context::MAX_IMAGE_OFFLOAD_REBUILDS {
+                            return Err(AgentError::ContextOverflow);
+                        }
+                        if !self.offload_oldest_image_for_request(state).await? {
+                            return Err(AgentError::ContextOverflow);
+                        }
+                        offload_rebuilds += 1;
+                        request = self
+                            .build_request(state, selection, tools, logical.current(), cancel)
+                            .await?;
+                        continue;
+                    }
+                    if !context_compacted && Self::is_context_overflow(&error) {
                         context_compacted = true;
                         self.publish_retry(state, turn_index, logical.current());
-                        log_context_compaction(selection, &error);
+                        Self::log_context_compaction(selection, &error);
                         match self.compact_run(state, selection, None, cancel).await {
                             Ok(true) => {
                                 request = self
@@ -123,9 +144,8 @@ impl RuntimeInner {
                             provider_id = %selection.provider_id,
                             model_id = %selection.model_id,
                             error.code = error.code(),
-                            status_code = provider_status(&error),
-                            error.message = error.message().unwrap_or(""),
-                            "agent request retry"
+                            status_code = Self::provider_status(&error),
+                                "agent.request_retry"
                         );
                         if !self
                             .wake_after_retry(
@@ -150,9 +170,8 @@ impl RuntimeInner {
                         provider_id = %selection.provider_id,
                         model_id = %selection.model_id,
                         error.code = error.code(),
-                        status_code = provider_status(&error),
-                        error.message = error.message().unwrap_or(""),
-                        "agent request retry abandoned"
+                        status_code = Self::provider_status(&error),
+                        "agent.request_retry_abandoned"
                     );
                     return Err(AgentError::from(error));
                 }
@@ -173,7 +192,7 @@ impl RuntimeInner {
             {
                 Ok(()) => return Ok(turn),
                 Err(AgentError::Provider(error)) => {
-                    if !context_compacted && is_context_overflow(&error) {
+                    if !context_compacted && Self::is_context_overflow(&error) {
                         context_compacted = true;
                         let timestamp = now_iso(self.dependencies.clock.as_ref());
                         let persisted = self
@@ -184,7 +203,7 @@ impl RuntimeInner {
                             self.publish_stats(state, selection);
                         }
                         self.publish_retry(state, turn_index, logical.current());
-                        log_context_compaction(selection, &error);
+                        Self::log_context_compaction(selection, &error);
                         match self.compact_run(state, selection, None, cancel).await {
                             Ok(true) => {
                                 request = self
@@ -222,9 +241,8 @@ impl RuntimeInner {
                                 provider_id = %selection.provider_id,
                                 model_id = %selection.model_id,
                                 error.code = error.code(),
-                                status_code = provider_status(&error),
-                                error.message = error.message().unwrap_or(""),
-                                "agent request retry"
+                                status_code = Self::provider_status(&error),
+                                        "agent.request_retry"
                             );
                             if !self
                                 .wake_after_retry(
@@ -250,9 +268,8 @@ impl RuntimeInner {
                         provider_id = %selection.provider_id,
                         model_id = %selection.model_id,
                         error.code = error.code(),
-                        status_code = provider_status(&error),
-                        error.message = error.message().unwrap_or(""),
-                        "agent request retry abandoned"
+                        status_code = Self::provider_status(&error),
+                        "agent.request_retry_abandoned"
                     );
                     return Err(AgentError::Provider(error));
                 }
@@ -261,13 +278,41 @@ impl RuntimeInner {
         }
     }
 
+    fn is_context_overflow(error: &providers::ProviderError) -> bool {
+        matches!(
+            error,
+            providers::ProviderError::RequestTooLarge {
+                budget: providers::RequestBudget::Upstream,
+                ..
+            }
+        )
+    }
+
+    fn provider_status(error: &providers::ProviderError) -> Option<u16> {
+        match error {
+            providers::ProviderError::Unauthorized { status }
+            | providers::ProviderError::InsufficientBalance { status }
+            | providers::ProviderError::Server { status } => Some(*status),
+            _ => None,
+        }
+    }
+
+    fn log_context_compaction(selection: &ModelSelection, error: &providers::ProviderError) {
+        logging::warn!(
+            provider_id = %selection.provider_id,
+            model_id = %selection.model_id,
+            error.code = error.code(),
+                "agent.context_compaction_started"
+        );
+    }
+
     fn publish_retry(&self, state: &SessionState, turn_index: usize, task_id: &str) {
-        logging::debug!(turn = turn_index, "agent request retry");
-        state
+        logging::debug!(turn = turn_index, "agent.request_retry");
+        let mut streaming = state
             .streaming
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .take();
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        streaming.take();
         state.publish(AgentEvent::Retry {
             block_prefix: format!("{turn_index}:"),
             reply_to: Some(task_id.to_owned()),
@@ -403,13 +448,13 @@ impl RuntimeInner {
                         TurnBlockKind::Text,
                         &text,
                         false,
+                        AgentEvent::Text {
+                            block_id: block_id.clone(),
+                            delta: Some(text.clone()),
+                            content: None,
+                            done: false,
+                        },
                     );
-                    state.publish(AgentEvent::Text {
-                        block_id: block_id.clone(),
-                        delta: Some(text),
-                        content: None,
-                        done: false,
-                    });
                 }
                 providers::TextEvent::ThinkingDelta { block_id, text } => {
                     let block_id = format!("{turn_index}:{block_id}");
@@ -428,13 +473,13 @@ impl RuntimeInner {
                         TurnBlockKind::Thinking,
                         &text,
                         false,
+                        AgentEvent::Thinking {
+                            block_id: block_id.clone(),
+                            delta: Some(text.clone()),
+                            content: None,
+                            done: false,
+                        },
                     );
-                    state.publish(AgentEvent::Thinking {
-                        block_id: block_id.clone(),
-                        delta: Some(text),
-                        content: None,
-                        done: false,
-                    });
                 }
                 providers::TextEvent::ReasoningReplay { block_id, data } => {
                     let block_id = format!("{turn_index}:{block_id}");
@@ -466,18 +511,18 @@ impl RuntimeInner {
                         Value::Object(Default::default()),
                         ToolStatus::Running,
                         None,
-                    );
-                    state.publish(AgentEvent::Tool {
-                        block_id: block_id.clone(),
-                        call: ToolCallView {
-                            id: call_id.clone(),
-                            name,
-                            arguments: Value::Object(Default::default()),
-                            status: ToolStatus::Running,
-                            result: None,
-                            question: None,
+                        AgentEvent::Tool {
+                            block_id: block_id.clone(),
+                            call: ToolCallView {
+                                id: call_id.clone(),
+                                name: name.clone(),
+                                arguments: Value::Object(Default::default()),
+                                status: ToolStatus::Running,
+                                result: None,
+                                question: None,
+                            },
                         },
-                    });
+                    );
                 }
                 providers::TextEvent::ToolCallArguments { delta, .. } => {
                     if !delta.is_empty() {
@@ -516,18 +561,18 @@ impl RuntimeInner {
                         arguments.clone(),
                         ToolStatus::Running,
                         None,
-                    );
-                    state.publish(AgentEvent::Tool {
-                        block_id: block_id.clone(),
-                        call: ToolCallView {
-                            id: call_id.clone(),
-                            name,
-                            arguments,
-                            status: ToolStatus::Running,
-                            result: None,
-                            question: None,
+                        AgentEvent::Tool {
+                            block_id: block_id.clone(),
+                            call: ToolCallView {
+                                id: call_id.clone(),
+                                name: name.clone(),
+                                arguments: arguments.clone(),
+                                status: ToolStatus::Running,
+                                result: None,
+                                question: None,
+                            },
                         },
-                    });
+                    );
                 }
                 providers::TextEvent::Usage(usage) => {
                     turn.usage.input = turn.usage.input.saturating_add(usage.input);
@@ -567,9 +612,9 @@ impl RuntimeInner {
             }
         }
         if turn.reason.is_none() {
-            return Err(AgentError::Provider(providers::ProviderError::Network {
-                message: "incomplete text stream".to_owned(),
-            }));
+            return Err(AgentError::Provider(
+                providers::ProviderError::bad_response("incomplete text stream"),
+            ));
         }
         if matches!(turn.reason, Some(providers::FinishReason::ToolCalls))
             && !turn.all_calls_complete()
@@ -594,6 +639,7 @@ impl RuntimeInner {
         kind: TurnBlockKind,
         text: &str,
         done: bool,
+        event: AgentEvent,
     ) {
         let mut streaming = state
             .streaming
@@ -656,6 +702,7 @@ impl RuntimeInner {
             }
             Some(StreamingPart::Tool { .. }) | None => {}
         }
+        state.publish(event);
     }
 
     #[expect(
@@ -673,6 +720,7 @@ impl RuntimeInner {
         arguments: Value,
         status: ToolStatus,
         result: Option<String>,
+        event: AgentEvent,
     ) {
         let mut streaming = state
             .streaming
@@ -717,6 +765,7 @@ impl RuntimeInner {
                 call.result = result;
             }
         }
+        state.publish(event);
     }
 }
 
@@ -831,7 +880,7 @@ impl RuntimeInner {
                 {
                     Ok(annotations) => annotations,
                     Err(error) => {
-                        logging::warn!(error.code = error.code(), "agent reply diagnosis failed");
+                        logging::warn!(error.code = error.code(), "agent.reply_diagnosis_failed");
                         None
                     }
                 },
@@ -948,33 +997,4 @@ fn provider_retry_after(error: &providers::ProviderError) -> Option<Duration> {
         } => Some(Duration::from_secs(*seconds)),
         _ => None,
     }
-}
-
-fn is_context_overflow(error: &providers::ProviderError) -> bool {
-    matches!(
-        error,
-        providers::ProviderError::RequestTooLarge {
-            budget: providers::RequestBudget::Upstream,
-            ..
-        }
-    )
-}
-
-fn provider_status(error: &providers::ProviderError) -> Option<u16> {
-    match error {
-        providers::ProviderError::Unauthorized { status }
-        | providers::ProviderError::InsufficientBalance { status }
-        | providers::ProviderError::Server { status } => Some(*status),
-        _ => None,
-    }
-}
-
-fn log_context_compaction(selection: &ModelSelection, error: &providers::ProviderError) {
-    logging::warn!(
-        provider_id = %selection.provider_id,
-        model_id = %selection.model_id,
-        error.code = error.code(),
-        error.message = error.message().unwrap_or(""),
-        "agent context compaction started"
-    );
 }

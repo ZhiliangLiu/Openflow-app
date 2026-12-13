@@ -178,7 +178,7 @@ impl AppHandle {
                     task_id = %task_id,
                     provider = %draft.config.id,
                     duration_ms = started.elapsed().as_millis() as u64,
-                    "model discovery finished"
+                    "app.model_discovery_finished"
                 );
                 drop(result_tx.send(Ok(models)));
                 return;
@@ -204,13 +204,13 @@ impl AppHandle {
                     task_id = %task_id,
                     provider = %draft.config.id,
                     duration_ms = started.elapsed().as_millis() as u64,
-                    "model discovery finished"
+                    "app.model_discovery_finished"
                 ),
                 Err(error) => logging::warn!(
                     task_id = %task_id,
                     provider = %draft.config.id,
                     error.code = %error.code(),
-                    "model discovery failed"
+                    "app.model_discovery_failed"
                 ),
             }
             drop(result_tx.send(outcome));
@@ -369,7 +369,7 @@ impl AppHandle {
                 provider = %provider,
                 from_cache = outcome.as_ref().map(ProviderBalanceSnapshot::from_cache).unwrap_or(false),
                 duration_ms = started.elapsed().as_millis() as u64,
-                "media balance query finished"
+                "app.media_balance_query_finished"
             );
             drop(result_tx.send(outcome));
         });
@@ -608,7 +608,7 @@ fn text_model_choices(handle: &AppHandle) -> Result<Vec<TextModelChoice>, AppErr
                         .and_then(serde_json::Value::as_str)
                         .unwrap_or_default(),
                     error.code = %error.code(),
-                    "text model choices skipped an invalid provider"
+                    "app.text_model_choices_skipped_an_invalid_provider"
                 );
                 continue;
             }
@@ -617,7 +617,7 @@ fn text_model_choices(handle: &AppHandle) -> Result<Vec<TextModelChoice>, AppErr
             logging::warn!(
                 provider = %config.id,
                 error.code = "providers.invalid_config",
-                "text model choices skipped a duplicate provider"
+                "app.text_model_choices_skipped_a_duplicate_provider"
             );
             continue;
         }
@@ -824,7 +824,7 @@ fn prepare_media_provider_write<'a>(
                 vec!["settings", "mediaProviderConfigs", provider.as_str()],
                 Value::Object(existing),
                 pending_credential,
-                "provider settings updated",
+                "app.provider_settings_updated",
             )
         }
         MediaProviderChange::Clear { provider } => {
@@ -842,7 +842,7 @@ fn prepare_media_provider_write<'a>(
                 vec!["settings", "mediaProviderConfigs"],
                 Value::Object(object),
                 pending_credential,
-                "provider settings cleared",
+                "app.provider_settings_cleared",
             )
         }
         MediaProviderChange::SetCostReminder { provider, reminder } => (
@@ -994,7 +994,7 @@ pub(crate) fn hydrate_text_provider_values(
             Err(error) => logging::warn!(
                 error.code = %error.code(),
                 error.id = %error.id(),
-                "provider credential unavailable"
+                "app.provider_credential_unavailable"
             ),
         }
     }

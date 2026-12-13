@@ -204,7 +204,7 @@ impl AppHandle {
         } else {
             self.state().emit(AppEvent::ProjectsChanged);
         }
-        logging::info!("project renamed");
+        logging::info!("app.project_renamed");
         Ok(summary)
     }
 
@@ -308,7 +308,7 @@ impl AppHandle {
             state.emit(AppEvent::ProjectChanged(Some(summary.clone())));
         }
         state.emit(AppEvent::ProjectsChanged);
-        logging::info!("project renamed");
+        logging::info!("app.project_renamed");
         Ok(summary)
     }
 
@@ -380,7 +380,7 @@ impl AppHandle {
                         task_id = %task_id,
                         entries = export.summary().entries(),
                         archive_bytes = export.summary().archive_bytes(),
-                        "registered project export finished"
+                        "app.registered_project_export_finished"
                     );
                     TaskState::Succeeded
                 }
@@ -394,7 +394,7 @@ impl AppHandle {
                     logging::warn!(
                         task_id = %task_id,
                         error.code = %error.code(),
-                        "registered project export failed"
+                        "app.registered_project_export_failed"
                     );
                     TaskState::Failed(error.clone())
                 }

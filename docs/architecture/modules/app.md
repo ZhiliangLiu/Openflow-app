@@ -291,7 +291,7 @@ All client settings compatible with `master` are stored under the top-level `"se
 - `discover_text_models` calls `TextClient::list_models` with the draft configuration (unsaved address, protocol, request headers and key), and the result is not written to settings. It also serves as key verification: `providers.unauthorized` means the key is invalid or lacks permission. When the draft's key is omitted, the stored key with the same ID is used.
 - `media_provider_settings` returns each media provider's `ProviderDescriptor` from the registry, the configuration in `["settings", "mediaProviderConfigs"]` (without key values), whether each model is available (available when the provider has its required fields configured), the cost reminder, and the legacy `.ts` provider list (file name, provider ID, SHA-256, configuration keys). `apply_media_provider_settings` receives a `MediaProviderChange`: write or clear one provider's configuration fields and key, modify the cost reminder, or delete one legacy `.ts` provider file (`confirmation` must equal the file name, otherwise return `app.legacy_provider_confirmation_required`).
 
-The settings interfaces for plugins, local models, media processing and scenes are assembled with their modules; connector operations are in `issues/app-connectors-integration.md`.
+The settings interfaces for plugins, local models, media processing and scenes are assembled with their modules; connector operations are in `archive/issues/app-connectors-integration.md`.
 
 ### Project full-text search and replace
 

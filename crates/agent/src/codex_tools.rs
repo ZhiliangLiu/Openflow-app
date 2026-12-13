@@ -1346,10 +1346,10 @@ fn terminate(child: &mut Child) {
         .stderr(Stdio::null())
         .status()
     {
-        logging::debug!(error = %error, "agent command cleanup failed");
+        logging::debug!(error = %error, "agent.command_cleanup_failed");
     }
     if let Err(error) = child.wait() {
-        logging::debug!(error = %error, "agent command wait failed");
+        logging::debug!(error = %error, "agent.command_wait_failed");
     }
 }
 

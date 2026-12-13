@@ -499,11 +499,11 @@ pub(crate) async fn stored_trash_entries(
         };
         let (bytes, revision) = content.into_parts();
         let Ok(record) = serde_json::from_slice::<TrashEntryRecord>(&bytes) else {
-            logging::warn!("invalid trash entry ignored");
+            logging::warn!("app.invalid_trash_entry_ignored");
             continue;
         };
         let Some(entry) = entry_from_record(id, record) else {
-            logging::warn!("invalid trash entry ignored");
+            logging::warn!("app.invalid_trash_entry_ignored");
             continue;
         };
         stored.push(StoredTrashEntry {
@@ -785,7 +785,10 @@ impl AppHandle {
             transaction = transaction.without_undo();
         }
         self.commit_locked(transaction, cancel).await?;
-        logging::info!(count = entries.len() as u64, "media moved to project trash");
+        logging::info!(
+            count = entries.len() as u64,
+            "app.media_moved_to_project_trash"
+        );
         self.emit_trash_changed(&semantic);
         Ok(TrashMoveReport { entries, retained })
     }
@@ -894,7 +897,11 @@ impl AppHandle {
             purged.push(id.clone());
         }
         if !purged.is_empty() {
-            logging::info!(count = purged.len() as u64, bytes, "project trash purged");
+            logging::info!(
+                count = purged.len() as u64,
+                bytes,
+                "app.project_trash_purged"
+            );
             self.emit_trash_changed(semantic);
         }
         Ok(TrashReport {
@@ -953,7 +960,7 @@ impl AppHandle {
             logging::info!(
                 count = purged.len() as u64,
                 bytes,
-                "expired project trash purged"
+                "app.expired_project_trash_purged"
             );
             self.emit_trash_changed(semantic);
         }

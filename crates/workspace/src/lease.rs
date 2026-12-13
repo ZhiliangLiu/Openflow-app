@@ -22,7 +22,7 @@ pub struct ProjectEditLease {
 impl Drop for ProjectEditLease {
     fn drop(&mut self) {
         if let Err(error) = self.file.unlock() {
-            logging::warn!(?error, "project lock release failed");
+            logging::warn!(?error, "workspace.project_lock_release_failed");
         }
     }
 }
@@ -69,7 +69,11 @@ impl WorkspaceRoot {
         match file.try_lock() {
             Ok(()) => {
                 let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-                logging::debug!(state = "success", duration_ms, "project lock acquired");
+                logging::debug!(
+                    state = "success",
+                    duration_ms,
+                    "workspace.project_lock_acquired"
+                );
                 Ok(ProjectEditLease { file })
             }
             Err(std::fs::TryLockError::WouldBlock) => Err(WorkspaceError::ProjectInUse),

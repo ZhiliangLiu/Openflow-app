@@ -75,7 +75,7 @@ pub(crate) fn generate(
         yield TaskEvent::Started { task_id: task_id.clone() };
         let selection = request.selection().clone();
         let media_type = request.media_type();
-        logging::info!(task_id = %task_id, provider_id = %selection.provider_id, media_type = media_type.as_str(), "media task started");
+        logging::info!(task_id = %task_id, provider_id = %selection.provider_id, media_type = media_type.as_str(), "providers.media_task_started");
         let Some((adapter, descriptor, connection_revision)) = registered(&client, &selection.provider_id) else {
             yield failed(&task_id, ProviderError::unsupported("media provider is not registered"));
             return;
@@ -101,7 +101,7 @@ pub(crate) fn generate(
             connection_revision,
         );
         if let Err(error) = client.checkpoints.save(&task_id, &checkpoint).await {
-            logging::warn!(task_id = %task_id, error.code = error.code(), "media prepared checkpoint write failed");
+            logging::warn!(task_id = %task_id, error.code = error.code(), "providers.media_prepared_checkpoint_write_failed");
             yield failed_event(&task_id, ProviderError::NotSubmitted);
             return;
         }
@@ -136,9 +136,9 @@ pub(crate) fn generate(
                 checkpoint.asset_count = Some(assets.len());
                 checkpoint.assets = checkpoint_assets(&assets);
                 if let Err(error) = client.checkpoints.save(&task_id, &checkpoint).await {
-                    logging::warn!(task_id = %task_id, error.code = error.code(), "media result checkpoint write failed");
+                    logging::warn!(task_id = %task_id, error.code = error.code(), "providers.media_result_checkpoint_write_failed");
                     if let Err(delivery) = deliver_inline_assets(&client, &task_id, &assets).await {
-                        logging::warn!(task_id = %task_id, error.code = delivery.code(), "media inline asset delivery failed");
+                        logging::warn!(task_id = %task_id, error.code = delivery.code(), "providers.media_inline_asset_delivery_failed");
                     }
                     yield result_unknown(&task_id, ProviderError::ResultUnknown { remote_id: None });
                     return;
@@ -155,7 +155,7 @@ pub(crate) fn generate(
                     Ok(output) => match deliver_inline_assets(&client, &task_id, &output).await {
                         Ok(()) => yield succeeded(&task_id, output),
                         Err(error) => {
-                            logging::warn!(task_id = %task_id, error.code = error.code(), "media inline asset delivery failed");
+                            logging::warn!(task_id = %task_id, error.code = error.code(), "providers.media_inline_asset_delivery_failed");
                             yield result_unknown(&task_id, ProviderError::ResultUnknown {
                                 remote_id: remote_identifier(&checkpoint),
                             });
@@ -182,7 +182,7 @@ pub(crate) fn generate(
                 checkpoint.stage = Some(SubmissionStage::Accepted);
                 checkpoint.provider_data = Some(data.clone());
                 if let Err(error) = client.checkpoints.save(&task_id, &checkpoint).await {
-                    logging::warn!(task_id = %task_id, error.code = error.code(), "media acceptance checkpoint write failed");
+                    logging::warn!(task_id = %task_id, error.code = error.code(), "providers.media_acceptance_checkpoint_write_failed");
                     yield stage_progress(&task_id, PROGRESS_CHECKPOINT_UNSAVED);
                 }
                 let mut stage = PollStage::new(descriptor.timeouts.task, cancel.clone());
@@ -219,9 +219,9 @@ pub(crate) fn generate(
                             checkpoint.asset_count = Some(assets.len());
                             checkpoint.assets = checkpoint_assets(&assets);
                             if let Err(error) = client.checkpoints.save(&task_id, &checkpoint).await {
-                                logging::warn!(task_id = %task_id, error.code = error.code(), "media result checkpoint write failed");
+                                logging::warn!(task_id = %task_id, error.code = error.code(), "providers.media_result_checkpoint_write_failed");
                                 if let Err(delivery) = deliver_inline_assets(&client, &task_id, &assets).await {
-                                    logging::warn!(task_id = %task_id, error.code = delivery.code(), "media inline asset delivery failed");
+                                    logging::warn!(task_id = %task_id, error.code = delivery.code(), "providers.media_inline_asset_delivery_failed");
                                 }
                                 yield result_unknown(&task_id, ProviderError::ResultUnknown {
                                     remote_id: remote.clone(),
@@ -240,7 +240,7 @@ pub(crate) fn generate(
                                 Ok(output) => match deliver_inline_assets(&client, &task_id, &output).await {
                                     Ok(()) => yield succeeded(&task_id, output),
                                     Err(error) => {
-                                        logging::warn!(task_id = %task_id, error.code = error.code(), "media inline asset delivery failed");
+                                        logging::warn!(task_id = %task_id, error.code = error.code(), "providers.media_inline_asset_delivery_failed");
                                         yield result_unknown(&task_id, ProviderError::ResultUnknown {
                                             remote_id: remote_identifier(&checkpoint),
                                         });
@@ -323,7 +323,7 @@ pub(crate) fn resume(
                 task_id = %task_id,
                 adapter_identity_changed = identity_changed,
                 connection_revision_changed = revision_changed,
-                "media checkpoint identity differs; resuming saved state without resubmitting"
+                "providers.media_checkpoint_identity_differs_resuming_saved_state_without_resubmitting"
             );
         }
         if !verified_indices.is_empty() {
@@ -357,8 +357,15 @@ pub(crate) fn resume(
             yield succeeded(&task_id, Vec::new());
             return;
         }
-        if checkpoint.provider_data.is_none() {
-            checkpoint.provider_data = legacy_task_data(&adapter, &checkpoint);
+        let missing_remote_id = checkpoint
+            .provider_data
+            .as_ref()
+            .and_then(remote_id)
+            .is_none();
+        if missing_remote_id
+            && let Some(mapped) = legacy_task_data(&adapter, &checkpoint)
+        {
+            checkpoint.provider_data = Some(mapped);
         }
         if !checkpoint.assets.is_empty() {
             let assets = assets_from_checkpoint(&checkpoint);
@@ -373,7 +380,7 @@ pub(crate) fn resume(
                 Ok(output) => match deliver_inline_assets(&client, &task_id, &output).await {
                     Ok(()) => yield succeeded(&task_id, output),
                     Err(error) => {
-                        logging::warn!(task_id = %task_id, error.code = error.code(), "media inline asset delivery failed");
+                        logging::warn!(task_id = %task_id, error.code = error.code(), "providers.media_inline_asset_delivery_failed");
                         yield result_unknown(&task_id, ProviderError::ResultUnknown {
                             remote_id: remote_identifier(&checkpoint),
                         });
@@ -439,7 +446,7 @@ pub(crate) fn resume(
                             task_id = %task_id,
                             expected = checkpoint.asset_count,
                             actual = assets.len(),
-                            "media resume result set changed"
+                            "providers.media_resume_result_set_changed"
                         );
                         yield result_unknown(&task_id, ProviderError::ResultUnknown {
                             remote_id: remote.clone(),
@@ -450,9 +457,9 @@ pub(crate) fn resume(
                     checkpoint.asset_count = Some(assets.len());
                     checkpoint.assets = checkpoint_assets(&assets);
                     if let Err(error) = client.checkpoints.save(&task_id, &checkpoint).await {
-                        logging::warn!(task_id = %task_id, error.code = error.code(), "media result checkpoint write failed");
+                        logging::warn!(task_id = %task_id, error.code = error.code(), "providers.media_result_checkpoint_write_failed");
                         if let Err(delivery) = deliver_inline_assets(&client, &task_id, &assets).await {
-                            logging::warn!(task_id = %task_id, error.code = delivery.code(), "media inline asset delivery failed");
+                            logging::warn!(task_id = %task_id, error.code = delivery.code(), "providers.media_inline_asset_delivery_failed");
                         }
                         yield result_unknown(&task_id, ProviderError::ResultUnknown {
                             remote_id: remote.clone(),
@@ -470,7 +477,7 @@ pub(crate) fn resume(
                         Ok(output) => match deliver_inline_assets(&client, &task_id, &output).await {
                             Ok(()) => yield succeeded(&task_id, output),
                             Err(error) => {
-                                logging::warn!(task_id = %task_id, error.code = error.code(), "media inline asset delivery failed");
+                                logging::warn!(task_id = %task_id, error.code = error.code(), "providers.media_inline_asset_delivery_failed");
                                 yield result_unknown(&task_id, ProviderError::ResultUnknown {
                                     remote_id: remote_identifier(&checkpoint),
                                 });
@@ -962,7 +969,7 @@ async fn refresh_assets(
             task_id = %task_id,
             expected = current.len(),
             actual = refreshed.len(),
-            "media asset refresh changed the result set"
+            "providers.media_asset_refresh_changed_the_result_set"
         );
         return Err(ProviderError::ResultUnknown {
             remote_id: Some(remote),
@@ -976,7 +983,7 @@ async fn refresh_assets(
             remote_id: Some(remote),
         });
     }
-    logging::info!(task_id = %task_id, count = refreshed.len(), "media asset urls refreshed");
+    logging::info!(task_id = %task_id, count = refreshed.len(), "providers.media_asset_urls_refreshed");
     Ok(refreshed)
 }
 
@@ -1149,7 +1156,7 @@ async fn download_once(
                 "media download is not a supported file for the requested media type",
             )));
         }
-        logging::debug!(task_id = %task_id, redirects, bytes = bytes.len() as u64, "media asset downloaded");
+        logging::debug!(task_id = %task_id, redirects, bytes = bytes.len() as u64, "providers.media_asset_downloaded");
         return Ok((bytes, mime));
     }
 }
@@ -1579,7 +1586,7 @@ fn failed_event(task_id: &TaskId, error: ProviderError) -> TaskEvent<Vec<Generat
 }
 
 fn failed(task_id: &TaskId, error: ProviderError) -> TaskEvent<Vec<GeneratedMedia>> {
-    logging::warn!(task_id = %task_id, error.code = error.code(), "media task failed");
+    logging::warn!(task_id = %task_id, error.code = error.code(), "providers.media_task_failed");
     failed_event(task_id, error)
 }
 
@@ -1591,12 +1598,12 @@ fn unknown_event(task_id: &TaskId, error: ProviderError) -> TaskEvent<Vec<Genera
 }
 
 fn result_unknown(task_id: &TaskId, error: ProviderError) -> TaskEvent<Vec<GeneratedMedia>> {
-    logging::warn!(task_id = %task_id, error.code = error.code(), "media task result unknown");
+    logging::warn!(task_id = %task_id, error.code = error.code(), "providers.media_task_result_unknown");
     unknown_event(task_id, error)
 }
 
 fn succeeded(task_id: &TaskId, output: Vec<GeneratedMedia>) -> TaskEvent<Vec<GeneratedMedia>> {
-    logging::info!(task_id = %task_id, items = output.len(), "media task succeeded");
+    logging::info!(task_id = %task_id, items = output.len(), "providers.media_task_succeeded");
     TaskEvent::Succeeded {
         task_id: task_id.clone(),
         output,
@@ -1604,7 +1611,7 @@ fn succeeded(task_id: &TaskId, output: Vec<GeneratedMedia>) -> TaskEvent<Vec<Gen
 }
 
 fn cancelled(task_id: &TaskId) -> TaskEvent<Vec<GeneratedMedia>> {
-    logging::info!(task_id = %task_id, "media task cancelled");
+    logging::info!(task_id = %task_id, "providers.media_task_cancelled");
     TaskEvent::Cancelled {
         task_id: task_id.clone(),
     }
@@ -1754,9 +1761,19 @@ fn legacy_task_data(
     adapter: &std::sync::Arc<dyn MediaProviderPlugin>,
     checkpoint: &MediaCheckpoint,
 ) -> Option<ProviderTaskData> {
-    let value = checkpoint.extra.get("providerData")?;
-    let data = value.as_object()?;
-    adapter.legacy_task_data(data)
+    if let Some(data) = checkpoint
+        .extra
+        .get("providerData")
+        .and_then(Value::as_object)
+        && let Some(mapped) = adapter.legacy_task_data(data)
+    {
+        return Some(mapped);
+    }
+    let data = checkpoint.provider_data.as_ref()?;
+    if data.extra.is_empty() {
+        return None;
+    }
+    adapter.legacy_task_data(&data.extra)
 }
 
 fn remote_id(data: &ProviderTaskData) -> Option<String> {

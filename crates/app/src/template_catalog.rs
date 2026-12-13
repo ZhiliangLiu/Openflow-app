@@ -382,7 +382,7 @@ async fn collect_templates(
             Err(WorkspaceError::NotFound | WorkspaceError::UnsupportedEntry) => continue,
             Err(WorkspaceError::Cancelled) => return Err(app_error("app.cancelled")),
             Err(error) => {
-                logging::debug!(error = %error, "template directory unavailable");
+                logging::debug!(error = %error, "app.template_directory_unavailable");
                 continue;
             }
         };
@@ -415,7 +415,7 @@ async fn collect_templates(
                 Ok(content) => content.into_parts().0,
                 Err(WorkspaceError::Cancelled) => return Err(app_error("app.cancelled")),
                 Err(error) => {
-                    logging::debug!(error = %error, "template file unavailable");
+                    logging::debug!(error = %error, "app.template_file_unavailable");
                     continue;
                 }
             };
@@ -474,7 +474,7 @@ async fn read_template_from_workspace(
             Err(WorkspaceError::NotFound) => {}
             Err(WorkspaceError::Cancelled) => return Err(app_error("app.cancelled")),
             Err(error) => {
-                logging::debug!(error = %error, "template read unavailable");
+                logging::debug!(error = %error, "app.template_read_unavailable");
             }
         }
     }

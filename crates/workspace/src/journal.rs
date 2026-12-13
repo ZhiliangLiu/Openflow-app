@@ -873,7 +873,7 @@ impl Workspace {
             logging::warn!(
                 state = "degraded",
                 count = 1_u64,
-                "project batch publication blocked by unrecovered journal"
+                "workspace.project_batch_publication_blocked_by_unrecovered_journal"
             );
             return Err(WorkspaceError::RecoveryRequired);
         }
@@ -905,7 +905,7 @@ impl Workspace {
                 logging::warn!(
                     state = "degraded",
                     count = 1_u64,
-                    "project batch publication needs journal recovery"
+                    "workspace.project_batch_publication_needs_journal_recovery"
                 );
                 return Err(WorkspaceError::RecoveryRequired);
             }
@@ -929,7 +929,7 @@ impl Workspace {
             state = "success",
             count = prepared.intent.changes.len(),
             duration_ms,
-            "project batch published"
+            "workspace.project_batch_published"
         );
         Ok(PublishReceipt {
             transaction_id: prepared.intent.transaction_id.clone(),
@@ -1489,13 +1489,13 @@ impl Workspace {
             logging::warn!(
                 state = "degraded",
                 count = report.conflicts.len(),
-                "project journal recovery requires attention"
+                "workspace.project_journal_recovery_requires_attention"
             );
         }
         logging::debug!(
             state = "success",
             count = report.completed.saturating_add(report.discarded),
-            "project journal recovery finished"
+            "workspace.project_journal_recovery_finished"
         );
         Ok(report)
     }
@@ -1547,7 +1547,7 @@ fn journal_recovery_error(error: &WorkspaceError) -> WorkspaceError {
         state = "degraded",
         count = 1_u64,
         "error.code" = %error.code(),
-        "project batch publication needs journal recovery"
+        "workspace.project_batch_publication_needs_journal_recovery"
     );
     WorkspaceError::RecoveryRequired
 }
@@ -1659,7 +1659,7 @@ fn remove_record(journal: &DirectoryHandle, record_name: &str) {
         logging::warn!(
             state = "degraded",
             "error.code" = "workspace.io",
-            "journal record cleanup failed"
+            "workspace.journal_record_cleanup_failed"
         );
         return;
     }
@@ -1667,7 +1667,7 @@ fn remove_record(journal: &DirectoryHandle, record_name: &str) {
         logging::warn!(
             state = "degraded",
             "error.code" = "workspace.io",
-            "journal directory sync failed"
+            "workspace.journal_directory_sync_failed"
         );
     }
 }
@@ -1733,7 +1733,7 @@ fn cleanup_temporary(parent: &DirectoryHandle, temporary: &str, identity: EntryI
         logging::warn!(
             state = "degraded",
             "error.code" = "workspace.io",
-            "journal temporary cleanup failed"
+            "workspace.journal_temporary_cleanup_failed"
         );
     }
 }

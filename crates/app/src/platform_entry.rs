@@ -81,7 +81,7 @@ impl AppHandle {
         let execution_id = registration.execution_id;
         let cancel = registration.cancel.clone();
         let opener = self.clone();
-        logging::info!(task_id = %task_id, "project clone started");
+        logging::info!(task_id = %task_id, "app.project_clone_started");
         self.0.runtime.spawn(async move {
             let outcome = async {
                 if cancel.is_cancelled()
@@ -116,7 +116,7 @@ impl AppHandle {
                     logging::info!(
                         task_id = %task_id,
                         state = "success",
-                        "project clone finished"
+                        "app.project_clone_finished"
                     );
                     TaskState::Succeeded
                 }
@@ -124,7 +124,7 @@ impl AppHandle {
                     logging::info!(
                         task_id = %task_id,
                         state = "cancelled",
-                        "project clone cancelled"
+                        "app.project_clone_cancelled"
                     );
                     TaskState::Cancelled
                 }
@@ -133,7 +133,7 @@ impl AppHandle {
                         task_id = %task_id,
                         state = "failed",
                         "error.code" = %error.code(),
-                        "project clone failed"
+                        "app.project_clone_failed"
                     );
                     TaskState::Failed(error.clone())
                 }
@@ -211,7 +211,7 @@ impl AppHandle {
         let execution_id = registration.execution_id;
         let cancel = registration.cancel.clone();
         let handle = self.clone();
-        logging::info!(task_id = %task_id, "project export started");
+        logging::info!(task_id = %task_id, "app.project_export_started");
         self.0.runtime.spawn(async move {
             let outcome = if cancel.is_cancelled()
                 || !handle.update_task_state(&task_id, execution_id, TaskState::Running, None)
@@ -227,7 +227,7 @@ impl AppHandle {
                         state = "success",
                         entries = export.summary().entries(),
                         archive_bytes = export.summary().archive_bytes(),
-                        "project export finished"
+                        "app.project_export_finished"
                     );
                     TaskState::Succeeded
                 }
@@ -238,7 +238,7 @@ impl AppHandle {
                     logging::info!(
                         task_id = %task_id,
                         state = "cancelled",
-                        "project export cancelled"
+                        "app.project_export_cancelled"
                     );
                     TaskState::Cancelled
                 }
@@ -247,7 +247,7 @@ impl AppHandle {
                         task_id = %task_id,
                         state = "failed",
                         "error.code" = %error.code(),
-                        "project export failed"
+                        "app.project_export_failed"
                     );
                     TaskState::Failed(error.clone())
                 }
@@ -610,7 +610,7 @@ impl AppHandle {
             logging::info!(
                 state = "success",
                 bytes = image.size(),
-                "chat image imported"
+                "app.chat_image_imported"
             );
             Ok(image)
         })
@@ -686,7 +686,7 @@ impl AppHandle {
             {
                 logging::warn!(
                     error.code = %error.code(),
-                    "local state update after entry deletion failed"
+                    "app.local_state_update_after_entry_deletion_failed"
                 );
             }
             Ok(())
@@ -1772,7 +1772,7 @@ impl AppHandle {
                     logging::debug!(
                         node = %node,
                         count = path_count as u64,
-                        "semantic media facts collected"
+                        "app.semantic_media_facts_collected"
                     );
                 }
                 CompileResult::Ready(plan) => {
@@ -2107,7 +2107,7 @@ impl AppHandle {
                 previous = watch_generation,
                 current,
                 version = snapshot_version,
-                "semantic media facts discarded after a watch change"
+                "app.semantic_media_facts_discarded_after_a_watch_change"
             );
             return Err(app_error("project_model.stale_plan"));
         }
@@ -2461,7 +2461,7 @@ async fn probe_semantic_fact(
         Err(error) => {
             logging::debug!(
                 error.code = %AppError::from(error).code(),
-                "semantic media digest failed"
+                "app.semantic_media_digest_failed"
             );
             return Ok(CollectedFact {
                 path: path.to_owned(),

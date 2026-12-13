@@ -72,7 +72,7 @@ struct TemporaryRunInput {
 impl TemporaryRun {
     fn emit(&self, event: TemporaryEvent) {
         if self.events.send(event).is_err() {
-            logging::trace!("no temporary event subscriber");
+            logging::trace!("agent.no_temporary_event_subscriber");
         }
     }
 
@@ -149,7 +149,7 @@ impl TemporaryRun {
                 .send(ClientToolResult::Failed("临时会话已结束".to_owned()))
                 .is_err()
             {
-                logging::debug!("temporary client tool call ended without a waiter");
+                logging::debug!("agent.temporary_client_tool_call_ended_without_a_waiter");
             }
         }
     }
@@ -225,7 +225,7 @@ pub(crate) fn create(
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .insert(id.clone(), session);
-    logging::info!(temporary_id = %id, "agent temporary session created");
+    logging::info!(temporary_id = %id, "agent.temporary_session_created");
     Ok(handle)
 }
 
@@ -372,7 +372,7 @@ pub(crate) async fn control(
             active.end_pending();
             RunControl::completion(&active.control).await;
         }
-        logging::info!(temporary_id = %handle.id(), "agent temporary session closed");
+        logging::info!(temporary_id = %handle.id(), "agent.temporary_session_closed");
         return Ok(TemporaryStatus::Idle);
     }
     let session = locate(&registry, handle)?;
@@ -439,7 +439,7 @@ pub(crate) fn submit(
         .remove(&call_id)
         .ok_or_else(|| AgentError::InvalidCommand("client_tool_call".to_owned()))?;
     if call.sender.send(result).is_err() {
-        logging::debug!("temporary client tool result arrived after the run ended");
+        logging::debug!("agent.temporary_client_tool_result_arrived_after_the_run_ended");
     }
     Ok(())
 }
@@ -1286,7 +1286,7 @@ async fn maybe_compact(inner: &Arc<RuntimeInner>, input: &TemporaryRunInput) {
             .stream(input.selection.clone(), request, input.run.cancel.clone()) => stream,
     };
     let Ok(mut stream) = stream else {
-        logging::warn!("temporary compaction request failed");
+        logging::warn!("agent.temporary_compaction_request_failed");
         return;
     };
     let mut summary = String::new();
@@ -1303,7 +1303,10 @@ async fn maybe_compact(inner: &Arc<RuntimeInner>, input: &TemporaryRunInput) {
             Ok(providers::TextEvent::Finished { .. }) => break,
             Ok(_) => {}
             Err(error) => {
-                logging::warn!(error.code = error.code(), "temporary compaction failed");
+                logging::warn!(
+                    error.code = error.code(),
+                    "agent.temporary_compaction_failed"
+                );
                 return;
             }
         }
@@ -1324,7 +1327,7 @@ async fn maybe_compact(inner: &Arc<RuntimeInner>, input: &TemporaryRunInput) {
         .history
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner()) = compacted;
-    logging::info!(tokens, "temporary session compacted");
+    logging::info!(tokens, "agent.temporary_session_compacted");
 }
 
 fn estimate_message_tokens(message: &providers::Message) -> u64 {

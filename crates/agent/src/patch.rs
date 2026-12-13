@@ -35,6 +35,7 @@ pub(crate) enum FilePatch {
 pub(crate) struct Hunk {
     pub lines: Vec<HunkLine>,
     pub at_end_of_file: bool,
+    pub start_line_hint: Option<usize>,
 }
 
 #[derive(Clone, Debug)]
@@ -234,6 +235,19 @@ fn same_patch_path(left: &Path, right: &Path) -> bool {
     }
 }
 
+fn parse_hunk_start_line(header: &str) -> Option<usize> {
+    let (range, _) = header.trim_start().split_once("@@")?;
+    let after_minus = range.trim().strip_prefix('-')?;
+    let digits = after_minus
+        .split(|character: char| !character.is_ascii_digit())
+        .next()?;
+    if digits.is_empty() {
+        return None;
+    }
+    let line_number = digits.parse::<usize>().ok()?;
+    Some(line_number.saturating_sub(1))
+}
+
 pub(crate) fn parse(input: &str) -> Result<Patch, AgentError> {
     let lines = input.lines();
     let mut patch = Patch::default();
@@ -241,13 +255,16 @@ pub(crate) fn parse(input: &str) -> Result<Patch, AgentError> {
     let mut ended = false;
     let mut current: Option<FilePatch> = None;
     for line in lines {
-        if line == "*** Begin Patch" {
+        if line.trim() == "*** Begin Patch" {
             started = true;
             continue;
         }
-        if line == "*** End Patch" {
+        if line.trim() == "*** End Patch" {
             ended = true;
             break;
+        }
+        if line.trim_start().starts_with("*** Environment ID:") {
+            continue;
         }
         if line == "*** End of File" {
             let Some(current) = current.as_mut() else {
@@ -298,15 +315,17 @@ pub(crate) fn parse(input: &str) -> Result<Patch, AgentError> {
             });
             continue;
         }
-        if line.starts_with("@@") {
+        if let Some(rest) = line.strip_prefix("@@") {
             let Some(current) = current.as_mut() else {
                 return Err(invalid());
             };
+            let start_line_hint = parse_hunk_start_line(rest);
             match current {
                 FilePatch::Update { hunks, .. } | FilePatch::Move { hunks, .. } => {
                     hunks.push(Hunk {
                         lines: Vec::new(),
                         at_end_of_file: false,
+                        start_line_hint,
                     });
                 }
                 FilePatch::Add { .. } | FilePatch::Delete { .. } => return Err(invalid()),
@@ -381,10 +400,27 @@ fn added_bytes(lines: &[String]) -> Vec<u8> {
 fn decoded(bytes: &[u8]) -> Result<String, AgentError> {
     String::from_utf8(bytes.to_vec()).map_err(|_| invalid())
 }
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct TextLine {
     content: String,
     ending: String,
+}
+
+trait PatchLine {
+    fn content(&self) -> &str;
+}
+
+impl PatchLine for TextLine {
+    fn content(&self) -> &str {
+        &self.content
+    }
+}
+
+impl PatchLine for String {
+    fn content(&self) -> &str {
+        self.as_str()
+    }
 }
 
 fn split_text_lines(text: &str) -> Vec<TextLine> {
@@ -431,14 +467,23 @@ fn apply_hunks_preserving(text: &str, hunks: &[Hunk]) -> Result<String, AgentErr
                 HunkLine::Add(_) => None,
             })
             .collect::<Vec<_>>();
-        let position = find_unique(&lines, &old, cursor, hunk.at_end_of_file)?;
+        let position = find_unique(
+            &lines,
+            &old,
+            cursor,
+            hunk.at_end_of_file,
+            hunk.start_line_hint,
+        )?;
         let replacement = replacement_lines(&lines, position, old.len(), hunk);
         lines.splice(position..position + old.len(), replacement);
         cursor = position
             + hunk
                 .lines
                 .iter()
-                .filter(|line| !matches!(line, HunkLine::Remove(_)))
+                .filter(|line| match line {
+                    HunkLine::Context(_) | HunkLine::Add(_) => true,
+                    HunkLine::Remove(_) => false,
+                })
                 .count();
     }
     let default = default_ending(&lines);
@@ -467,6 +512,30 @@ enum LineMatchMode {
     Exact,
     TrimEnd,
     TrimBoth,
+    UnicodePunctuation,
+}
+
+const LINE_MATCH_MODES: [LineMatchMode; 4] = [
+    LineMatchMode::Exact,
+    LineMatchMode::TrimEnd,
+    LineMatchMode::TrimBoth,
+    LineMatchMode::UnicodePunctuation,
+];
+
+fn normalize_punctuation(text: &str) -> String {
+    text.trim()
+        .chars()
+        .map(|character| match character {
+            '\u{2010}' | '\u{2011}' | '\u{2012}' | '\u{2013}' | '\u{2014}' | '\u{2015}'
+            | '\u{2212}' => '-',
+            '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}' => '\'',
+            '\u{201C}' | '\u{201D}' | '\u{201E}' | '\u{201F}' => '"',
+            '\u{00A0}' | '\u{2002}' | '\u{2003}' | '\u{2004}' | '\u{2005}' | '\u{2006}'
+            | '\u{2007}' | '\u{2008}' | '\u{2009}' | '\u{200A}' | '\u{202F}' | '\u{205F}'
+            | '\u{3000}' => ' ',
+            other => other,
+        })
+        .collect()
 }
 
 fn lines_match(actual: &str, expected: &str, mode: LineMatchMode) -> bool {
@@ -474,23 +543,38 @@ fn lines_match(actual: &str, expected: &str, mode: LineMatchMode) -> bool {
         LineMatchMode::Exact => actual == expected,
         LineMatchMode::TrimEnd => actual.trim_end() == expected.trim_end(),
         LineMatchMode::TrimBoth => actual.trim() == expected.trim(),
+        LineMatchMode::UnicodePunctuation => {
+            normalize_punctuation(actual) == normalize_punctuation(expected)
+        }
     }
 }
 
-fn find_unique_with_mode(
-    lines: &[TextLine],
+fn matches_at<L: PatchLine>(
+    lines: &[L],
+    expected: &[&str],
+    position: usize,
+    mode: LineMatchMode,
+) -> bool {
+    expected.iter().enumerate().all(|(offset, value)| {
+        lines
+            .get(position + offset)
+            .is_some_and(|line| lines_match(line.content(), value, mode))
+    })
+}
+
+fn find_unique_with_mode<L: PatchLine>(
+    lines: &[L],
     expected: &[&str],
     from: usize,
     mode: LineMatchMode,
 ) -> Result<Option<usize>, AgentError> {
+    let max_position = lines.len().saturating_sub(expected.len());
+    if from > max_position {
+        return Ok(None);
+    }
     let mut found = None;
-    for position in from..=lines.len() - expected.len() {
-        let matches = expected.iter().enumerate().all(|(offset, value)| {
-            lines
-                .get(position + offset)
-                .is_some_and(|line| lines_match(&line.content, value, mode))
-        });
-        if matches {
+    for position in from..=max_position {
+        if matches_at(lines, expected, position, mode) {
             if found.is_some() {
                 return Err(invalid());
             }
@@ -500,17 +584,18 @@ fn find_unique_with_mode(
     Ok(found)
 }
 
-fn find_unique(
-    lines: &[TextLine],
+fn find_unique<L: PatchLine>(
+    lines: &[L],
     expected: &[&str],
     from: usize,
     at_end_of_file: bool,
+    start_line_hint: Option<usize>,
 ) -> Result<usize, AgentError> {
     if expected.is_empty() {
         return Ok(if at_end_of_file {
             lines.len()
         } else {
-            from.min(lines.len())
+            start_line_hint.unwrap_or(from).max(from).min(lines.len())
         });
     }
     if lines.len() < expected.len() {
@@ -521,27 +606,30 @@ fn find_unique(
         if eof_position < from {
             return Err(invalid());
         }
-        for mode in [
-            LineMatchMode::Exact,
-            LineMatchMode::TrimEnd,
-            LineMatchMode::TrimBoth,
-        ] {
-            let matches = expected.iter().enumerate().all(|(offset, value)| {
-                lines
-                    .get(eof_position + offset)
-                    .is_some_and(|line| lines_match(&line.content, value, mode))
-            });
-            if matches {
+        for mode in LINE_MATCH_MODES {
+            if matches_at(lines, expected, eof_position, mode) {
                 return Ok(eof_position);
             }
         }
         return Err(invalid());
     }
-    for mode in [
-        LineMatchMode::Exact,
-        LineMatchMode::TrimEnd,
-        LineMatchMode::TrimBoth,
-    ] {
+    if let Some(hint) = start_line_hint {
+        let hinted_start = hint.max(from);
+        if hinted_start.saturating_add(expected.len()) <= lines.len() {
+            for mode in LINE_MATCH_MODES {
+                if matches_at(lines, expected, hinted_start, mode) {
+                    return Ok(hinted_start);
+                }
+            }
+            for mode in LINE_MATCH_MODES {
+                if let Some(position) = find_unique_with_mode(lines, expected, hinted_start, mode)?
+                {
+                    return Ok(position);
+                }
+            }
+        }
+    }
+    for mode in LINE_MATCH_MODES {
         if let Some(position) = find_unique_with_mode(lines, expected, from, mode)? {
             return Ok(position);
         }
@@ -624,7 +712,13 @@ fn apply_hunks(text: &str, hunks: &[Hunk]) -> Result<String, AgentError> {
                 HunkLine::Add(_) => None,
             })
             .collect();
-        let position = find_unique_strings(&lines, &old, cursor, hunk.at_end_of_file)?;
+        let position = find_unique(
+            &lines,
+            &old,
+            cursor,
+            hunk.at_end_of_file,
+            hunk.start_line_hint,
+        )?;
         let mut replacement = Vec::new();
         let mut original = position;
         for line in &hunk.lines {
@@ -648,7 +742,10 @@ fn apply_hunks(text: &str, hunks: &[Hunk]) -> Result<String, AgentError> {
             + hunk
                 .lines
                 .iter()
-                .filter(|line| matches!(line, HunkLine::Context(_) | HunkLine::Add(_)))
+                .filter(|line| match line {
+                    HunkLine::Context(_) | HunkLine::Add(_) => true,
+                    HunkLine::Remove(_) => false,
+                })
                 .count();
     }
     let mut output = lines.join("\n");
@@ -656,69 +753,6 @@ fn apply_hunks(text: &str, hunks: &[Hunk]) -> Result<String, AgentError> {
         output.push('\n');
     }
     Ok(output)
-}
-
-fn find_unique_strings(
-    lines: &[String],
-    expected: &[&str],
-    from: usize,
-    at_end_of_file: bool,
-) -> Result<usize, AgentError> {
-    if expected.is_empty() {
-        return Ok(if at_end_of_file {
-            lines.len()
-        } else {
-            from.min(lines.len())
-        });
-    }
-    if lines.len() < expected.len() {
-        return Err(invalid());
-    }
-    if at_end_of_file {
-        let eof_position = lines.len() - expected.len();
-        if eof_position < from {
-            return Err(invalid());
-        }
-        for mode in [
-            LineMatchMode::Exact,
-            LineMatchMode::TrimEnd,
-            LineMatchMode::TrimBoth,
-        ] {
-            let matches = expected.iter().enumerate().all(|(offset, value)| {
-                lines
-                    .get(eof_position + offset)
-                    .is_some_and(|line| lines_match(line, value, mode))
-            });
-            if matches {
-                return Ok(eof_position);
-            }
-        }
-        return Err(invalid());
-    }
-    for mode in [
-        LineMatchMode::Exact,
-        LineMatchMode::TrimEnd,
-        LineMatchMode::TrimBoth,
-    ] {
-        let mut found = None;
-        for position in from..=lines.len() - expected.len() {
-            let matches = expected.iter().enumerate().all(|(offset, value)| {
-                lines
-                    .get(position + offset)
-                    .is_some_and(|line| lines_match(line, value, mode))
-            });
-            if matches {
-                if found.is_some() {
-                    return Err(invalid());
-                }
-                found = Some(position);
-            }
-        }
-        if let Some(position) = found {
-            return Ok(position);
-        }
-    }
-    Err(invalid())
 }
 
 fn invalid() -> AgentError {
@@ -849,7 +883,7 @@ mod tests {
     #[test]
     fn fuzzy_context_requires_a_unique_match() {
         let lines = split_text_lines("  hello  \n hello \n");
-        let error = find_unique(&lines, &["hello"], 0, false).expect_err("ambiguous");
+        let error = find_unique(&lines, &["hello"], 0, false, None).expect_err("ambiguous");
         assert_eq!(error, invalid());
     }
 

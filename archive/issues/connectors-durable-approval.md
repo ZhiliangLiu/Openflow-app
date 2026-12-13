@@ -9,7 +9,7 @@ The specification requires authorization for process startup and non-loopback pl
 ## Current gap
 
 - There is no `ApprovalDigest` or `McpServerRecord::approval_digest`.
-- `app` has no read/write of `connectors.grants` and no comparison before dispatch (see [`app-connectors-integration`](../../issues/app-connectors-integration.md)).
+- `app` has no read/write of `connectors.grants` and no comparison before dispatch (see [`app-connectors-integration`](app-connectors-integration.md)).
 - There is no test that "a configuration change invalidates authorization, renaming and enable/disable do not, and header value changes do not".
 
 ## Impact

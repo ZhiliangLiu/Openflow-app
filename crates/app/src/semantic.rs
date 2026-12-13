@@ -1384,7 +1384,7 @@ impl SemanticProject {
                 Err(error) => {
                     logging::debug!(
                         error.code = %error.code(),
-                        "semantic update path ignored"
+                        "app.semantic_update_path_ignored"
                     );
                 }
             }
@@ -1543,7 +1543,7 @@ impl SemanticProject {
             logging::debug!(
                 transaction = %transaction,
                 count = removed.len() as u64,
-                "semantic sources removed"
+                "app.semantic_sources_removed"
             );
         }
         Ok(SnapshotOutcome {
@@ -2312,7 +2312,7 @@ impl AppHandle {
         {
             self.store_pending_agent_message(message)?;
         }
-        logging::info!("semantic project created");
+        logging::info!("app.semantic_project_created");
         Ok(summary)
     }
 
@@ -2541,7 +2541,7 @@ impl AppHandle {
         if let Err(error) = self.purge_expired_trash(workspace, &opened.project).await {
             logging::warn!(
                 error.code = %error.code(),
-                "project trash expiry failed on open"
+                "app.project_trash_expiry_failed_on_open"
             );
         }
         opened.project.history.start_monitor(
@@ -2905,7 +2905,7 @@ impl AppHandle {
         {
             logging::warn!(
                 error.code = %error.code(),
-                "canvas local state rekey failed"
+                "app.canvas_local_state_rekey_failed"
             );
         }
         Ok(result)
@@ -4019,7 +4019,7 @@ async fn require_repository(workspace: &Workspace) -> Result<(), AppError> {
         Err(error) => {
             logging::warn!(
                 error.code = %error.code(),
-                "project repository unavailable"
+                "app.project_repository_unavailable"
             );
             Err(app_error("project_model.git_unavailable"))
         }
@@ -4152,7 +4152,7 @@ async fn cleanup_created_project(
             Err(error) => {
                 logging::debug!(
                     error.code = %error.code(),
-                    "project creation cleanup read failed"
+                    "app.project_creation_cleanup_read_failed"
                 );
                 continue;
             }
@@ -4166,7 +4166,7 @@ async fn cleanup_created_project(
             Err(error) => {
                 logging::debug!(
                     error.code = %error.code(),
-                    "project creation cleanup preparation failed"
+                    "app.project_creation_cleanup_preparation_failed"
                 );
                 continue;
             }
@@ -4174,7 +4174,7 @@ async fn cleanup_created_project(
         if let Err(error) = workspace.remove(target.confirmed_by_user()).await {
             logging::debug!(
                 error.code = %error.code(),
-                "project creation cleanup removal failed"
+                "app.project_creation_cleanup_removal_failed"
             );
         }
     }
@@ -4195,7 +4195,7 @@ async fn remove_empty_directory(workspace: &Workspace, path: &WorkspacePath) {
         Err(error) => {
             logging::debug!(
                 error.code = %error.code(),
-                "created project directory inspection failed"
+                "app.created_project_directory_inspection_failed"
             );
             return;
         }
@@ -4203,7 +4203,7 @@ async fn remove_empty_directory(workspace: &Workspace, path: &WorkspacePath) {
     if let Err(error) = workspace.remove(target.confirmed_by_user()).await {
         logging::debug!(
             error.code = %error.code(),
-            "created project directory retained"
+            "app.created_project_directory_retained"
         );
     }
 }
@@ -4366,7 +4366,7 @@ async fn discover_sources(
             Err(error) => {
                 logging::warn!(
                     error.code = %error.code(),
-                    "semantic source discovery skipped an unreadable file"
+                    "app.semantic_source_discovery_skipped_an_unreadable_file"
                 );
             }
         }

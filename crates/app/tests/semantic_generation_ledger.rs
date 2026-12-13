@@ -1829,3 +1829,57 @@ async fn legacy_migration_adoption_writes_managed_results() {
     assert_eq!(outputs.count(), 1);
     app.shutdown().await.expect("shutdown");
 }
+
+#[tokio::test]
+async fn legacy_checkpoint_with_empty_identity_resumes_without_resubmitting() {
+    let temp = tempfile::tempdir().expect("temp");
+    let provider = Arc::new(ScriptedLedgerProvider::new());
+    let (mut app, handle) = start_app_with_provider(&temp, Arc::clone(&provider)).await;
+    let (_, _) = create_project(&handle, &temp, "legacy-checkpoint").await;
+    write_node(&handle, NODE, "legacy checkpoint prompt").await;
+    let node = SymbolId::parse(NODE).expect("node");
+
+    let accepted_task = TaskId::new();
+    let poll_gate = Arc::new(tokio::sync::Notify::new());
+    provider.push_generate(GenerateAction::Accepted("remote-legacy".to_owned()));
+    provider.push_resume(ResumeAction::Block(Arc::clone(&poll_gate)));
+    let before_generate = provider.generate_calls();
+    let in_flight = tokio::spawn({
+        let handle = handle.clone();
+        let node = node.clone();
+        let task = accepted_task.clone();
+        async move {
+            handle
+                .semantic_generation_execute_media_for_test(node, task, image_request())
+                .await
+        }
+    });
+    tokio::time::timeout(Duration::from_secs(10), provider.resume_entered.notified())
+        .await
+        .expect("provider accepted submission");
+    in_flight.abort();
+    if let Err(error) = in_flight.await {
+        assert!(error.is_cancelled());
+    }
+    assert_eq!(provider.generate_calls(), before_generate + 1);
+
+    let mut record = record_value(&handle, &accepted_task).await;
+    record["checkpoint"]["adapterIdentity"] = serde_json::Value::String(String::new());
+    record["checkpoint"]["connectionRevision"] = serde_json::Value::String(String::new());
+    record["provider"]["adapterIdentity"] = serde_json::Value::String(String::new());
+    record["provider"]["connectionRevision"] = serde_json::Value::String(String::new());
+    write_record_value(&handle, &accepted_task, record).await;
+
+    provider.push_resume(ResumeAction::Complete(b"legacy recovered result".to_vec()));
+    let resume_calls_before = provider.resume_calls();
+    let recovered = handle
+        .resume_semantic_generation(accepted_task)
+        .expect("resume legacy task")
+        .result()
+        .await
+        .expect("legacy checkpoint should resume");
+    assert_eq!(recovered.len(), 1);
+    assert_eq!(provider.generate_calls(), before_generate + 1);
+    assert_eq!(provider.resume_calls(), resume_calls_before + 1);
+    app.shutdown().await.expect("shutdown");
+}

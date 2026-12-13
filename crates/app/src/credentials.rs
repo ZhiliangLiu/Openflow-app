@@ -260,7 +260,7 @@ impl AppHandle {
             if let Err(error) = result {
                 logging::warn!(
                     error.code = %error.code(),
-                    "credential rollback failed"
+                    "app.credential_rollback_failed"
                 );
             }
         }
@@ -274,7 +274,7 @@ impl AppHandle {
             if let Err(error) = self.delete_credential(key) {
                 logging::warn!(
                     error.code = %error.code(),
-                    "credential cleanup failed"
+                    "app.credential_cleanup_failed"
                 );
             }
         }

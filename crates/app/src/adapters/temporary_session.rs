@@ -126,7 +126,7 @@ impl TemporarySessions {
             {
                 logging::warn!(
                     error.code = %error.code(),
-                    "temporary session directory cleanup failed"
+                    "app.temporary_session_directory_cleanup_failed"
                 );
             }
         }
@@ -152,7 +152,7 @@ async fn discard(directory: PrivateTemporaryDirectory) {
     if let Err(error) = directory.remove().await {
         logging::warn!(
             error.code = %error.code(),
-            "temporary session directory cleanup failed"
+            "app.temporary_session_directory_cleanup_failed"
         );
     }
 }

@@ -26,6 +26,6 @@ Editing, undoing, switching or subscribing to a snapshot of a large canvas may b
 - [app module specification](../../docs/architecture/modules/app.md#runtime-and-canvas-slots)
 - [app work order](../../docs/migration/tasks/app.md)
 - [remediation APP-2](../../docs/migration/tasks/remediation.md#app-2)
-- [canvas command implementation](../../crates/app/src/save.rs)
+- [canvas command implementation](../../crates/app/src/semantic_canvas.rs)
 - [view implementation](../../crates/app/src/app.rs)
 - [canvas performance issue](../../issues/canvas-performance.md)

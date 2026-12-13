@@ -218,7 +218,7 @@ fn terminate(process_id: Option<u32>) {
             .arg(format!("-{process_id}"))
             .status()
     {
-        logging::debug!(error = %error, "agent sandbox cleanup failed");
+        logging::debug!(error = %error, "agent.sandbox_cleanup_failed");
     }
 }
 

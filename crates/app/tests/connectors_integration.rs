@@ -4,12 +4,15 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
+
 use app::{
     App, AppConfig, AppHandle, ApprovalDecision, ApprovalRequest, ConnectorGrantScope,
-    ConnectorSettingsChange, ConnectorSettingsRevision, NewSemanticProject, PendingApproval,
-    PlatformPorts, ProjectLocation,
+    ConnectorOperation, ConnectorOperationResult, ConnectorSettingsChange,
+    ConnectorSettingsRevision, NewSemanticProject, PendingApproval, PlatformPorts, ProjectLocation,
 };
-use connectors::{McpBundleTreeDigest, McpServerId, McpServerRecord};
+use connectors::{McpBundleRuntimeKind, McpBundleTreeDigest, McpServerId, McpServerRecord};
 use logging::LogConfig;
 use serde_json::{Value, json};
 use workspace::SettingsStore;
@@ -865,5 +868,427 @@ async fn round_trips_opaque_settings_without_connecting() {
         settings.get("mcpServers"),
         Some(json!({"legacy": {"command": "/bin/echo", "args": []}}))
     );
+    app.shutdown().await.expect("shutdown");
+}
+
+fn crc32(bytes: &[u8]) -> u32 {
+    let mut crc = 0xffff_ffff_u32;
+    for byte in bytes {
+        crc ^= u32::from(*byte);
+        for _ in 0..8 {
+            if crc & 1 != 0 {
+                crc = (crc >> 1) ^ 0xedb8_8320;
+            } else {
+                crc >>= 1;
+            }
+        }
+    }
+    !crc
+}
+
+fn stored_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut archive = Vec::new();
+    let mut central = Vec::new();
+    for (name, data) in entries {
+        let offset = u32::try_from(archive.len()).expect("offset");
+        let checksum = crc32(data);
+        let size = u32::try_from(data.len()).expect("size");
+        let name_bytes = name.as_bytes();
+        let name_len = u16::try_from(name_bytes.len()).expect("name len");
+
+        archive.extend_from_slice(&0x0403_4b50_u32.to_le_bytes());
+        archive.extend_from_slice(&20_u16.to_le_bytes());
+        archive.extend_from_slice(&0_u16.to_le_bytes());
+        archive.extend_from_slice(&0_u16.to_le_bytes());
+        archive.extend_from_slice(&0_u16.to_le_bytes());
+        archive.extend_from_slice(&0_u16.to_le_bytes());
+        archive.extend_from_slice(&checksum.to_le_bytes());
+        archive.extend_from_slice(&size.to_le_bytes());
+        archive.extend_from_slice(&size.to_le_bytes());
+        archive.extend_from_slice(&name_len.to_le_bytes());
+        archive.extend_from_slice(&0_u16.to_le_bytes());
+        archive.extend_from_slice(name_bytes);
+        archive.extend_from_slice(data);
+
+        central.extend_from_slice(&0x0201_4b50_u32.to_le_bytes());
+        central.extend_from_slice(&20_u16.to_le_bytes());
+        central.extend_from_slice(&20_u16.to_le_bytes());
+        central.extend_from_slice(&0_u16.to_le_bytes());
+        central.extend_from_slice(&0_u16.to_le_bytes());
+        central.extend_from_slice(&0_u16.to_le_bytes());
+        central.extend_from_slice(&0_u16.to_le_bytes());
+        central.extend_from_slice(&checksum.to_le_bytes());
+        central.extend_from_slice(&size.to_le_bytes());
+        central.extend_from_slice(&size.to_le_bytes());
+        central.extend_from_slice(&name_len.to_le_bytes());
+        central.extend_from_slice(&0_u16.to_le_bytes());
+        central.extend_from_slice(&0_u16.to_le_bytes());
+        central.extend_from_slice(&0_u16.to_le_bytes());
+        central.extend_from_slice(&0_u16.to_le_bytes());
+        central.extend_from_slice(&0_u32.to_le_bytes());
+        central.extend_from_slice(&offset.to_le_bytes());
+        central.extend_from_slice(name_bytes);
+    }
+    let central_offset = u32::try_from(archive.len()).expect("central offset");
+    let central_size = u32::try_from(central.len()).expect("central size");
+    let count = u16::try_from(entries.len()).expect("entry count");
+    archive.extend_from_slice(&central);
+    archive.extend_from_slice(&0x0605_4b50_u32.to_le_bytes());
+    archive.extend_from_slice(&0_u16.to_le_bytes());
+    archive.extend_from_slice(&0_u16.to_le_bytes());
+    archive.extend_from_slice(&count.to_le_bytes());
+    archive.extend_from_slice(&count.to_le_bytes());
+    archive.extend_from_slice(&central_size.to_le_bytes());
+    archive.extend_from_slice(&central_offset.to_le_bytes());
+    archive.extend_from_slice(&0_u16.to_le_bytes());
+    archive
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn connector_operations_probe_runtime_and_install_remove_bundle() {
+    let root = tempfile::tempdir().expect("root");
+    let (mut app, handle, data, _credentials) = start(root.path()).await;
+
+    let fake_node = root.path().join("fake-node");
+    fs::write(
+        &fake_node,
+        "#!/bin/sh
+echo v22.5.0
+",
+    )
+    .expect("write fake node");
+    fs::set_permissions(&fake_node, fs::Permissions::from_mode(0o755)).expect("chmod fake node");
+    let probed = handle
+        .start_connector_operation(ConnectorOperation::RuntimeProbe {
+            kind: McpBundleRuntimeKind::Node,
+            path: fake_node.clone(),
+        })
+        .expect("start probe")
+        .result()
+        .await
+        .expect("probe result");
+    match probed {
+        ConnectorOperationResult::McpRuntime(runtime) => {
+            assert_eq!(runtime.kind(), McpBundleRuntimeKind::Node);
+            assert!(runtime.version().contains("22.5.0"));
+        }
+        _ => panic!("expected runtime probe result"),
+    }
+
+    let manifest = json!({
+        "manifest_version": "0.3",
+        "name": "synthetic-server",
+        "display_name": "Synthetic Server",
+        "version": "1.2.3",
+        "description": "Synthetic MCPB package",
+        "author": {"name": "Test Author"},
+        "server": {
+            "type": "binary",
+            "entry_point": "bin/tool",
+            "mcp_config": {
+                "command": "${__dirname}/bin/tool",
+                "args": [],
+                "env": {}
+            }
+        }
+    });
+    let manifest_bytes = serde_json::to_vec(&manifest).expect("manifest bytes");
+    let archive_bytes = stored_zip(&[
+        ("manifest.json", &manifest_bytes),
+        (
+            "bin/tool",
+            b"#!/bin/sh
+exit 0
+",
+        ),
+    ]);
+    let bundle_path = root.path().join("synthetic.mcpb");
+    fs::write(&bundle_path, &archive_bytes).expect("write bundle");
+
+    let inspected = handle
+        .start_connector_operation(ConnectorOperation::BundleInspect {
+            path: bundle_path.clone(),
+        })
+        .expect("start inspect")
+        .result()
+        .await
+        .expect("inspect result");
+    let digest = match inspected {
+        ConnectorOperationResult::McpBundlePreview(preview) => {
+            assert_eq!(preview.name(), "synthetic-server");
+            assert_eq!(preview.version(), "1.2.3");
+            *preview.digest()
+        }
+        _ => panic!("expected bundle preview"),
+    };
+
+    let installed = handle
+        .start_connector_operation(ConnectorOperation::BundleInstall { plan: digest })
+        .expect("start install")
+        .result()
+        .await
+        .expect("install result");
+    let (bundle_id, bundle_directory) = match installed {
+        ConnectorOperationResult::Settings(snapshot) => {
+            let bundles = snapshot.settings()["mcp"]["bundles"]
+                .as_array()
+                .expect("bundles array");
+            assert_eq!(bundles.len(), 1);
+            let servers = snapshot.settings()["mcp"]["servers"]
+                .as_array()
+                .expect("servers array");
+            assert_eq!(servers.len(), 1);
+            let bundle_id = bundles[0]["bundle_id"]
+                .as_str()
+                .expect("bundle_id")
+                .to_owned();
+            let bundle_directory = bundles[0]["directory"]
+                .as_str()
+                .expect("directory")
+                .to_owned();
+            (bundle_id, bundle_directory)
+        }
+        _ => panic!("expected settings snapshot"),
+    };
+    assert!(data.join(&bundle_directory).is_dir());
+    assert_eq!(handle.connector_pending_approvals().len(), 1);
+
+    let removed = handle
+        .start_connector_operation(ConnectorOperation::BundleRemove { bundle: bundle_id })
+        .expect("start remove")
+        .result()
+        .await
+        .expect("remove result");
+    match removed {
+        ConnectorOperationResult::Settings(snapshot) => {
+            assert_eq!(snapshot.settings()["mcp"]["bundles"], json!([]));
+            assert_eq!(snapshot.settings()["mcp"]["servers"], json!([]));
+        }
+        _ => panic!("expected settings snapshot"),
+    }
+    assert!(!data.join(&bundle_directory).exists());
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn connector_operations_mcp_test_and_a2a_card() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let root = tempfile::tempdir().expect("root");
+    let (mut app, handle, _data, _credentials) = start(root.path()).await;
+
+    let mcp_listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("mcp listener");
+    let mcp_addr = mcp_listener.local_addr().expect("mcp addr");
+    let mcp_task = tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = mcp_listener.accept().await else {
+                break;
+            };
+            let mut buffer = vec![0_u8; 8192];
+            let Ok(read) = socket.read(&mut buffer).await else {
+                continue;
+            };
+            let request = String::from_utf8_lossy(&buffer[..read]).to_string();
+            let body_text = request.split("\r\n\r\n").nth(1).unwrap_or("");
+            let parsed: Value = serde_json::from_str(body_text).unwrap_or(Value::Null);
+            let method = parsed.get("method").and_then(Value::as_str).unwrap_or("");
+            let id = parsed.get("id").cloned().unwrap_or(json!(1));
+            let (status, response_body) = match method {
+                "initialize" => (
+                    200,
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {
+                            "protocolVersion": "2025-03-26",
+                            "capabilities": {"tools": {}},
+                            "serverInfo": {"name": "loopback-mcp", "version": "1.0.0"}
+                        }
+                    })
+                    .to_string(),
+                ),
+                "notifications/initialized" => (202, String::new()),
+                "server/discover" => (
+                    200,
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {
+                            "resultType": "complete",
+                            "supportedVersions": ["2026-07-28"],
+                            "capabilities": {"tools": {}},
+                            "ttlMs": 0,
+                            "cacheScope": "private",
+                            "_meta": {
+                                "io.modelcontextprotocol/serverInfo": {
+                                    "name": "loopback-mcp",
+                                    "version": "1.0.0"
+                                }
+                            }
+                        }
+                    })
+                    .to_string(),
+                ),
+                "tools/list" => (
+                    200,
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {
+                            "resultType": "complete",
+                            "tools": [{
+                                "name": "ping",
+                                "description": "Ping tool",
+                                "inputSchema": {"type": "object", "properties": {}}
+                            }]
+                        }
+                    })
+                    .to_string(),
+                ),
+                _ => (
+                    200,
+                    json!({"jsonrpc": "2.0", "id": id, "result": {}}).to_string(),
+                ),
+            };
+            let response = format!(
+                "HTTP/1.1 {status} OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{response_body}",
+                response_body.len()
+            );
+            if socket.write_all(response.as_bytes()).await.is_err() {
+                continue;
+            }
+            if socket.flush().await.is_err() {
+                continue;
+            }
+        }
+    });
+
+    let a2a_listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("a2a listener");
+    let a2a_addr = a2a_listener.local_addr().expect("a2a addr");
+    let a2a_base = format!("http://{a2a_addr}");
+    let a2a_interface = format!("{a2a_base}/a2a");
+    let a2a_task = tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = a2a_listener.accept().await else {
+                break;
+            };
+            let mut buffer = vec![0_u8; 8192];
+            let Ok(read) = socket.read(&mut buffer).await else {
+                continue;
+            };
+            let _ = read;
+            let body = json!({
+                "name": "Remote Card Team",
+                "description": "Fetches card",
+                "version": "2.0.0",
+                "supportedInterfaces": [{
+                    "url": a2a_interface,
+                    "protocolBinding": "REST",
+                    "protocolVersion": "1.0"
+                }],
+                "capabilities": {"streaming": false},
+                "defaultInputModes": ["text/plain"],
+                "defaultOutputModes": ["text/plain"],
+                "skills": []
+            })
+            .to_string();
+            let response = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            if socket.write_all(response.as_bytes()).await.is_err() {
+                continue;
+            }
+            if socket.flush().await.is_err() {
+                continue;
+            }
+        }
+    });
+
+    let initial = handle.connector_settings().await.expect("settings");
+    let settings_payload = json!({
+        "version": 1,
+        "mcp": {
+            "servers": [
+                stdio_server(SERVER_A, "unapproved", "/bin/echo", &["hi"]),
+                http_server(SERVER_B, "loopback", &format!("http://{mcp_addr}/mcp"), json!({}))
+            ],
+            "bundles": []
+        },
+        "a2a": {
+            "remote_teams": {
+                "demo": {
+                    "card_url": format!("{a2a_base}/card"),
+                    "enabled": true,
+                    "installed_at_ms": 1,
+                    "card": {
+                        "name": "Cached",
+                        "description": "Cached",
+                        "version": "0.1.0"
+                    }
+                }
+            }
+        }
+    });
+    handle
+        .apply_connector_settings(
+            initial.revision().clone(),
+            ConnectorSettingsChange::new(settings_payload),
+        )
+        .await
+        .expect("apply settings");
+
+    let denied = handle
+        .start_connector_operation(ConnectorOperation::McpTest {
+            server: server_id(SERVER_A),
+        })
+        .expect("start unapproved test")
+        .result()
+        .await
+        .err()
+        .expect("unapproved stdio server rejected");
+    assert_eq!(error_code(&denied), "connectors.permission_denied");
+
+    let report = handle
+        .start_connector_operation(ConnectorOperation::McpTest {
+            server: server_id(SERVER_B),
+        })
+        .expect("start loopback mcp test")
+        .result()
+        .await
+        .expect("loopback mcp test");
+    match report {
+        ConnectorOperationResult::McpTest(test_report) => {
+            assert_eq!(test_report.server_name(), Some("loopback-mcp"));
+            assert_eq!(test_report.tools().len(), 1);
+            assert_eq!(test_report.tools()[0].name(), "ping");
+        }
+        _ => panic!("expected mcp test report"),
+    }
+
+    let card = handle
+        .start_connector_operation(ConnectorOperation::A2aCard {
+            team: "demo".to_owned(),
+        })
+        .expect("start a2a card")
+        .result()
+        .await
+        .expect("a2a card");
+    match card {
+        ConnectorOperationResult::A2aCard(summary) => {
+            assert_eq!(summary.name(), "Remote Card Team");
+            assert_eq!(summary.version(), "2.0.0");
+        }
+        _ => panic!("expected a2a card summary"),
+    }
+
+    mcp_task.abort();
+    a2a_task.abort();
     app.shutdown().await.expect("shutdown");
 }

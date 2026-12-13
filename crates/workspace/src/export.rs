@@ -323,7 +323,7 @@ fn export_project(
         logging::warn!(
             state = "degraded",
             "error.code" = "workspace.io",
-            "project export directory sync failed"
+            "workspace.project_export_directory_sync_failed"
         );
     }
     let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
@@ -332,7 +332,7 @@ fn export_project(
         bytes = file_bytes,
         archive_bytes,
         duration_ms,
-        "project exported"
+        "workspace.project_exported"
     );
     Ok(ExportSummary {
         entries: entry_count,
@@ -515,7 +515,7 @@ fn cleanup_temp(parent: &DirectoryHandle, name: &str, identity: EntryIdentity) {
         logging::warn!(
             state = "degraded",
             "error.code" = "workspace.io",
-            "project export cleanup skipped"
+            "workspace.project_export_cleanup_skipped"
         );
         return;
     }
@@ -523,7 +523,7 @@ fn cleanup_temp(parent: &DirectoryHandle, name: &str, identity: EntryIdentity) {
         logging::warn!(
             state = "degraded",
             "error.code" = "workspace.io",
-            "project export cleanup failed"
+            "workspace.project_export_cleanup_failed"
         );
     }
 }

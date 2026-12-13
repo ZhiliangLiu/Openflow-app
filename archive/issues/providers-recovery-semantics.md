@@ -36,5 +36,5 @@ If the process crashes during submission, the user may be guided to resubmit and
 - [providers work order](../../docs/migration/tasks/providers.md)
 - [remediation work order PRV-1](../../docs/migration/tasks/remediation.md#prv-1)
 - [remediation work order PRV-2](../../docs/migration/tasks/remediation.md#prv-2)
-- [providers-legacy-checkpoint](../../issues/providers-legacy-checkpoint.md)
+- [providers-legacy-checkpoint](providers-legacy-checkpoint.md)
 - [providers-signed-url-refresh](providers-signed-url-refresh.md)

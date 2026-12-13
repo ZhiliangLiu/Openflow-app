@@ -939,6 +939,9 @@ async fn naming_follows_triggers_and_truncates() {
     ))
     .unwrap();
     let long_label = "y".repeat(70);
+    let mention_one = "11111111-1111-4111-8111-111111111111";
+    let mention_two = "22222222-2222-4222-8222-222222222222";
+    let mention_three = "33333333-3333-4333-8333-333333333333";
     let cases = vec![
         (
             UserMessage::new("hello").with_automation(AutomationSource {
@@ -957,7 +960,8 @@ async fn naming_follows_triggers_and_truncates() {
             Some("board.png".to_owned()),
         ),
         (
-            UserMessage::new("see {{mention:m1}}").with_mentions(vec![mention("m1", "主视觉")]),
+            UserMessage::new(format!("see {{{{mention:{mention_one}}}}}"))
+                .with_mentions(vec![mention(mention_one, "主视觉")]),
             Some("see @主视觉".to_owned()),
         ),
         (
@@ -965,8 +969,9 @@ async fn naming_follows_triggers_and_truncates() {
             Some("/skill:workflow draw a cat".to_owned()),
         ),
         (
-            UserMessage::new("").with_mentions(vec![mention("m3", &long_label)]),
-            Some("y".repeat(60)),
+            UserMessage::new(format!("{{{{mention:{mention_three}}}}}"))
+                .with_mentions(vec![mention(mention_three, &long_label)]),
+            Some(format!("@{}", "y".repeat(59))),
         ),
         (UserMessage::new("plain hello"), None),
     ];
@@ -987,7 +992,8 @@ async fn naming_follows_triggers_and_truncates() {
     run_message(
         &runtime,
         &plain,
-        UserMessage::new("see {{mention:m2}}").with_mentions(vec![mention("m2", "later")]),
+        UserMessage::new(format!("see {{{{mention:{mention_two}}}}}"))
+            .with_mentions(vec![mention(mention_two, "later")]),
     )
     .await;
     assert!(stored_names(&store, &workspace, plain.file()).is_empty());

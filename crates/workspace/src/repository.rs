@@ -749,7 +749,7 @@ impl Workspace {
                 logging::warn!(
                     state = "degraded",
                     "error.code" = "workspace.io",
-                    "repository initialization sync failed"
+                    "workspace.repository_initialization_sync_failed"
                 );
             }
             Ok(CheckpointSummary {
@@ -833,7 +833,7 @@ impl Workspace {
                     logging::warn!(
                         state = "degraded",
                         "error.code" = %clear.code(),
-                        "checkpoint marker cleanup failed"
+                        "workspace.checkpoint_marker_cleanup_failed"
                     );
                 }
                 return Err(error);
@@ -844,7 +844,7 @@ impl Workspace {
             logging::warn!(
                 state = "degraded",
                 "error.code" = %error.code(),
-                "checkpoint marker update failed"
+                "workspace.checkpoint_marker_update_failed"
             );
         }
         update_index(&repository, self.root().path(), &flat, &changes.removed)?;
@@ -852,7 +852,7 @@ impl Workspace {
             logging::warn!(
                 state = "degraded",
                 "error.code" = %error.code(),
-                "checkpoint marker cleanup failed"
+                "workspace.checkpoint_marker_cleanup_failed"
             );
         }
         Ok(Some(CheckpointSummary {
@@ -1715,7 +1715,7 @@ fn discard_staging(root: &DirectoryHandle, staging_name: &str) {
             logging::warn!(
                 state = "degraded",
                 "error.code" = %error.code(),
-                "partial repository staging cleanup failed"
+                "workspace.partial_repository_staging_cleanup_failed"
             );
         }
     }
