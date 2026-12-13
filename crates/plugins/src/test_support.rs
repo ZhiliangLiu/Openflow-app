@@ -54,6 +54,22 @@ network_origins = ["https://media.example.com"]
 id = "example-media"
 "#;
 
+pub const MEDIA_V1_2_MANIFEST: &str = r#"schema_version = 1
+id = "example.media-v12"
+name = "Example Media 1.2"
+version = "1.2.0"
+world = "media-provider-plugin"
+wit_version = "1.2.0"
+
+[permissions]
+network_origins = ["https://media.example.com"]
+loopback = true
+
+[contributions]
+[[contributions.media_providers]]
+id = "example-media-v12"
+"#;
+
 pub const MEDIA_V1_1_MANIFEST: &str = r#"schema_version = 1
 id = "example.media-v11"
 name = "Example Media 1.1"
@@ -209,6 +225,11 @@ pub fn media_v1_1_unknown_staged() -> Vec<u8> {
 
 pub fn media_v1_1_failure(code: &str) -> Vec<u8> {
     build_media_v1_1(MediaV1_1Behavior::Failure(code.to_owned()))
+}
+
+pub fn media_v1_2_http_slow() -> Vec<u8> {
+    let wat = media_v1_1_wat(&MediaV1_1Behavior::HttpSlow).replace("@1.1.0", "@1.2.0");
+    build_component("media-provider-plugin", "wit/v1_2", &wat)
 }
 
 fn build_media_v1_1(behavior: MediaV1_1Behavior) -> Vec<u8> {
@@ -619,6 +640,7 @@ enum MediaV1_1Behavior {
     MediaBody,
     SendStaged,
     UnknownStaged,
+    HttpSlow,
     Failure(String),
 }
 
@@ -708,6 +730,18 @@ const MEDIA_V1_1_BODY_GENERATE: &str = r#"    (local $token_pointer i32)
       (then (return (call $fail (global.get $bad) (global.get $bad_length)))))
 "#;
 
+const MEDIA_V1_1_HTTP_GENERATE: &str = r#"    (call $http-send
+      (i32.const 0)
+      (i32.const 0) (i32.const 0)
+      (i32.const 0) (i32.const 0)
+      (i32.const 0)
+      (i32.const 0) (i32.const 0)
+      (i32.const 0)
+      (global.get $scratch))
+    (if (i32.ne (i32.load8_u (global.get $scratch)) (i32.const 0))
+      (then (return (call $fail (global.get $bad) (global.get $bad_length)))))
+"#;
+
 const MEDIA_V1_1_WAITING_RESUME: &str = r#"    (if (i32.eqz (global.get $resume_count))
       (then
         (global.set $resume_count (i32.const 1))
@@ -785,6 +819,9 @@ fn media_v1_1_wat(behavior: &MediaV1_1Behavior) -> String {
         MediaV1_1Behavior::MediaBody => {
             format!("{MEDIA_V1_1_BODY_GENERATE}{MEDIA_V1_1_PENDING_GENERATE}")
         }
+        MediaV1_1Behavior::HttpSlow => {
+            format!("{MEDIA_V1_1_HTTP_GENERATE}{MEDIA_V1_1_PENDING_GENERATE}")
+        }
         MediaV1_1Behavior::Failure(_) => MEDIA_V1_1_FAILURE_GENERATE.to_owned(),
         MediaV1_1Behavior::Minimal
         | MediaV1_1Behavior::BindPurity
@@ -800,6 +837,7 @@ fn media_v1_1_wat(behavior: &MediaV1_1Behavior) -> String {
         MediaV1_1Behavior::UnknownStaged | MediaV1_1Behavior::Failure(_) => {
             MEDIA_V1_1_UNKNOWN_RESUME
         }
+        MediaV1_1Behavior::HttpSlow => MEDIA_V1_1_UNKNOWN_RESUME,
     };
     let (data, heap) = layout.finish();
     let pages = ((heap as usize) / 65536 + 2).max(4);

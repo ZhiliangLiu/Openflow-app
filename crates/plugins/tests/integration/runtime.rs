@@ -7,11 +7,11 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use plugins::test_support::{
-    MEDIA_LOCALE_EN, MEDIA_MANIFEST, MEDIA_V1_1_MANIFEST, NODE_ACTION_LOCALE_EN,
-    NODE_ACTION_MANIFEST, SETTINGS_LOCALE_EN, SETTINGS_MANIFEST, interactive_limits,
-    interactive_minimal, media_minimal, media_v1_1_bind_purity, media_v1_1_bounds,
-    media_v1_1_failure, media_v1_1_media_body, media_v1_1_minimal, media_v1_1_send_staged,
-    media_v1_1_unknown_staged, package,
+    MEDIA_LOCALE_EN, MEDIA_MANIFEST, MEDIA_V1_1_MANIFEST, MEDIA_V1_2_MANIFEST,
+    NODE_ACTION_LOCALE_EN, NODE_ACTION_MANIFEST, SETTINGS_LOCALE_EN, SETTINGS_MANIFEST,
+    interactive_limits, interactive_minimal, media_minimal, media_v1_1_bind_purity,
+    media_v1_1_bounds, media_v1_1_failure, media_v1_1_media_body, media_v1_1_minimal,
+    media_v1_1_send_staged, media_v1_1_unknown_staged, media_v1_2_http_slow, package,
 };
 use plugins::*;
 use semver::Version;
@@ -1215,12 +1215,92 @@ fn media_wit_1_1_is_accepted_only_for_the_media_world() {
         let error = parse_manifest(&text).unwrap_err();
         assert_eq!(error.code(), PluginErrorCode::IncompatibleVersion);
     }
-    let unsupported =
+    let upgraded =
         MEDIA_V1_1_MANIFEST.replace("wit_version = \"1.1.0\"", "wit_version = \"1.2.0\"");
+    assert_eq!(
+        parse_manifest(&upgraded).expect("media 1.2 manifest").wit_version(),
+        &Version::new(1, 2, 0)
+    );
+    let unsupported =
+        MEDIA_V1_1_MANIFEST.replace("wit_version = \"1.1.0\"", "wit_version = \"1.3.0\"");
     let error = parse_manifest(&unsupported).unwrap_err();
     assert_eq!(error.code(), PluginErrorCode::IncompatibleVersion);
     let legacy = parse_manifest(MEDIA_MANIFEST).expect("media 1.0 manifest");
     assert_eq!(legacy.wit_version(), &Version::new(1, 0, 0));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn long_generate_calls_use_the_long_pool_beyond_the_normal_timeout(
+) -> Result<(), Box<dyn Error>> {
+    let host = PluginHost::new(
+        HostConfig::new(tokio::runtime::Handle::current())
+            .with_provider_generate_timeout(Duration::from_millis(100))
+            .with_provider_generate_long_timeout(Duration::from_secs(2))
+            .with_max_inflight_calls(1)
+            .with_max_long_inflight_calls(1),
+    )?;
+    let services = Arc::new(FakeHost::new());
+    let package = package(
+        MEDIA_V1_2_MANIFEST,
+        &media_v1_2_http_slow(),
+        &[("en", MEDIA_LOCALE_EN)],
+    );
+    let handle = load_package(&host, package, services.clone()).await?;
+    let provider = handle.provider("example-media-v12")?;
+    services.push_http(HttpOutcome::Slow(Duration::from_millis(400)));
+    let submission = provider
+        .with_generate_timeout(Duration::from_secs(2))
+        .generate(
+            ProviderGenerateRequest::new(
+                "example-image".to_owned(),
+                PluginMediaType::Image,
+                "fixture prompt",
+                "standard",
+                "{}",
+            ),
+            CancellationToken::new(),
+        )
+        .await?;
+    assert!(matches!(submission, ProviderSubmission::Pending(_)));
+    assert_eq!(handle.state(), PluginState::Active);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_generate_timeout_leaves_the_plugin_active() -> Result<(), Box<dyn Error>> {
+    let host = PluginHost::new(
+        HostConfig::new(tokio::runtime::Handle::current())
+            .with_provider_generate_timeout(Duration::from_millis(100))
+            .with_max_inflight_calls(1),
+    )?;
+    let services = Arc::new(FakeHost::new());
+    let package = package(
+        MEDIA_V1_2_MANIFEST,
+        &media_v1_2_http_slow(),
+        &[("en", MEDIA_LOCALE_EN)],
+    );
+    let handle = load_package(&host, package, services.clone()).await?;
+    let provider = handle.provider("example-media-v12")?;
+    services.push_http(HttpOutcome::Slow(Duration::from_millis(400)));
+    let error = provider
+        .generate(
+            ProviderGenerateRequest::new(
+                "example-image".to_owned(),
+                PluginMediaType::Image,
+                "fixture prompt",
+                "standard",
+                "{}",
+            ),
+            CancellationToken::new(),
+        )
+        .await
+        .expect_err("normal generate times out");
+    assert!(matches!(
+        error.code(),
+        PluginErrorCode::Timeout | PluginErrorCode::Cancelled
+    ));
+    assert_eq!(handle.state(), PluginState::Active);
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
