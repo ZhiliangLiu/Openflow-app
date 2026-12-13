@@ -1,0 +1,543 @@
+diff --git a/crates/ui/src/design/count_badge.rs b/crates/ui/src/design/count_badge.rs
+index 0c4fe14..d7a48a0 100644
+--- a/crates/ui/src/design/count_badge.rs
++++ b/crates/ui/src/design/count_badge.rs
+@@ -45,7 +45,7 @@ impl RenderOnce for CountBadge {
+         let padding = style.size_metrics(Size::XSmall).button_padding_x;
+         let text_metrics = style.typography(TypographyRole::Metadata, Size::XSmall);
+         let background = if self.attention {
+-            colors.accent.default
++            colors.status.danger
+         } else {
+             colors.state.pressed
+         };
+diff --git a/crates/ui/src/design/dialog.rs b/crates/ui/src/design/dialog.rs
+index 83be0f9..87961e9 100644
+--- a/crates/ui/src/design/dialog.rs
++++ b/crates/ui/src/design/dialog.rs
+@@ -144,15 +144,21 @@ impl DialogActions {
+             .py(theme.style.space.panel_padding)
+             .mx(-theme.style.space.panel_padding)
+             .bg(theme.colors.surface.sunken)
+-            .border_t(theme.style.border.width)
+-            .border_color(theme.colors.border.subtle)
++            .border_t(theme.style.border.divider_width)
++            .border_color(theme.border_hairline())
+             .rounded_b(theme.style.radius.overlay)
+             .when(leading.is_some(), |footer| footer.justify_between())
+             .when(leading.is_none(), |footer| footer.justify_end())
+             .when_some(disabled_reason, |footer, reason| {
+                 footer.child(
+                     styled_text(
+-                        div().w_full().min_w_0().whitespace_normal(),
++                        div()
++                            .id((id.clone(), "disabled-reason"))
++                            .test_support()
++                            .when(leading.is_none(), |reason_box| reason_box.flex_1())
++                            .when(leading.is_some(), |reason_box| reason_box.w_full())
++                            .min_w_0()
++                            .whitespace_normal(),
+                         TypographyRole::Caption,
+                         theme.style.default_size,
+                         cx,
+@@ -164,7 +170,7 @@ impl DialogActions {
+             .when_some(leading, |footer, leading| footer.child(leading))
+             .child(
+                 h_flex()
+-                    .gap(metrics.gap)
++                    .gap(theme.style.space.control_padding_x)
+                     .flex_wrap()
+                     .child(cancel)
+                     .when_some(primary, |actions, primary| actions.child(primary)),
+@@ -342,6 +348,8 @@ impl AppDialog {
+             .entrance(DialogEntrance::FadeSlide)
+             .overlay_closable(!dirty)
+             .bg(theme.colors.surface.raised)
++            .border(theme.style.border.width)
++            .border_color(theme.colors.border.subtle)
+             .rounded(theme.style.radius.overlay)
+             .shadow(theme.floating_shadow(Elevation::Overlay))
+             .px(theme.style.space.panel_padding)
+@@ -426,6 +434,8 @@ impl AppDialog {
+             .margin_top(dialog_top_margin(&theme, viewport.height))
+             .entrance(DialogEntrance::FadeSlide)
+             .bg(theme.colors.surface.raised)
++            .border(theme.style.border.width)
++            .border_color(theme.colors.border.subtle)
+             .rounded(theme.style.radius.overlay)
+             .shadow(theme.floating_shadow(Elevation::Overlay))
+             .px(theme.style.space.panel_padding)
+diff --git a/crates/ui/src/design/empty_state.rs b/crates/ui/src/design/empty_state.rs
+index 2e0e663..a4155db 100644
+--- a/crates/ui/src/design/empty_state.rs
++++ b/crates/ui/src/design/empty_state.rs
+@@ -290,8 +290,10 @@ impl RenderOnce for EmptyState {
+                         .children(description)
+                         .when_some(self.action, |content, action| {
+                             content.child(
+-                                div()
++                                h_flex()
+                                     .w_full()
++                                    .items_center()
++                                    .gap(theme.style.space.control_gap)
+                                     .pt(self.variant.action_gap(&theme.style))
+                                     .child(action),
+                             )
+diff --git a/crates/ui/src/design/feature_row.rs b/crates/ui/src/design/feature_row.rs
+index 0a7d7c0..f37eb6f 100644
+--- a/crates/ui/src/design/feature_row.rs
++++ b/crates/ui/src/design/feature_row.rs
+@@ -56,7 +56,7 @@ impl RenderOnce for FeatureRow {
+             let theme = cx.global::<AppTheme>();
+             let layout = theme.style.layout;
+             (
+-                layout.reading_width + layout.grid_gutter_compact * 3.0,
++                layout.reading_width - layout.grid_gutter * 2.0,
+                 if window_class == WindowClass::Compact {
+                     layout.grid_gutter_compact
+                 } else {
+@@ -183,9 +183,9 @@ fn resolve_grid(
+     {
+         return GridLayout::Featured;
+     }
+-    GridLayout::Regular {
+-        columns: REGULAR_COLUMNS,
+-    }
++    let total = item_count + usize::from(has_feature);
++    let columns = (total as u16).clamp(COMPACT_COLUMNS, REGULAR_COLUMNS);
++    GridLayout::Regular { columns }
+ }
+ 
+ #[cfg(test)]
+@@ -455,7 +455,7 @@ mod tests {
+     #[test]
+     fn incomplete_row_keeps_feature_and_available_cards() {
+         let grid = resolve_grid(WindowClass::Regular, Some(px(400.)), true, 2, px(800.));
+-        assert_eq!(grid, GridLayout::Regular { columns: 4 });
++        assert_eq!(grid, GridLayout::Regular { columns: 3 });
+         let spans = cell_spans(&grid, true, 2);
+         assert_eq!(spans.len(), 3);
+         assert!(spans[0].feature);
+diff --git a/crates/ui/src/design/icons.rs b/crates/ui/src/design/icons.rs
+index 710d679..75b57fb 100644
+--- a/crates/ui/src/design/icons.rs
++++ b/crates/ui/src/design/icons.rs
+@@ -64,6 +64,15 @@ pub enum Concept {
+     History,
+     Fork,
+     Back,
++    Edit,
++    Collapse,
++    NewFile,
++    NewFolder,
++    ShowHidden,
++    Entity,
++    Checkpoint,
++    Restore,
++    Branch,
+ }
+ 
+ pub fn concept(concept: Concept) -> IconName {
+@@ -126,6 +135,15 @@ pub fn concept(concept: Concept) -> IconName {
+         Concept::History => IconName::Clock,
+         Concept::Fork => IconName::GitFork,
+         Concept::Back => IconName::ChevronLeft,
++        Concept::Edit => IconName::SquarePen,
++        Concept::Collapse => IconName::ChevronDown,
++        Concept::NewFile => IconName::FilePlus,
++        Concept::NewFolder => IconName::FolderPlus,
++        Concept::ShowHidden => IconName::Eye,
++        Concept::Entity => IconName::Box,
++        Concept::Checkpoint => IconName::GitCommitHorizontal,
++        Concept::Restore => IconName::ArchiveRestore,
++        Concept::Branch => IconName::GitBranch,
+     }
+ }
+ 
+diff --git a/crates/ui/src/design/mention_picker.rs b/crates/ui/src/design/mention_picker.rs
+index a95a05e..2cdd812 100644
+--- a/crates/ui/src/design/mention_picker.rs
++++ b/crates/ui/src/design/mention_picker.rs
+@@ -626,7 +626,7 @@ pub fn category_name(category: SymbolCategory) -> String {
+ fn category_concept(category: SymbolCategory) -> Concept {
+     match category {
+         SymbolCategory::Project => Concept::Projects,
+-        SymbolCategory::Entity => Concept::Assistant,
++        SymbolCategory::Entity => Concept::Entity,
+         SymbolCategory::Variant => Concept::Group,
+         SymbolCategory::Media => Concept::Image,
+         SymbolCategory::GenerationNode => Concept::Generate,
+@@ -807,9 +807,14 @@ impl RenderOnce for MentionPicker {
+             .leading(
+                 Icon::new(concept(candidate_concept(candidate.kind())))
+                     .xsmall()
+-                    .text_color(muted),
++                    .text_color(if index == selected {
++                        theme.colors.accent.text
++                    } else {
++                        muted
++                    }),
+             )
+             .selected(index == selected)
++            .region_focused(true)
+             .instant_selection()
+             .label(candidate.accessibility_label())
+             .hide_label()
+@@ -1026,15 +1031,17 @@ impl RenderOnce for ReferenceChip {
+         let theme = cx.global::<AppTheme>();
+         let size = theme.style.default_size;
+         let icon = concept(reference_concept(self.category));
+-        let chip = Tag::new()
+-            .outline()
+-            .with_size(Size::Small)
+-            .child(Icon::new(icon).with_size(Size::XSmall))
+-            .child(
+-                typography(div(), TypographyRole::Metadata, size, cx)
+-                    .text_color(theme.colors.text.secondary)
+-                    .child(self.label),
+-            );
++        let chip = Tag::new().outline().with_size(Size::Small).child(
++            h_flex()
++                .items_center()
++                .gap(theme.style.space.control_gap)
++                .child(Icon::new(icon).with_size(Size::XSmall))
++                .child(
++                    typography(div(), TypographyRole::Caption, size, cx)
++                        .text_color(theme.colors.text.secondary)
++                        .child(self.label),
++                ),
++        );
+         let interactive = self.on_click.clone();
+         let clickable = interactive.is_some();
+         div()
+diff --git a/crates/ui/src/design/row.rs b/crates/ui/src/design/row.rs
+index d77062e..57f01ae 100644
+--- a/crates/ui/src/design/row.rs
++++ b/crates/ui/src/design/row.rs
+@@ -366,6 +366,7 @@ fn render_row(row: Row, profile: RowProfile, window: &mut Window, cx: &mut App)
+     let mut element = div()
+         .id(row.id.clone())
+         .relative()
++        .w_full()
+         .test_support()
+         .group(group.clone())
+         .flex()
+@@ -430,7 +431,11 @@ fn render_row(row: Row, profile: RowProfile, window: &mut Window, cx: &mut App)
+                     .bottom_0()
+                     .w(theme.style.focus_ring_width())
+                     .rounded_l(radius)
+-                    .bg(theme.colors.accent.default),
++                    .bg(if row.region_focused {
++                        theme.colors.accent.default
++                    } else {
++                        theme.colors.text.muted
++                    }),
+             )
+         })
+         .when_some(row.leading, |this, leading| {
+@@ -494,11 +499,12 @@ fn render_row(row: Row, profile: RowProfile, window: &mut Window, cx: &mut App)
+                             .rounded_r(radius)
+                             .bg(action_backdrop)
+                     })
+-                    .opacity(if selected { 1. } else { 0. })
+-                    .group_hover(group_for_actions, |style| style.opacity(1.))
++                    .when(!selected, |slot| slot.invisible().opacity(0.))
++                    .when(selected, |slot| slot.opacity(1.))
++                    .group_hover(group_for_actions, |style| style.visible().opacity(1.))
+                     .when_some(actions_handle, |this, handle| {
+                         this.track_focus(&handle)
+-                            .in_focus(|style| style.opacity(1.))
++                            .in_focus(|style| style.visible().opacity(1.))
+                     })
+                     .on_click(|_, _, cx| cx.stop_propagation())
+                     .child(actions),
+diff --git a/crates/ui/src/design/segmented.rs b/crates/ui/src/design/segmented.rs
+index fd4cf16..65ca9d4 100644
+--- a/crates/ui/src/design/segmented.rs
++++ b/crates/ui/src/design/segmented.rs
+@@ -152,7 +152,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
+             .border_color(theme.border_hairline())
+             .cursor_default()
+             .when(full_width, |track| track.w_full())
+-            .when(!full_width, |track| track.self_start());
++            .when(!full_width, |track| track.flex_shrink_0());
+         let mut content = div()
+             .relative()
+             .size_full()
+@@ -175,7 +175,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
+                             .rounded(theme.style.radius.sm)
+                             .bg(selected_fill)
+                             .border(selected_surface_border(&theme))
+-                            .border_color(theme.colors.border.default)
++                            .border_color(theme.border_hairline())
+                             .shadow(theme.shadow(Elevation::Control)),
+                     ),
+             );
+@@ -228,7 +228,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
+                         segment = segment
+                             .bg(selected_fill)
+                             .border(selected_surface_border(&theme))
+-                            .border_color(theme.colors.border.default)
++                            .border_color(theme.border_hairline())
+                             .shadow(theme.shadow(Elevation::Control));
+                     }
+                 } else {
+diff --git a/crates/ui/src/design/sidebar.rs b/crates/ui/src/design/sidebar.rs
+index bc21129..300af80 100644
+--- a/crates/ui/src/design/sidebar.rs
++++ b/crates/ui/src/design/sidebar.rs
+@@ -201,7 +201,6 @@ impl NavSection {
+         }
+         let title = self.title;
+         let title_id = ElementId::from((id.clone(), "title"));
+-        let metrics = theme.style.size_metrics(Size::Medium);
+         v_flex()
+             .id(id)
+             .role(Role::Group)
+@@ -218,7 +217,7 @@ impl NavSection {
+                             cx,
+                         )
+                         .text_color(theme.colors.text.muted)
+-                        .ml(profile.label_inset() - metrics.icon - metrics.gap)
++                        .ml(profile.label_inset())
+                         .child(title),
+                     )
+                 })
+diff --git a/crates/ui/src/design/task_center.rs b/crates/ui/src/design/task_center.rs
+index 84aac24..f2fde55 100644
+--- a/crates/ui/src/design/task_center.rs
++++ b/crates/ui/src/design/task_center.rs
+@@ -206,7 +206,7 @@ impl RenderOnce for TaskCenterButton {
+             .when_some(self.focus_handle.as_ref(), |button, focus| {
+                 button.track_focus(focus)
+             })
+-            .when(self.count > 0, |button| {
++            .when(self.count > 0 || self.attention, |button| {
+                 button.child(
+                     CountBadge::new(self.count)
+                         .id("task-center-count")
+@@ -618,7 +618,7 @@ fn render_panel(
+                     .w_full()
+                     .flex_shrink_0()
+                     .h(style.border.divider_width)
+-                    .bg(colors.border.default),
++                    .bg(theme.border_hairline()),
+             )
+         })
+         .when(recent_count > 0, move |list| {
+@@ -697,7 +697,8 @@ fn popover_width(theme: &AppTheme, viewport_width: Pixels) -> Pixels {
+ 
+ fn popover_max_height(theme: &AppTheme, viewport_height: Pixels) -> Pixels {
+     let layout = &theme.style.layout;
+-    (viewport_height - layout.overlay_edge_margin * 2.).clamp(Pixels::ZERO, layout.dialog_lg)
++    let budget = (viewport_height * 0.65).min(viewport_height - layout.overlay_edge_margin * 2.);
++    budget.clamp(Pixels::ZERO, layout.dialog_lg)
+ }
+ 
+ fn task_elapsed_label(state: &TaskState, elapsed: Duration) -> Option<String> {
+@@ -732,15 +733,18 @@ fn render_row(
+         format!("{type_label}{SOURCE_SEPARATOR}{name}")
+     };
+     let tooltip = title.clone();
+-    let stage = task
+-        .progress()
+-        .and_then(|progress| progress.stage())
+-        .map(localize_stage)
+-        .filter(|stage| !stage.is_empty() && stage != &state_label);
++    let active = is_active(task.state());
++    let stage = active
++        .then(|| {
++            task.progress()
++                .and_then(|progress| progress.stage())
++                .map(localize_stage)
++                .filter(|stage| !stage.is_empty() && stage != &state_label)
++        })
++        .flatten();
+     let source = task_source_label(task.source()).filter(|source| !source.is_empty());
+     let failure_reason = task_failure_reason(task.state());
+     let elapsed = task_elapsed_label(task.state(), task.elapsed(cx.background_executor().now()));
+-    let active = is_active(task.state());
+     let requesting_cancel = actions.cancelling.contains(&id) || task.cancellation_requested();
+     let cancel_label = if requesting_cancel {
+         t!("tasks.action.cancelling")
+@@ -780,7 +784,7 @@ fn render_row(
+                 true,
+                 cx,
+             )
+-            .ghost()
++            .outline()
+             .xsmall()
+             .label(t!("tasks.action.retry"))
+             .on_click(move |_, _, cx| {
+@@ -805,7 +809,7 @@ fn render_row(
+             !resuming,
+             cx,
+         )
+-        .ghost()
++        .outline()
+         .xsmall()
+         .label(label)
+         .on_click(move |_, window, cx| {
+@@ -825,7 +829,7 @@ fn render_row(
+             true,
+             cx,
+         )
+-        .ghost()
++        .outline()
+         .xsmall()
+         .label(t!("tasks.action.open_result"))
+         .on_click(move |_, window, cx| {
+@@ -864,14 +868,19 @@ fn render_row(
+                             .child(elapsed),
+                     )
+                 })
+-                .child(
+-                    h_flex()
+-                        .items_center()
+-                        .gap(style.space.control_gap)
+-                        .when(active, |actions| actions.child(cancel))
+-                        .when_some(retry, |actions, retry| actions.child(retry))
+-                        .when_some(resume, |actions, resume| actions.child(resume))
+-                        .when_some(open, |actions, open| actions.child(open)),
++                .when(
++                    active || retry.is_some() || resume.is_some() || open.is_some(),
++                    |row| {
++                        row.child(
++                            h_flex()
++                                .items_center()
++                                .gap(style.space.control_gap)
++                                .when(active, |actions| actions.child(cancel))
++                                .when_some(retry, |actions, retry| actions.child(retry))
++                                .when_some(resume, |actions, resume| actions.child(resume))
++                                .when_some(open, |actions, open| actions.child(open)),
++                        )
++                    },
+                 ),
+         )
+         .child(
+@@ -955,7 +964,7 @@ fn task_status(state: &TaskState, queue_position: Option<u32>, cx: &App) -> (Hsl
+     let colors = &cx.global::<AppTheme>().colors;
+     let tone = match state {
+         TaskState::Queued | TaskState::Cancelled => colors.text.muted,
+-        TaskState::Running => colors.text.secondary,
++        TaskState::Running => colors.accent.default,
+         TaskState::Succeeded => colors.status.success,
+         TaskState::Failed(_) => colors.status.danger,
+         TaskState::Interrupted | TaskState::ResultUnknown(_) => colors.status.warning,
+@@ -1555,15 +1564,12 @@ mod tests {
+         let theme = theme();
+         let layout = &theme.style.layout;
+         assert_eq!(popover_width(&theme, px(1280.)), layout.dialog_sm);
+-        assert_eq!(popover_max_height(&theme, px(960.)), layout.dialog_lg);
++        assert_eq!(popover_max_height(&theme, px(1200.)), layout.dialog_lg);
+         assert_eq!(
+             popover_width(&theme, layout.dialog_sm),
+             layout.dialog_sm - layout.overlay_edge_margin * 2.
+         );
+-        assert_eq!(
+-            popover_max_height(&theme, layout.dialog_lg),
+-            layout.dialog_lg - layout.overlay_edge_margin * 2.
+-        );
++        assert_eq!(popover_max_height(&theme, px(700.)), px(700. * 0.65));
+         assert_eq!(popover_max_height(&theme, px(0.)), px(0.));
+     }
+ }
+diff --git a/library/node-graph/src/minimap.rs b/library/node-graph/src/minimap.rs
+index 25828e3..dd52f6e 100644
+--- a/library/node-graph/src/minimap.rs
++++ b/library/node-graph/src/minimap.rs
+@@ -556,8 +556,9 @@ fn visible_world(inputs: &FrameInputs) -> Option<Rect> {
+ }
+ 
+ fn mapping_for(bounds: Bounds<Pixels>, world: Rect) -> MiniMapMapping {
+-    let width = f32::from(bounds.size.width);
+-    let height = f32::from(bounds.size.height);
++    let inset = 4.0;
++    let width = (f32::from(bounds.size.width) - inset * 2.0).max(1.0);
++    let height = (f32::from(bounds.size.height) - inset * 2.0).max(1.0);
+     let scale_x = if world.size.width > 0.0 {
+         width / world.size.width
+     } else {
+@@ -576,8 +577,8 @@ fn mapping_for(bounds: Bounds<Pixels>, world: Rect) -> MiniMapMapping {
+     };
+     let drawn_width = world.size.width * scale;
+     let drawn_height = world.size.height * scale;
+-    let origin_x = f32::from(bounds.origin.x) + (width - drawn_width) / 2.0;
+-    let origin_y = f32::from(bounds.origin.y) + (height - drawn_height) / 2.0;
++    let origin_x = f32::from(bounds.origin.x) + inset + (width - drawn_width) / 2.0;
++    let origin_y = f32::from(bounds.origin.y) + inset + (height - drawn_height) / 2.0;
+     MiniMapMapping {
+         scale,
+         world_origin: world.origin,
+diff --git a/library/rich-text/src/editor.rs b/library/rich-text/src/editor.rs
+index 8e52384..af12a08 100644
+--- a/library/rich-text/src/editor.rs
++++ b/library/rich-text/src/editor.rs
+@@ -3135,19 +3135,24 @@ impl MarkdownPlugin for ReferenceChipPlugin {
+             ReferenceDisposition::Pending => {
+                 (theme.colors.surface.sunken, theme.colors.text.secondary)
+             }
+-            ReferenceDisposition::Broken => {
+-                (theme.colors.surface.sunken, theme.colors.status.danger)
+-            }
++            ReferenceDisposition::Broken => (
++                theme.surface_tint(theme.colors.status.danger),
++                theme.colors.status.danger,
++            ),
+         };
+-        let mut border = match data.category {
+-            ReferenceCategory::Media => theme.colors.status.info,
+-            ReferenceCategory::Section => theme.colors.border.subtle,
+-            ReferenceCategory::Entity
+-            | ReferenceCategory::Variant
+-            | ReferenceCategory::Document
+-            | ReferenceCategory::Generation
+-            | ReferenceCategory::Selector
+-            | ReferenceCategory::Unknown => theme.colors.border.subtle,
++        let mut border = if data.disposition == ReferenceDisposition::Broken {
++            theme.colors.status.danger.opacity(0.35)
++        } else {
++            match data.category {
++                ReferenceCategory::Media => theme.colors.status.info,
++                ReferenceCategory::Section => theme.colors.border.subtle,
++                ReferenceCategory::Entity
++                | ReferenceCategory::Variant
++                | ReferenceCategory::Document
++                | ReferenceCategory::Generation
++                | ReferenceCategory::Selector
++                | ReferenceCategory::Unknown => theme.colors.border.subtle,
++            }
+         };
+         if selected {
+             background = theme.colors.state.selected;
+diff --git a/library/theme/src/kit.rs b/library/theme/src/kit.rs
+index e1f2fda..8d98501 100644
+--- a/library/theme/src/kit.rs
++++ b/library/theme/src/kit.rs
+@@ -124,7 +124,10 @@ pub fn apply_to_kit(theme: &AppTheme, kit: &mut Theme) {
+     kit.secondary_foreground = colors.text.primary;
+     kit.ring = colors.border.focus;
+     kit.drag_border = colors.border.focus;
+-    kit.selection = colors.state.selected;
++    kit.selection = colors.accent.default.alpha(match theme.mode {
++        ResolvedMode::Light => 0.24,
++        ResolvedMode::Dark => 0.32,
++    });
+     kit.drop_target = colors.state.selected;
+     kit.list_active = colors.state.selected;
+     kit.tab_active = colors.state.selected;
+@@ -350,7 +353,13 @@ mod tests {
+                         assert_eq!(kit.danger, app_theme.colors.status.danger);
+                         assert_eq!(kit.primary_foreground, app_theme.colors.text.on_accent);
+                         assert_eq!(kit.primary_hover, app_theme.colors.accent.hover);
+-                        assert_eq!(kit.selection, app_theme.colors.state.selected);
++                        assert_eq!(
++                            kit.selection,
++                            app_theme.colors.accent.default.alpha(match mode {
++                                ResolvedMode::Light => 0.24,
++                                ResolvedMode::Dark => 0.32,
++                            })
++                        );
+                         assert_eq!(kit.ring, app_theme.colors.border.focus);
+                         assert_eq!(kit.overlay, app_theme.colors.surface.scrim);
+                         assert_eq!(kit.link, app_theme.colors.accent.text);
