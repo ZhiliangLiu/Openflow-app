@@ -417,22 +417,10 @@ async fn build_media_snapshot(
                 );
                 identities.insert(provider_id.clone(), identity);
             }
-            Ok(RegisteredWasm::Pending {
-                provider,
-                adapter_identity,
-                connection_revision,
-            }) => {
+            Ok(RegisteredWasm::Pending { provider }) => {
                 sources.insert(
                     provider_id.clone(),
                     plugin_media_source(&source, &instances),
-                );
-                identities.insert(
-                    provider_id.clone(),
-                    ResolvedProviderIdentity {
-                        provider_id: provider_id.clone(),
-                        adapter_identity,
-                        connection_revision,
-                    },
                 );
                 pending.insert(provider_id.clone(), provider);
                 failures.insert(provider_id.clone(), missing_plugin_secret());
@@ -620,11 +608,7 @@ async fn build_media_snapshot(
 
 enum RegisteredWasm {
     Ready(ResolvedProviderIdentity),
-    Pending {
-        provider: PendingWasmProvider,
-        adapter_identity: String,
-        connection_revision: String,
-    },
+    Pending { provider: PendingWasmProvider },
 }
 
 #[derive(Clone)]
@@ -746,8 +730,6 @@ async fn register_wasm_provider(
                 descriptor: parsed.descriptor,
                 schemas: parsed.schemas,
             },
-            adapter_identity,
-            connection_revision,
         });
     }
     let adapter = WasmMediaProvider::new(
