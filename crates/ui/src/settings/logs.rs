@@ -19,13 +19,11 @@ use crate::design::dialog::AppDialogWindowExt;
 use crate::design::icons::{Concept, concept};
 use crate::design::{
     ActionState, AppDialog, DialogActions, DialogSize, DialogVariant, EmptyState,
-    EmptyStateVariant, Field, MultiStateButton, StatusBadge, StatusTone, Surface, action_button,
-    select_style, typography,
+    EmptyStateVariant, Field, MultiStateButton, SearchField, StatusBadge, StatusTone, Surface,
+    action_button, select_style, typography,
 };
 use crate::i18n::localize_count;
-use crate::settings::{
-    SettingsChoice, caption, choice_select, input_field, is_select_confirm, page_header,
-};
+use crate::settings::{SettingsChoice, caption, choice_select, is_select_confirm, page_header};
 use crate::shell::root::control_size;
 use crate::state::{AppState, ErrorCenter};
 
@@ -254,19 +252,36 @@ impl TableDelegate for LogsDelegate {
         self.rows.len()
     }
 
-    fn column(&self, col_ix: usize, _cx: &App) -> Column {
+    fn column(&self, col_ix: usize, cx: &App) -> Column {
+        let style = &cx.global::<AppTheme>().style;
+        let width = style.layout.reading_width - style.space.panel_padding * 2.;
         match col_ix {
             0 => Column::new("time", t!("logs.column.time"))
-                .width(px(168.0))
+                .width(width * 0.25)
                 .resizable(false),
             1 => Column::new("level", t!("logs.column.level"))
-                .width(px(96.0))
+                .width(width * 0.15)
                 .resizable(false),
             2 => Column::new("source", t!("logs.column.source"))
-                .width(px(180.0))
+                .width(width * 0.24)
                 .resizable(false),
-            _ => Column::new("event", t!("logs.column.event")).width(px(560.0)),
+            _ => Column::new("event", t!("logs.column.event")).width(width * 0.36),
         }
+    }
+
+    fn render_th(
+        &mut self,
+        col_ix: usize,
+        _window: &mut Window,
+        cx: &mut Context<TableState<Self>>,
+    ) -> impl IntoElement {
+        let style = &cx.global::<AppTheme>().style;
+        div()
+            .w_full()
+            .when(col_ix == 0, |header| {
+                header.pl(style.size_metrics(style.default_size).icon + style.space.control_gap)
+            })
+            .child(self.column(col_ix, cx).name)
     }
 
     fn render_td(
@@ -328,14 +343,19 @@ impl TableDelegate for LogsDelegate {
         div()
             .id(self.row_element_id(row_ix))
             .when_some(field_detail, |row, detail| {
+                let metrics = theme.style.size_metrics(theme.style.default_size);
+                let indent = theme.style.space.panel_padding + metrics.icon * 0.5;
                 row.relative().bg(theme.colors.surface.sunken).child(
                     div()
                         .absolute()
-                        .inset_0()
+                        .top_0()
+                        .bottom_0()
+                        .right_0()
+                        .left(indent)
                         .flex()
                         .items_center()
                         .border_l(theme.style.border.width)
-                        .border_color(theme.border_hairline())
+                        .border_color(theme.colors.border.default)
                         .pl(theme.style.space.panel_padding)
                         .pr(theme.style.space.panel_padding)
                         .child(detail),
@@ -440,7 +460,7 @@ fn render_record_cell(
         0 => {
             let metrics = theme.style.size_metrics(size);
             h_flex()
-                .gap_2()
+                .gap(theme.style.space.control_gap)
                 .items_center()
                 .child(
                     div()
@@ -474,7 +494,7 @@ fn render_record_cell(
             .into_any_element(),
         _ => typography(
             div().truncate(),
-            TypographyRole::Control,
+            TypographyRole::Caption,
             theme.style.default_size,
             cx,
         )
@@ -900,11 +920,12 @@ impl LogsDiagnosticsPage {
         });
     }
 
-    fn render_header(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    fn render_header(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let style = &cx.global::<AppTheme>().style;
         h_flex()
             .w_full()
             .flex_wrap()
-            .gap_3()
+            .gap(style.space.control_gap)
             .items_center()
             .child(div().w(px(160.)).flex_shrink_0().child(select_style(
                 Select::new(&self.range_select).w_full(),
@@ -919,11 +940,10 @@ impl LogsDiagnosticsPage {
                 cx,
             )))
             .child(
-                div().flex_1().min_w(px(200.)).child(
-                    input_field(&self.search, true, false, window, cx)
-                        .w_full()
-                        .prefix(Icon::new(concept(Concept::Search))),
-                ),
+                div()
+                    .flex_1()
+                    .min_w(style.layout.reading_width * 0.25)
+                    .child(SearchField::new(&self.search).clearable(true)),
             )
             .into_any_element()
     }
@@ -941,7 +961,7 @@ impl LogsDiagnosticsPage {
 }
 
 impl Render for LogsDiagnosticsPage {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.global::<AppTheme>().clone();
         let export_action = h_flex()
             .gap_2()
@@ -979,9 +999,8 @@ impl Render for LogsDiagnosticsPage {
             });
         let row_count = self.table.read(cx).delegate().rows.len();
         let metrics = theme.style.size_metrics(theme.style.default_size);
-        let body_height = metrics.table_row_height
-            * ((row_count + 1).min(VISIBLE_LOG_ROWS + 1) as f32)
-            + metrics.table_row_height * 0.5;
+        let body_height =
+            metrics.table_row_height * ((row_count + 1).min(VISIBLE_LOG_ROWS + 1) as f32);
         let body = if self.unavailable {
             div()
                 .p(theme.style.space.panel_padding)
@@ -1028,7 +1047,7 @@ impl Render for LogsDiagnosticsPage {
                     .child(
                         div()
                             .p(theme.style.space.panel_padding)
-                            .child(self.render_header(window, cx)),
+                            .child(self.render_header(cx)),
                     )
                     .child(body),
             )
