@@ -853,18 +853,24 @@ impl AgentPanel {
 
     fn load_skills(&mut self, cx: &mut Context<Self>) {
         let handle = self.app_state.read(cx).handle().clone();
+        let project_generation = self.project_generation;
         cx.spawn(async move |this, cx| {
             let result = handle.list_skills().await;
-            if let Err(error) = this.update(cx, |panel, cx| match result {
-                Ok(skills) => {
-                    panel
-                        .transcript
-                        .update(cx, |model, cx| model.set_skills(skills, cx));
+            if let Err(error) = this.update(cx, |panel, cx| {
+                if panel.project_generation != project_generation {
+                    return;
                 }
-                Err(error) => logging::warn!(
-                    code = error.code().as_str(),
-                    "skill catalog unavailable for tool rows"
-                ),
+                match result {
+                    Ok(skills) => {
+                        panel
+                            .transcript
+                            .update(cx, |model, cx| model.set_skills(skills, cx));
+                    }
+                    Err(error) => logging::warn!(
+                        code = error.code().as_str(),
+                        "skill catalog unavailable for tool rows"
+                    ),
+                }
             }) {
                 logging::warn!(reason = ?error, "agent panel released before skills loaded");
             }
@@ -2082,7 +2088,7 @@ impl Render for AgentPanel {
         let model = self.transcript.read(cx);
         let show_header = header_title(model.session_name()).is_some()
             || !matches!(model.rows(), [] | [TranscriptRow::Welcome]);
-        let running = self.run.is_some() || self.session_running;
+        let running = self.opening || self.run.is_some() || self.session_running;
         let jump_label = if unread > 0 {
             SharedString::from(t!("agent.transcript.new_content", count = unread))
         } else {
