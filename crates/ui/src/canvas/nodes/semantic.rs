@@ -54,8 +54,8 @@ use crate::design::media::viewer::{ViewerOpenResult, ViewerOrigin, visible_origi
 use crate::design::toast::Toast;
 use crate::design::{
     AppMenu, AppMenuItem, EmptyState, EmptyStateVariant, FloatingToolbar, HoldToConfirmButton,
-    IconButton, RollingNumber, StatusDot, StatusTone, Surface, SurfaceVariant, ToolbarSeparator,
-    action_button, typography,
+    IconButton, StatusDot, StatusTone, Surface, SurfaceVariant, ToolbarSeparator, action_button,
+    typography,
 };
 use crate::plugin_ui;
 use crate::state::{AppState, AppStateEvent, ErrorCenter};
@@ -1646,6 +1646,7 @@ pub struct SemanticCanvasPanel {
     snapshot_version: Option<u64>,
     projection: SemanticProjection,
     graph: Entity<GraphData>,
+    node_sizes: HashMap<node_graph::NodeId, (node_graph::Size, u64)>,
     controller: GraphController,
     selection: Selection,
     viewport: Viewport,
@@ -1773,6 +1774,7 @@ impl SemanticCanvasPanel {
             snapshot_version: None,
             projection: SemanticProjection::default(),
             graph,
+            node_sizes: HashMap::new(),
             controller: GraphController::new(),
             selection: Selection::default(),
             viewport,
@@ -1996,6 +1998,7 @@ impl SemanticCanvasPanel {
             snapshot_version: None,
             projection,
             graph,
+            node_sizes: HashMap::new(),
             controller: GraphController::new(),
             selection: Selection::default(),
             viewport: Viewport::default(),
@@ -2518,6 +2521,7 @@ impl SemanticCanvasPanel {
         self.revision = revision;
         self.document_project = self.project_identity(cx);
         self.loading = false;
+        self.node_sizes.clear();
         self.rebuild_graph(cx);
         cx.notify();
     }
@@ -2527,12 +2531,27 @@ impl SemanticCanvasPanel {
             return;
         }
         self.card_layouts.borrow_mut().clear();
+        let node_padding = cx
+            .try_global::<AppTheme>()
+            .map_or(0.0, |theme| f32::from(theme.style.space.node_padding));
+        let estimated_size = node_graph::Size::new(256.0 + node_padding * 2.0, 140.0);
         let mut nodes = Vec::with_capacity(self.projection.cards().len());
+        let mut present = HashSet::with_capacity(self.projection.cards().len());
         for card in self.projection.cards() {
             let mut node = GraphNode::default();
-            node.id = node_graph::NodeId::new(card.id().as_str().to_owned());
+            let id = node_graph::NodeId::new(card.id().as_str().to_owned());
+            present.insert(id.clone());
+            node.id = id.clone();
             node.position =
                 node_graph::Point::new(card.position().x() as f32, card.position().y() as f32);
+            let signature = card_size_signature(card);
+            match self.node_sizes.get(&id) {
+                Some((size, stored)) if *stored == signature => node.size = Some(*size),
+                _ => {
+                    node.size = Some(estimated_size);
+                    node.size_is_provisional = true;
+                }
+            }
             node.draggable = card.card_type() != SemanticCardType::Group;
             node.layer = if card.card_type() == SemanticCardType::Group {
                 -1
@@ -2567,6 +2586,7 @@ impl SemanticCanvasPanel {
             }
             nodes.push(node);
         }
+        self.node_sizes.retain(|id, _| present.contains(id));
         let mut edges = Vec::with_capacity(self.projection.lines().len());
         for line in self.projection.lines() {
             let mut edge = GraphEdge::default();
@@ -3974,6 +3994,17 @@ impl SemanticCanvasPanel {
             GraphEvent::NodeMeasured(id, size) => {
                 let id = node_graph::NodeId::new(id.as_str().to_owned());
                 let size = *size;
+                if size.width.is_finite()
+                    && size.height.is_finite()
+                    && size.width >= 0.0
+                    && size.height >= 0.0
+                {
+                    let signature = NodeId::parse(id.as_str())
+                        .ok()
+                        .and_then(|node_id| self.projection.card(&node_id).map(card_size_signature))
+                        .unwrap_or_default();
+                    self.node_sizes.insert(id.clone(), (size, signature));
+                }
                 self.graph.update(cx, |graph, cx| {
                     if graph.set_node_measured_size(&id, size) {
                         cx.notify();
@@ -4055,6 +4086,7 @@ impl SemanticCanvasPanel {
         let category_panel = panel.clone();
         let perf = self.perf.clone();
         let render_perf = perf.clone();
+        let block_panel = panel.clone();
         let mut config = GraphConfig::default();
         config.snap = self.snap_to_grid.then_some(8.0);
         config.tool = node_graph::GraphTool::Select;
@@ -4069,6 +4101,31 @@ impl SemanticCanvasPanel {
         .config(config)
         .controller(&controller)
         .perf_sink(perf.clone())
+        .detail_level(|zoom| {
+            if zoom < 0.72 {
+                node_graph::DetailLevel::Simplified
+            } else {
+                node_graph::DetailLevel::Full
+            }
+        })
+        .far_zoom_blocks(0.45, move |id, cx| {
+            let theme = cx.global::<AppTheme>();
+            let category = NodeId::parse(id.as_str()).ok().and_then(|node_id| {
+                block_panel.upgrade().and_then(|panel| {
+                    panel.read_with(cx, |panel, _| {
+                        panel
+                            .projection
+                            .card(&node_id)
+                            .map(|card| card_category(card.card_type(), card.generation()))
+                    })
+                })
+            });
+            match category {
+                Some(category) => theme.category(category).opacity(0.85),
+                None => theme.colors.surface.node,
+            }
+        })
+        .measure_full_detail_only(true)
         .edge_presentation(
             EdgePresentation::new()
                 .with_visible(true)
@@ -4084,17 +4141,22 @@ impl SemanticCanvasPanel {
                     .map(|card| card_category(card.card_type(), card.generation()))
             })
         })
-        .node_renderer(move |id, _detail, zoom, _hovered, _selected, window, cx| {
+        .node_renderer(move |id, detail, zoom, _hovered, _selected, window, cx| {
             let Ok(node_id) = NodeId::parse(id.as_str()) else {
                 return div().into_any_element();
             };
             let layout = panel.upgrade().and_then(|panel| {
                 panel.read_with(cx, |panel, cx| {
                     let card = panel.projection.card(&node_id).cloned()?;
-                    let generating = card
-                        .address()
-                        .and_then(|address| SymbolId::parse(address).ok())
-                        .is_some_and(|symbol| panel.run_bar.read(cx).node_is_generating(&symbol));
+                    let generating = if detail == node_graph::DetailLevel::Full {
+                        card.address()
+                            .and_then(|address| SymbolId::parse(address).ok())
+                            .is_some_and(|symbol| {
+                                panel.run_bar.read(cx).node_is_generating(&symbol)
+                            })
+                    } else {
+                        false
+                    };
                     let theme = cx.global::<AppTheme>();
                     let metrics = card_metrics(theme, crate::design::text_scale(cx));
                     let scaled = metrics.scaled(zoom);
@@ -4165,6 +4227,20 @@ impl SemanticCanvasPanel {
             let Some((card, generating, plan, metrics, inner_width)) = layout else {
                 return div().into_any_element();
             };
+            if detail == node_graph::DetailLevel::Simplified {
+                let theme = cx.global::<AppTheme>().clone();
+                return v_flex()
+                    .w(rems(16.0))
+                    .gap(theme.style.space.control_gap)
+                    .child(
+                        Label::new(card.title().clone())
+                            .truncate()
+                            .text_sm()
+                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                            .text_color(theme.colors.text.primary),
+                    )
+                    .into_any_element();
+            }
             let thumbnail = if plan.shows_thumbnail() {
                 semantic_card_thumbnail(
                     &card,
@@ -4330,20 +4406,16 @@ impl SemanticCanvasPanel {
                                         ),
                                     )
                                     .child(
-                                        RollingNumber::new(
-                                            "semantic-canvas-zoom-value",
-                                            label.clone(),
-                                        )
-                                        .value(f64::from(percent))
-                                        .reserve(crate::format::percentage(
-                                            (app::Viewport::MAX_ZOOM * 100.0).round() as u32,
-                                        ))
-                                        .size(Size::Small)
-                                        .text_color(theme.colors.text.muted)
-                                        .accessibility_label(t!(
-                                            "canvas.semantic.zoom",
-                                            percent = label
-                                        )),
+                                        div()
+                                            .flex()
+                                            .justify_center()
+                                            .min_w(px(40.0))
+                                            .px(theme.style.space.control_gap)
+                                            .child(
+                                                Label::new(label.clone())
+                                                    .text_xs()
+                                                    .text_color(theme.colors.text.muted),
+                                            ),
                                     )
                                     .child(
                                         IconButton::new(
@@ -4838,6 +4910,9 @@ fn settle_canvas_thumbnails(
     cx: &mut App,
 ) {
     let mut current = std::mem::take(&mut *measured.borrow_mut());
+    if current.is_empty() && thumbnails.borrow().is_empty() {
+        return;
+    }
     current.retain(|_, thumbnail| {
         if !visible_origin(thumbnail.bounds, viewport) {
             thumbnail.presentation = None;
@@ -5246,6 +5321,21 @@ fn semantic_card_element(
             |card_element, status| card_element.child(status),
         )
         .into_any_element()
+}
+
+fn card_size_signature(card: &SemanticCard) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    (card.card_type() as u8).hash(&mut hasher);
+    card.title().as_ref().hash(&mut hasher);
+    card.address().hash(&mut hasher);
+    card.variant().hash(&mut hasher);
+    (card.status() as u8).hash(&mut hasher);
+    card.locked().hash(&mut hasher);
+    card.generation()
+        .map(|generation| generation as u8)
+        .hash(&mut hasher);
+    card.output().hash(&mut hasher);
+    hasher.finish()
 }
 
 fn card_category(

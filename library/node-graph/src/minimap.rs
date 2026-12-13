@@ -244,21 +244,30 @@ impl Element for MiniMapCanvas {
             (None, None) => Rect::default(),
         };
         let mapping = mapping_for(bounds, union);
-        let nodes = graph
-            .nodes()
-            .map(|node| {
-                let world = Rect::new(node.position, node.size.unwrap_or_default());
-                let mut pixels = mapping.rect_to_pixels(world);
-                let minimum = theme.style.focus_ring_width();
-                if pixels.size.width < minimum || pixels.size.height < minimum {
-                    pixels = pixels.dilate(minimum);
+        let mut occupied_cells = std::collections::HashSet::new();
+        let decimate = graph.node_count() > 400;
+        let minimum = theme.style.focus_ring_width();
+        let mut nodes = Vec::with_capacity(graph.node_count().min(512));
+        for node in graph.nodes() {
+            let world = Rect::new(node.position, node.size.unwrap_or_default());
+            let mut pixels = mapping.rect_to_pixels(world);
+            if decimate {
+                let cell = (
+                    (f32::from(pixels.origin.x) * 0.5).floor() as i32,
+                    (f32::from(pixels.origin.y) * 0.5).floor() as i32,
+                );
+                if !occupied_cells.insert(cell) {
+                    continue;
                 }
-                MiniMapNode {
-                    id: node.id.clone(),
-                    pixels,
-                }
-            })
-            .collect();
+            }
+            if pixels.size.width < minimum || pixels.size.height < minimum {
+                pixels = pixels.dilate(minimum);
+            }
+            nodes.push(MiniMapNode {
+                id: node.id.clone(),
+                pixels,
+            });
+        }
         let viewport = visible.map(|visible| mapping.rect_to_pixels(visible));
         let hitbox = window.insert_hitbox(bounds, HitboxBehavior::BlockMouse);
         let geometry = Rc::new(MiniMapGeometry {
