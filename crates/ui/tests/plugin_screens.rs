@@ -418,9 +418,7 @@ fn install_flow_shows_digest_id_version_and_every_permission(cx: &mut TestAppCon
             "the origin must appear exactly once, inside its permission label"
         );
         assert!(
-            !painted
-                .iter()
-                .any(|text| *text == "https://captions.example.com"),
+            !painted.contains(&"https://captions.example.com"),
             "the origin must not repeat on a second line"
         );
     });

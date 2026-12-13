@@ -366,7 +366,7 @@ fn permission_rows_keep_the_canonical_order_and_origins(cx: &mut TestAppContext)
                 "{origin} must appear exactly once, inside its permission label"
             );
             assert!(
-                !painted.iter().any(|text| *text == origin),
+                !painted.contains(&origin),
                 "{origin} must not repeat on a second line"
             );
         }
