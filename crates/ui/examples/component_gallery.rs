@@ -20,12 +20,14 @@ fn main() {
             app_id: Some("openflow-component-gallery".to_owned()),
             ..WindowOptions::default()
         };
-        if gpui_kit::open_window(options, cx, |window, cx| {
+        let opened = gpui_kit::open_window(options, cx, |window, cx| {
             cx.new(|cx| ComponentGalleryView::new(window, cx))
+        });
+        cx.spawn(async move |cx| {
+            if opened.await.is_err() {
+                cx.update(|cx| cx.quit());
+            }
         })
-        .is_err()
-        {
-            cx.quit();
-        }
+        .detach();
     });
 }

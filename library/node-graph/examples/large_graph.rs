@@ -68,9 +68,12 @@ fn main() {
         let opened = gpui_kit::open_window(window_options, cx, move |_, cx| {
             cx.new(|cx| Demo::new(options, cx))
         });
-        if opened.is_err() {
-            cx.quit();
-        }
+        cx.spawn(async move |cx| {
+            if opened.await.is_err() {
+                cx.update(|cx| cx.quit());
+            }
+        })
+        .detach();
     });
 }
 

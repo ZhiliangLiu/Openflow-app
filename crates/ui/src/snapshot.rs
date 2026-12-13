@@ -97,6 +97,7 @@ pub enum SnapshotOverlay {
     WorkspaceFileTreeContextMenu,
     WorkspaceTabContextMenu,
     ProjectsRename,
+    ProjectsDelete,
     LegacyMigration,
     LegacyMigrationResult,
     MediaViewer,
@@ -112,7 +113,7 @@ pub enum SnapshotOverlay {
 }
 
 impl SnapshotOverlay {
-    pub const ALL: [SnapshotOverlay; 30] = [
+    pub const ALL: [SnapshotOverlay; 31] = [
         SnapshotOverlay::CanvasContextMenu,
         SnapshotOverlay::CanvasNodeContextMenu,
         SnapshotOverlay::CanvasAddNodeMenu,
@@ -131,6 +132,7 @@ impl SnapshotOverlay {
         SnapshotOverlay::SettingsMediaCostReminder,
         SnapshotOverlay::SettingsLogsExport,
         SnapshotOverlay::ProjectsRename,
+        SnapshotOverlay::ProjectsDelete,
         SnapshotOverlay::LegacyMigration,
         SnapshotOverlay::LegacyMigrationResult,
         SnapshotOverlay::MediaViewer,
@@ -165,6 +167,7 @@ impl SnapshotOverlay {
             SnapshotOverlay::WorkspaceFileTreeContextMenu => "workspace-file-tree-context-menu",
             SnapshotOverlay::WorkspaceTabContextMenu => "workspace-tab-context-menu",
             SnapshotOverlay::ProjectsRename => "projects-rename",
+            SnapshotOverlay::ProjectsDelete => "projects-delete",
             SnapshotOverlay::LegacyMigration => "legacy-migration",
             SnapshotOverlay::LegacyMigrationResult => "legacy-migration-result",
             SnapshotOverlay::MediaViewer => "media-viewer",
@@ -192,7 +195,7 @@ impl SnapshotOverlay {
         match self {
             SnapshotOverlay::NewProject | SnapshotOverlay::CommandPalette => Route::Home,
             SnapshotOverlay::HoverPrimaryButton => Route::Welcome,
-            SnapshotOverlay::ProjectsRename => Route::Projects,
+            SnapshotOverlay::ProjectsRename | SnapshotOverlay::ProjectsDelete => Route::Projects,
             SnapshotOverlay::LegacyMigration | SnapshotOverlay::LegacyMigrationResult => {
                 Route::Home
             }

@@ -137,7 +137,7 @@ impl MediaFactsBackend for GStreamerFactsBackend {
             DecodeKind::Video,
             frame_caps(output_caps(source, Some(request.max_size())))?,
         )?;
-        let raw = frame_at(&session, request.media_time(), cancel)?;
+        let raw = frame_at(&session, request.presentation_time(), cancel)?;
         let (media_time, frame) = convert_frame(raw)?;
         let presentation_time = media_time.saturating_sub(request.timeline_origin());
         let result = ExtractedFrame::new(presentation_time, media_time, frame);
