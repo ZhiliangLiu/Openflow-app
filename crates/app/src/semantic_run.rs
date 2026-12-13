@@ -3,6 +3,8 @@ use std::future::Future;
 use std::sync::{Arc, Mutex as StdMutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use crate::tasks::TaskDescriptor;
+use crate::*;
 use agent::ModelSelection;
 use project_model::{
     CompilePlan, CompileResult, Diagnostic, DiagnosticCode, Freshness, GenerationKind, PromptPart,
@@ -14,13 +16,7 @@ use providers::{
 };
 use tokio::time::Instant;
 use types::{CancellationToken, RunId, TaskId};
-use workspace::{FileRevision, Workspace, WorkspaceError, WorkspacePath, WorkspaceRoot};
-
-use crate::adapters::media_provider_plugin::{
-    assemble_media_registry, load_or_create_connection_key,
-};
-use crate::tasks::TaskDescriptor;
-use crate::*;
+use workspace::{FileRevision, Workspace, WorkspaceError, WorkspacePath};
 
 const SEMANTIC_MAX_CONCURRENCY: usize = 4;
 const SEMANTIC_QUOTE_TTL_MILLIS: u64 = 10 * 60 * 1000;
@@ -1057,26 +1053,9 @@ impl AppHandle {
     }
 
     async fn semantic_quote_media_client(&self) -> Result<MediaClient, AppError> {
-        let root = WorkspaceRoot::open(&self.0.data_directory).await?;
-        let data_workspace = Workspace::new(root.clone());
-        let key = load_or_create_connection_key(&data_workspace).await?;
-        let settings = self.0.settings.as_ref().map(|store| store.snapshot());
-        let hydrated = match settings.as_ref() {
-            Some(settings) => Some(crate::provider_settings::hydrate_media_settings(
-                self, settings,
-            )?),
-            None => None,
-        };
-        let mut plugins = self.0.media.plugins_snapshot();
-        if let Some(provider) = self.0.ports.semantic_media_provider() {
-            let id = provider.descriptor().id;
-            if !plugins.iter().any(|plugin| plugin.descriptor().id == id) {
-                plugins.push(Arc::clone(provider));
-            }
-        }
-        let assembled = assemble_media_registry(&root, hydrated.as_ref(), &key, &plugins).await?;
-        MediaClient::new(
-            assembled.registry,
+        let snapshot = self.media_snapshot().await?;
+        MediaClient::from_registry(
+            Arc::clone(&snapshot.registry),
             Arc::new(SemanticCheckpointSink) as Arc<dyn TaskCheckpointSink>,
         )
         .map(|client| self.apply_media_download_policy(client))

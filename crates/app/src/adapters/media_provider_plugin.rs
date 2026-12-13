@@ -1,19 +1,54 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
+use connectors::{FetchOptions, HttpPolicy, HttpRequest, RequestContext, SearchOptions, WebClient};
+use futures::future::BoxFuture;
 use logging::Secret;
-use providers::{MediaProviderConfig, MediaProviderPlugin, ProviderRegistry};
-use serde_json::{Map, Value};
+use plugins::{
+    LegacyMapping, MediaBinding, MediaLease, MediaLeaseGuard, PluginError, PluginErrorCode,
+    PluginId, PluginMediaType, PluginState, PluginWorld, ProviderArtifact, ProviderAuth,
+    ProviderBinding, ProviderCancelOutcome, ProviderCatalog, ProviderDispatch,
+    ProviderGenerateRequest, ProviderHandle, ProviderPoll, ProviderPriceRequest, ProviderReference,
+    ProviderSubmission, ProviderTaskData as PluginTaskData, StagingFile,
+};
+use providers::{
+    GeneratedMedia, MediaCancel, MediaInput, MediaInputSource, MediaPoll, MediaProviderConfig,
+    MediaProviderPlugin, MediaRequest, MediaSource, MediaSubmission, MediaTimeouts, MediaType,
+    ModelParameterSchema, ParameterSpec, ParameterValueType, PriceReference, PriceRequest,
+    ProviderBalance, ProviderDescriptor, ProviderError, ProviderModel, ProviderModelType,
+    ProviderPrice, ProviderRegistry, ProviderTaskData, RequestBudget, VideoMode,
+};
+use semver::Version;
+use serde::Deserialize;
+use serde_json::{Map, Value, json};
 use types::{AppError, CancellationToken, ErrorCode};
+use url::Url;
 use uuid::Uuid;
 use workspace::{Workspace, WorkspaceError, WorkspacePath, WorkspaceRoot, WriteMode, WriteOptions};
 
 use crate::adapters::attachment_store::{sha256, sha256_hex};
+use crate::plugins_runtime::MediaProviderInstance;
+use crate::{AppHandle, MediaProviderSource, PluginGeneration, app_error};
 
 const CONNECTION_KEY_DIRECTORY: &str = "media-connections";
 const CONNECTION_KEY_PATH: &str = "media-connections/connection.key";
 const LEGACY_CONNECTION_KEY_PATH: &str = "mediaTasks/v2/connection.key";
 const PROVIDER_TEMPLATES_DIR: &str = "providerTemplates";
+
+const MAX_CATALOG_JSON_BYTES: usize = 256 * 1024;
+const MAX_CATALOG_RULES: usize = 1000;
+const MAX_AUTH_PREFIXES: usize = 8;
+const MAX_TASK_EXTRA_BYTES: usize = 16 * 1024;
+const MAX_INLINE_ARTIFACT_BYTES: u64 = 2 * 1024 * 1024;
+const MAX_STAGED_ARTIFACT_BYTES: u64 = 100 * 1024 * 1024;
+const MAX_IMAGE_REFERENCE_BYTES: u64 = 30 * 1024 * 1024;
+const MAX_REFERENCE_BYTES: u64 = 100 * 1024 * 1024;
+const MAX_TOTAL_REFERENCE_BYTES: u64 = 512 * 1024 * 1024;
+const MAX_PRICE: f64 = 1_000_000_000.0;
+const STAGING_PREFIX: &str = ".openflow/tasks/staging/";
+const BIND_TIMEOUT: Duration = Duration::from_secs(15);
+const REFERENCE_DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(120);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ResolvedProviderIdentity {
@@ -22,9 +57,64 @@ pub(crate) struct ResolvedProviderIdentity {
     pub(crate) connection_revision: String,
 }
 
-pub(crate) struct AssembledMediaProviders {
-    pub(crate) registry: ProviderRegistry,
+pub(crate) struct MediaRegistryService {
+    cache: tokio::sync::Mutex<Option<CachedMediaSnapshot>>,
+}
+
+impl MediaRegistryService {
+    pub(crate) fn new() -> Self {
+        Self {
+            cache: tokio::sync::Mutex::new(None),
+        }
+    }
+
+    pub(crate) async fn invalidate(&self) {
+        *self.cache.lock().await = None;
+    }
+}
+
+struct CachedMediaSnapshot {
+    settings_revision: workspace::SettingsRevision,
+    plugin_generation: PluginGeneration,
+    snapshot: Arc<MediaSnapshot>,
+}
+
+pub(crate) struct MediaSnapshot {
+    pub(crate) registry: Arc<ProviderRegistry>,
     pub(crate) identities: HashMap<String, ResolvedProviderIdentity>,
+    pub(crate) failures: HashMap<String, AppError>,
+    pub(crate) pending: HashMap<String, PendingWasmProvider>,
+    pub(crate) sources: HashMap<String, MediaProviderSource>,
+}
+
+impl MediaSnapshot {
+    pub(crate) fn descriptor(&self, provider_id: &str) -> Option<ProviderDescriptor> {
+        if let Some(descriptor) = self
+            .registry
+            .list_providers()
+            .into_iter()
+            .find(|descriptor| descriptor.id == provider_id)
+        {
+            return Some(descriptor);
+        }
+        self.pending
+            .get(provider_id)
+            .map(|pending| pending.descriptor.clone())
+    }
+
+    pub(crate) fn schema(&self, provider_id: &str, model: &str) -> Option<ModelParameterSchema> {
+        if let Some(pending) = self.pending.get(provider_id) {
+            if let Some(schema) = pending.schemas.get(model) {
+                return Some(schema.clone());
+            }
+        }
+        self.registry.model_schema(provider_id, model).ok()
+    }
+}
+
+pub(crate) struct PendingWasmProvider {
+    pub(crate) descriptor: ProviderDescriptor,
+    pub(crate) schemas: HashMap<String, ModelParameterSchema>,
 }
 
 static CONNECTION_KEY_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -240,24 +330,148 @@ fn extract_sorted_headers(config: &Map<String, Value>) -> BTreeMap<String, Strin
     sorted
 }
 
-pub(crate) async fn assemble_media_registry(
-    data_root: &WorkspaceRoot,
-    settings: Option<&Map<String, Value>>,
-    key: &[u8; 32],
-    plugins: &[Arc<dyn MediaProviderPlugin>],
-) -> Result<AssembledMediaProviders, AppError> {
-    let configured = settings.map(extract_provider_configs).unwrap_or_default();
-    let data_workspace = Workspace::new(data_root.clone());
+impl AppHandle {
+    pub(crate) async fn media_snapshot(&self) -> Result<Arc<MediaSnapshot>, AppError> {
+        let Some(store) = self.0.settings.as_ref() else {
+            return Err(self
+                .0
+                .settings_error
+                .clone()
+                .unwrap_or_else(|| app_error("app.settings_unavailable")));
+        };
+        let settings_revision = store.revision();
+        let plugin_generation = self
+            .0
+            .plugins
+            .inventory()
+            .map(|inventory| inventory.generation())
+            .unwrap_or(PluginGeneration::new(0));
+        let mut cache = self.0.media_registry.cache.lock().await;
+        if let Some(cached) = cache.as_ref()
+            && cached.settings_revision == settings_revision
+            && cached.plugin_generation == plugin_generation
+        {
+            return Ok(Arc::clone(&cached.snapshot));
+        }
+        let snapshot = Arc::new(build_media_snapshot(self, &store.snapshot()).await?);
+        *cache = Some(CachedMediaSnapshot {
+            settings_revision,
+            plugin_generation,
+            snapshot: Arc::clone(&snapshot),
+        });
+        Ok(snapshot)
+    }
+}
+
+async fn build_media_snapshot(
+    handle: &AppHandle,
+    settings: &Map<String, Value>,
+) -> Result<MediaSnapshot, AppError> {
+    let root = WorkspaceRoot::open(&handle.0.data_directory).await?;
+    let data_workspace = Workspace::new(root.clone());
+    let key = load_or_create_connection_key(&data_workspace).await?;
+    let hydrated = crate::provider_settings::hydrate_media_settings(handle, settings)?;
+    let configured = extract_provider_configs(settings);
+    let hydrated_configs = extract_provider_configs(&hydrated);
+    let instances = handle.0.plugins.media_provider_instances();
     let mut registry = ProviderRegistry::new();
     let mut identities = HashMap::new();
+    let mut failures = HashMap::new();
+    let mut pending = HashMap::new();
+    let mut sources = HashMap::new();
 
-    for plugin in plugins {
-        let descriptor = plugin.descriptor();
-        let provider_id = descriptor.id;
+    for (provider_id, config_map) in &configured {
+        let source = match plugin_source(config_map) {
+            Ok(Some(source)) => source,
+            Ok(None) => continue,
+            Err(error) => {
+                sources.insert(
+                    provider_id.clone(),
+                    MediaProviderSource::Unavailable {
+                        reason: error.clone(),
+                    },
+                );
+                failures.insert(provider_id.clone(), error);
+                continue;
+            }
+        };
+        let hydrated_map = hydrated_configs
+            .get(provider_id)
+            .cloned()
+            .unwrap_or_else(|| config_map.clone());
+        match register_wasm_provider(
+            &mut registry,
+            provider_id,
+            &source,
+            &instances,
+            config_map,
+            &hydrated_map,
+            &key,
+        )
+        .await
+        {
+            Ok(RegisteredWasm::Ready(identity)) => {
+                sources.insert(
+                    provider_id.clone(),
+                    plugin_media_source(&source, &instances),
+                );
+                identities.insert(provider_id.clone(), identity);
+            }
+            Ok(RegisteredWasm::Pending { provider }) => {
+                sources.insert(
+                    provider_id.clone(),
+                    plugin_media_source(&source, &instances),
+                );
+                pending.insert(provider_id.clone(), provider);
+                failures.insert(provider_id.clone(), missing_plugin_secret());
+            }
+            Err(error) => {
+                logging::warn!(
+                    provider_id = %provider_id,
+                    error.code = error.code(),
+                    "media plugin provider registration skipped"
+                );
+                sources.insert(
+                    provider_id.clone(),
+                    MediaProviderSource::Unavailable {
+                        reason: error.clone(),
+                    },
+                );
+                failures.insert(provider_id.clone(), error);
+            }
+        }
+    }
+
+    let mut test_plugins = handle.0.media.plugins_snapshot();
+    if let Some(provider) = handle.0.ports.semantic_media_provider() {
+        let provider_id = provider.descriptor().id;
+        if !test_plugins
+            .iter()
+            .any(|plugin| plugin.descriptor().id == provider_id)
+        {
+            test_plugins.push(Arc::clone(provider));
+        }
+    }
+    for plugin in test_plugins {
+        let provider_id = plugin.descriptor().id;
+        if registry
+            .list_providers()
+            .iter()
+            .any(|descriptor| descriptor.id == provider_id)
+            || configured
+                .get(&provider_id)
+                .is_some_and(|config| matches!(plugin_source(config), Ok(Some(_)) | Err(_)))
+        {
+            continue;
+        }
         let config_map = configured.get(&provider_id).cloned().unwrap_or_default();
-        let secret = extract_secret(&config_map);
+        let hydrated_map = hydrated_configs
+            .get(&provider_id)
+            .cloned()
+            .unwrap_or_else(|| config_map.clone());
+        let secret = extract_secret(&hydrated_map);
         let connection_revision = compute_connection_revision(
-            key,
+            &key,
             &provider_id,
             "plugin",
             &config_map,
@@ -266,9 +480,10 @@ pub(crate) async fn assemble_media_registry(
         );
         let media_config =
             MediaProviderConfig::new(provider_id.clone(), connection_revision.clone())
-                .with_settings(config_map);
-        match registry.register_plugin(media_config, Arc::clone(plugin)) {
+                .with_settings(config_map.clone());
+        match registry.register_plugin(media_config, Arc::clone(&plugin)) {
             Ok(()) => {
+                sources.insert(provider_id.clone(), MediaProviderSource::Builtin);
                 identities.insert(
                     provider_id.clone(),
                     ResolvedProviderIdentity {
@@ -282,85 +497,277 @@ pub(crate) async fn assemble_media_registry(
                 logging::warn!(
                     provider_id = %provider_id,
                     error.code = error.code(),
-                    "media plugin registration skipped"
+                    "media test provider registration skipped"
                 );
+                failures.insert(provider_id, AppError::from(error));
             }
         }
     }
 
-    for (provider_id, config_map) in configured {
-        if identities.contains_key(&provider_id) {
+    for (provider_id, config_map) in &configured {
+        if identities.contains_key(provider_id) {
             continue;
         }
-        let secret = extract_secret(&config_map);
+        if matches!(plugin_source(config_map), Ok(Some(_)) | Err(_)) {
+            continue;
+        }
+        let hydrated_map = hydrated_configs
+            .get(provider_id)
+            .cloned()
+            .unwrap_or_else(|| config_map.clone());
+        let secret = extract_secret(&hydrated_map);
         if let Some(template_bytes) =
-            load_template_bytes(&data_workspace, &provider_id, &config_map).await
+            load_template_bytes(&data_workspace, provider_id, config_map).await
         {
             let template_digest = sha256_hex(&template_bytes);
             let adapter_identity = format!("template-{template_digest}");
             let connection_revision = compute_connection_revision(
-                key,
-                &provider_id,
+                &key,
+                provider_id,
                 "template",
-                &config_map,
+                config_map,
                 &secret,
                 Some(&template_digest),
             );
             let media_config =
                 MediaProviderConfig::new(provider_id.clone(), connection_revision.clone())
-                    .with_settings(config_map);
+                    .with_settings(config_map.clone());
             match registry.register_template(media_config, &template_bytes, Secret::new(secret)) {
                 Ok(()) => {
+                    sources.insert(
+                        provider_id.clone(),
+                        MediaProviderSource::Template {
+                            digest: template_digest,
+                        },
+                    );
                     identities.insert(
                         provider_id.clone(),
                         ResolvedProviderIdentity {
-                            provider_id,
+                            provider_id: provider_id.clone(),
                             adapter_identity,
                             connection_revision,
                         },
                     );
                 }
                 Err(error) => {
+                    let error = AppError::from(error);
                     logging::warn!(
                         provider_id = %provider_id,
                         error.code = error.code(),
                         "media template provider registration skipped"
                     );
+                    failures.insert(provider_id.clone(), error);
                 }
             }
             continue;
         }
 
         let connection_revision =
-            compute_connection_revision(key, &provider_id, "builtin", &config_map, &secret, None);
+            compute_connection_revision(&key, provider_id, "builtin", config_map, &secret, None);
         let media_config =
             MediaProviderConfig::new(provider_id.clone(), connection_revision.clone())
-                .with_settings(config_map);
+                .with_settings(config_map.clone());
         match registry.register_builtin(media_config, Secret::new(secret)) {
             Ok(()) => {
+                sources.insert(provider_id.clone(), MediaProviderSource::Builtin);
                 identities.insert(
                     provider_id.clone(),
                     ResolvedProviderIdentity {
-                        adapter_identity: builtin_adapter_identity(&provider_id),
-                        provider_id,
+                        adapter_identity: builtin_adapter_identity(provider_id),
+                        provider_id: provider_id.clone(),
                         connection_revision,
                     },
                 );
             }
             Err(error) => {
+                let error = AppError::from(error);
                 logging::debug!(
                     provider_id = %provider_id,
                     error.code = error.code(),
                     "media builtin provider registration skipped"
                 );
+                sources.insert(
+                    provider_id.clone(),
+                    MediaProviderSource::Unavailable {
+                        reason: error.clone(),
+                    },
+                );
+                failures.insert(provider_id.clone(), error);
             }
         }
     }
 
-    Ok(AssembledMediaProviders {
-        registry,
+    Ok(MediaSnapshot {
+        registry: Arc::new(registry),
         identities,
+        failures,
+        pending,
+        sources,
     })
+}
+
+enum RegisteredWasm {
+    Ready(ResolvedProviderIdentity),
+    Pending { provider: PendingWasmProvider },
+}
+
+#[derive(Clone)]
+struct PluginSource {
+    plugin: PluginId,
+    provider: String,
+}
+
+fn plugin_source(config: &Map<String, Value>) -> Result<Option<PluginSource>, AppError> {
+    let Some(source) = config.get("source") else {
+        return Ok(None);
+    };
+    let Some(source) = source.as_object() else {
+        return Err(provider_error("providers.invalid_config"));
+    };
+    if source.get("kind").and_then(Value::as_str) != Some("plugin") {
+        return Ok(None);
+    }
+    let plugin = source
+        .get("plugin")
+        .and_then(Value::as_str)
+        .and_then(|plugin| PluginId::parse(plugin).ok())
+        .ok_or_else(|| provider_error("providers.invalid_config"))?;
+    let provider = source
+        .get("provider")
+        .and_then(Value::as_str)
+        .ok_or_else(|| provider_error("providers.invalid_config"))?;
+    Ok(Some(PluginSource {
+        plugin,
+        provider: provider.to_owned(),
+    }))
+}
+
+fn plugin_media_source(
+    source: &PluginSource,
+    instances: &[MediaProviderInstance],
+) -> MediaProviderSource {
+    let Some(instance) = instances
+        .iter()
+        .find(|instance| instance.handle.id() == &source.plugin)
+    else {
+        return MediaProviderSource::Unavailable {
+            reason: provider_error("providers.source_disabled"),
+        };
+    };
+    MediaProviderSource::Plugin {
+        plugin: instance.handle.id().clone(),
+        name: instance.name.clone(),
+        version: instance.version.clone(),
+        digest: instance.digest.to_hex(),
+    }
+}
+
+async fn register_wasm_provider(
+    registry: &mut ProviderRegistry,
+    provider_id: &str,
+    source: &PluginSource,
+    instances: &[MediaProviderInstance],
+    config: &Map<String, Value>,
+    hydrated: &Map<String, Value>,
+    key: &[u8; 32],
+) -> Result<RegisteredWasm, AppError> {
+    if source.provider != provider_id {
+        return Err(provider_error("providers.invalid_config"));
+    }
+    let Some(instance) = instances
+        .iter()
+        .find(|instance| instance.handle.id() == &source.plugin)
+    else {
+        return Err(provider_error("providers.source_disabled"));
+    };
+    if !instance
+        .provider_ids
+        .iter()
+        .any(|contribution| contribution.as_str() == provider_id)
+    {
+        return Err(provider_error("providers.source_disabled"));
+    }
+    if instance.handle.state() != PluginState::Active
+        || instance.handle.manifest().world() != PluginWorld::MediaProvider
+    {
+        return Err(provider_error("providers.source_disabled"));
+    }
+    let granted_origins = canonical_origins(instance.grants.network_origins().iter());
+    let settings_json = serialize_bind_settings(config)?;
+    let provider = instance
+        .handle
+        .provider(provider_id)
+        .map_err(AppError::from)?;
+    let catalog = tokio::time::timeout(
+        BIND_TIMEOUT,
+        provider.bind(
+            ProviderBinding::new(provider_id.to_owned(), settings_json),
+            CancellationToken::new(),
+        ),
+    )
+    .await
+    .map_err(|_| provider_error("providers.source_disabled"))?
+    .map_err(AppError::from)?;
+    let parsed = parse_provider_catalog(
+        provider_id,
+        instance.handle.manifest().wit_version(),
+        &catalog,
+        &granted_origins,
+    )?;
+    let secret = extract_secret(hydrated);
+    let non_secret = strip_secret_fields(config);
+    let connection_revision =
+        compute_connection_revision(key, provider_id, "plugin", &non_secret, &secret, None);
+    let adapter_identity = format!(
+        "plugin:{}:{}:{}",
+        instance.handle.id().as_str(),
+        instance.version,
+        instance.digest.to_hex()
+    );
+    if parsed.auth.is_some() && secret.is_empty() {
+        return Ok(RegisteredWasm::Pending {
+            provider: PendingWasmProvider {
+                descriptor: parsed.descriptor,
+                schemas: parsed.schemas,
+            },
+        });
+    }
+    let adapter = WasmMediaProvider::new(
+        provider_id,
+        provider,
+        parsed,
+        secret,
+        adapter_identity.clone(),
+        granted_origins,
+    );
+    registry
+        .register_plugin(
+            MediaProviderConfig::new(provider_id.to_owned(), connection_revision.clone())
+                .with_settings(non_secret),
+            Arc::new(adapter),
+        )
+        .map_err(AppError::from)?;
+    logging::debug!(
+        provider_id = %provider_id,
+        plugin = %instance.handle.id().as_str(),
+        generation = instance.generation.value(),
+        "wasm media provider registered"
+    );
+    Ok(RegisteredWasm::Ready(ResolvedProviderIdentity {
+        provider_id: provider_id.to_owned(),
+        adapter_identity,
+        connection_revision,
+    }))
+}
+
+fn missing_plugin_secret() -> AppError {
+    AppError::builder(ErrorCode::from_static("providers.invalid_config"))
+        .param("missing_field", "apiKey")
+        .build()
+}
+
+fn provider_error(code: &'static str) -> AppError {
+    AppError::new(ErrorCode::from_static(code))
 }
 
 fn builtin_adapter_identity(provider_id: &str) -> String {
@@ -374,6 +781,55 @@ fn extract_secret(config: &Map<String, Value>) -> String {
     first_string(config, &["apiKey", "api_key", "secret", "token"])
         .unwrap_or("")
         .to_owned()
+}
+
+fn is_secret_setting_key(key: &str) -> bool {
+    let normalized = key
+        .chars()
+        .filter(|character| !matches!(character, '_' | '-'))
+        .collect::<String>()
+        .to_ascii_lowercase();
+    matches!(
+        normalized.as_str(),
+        "apikey"
+            | "secret"
+            | "token"
+            | "accesstoken"
+            | "refreshtoken"
+            | "authorization"
+            | "cookie"
+            | "credential"
+            | "privatekey"
+            | "source"
+            | "headers"
+            | "apikeyref"
+    ) || normalized.contains("password")
+        || normalized.contains("credential")
+}
+
+fn strip_secret_fields(config: &Map<String, Value>) -> Map<String, Value> {
+    config
+        .iter()
+        .filter(|(key, _)| !is_secret_setting_key(key))
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect()
+}
+
+fn serialize_bind_settings(config: &Map<String, Value>) -> Result<String, AppError> {
+    serde_json::to_string(&Value::Object(strip_secret_fields(config)))
+        .map_err(|_| provider_error("providers.invalid_config"))
+}
+
+fn canonical_origins<'a>(origins: impl Iterator<Item = &'a String>) -> BTreeSet<String> {
+    origins
+        .filter_map(|origin| {
+            let url = Url::parse(origin).ok()?;
+            if url.scheme() != "https" || url.host().is_none() {
+                return None;
+            }
+            Some(url.origin().ascii_serialization())
+        })
+        .collect()
 }
 
 async fn load_template_bytes(
@@ -405,7 +861,9 @@ async fn load_template_bytes(
     Some(bytes)
 }
 
-fn extract_provider_configs(settings: &Map<String, Value>) -> BTreeMap<String, Map<String, Value>> {
+pub(crate) fn extract_provider_configs(
+    settings: &Map<String, Value>,
+) -> BTreeMap<String, Map<String, Value>> {
     let mut configs = BTreeMap::new();
     let nested_settings = settings.get("settings").and_then(Value::as_object);
     let sources: [Option<&Value>; 8] = [
@@ -447,13 +905,2209 @@ fn collect_provider_configs(value: &Value, target: &mut BTreeMap<String, Map<Str
     }
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct ParsedCatalog {
+    pub(crate) descriptor: ProviderDescriptor,
+    pub(crate) schemas: HashMap<String, ModelParameterSchema>,
+    pub(crate) legacy_mappings: Vec<LegacyMapping>,
+    pub(crate) auth: Option<ProviderAuthDeclaration>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct ProviderAuthDeclaration {
+    pub(crate) origin: String,
+    pub(crate) path_prefixes: Vec<String>,
+    pub(crate) header: String,
+}
+
+pub(crate) fn parse_provider_catalog(
+    provider_id: &str,
+    wit_version: &Version,
+    catalog: &ProviderCatalog,
+    granted_origins: &BTreeSet<String>,
+) -> Result<ParsedCatalog, AppError> {
+    if catalog.descriptor_json().len() > MAX_CATALOG_JSON_BYTES
+        || catalog.model_schemas_json().len() > MAX_CATALOG_JSON_BYTES
+    {
+        return Err(provider_error("providers.invalid_config"));
+    }
+    let legacy = *wit_version == Version::new(1, 0, 0);
+    if legacy {
+        parse_legacy_catalog(provider_id, catalog)
+    } else {
+        parse_current_catalog(provider_id, catalog, granted_origins)
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CatalogDocument {
+    id: String,
+    label: String,
+    version: String,
+    #[serde(default)]
+    readme: Option<String>,
+    supports_price: bool,
+    supports_balance: bool,
+    timeouts: TimeoutDocument,
+    #[serde(default)]
+    auth: Option<AuthDocument>,
+    #[serde(default)]
+    rules: Vec<Value>,
+    models: Vec<ModelDocument>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct TimeoutDocument {
+    submit_ms: u64,
+    task_ms: u64,
+    download_ms: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct AuthDocument {
+    header: String,
+    origin: String,
+    path_prefixes: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ModelDocument {
+    id: String,
+    label: String,
+    #[serde(rename = "type")]
+    media_type: ProviderModelType,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ModelSchemaDocument {
+    family: String,
+    media_type: MediaType,
+    #[serde(default)]
+    parameters: Vec<ParameterDocument>,
+    #[serde(default)]
+    input_roles: Vec<InputRoleDocument>,
+    #[serde(default)]
+    supports_negative_prompt: bool,
+    #[serde(default)]
+    requires_prompt: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ParameterDocument {
+    key: String,
+    #[serde(rename = "type")]
+    kind: String,
+    #[serde(default)]
+    required: bool,
+    #[serde(default)]
+    default: Option<Value>,
+    #[serde(default)]
+    minimum: Option<f64>,
+    #[serde(default)]
+    maximum: Option<f64>,
+    #[serde(default)]
+    maximum_characters: Option<usize>,
+    #[serde(default)]
+    values: Vec<Value>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct InputRoleDocument {
+    role: String,
+    #[serde(default)]
+    media_type: Option<MediaType>,
+    #[serde(default)]
+    minimum: u16,
+    maximum: u16,
+}
+
+fn parse_current_catalog(
+    provider_id: &str,
+    catalog: &ProviderCatalog,
+    granted_origins: &BTreeSet<String>,
+) -> Result<ParsedCatalog, AppError> {
+    let document: CatalogDocument = serde_json::from_str(catalog.descriptor_json())
+        .map_err(|_| provider_error("providers.invalid_config"))?;
+    if document.id != provider_id {
+        return Err(provider_error("providers.invalid_config"));
+    }
+    let rules = parse_provider_rules(&document.rules)?;
+    if rules.len() > MAX_CATALOG_RULES {
+        return Err(provider_error("providers.invalid_config"));
+    }
+    let auth = match &document.auth {
+        Some(auth) => Some(parse_auth_document(auth, granted_origins)?),
+        None => None,
+    };
+    let timeouts = parse_timeouts(&document.timeouts)?;
+    let schemas_document: BTreeMap<String, ModelSchemaDocument> =
+        serde_json::from_str(catalog.model_schemas_json())
+            .map_err(|_| provider_error("providers.invalid_config"))?;
+    let mut models = Vec::with_capacity(document.models.len());
+    let mut schemas = HashMap::with_capacity(document.models.len());
+    let mut seen = BTreeSet::new();
+    for model in document.models {
+        if model.id.trim().is_empty() || !seen.insert(model.id.clone()) {
+            return Err(provider_error("providers.invalid_config"));
+        }
+        let media_type = model
+            .media_type
+            .media_type()
+            .ok_or_else(|| provider_error("providers.invalid_config"))?;
+        if model.label.trim().is_empty() {
+            return Err(provider_error("providers.invalid_config"));
+        }
+        let schema_document = schemas_document
+            .get(&model.id)
+            .ok_or_else(|| provider_error("providers.invalid_config"))?;
+        if schema_document.media_type != media_type {
+            return Err(provider_error("providers.invalid_config"));
+        }
+        let schema = build_model_schema(provider_id, &model.id, schema_document)?;
+        models.push(ProviderModel::new(
+            model.id.clone(),
+            model.label.clone(),
+            model.media_type,
+        ));
+        schemas.insert(model.id, schema);
+    }
+    if schemas_document.len() != models.len() {
+        return Err(provider_error("providers.invalid_config"));
+    }
+    let legacy_mappings = parse_legacy_mappings(catalog.legacy_mappings())?;
+    let mut descriptor = ProviderDescriptor::new(provider_id, document.label, document.version);
+    descriptor.readme = document.readme;
+    descriptor.models = models;
+    descriptor.rules = document.rules;
+    descriptor.supports_price = document.supports_price;
+    descriptor.supports_balance = document.supports_balance;
+    descriptor.requires_secret = auth.is_some();
+    descriptor.timeouts = timeouts;
+    Ok(ParsedCatalog {
+        descriptor,
+        schemas,
+        legacy_mappings,
+        auth,
+    })
+}
+
+fn build_model_schema(
+    provider_id: &str,
+    model_id: &str,
+    document: &ModelSchemaDocument,
+) -> Result<ModelParameterSchema, AppError> {
+    if document.family.trim().is_empty() {
+        return Err(provider_error("providers.invalid_config"));
+    }
+    let mut schema = ModelParameterSchema::new(
+        provider_id,
+        model_id,
+        document.family.clone(),
+        document.media_type,
+    );
+    schema.supports_negative_prompt = document.supports_negative_prompt;
+    schema.requires_prompt = document.requires_prompt;
+    let mut seen = BTreeSet::new();
+    for parameter in &document.parameters {
+        if parameter.key.trim().is_empty() || !seen.insert(parameter.key.clone()) {
+            return Err(provider_error("providers.invalid_config"));
+        }
+        let value_type = parameter_value_type(parameter)?;
+        let mut spec = ParameterSpec::new(parameter.key.clone(), value_type);
+        if let Some(default) = &parameter.default {
+            spec = spec.with_default(default.clone());
+        }
+        if parameter.required {
+            spec = spec.with_required();
+        }
+        schema = schema.with_parameter(spec);
+    }
+    let mut roles = BTreeSet::new();
+    for input in &document.input_roles {
+        let role = parse_reference_role(&input.role)?;
+        if !roles.insert(role) {
+            return Err(provider_error("providers.invalid_config"));
+        }
+        if input.maximum == 0 {
+            return Err(provider_error("providers.invalid_config"));
+        }
+        let expected = input.media_type.or_else(|| role.expected_media_type());
+        if input
+            .media_type
+            .zip(role.expected_media_type())
+            .is_some_and(|(declared, expected)| declared != expected)
+        {
+            return Err(provider_error("providers.invalid_config"));
+        }
+        let spec = providers::InputRoleSpec::new(role, input.maximum)
+            .with_media_type(expected)
+            .with_minimum(input.minimum);
+        schema = schema.with_input_role(spec);
+    }
+    Ok(schema)
+}
+
+fn parameter_value_type(parameter: &ParameterDocument) -> Result<ParameterValueType, AppError> {
+    match parameter.kind.as_str() {
+        "text" | "string" | "input" => Ok(ParameterValueType::Text {
+            maximum_characters: parameter.maximum_characters,
+        }),
+        "integer" => Ok(ParameterValueType::Integer {
+            minimum: parameter.minimum.map(|value| value as i64),
+            maximum: parameter.maximum.map(|value| value as i64),
+        }),
+        "number" => {
+            let minimum = parameter.minimum.filter(|value| value.is_finite());
+            let maximum = parameter.maximum.filter(|value| value.is_finite());
+            if minimum.zip(maximum).is_some_and(|(min, max)| min > max) {
+                return Err(provider_error("providers.invalid_config"));
+            }
+            Ok(ParameterValueType::Number { minimum, maximum })
+        }
+        "boolean" => Ok(ParameterValueType::Boolean),
+        "enumeration" | "enum" | "select" => {
+            if parameter.values.is_empty() {
+                return Err(provider_error("providers.invalid_config"));
+            }
+            Ok(ParameterValueType::Enumeration {
+                values: parameter.values.clone(),
+            })
+        }
+        _ => Err(provider_error("providers.invalid_config")),
+    }
+}
+
+fn parse_reference_role(role: &str) -> Result<providers::ReferenceRole, AppError> {
+    let role = match role {
+        "first-frame" => providers::ReferenceRole::FirstFrame,
+        "last-frame" => providers::ReferenceRole::LastFrame,
+        "reference-image" => providers::ReferenceRole::ReferenceImage,
+        "style-reference" => providers::ReferenceRole::StyleReference,
+        "inpaint-mask" => providers::ReferenceRole::InpaintMask,
+        "control-depth" => providers::ReferenceRole::ControlDepth,
+        "control-pose" => providers::ReferenceRole::ControlPose,
+        "reference-video" => providers::ReferenceRole::ReferenceVideo,
+        "voice-reference" => providers::ReferenceRole::VoiceReference,
+        "audio-reference" => providers::ReferenceRole::AudioReference,
+        "background-audio" => providers::ReferenceRole::BackgroundAudio,
+        "lip-sync-audio" => providers::ReferenceRole::LipSyncAudio,
+        "system-context" => providers::ReferenceRole::SystemContext,
+        "attachment" => providers::ReferenceRole::Attachment,
+        _ => return Err(provider_error("providers.invalid_config")),
+    };
+    Ok(role)
+}
+
+fn parse_legacy_mappings(mappings: &[LegacyMapping]) -> Result<Vec<LegacyMapping>, AppError> {
+    let mut parsed = Vec::with_capacity(mappings.len());
+    for mapping in mappings {
+        if mapping.format_id().trim().is_empty() || mapping.media_type_key().trim().is_empty() {
+            return Err(provider_error("providers.invalid_config"));
+        }
+        let mut entry = LegacyMapping::new(mapping.format_id(), mapping.media_type_key());
+        if let Some(key) = mapping.remote_id_key() {
+            entry = entry.with_remote_id_key(key);
+        }
+        if let Some(key) = mapping.model_key() {
+            entry = entry.with_model_key(key);
+        }
+        parsed.push(entry);
+    }
+    Ok(parsed)
+}
+
+fn parse_timeouts(document: &TimeoutDocument) -> Result<MediaTimeouts, AppError> {
+    let submit = clamp_timeout(document.submit_ms, 120_000)?;
+    let task = clamp_timeout(document.task_ms, 30 * 60 * 1000)?;
+    let download = clamp_timeout(document.download_ms, 5 * 60 * 1000)?;
+    Ok(MediaTimeouts::new(submit, task, download))
+}
+
+fn clamp_timeout(value: u64, maximum: u64) -> Result<Duration, AppError> {
+    if value == 0 {
+        return Err(provider_error("providers.invalid_config"));
+    }
+    Ok(Duration::from_millis(value.min(maximum)))
+}
+
+fn parse_auth_document(
+    document: &AuthDocument,
+    granted_origins: &BTreeSet<String>,
+) -> Result<ProviderAuthDeclaration, AppError> {
+    let origin = canonical_auth_origin(&document.origin)?;
+    if !granted_origins.contains(&origin) {
+        return Err(provider_error("providers.invalid_config"));
+    }
+    if document.path_prefixes.is_empty() || document.path_prefixes.len() > MAX_AUTH_PREFIXES {
+        return Err(provider_error("providers.invalid_config"));
+    }
+    let mut prefixes = Vec::with_capacity(document.path_prefixes.len());
+    for prefix in &document.path_prefixes {
+        if !valid_auth_path_prefix(prefix) {
+            return Err(provider_error("providers.invalid_config"));
+        }
+        if prefixes.contains(prefix) {
+            return Err(provider_error("providers.invalid_config"));
+        }
+        prefixes.push(prefix.clone());
+    }
+    let header = header_token(&document.header)?;
+    if !valid_auth_header(&header) {
+        return Err(provider_error("providers.invalid_config"));
+    }
+    Ok(ProviderAuthDeclaration {
+        origin,
+        path_prefixes: prefixes,
+        header,
+    })
+}
+
+fn canonical_auth_origin(value: &str) -> Result<String, AppError> {
+    let mut url = Url::parse(value).map_err(|_| provider_error("providers.invalid_config"))?;
+    if url.scheme() != "https"
+        || url.host().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.port().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return Err(provider_error("providers.invalid_config"));
+    }
+    if url.path() != "/" && !url.path().is_empty() {
+        return Err(provider_error("providers.invalid_config"));
+    }
+    url.set_path("/");
+    Ok(url.origin().ascii_serialization())
+}
+
+fn valid_auth_path_prefix(prefix: &str) -> bool {
+    prefix.starts_with('/')
+        && prefix.ends_with('/')
+        && prefix.len() <= 512
+        && !prefix.contains("..")
+        && !prefix.contains("//")
+        && prefix
+            .chars()
+            .all(|character| !character.is_control() && !character.is_whitespace())
+        && !prefix.contains('?')
+        && !prefix.contains('#')
+}
+
+fn header_token(value: &str) -> Result<String, AppError> {
+    let header = value.trim();
+    if header.is_empty() || header.len() > 128 {
+        return Err(provider_error("providers.invalid_config"));
+    }
+    let mut characters = header.chars();
+    let Some(first) = characters.next() else {
+        return Err(provider_error("providers.invalid_config"));
+    };
+    if !first.is_ascii_alphabetic() {
+        return Err(provider_error("providers.invalid_config"));
+    }
+    if !characters.all(|character| {
+        character.is_ascii_alphanumeric()
+            || matches!(
+                character,
+                '!' | '#'
+                    | '$'
+                    | '%'
+                    | '&'
+                    | '\''
+                    | '*'
+                    | '+'
+                    | '-'
+                    | '.'
+                    | '^'
+                    | '_'
+                    | '`'
+                    | '|'
+                    | '~'
+            )
+    }) {
+        return Err(provider_error("providers.invalid_config"));
+    }
+    Ok(header.to_ascii_lowercase())
+}
+
+fn valid_auth_header(header: &str) -> bool {
+    !matches!(
+        header,
+        "authorization"
+            | "cookie"
+            | "cookie2"
+            | "set-cookie"
+            | "host"
+            | "content-length"
+            | "transfer-encoding"
+            | "connection"
+            | "keep-alive"
+            | "te"
+            | "trailer"
+            | "upgrade"
+            | "proxy-authorization"
+            | "proxy-authenticate"
+            | "www-authenticate"
+    ) && !header.starts_with("proxy-")
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct ProviderRule {
+    pub(crate) field: String,
+    pub(crate) kind: ProviderRuleType,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum ProviderRuleType {
+    Input,
+    Number {
+        minimum: Option<f64>,
+        maximum: Option<f64>,
+    },
+    Boolean,
+    Select {
+        options: Vec<Value>,
+    },
+}
+
+pub(crate) fn parse_provider_rules(rules: &[Value]) -> Result<Vec<ProviderRule>, AppError> {
+    let mut parsed = Vec::with_capacity(rules.len());
+    let mut fields = BTreeSet::new();
+    for rule in rules {
+        let object = rule
+            .as_object()
+            .ok_or_else(|| provider_error("providers.invalid_config"))?;
+        for key in object.keys() {
+            if !matches!(
+                key.as_str(),
+                "field" | "type" | "label" | "value" | "options" | "minimum" | "maximum"
+            ) {
+                return Err(provider_error("providers.invalid_config"));
+            }
+        }
+        let field = object
+            .get("field")
+            .and_then(Value::as_str)
+            .ok_or_else(|| provider_error("providers.invalid_config"))?;
+        if reserved_rule_field(field) || !fields.insert(field.to_owned()) {
+            return Err(provider_error("providers.invalid_config"));
+        }
+        if object
+            .get("label")
+            .and_then(Value::as_str)
+            .is_none_or(|label| label.trim().is_empty())
+        {
+            return Err(provider_error("providers.invalid_config"));
+        }
+        let kind = match object.get("type").and_then(Value::as_str) {
+            Some("input") => ProviderRuleType::Input,
+            Some("number") => {
+                let minimum = object.get("minimum").and_then(Value::as_f64);
+                let maximum = object.get("maximum").and_then(Value::as_f64);
+                if minimum.is_some_and(|value| !value.is_finite())
+                    || maximum.is_some_and(|value| !value.is_finite())
+                    || minimum.zip(maximum).is_some_and(|(min, max)| min > max)
+                {
+                    return Err(provider_error("providers.invalid_config"));
+                }
+                ProviderRuleType::Number { minimum, maximum }
+            }
+            Some("boolean") => ProviderRuleType::Boolean,
+            Some("select") => {
+                let options = object
+                    .get("options")
+                    .and_then(Value::as_array)
+                    .filter(|options| !options.is_empty())
+                    .ok_or_else(|| provider_error("providers.invalid_config"))?;
+                let mut values = BTreeSet::new();
+                let mut parsed_options = Vec::with_capacity(options.len());
+                for option in options {
+                    let option = option
+                        .as_object()
+                        .ok_or_else(|| provider_error("providers.invalid_config"))?;
+                    let value = option
+                        .get("value")
+                        .ok_or_else(|| provider_error("providers.invalid_config"))?;
+                    if !value.is_string() && !value.is_number() && !value.is_boolean() {
+                        return Err(provider_error("providers.invalid_config"));
+                    }
+                    if option
+                        .get("label")
+                        .and_then(Value::as_str)
+                        .is_none_or(|label| label.trim().is_empty())
+                    {
+                        return Err(provider_error("providers.invalid_config"));
+                    }
+                    let encoded = value.to_string();
+                    if !values.insert(encoded) {
+                        return Err(provider_error("providers.invalid_config"));
+                    }
+                    parsed_options.push(value.clone());
+                }
+                ProviderRuleType::Select {
+                    options: parsed_options,
+                }
+            }
+            Some(_) | None => {
+                return Err(provider_error("providers.invalid_config"));
+            }
+        };
+        parsed.push(ProviderRule {
+            field: field.to_owned(),
+            kind,
+        });
+    }
+    Ok(parsed)
+}
+
+fn reserved_rule_field(field: &str) -> bool {
+    let normalized = field
+        .chars()
+        .filter(|character| !matches!(character, '_' | '-'))
+        .collect::<String>()
+        .to_ascii_lowercase();
+    field.trim().is_empty()
+        || matches!(
+            normalized.as_str(),
+            "apikey" | "secret" | "token" | "authorization" | "source" | "apikeyref"
+        )
+        || normalized.contains("password")
+        || normalized.contains("credential")
+}
+
+pub(crate) fn validate_provider_settings(
+    rules: &[Value],
+    settings: &Map<String, Value>,
+) -> Result<(), AppError> {
+    match parse_provider_rules(rules) {
+        Ok(parsed) => validate_parsed_provider_settings(&parsed, settings),
+        Err(_) => validate_loose_provider_settings(rules, settings),
+    }
+}
+
+fn validate_parsed_provider_settings(
+    rules: &[ProviderRule],
+    settings: &Map<String, Value>,
+) -> Result<(), AppError> {
+    for key in settings.keys() {
+        if !rules.iter().any(|rule| &rule.field == key) {
+            return Err(provider_error("providers.invalid_config"));
+        }
+    }
+    for rule in rules {
+        let Some(value) = settings.get(&rule.field) else {
+            continue;
+        };
+        let valid = match &rule.kind {
+            ProviderRuleType::Input => value.is_string(),
+            ProviderRuleType::Number { minimum, maximum } => value.as_f64().is_some_and(|number| {
+                number.is_finite()
+                    && minimum.is_none_or(|limit| number >= limit)
+                    && maximum.is_none_or(|limit| number <= limit)
+            }),
+            ProviderRuleType::Boolean => value.is_boolean(),
+            ProviderRuleType::Select { options } => options.iter().any(|option| option == value),
+        };
+        if !valid {
+            return Err(provider_error("providers.invalid_config"));
+        }
+    }
+    Ok(())
+}
+
+fn validate_loose_provider_settings(
+    rules: &[Value],
+    settings: &Map<String, Value>,
+) -> Result<(), AppError> {
+    for (key, value) in settings {
+        let Some(rule) = rules.iter().find_map(|rule| {
+            let object = rule.as_object()?;
+            (object.get("field").and_then(Value::as_str) == Some(key.as_str())).then_some(object)
+        }) else {
+            return Err(provider_error("providers.invalid_config"));
+        };
+        let props_type = rule
+            .get("props")
+            .and_then(Value::as_object)
+            .and_then(|props| props.get("type"))
+            .and_then(Value::as_str);
+        let valid = match rule.get("type").and_then(Value::as_str) {
+            Some("input") => value.is_string(),
+            Some("number") => value.as_f64().is_some_and(|number| number.is_finite()),
+            Some("boolean") => value.is_boolean(),
+            Some("select") => rule
+                .get("options")
+                .and_then(Value::as_array)
+                .is_none_or(|options| {
+                    options.iter().any(|option| {
+                        option
+                            .as_object()
+                            .and_then(|option| option.get("value"))
+                            .is_some_and(|candidate| candidate == value)
+                    })
+                }),
+            Some(_) | None => props_type != Some("password") || value.is_string(),
+        };
+        if !valid {
+            return Err(provider_error("providers.invalid_config"));
+        }
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+struct LegacyCatalogDocument {
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    provider: Option<String>,
+    #[serde(default)]
+    label: Option<String>,
+    #[serde(default)]
+    version: Option<String>,
+    #[serde(default)]
+    readme: Option<String>,
+    #[serde(default)]
+    supports_price: Option<bool>,
+    #[serde(default)]
+    supports_balance: Option<bool>,
+    #[serde(default)]
+    timeouts: Option<TimeoutDocument>,
+    #[serde(default)]
+    rules: Vec<Value>,
+    #[serde(default)]
+    models: Vec<LegacyModelDocument>,
+}
+
+#[derive(Deserialize)]
+struct LegacyModelDocument {
+    id: String,
+    #[serde(default)]
+    label: Option<String>,
+    #[serde(default, rename = "mediaType")]
+    media_type: Option<ProviderModelType>,
+    #[serde(default, rename = "type")]
+    kind: Option<ProviderModelType>,
+}
+
+fn parse_legacy_catalog(
+    provider_id: &str,
+    catalog: &ProviderCatalog,
+) -> Result<ParsedCatalog, AppError> {
+    let document: LegacyCatalogDocument = serde_json::from_str(catalog.descriptor_json())
+        .map_err(|_| provider_error("providers.invalid_config"))?;
+    let declared_id = document
+        .id
+        .as_deref()
+        .or(document.provider.as_deref())
+        .ok_or_else(|| provider_error("providers.invalid_config"))?;
+    if declared_id != provider_id {
+        return Err(provider_error("providers.invalid_config"));
+    }
+    if document.rules.len() > MAX_CATALOG_RULES {
+        return Err(provider_error("providers.invalid_config"));
+    }
+    let timeouts = match &document.timeouts {
+        Some(timeouts) => parse_timeouts(timeouts)?,
+        None => MediaTimeouts::default(),
+    };
+    let schemas_document: BTreeMap<String, Map<String, Value>> =
+        serde_json::from_str(catalog.model_schemas_json())
+            .map_err(|_| provider_error("providers.invalid_config"))?;
+    let mut models = Vec::with_capacity(document.models.len());
+    let mut schemas = HashMap::with_capacity(document.models.len());
+    let mut seen = BTreeSet::new();
+    for model in document.models {
+        if model.id.trim().is_empty() || !seen.insert(model.id.clone()) {
+            return Err(provider_error("providers.invalid_config"));
+        }
+        let model_type = model
+            .media_type
+            .or(model.kind)
+            .ok_or_else(|| provider_error("providers.invalid_config"))?;
+        let media_type = model_type
+            .media_type()
+            .ok_or_else(|| provider_error("providers.invalid_config"))?;
+        let schema = match schemas_document.get(&model.id) {
+            Some(document) => {
+                build_legacy_model_schema(provider_id, &model.id, media_type, document)?
+            }
+            None => {
+                let mut schema =
+                    ModelParameterSchema::new(provider_id, &model.id, &model.id, media_type);
+                schema.requires_prompt = true;
+                schema
+            }
+        };
+        models.push(ProviderModel::new(
+            model.id.clone(),
+            model.label.unwrap_or_else(|| model.id.clone()),
+            model_type,
+        ));
+        schemas.insert(model.id, schema);
+    }
+    let legacy_mappings = parse_legacy_mappings(catalog.legacy_mappings())?;
+    let mut descriptor = ProviderDescriptor::new(
+        provider_id,
+        document.label.unwrap_or_else(|| provider_id.to_owned()),
+        document.version.unwrap_or_else(|| "1.0.0".to_owned()),
+    );
+    descriptor.readme = document.readme;
+    descriptor.models = models;
+    descriptor.rules = document.rules;
+    descriptor.supports_price = document.supports_price.unwrap_or(false);
+    descriptor.supports_balance = document.supports_balance.unwrap_or(false);
+    descriptor.requires_secret = false;
+    descriptor.timeouts = timeouts;
+    Ok(ParsedCatalog {
+        descriptor,
+        schemas,
+        legacy_mappings,
+        auth: None,
+    })
+}
+
+fn build_legacy_model_schema(
+    provider_id: &str,
+    model_id: &str,
+    media_type: MediaType,
+    document: &Map<String, Value>,
+) -> Result<ModelParameterSchema, AppError> {
+    let mut schema = ModelParameterSchema::new(provider_id, model_id, model_id, media_type);
+    schema.requires_prompt = true;
+    for (key, value) in document {
+        let Some(parameter) = value.as_object() else {
+            return Err(provider_error("providers.invalid_config"));
+        };
+        let kind = parameter
+            .get("type")
+            .and_then(Value::as_str)
+            .ok_or_else(|| provider_error("providers.invalid_config"))?;
+        let value_type = match kind {
+            "string" | "text" => ParameterValueType::Text {
+                maximum_characters: None,
+            },
+            "integer" => ParameterValueType::Integer {
+                minimum: None,
+                maximum: None,
+            },
+            "number" => ParameterValueType::Number {
+                minimum: None,
+                maximum: None,
+            },
+            "boolean" => ParameterValueType::Boolean,
+            _ => return Err(provider_error("providers.invalid_config")),
+        };
+        schema = schema.with_parameter(ParameterSpec::new(key.clone(), value_type));
+    }
+    Ok(schema)
+}
+
+struct PreparedGenerate {
+    request: ProviderGenerateRequest,
+    leases: Option<MediaLeaseGuard>,
+}
+
+pub(crate) struct WasmMediaProvider {
+    provider: ProviderHandle,
+    provider_id: String,
+    descriptor: ProviderDescriptor,
+    schemas: HashMap<String, ModelParameterSchema>,
+    identity: String,
+    dispatch: ProviderDispatch,
+    granted_origins: BTreeSet<String>,
+    legacy_mappings: Vec<LegacyMapping>,
+    limits: WasmLimits,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct WasmLimits {
+    pub(crate) inline_bytes: u64,
+    pub(crate) staged_bytes: u64,
+    pub(crate) image_reference_bytes: u64,
+    pub(crate) reference_bytes: u64,
+    pub(crate) total_reference_bytes: u64,
+}
+
+impl Default for WasmLimits {
+    fn default() -> Self {
+        Self {
+            inline_bytes: MAX_INLINE_ARTIFACT_BYTES,
+            staged_bytes: MAX_STAGED_ARTIFACT_BYTES,
+            image_reference_bytes: MAX_IMAGE_REFERENCE_BYTES,
+            reference_bytes: MAX_REFERENCE_BYTES,
+            total_reference_bytes: MAX_TOTAL_REFERENCE_BYTES,
+        }
+    }
+}
+
+impl WasmMediaProvider {
+    fn new(
+        provider_id: &str,
+        provider: ProviderHandle,
+        catalog: ParsedCatalog,
+        secret: String,
+        identity: String,
+        granted_origins: BTreeSet<String>,
+    ) -> Self {
+        let dispatch = ProviderDispatch::new();
+        let mut provider = provider.with_dispatch(dispatch.clone());
+        if let Some(auth) = &catalog.auth {
+            provider = provider.with_auth(ProviderAuth::new(
+                auth.origin.clone(),
+                auth.path_prefixes.clone(),
+                auth.header.clone(),
+                Secret::new(secret),
+            ));
+        }
+        Self {
+            provider,
+            provider_id: provider_id.to_owned(),
+            descriptor: catalog.descriptor,
+            schemas: catalog.schemas,
+            identity,
+            dispatch,
+            granted_origins,
+            legacy_mappings: catalog.legacy_mappings,
+            limits: WasmLimits::default(),
+        }
+    }
+
+    fn convert_artifacts(
+        &self,
+        artifacts: Vec<ProviderArtifact>,
+        expected: Option<MediaType>,
+    ) -> Result<Vec<GeneratedMedia>, ProviderError> {
+        if artifacts.is_empty() {
+            return Err(ProviderError::bad_response(
+                "media provider returned no results",
+            ));
+        }
+        let mut inline_total = 0u64;
+        let mut output = Vec::with_capacity(artifacts.len());
+        for (index, artifact) in artifacts.into_iter().enumerate() {
+            let media_type = match &artifact {
+                ProviderArtifact::Remote { url, .. } => expected
+                    .or_else(|| {
+                        Url::parse(url)
+                            .ok()
+                            .and_then(|url| media_type_from_url(&url))
+                    })
+                    .ok_or_else(|| {
+                        ProviderError::bad_response("media artifact has an unknown media type")
+                    })?,
+                ProviderArtifact::Inline { media_type, .. } => provider_media_type(*media_type),
+                ProviderArtifact::Staged { staging } => provider_media_type(staging.media_type()),
+            };
+            if expected.is_some_and(|expected| expected != media_type) {
+                return Err(ProviderError::bad_response(
+                    "media provider returned an unexpected media type",
+                ));
+            }
+            let generated = match artifact {
+                ProviderArtifact::Remote {
+                    url,
+                    expires_at_unix_ms,
+                } => {
+                    let url = Url::parse(&url)
+                        .map_err(|_| ProviderError::bad_response("media url is invalid"))?;
+                    if url.scheme() != "https"
+                        || !self
+                            .granted_origins
+                            .contains(&url.origin().ascii_serialization())
+                    {
+                        return Err(ProviderError::bad_response(
+                            "media url origin is not granted",
+                        ));
+                    }
+                    let mime_type = infer_mime(&url, media_type);
+                    GeneratedMedia::new(index, media_type, MediaSource::Url(url), mime_type)
+                        .with_expiry(expires_at_unix_ms.and_then(|value| i64::try_from(value).ok()))
+                }
+                ProviderArtifact::Inline { bytes, .. } => {
+                    let size = bytes.len() as u64;
+                    if size == 0 || size > self.limits.inline_bytes {
+                        return Err(ProviderError::invalid_config(
+                            "inline media result exceeds the host limit",
+                        ));
+                    }
+                    inline_total = inline_total.saturating_add(size);
+                    if inline_total > self.limits.inline_bytes {
+                        return Err(ProviderError::invalid_config(
+                            "inline media results exceed the host limit",
+                        ));
+                    }
+                    let mime_type = connectors::sniff_media_mime(&bytes)
+                        .unwrap_or_else(|| default_mime(media_type))
+                        .to_owned();
+                    GeneratedMedia::new(index, media_type, MediaSource::Bytes(bytes), mime_type)
+                }
+                ProviderArtifact::Staged { staging } => {
+                    validate_staging_file(&staging, media_type, &self.limits)?;
+                    GeneratedMedia::new(
+                        index,
+                        media_type,
+                        MediaSource::Staged {
+                            path: staging.path().to_owned(),
+                            hash: staging.hash().to_owned(),
+                            size: staging.bytes(),
+                        },
+                        staging.mime_type().to_owned(),
+                    )
+                }
+            };
+            output.push(generated);
+        }
+        Ok(output)
+    }
+
+    fn convert_task_data(data: PluginTaskData) -> Result<ProviderTaskData, ProviderError> {
+        let extra: Map<String, Value> = serde_json::from_str(data.extra_json())
+            .map_err(|_| ProviderError::bad_response("media task data is not a JSON object"))?;
+        let encoded = serde_json::to_vec(&extra)
+            .map_err(|_| ProviderError::bad_response("media task data is not serializable"))?;
+        if encoded.len() > MAX_TASK_EXTRA_BYTES {
+            return Err(ProviderError::bad_response(
+                "media task data exceeds its size limit",
+            ));
+        }
+        let mut task = ProviderTaskData::default();
+        task.remote_id = data
+            .remote_id()
+            .map(str::to_owned)
+            .filter(|remote_id| !remote_id.is_empty());
+        task.extra = extra;
+        Ok(task)
+    }
+
+    async fn prepare_generate(
+        &self,
+        request: &MediaRequest,
+        cancel: &CancellationToken,
+    ) -> Result<PreparedGenerate, ProviderError> {
+        let (parameters_json, mode) = generate_parameters(request)?;
+        let references = collect_references(request);
+        let mut unique: Vec<(&MediaInput, String, MediaType, Vec<u8>)> = Vec::new();
+        let mut order: Vec<u32> = Vec::with_capacity(references.len());
+        let mut total = 0u64;
+        for (input, role, media_type) in &references {
+            if input.kind() != Some(*media_type) {
+                return Err(ProviderError::invalid_config(
+                    "media reference does not match its role",
+                ));
+            }
+            if parse_reference_role(role)
+                .ok()
+                .and_then(providers::ReferenceRole::expected_media_type)
+                .is_some_and(|expected| expected != *media_type)
+            {
+                return Err(ProviderError::invalid_config(
+                    "media reference does not match its role",
+                ));
+            }
+            let existing = unique
+                .iter()
+                .position(|(candidate, _, _, _)| *candidate == *input);
+            let index = match existing {
+                Some(index) => index,
+                None => {
+                    let bytes = load_reference_bytes(input, *media_type, cancel).await?;
+                    total = total.saturating_add(bytes.len() as u64);
+                    if total > self.limits.total_reference_bytes {
+                        return Err(ProviderError::request_too_large(
+                            RequestBudget::Images,
+                            self.limits.total_reference_bytes,
+                            Some(total),
+                            None,
+                        ));
+                    }
+                    unique.push((*input, role.clone(), *media_type, bytes));
+                    unique.len() - 1
+                }
+            };
+            order.push(
+                u32::try_from(index)
+                    .map_err(|_| ProviderError::invalid_config("too many media references"))?,
+            );
+        }
+        let mut leases = Vec::with_capacity(unique.len());
+        let mut lease_meta = Vec::with_capacity(unique.len());
+        for (input, role, media_type, bytes) in unique {
+            let limit = match media_type {
+                MediaType::Image => self.limits.image_reference_bytes,
+                MediaType::Video | MediaType::Audio => self.limits.reference_bytes,
+                _ => self.limits.reference_bytes,
+            };
+            if bytes.len() as u64 > limit {
+                return Err(ProviderError::request_too_large(
+                    RequestBudget::Images,
+                    limit,
+                    Some(bytes.len() as u64),
+                    None,
+                ));
+            }
+            leases.push(MediaLease::new(
+                MediaBinding::new(
+                    format!("reference-{}", leases.len()),
+                    plugin_media_type(media_type),
+                ),
+                input.mime_type.clone(),
+                bytes,
+            ));
+            lease_meta.push((role, media_type));
+        }
+        let guard = if leases.is_empty() {
+            None
+        } else {
+            Some(
+                self.provider
+                    .lease_media(leases)
+                    .map_err(classify_plugin_error)?,
+            )
+        };
+        let mut plugin_references = Vec::with_capacity(lease_meta.len());
+        if let Some(guard) = &guard {
+            for ((role, media_type), handle) in lease_meta.iter().zip(guard.iter()) {
+                plugin_references.push(ProviderReference::new(
+                    role.clone(),
+                    handle.clone(),
+                    plugin_media_type(*media_type),
+                ));
+            }
+        }
+        let prompt = match request {
+            MediaRequest::Audio(audio) => audio
+                .text
+                .clone()
+                .or_else(|| audio.prompt.clone())
+                .unwrap_or_default(),
+            _ => request.prompt().to_owned(),
+        };
+        let mut plugin_request = ProviderGenerateRequest::new(
+            request.selection().model.clone(),
+            plugin_media_type(request.media_type()),
+            prompt,
+            mode,
+            parameters_json,
+        )
+        .with_references(plugin_references)
+        .with_reference_order(order);
+        if let Some(negative) = request.negative_prompt() {
+            plugin_request = plugin_request.with_negative_prompt(negative);
+        }
+        Ok(PreparedGenerate {
+            request: plugin_request,
+            leases: guard,
+        })
+    }
+
+    async fn price_inner(
+        &self,
+        request: PriceRequest,
+        cancel: CancellationToken,
+    ) -> Result<Option<ProviderPrice>, ProviderError> {
+        let reference_metadata = reference_metadata_json(&request.references);
+        let mut plugin_request = ProviderPriceRequest::new(
+            request.model,
+            serde_json::to_string(&request.parameters)
+                .map_err(|_| ProviderError::invalid_config("price parameters are invalid"))?,
+            reference_metadata,
+        );
+        if let Some(kind) = request.kind {
+            plugin_request = plugin_request.with_media_type(plugin_media_type(kind));
+        }
+        let started = self.dispatch.started();
+        let response = self
+            .provider
+            .price(plugin_request, cancel.clone())
+            .await
+            .map_err(|error| {
+                classify_call_error(error, self.dispatch.started() != started, false)
+            })?;
+        let Some(response) = response else {
+            return Ok(None);
+        };
+        Ok(Some(parse_price(&response)?))
+    }
+}
+
+impl providers::MediaProviderPlugin for WasmMediaProvider {
+    fn descriptor(&self) -> ProviderDescriptor {
+        self.descriptor.clone()
+    }
+
+    fn parameter_schema(&self, model_id: &str) -> Option<ModelParameterSchema> {
+        self.schemas.get(model_id).cloned()
+    }
+
+    fn adapter_identity(&self) -> &str {
+        &self.identity
+    }
+
+    fn generate(
+        &self,
+        request: MediaRequest,
+        context: providers::PluginContext,
+    ) -> BoxFuture<'_, Result<MediaSubmission, ProviderError>> {
+        Box::pin(async move {
+            let prepared = self.prepare_generate(&request, &context.cancel).await?;
+            let started = self.dispatch.started();
+            let output = self
+                .provider
+                .generate(prepared.request, context.cancel.clone())
+                .await;
+            let dispatched = self.dispatch.started() != started;
+            let output = output.map_err(|error| {
+                classify_call_error(error, dispatched, context.cancel.is_cancelled())
+            })?;
+            let _leases = prepared.leases;
+            match output {
+                ProviderSubmission::Pending(data) => Ok(MediaSubmission::Accepted(
+                    WasmMediaProvider::convert_task_data(data)?,
+                )),
+                ProviderSubmission::Completed(artifacts) => Ok(MediaSubmission::Complete(
+                    self.convert_artifacts(artifacts, Some(request.media_type()))?,
+                )),
+            }
+        })
+    }
+
+    fn resume(
+        &self,
+        data: ProviderTaskData,
+        context: providers::PluginContext,
+    ) -> BoxFuture<'_, Result<MediaPoll, ProviderError>> {
+        Box::pin(async move {
+            let remote_id = data.remote_id.clone();
+            let plugin_data = PluginTaskData::new(
+                data.remote_id.clone(),
+                serde_json::to_string(&data.extra)
+                    .map_err(|_| ProviderError::bad_response("task data is invalid"))?,
+            );
+            let started = self.dispatch.started();
+            let output = self
+                .provider
+                .resume(plugin_data, context.cancel.clone())
+                .await;
+            let dispatched = self.dispatch.started() != started;
+            let output = output.map_err(|error| {
+                let ambiguous = ambiguous_after_accept(&error);
+                if ambiguous || dispatched {
+                    ProviderError::ResultUnknown {
+                        remote_id: remote_id.clone(),
+                    }
+                } else {
+                    classify_call_error(error, false, context.cancel.is_cancelled())
+                }
+            })?;
+            match output {
+                ProviderPoll::Waiting(fraction) => Ok(MediaPoll::Pending(fraction)),
+                ProviderPoll::Completed(artifacts) => Ok(MediaPoll::Complete(
+                    self.convert_artifacts(artifacts, None)?,
+                )),
+                ProviderPoll::Failed => Ok(MediaPoll::Failed(ProviderError::task_failed(
+                    "media task failed",
+                ))),
+                ProviderPoll::Cancelled => Ok(MediaPoll::Cancelled),
+            }
+        })
+    }
+
+    fn cancel(
+        &self,
+        data: ProviderTaskData,
+        context: providers::PluginContext,
+    ) -> BoxFuture<'_, Result<MediaCancel, ProviderError>> {
+        Box::pin(async move {
+            let plugin_data = PluginTaskData::new(
+                data.remote_id.clone(),
+                serde_json::to_string(&data.extra)
+                    .map_err(|_| ProviderError::bad_response("task data is invalid"))?,
+            );
+            let started = self.dispatch.started();
+            let outcome = self
+                .provider
+                .cancel(plugin_data, context.cancel.clone())
+                .await;
+            let dispatched = self.dispatch.started() != started;
+            let outcome = outcome.map_err(|error| {
+                classify_call_error(error, dispatched, context.cancel.is_cancelled())
+            })?;
+            Ok(match outcome {
+                ProviderCancelOutcome::Cancelled => MediaCancel::Confirmed,
+                ProviderCancelOutcome::AlreadyFinished
+                | ProviderCancelOutcome::Unsupported
+                | ProviderCancelOutcome::Unconfirmed => MediaCancel::NotCancellable,
+            })
+        })
+    }
+
+    fn price(
+        &self,
+        request: PriceRequest,
+        context: providers::PluginContext,
+    ) -> BoxFuture<'_, Result<Option<ProviderPrice>, ProviderError>> {
+        Box::pin(async move { self.price_inner(request, context.cancel).await })
+    }
+
+    fn balance(
+        &self,
+        context: providers::PluginContext,
+    ) -> BoxFuture<'_, Result<ProviderBalance, ProviderError>> {
+        Box::pin(async move {
+            let started = self.dispatch.started();
+            let response = self
+                .provider
+                .balance(context.cancel.clone())
+                .await
+                .map_err(|error| {
+                    classify_call_error(error, self.dispatch.started() != started, false)
+                })?;
+            let Some(response) = response else {
+                return Err(ProviderError::unsupported(
+                    "media provider does not expose a balance",
+                ));
+            };
+            parse_balance(&response)
+        })
+    }
+
+    fn legacy_task_data(&self, data: &Map<String, Value>) -> Option<ProviderTaskData> {
+        for mapping in &self.legacy_mappings {
+            let Some(format) = data
+                .get("format")
+                .or_else(|| data.get("formatId"))
+                .and_then(Value::as_str)
+            else {
+                continue;
+            };
+            if format != mapping.format_id() {
+                continue;
+            }
+            let provider = data
+                .get("provider")
+                .or_else(|| data.get("providerId"))
+                .and_then(Value::as_str);
+            if provider != Some(self.provider_id.as_str()) {
+                continue;
+            }
+            let remote_key = mapping.remote_id_key().unwrap_or("remoteId");
+            let Some(remote_id) = data
+                .get(remote_key)
+                .or_else(|| data.get("remoteId"))
+                .or_else(|| data.get("id"))
+                .and_then(Value::as_str)
+                .filter(|remote_id| !remote_id.is_empty())
+            else {
+                continue;
+            };
+            let mut extra = Map::new();
+            for (key, value) in data {
+                if matches!(
+                    key.as_str(),
+                    "format" | "formatId" | "provider" | "providerId"
+                ) {
+                    continue;
+                }
+                if matches!(
+                    key.as_str(),
+                    "remoteId" | "id" | "model" | "mediaType" | "modelId"
+                ) {
+                    continue;
+                }
+                if key == remote_key {
+                    continue;
+                }
+                if is_secret_setting_key(key) {
+                    continue;
+                }
+                extra.insert(key.clone(), value.clone());
+            }
+            let mut task = ProviderTaskData::default();
+            task.remote_id = Some(remote_id.to_owned());
+            task.extra = extra;
+            return Some(task);
+        }
+        None
+    }
+}
+
+fn collect_references(request: &MediaRequest) -> Vec<(&MediaInput, String, MediaType)> {
+    let mut references: Vec<(&MediaInput, String, MediaType)> = Vec::new();
+    match request {
+        MediaRequest::Image(image) => {
+            let mut used = BTreeSet::new();
+            for slot in &image.slots {
+                match slot {
+                    providers::InputSlot::Media {
+                        role,
+                        media_type,
+                        index,
+                    } => {
+                        if *media_type == MediaType::Image
+                            && let Some(input) = image.images.get(*index)
+                        {
+                            used.insert(*index);
+                            references.push((input, role.as_str().to_owned(), MediaType::Image));
+                        }
+                    }
+                    providers::InputSlot::Mask => {
+                        if let Some(mask) = &image.mask {
+                            references.push((
+                                mask,
+                                providers::ReferenceRole::InpaintMask.as_str().to_owned(),
+                                MediaType::Image,
+                            ));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            for (index, input) in image.images.iter().enumerate() {
+                if !used.contains(&index) {
+                    references.push((
+                        input,
+                        providers::ReferenceRole::ReferenceImage.as_str().to_owned(),
+                        MediaType::Image,
+                    ));
+                }
+            }
+            if image.slots.is_empty()
+                && let Some(mask) = &image.mask
+            {
+                references.push((
+                    mask,
+                    providers::ReferenceRole::InpaintMask.as_str().to_owned(),
+                    MediaType::Image,
+                ));
+            }
+        }
+        MediaRequest::Video(video) => {
+            let mut pushed = BTreeSet::new();
+            for slot in &video.reference_order {
+                match slot {
+                    providers::ReferenceSlot::Text => {}
+                    providers::ReferenceSlot::FirstFrame => {
+                        if let Some(input) = &video.first_frame {
+                            references.push((
+                                input,
+                                providers::ReferenceRole::FirstFrame.as_str().to_owned(),
+                                MediaType::Image,
+                            ));
+                        }
+                    }
+                    providers::ReferenceSlot::LastFrame => {
+                        if let Some(input) = &video.last_frame {
+                            references.push((
+                                input,
+                                providers::ReferenceRole::LastFrame.as_str().to_owned(),
+                                MediaType::Image,
+                            ));
+                        }
+                    }
+                    providers::ReferenceSlot::Media { media_type, index } => {
+                        push_video_reference(
+                            &mut references,
+                            &mut pushed,
+                            &video.images,
+                            &video.videos,
+                            &video.audios,
+                            *media_type,
+                            *index,
+                            None,
+                        );
+                    }
+                    providers::ReferenceSlot::Role {
+                        role,
+                        media_type,
+                        index,
+                    } => {
+                        push_video_reference(
+                            &mut references,
+                            &mut pushed,
+                            &video.images,
+                            &video.videos,
+                            &video.audios,
+                            *media_type,
+                            *index,
+                            Some(role.as_str()),
+                        );
+                    }
+                    _ => {}
+                }
+            }
+            if video.reference_order.is_empty() {
+                if let Some(input) = &video.first_frame {
+                    references.push((
+                        input,
+                        providers::ReferenceRole::FirstFrame.as_str().to_owned(),
+                        MediaType::Image,
+                    ));
+                }
+                if let Some(input) = &video.last_frame {
+                    references.push((
+                        input,
+                        providers::ReferenceRole::LastFrame.as_str().to_owned(),
+                        MediaType::Image,
+                    ));
+                }
+                for input in &video.images {
+                    references.push((
+                        input,
+                        providers::ReferenceRole::ReferenceImage.as_str().to_owned(),
+                        MediaType::Image,
+                    ));
+                }
+                for input in &video.videos {
+                    references.push((
+                        input,
+                        providers::ReferenceRole::ReferenceVideo.as_str().to_owned(),
+                        MediaType::Video,
+                    ));
+                }
+                for input in &video.audios {
+                    references.push((
+                        input,
+                        providers::ReferenceRole::AudioReference.as_str().to_owned(),
+                        MediaType::Audio,
+                    ));
+                }
+            }
+        }
+        MediaRequest::Audio(audio) => {
+            let mut used_audio = BTreeSet::new();
+            let mut used_image = BTreeSet::new();
+            for slot in &audio.slots {
+                match slot {
+                    providers::InputSlot::Media {
+                        role,
+                        media_type,
+                        index,
+                    } => match media_type {
+                        MediaType::Audio => {
+                            if let Some(reference) = audio.audios.get(*index) {
+                                used_audio.insert(*index);
+                                references.push((
+                                    &reference.input,
+                                    role.as_str().to_owned(),
+                                    MediaType::Audio,
+                                ));
+                            }
+                        }
+                        MediaType::Image => {
+                            if let Some(input) = audio.images.get(*index) {
+                                used_image.insert(*index);
+                                references.push((
+                                    input,
+                                    role.as_str().to_owned(),
+                                    MediaType::Image,
+                                ));
+                            }
+                        }
+                        _ => {}
+                    },
+                    _ => {}
+                }
+            }
+            for (index, reference) in audio.audios.iter().enumerate() {
+                if !used_audio.contains(&index) {
+                    references.push((
+                        &reference.input,
+                        providers::ReferenceRole::AudioReference.as_str().to_owned(),
+                        MediaType::Audio,
+                    ));
+                }
+            }
+            for (index, input) in audio.images.iter().enumerate() {
+                if !used_image.contains(&index) {
+                    references.push((
+                        input,
+                        providers::ReferenceRole::ReferenceImage.as_str().to_owned(),
+                        MediaType::Image,
+                    ));
+                }
+            }
+        }
+        _ => {}
+    }
+    references
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the collections mirror the request shape"
+)]
+fn push_video_reference<'a>(
+    references: &mut Vec<(&'a MediaInput, String, MediaType)>,
+    pushed: &mut BTreeSet<(MediaType, usize)>,
+    images: &'a [MediaInput],
+    videos: &'a [MediaInput],
+    audios: &'a [MediaInput],
+    media_type: MediaType,
+    index: usize,
+    role: Option<&str>,
+) {
+    if !pushed.insert((media_type, index)) {
+        return;
+    }
+    let input = match media_type {
+        MediaType::Image => images.get(index),
+        MediaType::Video => videos.get(index),
+        MediaType::Audio => audios.get(index),
+        _ => None,
+    };
+    let Some(input) = input else {
+        return;
+    };
+    let default_role = match media_type {
+        MediaType::Image => providers::ReferenceRole::ReferenceImage,
+        MediaType::Video => providers::ReferenceRole::ReferenceVideo,
+        MediaType::Audio => providers::ReferenceRole::AudioReference,
+        _ => providers::ReferenceRole::Attachment,
+    };
+    references.push((
+        input,
+        role.unwrap_or(default_role.as_str()).to_owned(),
+        media_type,
+    ));
+}
+
+async fn load_reference_bytes(
+    input: &MediaInput,
+    media_type: MediaType,
+    cancel: &CancellationToken,
+) -> Result<Vec<u8>, ProviderError> {
+    let max = match media_type {
+        MediaType::Image => MAX_IMAGE_REFERENCE_BYTES,
+        MediaType::Video | MediaType::Audio => MAX_REFERENCE_BYTES,
+        _ => MAX_REFERENCE_BYTES,
+    };
+    match &input.source {
+        MediaInputSource::Bytes(bytes) => {
+            if bytes.is_empty() || bytes.len() as u64 > max {
+                return Err(ProviderError::request_too_large(
+                    RequestBudget::Images,
+                    max,
+                    Some(bytes.len() as u64),
+                    None,
+                ));
+            }
+            Ok(bytes.clone())
+        }
+        MediaInputSource::Base64(encoded) => {
+            if encoded.len() as u64 > max.saturating_mul(4) / 3 + 4 {
+                return Err(ProviderError::request_too_large(
+                    RequestBudget::Images,
+                    max,
+                    None,
+                    None,
+                ));
+            }
+            let bytes = decode_base64(encoded.trim()).ok_or_else(|| {
+                ProviderError::invalid_config("media reference is not valid base64")
+            })?;
+            if bytes.is_empty() || bytes.len() as u64 > max {
+                return Err(ProviderError::request_too_large(
+                    RequestBudget::Images,
+                    max,
+                    Some(bytes.len() as u64),
+                    None,
+                ));
+            }
+            Ok(bytes)
+        }
+        MediaInputSource::Url(url) => {
+            if url.scheme() != "https" || url.host().is_none() {
+                return Err(ProviderError::invalid_config(
+                    "media reference url must be https",
+                ));
+            }
+            download_reference(url, max, cancel).await
+        }
+        _ => Err(ProviderError::unsupported(
+            "media reference source is unsupported",
+        )),
+    }
+}
+
+fn decode_base64(encoded: &str) -> Option<Vec<u8>> {
+    let mut output = Vec::with_capacity(encoded.len() * 3 / 4);
+    let mut buffer = 0u32;
+    let mut bits = 0u32;
+    let mut padding = false;
+    for byte in encoded.bytes() {
+        let value = match byte {
+            b'A'..=b'Z' => byte - b'A',
+            b'a'..=b'z' => byte - b'a' + 26,
+            b'0'..=b'9' => byte - b'0' + 52,
+            b'+' | b'-' => 62,
+            b'/' | b'_' => 63,
+            b'=' => {
+                padding = true;
+                continue;
+            }
+            b' ' | b'\n' | b'\r' | b'\t' => continue,
+            _ => return None,
+        };
+        if padding {
+            return None;
+        }
+        buffer = (buffer << 6) | u32::from(value);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            output.push((buffer >> bits) as u8);
+            buffer &= (1 << bits) - 1;
+        }
+    }
+    Some(output)
+}
+
+async fn download_reference(
+    url: &Url,
+    max: u64,
+    cancel: &CancellationToken,
+) -> Result<Vec<u8>, ProviderError> {
+    let host = url
+        .host_str()
+        .ok_or_else(|| ProviderError::invalid_config("media reference url has no host"))?;
+    let client =
+        WebClient::new(SearchOptions::default(), FetchOptions::default()).map_err(|_| {
+            ProviderError::Network {
+                message: "media reference client unavailable".to_owned(),
+            }
+        })?;
+    let policy = HttpPolicy::new(vec![host.to_owned()])
+        .and_then(|policy| policy.with_response_limit(max as usize))
+        .map_err(|_| ProviderError::invalid_config("media reference url is invalid"))?
+        .with_follow_redirects(false);
+    let request = HttpRequest::new(
+        "GET"
+            .parse()
+            .map_err(|_| ProviderError::invalid_config("media reference method"))?,
+        url.as_str(),
+    );
+    let response = client
+        .request(
+            request,
+            policy,
+            RequestContext::new(Instant::now() + REFERENCE_DOWNLOAD_TIMEOUT, cancel.clone()),
+        )
+        .await
+        .map_err(|error| ProviderError::Network {
+            message: error.to_string(),
+        })?;
+    let (status, _, body) = response.into_parts();
+    if !(200..300).contains(&status) {
+        return Err(ProviderError::Network {
+            message: format!("media reference download failed with status {status}"),
+        });
+    }
+    if body.is_empty() || body.len() as u64 > max {
+        return Err(ProviderError::request_too_large(
+            RequestBudget::Images,
+            max,
+            Some(body.len() as u64),
+            None,
+        ));
+    }
+    Ok(body)
+}
+
+fn validate_staging_file(
+    staging: &StagingFile,
+    media_type: MediaType,
+    limits: &WasmLimits,
+) -> Result<(), ProviderError> {
+    if provider_media_type(staging.media_type()) != media_type {
+        return Err(ProviderError::bad_response(
+            "staged media result has an unexpected media type",
+        ));
+    }
+    if staging.bytes() == 0 || staging.bytes() > limits.staged_bytes {
+        return Err(ProviderError::bad_response(
+            "staged media result exceeds the host limit",
+        ));
+    }
+    if !staging.path().starts_with(STAGING_PREFIX)
+        || staging.hash().is_empty()
+        || staging.mime_type().is_empty()
+    {
+        return Err(ProviderError::bad_response(
+            "staged media result has an invalid path",
+        ));
+    }
+    Ok(())
+}
+
+fn infer_mime(url: &Url, media_type: MediaType) -> String {
+    let extension = url
+        .path()
+        .rsplit('.')
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let mime = match extension.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "gif" => "image/gif",
+        "avif" => "image/avif",
+        "bmp" => "image/bmp",
+        "tiff" => "image/tiff",
+        "mp4" => "video/mp4",
+        "webm" => "video/webm",
+        "mov" => "video/quicktime",
+        "ogv" => "video/ogg",
+        "mp3" => "audio/mpeg",
+        "wav" => "audio/wav",
+        "ogg" => "audio/ogg",
+        "flac" => "audio/flac",
+        "aac" => "audio/aac",
+        "m4a" => "audio/mp4",
+        "opus" => "audio/opus",
+        "pcm" => "audio/pcm",
+        _ => default_mime(media_type),
+    };
+    if mime.starts_with(media_type.mime_prefix()) {
+        mime.to_owned()
+    } else {
+        default_mime(media_type).to_owned()
+    }
+}
+
+fn default_mime(media_type: MediaType) -> &'static str {
+    match media_type {
+        MediaType::Image => "image/png",
+        MediaType::Video => "video/mp4",
+        MediaType::Audio => "audio/wav",
+        _ => "application/octet-stream",
+    }
+}
+
+fn media_type_from_url(url: &Url) -> Option<MediaType> {
+    let extension = url
+        .path()
+        .rsplit('.')
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    match extension.as_str() {
+        "png" | "jpg" | "jpeg" | "webp" | "gif" | "avif" | "bmp" | "tiff" => Some(MediaType::Image),
+        "mp4" | "webm" | "mov" | "ogv" => Some(MediaType::Video),
+        "mp3" | "wav" | "ogg" | "flac" | "aac" | "m4a" | "opus" | "pcm" => Some(MediaType::Audio),
+        _ => None,
+    }
+}
+
+fn plugin_media_type(media_type: MediaType) -> PluginMediaType {
+    match media_type {
+        MediaType::Image => PluginMediaType::Image,
+        MediaType::Video => PluginMediaType::Video,
+        MediaType::Audio => PluginMediaType::Audio,
+        _ => PluginMediaType::Image,
+    }
+}
+
+fn provider_media_type(media_type: PluginMediaType) -> MediaType {
+    match media_type {
+        PluginMediaType::Image => MediaType::Image,
+        PluginMediaType::Video => MediaType::Video,
+        PluginMediaType::Audio => MediaType::Audio,
+    }
+}
+
+fn generate_parameters(request: &MediaRequest) -> Result<(String, String), ProviderError> {
+    let mut values = request.selection().other.clone();
+    let mode = match request {
+        MediaRequest::Image(image) => {
+            insert_optional(&mut values, "size", image.size.as_deref().map(Value::from));
+            insert_optional(
+                &mut values,
+                "ratio",
+                image.ratio.as_deref().map(Value::from),
+            );
+            insert_optional(&mut values, "n", image.n.map(Value::from));
+            insert_optional(
+                &mut values,
+                "quality",
+                image.quality.as_deref().map(Value::from),
+            );
+            insert_optional(
+                &mut values,
+                "output_format",
+                image.output_format.as_deref().map(Value::from),
+            );
+            String::new()
+        }
+        MediaRequest::Video(video) => {
+            insert_optional(&mut values, "duration", video.duration.map(Value::from));
+            insert_optional(
+                &mut values,
+                "resolution",
+                video.resolution.as_deref().map(Value::from),
+            );
+            insert_optional(
+                &mut values,
+                "ratio",
+                video.ratio.as_deref().map(Value::from),
+            );
+            insert_optional(&mut values, "fps", video.frame_rate.map(Value::from));
+            insert_optional(
+                &mut values,
+                "generate_audio",
+                video.generate_audio.map(Value::from),
+            );
+            insert_optional(&mut values, "watermark", video.watermark.map(Value::from));
+            match &video.mode {
+                Some(VideoMode::Named(name)) => name.clone(),
+                Some(VideoMode::References(references)) => {
+                    let counts = |media_type: MediaType| {
+                        references
+                            .iter()
+                            .find(|reference| reference.media_type == media_type)
+                            .map(|reference| reference.count)
+                            .unwrap_or(0)
+                    };
+                    format!(
+                        "image={},video={},audio={}",
+                        counts(MediaType::Image),
+                        counts(MediaType::Video),
+                        counts(MediaType::Audio)
+                    )
+                }
+                Some(_) | None => String::new(),
+            }
+        }
+        MediaRequest::Audio(audio) => {
+            insert_optional(
+                &mut values,
+                "voice",
+                audio.voice.as_deref().map(Value::from),
+            );
+            insert_optional(
+                &mut values,
+                "format",
+                audio.format.as_deref().map(Value::from),
+            );
+            insert_optional(
+                &mut values,
+                "sample_rate",
+                audio.sample_rate.map(Value::from),
+            );
+            insert_optional(&mut values, "speed", audio.speed.map(Value::from));
+            insert_optional(&mut values, "volume", audio.volume.map(Value::from));
+            insert_optional(&mut values, "pitch", audio.pitch.map(Value::from));
+            insert_optional(
+                &mut values,
+                "emotion",
+                audio.emotion.as_deref().map(Value::from),
+            );
+            insert_optional(
+                &mut values,
+                "language",
+                audio.language.as_deref().map(Value::from),
+            );
+            insert_optional(
+                &mut values,
+                "normalize_text",
+                audio.normalize_text.map(Value::from),
+            );
+            String::new()
+        }
+        _ => String::new(),
+    };
+    let encoded = serde_json::to_string(&Value::Object(values))
+        .map_err(|_| ProviderError::invalid_config("media parameters are invalid"))?;
+    Ok((encoded, mode))
+}
+
+fn insert_optional(values: &mut Map<String, Value>, key: &str, value: Option<Value>) {
+    if let Some(value) = value {
+        values.insert(key.to_owned(), value);
+    }
+}
+
+fn reference_metadata_json(references: &BTreeMap<String, Vec<PriceReference>>) -> String {
+    let mut encoded = Map::new();
+    for (role, entries) in references {
+        let values = entries
+            .iter()
+            .map(|reference| {
+                json!({
+                    "mimeType": reference.mime_type,
+                    "sizeBytes": reference.size_bytes,
+                    "width": reference.width,
+                    "height": reference.height,
+                    "duration": reference.duration,
+                    "frameRate": reference.frame_rate,
+                })
+            })
+            .collect::<Vec<_>>();
+        encoded.insert(role.clone(), Value::Array(values));
+    }
+    Value::Object(encoded).to_string()
+}
+
+fn parse_price(response: &str) -> Result<ProviderPrice, ProviderError> {
+    let value: Value = serde_json::from_str(response)
+        .map_err(|_| ProviderError::bad_response("media price is not valid JSON"))?;
+    let object = value
+        .as_object()
+        .ok_or_else(|| ProviderError::bad_response("media price is not an object"))?;
+    if let Some(amount) = object.get("amount") {
+        let amount = finite_non_negative(amount)
+            .ok_or_else(|| ProviderError::bad_response("media price amount is invalid"))?;
+        let currency = object
+            .get("currency")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        let price = if currency.is_empty() {
+            amount.to_string()
+        } else {
+            format!("{amount} {currency}")
+        };
+        let mut price_value = ProviderPrice::default();
+        price_value.price = price;
+        price_value.total_amount = Some(amount);
+        return Ok(price_value);
+    }
+    let price = object
+        .get("price")
+        .and_then(Value::as_str)
+        .ok_or_else(|| ProviderError::bad_response("media price is missing"))?;
+    let tips = object.get("tips").and_then(Value::as_str).unwrap_or("");
+    let total_amount = object
+        .get("totalAmount")
+        .map(|value| {
+            finite_non_negative(value)
+                .ok_or_else(|| ProviderError::bad_response("media price total is invalid"))
+        })
+        .transpose()?;
+    let mut result = ProviderPrice::default();
+    result.price = price.to_owned();
+    result.tips = tips.to_owned();
+    result.total_amount = total_amount;
+    Ok(result)
+}
+
+fn parse_balance(response: &str) -> Result<ProviderBalance, ProviderError> {
+    let value: Value = serde_json::from_str(response)
+        .map_err(|_| ProviderError::bad_response("media balance is not valid JSON"))?;
+    let object = value
+        .as_object()
+        .ok_or_else(|| ProviderError::bad_response("media balance is not an object"))?;
+    if object.contains_key("amount") {
+        let amount = object
+            .get("amount")
+            .and_then(finite_non_negative)
+            .ok_or_else(|| ProviderError::bad_response("media balance amount is invalid"))?;
+        let unit = object
+            .get("currency")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        let mut balance = ProviderBalance::new(amount, unit, providers::KeyBalance::Unlimited);
+        balance.total_consumption = None;
+        balance.total_recharge = None;
+        return Ok(balance);
+    }
+    let balance = object
+        .get("balance")
+        .and_then(finite_non_negative)
+        .ok_or_else(|| ProviderError::bad_response("media balance is invalid"))?;
+    let unit = object
+        .get("unit")
+        .and_then(Value::as_str)
+        .ok_or_else(|| ProviderError::bad_response("media balance unit is missing"))?;
+    let key_balance = match object.get("keyBalance") {
+        None | Some(Value::Null) => providers::KeyBalance::Unavailable,
+        Some(Value::String(state)) => match state.as_str() {
+            "unavailable" => providers::KeyBalance::Unavailable,
+            "unlimited" => providers::KeyBalance::Unlimited,
+            "limited" => providers::KeyBalance::Limited(
+                object
+                    .get("keyBalanceValue")
+                    .and_then(finite_non_negative)
+                    .unwrap_or(0.0),
+            ),
+            _ => {
+                return Err(ProviderError::bad_response(
+                    "media key balance state is invalid",
+                ));
+            }
+        },
+        Some(value) => {
+            let Some(value) = value.as_object() else {
+                return Err(ProviderError::bad_response("media key balance is invalid"));
+            };
+            let state = value
+                .get("state")
+                .and_then(Value::as_str)
+                .ok_or_else(|| ProviderError::bad_response("media key balance state is missing"))?;
+            match state {
+                "unavailable" => providers::KeyBalance::Unavailable,
+                "unlimited" => providers::KeyBalance::Unlimited,
+                "limited" => providers::KeyBalance::Limited(
+                    value
+                        .get("value")
+                        .and_then(finite_non_negative)
+                        .unwrap_or(0.0),
+                ),
+                _ => {
+                    return Err(ProviderError::bad_response(
+                        "media key balance state is invalid",
+                    ));
+                }
+            }
+        }
+    };
+    let total_consumption = object
+        .get("totalConsumption")
+        .map(|value| {
+            finite_non_negative(value)
+                .ok_or_else(|| ProviderError::bad_response("media balance consumption is invalid"))
+        })
+        .transpose()?;
+    let total_recharge = object
+        .get("totalRecharge")
+        .map(|value| {
+            finite_non_negative(value)
+                .ok_or_else(|| ProviderError::bad_response("media balance recharge is invalid"))
+        })
+        .transpose()?;
+    let mut result = ProviderBalance::new(balance, unit, key_balance);
+    result.total_consumption = total_consumption;
+    result.total_recharge = total_recharge;
+    Ok(result)
+}
+
+fn finite_non_negative(value: &Value) -> Option<f64> {
+    let number = match value {
+        Value::Number(number) => number.as_f64()?,
+        Value::String(text) => text.trim().parse::<f64>().ok()?,
+        Value::Bool(_) | Value::Null | Value::Array(_) | Value::Object(_) => return None,
+    };
+    (number.is_finite() && (0.0..=MAX_PRICE).contains(&number)).then_some(number)
+}
+
+fn ambiguous_after_accept(error: &PluginError) -> bool {
+    matches!(
+        error.code(),
+        PluginErrorCode::Timeout | PluginErrorCode::Trap | PluginErrorCode::Cancelled
+    ) && error.domain_code().is_none()
+}
+
+fn classify_call_error(
+    error: PluginError,
+    dispatched: bool,
+    outer_cancelled: bool,
+) -> ProviderError {
+    if let Some(domain) = error.domain_code().and_then(domain_error) {
+        return domain;
+    }
+    if outer_cancelled {
+        return ProviderError::Cancelled;
+    }
+    match error.code() {
+        PluginErrorCode::Timeout | PluginErrorCode::Trap | PluginErrorCode::Cancelled => {
+            if dispatched {
+                ProviderError::ResultUnknown { remote_id: None }
+            } else {
+                ProviderError::NotSubmitted
+            }
+        }
+        _ => classify_plugin_error(error),
+    }
+}
+
+fn classify_plugin_error(error: PluginError) -> ProviderError {
+    if let Some(domain) = error.domain_code().and_then(domain_error) {
+        return domain;
+    }
+    match error.code() {
+        PluginErrorCode::PermissionDenied => {
+            ProviderError::invalid_config("media plugin permission denied")
+        }
+        PluginErrorCode::ResourceLimit => ProviderError::request_too_large(
+            RequestBudget::Upstream,
+            MAX_STAGED_ARTIFACT_BYTES,
+            None,
+            None,
+        ),
+        PluginErrorCode::Timeout | PluginErrorCode::Trap => {
+            ProviderError::bad_response("media plugin call failed")
+        }
+        PluginErrorCode::Cancelled => ProviderError::Cancelled,
+        PluginErrorCode::StaleHandle | PluginErrorCode::CapabilityUnavailable => {
+            ProviderError::unsupported("media plugin capability is unavailable")
+        }
+        PluginErrorCode::ConfigConflict
+        | PluginErrorCode::InvalidPackage
+        | PluginErrorCode::IncompatibleVersion
+        | PluginErrorCode::NotNewer
+        | PluginErrorCode::LegacyUnsupported
+        | PluginErrorCode::InvalidUi => {
+            ProviderError::invalid_config("media plugin returned an invalid catalog")
+        }
+    }
+}
+
+fn domain_error(code: &str) -> Option<ProviderError> {
+    match code {
+        "providers.unauthorized" => Some(ProviderError::Unauthorized { status: 401 }),
+        "providers.rate_limited" => Some(ProviderError::RateLimited {
+            retry_after_seconds: None,
+        }),
+        "providers.server_error" => Some(ProviderError::Server { status: 500 }),
+        "providers.network" => Some(ProviderError::Network {
+            message: "media plugin reported a network failure".to_owned(),
+        }),
+        "providers.bad_response" => Some(ProviderError::bad_response(
+            "media plugin reported an invalid response",
+        )),
+        "providers.task_failed" => Some(ProviderError::task_failed("media task failed")),
+        "providers.result_unknown" => Some(ProviderError::ResultUnknown { remote_id: None }),
+        "providers.unsupported" => Some(ProviderError::unsupported(
+            "media plugin does not support this call",
+        )),
+        "providers.invalid_config" => Some(ProviderError::invalid_config(
+            "media plugin reported an invalid configuration",
+        )),
+        "providers.request_too_large" => Some(ProviderError::request_too_large(
+            RequestBudget::Upstream,
+            MAX_STAGED_ARTIFACT_BYTES,
+            None,
+            None,
+        )),
+        "providers.cancelled" => Some(ProviderError::Cancelled),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        CONNECTION_KEY_PATH, LEGACY_CONNECTION_KEY_PATH, hmac_sha256_hex,
-        load_or_create_connection_key, load_template_bytes,
+        CONNECTION_KEY_PATH, LEGACY_CONNECTION_KEY_PATH, WasmLimits, canonical_auth_origin,
+        classify_call_error, decode_base64, extract_provider_configs, hmac_sha256_hex,
+        load_or_create_connection_key, load_template_bytes, parse_balance, parse_price,
+        parse_provider_catalog, parse_provider_rules, validate_provider_settings,
+        validate_staging_file,
     };
-    use serde_json::Map;
+    use plugins::{PluginError, PluginErrorCode, PluginMediaType, ProviderCatalog, StagingFile};
+    use providers::{ProviderError, RequestBudget};
+    use semver::Version;
+    use serde_json::{Map, Value, json};
+    use std::collections::BTreeSet;
     use types::CancellationToken;
     use workspace::{Workspace, WorkspacePath, WorkspaceRoot, WriteMode};
 
@@ -481,6 +3135,325 @@ mod tests {
             ),
             "9b09ffa71b942fcb27635fbcd5b0e944bfdc63644f0713938a7f51535c3a35e2"
         );
+    }
+
+    fn catalog(descriptor: Value, schemas: Value) -> ProviderCatalog {
+        ProviderCatalog::new(descriptor.to_string(), schemas.to_string(), Vec::new())
+    }
+
+    fn current_descriptor() -> Value {
+        json!({
+            "id": "google",
+            "label": "Google Gemini",
+            "version": "1.0.0",
+            "supportsPrice": true,
+            "supportsBalance": false,
+            "timeouts": { "submitMs": 30000, "taskMs": 900000, "downloadMs": 120000 },
+            "auth": {
+                "header": "X-Goog-Api-Key",
+                "origin": "HTTPS://GenerativeLanguage.Googleapis.com/",
+                "pathPrefixes": ["/v1beta/", "/upload/v1beta/"]
+            },
+            "rules": [
+                { "field": "region", "type": "select", "label": "Region", "value": "global",
+                  "options": [{ "value": "global", "label": "Global" }] }
+            ],
+            "models": [
+                { "id": "gemini-nano-banana-3", "label": "Nano Banana 3", "type": "image" }
+            ]
+        })
+    }
+
+    fn current_schemas() -> Value {
+        json!({
+            "gemini-nano-banana-3": {
+                "family": "gemini-image",
+                "mediaType": "image",
+                "parameters": [
+                    { "key": "size", "type": "text", "default": "1K" },
+                    { "key": "n", "type": "integer", "minimum": 1, "maximum": 4 }
+                ],
+                "inputRoles": [
+                    { "role": "reference-image", "mediaType": "image", "minimum": 0, "maximum": 14 }
+                ],
+                "supportsNegativePrompt": true,
+                "requiresPrompt": true
+            }
+        })
+    }
+
+    fn grants(origin: &str) -> BTreeSet<String> {
+        BTreeSet::from([origin.to_owned()])
+    }
+
+    #[test]
+    fn current_catalog_parses_and_canonicalises_auth() {
+        let parsed = parse_provider_catalog(
+            "google",
+            &Version::new(1, 1, 0),
+            &catalog(current_descriptor(), current_schemas()),
+            &grants("https://generativelanguage.googleapis.com"),
+        )
+        .expect("catalog");
+        assert_eq!(parsed.descriptor.id, "google");
+        assert!(parsed.descriptor.requires_secret);
+        assert_eq!(parsed.descriptor.models.len(), 1);
+        let auth = parsed.auth.expect("auth");
+        assert_eq!(auth.origin, "https://generativelanguage.googleapis.com");
+        assert_eq!(auth.header, "x-goog-api-key");
+        assert_eq!(auth.path_prefixes.len(), 2);
+        let schema = parsed.schemas.get("gemini-nano-banana-3").expect("schema");
+        assert_eq!(schema.family, "gemini-image");
+        assert_eq!(schema.parameters.len(), 2);
+        assert_eq!(schema.input_roles.len(), 1);
+        assert!(schema.supports_negative_prompt);
+    }
+
+    #[test]
+    fn current_catalog_rejects_unknown_fields_and_reserved_rules() {
+        let mut descriptor = current_descriptor();
+        descriptor["extra"] = Value::Bool(true);
+        let error = parse_provider_catalog(
+            "google",
+            &Version::new(1, 1, 0),
+            &catalog(descriptor, current_schemas()),
+            &grants("https://generativelanguage.googleapis.com"),
+        )
+        .expect_err("unknown field");
+        assert_eq!(error.code().as_str(), "providers.invalid_config");
+
+        let mut descriptor = current_descriptor();
+        descriptor["rules"] = json!([
+            { "field": "apiKey", "type": "input", "label": "Key" }
+        ]);
+        let error = parse_provider_catalog(
+            "google",
+            &Version::new(1, 1, 0),
+            &catalog(descriptor, current_schemas()),
+            &grants("https://generativelanguage.googleapis.com"),
+        )
+        .expect_err("reserved rule");
+        assert_eq!(error.code().as_str(), "providers.invalid_config");
+    }
+
+    #[test]
+    fn current_catalog_requires_a_granted_auth_origin() {
+        let error = parse_provider_catalog(
+            "google",
+            &Version::new(1, 1, 0),
+            &catalog(current_descriptor(), current_schemas()),
+            &grants("https://example.com"),
+        )
+        .expect_err("ungranted origin");
+        assert_eq!(error.code().as_str(), "providers.invalid_config");
+    }
+
+    #[test]
+    fn auth_origins_reject_paths_ports_and_credentials() {
+        assert_eq!(
+            canonical_auth_origin("HTTPS://Example.COM:443/").expect("origin"),
+            "https://example.com"
+        );
+        for invalid in [
+            "https://example.com/v1/",
+            "https://example.com:8443/",
+            "https://user@example.com/",
+            "http://example.com/",
+            "https://example.com/?key=1",
+        ] {
+            assert!(
+                canonical_auth_origin(invalid).is_err(),
+                "accepted {invalid}"
+            );
+        }
+    }
+
+    #[test]
+    fn legacy_catalog_uses_compatibility_defaults() {
+        let catalog = catalog(
+            json!({
+                "provider": "fake-media",
+                "models": [
+                    { "id": "fake-image", "mediaType": "image" },
+                    { "id": "fake-video", "type": "video" }
+                ]
+            }),
+            json!({
+                "fake-image": { "prompt": { "type": "string" } },
+                "fake-video": { "prompt": { "type": "string" } }
+            }),
+        );
+        let parsed = parse_provider_catalog(
+            "fake-media",
+            &Version::new(1, 0, 0),
+            &catalog,
+            &BTreeSet::new(),
+        )
+        .expect("legacy catalog");
+        assert_eq!(parsed.descriptor.label, "fake-media");
+        assert!(!parsed.descriptor.requires_secret);
+        assert!(!parsed.descriptor.supports_price);
+        assert!(parsed.auth.is_none());
+        assert_eq!(parsed.descriptor.models.len(), 2);
+        assert_eq!(parsed.descriptor.models[0].label, "fake-image");
+        let schema = parsed.schemas.get("fake-image").expect("schema");
+        assert_eq!(schema.family, "fake-image");
+        assert_eq!(schema.parameters.len(), 1);
+        assert!(schema.requires_prompt);
+        assert!(schema.input_roles.is_empty());
+    }
+
+    #[test]
+    fn rules_validate_types_ranges_and_select_values() {
+        let rules = vec![
+            json!({ "field": "region", "type": "select", "label": "Region",
+                    "options": [{ "value": "global", "label": "Global" }] }),
+            json!({ "field": "retries", "type": "number", "label": "Retries",
+                    "minimum": 0.0, "maximum": 5.0 }),
+            json!({ "field": "name", "type": "input", "label": "Name" }),
+            json!({ "field": "enabled", "type": "boolean", "label": "Enabled" }),
+        ];
+        assert_eq!(parse_provider_rules(&rules).expect("rules").len(), 4);
+        let mut settings = Map::new();
+        settings.insert("region".into(), json!("global"));
+        settings.insert("retries".into(), json!(2));
+        settings.insert("name".into(), json!("x"));
+        settings.insert("enabled".into(), json!(true));
+        validate_provider_settings(&rules, &settings).expect("settings");
+        settings.insert("unknown".into(), json!(true));
+        assert!(validate_provider_settings(&rules, &settings).is_err());
+        settings.remove("unknown");
+        settings.insert("retries".into(), json!(9));
+        assert!(validate_provider_settings(&rules, &settings).is_err());
+        settings.insert("retries".into(), json!(2));
+        settings.insert("region".into(), json!("other"));
+        assert!(validate_provider_settings(&rules, &settings).is_err());
+    }
+
+    #[test]
+    fn price_and_balance_accept_both_catalog_shapes() {
+        let price =
+            parse_price(r#"{"price":"$0.01","tips":"offline","totalAmount":0.01}"#).expect("price");
+        assert_eq!(price.price, "$0.01");
+        assert_eq!(price.total_amount, Some(0.01));
+        let legacy = parse_price(r#"{"amount":"1.00","currency":"USD"}"#).expect("legacy price");
+        assert_eq!(legacy.price, "1 USD");
+        assert_eq!(legacy.total_amount, Some(1.0));
+        assert!(parse_price(r#"{"price":"x","totalAmount":-1}"#).is_err());
+
+        let balance = parse_balance(r#"{"balance":1.5,"unit":"USD","keyBalance":"unlimited"}"#)
+            .expect("balance");
+        assert_eq!(balance.balance, 1.5);
+        let legacy = parse_balance(r#"{"amount":"10.00","currency":"USD"}"#).expect("legacy");
+        assert_eq!(legacy.balance, 10.0);
+        assert!(parse_balance(r#"{"balance":-1,"unit":"USD"}"#).is_err());
+    }
+
+    #[test]
+    fn staging_validation_checks_type_size_path_and_hash() {
+        let limits = WasmLimits::default();
+        let valid = StagingFile::new(
+            "token",
+            ".openflow/tasks/staging/abc/0.png",
+            "hash",
+            3,
+            PluginMediaType::Image,
+            "image/png",
+        );
+        validate_staging_file(&valid, providers::MediaType::Image, &limits).expect("valid");
+        let wrong_type = StagingFile::new(
+            "token",
+            ".openflow/tasks/staging/abc/0.png",
+            "hash",
+            3,
+            PluginMediaType::Video,
+            "image/png",
+        );
+        assert!(validate_staging_file(&wrong_type, providers::MediaType::Image, &limits).is_err());
+        let wrong_path = StagingFile::new(
+            "token",
+            "media/out.png",
+            "hash",
+            3,
+            PluginMediaType::Image,
+            "image/png",
+        );
+        assert!(validate_staging_file(&wrong_path, providers::MediaType::Image, &limits).is_err());
+        let empty = StagingFile::new(
+            "token",
+            ".openflow/tasks/staging/abc/0.png",
+            "",
+            0,
+            PluginMediaType::Image,
+            "image/png",
+        );
+        assert!(validate_staging_file(&empty, providers::MediaType::Image, &limits).is_err());
+    }
+
+    #[test]
+    fn base64_references_decode_strictly() {
+        assert_eq!(decode_base64("aGVsbG8=").expect("base64"), b"hello");
+        assert_eq!(
+            decode_base64("aGVsbG8").expect("base64 without padding"),
+            b"hello"
+        );
+        assert!(decode_base64("not base64!").is_none());
+        assert!(decode_base64("aGVsbG8=garbage").is_none());
+    }
+
+    #[test]
+    fn plugin_failures_are_classified() {
+        let timeout = PluginError::new(PluginErrorCode::Timeout);
+        assert!(matches!(
+            classify_call_error(timeout.clone(), false, false),
+            ProviderError::NotSubmitted
+        ));
+        assert!(matches!(
+            classify_call_error(timeout, true, false),
+            ProviderError::ResultUnknown { .. }
+        ));
+        let cancelled = PluginError::new(PluginErrorCode::Cancelled);
+        assert!(matches!(
+            classify_call_error(cancelled.clone(), false, false),
+            ProviderError::NotSubmitted
+        ));
+        assert!(matches!(
+            classify_call_error(cancelled, true, false),
+            ProviderError::ResultUnknown { .. }
+        ));
+        let rate_limited =
+            PluginError::new(PluginErrorCode::Trap).with_domain_code("providers.rate_limited");
+        assert!(matches!(
+            classify_call_error(rate_limited, true, false),
+            ProviderError::RateLimited { .. }
+        ));
+        let permission = PluginError::new(PluginErrorCode::PermissionDenied);
+        assert!(matches!(
+            classify_call_error(permission, false, false),
+            ProviderError::InvalidConfig { .. }
+        ));
+        let too_large = PluginError::new(PluginErrorCode::ResourceLimit);
+        assert!(matches!(
+            classify_call_error(too_large, false, false),
+            ProviderError::RequestTooLarge {
+                budget: RequestBudget::Upstream,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn provider_configs_are_discovered_from_media_settings() {
+        let settings = json!({
+            "settings": {
+                "mediaProviderConfigs": {
+                    "google": { "source": { "kind": "plugin", "plugin": "example.google",
+                                            "provider": "google", "digest": "abc" } }
+                }
+            }
+        });
+        let configs = extract_provider_configs(settings.as_object().expect("settings"));
+        assert!(configs.contains_key("google"));
     }
 
     #[tokio::test]
@@ -574,15 +3547,50 @@ mod tests {
         let first = first.await.expect("first task").expect("first key");
         let second = second.await.expect("second task").expect("second key");
         assert_eq!(first, second);
+    }
+}
 
-        let canonical = workspace
-            .read(
-                &WorkspacePath::parse(CONNECTION_KEY_PATH).expect("canonical path"),
-                &CancellationToken::new(),
-            )
+#[cfg(all(test, feature = "test-support"))]
+mod app_tests {
+    use std::sync::Arc;
+
+    use serde_json::{Map, Value};
+
+    use super::*;
+    use crate::test_support::TestAppHarness;
+
+    #[tokio::test]
+    async fn media_snapshot_cache_follows_settings_and_plugin_generation() {
+        let harness = TestAppHarness::start().await.expect("harness");
+        let handle = harness.handle();
+        let first = handle.media_snapshot().await.expect("snapshot");
+        let second = handle.media_snapshot().await.expect("snapshot");
+        assert!(Arc::ptr_eq(&first, &second));
+
+        let settings = handle.settings().await.expect("settings");
+        let patch = crate::SettingsPatch::new(Map::new())
+            .with_value("snapshotCacheProbe", Value::Bool(true));
+        handle
+            .update_settings(settings.revision().clone(), patch)
             .await
-            .expect("canonical key");
-        let (bytes, _) = canonical.into_parts();
-        assert_eq!(bytes, first.to_vec());
+            .expect("settings write");
+        let third = handle.media_snapshot().await.expect("snapshot");
+        assert!(!Arc::ptr_eq(&first, &third));
+
+        let installed = harness
+            .install_plugin_fixture("example.media")
+            .await
+            .expect("plugin");
+        let before_disable = handle.media_snapshot().await.expect("snapshot");
+        handle
+            .set_plugin_enabled(crate::PluginEnableRequest::new(
+                installed.plugin().clone(),
+                installed.generation(),
+                false,
+            ))
+            .await
+            .expect("disable plugin");
+        let after_disable = handle.media_snapshot().await.expect("snapshot");
+        assert!(!Arc::ptr_eq(&before_disable, &after_disable));
     }
 }
