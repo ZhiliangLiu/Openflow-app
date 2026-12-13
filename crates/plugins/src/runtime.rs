@@ -903,6 +903,18 @@ impl PluginHost {
     }
 
     fn check_media(&self, component: &Component, wit_version: &Version) -> Result<(), PluginError> {
+        let guest_export = if *wit_version == Version::new(1, 1, 0) {
+            "openflow:plugin/guest-media-provider@1.1.0"
+        } else {
+            "openflow:plugin/guest-media-provider@1.0.0"
+        };
+        if !component
+            .component_type()
+            .exports(&self.engine)
+            .any(|(name, _)| name == guest_export)
+        {
+            return Err(incompatible_version());
+        }
         if *wit_version == Version::new(1, 1, 0) {
             let pre = self
                 .media_linker_v1_1
