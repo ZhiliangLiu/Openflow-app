@@ -1435,9 +1435,9 @@ async fn seed_sample_plugin_media_source(
     handle: &AppHandle,
 ) -> Result<(), String> {
     let installed = harness
-        .install_plugin_fixture("example.media")
+        .install_plugin_fixture("example.media-provider-v11")
         .await
-        .map_err(|error| format!("failed to install example.media: {error:?}"))?;
+        .map_err(|error| format!("failed to install example.media-provider-v11: {error:?}"))?;
     let settings = handle
         .media_provider_settings()
         .await
