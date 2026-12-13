@@ -21,6 +21,11 @@ fn create_empty_non_empty_and_with_message() {
 }
 
 #[test]
+fn create_ignores_os_metadata() {
+    run_child("metadata", "create_ignores_os_metadata_child");
+}
+
+#[test]
 fn relocate_replaces_recent_entry() {
     run_child("relocate", "relocate_replaces_recent_entry_child");
 }
@@ -191,6 +196,65 @@ async fn create_empty_non_empty_and_with_message_child() {
         .expect("pending agent message");
     assert_eq!(message.content(), "hello");
     assert!(handle.take_pending_agent_message().is_none());
+
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn create_ignores_os_metadata_child() {
+    let Some(root) = child_root("metadata") else {
+        return;
+    };
+    let mut app = start_app(&root).await;
+    let handle = app.handle();
+
+    let metadata = project_directory(&root, "metadata");
+    for name in [
+        ".DS_Store",
+        ".localized",
+        "Thumbs.db",
+        "desktop.ini",
+        "Icon\r",
+    ] {
+        fs::write(metadata.join(name), b"metadata").expect("metadata file");
+    }
+    handle
+        .create_semantic_project(NewSemanticProject::new(metadata.clone(), "Metadata"))
+        .await
+        .expect("create project with only os metadata");
+    assert!(metadata.join("openflow.toml").exists());
+    handle
+        .close_project()
+        .await
+        .expect("close metadata project");
+
+    let hidden = project_directory(&root, "hidden");
+    fs::write(hidden.join(".notes"), b"notes").expect("hidden file");
+    let error = handle
+        .create_semantic_project(NewSemanticProject::new(hidden.clone(), "Hidden"))
+        .await
+        .expect_err("a hidden non-metadata file blocks creation");
+    assert_eq!(error.code().as_str(), "app.project_not_empty");
+    assert!(!hidden.join("openflow.toml").exists());
+
+    let directory = project_directory(&root, "directory");
+    fs::create_dir(directory.join("assets")).expect("real directory");
+    let error = handle
+        .create_semantic_project(NewSemanticProject::new(directory.clone(), "Directory"))
+        .await
+        .expect_err("a real directory blocks creation");
+    assert_eq!(error.code().as_str(), "app.project_not_empty");
+    assert!(!directory.join("openflow.toml").exists());
+
+    let mixed = project_directory(&root, "mixed");
+    fs::write(mixed.join(".DS_Store"), b"metadata").expect("metadata file");
+    fs::write(mixed.join("notes.txt"), b"notes").expect("real file");
+    let error = handle
+        .create_semantic_project(NewSemanticProject::new(mixed.clone(), "Mixed"))
+        .await
+        .expect_err("os metadata does not hide a real entry");
+    assert_eq!(error.code().as_str(), "app.project_not_empty");
+    assert!(!mixed.join("openflow.toml").exists());
 
     app.shutdown().await.expect("shutdown");
 }
