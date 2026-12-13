@@ -120,7 +120,7 @@ shows = "Background tasks 浮层：固定 header + 活动数徽章、`Clear comp
 id = "assistant-panel"
 route = "assistant-panel"
 chapter = "06-ai-assistant-skills-and-templates.md"
-shows = "Workspace 右面板 Assistant：真实对话轮次；`@{}` 引用显示为可读名称（代码跨度保留原文）；默认上下文提及在 pending 托盘、不占用输入缓冲；Outline/Primary 发送态；复制按钮 hover/focus 显现；header 菜单。"
+shows = "Workspace 右面板 Assistant：真实对话轮次；`@{}` 引用显示为可读名称（代码跨度保留原文）；默认上下文提及在 pending 托盘、不占用输入缓冲；消息下方 Copy / Fork from here 操作行；紧凑的思考与工具行；Outline/Primary 发送态；header 菜单。"
 
 [[screenshot]]
 id = "templates-tab-preview"

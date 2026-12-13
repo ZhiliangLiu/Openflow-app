@@ -458,3 +458,6 @@ error.plugins.stale_handle:
 error.plugins.config_conflict:
   en: 'The plugin settings changed elsewhere. Reload before saving.'
   zh-CN: '插件设置已在别处更改。请重新加载后再保存。'
+error.agent.fork_point_invalid:
+  en: 'This message cannot be forked from here.'
+  zh-CN: '无法从这条消息分叉。'

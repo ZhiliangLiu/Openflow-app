@@ -26,7 +26,7 @@ use crate::design::icons::{Concept, concept, status};
 use crate::design::media::cache::{ThumbnailCache, ThumbnailRequest};
 use crate::design::mention_picker::reference_display_name;
 use crate::design::{
-    AppMenu, AppMenuItem, ArtTone, Disclosure, InlineAlert, ReferenceAnchor, ReferenceDetails,
+    AppMenu, AppMenuItem, ArtTone, IconButton, InlineAlert, ReferenceAnchor, ReferenceDetails,
     ReferenceDetailsEvent, StageProgress, StatusTone, Surface, SurfaceVariant, action_button,
     apply_reference_edit, diagnostic_message, icon_button, reference_chips, typography,
 };
@@ -65,6 +65,19 @@ fn merge_pending_drafts(drafts: impl IntoIterator<Item = LastMessage>) -> Pendin
     PendingDraft { text, mentions }
 }
 
+fn draft_mentions(mentions: &[app::AgentMention]) -> Vec<PendingMention> {
+    mentions
+        .iter()
+        .map(|mention| PendingMention {
+            key: mention.id.clone(),
+            label: mention.label.clone(),
+            reference: None,
+            template_kind: None,
+            default_source: None,
+        })
+        .collect()
+}
+
 #[derive(Clone, Debug)]
 pub struct LocateMention(app::AgentMention);
 
@@ -87,10 +100,13 @@ impl LocateReference {
 
 impl EventEmitter<LocateReference> for AgentPanel {}
 
-#[derive(Clone, Copy)]
 enum SessionTarget {
     Current,
     New,
+    Forked {
+        session: app::SessionHandle,
+        draft: Option<app::UserMessageDraft>,
+    },
 }
 
 struct ChatError {
@@ -288,6 +304,8 @@ impl AgentPanel {
         panel._subscriptions.push(details_subscription);
         let thumbnails_subscription = cx.observe(&thumbnails, |_, _, cx| cx.notify());
         panel._subscriptions.push(thumbnails_subscription);
+        let transcript_subscription = cx.observe(&panel.transcript, |_, _, cx| cx.notify());
+        panel._subscriptions.push(transcript_subscription);
         let activation_subscription = cx.observe_window_activation(window, |panel, window, cx| {
             if !window.is_window_active() {
                 panel
@@ -341,26 +359,65 @@ impl AgentPanel {
         self.open_target(SessionTarget::New, cx);
     }
 
+    fn fork_from(&mut self, entry_id: String, point: app::ForkPoint, cx: &mut Context<Self>) {
+        if self.run.is_some() {
+            return;
+        }
+        let Some(session) = self.session.clone() else {
+            return;
+        };
+        let handle = self.app_state.read(cx).handle().clone();
+        cx.spawn(async move |this, cx| {
+            match handle.fork_agent_session(&session, &entry_id, point).await {
+                Ok(forked) => {
+                    let opened = this.update(cx, |panel, cx| {
+                        panel.open_target(
+                            SessionTarget::Forked {
+                                session: forked.session,
+                                draft: forked.draft,
+                            },
+                            cx,
+                        );
+                    });
+                    if let Err(error) = opened {
+                        logging::warn!(reason = ?error, "agent panel released before fork open");
+                    }
+                }
+                Err(error) => {
+                    if let Err(update) = this.update(cx, |panel, cx| panel.report_error(error, cx))
+                    {
+                        logging::warn!(reason = ?update, "agent panel released before fork error");
+                    }
+                }
+            }
+        })
+        .detach();
+    }
+
     fn is_current_generation(&self, generation: u64, project_generation: u64) -> bool {
         self.generation == generation && self.project_generation == project_generation
     }
 
-    fn open_target(&mut self, target: SessionTarget, cx: &mut Context<Self>) {
-        match target {
+    fn open_target(&mut self, mut target: SessionTarget, cx: &mut Context<Self>) {
+        match &target {
             SessionTarget::Current if self.opening => return,
-            SessionTarget::Current | SessionTarget::New => {}
+            SessionTarget::Current | SessionTarget::New | SessionTarget::Forked { .. } => {}
         }
         if self.app_state.read(cx).project().is_none() {
             return;
         }
         let handle = self.app_state.read(cx).handle().clone();
-        let current_file = match target {
+        let current_file = match &target {
             SessionTarget::Current => self.current_file.clone(),
-            SessionTarget::New => {
+            SessionTarget::New | SessionTarget::Forked { .. } => {
                 self.current_file = None;
                 None
             }
         };
+        let mut forked_draft = None;
+        if let SessionTarget::Forked { draft, .. } = &mut target {
+            forked_draft = draft.take();
+        }
         self.generation = self.generation.wrapping_add(1);
         self.session = None;
         self.run = None;
@@ -375,6 +432,7 @@ impl AgentPanel {
                     None => handle.open_agent_session(None).await,
                 },
                 SessionTarget::New => handle.create_agent_session().await,
+                SessionTarget::Forked { session, .. } => Ok(session),
             };
             let session = match opened {
                 Ok(session) => session,
@@ -464,6 +522,18 @@ impl AgentPanel {
                         panel.opening = false;
                         let draft = panel
                             .take_deferred_drafts()
+                            .or_else(|| {
+                                forked_draft.as_ref().map(|draft| {
+                                    logging::debug!(
+                                        attachments = draft.attachments.len(),
+                                        "forked draft attachments are not restored in the composer"
+                                    );
+                                    PendingDraft {
+                                        text: draft.text.clone(),
+                                        mentions: draft_mentions(&draft.mentions),
+                                    }
+                                })
+                            })
                             .map(|draft| (panel.window_handle, panel.composer.clone(), draft));
                         panel.dispatch_pending_prompt(cx);
                         draft
@@ -1276,6 +1346,91 @@ fn header_title(session_name: Option<&SharedString>) -> Option<SharedString> {
     session_name.filter(|name| !name.trim().is_empty()).cloned()
 }
 
+fn message_group_id(entry_id: &SharedString) -> SharedString {
+    SharedString::from(format!("agent-message-{entry_id}"))
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "The action row keeps its message identity, alignment and reveal policy explicit at every call site."
+)]
+fn render_message_actions(
+    group: SharedString,
+    copy_id: ElementId,
+    copy_text: SharedString,
+    entry_id: SharedString,
+    point: app::ForkPoint,
+    align_end: bool,
+    always: bool,
+    streaming: bool,
+    panel: &WeakEntity<AgentPanel>,
+    cx: &App,
+) -> AnyElement {
+    let theme = cx.global::<AppTheme>();
+    let height = theme.style.size_metrics(Size::XSmall).button_height;
+    let fork_label = SharedString::from(t!("agent.message.fork").into_owned());
+    let fork_panel = (*panel).clone();
+    let mut copy = cards::copy_action(copy_id, copy_text);
+    if !always {
+        copy = copy.reveal_on_hover(group.clone());
+    }
+    let mut fork = IconButton::new(
+        ElementId::Name(format!("agent-fork-{entry_id}").into()),
+        concept(Concept::Fork),
+        fork_label,
+    )
+    .with_size(Size::XSmall)
+    .disabled(streaming)
+    .on_click(move |_, _, cx| {
+        if let Some(panel) = fork_panel.upgrade() {
+            panel.update(cx, |panel, cx| {
+                panel.fork_from(entry_id.clone(), point.clone(), cx)
+            });
+        }
+    });
+    if !always {
+        fork = fork.reveal_on_hover(group);
+    }
+    h_flex()
+        .w_full()
+        .h(height)
+        .items_center()
+        .gap(theme.style.space.control_gap)
+        .when(align_end, |row| row.justify_end())
+        .child(copy)
+        .child(fork)
+        .into_any_element()
+}
+
+fn fork_point_for(row: &TranscriptRow) -> Option<app::ForkPoint> {
+    match row {
+        TranscriptRow::UserMessage { .. } => Some(app::ForkPoint::Before),
+        TranscriptRow::AssistantChunk { sealed: true, .. } => Some(app::ForkPoint::Through),
+        TranscriptRow::AssistantChunk { sealed: false, .. }
+        | TranscriptRow::Welcome
+        | TranscriptRow::AssistantReferences { .. }
+        | TranscriptRow::ThinkingCard { .. }
+        | TranscriptRow::ToolCall { .. }
+        | TranscriptRow::BrowserTurn { .. }
+        | TranscriptRow::CommandCall { .. }
+        | TranscriptRow::Approval { .. }
+        | TranscriptRow::Question { .. }
+        | TranscriptRow::PlanChecklist { .. }
+        | TranscriptRow::SubAgent { .. }
+        | TranscriptRow::StatusNotice { .. } => None,
+    }
+}
+
+fn row_spacing(row: &TranscriptRow, cx: &App) -> (Pixels, Pixels) {
+    let space = cx.global::<AppTheme>().style.space;
+    match row {
+        TranscriptRow::ThinkingCard { .. } | TranscriptRow::ToolCall { .. } => {
+            (space.control_gap, Pixels::ZERO)
+        }
+        _ => (space.panel_padding, space.panel_padding),
+    }
+}
+
 fn row_element_id(row: &TranscriptRow) -> ElementId {
     match row {
         TranscriptRow::Welcome => ElementId::Name(SharedString::from("agent-welcome")),
@@ -1287,9 +1442,9 @@ fn row_element_id(row: &TranscriptRow) -> ElementId {
             ElementId::Name(SharedString::from(format!("{message_id}-references")))
         }
         TranscriptRow::ThinkingCard { entry_id, .. } => ElementId::Name(entry_id.clone()),
-        TranscriptRow::ToolCall { entry_id, tool } => {
-            ElementId::Name(SharedString::from(format!("{entry_id}-tool-{}", tool.id)))
-        }
+        TranscriptRow::ToolCall { entry_id, row, .. } => ElementId::Name(SharedString::from(
+            format!("{entry_id}-tool-{}", row.call().id),
+        )),
         TranscriptRow::BrowserTurn { turn_id, .. } => {
             ElementId::Name(SharedString::from(format!("agent-browser-{turn_id}")))
         }
@@ -1422,102 +1577,6 @@ fn banner_scrim(theme: &AppTheme) -> Option<Hsla> {
     }
 }
 
-fn thinking_pulse(entry_id: &SharedString, cx: &App, window: &Window) -> AnyElement {
-    let theme = cx.global::<AppTheme>();
-    let color = theme.colors.text.muted;
-    let ambient = crate::motion::allows_ambient(cx) && window.is_window_active();
-    let duration = theme.style.motion.normal * 4;
-    h_flex()
-        .items_center()
-        .gap(px(2.))
-        .children((0..3).map(|index| {
-            let dot = div()
-                .size(px(3.))
-                .rounded(theme.style.radius.full)
-                .bg(color);
-            if !ambient {
-                return dot.opacity(0.4).into_any_element();
-            }
-            let offset = index as f32 / 3.;
-            dot.with_animation(
-                ElementId::Name(format!("agent-thinking-dot-{entry_id}-{index}").into()),
-                Animation::new(duration).repeat(),
-                move |dot, progress| {
-                    let phase = (progress + offset).fract();
-                    let lift = (phase * std::f32::consts::PI).sin();
-                    dot.opacity(0.35 + 0.65 * lift)
-                },
-            )
-            .into_any_element()
-        }))
-        .into_any_element()
-}
-
-#[expect(
-    clippy::too_many_arguments,
-    reason = "The thinking card threads the row's mutable view state and the panel's shared services through one render."
-)]
-fn render_thinking_card(
-    entry_id: &SharedString,
-    elapsed_seconds: u32,
-    streaming: bool,
-    expanded: bool,
-    detail: Option<&Entity<gpui_kit::base::text::TextViewState>>,
-    transcript: &Entity<TranscriptModel>,
-    window: &Window,
-    cx: &App,
-) -> AnyElement {
-    let theme = cx.global::<AppTheme>();
-    let size = theme.style.default_size;
-    let label = if streaming {
-        t!("agent.thinking.active", seconds = elapsed_seconds).into_owned()
-    } else {
-        t!("agent.thinking.done", seconds = elapsed_seconds).into_owned()
-    };
-    let leading = if streaming {
-        thinking_pulse(entry_id, cx, window)
-    } else {
-        Icon::new(concept(Concept::Thinking))
-            .xsmall()
-            .text_color(theme.colors.text.muted)
-            .into_any_element()
-    };
-    let summary = h_flex()
-        .w_full()
-        .min_w_0()
-        .gap_2()
-        .items_center()
-        .child(leading)
-        .child(
-            typography(div(), TypographyRole::Metadata, size, cx)
-                .text_color(theme.colors.text.muted)
-                .child(SharedString::from(label)),
-        );
-    let toggle_transcript = transcript.downgrade();
-    let toggle_entry = entry_id.clone();
-    surface_inset(cx)
-        .padding(theme.style.space.control_gap)
-        .child(
-            Disclosure::new(ElementId::Name(
-                format!("agent-thinking-{entry_id}").into(),
-            ))
-            .with_size(Size::Small)
-            .expanded(expanded)
-            .on_change(move |_, _, cx| {
-                if let Err(error) = toggle_transcript.update(cx, |model, cx| {
-                    model.toggle_thinking(toggle_entry.as_ref(), cx);
-                }) {
-                    logging::warn!(reason = ?error, "transcript released before thinking toggle");
-                }
-            })
-            .summary(summary)
-            .when_some(detail.cloned(), |disclosure, detail| {
-                disclosure.child(markdown_with_code_copy(&detail, cx))
-            }),
-        )
-        .into_any_element()
-}
-
 fn plan_progress(checklist: &app::Checklist, cx: &App) -> AnyElement {
     let theme = cx.global::<AppTheme>();
     let size = theme.style.default_size;
@@ -1567,6 +1626,9 @@ struct RowRenderContext<'a> {
     panel: &'a WeakEntity<AgentPanel>,
     app: &'a AppHandle,
     window: &'a Window,
+    show_actions: bool,
+    actions_always: bool,
+    streaming: bool,
 }
 
 fn render_row(row: &TranscriptRow, context: &RowRenderContext<'_>, cx: &App) -> AnyElement {
@@ -1577,6 +1639,9 @@ fn render_row(row: &TranscriptRow, context: &RowRenderContext<'_>, cx: &App) -> 
         panel,
         app,
         window,
+        show_actions,
+        actions_always,
+        streaming,
     } = *context;
     let theme = cx.global::<AppTheme>();
     let size = theme.style.default_size;
@@ -1584,6 +1649,7 @@ fn render_row(row: &TranscriptRow, context: &RowRenderContext<'_>, cx: &App) -> 
     let muted = theme.colors.text.muted;
     let warning = theme.colors.status.warning;
     let danger = theme.colors.status.danger;
+    let fork_point = fork_point_for(row);
     let stream_fade = theme.style.motion.normal;
     let stream_stagger = theme.style.motion.stagger_step;
     let snapshot = transcript
@@ -1593,12 +1659,13 @@ fn render_row(row: &TranscriptRow, context: &RowRenderContext<'_>, cx: &App) -> 
     match row {
         TranscriptRow::Welcome => render_empty_conversation(composer, cx),
         TranscriptRow::UserMessage {
+            entry_id,
             view,
             steered,
             from_automation,
-            ..
         } => v_flex()
             .gap_1()
+            .group(message_group_id(entry_id))
             .child({
                 let panel = (*panel).clone();
                 let on_mention = Rc::new(
@@ -1617,6 +1684,20 @@ fn render_row(row: &TranscriptRow, context: &RowRenderContext<'_>, cx: &App) -> 
                     snapshot,
                     cx,
                 )
+            })
+            .when(show_actions && fork_point.is_some(), |column| {
+                column.child(render_message_actions(
+                    message_group_id(entry_id),
+                    ElementId::Name(format!("agent-copy-{}", view.id).into()),
+                    cards::user_message_copy_payload(view),
+                    entry_id.clone(),
+                    fork_point.unwrap_or(app::ForkPoint::Before),
+                    true,
+                    false,
+                    streaming,
+                    panel,
+                    cx,
+                ))
             })
             .when(*steered, |card| {
                 card.child(
@@ -1653,23 +1734,25 @@ fn render_row(row: &TranscriptRow, context: &RowRenderContext<'_>, cx: &App) -> 
                     )
                     .into_any_element()
             };
-            let copy_group = SharedString::from(format!("agent-chunk-copy-{entry_id}-{chunk_ix}"));
+            let copy_group = message_group_id(entry_id);
             v_flex()
-                .relative()
                 .group(copy_group.clone())
                 .min_w_0()
                 .gap_1()
                 .child(body)
-                .when(*sealed, |column| {
-                    column.child(
-                        div().absolute().top_0().right_0().child(
-                            cards::copy_action(
-                                ElementId::named_usize(entry_id.clone(), *chunk_ix),
-                                source.clone(),
-                            )
-                            .reveal_on_hover(copy_group),
-                        ),
-                    )
+                .when(show_actions, |column| {
+                    column.child(render_message_actions(
+                        copy_group,
+                        ElementId::named_usize(entry_id.clone(), *chunk_ix),
+                        source.clone(),
+                        entry_id.clone(),
+                        fork_point.unwrap_or(app::ForkPoint::Through),
+                        false,
+                        actions_always,
+                        streaming,
+                        panel,
+                        cx,
+                    ))
                 })
                 .into_any_element()
         }
@@ -1725,22 +1808,38 @@ fn render_row(row: &TranscriptRow, context: &RowRenderContext<'_>, cx: &App) -> 
             elapsed_seconds,
             streaming,
             expanded,
+            truncated,
+            full,
             detail,
             ..
-        } => render_thinking_card(
-            entry_id,
-            *elapsed_seconds,
-            *streaming,
-            *expanded,
-            detail.as_ref(),
-            transcript,
-            window,
-            cx,
-        ),
-        TranscriptRow::ToolCall { tool, .. } => {
-            let expanded = transcript.read(cx).tool_expanded(&tool.id);
+        } => {
             let weak = transcript.downgrade();
-            cards::render_tool_call(tool, expanded, &weak, cx)
+            cards::render_thinking_row(
+                entry_id,
+                *elapsed_seconds,
+                *streaming,
+                *expanded,
+                *truncated,
+                *full,
+                detail.as_ref(),
+                &weak,
+                window,
+                cx,
+            )
+        }
+        TranscriptRow::ToolCall { row, .. } => {
+            let call = row.call();
+            let expanded = transcript.read(cx).tool_expanded(&call.id);
+            let weak = transcript.downgrade();
+            cards::render_tool_call(
+                call,
+                row.presentation(),
+                expanded,
+                row.detail(),
+                row.full(),
+                &weak,
+                cx,
+            )
         }
         TranscriptRow::BrowserTurn { calls, .. } => h_flex()
             .gap_2()
@@ -1868,6 +1967,7 @@ impl Render for AgentPanel {
         let model = self.transcript.read(cx);
         let show_header = header_title(model.session_name()).is_some()
             || !matches!(model.rows(), [] | [TranscriptRow::Welcome]);
+        let running = self.run.is_some();
         let jump_label = if unread > 0 {
             SharedString::from(t!("agent.transcript.new_content", count = unread))
         } else {
@@ -1883,18 +1983,52 @@ impl Render for AgentPanel {
                 let handle = handle.clone();
                 let panel = panel.clone();
                 move |index, window, cx| {
-                    let row = transcript.read(cx).rows().get(index).cloned();
-                    let Some(row) = row else {
-                        return div().into_any_element();
+                    let (row, show_actions, actions_always) = {
+                        let model = transcript.read(cx);
+                        let rows = model.rows();
+                        let Some(row) = rows.get(index).cloned() else {
+                            return div().into_any_element();
+                        };
+                        let show_actions = match &row {
+                            TranscriptRow::UserMessage { .. } => true,
+                            TranscriptRow::AssistantChunk {
+                                entry_id: row_entry,
+                                sealed: true,
+                                ..
+                            } => !matches!(
+                                rows.get(index + 1),
+                                Some(TranscriptRow::AssistantChunk { entry_id, .. })
+                                    if entry_id == row_entry
+                            ),
+                            TranscriptRow::AssistantChunk { .. }
+                            | TranscriptRow::Welcome
+                            | TranscriptRow::AssistantReferences { .. }
+                            | TranscriptRow::ThinkingCard { .. }
+                            | TranscriptRow::ToolCall { .. }
+                            | TranscriptRow::BrowserTurn { .. }
+                            | TranscriptRow::CommandCall { .. }
+                            | TranscriptRow::Approval { .. }
+                            | TranscriptRow::Question { .. }
+                            | TranscriptRow::PlanChecklist { .. }
+                            | TranscriptRow::SubAgent { .. }
+                            | TranscriptRow::StatusNotice { .. } => false,
+                        };
+                        let latest_assistant = rows
+                            .iter()
+                            .rposition(|row| matches!(row, TranscriptRow::AssistantChunk { .. }))
+                            == Some(index);
+                        (row, show_actions, latest_assistant)
                     };
                     let (opacity, offset) = row.entrance(window, cx);
+                    let (top, bottom) = row_spacing(&row, cx);
                     div()
                         .id(row_element_id(&row))
                         .relative()
                         .top(offset)
                         .opacity(opacity)
                         .px(padding)
-                        .pt(padding)
+                        .pt(top)
+                        .pb(bottom)
                         .min_w_0()
                         .child(render_row(
                             &row,
@@ -1905,6 +2039,9 @@ impl Render for AgentPanel {
                                 panel: &panel,
                                 app: &handle,
                                 window: &*window,
+                                show_actions,
+                                actions_always,
+                                streaming: running,
                             },
                             cx,
                         ))
@@ -1912,6 +2049,7 @@ impl Render for AgentPanel {
                 }
             },
         )
+        .with_row_style(StyleRefinement::default().pb(px(0.)))
         .scrollbar(true)
         .jump_button(true)
         .with_jump_button_label(SharedString::from(t!("agent.composer.jump_latest")))
@@ -1968,6 +2106,9 @@ mod tests {
         AppError, AppHandle, FinishReason, ModelConfig, ModelSelection, NewSemanticProject,
         ProjectLocation, Protocol, ProviderConfig, TextProviderChange,
     };
+    use gpui_kit::base::test_support::texts;
+    use gpui_kit::base::text::TextViewState;
+    use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{AppContext as _, SharedString, TestAppContext, VisualTestContext};
     use theme::{AppTheme, ResolvedMode, StyleTheme, ThemePreference, ThemeRegistry};
 
@@ -2375,6 +2516,108 @@ mod tests {
         assert!(window.update(|_, cx| panel.read(cx).last_message.is_none()));
         assert!(provider.recorded_requests().is_empty());
         runtime.block_on(harness.shutdown()).expect("shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn a_streamed_tool_row_appears_without_reopening_the_panel(cx: &mut TestAppContext) {
+        let _locale = crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
+        let (environment, _directory) = panel_environment();
+        let PanelEnvironment {
+            runtime, harness, ..
+        } = environment;
+        let handle = harness.handle();
+        let (panel, window) = start_panel(cx, &handle);
+        wait_until(&runtime, window, "the initial session", |window| {
+            window.update(|_, cx| {
+                panel.read(cx).session.is_some()
+                    && panel.read(cx).transcript.read(cx).rows().len() > 0
+            })
+        });
+        window.run_until_parked();
+        window.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            panel.update(cx, |panel, cx| {
+                panel.transcript.update(cx, |model, cx| {
+                    model.push_stream_event(
+                        app::AgentEvent::Tool {
+                            block_id: "call-1".to_owned(),
+                            call: app::ToolCallView {
+                                id: "call-1".to_owned(),
+                                name: "read_skill".to_owned(),
+                                arguments: serde_json::json!({"names": ["workflow"]}),
+                                status: app::ToolStatus::Success,
+                                result: Some(
+                                    "{\"skills\":[{\"name\":\"workflow\",\"location\":\"builtin\",\"content\":\"# Workflow\"}],\"missing\":[]}"
+                                        .to_owned(),
+                                ),
+                                question: None,
+                            },
+                        },
+                        cx,
+                    );
+                });
+            });
+            window.draw(cx).clear(cx);
+            assert!(
+                texts(window)
+                    .iter()
+                    .any(|text| text.text().contains("Read skill")),
+                "the streamed tool row rendered without a view switch"
+            );
+        });
+        runtime.block_on(harness.shutdown()).expect("shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn user_messages_fork_before_and_assistant_replies_through(cx: &mut TestAppContext) {
+        let text_view = cx.update(|cx| cx.new(|cx| TextViewState::markdown("reply", cx)));
+        let user = super::TranscriptRow::UserMessage {
+            entry_id: SharedString::from("user-1"),
+            view: app::UserMessageView {
+                id: "user-1".to_owned(),
+                queue_id: None,
+                content: "hello".to_owned(),
+                attachments: Vec::new(),
+                mentions: Vec::new(),
+                delivery: None,
+                automation: None,
+            },
+            steered: false,
+            from_automation: false,
+        };
+        let assistant = super::TranscriptRow::AssistantChunk {
+            entry_id: SharedString::from("assistant-1"),
+            chunk_ix: 0,
+            text_view,
+            source: SharedString::from("reply"),
+            sealed: true,
+            entered_at: None,
+        };
+        assert!(matches!(
+            super::fork_point_for(&user),
+            Some(app::ForkPoint::Before)
+        ));
+        assert!(matches!(
+            super::fork_point_for(&assistant),
+            Some(app::ForkPoint::Through)
+        ));
+    }
+
+    #[test]
+    fn forked_mentions_become_removable_composer_chips() {
+        let mentions = super::draft_mentions(&[app::AgentMention {
+            id: "linxiao".to_owned(),
+            label: "林霄".to_owned(),
+            source: app::MentionSource::Asset {
+                path: "imports/linxiao.png".to_owned(),
+            },
+            data_type: "IMAGE".to_owned(),
+            value: serde_json::Value::Null,
+        }]);
+        assert_eq!(mentions.len(), 1);
+        assert_eq!(mentions[0].key, "linxiao");
+        assert_eq!(mentions[0].label, "林霄");
+        assert!(mentions[0].reference.is_none());
     }
 
     #[test]

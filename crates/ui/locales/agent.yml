@@ -194,6 +194,108 @@ agent.tool.result:
 agent.tool.truncated:
   en: 'Output truncated'
   zh-CN: '输出已截断'
+agent.tool.show_more:
+  en: 'Show more'
+  zh-CN: '显示更多'
+agent.tool.files:
+  en: 'Files'
+  zh-CN: '文件'
+agent.tool.added:
+  en: 'Added'
+  zh-CN: '新增'
+agent.tool.updated:
+  en: 'Changed'
+  zh-CN: '修改'
+agent.tool.deleted:
+  en: 'Deleted'
+  zh-CN: '删除'
+agent.tool.content:
+  en: 'Content'
+  zh-CN: '内容'
+agent.tool.arguments:
+  en: 'Arguments'
+  zh-CN: '参数'
+agent.tool.output:
+  en: 'Output'
+  zh-CN: '输出'
+agent.tool.stdout:
+  en: 'Standard output'
+  zh-CN: '标准输出'
+agent.tool.stderr:
+  en: 'Error output'
+  zh-CN: '错误输出'
+agent.tool.diff:
+  en: 'Diff'
+  zh-CN: '差异'
+agent.tool.missing:
+  en: 'Missing'
+  zh-CN: '缺失'
+agent.tool.exit_status:
+  en: 'Exit status: %{status}'
+  zh-CN: '退出状态：%{status}'
+agent.tool.name.read_skill:
+  en: 'Read skill'
+  zh-CN: '读取技能'
+agent.tool.name.exec_command:
+  en: 'Run command'
+  zh-CN: '运行命令'
+agent.tool.name.write_stdin:
+  en: 'Send command input'
+  zh-CN: '写入命令输入'
+agent.tool.name.ls:
+  en: 'List folder'
+  zh-CN: '列出目录'
+agent.tool.name.shell:
+  en: 'Run command'
+  zh-CN: '运行命令'
+agent.tool.name.apply_patch:
+  en: 'Apply patch'
+  zh-CN: '应用补丁'
+agent.tool.name.write:
+  en: 'Write file'
+  zh-CN: '写入文件'
+agent.tool.name.read:
+  en: 'Read file'
+  zh-CN: '读取文件'
+agent.tool.name.edit:
+  en: 'Edit file'
+  zh-CN: '编辑文件'
+agent.tool.name.grep:
+  en: 'Search content'
+  zh-CN: '搜索内容'
+agent.tool.name.find:
+  en: 'Find files'
+  zh-CN: '查找文件'
+agent.tool.name.web_search:
+  en: 'Search the web'
+  zh-CN: '搜索网页'
+agent.tool.name.web_fetch:
+  en: 'Fetch page'
+  zh-CN: '获取网页'
+agent.tool.name.browser:
+  en: 'Browse the web'
+  zh-CN: '浏览网页'
+agent.tool.name.spawn_agent:
+  en: 'Start subagent'
+  zh-CN: '启动子代理'
+agent.tool.name.wait_agent:
+  en: 'Wait for subagent'
+  zh-CN: '等待子代理'
+agent.tool.name.report:
+  en: 'Report'
+  zh-CN: '上报'
+agent.tool.name.update_plan:
+  en: 'Update plan'
+  zh-CN: '更新计划'
+agent.tool.name.exit_plan_mode:
+  en: 'Submit plan'
+  zh-CN: '提交计划'
+agent.message.fork:
+  en: 'Fork from here'
+  zh-CN: '从这里分叉'
+agent.fork.note:
+  en: 'Forked from %{title}'
+  zh-CN: '分叉自 %{title}'
 agent.command.more:
   en: 'Showing the last %{shown} of %{total} lines'
   zh-CN: '显示最后 %{shown} 行，共 %{total} 行'

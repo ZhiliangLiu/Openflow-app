@@ -8,7 +8,7 @@ Open the `Assistant` tab in the Workspace right panel (`Cmd/Ctrl+J` toggles the 
 
 ![Assistant conversation in the right panel](../assets/screenshots/en/assistant-panel.png)
 
-Automatic context appears in the tray above the input. On its own it leaves the outlined `Send` button disabled. Type a message to highlight `Send`. During a run use `Stop` to interrupt it. Themed Markdown shows resolved `@{…}` references as names and keeps code literal. Hover to reveal `Copy`. Copying your message preserves the original addresses.
+Automatic context appears in the tray above the input. On its own it leaves the outlined `Send` button disabled. Type a message to highlight `Send`. During a run use `Stop` to interrupt it. Themed Markdown shows resolved `@{…}` references as names and keeps code literal. Each message has an action row below it: `Copy` and `Fork from here`. The row is visible under the latest assistant reply and appears on hover or keyboard focus elsewhere. Copying your message preserves the original addresses.
 
 ### Model and Reasoning Level Selector
 
@@ -26,7 +26,21 @@ For models that support extended reasoning (`Long thinking`), choose a reasoning
 | Extra High | `Extra high reasoning` |
 | Maximum | `Maximum reasoning` |
 
-Active reasoning blocks show elapsed duration (`Thinking · N s` / `Thought for N s`) and can be collapsed or expanded.
+Active reasoning blocks show a live elapsed time (`Thinking · N s` / `Thought for N s`) and collapse to one compact line. Expanding one renders the reasoning as muted Markdown. The first part of a long block renders immediately; `Show more` reveals the rest without blocking the transcript.
+
+### Thinking and Tool Rows
+
+Thinking and tool-use rows form one compact list in the transcript and update while the assistant is still running: new tool rows appear as the call starts, and status changes (`Running`, `Done`, `Failed`, `Interrupted`) appear when the call finishes. Expanding a row shows a tool-specific view:
+
+| Tool | Expanded content |
+| :--- | :--- |
+| `Read skill` | Each skill name and location, then its Markdown content |
+| `Run command`, `List folder` | The command line, working directory, standard output, error output, and exit status |
+| `Apply patch`, `Write file` | Changed files with `Added` / `Changed` / `Deleted` and line counts, then the annotated diff |
+| Other tools | Arguments and result in separate labeled sections, with string values shown as readable text |
+
+A failed tool shows the failure reason first, followed by its details. Long results render the first part only and offer `Show more`.
+
 
 ### Composer: `@` Mentions, `/` Skills, Context Chips, and Attachments
 
@@ -40,7 +54,8 @@ The composer (`Continue… @ to mention nodes or files, / for skills`) supports 
 ### Message Queue, Branching, Editing, and Compaction
 
 - **Message queue (`Steer` vs `Queue` / Follow-up)**: While the Assistant is actively running, you can submit another message as `Steer` (immediately redirects the in-flight turn) or `Queue` (queues a follow-up turn to run automatically once the current turn completes).
-- **Conversation controls**: Start a `New chat`, open `Conversation history` (past sessions may show `Readonly` if archived; delete with confirmation), copy messages (`Copy`), resend or delete messages, or click `Branch conversation` to fork the conversation from the current point and explore an alternate creative direction.
+- **Conversation controls**: Start a `New chat`, open `Conversation history` (past sessions may show `Readonly` if archived; delete with confirmation), copy messages (`Copy`), fork from any message, resend or delete messages, or click `Branch conversation` to fork the conversation from the current point and explore an alternate creative direction.
+- **Fork from here**: Hover any message and click `Fork from here`. Forking an assistant reply starts a new session that keeps every turn up to and including that reply. Forking your own message starts a new session before that message and puts the original text back in the composer for editing and resending. The action is disabled while a reply is still streaming. The new session becomes the current conversation.
 - **Session compaction (`Compact context`)**: Summarizes older turns into a compact checkpoint when approaching the model's context limit while preserving essential project decisions.
 
 ## Plan Mode and Goal Mode

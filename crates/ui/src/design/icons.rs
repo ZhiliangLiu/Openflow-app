@@ -62,6 +62,7 @@ pub enum Concept {
     Tasks,
     Language,
     Back,
+    Fork,
 }
 
 pub fn concept(concept: Concept) -> IconName {
@@ -122,6 +123,7 @@ pub fn concept(concept: Concept) -> IconName {
         Concept::Tasks => IconName::Inbox,
         Concept::Language => IconName::Languages,
         Concept::Back => IconName::ChevronLeft,
+        Concept::Fork => IconName::GitBranch,
     }
 }
 
@@ -212,6 +214,7 @@ mod tests {
         assert_eq!(concept(Concept::Tasks), IconName::Inbox);
         assert_eq!(concept(Concept::Language), IconName::Languages);
         assert_eq!(concept(Concept::Back), IconName::ChevronLeft);
+        assert_eq!(concept(Concept::Fork), IconName::GitBranch);
     }
 
     #[test]
@@ -250,6 +253,7 @@ mod tests {
             concept(Concept::Tasks),
             concept(Concept::Language),
             concept(Concept::Back),
+            concept(Concept::Fork),
         ] {
             let path = icon.path();
             assert!(
