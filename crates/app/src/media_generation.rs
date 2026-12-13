@@ -279,6 +279,10 @@ pub(crate) fn resolve_ffmpeg_tools(settings: Option<&Map<String, Value>>) -> Opt
     }
 }
 
+pub(crate) fn resolve_ffmpeg(settings: Option<&Map<String, Value>>) -> Option<PathBuf> {
+    configured_ffmpeg_path(settings).or_else(|| find_program("ffmpeg"))
+}
+
 fn system_ffmpeg_tools() -> Option<FfmpegTools> {
     let ffmpeg = find_program("ffmpeg")?;
     let ffprobe = find_program("ffprobe")?;
@@ -4255,5 +4259,26 @@ mod staging_tests {
         sweep_staging(&workspace, &CancellationToken::new()).await;
         assert!(workspace.stat(&old).await.expect("stat").is_none());
         assert!(workspace.stat(&fresh).await.expect("stat").is_some());
+    }
+}
+
+#[cfg(test)]
+mod ffmpeg_resolution_tests {
+    use super::*;
+
+    #[test]
+    fn audio_conversion_resolves_a_configured_ffmpeg_without_ffprobe() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let ffmpeg = temp.path().join("ffmpeg");
+        std::fs::write(&ffmpeg, b"").expect("ffmpeg file");
+        let settings = serde_json::json!({
+            "settings": {
+                "ffmpeg": {
+                    "source": ffmpeg.to_str().expect("ffmpeg path")
+                }
+            }
+        });
+        let settings = settings.as_object().expect("settings object").clone();
+        assert_eq!(resolve_ffmpeg(Some(&settings)), Some(ffmpeg));
     }
 }

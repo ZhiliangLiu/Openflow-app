@@ -131,7 +131,13 @@ impl AudioConverter {
             }
             _ => AudioConversionError::EncodeFailed,
         })?;
-        let status = wait_for_exit(&mut child, cancel, Instant::now(), limit, None);
+        let status = wait_for_exit(
+            &mut child,
+            cancel,
+            Instant::now(),
+            limit,
+            Some((output, MAX_AUDIO_BYTES as u64)),
+        );
         match status {
             Ok(status) if status.success() => {}
             Ok(_) => return Err(AudioConversionError::EncodeFailed),

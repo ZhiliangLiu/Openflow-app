@@ -707,8 +707,7 @@ impl plugins::HostServices for AppPluginHost {
                 plugins::PluginAudioFormat::Mp3 => {}
             }
             let settings = handle.0.settings.as_ref().map(|store| store.snapshot());
-            let Some(tools) =
-                crate::media_generation::resolve_ffmpeg_tools(settings.as_ref())
+            let Some(ffmpeg) = crate::media_generation::resolve_ffmpeg(settings.as_ref())
             else {
                 return Err(plugins::PluginError::new(
                     plugins::PluginErrorCode::CapabilityUnavailable,
@@ -729,17 +728,21 @@ impl plugins::HostServices for AppPluginHost {
                 Ok(Ok(permit)) => permit,
             };
             let converter = media::audio::AudioConverter::new(
-                tools.ffmpeg,
+                ffmpeg,
                 handle.0.audio_staging_directory.clone(),
             );
             let cancel = call.cancellation().clone();
+            let limit = call
+                .deadline()
+                .saturating_duration_since(std::time::Instant::now())
+                .min(std::time::Duration::from_secs(30));
             let converted = tokio::task::spawn_blocking(move || {
                 converter.convert_wav(
                     &bytes,
                     sample_rate,
                     bitrate_kbps.unwrap_or(128),
                     &cancel,
-                    std::time::Duration::from_secs(30),
+                    limit,
                 )
             })
             .await;
