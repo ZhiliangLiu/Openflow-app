@@ -192,7 +192,7 @@ shows = "Settings > Text models：provider 条、flush 表格（header/内边距
 id = "settings-media-models"
 route = "settings-media-models"
 chapter = "10-models-connectors-and-plugins.md"
-shows = "Settings > Media models：顶部唯一的 Primary “Add provider…”；provider/类型筛选（All/Image/Video/Audio）；表格状态徽章 Ready / Needs configuration / Source disabled / Schema unavailable；详情面板的只读来源徽章、准确 provider/model ID、缺少字段、余额不可用说明与 WAV-only 提示。"
+shows = "Settings > Media models：顶部唯一的 Primary “Add provider…”；provider/类型筛选（All/Image/Video/Audio）；表格状态徽章 Ready / Needs configuration / Source disabled / Schema unavailable；详情面板的只读来源徽章、准确 provider/model ID、缺少字段、余额不可用说明，选中音频模型时的 WAV-only 提示。"
 
 [[screenshot]]
 id = "settings-media-add-provider"
