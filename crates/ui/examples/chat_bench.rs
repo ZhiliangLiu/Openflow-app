@@ -171,7 +171,7 @@ impl BenchView {
 }
 
 impl Render for BenchView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let transcript = self.transcript.clone();
         let rows = MessageScroller::new(
             "chat-bench-transcript",
@@ -445,6 +445,7 @@ fn main() {
             gpui_kit::init(cx);
             cx.activate(true);
             let counters = counters_for_window.clone();
+            let started = Instant::now();
             let opened = gpui_kit::open_window(options, cx, move |_, cx| {
                 let transcript = cx.new(|cx| TranscriptModel::new(counters.clone(), cx));
                 let mut view = BenchView {

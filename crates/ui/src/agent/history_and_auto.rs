@@ -422,10 +422,10 @@ impl HistoryView {
                     .panel
                     .upgrade()
                     .and_then(|panel| panel.read(cx).current_file());
-                if open_file.as_ref() == Some(&file) {
-                    if let Some(panel) = self.panel.upgrade() {
-                        panel.update(cx, |panel, cx| panel.start_new_chat(cx));
-                    }
+                if open_file.as_ref() == Some(&file)
+                    && let Some(panel) = self.panel.upgrade()
+                {
+                    panel.update(cx, |panel, cx| panel.start_new_chat(cx));
                 }
                 self.refresh(cx);
             }

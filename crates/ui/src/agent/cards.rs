@@ -518,7 +518,7 @@ pub(crate) fn render_thinking_row(
 fn tool_display_name(name: &str) -> SharedString {
     let key = format!("agent.tool.name.{name}");
     let label = crate::i18n::localize_key(&key);
-    if label.contains("translation missing") {
+    if label == key || label.contains("translation missing") {
         SharedString::from(name.to_owned())
     } else {
         SharedString::from(label)

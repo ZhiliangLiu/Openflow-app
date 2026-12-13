@@ -246,7 +246,7 @@ impl WorkspaceMoreAction {
 
     fn icon(self) -> IconName {
         match self {
-            WorkspaceMoreAction::VersionHistory => IconName::Clock,
+            WorkspaceMoreAction::VersionHistory => concept(Concept::History),
             WorkspaceMoreAction::Trash => concept(Concept::Delete),
             WorkspaceMoreAction::CreativeStudio => concept(Concept::Video),
         }

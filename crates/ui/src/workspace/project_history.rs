@@ -915,11 +915,11 @@ fn checkpoint_title(entry: &HistoryEntry) -> SharedString {
 fn checkpoint_icon(origin: CheckpointOrigin) -> IconName {
     match origin {
         CheckpointOrigin::Initialize => IconName::GitCommitHorizontal,
-        CheckpointOrigin::Automatic => IconName::Clock,
+        CheckpointOrigin::Automatic => concept(Concept::History),
         CheckpointOrigin::Manual => IconName::GitCommitHorizontal,
         CheckpointOrigin::Restore => IconName::ArchiveRestore,
         CheckpointOrigin::External => IconName::GitBranch,
-        _ => IconName::Clock,
+        _ => concept(Concept::History),
     }
 }
 
@@ -1278,7 +1278,7 @@ impl Render for ProjectHistoryPanel {
                                         list.child(
                                             EmptyState::new(
                                                 "project-history-empty",
-                                                Icon::new(IconName::Clock),
+                                                Icon::new(concept(Concept::History)),
                                                 t!("project_history.history.empty_title"),
                                             )
                                             .variant(EmptyStateVariant::Inline)
@@ -1618,7 +1618,7 @@ fn history_run_row(
     )))
     .with_size(size)
     .leading(
-        Icon::new(IconName::Clock)
+        Icon::new(concept(Concept::History))
             .small()
             .text_color(theme.colors.text.muted),
     )

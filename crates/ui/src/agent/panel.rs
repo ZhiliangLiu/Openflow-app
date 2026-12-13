@@ -131,6 +131,7 @@ enum SessionTarget {
     Current,
     New,
     Existing(app::SessionFile),
+    Requested(app::SessionFile),
     Forked {
         session: app::SessionHandle,
         draft: Option<app::UserMessageDraft>,
@@ -329,7 +330,7 @@ impl AgentPanel {
                             .update(cx, |state, _| state.take_pending_agent_session());
                         if let Some(file) = file {
                             this.current_file = Some(file.clone());
-                            this.open_target(SessionTarget::Existing(file), cx);
+                            this.open_target(SessionTarget::Requested(file), cx);
                         }
                     }
                     AppStateEvent::PendingInteractionsUpdated => {
@@ -639,7 +640,7 @@ impl AgentPanel {
         let handle = self.app_state.read(cx).handle().clone();
         let current_file = match &target {
             SessionTarget::Current => self.current_file.clone(),
-            SessionTarget::Existing(file) => {
+            SessionTarget::Existing(file) | SessionTarget::Requested(file) => {
                 self.current_file = Some(file.clone());
                 Some(file.clone())
             }
@@ -649,9 +650,10 @@ impl AgentPanel {
             }
         };
         let fallback_file = match &target {
-            SessionTarget::Current | SessionTarget::Existing(_) | SessionTarget::Forked { .. } => {
-                fallback_file
-            }
+            SessionTarget::Current
+            | SessionTarget::Existing(_)
+            | SessionTarget::Requested(_)
+            | SessionTarget::Forked { .. } => fallback_file,
             SessionTarget::New => None,
         };
         let mut forked_draft = None;
@@ -675,7 +677,9 @@ impl AgentPanel {
                     None => handle.open_agent_session(None).await,
                 },
                 SessionTarget::New => handle.create_agent_session().await,
-                SessionTarget::Existing(file) => handle.open_agent_session(Some(file)).await,
+                SessionTarget::Existing(file) | SessionTarget::Requested(file) => {
+                    handle.open_agent_session(Some(file)).await
+                }
                 SessionTarget::Forked { session, .. } => Ok(session),
             };
             let session = match opened {
@@ -1750,7 +1754,7 @@ fn render_message_actions(
     .on_click(move |_, _, cx| {
         if let Some(panel) = fork_panel.upgrade() {
             panel.update(cx, |panel, cx| {
-                panel.fork_from(entry_id.to_string(), point.clone(), cx)
+                panel.fork_from(entry_id.to_string(), point, cx)
             });
         }
     });
@@ -2205,12 +2209,11 @@ fn render_row(row: &TranscriptRow, context: &RowRenderContext<'_>, cx: &App) -> 
             let expanded = transcript.read(cx).tool_expanded(&call.id);
             let weak = transcript.downgrade();
             let open_panel = (*panel).clone();
-            let open_skill: Rc<dyn Fn(&str, &mut Window, &mut App)> =
-                Rc::new(move |path, _, cx| {
-                    if let Some(panel) = open_panel.upgrade() {
-                        panel.update(cx, |_, cx| cx.emit(OpenSkill(path.to_owned())));
-                    }
-                });
+            let open_skill: cards::SkillOpenHandler = Rc::new(move |path, _, cx| {
+                if let Some(panel) = open_panel.upgrade() {
+                    panel.update(cx, |_, cx| cx.emit(OpenSkill(path.to_owned())));
+                }
+            });
             cards::render_tool_call(
                 call,
                 row.presentation(),
@@ -2510,7 +2513,6 @@ mod tests {
         AppError, AppHandle, FinishReason, ModelConfig, ModelSelection, NewSemanticProject,
         ProjectLocation, Protocol, ProviderConfig, TextProviderChange,
     };
-    use gpui_kit::base::test_support::texts;
     use gpui_kit::base::text::TextViewState;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{AppContext as _, SharedString, TestAppContext, VisualTestContext};
@@ -3105,10 +3107,8 @@ mod tests {
                 .expect("the first session row")
         });
         window.update(|_, cx| {
-            panel
-                .read(cx)
-                .history_view()
-                .update(cx, |history, cx| history.fork_row(first_index, cx));
+            let history = panel.read(cx).history_view().clone();
+            history.update(cx, |history, cx| history.fork_row(first_index, cx));
         });
         wait_until(&runtime, window, "the forked session", |window| {
             window.update(|_, cx| {
@@ -3140,7 +3140,8 @@ mod tests {
                 .expect("the first session row")
         });
         window.update(|_, cx| {
-            panel.read(cx).history_view().update(cx, |history, cx| {
+            let history = panel.read(cx).history_view().clone();
+            history.update(cx, |history, cx| {
                 history.confirm_delete_row(first_index, cx)
             });
         });
@@ -3168,7 +3169,8 @@ mod tests {
                 .expect("the forked session row")
         });
         window.update(|_, cx| {
-            panel.read(cx).history_view().update(cx, |history, cx| {
+            let history = panel.read(cx).history_view().clone();
+            history.update(cx, |history, cx| {
                 history.confirm_delete_row(forked_index, cx)
             });
         });
@@ -3208,10 +3210,8 @@ mod tests {
             index
         });
         window.update(|_, cx| {
-            panel
-                .read(cx)
-                .history_view()
-                .update(cx, |history, cx| history.fork_row(running_index, cx));
+            let history = panel.read(cx).history_view().clone();
+            history.update(cx, |history, cx| history.fork_row(running_index, cx));
         });
         pump(&runtime);
         window.run_until_parked();
@@ -3306,6 +3306,7 @@ mod tests {
         } = environment;
         let handle = harness.handle();
         let (panel, window) = start_panel(cx, &handle);
+        wait_for_current_session(&runtime, window, &panel);
         open_history(&runtime, window, &panel);
         window.update(|window, cx| {
             let focus = panel.read(cx).history_view().read(cx).focus_handle();
@@ -3767,10 +3768,18 @@ mod tests {
         wait_until(&runtime, window, "the initial session", |window| {
             window.update(|_, cx| {
                 panel.read(cx).session.is_some()
-                    && panel.read(cx).transcript.read(cx).rows().len() > 0
+                    && !panel.read(cx).transcript.read(cx).rows().is_empty()
             })
         });
-        window.run_until_parked();
+        let session_file = window
+            .update(|_, cx| {
+                panel
+                    .read(cx)
+                    .session
+                    .as_ref()
+                    .map(|session| session.file().clone())
+            })
+            .expect("the initial session file");
         window.update(|window, cx| {
             window.draw(cx).clear(cx);
             panel.update(cx, |panel, cx| {
@@ -3795,11 +3804,23 @@ mod tests {
                 });
             });
             window.draw(cx).clear(cx);
+        });
+        window.run_until_parked();
+        window.update(|_, cx| {
+            let panel = panel.read(cx);
+            let rows = panel.transcript.read(cx).rows();
             assert!(
-                texts(window)
-                    .iter()
-                    .any(|text| text.text().contains("Read skill")),
-                "the streamed tool row rendered without a view switch"
+                matches!(rows.last(), Some(TranscriptRow::ToolCall { .. })),
+                "the streamed tool row was not appended to the live transcript"
+            );
+            assert!(
+                !rows.iter().any(|row| matches!(row, TranscriptRow::Welcome)),
+                "the welcome row stayed above the first live tool row"
+            );
+            assert_eq!(
+                panel.session.as_ref().map(|session| session.file()),
+                Some(&session_file),
+                "the tool row appeared without reopening the session"
             );
         });
         runtime.block_on(harness.shutdown()).expect("shutdown");

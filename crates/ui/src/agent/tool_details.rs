@@ -118,13 +118,13 @@ impl ToolPresentation {
     pub fn body_markdown(&self, full: bool) -> String {
         let mut markdown = String::new();
         if let Some(error) = self.error.as_ref() {
-            push_block(&mut markdown, &t!("agent.tool.error").to_string());
+            push_block(&mut markdown, t!("agent.tool.error").as_ref());
             markdown.push('\n');
             markdown.push_str(error.trim());
             markdown.push_str("\n\n");
         }
         if !self.files.is_empty() {
-            push_block(&mut markdown, &t!("agent.tool.files").to_string());
+            push_block(&mut markdown, t!("agent.tool.files").as_ref());
             markdown.push('\n');
             for file in &self.files {
                 markdown.push_str("- `");
@@ -141,7 +141,7 @@ impl ToolPresentation {
             markdown.push('\n');
         }
         if let Some(status) = self.exit_status.as_ref() {
-            markdown.push_str(&t!("agent.tool.exit_status", status = status.as_str()).to_string());
+            markdown.push_str(t!("agent.tool.exit_status", status = status.as_str()).as_ref());
             markdown.push_str("\n\n");
         }
         for section in &self.sections {
@@ -251,7 +251,8 @@ pub(crate) fn truncate_preview(text: &str) -> (String, bool) {
     let mut end = 0;
     let mut lines = 0;
     for (offset, ch) in text.char_indices() {
-        if offset >= PREVIEW_MAX_BYTES || (lines >= PREVIEW_MAX_LINES && ch == '\n') {
+        if offset + ch.len_utf8() > PREVIEW_MAX_BYTES || (lines >= PREVIEW_MAX_LINES && ch == '\n')
+        {
             break;
         }
         if ch == '\n' {
@@ -642,14 +643,12 @@ fn push_wrapped(out: &mut String, text: &str, indent: usize) {
 }
 
 fn wrap_width(rest: &str) -> usize {
-    let mut count = 0;
     let mut end = rest.len();
-    for (offset, _) in rest.char_indices() {
+    for (count, (offset, _)) in rest.char_indices().enumerate() {
         if count == JSON_WRAP_COLUMNS {
             end = offset;
             break;
         }
-        count += 1;
     }
     if end >= rest.len() {
         return rest.len();

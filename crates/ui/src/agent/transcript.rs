@@ -1627,6 +1627,7 @@ impl TranscriptModel {
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
+    use std::time::Duration;
 
     use app::{AgentEvent, SessionMessage, SessionMessageRole};
     use gpui_kit::{AppContext, SharedString, TestAppContext};
