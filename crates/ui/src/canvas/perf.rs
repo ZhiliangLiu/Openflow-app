@@ -766,7 +766,9 @@ impl CanvasPerf {
                     "canvas.perf_thumbnail"
                 );
             }
-            self.warn_operation(PerfOperation::Thumbnail, duration, 1);
+            if cache_hit == 0 {
+                self.warn_operation(PerfOperation::Thumbnail, duration, 1);
+            }
             let mut thumbnails = self.state.thumbnails.borrow_mut();
             thumbnails.failed.remove(id);
             thumbnails.ready.insert(id.clone(), ());
@@ -774,6 +776,7 @@ impl CanvasPerf {
         }
         if matches!(state, MediaState::Loading) {
             let mut thumbnails = self.state.thumbnails.borrow_mut();
+            thumbnails.failed.remove(id);
             thumbnails
                 .active
                 .entry(id.clone())
