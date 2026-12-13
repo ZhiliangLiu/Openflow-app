@@ -77,6 +77,12 @@ file_tree.skill.project_migration:
 file_tree.skill.project_migration.description:
   en: "Migrate a legacy Openflow project into a new semantic project during a supervised migration turn."
   zh-CN: "在受监督的迁移回合中，将旧版 Openflow 项目迁移为新的语义项目。"
+file_tree.skill.template_authoring:
+  en: "Create template"
+  zh-CN: "创建模板"
+file_tree.skill.template_authoring.description:
+  en: "Turn a repeated writing or prompting pattern into a reusable project template saved under .agents/templates."
+  zh-CN: "把反复使用的写作或提示词模式整理为项目模板，保存到 .agents/templates。"
 file_tree.action.new_file:
   en: 'New file…'
   zh-CN: '新建文件…'

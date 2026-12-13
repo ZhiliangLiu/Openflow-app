@@ -31,6 +31,7 @@ use crate::design::{
 use crate::i18n::localize_error;
 use crate::motion::{self, MotionChannel, MotionDuration, MotionEasing};
 use crate::shell::root::control_size;
+use crate::state::app_state::is_template_path;
 use crate::state::{AppState, AppStateEvent, ErrorCenter};
 use crate::workspace::semantic_library::SemanticLibrary;
 
@@ -230,7 +231,12 @@ impl LeftSidebarPanel {
                     this.load_skills(cx);
                     this.load_templates(cx);
                 }
-                AppStateEvent::ExternalChange { path, .. } => this.invalidate_external(path, cx),
+                AppStateEvent::ExternalChange { path, .. } => {
+                    this.invalidate_external(path, cx);
+                    if is_template_path(path) {
+                        this.load_templates(cx);
+                    }
+                }
                 AppStateEvent::ProjectsListChanged
                 | AppStateEvent::DocumentChanged
                 | AppStateEvent::TasksUpdated

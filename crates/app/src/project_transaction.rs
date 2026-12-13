@@ -2296,6 +2296,23 @@ impl AppHandle {
                 semantic.snapshot(),
             ));
         }
+        for mutation in &mutations {
+            let needs_parent_directory = match &mutation.change {
+                MutationChange::Write { .. } => mutation.expected.is_none(),
+                MutationChange::Move { .. } => true,
+                MutationChange::Delete => false,
+            };
+            if !needs_parent_directory {
+                continue;
+            }
+            let Some(parent) = mutation.path.parent() else {
+                continue;
+            };
+            if parent.as_str().is_empty() {
+                continue;
+            }
+            workspace.create_directory(&parent).await?;
+        }
         let published = self
             .publish_mutations(&working, &mutations, &cancel)
             .await

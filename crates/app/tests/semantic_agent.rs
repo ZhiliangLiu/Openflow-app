@@ -476,6 +476,7 @@ async fn read_skill_batches_builtins_reads_references_and_blocks_traversal() {
     assert!(recorded[0].contains("<available_skills>"));
     assert!(recorded[0].contains("protocol/entity"));
     assert!(recorded[0].contains("asset-design"));
+    assert!(recorded[0].contains("template-authoring"));
     assert!(recorded[0].contains("Project workflow override."));
     assert!(recorded[1].contains("Entity XML Protocol"));
     assert!(recorded[1].contains("Generation Node XML Protocol"));

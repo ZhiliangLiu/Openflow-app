@@ -83,6 +83,16 @@ impl AppHandle {
         Ok(slot.save_state())
     }
 
+    pub fn open_document_paths(&self) -> Vec<WorkspacePath> {
+        let state = self.state();
+        state
+            .project
+            .iter()
+            .flat_map(|project| project.documents.values())
+            .map(|document| document.path())
+            .collect()
+    }
+
     async fn open_document_inner(&self, path: WorkspacePath) -> Result<DocumentView, AppError> {
         self.state().available()?;
         let (project_id, workspace) = {

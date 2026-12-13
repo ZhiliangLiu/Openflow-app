@@ -89,6 +89,7 @@ Open the `Skills` tab in the Workspace left panel to inspect the skills availabl
 | `Storyboard and shot design` | `storyboard-shot` | Breaks confirmed scripts into structured `docs/*.md` shot tables and materializes shot generation nodes |
 | `Video prompt syntax` | `video-prompting` | Applies model-specific video prompt structure and optical/physics constraints (including Seedance and MiniMax H3 formats) |
 | `Project migration guide` | `project-migration` | Guides supervised migration from a read-only legacy V1 project into a validated V2 semantic project |
+| `Create template` | `template-authoring` | Turns a repeated writing or prompting pattern into a project template saved under `.agents/templates` |
 
 Openflow also supports **Protocol skills**—standardized skill packages stored in your workspace or global configuration that extend the Assistant with custom workflows and references. Built-in skill names follow the app language; hover a skill to read its localized description. Custom skills always show their own name and description.
 
@@ -104,6 +105,12 @@ Open the `Templates` tab in the Workspace left panel to browse reusable writing 
   - `Drafting` (`Drafting templates`): Full structural skeletons for entity descriptions, scripts, and storyboard tables.
   - `Fragment` (`Fragment templates`): Reusable prompt blocks (framing, lighting, portrait, turnaround sheets) composed into generation prompts.
 - **Scopes**: `Built-in` (shipped with Openflow), `Global` (shared across all your projects), and `Project` (customized inside the current project).
+
+### Create a Template with the Assistant
+
+Ask the Assistant to turn a pattern you reuse into a template, for example `Create a lighting template for rainy neon streets`. The built-in `Create template` skill (`template-authoring`) clarifies the kind, language and fields, checks existing project and built-in templates, and writes the result to `.agents/templates/<category>/<slug>.md` in the current project. Templates created this way are project-scoped: the Assistant does not write to the global template folder or to `.openflow/templates`.
+
+The new template appears in the `Templates` tab and in the `@` mention list of the Assistant composer without restarting the app. Use `@template:<category>/<slug>` to attach it, or select it in the `Templates` tab.
 
 ### Template Preview Panel (`TemplatePreviewPanel`)
 
