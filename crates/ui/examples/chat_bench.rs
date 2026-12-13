@@ -11,6 +11,7 @@ use gpui_kit::component::text::TextView;
 use gpui_kit::component::{Sizable as _, Size};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
+use theme::{ThemePreference, ThemeRegistry};
 use ui::agent::{TranscriptModel, TranscriptRow};
 use ui::design::Disclosure;
 use ui::perf::{BudgetResult, FrameTimer, WorkloadCounters};
@@ -443,6 +444,10 @@ fn main() {
         .with_assets(ui::assets::AppAssets)
         .run(move |cx| {
             gpui_kit::init(cx);
+            theme::install(
+                ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None),
+                cx,
+            );
             cx.activate(true);
             let counters = counters_for_window.clone();
             let started = Instant::now();
