@@ -579,6 +579,7 @@ pub(crate) struct AgentManager {
     projects: Arc<StateMutex<HashMap<u64, ProjectWorkspaceContext>>>,
     runs: Arc<RunRegistry>,
     temporaries: Arc<ExecutionTemporaries>,
+    automations_started: tokio::sync::OnceCell<()>,
 }
 
 impl AgentManager {
@@ -642,6 +643,7 @@ impl AgentManager {
                 projects,
                 runs,
                 temporaries,
+                automations_started: tokio::sync::OnceCell::new(),
             }))
         })
     }
@@ -694,6 +696,18 @@ impl AgentManager {
 
     pub(crate) fn runtime(&self) -> &AgentRuntime {
         &self.runtime
+    }
+
+    pub(crate) async fn start_automations(&self) -> Result<(), AppError> {
+        self.automations_started
+            .get_or_try_init(|| async {
+                self.runtime
+                    .start_automations()
+                    .await
+                    .map_err(AppError::from)
+            })
+            .await?;
+        Ok(())
     }
 
     pub(crate) async fn close_session_by_file(

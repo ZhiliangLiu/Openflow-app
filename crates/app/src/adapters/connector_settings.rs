@@ -923,20 +923,6 @@ impl AppHandle {
             .find(|entry| entry.bundle_id().to_string() == bundle)
             .cloned()
             .ok_or_else(|| app_error("app.not_found"))?;
-        let data_root = WorkspaceRoot::open(&self.0.data_directory).await?;
-        let data_workspace = Workspace::new(data_root);
-        let target_path = WorkspacePath::parse(removed.directory())?;
-        match data_workspace.prepare_deletion(&target_path, true).await {
-            Ok(target) => {
-                if let Err(error) = data_workspace.remove(target.confirmed_by_user()).await
-                    && !matches!(error, WorkspaceError::NotFound)
-                {
-                    return Err(error.into());
-                }
-            }
-            Err(WorkspaceError::NotFound) => {}
-            Err(error) => return Err(error.into()),
-        }
         let remaining_bundles: Vec<McpBundleRecord> = bundles
             .into_iter()
             .filter(|entry| entry.bundle_id() != removed.bundle_id())
@@ -950,7 +936,32 @@ impl AppHandle {
                 "server": removed.server_id().as_uuid().to_string(),
             }),
         ]));
-        self.apply_connector_settings_inner(revision, change).await
+        let snapshot = self
+            .apply_connector_settings_inner(revision, change)
+            .await?;
+        if let Ok(data_root) = WorkspaceRoot::open(&self.0.data_directory).await {
+            let data_workspace = Workspace::new(data_root);
+            if let Ok(target_path) = WorkspacePath::parse(removed.directory()) {
+                match data_workspace.prepare_deletion(&target_path, true).await {
+                    Ok(target) => {
+                        if let Err(error) = data_workspace.remove(target.confirmed_by_user()).await
+                            && !matches!(error, WorkspaceError::NotFound)
+                        {
+                            logging::warn!(
+                                error.code = %error.code(),
+                                "app.failed_to_remove_bundle_directory"
+                            );
+                        }
+                    }
+                    Err(WorkspaceError::NotFound) => {}
+                    Err(error) => logging::warn!(
+                        error.code = %error.code(),
+                        "app.failed_to_remove_bundle_directory"
+                    ),
+                }
+            }
+        }
+        Ok(snapshot)
     }
 
     async fn run_a2a_card(

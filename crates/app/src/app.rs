@@ -135,6 +135,7 @@ pub const LOG_EVENTS: logging::LogEvents = logging::LogEvents::new(&[
     "app.expired_project_trash_purged",
     "app.failed_to_prepare_staged_bundle_cleanup",
     "app.failed_to_remove_a_partially_written_upload_snapshot",
+    "app.failed_to_remove_bundle_directory",
     "app.failed_to_remove_an_adopted_browser_capture",
     "app.failed_to_remove_staged_bundle_directory_after_error",
     "app.file_cache_delete_failed",

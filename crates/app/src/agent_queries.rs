@@ -167,7 +167,7 @@ impl AppHandle {
     async fn automations_in_runtime(&self) -> Result<Vec<Automation>, AppError> {
         let manager = AgentManager::for_handle(self)?;
         let (_, _, workspace_id, _) = manager.ensure_current_project()?;
-        manager.runtime().start_automations().await?;
+        manager.start_automations().await?;
         let mut tasks = manager.runtime().automations(workspace_id).await?;
         self.backfill_automation_protocols(&mut tasks).await;
         Ok(tasks)
@@ -179,7 +179,7 @@ impl AppHandle {
     ) -> Result<Vec<Automation>, AppError> {
         let manager = AgentManager::for_handle(self)?;
         let (_, _, workspace_id, _) = manager.ensure_current_project()?;
-        manager.runtime().start_automations().await?;
+        manager.start_automations().await?;
         if let AutomationCommand::Save { input, .. } = &mut command {
             self.resolve_automation_protocol(input).await;
         }
