@@ -302,14 +302,18 @@ impl TestServer {
                                 permit.forget();
                             }
                             let headers = vec![("content-type".to_owned(), "image/png".to_owned())];
-                            write_response(
+                            if let Err(error) = write_response(
                                 &mut stream,
                                 "200 OK",
                                 &headers,
                                 download_body.as_slice(),
                             )
                             .await
-                            .expect("download response");
+                                && error.kind() != std::io::ErrorKind::BrokenPipe
+                                && error.kind() != std::io::ErrorKind::ConnectionReset
+                            {
+                                eprintln!("download response failed: {error}");
+                            }
                         } else if path == "/upload" {
                             let headers =
                                 vec![("x-goog-upload-url".to_owned(), upload_url.clone())];
