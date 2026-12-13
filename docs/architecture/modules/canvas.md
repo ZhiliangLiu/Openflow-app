@@ -95,7 +95,7 @@ A normal page holds at most 52 KiB of data, a complete response at most 64 KiB, 
 
 ### Performance logging
 
-`ui` instruments the semantic canvas in `crates/ui/src/canvas/perf.rs` and registers the `canvas.perf_*` events with the `logging` vocabulary. Every record is emitted with the target `canvas::perf`; the logging layer stores it under the `canvas` module, and the event names carry the `canvas.perf` prefix for filtering. Always-on records cover gesture summaries, canvas lifecycle timings and rate-limited slow-operation warnings. The **Detailed canvas performance logs** setting (`settings.logging.canvas_perf_detailed`, off by default) adds per-frame samples, card-layout counters and hit-test detail at `debug`/`trace`; it takes effect immediately. With detail off, the per-frame path pays a cached-flag check and does not accumulate the detailed-only counters.
+`ui` instruments the semantic canvas in `crates/ui/src/canvas/perf.rs` and registers the `canvas.perf_*` events with the `logging` vocabulary; `app` emits the canvas file parse and save split records. Every record is emitted with the target `canvas::perf`; the logging layer stores it under the `canvas` module, and the event names carry the `canvas.perf` prefix for filtering. Always-on records cover gesture summaries, canvas lifecycle timings and rate-limited slow-operation warnings. The **Detailed canvas performance logs** setting (`settings.logging.canvas_perf_detailed`, off by default) adds per-frame samples, card-layout counters and hit-test detail at `debug`/`trace`; it takes effect immediately. With detail off, the per-frame path pays a cached-flag check and does not accumulate the detailed-only counters.
 
 | Event | Level | Mode | Fields | Coverage |
 |---|---|---|---|---|
