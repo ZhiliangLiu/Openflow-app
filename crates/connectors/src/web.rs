@@ -3900,8 +3900,6 @@ mod tests {
     #[tokio::test]
     async fn log_sampling_excludes_queries_urls_bodies_and_keys() {
         let captured = captured_log().expect("logging initialized");
-        let stream = captured.handle.subscribe();
-        while stream.try_next().is_some() {}
         let secret = "log-secret-key";
         let query = "log-private-query";
         let body = "log-private-body";
@@ -3923,10 +3921,12 @@ mod tests {
         let url = format!("{}?token=log-token", fetch_server.url("/log-page"));
         let _ = fetch.fetch(&url, context()).await;
         tokio::time::sleep(Duration::from_millis(50)).await;
-        let mut records = Vec::new();
-        while let Some(record) = stream.try_next() {
-            records.push(record);
-        }
+        let _ = captured.handle.flush(Duration::from_secs(2));
+        let page = captured
+            .handle
+            .query(logging::LogQuery::new().with_limit(5_000))
+            .expect("logs query");
+        let records = page.records();
         assert!(
             records
                 .iter()
