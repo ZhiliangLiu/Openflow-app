@@ -286,6 +286,24 @@ fn agent_workspace_path(text: &str, project_root: &Path) -> Result<WorkspacePath
         .map_err(|_| ToolError::InvalidArguments(AGENT_PATH_HINT.to_owned()))
 }
 
+fn deny_protected_agent_edits(
+    edits: &[WorkspaceFileEdit],
+    project_root: &Path,
+    protected_canvases: &HashSet<String>,
+) -> Result<(), ToolError> {
+    for edit in edits {
+        for text in std::iter::once(edit.path()).chain(edit.source_path()) {
+            let path = agent_workspace_path(text, project_root)?;
+            if is_protected_write_path(path.as_str(), protected_canvases)
+                || is_managed_protected_path(path.as_str())
+            {
+                return Err(ToolError::Failed("project_model.protected_path".to_owned()));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn agent_revision(base: &[u8], observed: &str) -> Result<FileRevision, ToolError> {
     let revision = FileRevision::from_bytes(base);
     if revision.as_str() != observed {
@@ -752,18 +770,11 @@ impl ExecutionHost for ProjectExecutionHost {
             let (handle, _, _, workspace) = self
                 .resolve_project(&request.workspace)
                 .map_err(ToolError::from)?;
+            let project_root = handle.agent_project_root()?;
             let protected_canvases = collect_canvas_paths(&workspace, &context.cancel)
                 .await
                 .map_err(ToolError::from)?;
-            for change in &changes {
-                for path in std::iter::once(change.path()).chain(change.source_path()) {
-                    if is_protected_write_path(path, &protected_canvases)
-                        || is_managed_protected_path(path)
-                    {
-                        return Err(ToolError::Failed("project_model.protected_path".to_owned()));
-                    }
-                }
-            }
+            deny_protected_agent_edits(&changes, &project_root, &protected_canvases)?;
             let epoch = handle
                 .semantic_project()
                 .map_err(|_| {
@@ -1344,6 +1355,45 @@ mod tests {
             )
             .await
             .expect("create file");
+    }
+
+    #[test]
+    fn protected_agent_edits_are_checked_after_path_normalization() {
+        let temp = tempfile::tempdir().expect("temp");
+        let root = temp.path().join("project");
+        std::fs::create_dir_all(root.join("canvases")).expect("canvases");
+        std::fs::write(root.join("canvases/main.json"), "{}").expect("canvas");
+        let root = std::fs::canonicalize(&root).expect("canonical root");
+        let protected_canvases = HashSet::from(["canvases/main.json".to_owned()]);
+        let absolute = root.join("canvases/main.json");
+        let manifest = root.join("openflow.toml");
+        for path in [
+            "canvases/main.json",
+            "./canvases/main.json",
+            absolute.to_str().expect("path"),
+            "openflow.toml",
+            "./openflow.toml",
+            manifest.to_str().expect("path"),
+        ] {
+            let edits = vec![WorkspaceFileEdit::Create {
+                path: path.to_owned(),
+                bytes: Vec::new(),
+            }];
+            assert_eq!(
+                deny_protected_agent_edits(&edits, &root, &protected_canvases),
+                Err(ToolError::Failed("project_model.protected_path".to_owned())),
+                "{path}"
+            );
+        }
+        let missing = root.join("notes.txt");
+        let allowed = vec![WorkspaceFileEdit::Create {
+            path: missing.to_str().expect("path").to_owned(),
+            bytes: Vec::new(),
+        }];
+        assert_eq!(
+            deny_protected_agent_edits(&allowed, &root, &protected_canvases),
+            Ok(())
+        );
     }
 
     #[tokio::test]

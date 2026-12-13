@@ -924,6 +924,28 @@ mod tests {
                 .any(|section| section.content == "hello")
         );
         assert!(presentation.body_markdown(false).contains("hello"));
+
+        let mut detailed = tool("custom_tool", json!({ "path": "a.md" }), Some("{\"ok\": true}"));
+        detailed.status = ToolStatus::Error;
+        let presentation = format_tool(&detailed, &[]);
+        assert!(
+            presentation
+                .sections
+                .iter()
+                .any(|section| section.label == super::SectionLabel::Result),
+            "a result that differs from the error stays visible"
+        );
+
+        let mut duplicate_output = tool("ls", json!({ "path": "." }), Some("permission denied"));
+        duplicate_output.status = ToolStatus::Error;
+        let presentation = format_tool(&duplicate_output, &[]);
+        assert!(
+            presentation
+                .sections
+                .iter()
+                .all(|section| section.label != super::SectionLabel::Output),
+            "an output that only repeats the error is dropped"
+        );
     }
 
     #[test]

@@ -1,4 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
+#[cfg(unix)]
+use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Weak};
 
@@ -41,6 +43,7 @@ const PRIVATE_SEGMENTS: [&str; 3] = [".agent", ".git", ".openflow"];
 const RESERVED_WRITE_SEGMENTS: [&str; 4] = [".git", ".agent", ".openflow", "results"];
 pub(crate) const AGENT_PATH_HINT: &str = "path: use a path relative to the project root (e.g. \"scripts/ep1.md\"); \".\" or \"\" is the project root; \"..\" and paths outside the project are not allowed";
 const PATH_DESCRIPTION: &str = "Path relative to the project root. Use \".\" or \"\" for the root.";
+const MAX_AGENT_PATH_BYTES: usize = 4_096;
 
 #[derive(Clone)]
 struct ObservedBase {
@@ -2483,6 +2486,9 @@ pub(crate) fn normalize_agent_path(
     text: &str,
     project_root: &Path,
 ) -> Result<WorkspacePath, WorkspaceError> {
+    if text.len() > MAX_AGENT_PATH_BYTES {
+        return Err(WorkspaceError::InvalidPath);
+    }
     let trimmed = text.trim();
     let segments = if Path::new(trimmed).is_absolute() {
         project_relative_segments(Path::new(trimmed), project_root)?
@@ -2515,7 +2521,11 @@ fn project_relative_segments(
     let root =
         std::fs::canonicalize(project_root).unwrap_or_else(|_| project_root.to_path_buf());
     let canonical = canonicalize_existing_prefix(path);
-    let rest = strip_project_root(&canonical, &root).ok_or(WorkspaceError::InvalidPath)?;
+    let rest = match canonical.strip_prefix(&root) {
+        Ok(rest) => rest.to_path_buf(),
+        Err(_) => case_insensitive_relative(&canonical, &root)
+            .ok_or(WorkspaceError::InvalidPath)?,
+    };
     let mut segments = Vec::new();
     for component in rest.components() {
         match component {
@@ -2532,40 +2542,28 @@ fn project_relative_segments(
 }
 
 fn canonicalize_existing_prefix(path: &Path) -> PathBuf {
-    let mut missing = Vec::new();
-    let mut candidate = path.to_path_buf();
-    loop {
-        if let Ok(canonical) = std::fs::canonicalize(&candidate) {
-            let mut resolved = canonical;
-            for name in missing.iter().rev() {
-                resolved.push(name);
-            }
-            return resolved;
-        }
-        let parent = candidate.parent().map(Path::to_path_buf);
-        let name = candidate.file_name().map(|name| name.to_owned());
-        match (parent, name) {
-            (Some(parent), Some(name)) => {
-                missing.push(name);
-                candidate = parent;
-            }
-            _ => return path.to_path_buf(),
+    for existing in path.ancestors() {
+        if let Ok(canonical) = std::fs::canonicalize(existing) {
+            return match path.strip_prefix(existing) {
+                Ok(suffix) if !suffix.as_os_str().is_empty() => canonical.join(suffix),
+                _ => canonical,
+            };
         }
     }
+    path.to_path_buf()
 }
 
-fn strip_project_root(path: &Path, root: &Path) -> Option<PathBuf> {
-    if let Ok(rest) = path.strip_prefix(root) {
-        return Some(rest.to_path_buf());
-    }
+fn case_insensitive_relative(path: &Path, root: &Path) -> Option<PathBuf> {
     let mut path_components = path.components();
+    let mut matched = PathBuf::new();
     for root_component in root.components() {
         let path_component = path_components.next()?;
         if !components_match(path_component, root_component) {
             return None;
         }
+        matched.push(path_component.as_os_str());
     }
-    Some(path_components.as_path().to_path_buf())
+    same_directory(&matched, root).then(|| path_components.as_path().to_path_buf())
 }
 
 fn components_match(left: Component<'_>, right: Component<'_>) -> bool {
@@ -2577,6 +2575,22 @@ fn components_match(left: Component<'_>, right: Component<'_>) -> bool {
             }
         }
         (left, right) => left == right,
+    }
+}
+
+#[cfg(unix)]
+fn same_directory(left: &Path, right: &Path) -> bool {
+    match (std::fs::metadata(left), std::fs::metadata(right)) {
+        (Ok(left), Ok(right)) => left.dev() == right.dev() && left.ino() == right.ino(),
+        _ => false,
+    }
+}
+
+#[cfg(not(unix))]
+fn same_directory(left: &Path, right: &Path) -> bool {
+    match (std::fs::canonicalize(left), std::fs::canonicalize(right)) {
+        (Ok(left), Ok(right)) => left == right,
+        _ => false,
     }
 }
 
@@ -2898,6 +2912,99 @@ mod tests {
         assert!(
             normalize_agent_path(&format!("{}/../a", project.display()), &project).is_err()
         );
+        for invalid in [
+            "..",
+            "./../a",
+            "a/..",
+            "a\\b",
+            "..\\a",
+            "C:\\a",
+            "C:/a",
+            "a\u{0}b",
+        ] {
+            assert!(
+                normalize_agent_path(invalid, &project).is_err(),
+                "{invalid:?}"
+            );
+        }
+        assert!(normalize_agent_path(&"a".repeat(256), &project).is_err());
+        assert!(
+            normalize_agent_path(&format!("{}/a", "b".repeat(4_096)), &project).is_err()
+        );
+        let long_absolute = project.join("a".repeat(4_096));
+        assert!(normalize_agent_path(long_absolute.to_str().expect("path"), &project).is_err());
+    }
+
+    #[test]
+    fn agent_paths_do_not_treat_a_case_variant_directory_as_the_project_root() {
+        let temp = tempfile::tempdir().expect("temp");
+        let project = temp.path().join("project");
+        std::fs::create_dir_all(project.join("a")).expect("project directory");
+        let variant = temp.path().join("PROJECT");
+        if std::fs::create_dir(&variant).is_err() {
+            return;
+        }
+        std::fs::create_dir_all(variant.join("a")).expect("variant directory");
+        let project = std::fs::canonicalize(&project).expect("canonical project");
+        let variant = std::fs::canonicalize(&variant).expect("canonical variant");
+        if variant == project {
+            return;
+        }
+        let outside = variant.join("a").join("ep1.md");
+        assert!(normalize_agent_path(outside.to_str().expect("path"), &project).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn case_insensitive_root_matching_keeps_the_relative_tail() {
+        let temp = tempfile::tempdir().expect("temp");
+        let project = temp.path().join("project");
+        std::fs::create_dir_all(project.join("a")).expect("project directory");
+        let project = std::fs::canonicalize(&project).expect("canonical project");
+        if crate::project_checks::case_insensitive_root(&project) {
+            return;
+        }
+        let alias = temp.path().join("Project");
+        std::os::unix::fs::symlink(&project, &alias).expect("root alias");
+        assert_eq!(
+            case_insensitive_relative(&alias.join("a"), &project).as_deref(),
+            Some(std::path::Path::new("a"))
+        );
+        assert_eq!(
+            case_insensitive_relative(&alias.join(".OPENFLOW").join("secret"), &project).as_deref(),
+            Some(std::path::Path::new(".OPENFLOW/secret"))
+        );
+    }
+
+    #[test]
+    fn agent_paths_accept_case_variant_roots_on_case_insensitive_volumes() {
+        let temp = tempfile::tempdir().expect("temp");
+        let project = temp.path().join("project");
+        std::fs::create_dir_all(project.join("a")).expect("project directory");
+        let project = std::fs::canonicalize(&project).expect("canonical project");
+        if !crate::project_checks::case_insensitive_root(&project) {
+            return;
+        }
+        let variant = project.with_file_name("PROJECT");
+        assert_eq!(
+            normalize_agent_path(variant.to_str().expect("path"), &project)
+                .expect("case variant root")
+                .as_str(),
+            ""
+        );
+        assert_eq!(
+            normalize_agent_path(variant.join("a").to_str().expect("path"), &project)
+                .expect("case variant root")
+                .as_str(),
+            "a"
+        );
+        let normalized = normalize_agent_path(
+            variant.join(".OPENFLOW").join("secret").to_str().expect("path"),
+            &project,
+        )
+        .expect("case variant root");
+        assert_eq!(normalized.as_str(), ".OPENFLOW/secret");
+        assert!(deny_private_read(&normalized).is_err());
     }
 
     #[cfg(unix)]
@@ -2922,5 +3029,7 @@ mod tests {
         let escaped = real.join("escape").join("secret.md");
         std::fs::write(&escaped, "secret").expect("secret file");
         assert!(normalize_agent_path(escaped.to_str().expect("path"), &link).is_err());
+        let missing = real.join("escape").join("new.md");
+        assert!(normalize_agent_path(missing.to_str().expect("path"), &link).is_err());
     }
 }

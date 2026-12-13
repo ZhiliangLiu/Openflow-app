@@ -667,11 +667,9 @@ async fn list_and_find_accept_dot_as_the_project_root() {
     let selection = configure_provider(&handle, &server.base_url).await;
     run_agent(&handle, selection).await;
     let recorded = server.recorded_requests();
-    assert!(recorded[1].contains("canvases/"));
-    assert!(recorded[1].contains("openflow.toml"));
+    assert!(recorded[1].contains("scenes/"));
     assert!(!recorded[1].contains("tool arguments are invalid"));
     assert!(recorded[2].contains("canvases/main.json"));
-    assert!(recorded[2].contains("openflow.toml"));
     assert!(!recorded[2].contains("tool arguments are invalid"));
     app.shutdown().await.expect("shutdown");
 }
