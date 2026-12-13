@@ -300,6 +300,12 @@ fn trim_to_height(plan: &mut CardPlan, limit: f32, metrics: &CardMetrics) {
         }
         if kind == CardRowKind::Thumbnail {
             plan.title_overlay = false;
+            if plan.tier == CardTier::Minimal {
+                plan.rows.push(CardRow {
+                    kind: CardRowKind::Title,
+                    height: plan.title_lines as f32 * metrics.title_line,
+                });
+            }
         }
     }
     if plan.required_height(metrics) > limit && plan.title_lines > 1 {
@@ -579,6 +585,20 @@ mod tests {
         assert!(!text.title_overlay);
         assert_eq!(
             text.rows.iter().map(|row| row.kind).collect::<Vec<_>>(),
+            vec![CardRowKind::Title]
+        );
+        let short = plan_card(
+            CardTier::Minimal,
+            2,
+            &card(3),
+            112.0,
+            Some(metrics.title_line),
+            &metrics,
+        );
+        assert!(!short.title_overlay);
+        assert_eq!(short.title_lines, 1);
+        assert_eq!(
+            short.rows.iter().map(|row| row.kind).collect::<Vec<_>>(),
             vec![CardRowKind::Title]
         );
     }
