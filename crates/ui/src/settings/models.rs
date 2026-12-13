@@ -363,11 +363,15 @@ fn parse_rule_number(
         return Err(RuleNumberError::NotANumber);
     }
     match (minimum, maximum) {
-        (Some(minimum), Some(maximum)) if value < minimum || value > maximum => {
-            Err(RuleNumberError::OutsideRange(minimum, maximum))
+        (Some(minimum), Some(maximum)) => {
+            if (minimum..=maximum).contains(&value) {
+                Ok(Some(value))
+            } else {
+                Err(RuleNumberError::OutsideRange(minimum, maximum))
+            }
         }
-        (Some(minimum), _) if value < minimum => Err(RuleNumberError::BelowMinimum(minimum)),
-        (_, Some(maximum)) if value > maximum => Err(RuleNumberError::AboveMaximum(maximum)),
+        (Some(minimum), None) if value < minimum => Err(RuleNumberError::BelowMinimum(minimum)),
+        (None, Some(maximum)) if value > maximum => Err(RuleNumberError::AboveMaximum(maximum)),
         _ => Ok(Some(value)),
     }
 }
