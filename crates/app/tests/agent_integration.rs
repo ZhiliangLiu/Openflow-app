@@ -1282,6 +1282,111 @@ async fn fork_agent_session_at_end_uses_the_last_assistant_reply_and_rejects_emp
     app.shutdown().await.expect("shutdown");
 }
 
+#[tokio::test]
+async fn rename_agent_session_persists_and_rejects_invalid_names() {
+    let temp = TempDir::new().expect("temp dir");
+    let project_dir = temp.path().join("project-rename");
+    let (mut app, handle) = start_app(&temp).await;
+    create_semantic_project_at(&handle, &project_dir, "project-rename").await;
+    handle
+        .open_semantic_project(ProjectLocation::new(project_dir))
+        .await
+        .expect("open project");
+    let session = handle.open_agent_session(None).await.expect("open session");
+
+    let renamed = handle
+        .rename_agent_session(session.file(), "  Renamed history row  ")
+        .await
+        .expect("rename session");
+    assert_eq!(renamed.name.as_deref(), Some("Renamed history row"));
+
+    let listed = handle.list_agent_sessions().await.expect("list sessions");
+    let summary = listed
+        .iter()
+        .find(|summary| &summary.file == session.file())
+        .expect("renamed session listed");
+    assert_eq!(summary.name.as_deref(), Some("Renamed history row"));
+
+    let (subscribed, _) = handle
+        .subscribe_agent_session(&session)
+        .await
+        .expect("subscribe renamed session");
+    assert_eq!(subscribed.name.as_deref(), Some("Renamed history row"));
+
+    let blank = handle
+        .rename_agent_session(session.file(), "   ")
+        .await
+        .expect_err("blank name rejected");
+    assert_eq!(blank.code().as_str(), "agent.invalid_command");
+    let too_long = handle
+        .rename_agent_session(session.file(), &"长".repeat(121))
+        .await
+        .expect_err("overlong name rejected");
+    assert_eq!(too_long.code().as_str(), "agent.invalid_command");
+
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn rename_agent_session_rejects_a_running_session() {
+    let temp = TempDir::new().expect("temp dir");
+    let project_dir = temp.path().join("project-rename-running");
+    let (mut app, handle) = start_app(&temp).await;
+    create_semantic_project_at(&handle, &project_dir, "project-rename-running").await;
+    let (release_tx, release_rx) = mpsc::channel();
+    let server = FakeProviderServer::start(vec![ScriptedResponse::held_sse(
+        vec![sse_data(json!({
+            "id": "chatcmpl-rename-hold",
+            "choices": [{
+                "index": 0,
+                "delta": { "content": "Still streaming" },
+                "finish_reason": null
+            }]
+        }))],
+        release_rx,
+    )]);
+    let selection = configure_provider(&handle, &server.base_url).await;
+    handle
+        .open_semantic_project(ProjectLocation::new(project_dir))
+        .await
+        .expect("open project");
+    let session = handle.open_agent_session(None).await.expect("open session");
+    let task = handle
+        .send_agent_message(AgentMessage::new(
+            session.clone(),
+            UserMessage::new("Stream while renaming"),
+            RunOptions::new(selection),
+        ))
+        .await
+        .expect("send");
+    let task_id = task.id().clone();
+
+    let mut running = false;
+    for _ in 0..40 {
+        let sessions = handle.list_agent_sessions().await.expect("list sessions");
+        if sessions
+            .iter()
+            .any(|summary| &summary.file == session.file() && summary.running)
+        {
+            running = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(running, "the session never started running");
+
+    let error = handle
+        .rename_agent_session(session.file(), "Blocked rename")
+        .await
+        .expect_err("running session cannot be renamed");
+    assert_eq!(error.code().as_str(), "app.session_running");
+
+    handle.cancel(&task_id).expect("cancel running task");
+    task.result().await.expect("cancelled output");
+    drop(release_tx);
+    app.shutdown().await.expect("shutdown");
+}
+
 async fn wait_for_approval(handle: &AppHandle) -> ApprovalId {
     let mut found = None;
     for _ in 0..80 {

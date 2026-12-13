@@ -140,6 +140,9 @@ agent.history.menu:
 agent.history.open:
   en: 'Open'
   zh-CN: '打开'
+agent.history.rename:
+  en: 'Rename'
+  zh-CN: '重命名'
 agent.history.fork:
   en: 'Fork'
   zh-CN: '分叉'

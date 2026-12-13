@@ -4,7 +4,7 @@ use std::rc::Rc;
 use app::{AppError, AppHandle, SessionFile, SessionSummary};
 use chrono::{DateTime, Local};
 use gpui_kit::base::{Scrollbar, VirtualListScrollHandle, h_flex, v_flex, v_virtual_list};
-use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
 use gpui_kit::component::menu::DropdownMenu;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
@@ -65,6 +65,16 @@ enum HistoryItem {
     Session(usize),
 }
 
+const RENAME_MAX_CHARS: usize = 120;
+
+struct RenameState {
+    file: SessionFile,
+    original: String,
+    input: Entity<InputState>,
+    saving: bool,
+    _subscription: Subscription,
+}
+
 pub struct HistoryView {
     app_state: Entity<AppState>,
     panel: WeakEntity<AgentPanel>,
@@ -73,6 +83,7 @@ pub struct HistoryView {
     scroll: VirtualListScrollHandle,
     sessions: Vec<SessionSummary>,
     highlighted: Option<SessionFile>,
+    renaming: Option<RenameState>,
     loading: bool,
     error: Option<AppError>,
     refresh_generation: u64,
@@ -108,6 +119,7 @@ impl HistoryView {
             scroll: VirtualListScrollHandle::new(),
             sessions: Vec::new(),
             highlighted: None,
+            renaming: None,
             loading: false,
             error: None,
             refresh_generation: 0,
@@ -160,6 +172,7 @@ impl HistoryView {
         self.fork_task = None;
         self.sessions.clear();
         self.highlighted = None;
+        self.renaming = None;
         self.loading = false;
         self.error = None;
         cx.notify();
@@ -230,6 +243,11 @@ impl HistoryView {
     #[cfg(test)]
     pub(crate) fn sessions(&self) -> &[SessionSummary] {
         &self.sessions
+    }
+
+    #[cfg(test)]
+    pub(crate) fn renaming_input(&self) -> Option<&Entity<InputState>> {
+        self.renaming.as_ref().map(|rename| &rename.input)
     }
 
     #[cfg(test)]
@@ -324,6 +342,134 @@ impl HistoryView {
             return;
         };
         panel.update(cx, |panel, cx| panel.open_forked_session(forked, cx));
+    }
+
+    fn start_rename(&mut self, file: SessionFile, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(index) = self
+            .sessions
+            .iter()
+            .position(|summary| summary.file == file)
+        else {
+            return;
+        };
+        let Some(summary) = self.sessions.get(index).cloned() else {
+            return;
+        };
+        if summary.running || summary.readonly {
+            return;
+        }
+        let original: String = session_title(&summary)
+            .chars()
+            .take(RENAME_MAX_CHARS)
+            .collect();
+        self.renaming = None;
+        let prefill = original.clone();
+        let input = cx.new(|cx| InputState::new(window, cx).default_value(prefill.clone()));
+        let range = 0..prefill.len();
+        input.update(cx, |input, cx| input.set_selected_range(range, cx));
+        let focus_input = input.clone();
+        let subscription = cx.subscribe_in(
+            &input,
+            window,
+            |this, input, event, window, cx| match event {
+                InputEvent::Change => {
+                    let value = input.read(cx).value().to_string();
+                    let limited: String = value.chars().take(RENAME_MAX_CHARS).collect();
+                    if limited != value {
+                        input.update(cx, |input, cx| input.set_value(limited, window, cx));
+                    }
+                    cx.notify();
+                }
+                InputEvent::PressEnter { .. } | InputEvent::Blur => {
+                    this.finish_rename(window, cx);
+                }
+                InputEvent::Focus => {}
+            },
+        );
+        self.renaming = Some(RenameState {
+            file,
+            original,
+            input,
+            saving: false,
+            _subscription: subscription,
+        });
+        window.on_next_frame(move |window, cx| {
+            let focus = focus_input.read(cx).focus_handle(cx);
+            window.focus(&focus, cx);
+        });
+        cx.notify();
+    }
+
+    fn finish_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(rename) = self.renaming.as_ref() else {
+            return;
+        };
+        if rename.saving {
+            return;
+        }
+        let value = rename.input.read(cx).value().to_string();
+        let name = value.trim().to_string();
+        let original = rename.original.clone();
+        let file = rename.file.clone();
+        if name.is_empty()
+            || name.chars().count() > RENAME_MAX_CHARS
+            || name == original.trim()
+        {
+            self.cancel_rename(window, cx);
+            return;
+        }
+        if let Some(rename) = self.renaming.as_mut() {
+            rename.saving = true;
+        }
+        cx.notify();
+        let handle = self.app_state.read(cx).handle().clone();
+        let panel = self.panel.clone();
+        cx.spawn(async move |this, cx| {
+            let result = handle.rename_agent_session(&file, &name).await;
+            let updated = this.update_in(cx, |view, window, cx| {
+                view.renaming = None;
+                match result {
+                    Ok(snapshot) => {
+                        let renamed = snapshot.name.unwrap_or_else(|| name.clone());
+                        if let Some(summary) = view
+                            .sessions
+                            .iter_mut()
+                            .find(|summary| summary.file == file)
+                        {
+                            summary.name = Some(renamed.clone());
+                        }
+                        if let Some(panel) = panel.upgrade() {
+                            panel.update(cx, |panel, cx| {
+                                panel.apply_session_rename(
+                                    &file,
+                                    SharedString::from(renamed),
+                                    cx,
+                                );
+                            });
+                        }
+                    }
+                    Err(error) => ErrorCenter::report("agent.history", error, cx),
+                }
+                window.focus(&view.focus, cx);
+                cx.notify();
+            });
+            if let Err(error) = updated {
+                logging::warn!(reason = ?error, "history view released before a rename finished");
+            }
+        })
+        .detach();
+    }
+
+    fn cancel_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(rename) = self.renaming.as_ref() else {
+            return;
+        };
+        if rename.saving {
+            return;
+        }
+        self.renaming = None;
+        window.focus(&self.focus, cx);
+        cx.notify();
     }
 
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -487,6 +633,9 @@ impl HistoryView {
             &summary,
             current_file.as_ref(),
             self.highlighted.as_ref() == Some(&summary.file),
+            self.renaming
+                .as_ref()
+                .filter(|rename| rename.file == summary.file),
             cx.weak_entity(),
             cx,
         )
@@ -497,6 +646,7 @@ fn session_row(
     summary: &SessionSummary,
     current_file: Option<&SessionFile>,
     is_highlighted: bool,
+    rename: Option<&RenameState>,
     view: WeakEntity<HistoryView>,
     cx: &mut App,
 ) -> AnyElement {
@@ -525,15 +675,20 @@ fn session_row(
 
     let open_view = view.clone();
     let open_file = file.clone();
+    let rename_view = view.clone();
+    let rename_file = file.clone();
     let fork_view = view.clone();
     let fork_file = file.clone();
     let delete_view = view.clone();
     let delete_file = file.clone();
     let delete_title = title.clone();
+    let rename_enabled = !summary.running && !summary.readonly;
     let fork_enabled = can_fork(summary);
     let delete_enabled = can_delete(summary);
     let running = summary.running;
     let readonly = summary.readonly;
+    let editing = rename.is_some();
+    let cancel_view = view.clone();
 
     let menu = icon_button(
         ElementId::Name(SharedString::from(format!(
@@ -562,6 +717,18 @@ fn session_row(
                         if let Some(view) = open_view.upgrade() {
                             view.update(cx, |view, cx| {
                                 view.open_file(open_file.clone(), cx);
+                            });
+                        }
+                    }),
+            )
+            .item(
+                AppMenuItem::new(t!("agent.history.rename"))
+                    .concept(Concept::Personalization)
+                    .disabled(!rename_enabled)
+                    .on_select(move |_, window, cx| {
+                        if let Some(view) = rename_view.upgrade() {
+                            view.update(cx, |view, cx| {
+                                view.start_rename(rename_file.clone(), window, cx);
                             });
                         }
                     }),
@@ -643,6 +810,65 @@ fn session_row(
         "agent-history-row-meta-{}",
         summary.file
     )));
+    let title_line_height = theme
+        .style
+        .typography(TypographyRole::Control, size)
+        .line_height
+        * crate::design::text_scale(cx);
+    let title_element: AnyElement = match rename {
+        Some(rename) => {
+            let input = typography(
+                Input::new(&rename.input)
+                    .aria_label(t!("agent.history.rename").into_owned())
+                    .appearance(false)
+                    .bordered(false)
+                    .focus_bordered(false)
+                    .with_size(ControlSize::XSmall)
+                    .h(title_line_height)
+                    .px_0()
+                    .py_0(),
+                TypographyRole::Control,
+                size,
+                cx,
+            )
+            .text_color(theme.colors.text.primary);
+            div()
+                .id(ElementId::Name(SharedString::from(format!(
+                    "agent-history-rename-{}",
+                    summary.file
+                ))))
+                .test_support()
+                .w_full()
+                .min_w_0()
+                .on_action(move |_: &Escape, window, cx| {
+                    if let Some(view) = cancel_view.upgrade() {
+                        view.update(cx, |view, cx| view.cancel_rename(window, cx));
+                    }
+                    cx.stop_propagation();
+                })
+                .on_key_down(|event: &KeyDownEvent, _, cx| {
+                    if matches!(event.keystroke.key.as_str(), "enter" | "escape") {
+                        cx.stop_propagation();
+                    }
+                })
+                .child(input)
+                .into_any_element()
+        }
+        None => typography(
+            div()
+                .id(title_id)
+                .test_support()
+                .w_full()
+                .min_w_0()
+                .truncate(),
+            TypographyRole::Control,
+            size,
+            cx,
+        )
+        .child(title)
+        .tooltip(move |window, cx| Tooltip::new(tooltip_title.clone()).build(window, cx))
+        .into_any_element(),
+    };
 
     div()
         .w_full()
@@ -659,6 +885,9 @@ fn session_row(
             .reserve_trailing_actions()
             .selected(is_highlighted)
             .on_click(move |_, _, cx| {
+                if editing {
+                    return;
+                }
                 if let Some(view) = view.upgrade() {
                     view.update(cx, |view, cx| view.open_file(file.clone(), cx));
                 }
@@ -668,23 +897,7 @@ fn session_row(
                     .flex_1()
                     .min_w_0()
                     .gap(theme.style.space.control_gap)
-                    .child(
-                        typography(
-                            div()
-                                .id(title_id)
-                                .test_support()
-                                .w_full()
-                                .min_w_0()
-                                .truncate(),
-                            TypographyRole::Control,
-                            size,
-                            cx,
-                        )
-                        .child(title)
-                        .tooltip(move |window, cx| {
-                            Tooltip::new(tooltip_title.clone()).build(window, cx)
-                        }),
-                    )
+                    .child(title_element)
                     .child(
                         h_flex()
                             .id(meta_id)
@@ -843,15 +1056,28 @@ impl Render for HistoryView {
             .track_focus(&self.focus)
             .capture_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
                 if event.keystroke.key.as_str() == "escape" {
+                    if view.renaming.is_some() {
+                        return;
+                    }
                     view.close(window, cx);
                     cx.stop_propagation();
                 }
             }))
-            .on_key_down(cx.listener(|view, event: &KeyDownEvent, _, cx| {
+            .on_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
+                if view.renaming.is_some() {
+                    return;
+                }
                 match event.keystroke.key.as_str() {
                     "up" => view.move_highlight(-1, cx),
                     "down" => view.move_highlight(1, cx),
                     "enter" => view.open_highlighted(cx),
+                    "f2" => {
+                        if let Some(file) = view.highlighted.clone() {
+                            view.start_rename(file, window, cx);
+                        } else {
+                            return;
+                        }
+                    }
                     _ => return,
                 }
                 cx.stop_propagation();
@@ -1040,6 +1266,7 @@ mod tests {
                     &self.summary,
                     None,
                     false,
+                    None,
                     WeakEntity::new_invalid(),
                     cx,
                 ))

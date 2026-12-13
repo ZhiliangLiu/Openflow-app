@@ -201,6 +201,7 @@ pub struct AgentPanel {
     default_selection: Option<app::ModelSelection>,
     history: Entity<HistoryView>,
     history_open: bool,
+    session_name_override: Option<SharedString>,
     session: Option<app::SessionHandle>,
     current_file: Option<app::SessionFile>,
     run: Option<app::TaskHandle<app::AgentOutput>>,
@@ -263,6 +264,7 @@ impl AgentPanel {
             default_selection: None,
             history,
             history_open: false,
+            session_name_override: None,
             session: None,
             current_file: None,
             run: None,
@@ -498,6 +500,23 @@ impl AgentPanel {
         self.current_file.clone()
     }
 
+    pub(crate) fn apply_session_rename(
+        &mut self,
+        file: &app::SessionFile,
+        name: SharedString,
+        cx: &mut Context<Self>,
+    ) {
+        if self.current_file.as_ref() == Some(file) {
+            self.session_name_override = Some(name);
+            cx.notify();
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn session_name_override(&self) -> Option<&SharedString> {
+        self.session_name_override.as_ref()
+    }
+
     #[cfg(test)]
     pub(crate) fn history_open(&self) -> bool {
         self.history_open
@@ -637,6 +656,7 @@ impl AgentPanel {
         if self.app_state.read(cx).project().is_none() {
             return;
         }
+        self.session_name_override = None;
         let handle = self.app_state.read(cx).handle().clone();
         let current_file = match &target {
             SessionTarget::Current => self.current_file.clone(),
@@ -1468,7 +1488,11 @@ impl AgentPanel {
     }
 
     fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let name = header_title(self.transcript.read(cx).session_name());
+        let name = header_title(
+            self.session_name_override
+                .as_ref()
+                .or_else(|| self.transcript.read(cx).session_name()),
+        );
         let panel = cx.weak_entity();
         let new_chat_label = SharedString::from(t!("agent.new_chat"));
         let theme = cx.global::<AppTheme>();
@@ -3080,6 +3104,96 @@ mod tests {
                         .as_ref()
                         .is_some_and(|session| session.file() == &first_file)
             })
+        });
+        runtime.block_on(harness.shutdown()).expect("shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn history_renames_with_escape_restoring_and_enter_saving(cx: &mut TestAppContext) {
+        let (environment, _directory) = panel_environment();
+        let PanelEnvironment {
+            runtime,
+            harness,
+            provider,
+        } = environment;
+        let handle = harness.handle();
+        let (panel, window) = start_panel(cx, &handle);
+        let (_, current_file) = seed_two_sessions(&runtime, window, &panel, &provider);
+        open_history(&runtime, window, &panel);
+
+        let original = window.update(|_, cx| {
+            panel
+                .read(cx)
+                .history_view()
+                .read(cx)
+                .sessions()
+                .iter()
+                .find(|session| session.file == current_file)
+                .and_then(|session| session.name.clone())
+                .expect("the current session name")
+        });
+        let history_focus =
+            window.update(|_, cx| panel.read(cx).history_view().read(cx).focus_handle());
+        window.update(|window, cx| {
+            window.focus(&history_focus, cx);
+            window.press("down", cx);
+            window.press("f2", cx);
+        });
+        window.run_until_parked();
+        let input_id = format!("agent-history-rename-{current_file}");
+        window.update(|window, cx| {
+            let history = panel.read(cx).history_view().read(cx);
+            let input = history.renaming_input().expect("the rename input");
+            assert_eq!(input.read(cx).value().as_ref(), original.as_str());
+            assert_eq!(input.read(cx).selected_range(), 0..original.len());
+            assert!(window.try_find(input_id.clone()).is_some());
+        });
+
+        window.simulate_keystrokes("escape");
+        window.run_until_parked();
+        window.update(|window, cx| {
+            let panel = panel.read(cx);
+            let history = panel.history_view().read(cx);
+            assert!(history.renaming_input().is_none());
+            assert!(panel.history_open());
+            assert!(
+                history
+                    .sessions()
+                    .iter()
+                    .find(|session| session.file == current_file)
+                    .and_then(|session| session.name.as_deref())
+                    == Some(original.as_str())
+            );
+            assert!(window.try_find(input_id.clone()).is_none());
+        });
+
+        window.update(|window, cx| window.press("f2", cx));
+        window.update(|window, cx| window.render_frame(cx));
+        window.run_until_parked();
+        window.update(|window, cx| {
+            window.input("Renamed from F2", cx);
+            window.press("enter", cx);
+        });
+        wait_until(&runtime, window, "the renamed history row", |window| {
+            window.update(|_, cx| {
+                let history = panel.read(cx).history_view().read(cx);
+                history
+                    .sessions()
+                    .iter()
+                    .find(|session| session.file == current_file)
+                    .and_then(|session| session.name.as_deref())
+                    == Some("Renamed from F2")
+            })
+        });
+        window.update(|window, cx| {
+            let panel = panel.read(cx);
+            assert!(panel.history_open());
+            assert!(panel.history_view().read(cx).renaming_input().is_none());
+            assert_eq!(
+                panel.session_name_override().map(|name| name.as_ref()),
+                Some("Renamed from F2")
+            );
+            assert!(window.try_find(input_id.clone()).is_none());
         });
         runtime.block_on(harness.shutdown()).expect("shutdown");
     }

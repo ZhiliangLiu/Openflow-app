@@ -35,7 +35,7 @@ In the tables below, `Cmd/Ctrl` means `Cmd` on macOS and `Ctrl` on Windows and L
 | `Cmd/Ctrl+Shift+N` | Start a new conversation in the **Assistant** panel and focus the composer |
 | `Cmd/Ctrl+W` | Close active workspace tab |
 | `Cmd/Ctrl+Shift+T` | Reopen last closed workspace tab |
-| `F2` | Rename selected file tree entry |
+| `F2` | Rename the selected file tree entry or the highlighted conversation history row |
 | `Cmd/Ctrl+Backspace` | Delete selected file tree entry |
 | `Esc` | Dismiss active overlay, inline prompt, or panel search |
 

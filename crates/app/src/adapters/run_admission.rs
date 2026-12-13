@@ -1178,6 +1178,46 @@ impl AppHandle {
         .await
     }
 
+    pub async fn rename_agent_session(
+        &self,
+        file: &SessionFile,
+        name: &str,
+    ) -> Result<SessionSnapshot, AppError> {
+        let handle = self.clone();
+        let file = file.clone();
+        let name = name.to_owned();
+        self.on_runtime(async move {
+            let manager = AgentManager::for_handle(&handle)?;
+            let (project_id, _, workspace_id, _) = manager.ensure_current_project()?;
+            let sessions = manager.runtime().list_sessions(&workspace_id).await?;
+            let Some(summary) = sessions.iter().find(|session| session.file == file) else {
+                return Err(app_error("app.not_found"));
+            };
+            if summary.running {
+                return Err(app_error("app.session_running"));
+            }
+            if summary.readonly {
+                return Err(AgentError::SessionInvalid.into());
+            }
+            let session = manager
+                .runtime
+                .open_session(workspace_id, Some(file))
+                .await
+                .map_err(AppError::from)?;
+            manager.track_session(project_id, &session);
+            let outcome = manager
+                .runtime
+                .apply(&session, AgentCommand::Rename { name, expected: None })
+                .await
+                .map_err(AppError::from)?;
+            match outcome {
+                CommandOutcome::SessionChanged(snapshot) => Ok(snapshot),
+                _ => Err(app_error("agent.run_failed")),
+            }
+        })
+        .await
+    }
+
     async fn request_agent_session(
         &self,
         target: AgentSessionTarget,
