@@ -529,6 +529,13 @@ impl RichTextEditor {
         self.session.composition().is_some()
     }
 
+    pub fn is_empty_including_composition(&self) -> bool {
+        self.session
+            .composition()
+            .is_none_or(|composition| composition.text.is_empty())
+            && self.session.serialized().trim().is_empty()
+    }
+
     pub fn revision(&self) -> u64 {
         self.session.revision()
     }
@@ -870,11 +877,27 @@ impl RichTextEditor {
         }
     }
 
-    fn caret_rect(&self) -> Option<Bounds<Pixels>> {
+    fn caret_coordinate(&self) -> Option<(u64, usize)> {
         let head = self.session.selection().head;
         let projection = self.session.projection(head.block, head.leaf)?;
-        let coordinate = projection.coordinate_offset_for_source(head.offset);
-        let geometry = self.geometry.get(&leaf_key(head.block, head.leaf))?;
+        let key = leaf_key(head.block, head.leaf);
+        if let Some(composition) = self.session.composition()
+            && composition.position.block == head.block
+            && composition.position.leaf == head.leaf
+        {
+            let base = projection.coordinate_offset_for_source(composition.replaced.start);
+            let offset = composition
+                .selected
+                .as_ref()
+                .map_or(composition.text.len(), |selected| selected.end);
+            return Some((key, base + offset));
+        }
+        Some((key, projection.coordinate_offset_for_source(head.offset)))
+    }
+
+    fn caret_rect(&self) -> Option<Bounds<Pixels>> {
+        let (key, coordinate) = self.caret_coordinate()?;
+        let geometry = self.geometry.get(&key)?;
         let origin = geometry.position_for_index(coordinate);
         Some(Bounds::new(origin, size(px(2.), geometry.caret_height())))
     }
@@ -2315,15 +2338,7 @@ impl RichTextEditor {
     }
 
     fn caret_bounds(&self, color: Hsla) -> Option<(Bounds<Pixels>, Hsla)> {
-        let head = self.session.selection().head;
-        let projection = self.session.projection(head.block, head.leaf)?;
-        let coordinate = projection.coordinate_offset_for_source(head.offset);
-        let geometry = self.geometry.get(&leaf_key(head.block, head.leaf))?;
-        let origin = geometry.position_for_index(coordinate);
-        Some((
-            Bounds::new(origin, size(px(2.), geometry.caret_height())),
-            color,
-        ))
+        Some((self.caret_rect()?, color))
     }
 
     fn render_context(&self, cx: &mut Context<Self>) -> (RenderContext, AppTheme) {

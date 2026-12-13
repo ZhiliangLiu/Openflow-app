@@ -134,6 +134,22 @@ fn with_handler<R>(
     })
 }
 
+fn caret_bounds(cx: &mut VisualTestContext, host: &Entity<Host>) -> Bounds<Pixels> {
+    host.read_with(cx, |host, cx| host.editor.read(cx).caret_window_bounds())
+        .expect("caret measured")
+}
+
+fn range_bounds(
+    cx: &mut VisualTestContext,
+    host: &Entity<Host>,
+    range: std::ops::Range<usize>,
+) -> Bounds<Pixels> {
+    with_handler(cx, host, |handler, window, cx| {
+        handler.bounds_for_range(range, window, cx)
+    })
+    .expect("range measured")
+}
+
 #[gpui_kit::test]
 fn composition_start_and_update_do_not_mark_edited(cx: &mut TestAppContext) {
     let (host, test_cx) = mount(cx, "ab\n");
@@ -412,6 +428,117 @@ fn bounds_for_marked_range_returns_window_rect(cx: &mut TestAppContext) {
     assert!(editor_bounds.contains(&rect.center()));
     assert!(rect.size.width > px(0.));
     assert!(rect.size.height > px(0.));
+}
+
+#[gpui_kit::test]
+fn empty_editor_is_empty_until_marked_text_appears(cx: &mut TestAppContext) {
+    let (host, test_cx) = mount(cx, "");
+    draw(test_cx);
+    assert!(host.read_with(test_cx, |host, cx| {
+        host.editor.read(cx).is_empty_including_composition()
+    }));
+    with_input(test_cx, &host, |input, cx| {
+        input.compose_text(None, "n", Some(1..1), cx);
+    });
+    assert!(!host.read_with(test_cx, |host, cx| {
+        host.editor.read(cx).is_empty_including_composition()
+    }));
+    with_input(test_cx, &host, |input, cx| {
+        input.compose_text(None, "", None, cx);
+    });
+    assert!(host.read_with(test_cx, |host, cx| {
+        host.editor.read(cx).is_empty_including_composition()
+    }));
+}
+
+#[gpui_kit::test]
+fn caret_follows_marked_text_and_returns_to_the_selection(cx: &mut TestAppContext) {
+    let (host, test_cx) = mount(cx, "阿斯顿\n");
+    draw(test_cx);
+    click_end(test_cx, "阿斯顿");
+    draw(test_cx);
+    let committed = caret_bounds(test_cx, &host);
+    with_input(test_cx, &host, |input, cx| {
+        input.compose_text(None, "a s da s d", None, cx);
+    });
+    let composing = caret_bounds(test_cx, &host);
+    assert!(
+        composing.left() > committed.left(),
+        "the caret follows the marked text: {composing:?} vs {committed:?}"
+    );
+    let selected =
+        with_input(test_cx, &host, |input, cx| input.selected_text_range(cx)).expect("selection");
+    assert_eq!(selected.range, 13..13);
+    let marked_end = range_bounds(test_cx, &host, selected.range.end..selected.range.end);
+    assert_eq!(marked_end.left(), composing.left());
+    assert_eq!(marked_end.top(), composing.top());
+    with_input(test_cx, &host, |input, cx| {
+        input.compose_text(None, "", None, cx);
+    });
+    let cancelled = caret_bounds(test_cx, &host);
+    assert_eq!(cancelled.left(), committed.left());
+    assert_eq!(cancelled.top(), committed.top());
+    with_input(test_cx, &host, |input, cx| {
+        input.compose_text(None, "a s da s d", None, cx);
+        input.unmark_text(cx);
+    });
+    let unmarked = caret_bounds(test_cx, &host);
+    assert_eq!(unmarked.left(), composing.left());
+    assert_eq!(unmarked.top(), composing.top());
+}
+
+#[gpui_kit::test]
+fn caret_follows_the_selected_range_inside_marked_text(cx: &mut TestAppContext) {
+    let (host, test_cx) = mount(cx, "ab\n");
+    draw(test_cx);
+    click_end(test_cx, "ab");
+    draw(test_cx);
+    with_input(test_cx, &host, |input, cx| {
+        input.compose_text(None, "asd", Some(1..2), cx);
+    });
+    let composing = caret_bounds(test_cx, &host);
+    let selected =
+        with_input(test_cx, &host, |input, cx| input.selected_text_range(cx)).expect("selection");
+    assert_eq!(selected.range, 3..4);
+    let selected_end = range_bounds(test_cx, &host, 4..4);
+    assert_eq!(selected_end.left(), composing.left());
+    assert_eq!(selected_end.top(), composing.top());
+    let marked_end = range_bounds(test_cx, &host, 5..5);
+    assert!(
+        composing.left() < marked_end.left(),
+        "the caret sits inside the marked text: {composing:?} vs {marked_end:?}"
+    );
+    with_input(test_cx, &host, |input, cx| {
+        input.commit_text("中", cx);
+    });
+    let committed = caret_bounds(test_cx, &host);
+    let end = range_bounds(test_cx, &host, 3..3);
+    assert_eq!(committed.left(), end.left());
+    assert_eq!(committed.top(), end.top());
+    assert!(committed.left() > range_bounds(test_cx, &host, 2..2).left());
+}
+
+#[gpui_kit::test]
+fn marked_text_wraps_in_a_later_block_and_keeps_the_caret_on_its_line(cx: &mut TestAppContext) {
+    let (host, test_cx) = mount(cx, "第一段\n\n第二段\n");
+    draw(test_cx);
+    click_end(test_cx, "第二段");
+    draw(test_cx);
+    let committed = caret_bounds(test_cx, &host);
+    let marked = "a".repeat(300);
+    with_input(test_cx, &host, |input, cx| {
+        input.compose_text(None, &marked, None, cx);
+    });
+    let composing = caret_bounds(test_cx, &host);
+    assert!(
+        composing.top() > committed.top(),
+        "the marked text wraps below the committed line: {composing:?} vs {committed:?}"
+    );
+    let selected =
+        with_input(test_cx, &host, |input, cx| input.selected_text_range(cx)).expect("selection");
+    let marked_end = range_bounds(test_cx, &host, selected.range.end..selected.range.end);
+    assert_eq!(marked_end.left(), composing.left());
+    assert_eq!(marked_end.top(), composing.top());
 }
 
 #[gpui_kit::test]
