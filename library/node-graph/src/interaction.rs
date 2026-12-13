@@ -711,7 +711,11 @@ fn handle_mouse_up(
             if let Some(selection) = click_selection(inputs, &pressed.target, event.modifiers) {
                 events.push(GraphEvent::SelectionChanged(selection));
             }
-            if let PressTarget::Node(node) = pressed.target {
+            let delta = event.position - pressed.start_screen;
+            let distance = (f32::from(delta.x).powi(2) + f32::from(delta.y).powi(2)).sqrt();
+            if distance < DRAG_THRESHOLD_PX
+                && let PressTarget::Node(node) = pressed.target
+            {
                 events.push(GraphEvent::NodeClicked(node));
             }
         }

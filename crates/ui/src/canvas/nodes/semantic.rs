@@ -23,9 +23,9 @@ use gpui_kit::component::{Icon, Sizable, Size, WindowExt as _};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use node_graph::{
-    DetailLevel, DropPayload, EdgePresentation, EdgeStyle, GraphConfig, GraphController, GraphData,
-    GraphEdge, GraphEvent, GraphNode, GraphPort, GraphTarget, MiniMap, NodeGraph, PortDirection,
-    PortId, PortRef, PortSide, Selection, Viewport,
+    DropPayload, EdgePresentation, EdgeStyle, GraphConfig, GraphController, GraphData, GraphEdge,
+    GraphEvent, GraphNode, GraphPort, GraphTarget, MiniMap, NodeGraph, PortDirection, PortId,
+    PortRef, PortSide, Selection, Viewport,
 };
 use rust_i18n::t;
 use serde::{Deserialize, Serialize};
@@ -40,11 +40,14 @@ use crate::design::dialog::{
     AppDialog, AppDialogWindowExt as _, DialogActions, DialogSize, DialogVariant,
 };
 use crate::design::icons::{Concept, concept};
+use crate::design::media::audio::AudioPlayer;
 use crate::design::media::cache::{
     DecodeTier, ThumbnailCache, ThumbnailPresentation, ThumbnailRequest,
 };
 use crate::design::media::frame::{MediaFit, MediaFrame, MediaItem, MediaSource};
 use crate::design::media::generation::{GenerationFrame, GenerationStatus};
+use crate::design::media::playback::{PlaybackOrigin, PlaybackSource, resolve_source_path};
+use crate::design::media::video::VideoPlayer;
 use crate::design::media::viewer::{ViewerOpenResult, ViewerOrigin, visible_origin};
 use crate::design::toast::Toast;
 use crate::design::{
@@ -68,7 +71,9 @@ const MINIMAP_HEIGHT: f32 = 104.0;
 const MENU_ESTIMATE_WIDTH: f32 = 220.0;
 const MENU_ESTIMATE_HEIGHT: f32 = 200.0;
 const ZOOM_STEP_FACTOR: f32 = 1.25;
-const CANVAS_FULL_DETAIL_MIN_ZOOM: f32 = 0.5;
+const CARD_WIDTH_BUCKET_PX: f32 = 4.0;
+const CARD_DEFAULT_WIDTH_REMS: f32 = 16.0;
+const PREVIEW_CONTENT_HEIGHT_RATIO: f32 = 0.65;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ProjectionPurpose {
@@ -1517,6 +1522,7 @@ struct CanvasThumbnail {
 #[derive(Clone, Copy, Debug)]
 struct CardLayoutEntry {
     fingerprint: u64,
+    em_bits: u32,
     width_bucket: i32,
     tier: CardTier,
     title_lines: usize,
@@ -2721,9 +2727,16 @@ impl SemanticCanvasPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if item.asset_type() == app::AssetType::Image {
-            self.open_image_preview(node, item, window, cx);
-            return;
+        match item.asset_type() {
+            app::AssetType::Image => {
+                self.open_image_preview(node, item, window, cx);
+                return;
+            }
+            app::AssetType::Video | app::AssetType::Audio => {
+                self.open_playback_preview(node, item, window, cx);
+                return;
+            }
+            _ => {}
         }
         let handle = self.app_state.read(cx).handle().clone();
         let origin = origin_rect.and_then(|bounds| {
@@ -2779,27 +2792,79 @@ impl SemanticCanvasPanel {
     ) {
         let cache = self.thumbnail_cache.clone();
         let dialog_id = format!("canvas-image-preview-{}", node.as_str());
-        window.open_app_dialog(cx, move |window, cx| {
-            let theme = cx.global::<AppTheme>().clone();
-            let height = window.viewport_size().height * 0.55;
+        let title = item.label().clone();
+        open_preview_dialog(dialog_id, title, true, window, cx, move |_window, cx| {
             let presentation = cache
                 .read(cx)
                 .best_contained(&item)
                 .map(ThumbnailPresentation::instant);
-            let frame = MediaFrame::new(item.id().clone(), item.source().clone())
+            MediaFrame::new(item.id().clone(), item.source().clone())
                 .asset_type(item.asset_type())
                 .fit(MediaFit::Contain)
                 .fill_container()
                 .viewer(true)
-                .when_some(presentation, MediaFrame::presentation);
-            AppDialog::new(dialog_id.clone())
-                .variant(DialogVariant::Form)
-                .size(DialogSize::Preview)
-                .title(item.label().clone())
-                .actions(DialogActions::new().cancel(t!("shell.action.close")))
-                .child(div().w_full().h(height).child(frame))
-                .max_h(window.viewport_size().height - theme.style.layout.overlay_edge_margin * 2.0)
+                .when_some(presentation, MediaFrame::presentation)
+                .into_any_element()
         });
+    }
+
+    fn open_playback_preview(
+        &mut self,
+        node: &NodeId,
+        item: MediaItem,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let handle = self.app_state.read(cx).handle().clone();
+        let source = item.source().clone();
+        let title = item.label().clone();
+        let asset_type = item.asset_type();
+        let dialog_id = format!("canvas-playback-preview-{}", node.as_str());
+        let player_id = format!("canvas-preview-player-{}", node.as_str());
+        cx.spawn_in(window, async move |_this, cx| {
+            let Some(path) = resolve_source_path(Some(&handle), &source).await else {
+                return;
+            };
+            let result = cx.update(|window, cx| {
+                let source = PlaybackSource::new(path)
+                    .label(title.clone())
+                    .origin(PlaybackOrigin::Viewer);
+                let player_id = ElementId::Name(format!("{player_id}-media").into());
+                match asset_type {
+                    app::AssetType::Video => {
+                        let player = cx.new(|cx| {
+                            VideoPlayer::new(player_id, source, window, cx).play_on_ready()
+                        });
+                        open_preview_dialog(
+                            dialog_id.clone(),
+                            title.clone(),
+                            true,
+                            window,
+                            cx,
+                            move |_window, _cx| player.clone().into_any_element(),
+                        );
+                    }
+                    app::AssetType::Audio => {
+                        let player = cx.new(|cx| {
+                            AudioPlayer::new(player_id, source, window, cx).play_on_ready()
+                        });
+                        open_preview_dialog(
+                            dialog_id.clone(),
+                            title.clone(),
+                            false,
+                            window,
+                            cx,
+                            move |_window, _cx| player.clone().into_any_element(),
+                        );
+                    }
+                    _ => {}
+                }
+            });
+            if let Err(error) = result {
+                logging::debug!(reason = %error, "canvas playback preview dropped");
+            }
+        })
+        .detach();
     }
 
     fn undo(&mut self, cx: &mut Context<Self>) {
@@ -3554,6 +3619,15 @@ impl SemanticCanvasPanel {
                 let Ok(node_id) = NodeId::parse(node.as_str()) else {
                     return;
                 };
+                let single_selection = self.selection.nodes().len() == 1
+                    && self
+                        .selection
+                        .nodes()
+                        .first()
+                        .is_some_and(|selected| selected.as_str() == node_id.as_str());
+                if !single_selection {
+                    return;
+                }
                 let Some(card) = self.projection.card(&node_id) else {
                     return;
                 };
@@ -3700,7 +3774,6 @@ impl SemanticCanvasPanel {
                     .map(|card| card_category(card.card_type(), card.generation()))
             })
         })
-        .detail_level(canvas_detail_level)
         .node_renderer(move |id, _detail, zoom, _hovered, _selected, window, cx| {
             let Ok(node_id) = NodeId::parse(id.as_str()) else {
                 return div().into_any_element();
@@ -3713,53 +3786,50 @@ impl SemanticCanvasPanel {
                         .and_then(|address| SymbolId::parse(address).ok())
                         .is_some_and(|symbol| panel.run_bar.read(cx).node_is_generating(&symbol));
                     let theme = cx.global::<AppTheme>();
-                    let rem = window.rem_size();
-                    let metrics = card_metrics(theme, rem);
+                    let metrics = card_metrics(theme, crate::design::text_scale(cx));
+                    let scaled = metrics.scaled(zoom);
                     let padding = f32::from(theme.style.space.node_padding);
-                    let inner_width = panel
+                    let world_width = panel
                         .graph
                         .read(cx)
                         .node(id)
                         .and_then(|node| node.size)
-                        .map(|size| ((size.width - padding * 2.0) * zoom).max(0.0))
-                        .unwrap_or(16.0 * f32::from(rem));
-                    let width_bucket = (inner_width / f32::from(rem) * 10.0).round() as i32;
+                        .map(|size| (size.width - padding * 2.0).max(0.0))
+                        .unwrap_or(CARD_DEFAULT_WIDTH_REMS * f32::from(window.rem_size()));
+                    let inner_width = world_width * zoom;
+                    let width_bucket = (world_width / CARD_WIDTH_BUCKET_PX).round() as i32;
+                    let em_bits = metrics.em.to_bits();
                     let fingerprint = card_fingerprint(&card);
                     let (tier, title_lines) = {
                         let mut layouts = panel.card_layouts.borrow_mut();
-                        match layouts.get(&node_id).copied() {
+                        let previous = layouts.get(&node_id).copied();
+                        let title_lines = match previous {
                             Some(entry)
                                 if entry.fingerprint == fingerprint
+                                    && entry.em_bits == em_bits
                                     && entry.width_bucket == width_bucket =>
                             {
-                                (entry.tier, entry.title_lines)
+                                entry.title_lines
                             }
-                            previous => {
-                                let tier =
-                                    select_tier(inner_width, &metrics, previous.map(|e| e.tier));
-                                let title_lines = card_title_lines(
-                                    card.title(),
-                                    inner_width,
-                                    &metrics,
-                                    theme,
-                                    cx,
-                                );
-                                layouts.insert(
-                                    node_id.clone(),
-                                    CardLayoutEntry {
-                                        fingerprint,
-                                        width_bucket,
-                                        tier,
-                                        title_lines,
-                                    },
-                                );
-                                (tier, title_lines)
-                            }
-                        }
+                            _ => card_title_lines(card.title(), world_width, &metrics, theme, cx),
+                        };
+                        let tier =
+                            select_tier(inner_width, &scaled, previous.map(|entry| entry.tier));
+                        layouts.insert(
+                            node_id.clone(),
+                            CardLayoutEntry {
+                                fingerprint,
+                                em_bits,
+                                width_bucket,
+                                tier,
+                                title_lines,
+                            },
+                        );
+                        (tier, title_lines)
                     };
-                    let content = card_content(&card, generating, &metrics);
-                    let plan = plan_card(tier, title_lines, &content, inner_width, None, &metrics);
-                    Some((card, generating, plan, metrics, inner_width))
+                    let content = card_content(&card, generating, &scaled);
+                    let plan = plan_card(tier, title_lines, &content, inner_width, None, &scaled);
+                    Some((card, generating, plan, scaled, inner_width))
                 })
             });
             let Some((card, generating, plan, metrics, inner_width)) = layout else {
@@ -4427,34 +4497,51 @@ fn settle_canvas_thumbnails(
     }
 }
 
-fn canvas_detail_level(zoom: f32) -> DetailLevel {
-    if zoom >= CANVAS_FULL_DETAIL_MIN_ZOOM {
-        DetailLevel::Full
-    } else {
-        DetailLevel::Simplified
-    }
+fn open_preview_dialog(
+    dialog_id: String,
+    title: SharedString,
+    fills_height: bool,
+    window: &mut Window,
+    cx: &mut App,
+    content: impl Fn(&mut Window, &mut App) -> AnyElement + 'static,
+) {
+    window.open_app_dialog(cx, move |window, cx| {
+        let theme = cx.global::<AppTheme>().clone();
+        let height = window.viewport_size().height * PREVIEW_CONTENT_HEIGHT_RATIO;
+        AppDialog::new(dialog_id.clone())
+            .variant(DialogVariant::Form)
+            .size(DialogSize::Preview)
+            .title(title.clone())
+            .actions(DialogActions::new().cancel(t!("shell.action.close")))
+            .child(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .when(fills_height, |body| body.h(height))
+                    .child(content(window, cx)),
+            )
+            .max_h(window.viewport_size().height - theme.style.layout.overlay_edge_margin * 2.0)
+    });
 }
 
-fn card_metrics(theme: &AppTheme, rem: Pixels) -> CardMetrics {
-    let base = f32::from(theme.style.font.size_md).max(1.0);
-    let rem = f32::from(rem);
+fn card_metrics(theme: &AppTheme, text_scale: f32) -> CardMetrics {
     let body = theme
         .style
         .typography(TypographyRole::Body, theme.style.default_size);
     let caption = theme
         .style
         .typography(TypographyRole::Caption, theme.style.default_size);
-    let ratio = |value: Pixels| f32::from(value) / base;
+    let em = f32::from(body.size) * text_scale;
     CardMetrics {
-        title_line: rem * ratio(body.line_height),
-        caption_line: rem * ratio(caption.line_height),
-        reference_line: f32::from(caption.line_height),
-        em: rem * ratio(body.size),
-        glyph: rem * ratio(body.size) * 0.55,
-        gap: rem * ratio(theme.style.space.control_gap),
-        icon: rem,
-        tag_height: rem,
-        tag_em: rem * 0.625,
+        title_line: f32::from(body.line_height) * text_scale,
+        caption_line: f32::from(caption.line_height) * text_scale,
+        caption_em: f32::from(caption.size) * text_scale,
+        em,
+        glyph: em * 0.55,
+        gap: f32::from(theme.style.space.control_gap),
+        tag_height: f32::from(caption.line_height) * text_scale,
+        tag_em: f32::from(caption.size) * text_scale,
+        scale: 1.0,
     }
 }
 
@@ -4465,6 +4552,9 @@ fn card_title_lines(
     theme: &AppTheme,
     cx: &App,
 ) -> usize {
+    if !width.is_finite() || width <= 0.0 || !metrics.em.is_finite() || metrics.em <= 0.0 {
+        return 1;
+    }
     let body = theme
         .style
         .typography(TypographyRole::Body, theme.style.default_size);
@@ -4511,15 +4601,23 @@ fn card_content(card: &SemanticCard, generating: bool, metrics: &CardMetrics) ->
     }
 }
 
-fn card_typography<T: Styled>(element: T, role: TypographyRole, size: Size, cx: &App) -> T {
+fn card_typography<T: Styled>(
+    element: T,
+    role: TypographyRole,
+    metrics: &CardMetrics,
+    cx: &App,
+) -> T {
     let theme = cx.global::<AppTheme>();
-    let metrics = theme.style.typography(role, size);
-    let base = f32::from(theme.style.font.size_md).max(1.0);
+    let style = theme.style.typography(role, theme.style.default_size);
+    let (size, line_height) = match role {
+        TypographyRole::Body => (metrics.em, metrics.title_line),
+        _ => (metrics.caption_em, metrics.caption_line),
+    };
     element
-        .font_family(metrics.family)
-        .text_size(rems(f32::from(metrics.size) / base))
-        .line_height(rems(f32::from(metrics.line_height) / base))
-        .font_weight(metrics.weight)
+        .font_family(style.family)
+        .text_size(px(size))
+        .line_height(px(line_height))
+        .font_weight(style.weight)
 }
 
 fn card_title_row(
@@ -4539,7 +4637,7 @@ fn card_title_row(
         .gap(px(metrics.gap))
         .child(
             Icon::new(concept(card_concept(card)))
-                .size(rems(1.0))
+                .size(px(metrics.em))
                 .flex_shrink_0()
                 .text_color(color),
         )
@@ -4551,7 +4649,7 @@ fn card_title_row(
                     .line_clamp(title_lines)
                     .whitespace_normal(),
                 TypographyRole::Body,
-                theme.style.default_size,
+                metrics,
                 cx,
             )
             .text_color(theme.colors.text.primary)
@@ -4560,6 +4658,10 @@ fn card_title_row(
         )
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Card rendering receives its resolved plan, text metrics and measured width."
+)]
 fn semantic_card_element(
     card: &SemanticCard,
     panel: WeakEntity<SemanticCanvasPanel>,
@@ -4583,18 +4685,19 @@ fn semantic_card_element(
                     body = body.child(thumbnail);
                 }
             } else {
+                let block_height = width * 9.0 / 16.0;
                 body = body.child(
                     div()
                         .w_full()
-                        .h(px(metrics.icon * 2.5))
+                        .h(px(block_height))
                         .flex()
                         .items_center()
                         .justify_center()
-                        .rounded(theme.style.radius.md)
+                        .rounded(px(f32::from(theme.style.radius.md) * metrics.scale))
                         .bg(color.opacity(0.18))
                         .child(
                             Icon::new(concept(card_concept(card)))
-                                .size(rems(1.2))
+                                .size(px(block_height * 0.5))
                                 .text_color(color),
                         ),
                 );
@@ -4624,14 +4727,9 @@ fn semantic_card_element(
                     }
                     CardRowKind::Address => body.when_some(address.clone(), |body, address| {
                         body.child(
-                            card_typography(
-                                div().truncate(),
-                                TypographyRole::Caption,
-                                theme.style.default_size,
-                                cx,
-                            )
-                            .text_color(theme.colors.text.muted)
-                            .child(address),
+                            card_typography(div().truncate(), TypographyRole::Caption, metrics, cx)
+                                .text_color(theme.colors.text.muted)
+                                .child(address),
                         )
                     }),
                     CardRowKind::Status => body.child(
@@ -4645,7 +4743,7 @@ fn semantic_card_element(
                                 card_typography(
                                     div().truncate(),
                                     TypographyRole::Caption,
-                                    theme.style.default_size,
+                                    metrics,
                                     cx,
                                 )
                                 .flex_1()
@@ -4655,14 +4753,9 @@ fn semantic_card_element(
                             )
                             .when(card.locked(), |row| {
                                 row.child(
-                                    card_typography(
-                                        div(),
-                                        TypographyRole::Caption,
-                                        theme.style.default_size,
-                                        cx,
-                                    )
-                                    .text_color(theme.colors.text.muted)
-                                    .child(t!("canvas.semantic.status.locked")),
+                                    card_typography(div(), TypographyRole::Caption, metrics, cx)
+                                        .text_color(theme.colors.text.muted)
+                                        .child(t!("canvas.semantic.status.locked")),
                                 )
                             }),
                     ),
@@ -4690,6 +4783,7 @@ fn semantic_card_element(
         }
     }
     let overlay_title = title.clone();
+    let overlay_tooltip = title.clone();
     let consumer = card.id().clone();
     let body_panel = panel.clone();
     let input_panel = panel.clone();
@@ -4720,9 +4814,9 @@ fn semantic_card_element(
                         format!("semantic-input-{}", card.id().as_str()).into(),
                     ))
                     .absolute()
-                    .left(px(-8.0))
-                    .top(px(14.0))
-                    .size(px(16.0))
+                    .left(px(-8.0 * metrics.scale))
+                    .top(px(14.0 * metrics.scale))
+                    .size(px(16.0 * metrics.scale))
                     .on_drop(move |value: &SemanticLibraryDrag, window, cx| {
                         if let Some(panel) = input_panel.upgrade() {
                             let consumer = input_consumer.clone();
@@ -4744,16 +4838,19 @@ fn semantic_card_element(
                     .right_0()
                     .px(px(metrics.gap))
                     .py(px(metrics.gap))
-                    .rounded_b(theme.style.radius.md)
+                    .rounded_b(px(f32::from(theme.style.radius.md) * metrics.scale))
                     .bg(theme.colors.surface.node.opacity(0.88))
                     .child(
                         card_typography(
                             div().line_clamp(2).whitespace_normal(),
                             TypographyRole::Body,
-                            theme.style.default_size,
+                            metrics,
                             cx,
                         )
                         .text_color(theme.colors.text.primary)
+                        .tooltip(move |window, cx| {
+                            Tooltip::new(overlay_tooltip.clone()).build(window, cx)
+                        })
                         .child(overlay_title),
                     ),
             )
@@ -4991,17 +5088,17 @@ fn role_menu(panel: WeakEntity<SemanticCanvasPanel>, options: &[RoleOption]) -> 
 mod tests {
     use super::{
         GROUP_PADDING, GenerationPreview, LoadSequence, Selection, SemanticCanvasEvent,
-        SemanticCanvasPanel, SemanticCardType, SemanticGenerationCategory, canvas_detail_level,
-        card_category, card_metrics, card_title_lines, generation_preview, group_bounds,
-        local_position, media_preview_path, menu_anchor, selection_roots, stepped_zoom,
-        world_positions,
+        SemanticCanvasPanel, SemanticCardType, SemanticGenerationCategory, card_category,
+        card_metrics, card_title_lines, generation_preview, group_bounds, local_position,
+        media_preview_path, menu_anchor, selection_roots, stepped_zoom, world_positions,
     };
     use crate::state::AppState;
     use app::{
         CanvasDocumentV2, CanvasNode, CanvasNodeData, CreativeDefaults, GroupContent, MediaContent,
         NewSemanticProject, NodeId, NoteContent, Point, ReferenceView, WorkspacePath,
     };
-    use gpui_kit::{AppContext as _, Entity, TestAppContext, px};
+    use gpui_kit::component::WindowExt as _;
+    use gpui_kit::{AppContext as _, Entity, TestAppContext};
     use std::cell::RefCell;
     use std::rc::Rc;
     use theme::Category;
@@ -5468,14 +5565,19 @@ mod tests {
             );
         });
         let state = cx.update(|cx| cx.new(|cx| AppState::new(handle.clone(), cx)));
-        let (panel, window) = cx.add_window_view(|_, cx| {
-            SemanticCanvasPanel::build(
-                state,
-                WorkspacePath::parse("canvases/main.json").expect("canvas path"),
-                document,
-                None,
-                cx,
-            )
+        let panel = cx.update(|cx| {
+            cx.new(|cx| {
+                SemanticCanvasPanel::build(
+                    state,
+                    WorkspacePath::parse("canvases/main.json").expect("canvas path"),
+                    document,
+                    None,
+                    cx,
+                )
+            })
+        });
+        let (_root, window) = cx.add_window_view(|window, cx| {
+            gpui_kit::component::Root::new(panel.clone(), window, cx)
         });
         let events = Rc::new(RefCell::new(Vec::new()));
         let probe = cx.new({
@@ -5500,6 +5602,14 @@ mod tests {
         });
         window.update(|window, cx| {
             panel.update(cx, |panel, cx| {
+                panel.handle_event(
+                    &node_graph::GraphEvent::SelectionChanged(Selection::new(
+                        vec![node_graph::NodeId::new("hero-card")],
+                        Vec::new(),
+                    )),
+                    window,
+                    cx,
+                );
                 panel.handle_event(
                     &node_graph::GraphEvent::NodeClicked(node_graph::NodeId::new("hero-card")),
                     window,
@@ -5551,7 +5661,7 @@ mod tests {
         });
         let (latin, cjk) = cx.update(|cx| {
             let theme = cx.global::<theme::AppTheme>();
-            let metrics = card_metrics(theme, px(14.0));
+            let metrics = card_metrics(theme, crate::design::text_scale(cx));
             (
                 card_title_lines(
                     "Portrait study with multiple lighting angles and a crowded detail reference sheet",
@@ -5571,11 +5681,6 @@ mod tests {
         });
         assert_eq!(latin, 2);
         assert_eq!(cjk, 2);
-        assert_eq!(canvas_detail_level(0.5), node_graph::DetailLevel::Full);
-        assert_eq!(
-            canvas_detail_level(0.25),
-            node_graph::DetailLevel::Simplified
-        );
         runtime.block_on(harness.shutdown()).expect("shutdown");
     }
 }

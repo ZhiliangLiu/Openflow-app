@@ -11,13 +11,29 @@ pub enum CardTier {
 pub struct CardMetrics {
     pub title_line: f32,
     pub caption_line: f32,
-    pub reference_line: f32,
+    pub caption_em: f32,
     pub em: f32,
     pub glyph: f32,
     pub gap: f32,
-    pub icon: f32,
     pub tag_height: f32,
     pub tag_em: f32,
+    pub scale: f32,
+}
+
+impl CardMetrics {
+    pub fn scaled(self, scale: f32) -> Self {
+        CardMetrics {
+            title_line: self.title_line * scale,
+            caption_line: self.caption_line * scale,
+            caption_em: self.caption_em * scale,
+            em: self.em * scale,
+            glyph: self.glyph * scale,
+            gap: self.gap * scale,
+            tag_height: self.tag_height * scale,
+            tag_em: self.tag_em * scale,
+            scale,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -82,15 +98,16 @@ impl CardPlan {
     }
 }
 
-const FULL_MIN_LINE_RATIO: f32 = 0.72;
-const COMPACT_MIN_LINE_RATIO: f32 = 0.45;
-const MINIMAL_MIN_LINE_RATIO: f32 = 0.30;
+const FULL_MIN_EM: f32 = 9.5;
+const COMPACT_MIN_EM: f32 = 6.0;
+const MINIMAL_MIN_EM: f32 = 4.0;
 const FULL_MIN_GLYPHS: f32 = 18.0;
 const COMPACT_MIN_GLYPHS: f32 = 9.0;
 const MINIMAL_MIN_GLYPHS: f32 = 4.0;
 const TIER_HYSTERESIS_PX: f32 = 4.0;
-const TIER_HYSTERESIS_LINE_PX: f32 = 1.5;
+const TIER_HYSTERESIS_EM: f32 = 0.25;
 const THUMBNAIL_ASPECT: f32 = 16. / 9.;
+const TITLE_MAX_LINES: usize = 2;
 
 pub fn select_tier(width: f32, metrics: &CardMetrics, previous: Option<CardTier>) -> CardTier {
     let strict = strict_tier(width, metrics);
@@ -104,7 +121,7 @@ pub fn select_tier(width: f32, metrics: &CardMetrics, previous: Option<CardTier>
         if qualifies(
             previous,
             width + TIER_HYSTERESIS_PX,
-            metrics.caption_line + TIER_HYSTERESIS_LINE_PX,
+            metrics.em + TIER_HYSTERESIS_EM,
             metrics,
         ) {
             previous
@@ -114,7 +131,7 @@ pub fn select_tier(width: f32, metrics: &CardMetrics, previous: Option<CardTier>
     } else if qualifies(
         strict,
         width - TIER_HYSTERESIS_PX,
-        metrics.caption_line - TIER_HYSTERESIS_LINE_PX,
+        metrics.em - TIER_HYSTERESIS_EM,
         metrics,
     ) {
         strict
@@ -128,21 +145,21 @@ fn strict_tier(width: f32, metrics: &CardMetrics) -> CardTier {
         return CardTier::Glyph;
     }
     for tier in [CardTier::Full, CardTier::Compact, CardTier::Minimal] {
-        if qualifies(tier, width, metrics.caption_line, metrics) {
+        if qualifies(tier, width, metrics.em, metrics) {
             return tier;
         }
     }
     CardTier::Glyph
 }
 
-fn qualifies(tier: CardTier, width: f32, line: f32, metrics: &CardMetrics) -> bool {
-    let (line_ratio, glyphs) = match tier {
-        CardTier::Full => (FULL_MIN_LINE_RATIO, FULL_MIN_GLYPHS),
-        CardTier::Compact => (COMPACT_MIN_LINE_RATIO, COMPACT_MIN_GLYPHS),
-        CardTier::Minimal => (MINIMAL_MIN_LINE_RATIO, MINIMAL_MIN_GLYPHS),
+fn qualifies(tier: CardTier, width: f32, em: f32, metrics: &CardMetrics) -> bool {
+    let (minimum_em, minimum_glyphs) = match tier {
+        CardTier::Full => (FULL_MIN_EM, FULL_MIN_GLYPHS),
+        CardTier::Compact => (COMPACT_MIN_EM, COMPACT_MIN_GLYPHS),
+        CardTier::Minimal => (MINIMAL_MIN_EM, MINIMAL_MIN_GLYPHS),
         CardTier::Glyph => return true,
     };
-    width >= glyphs * metrics.glyph && line >= line_ratio * metrics.reference_line
+    em >= minimum_em && width >= minimum_glyphs * metrics.glyph
 }
 
 pub fn plan_card(
@@ -153,7 +170,7 @@ pub fn plan_card(
     height_limit: Option<f32>,
     metrics: &CardMetrics,
 ) -> CardPlan {
-    let title_lines = title_lines.clamp(1, 2);
+    let title_lines = title_lines.clamp(1, TITLE_MAX_LINES);
     let title_height = title_lines as f32 * metrics.title_line;
     let thumbnail_height = width.max(0.0) / THUMBNAIL_ASPECT;
     let (tags_visible, tags_more) = match tier {
@@ -164,7 +181,14 @@ pub fn plan_card(
         }
         CardTier::Minimal | CardTier::Glyph => (0, 0),
     };
-    let tag_rows = tag_rows(&content.tag_widths, tags_visible, width, metrics);
+    let more_width = (tags_more > 0).then_some(text_width("+99", metrics.tag_em));
+    let tag_rows = tag_rows(
+        &content.tag_widths,
+        tags_visible,
+        more_width,
+        width,
+        metrics,
+    );
     let mut rows = Vec::new();
     match tier {
         CardTier::Full => {
@@ -193,7 +217,7 @@ pub fn plan_card(
             if tags_visible > 0 {
                 rows.push(CardRow {
                     kind: CardRowKind::Tags,
-                    height: tag_rows as f32 * metrics.tag_height,
+                    height: tag_block_height(tag_rows, metrics),
                 });
             }
         }
@@ -217,7 +241,7 @@ pub fn plan_card(
             if tags_visible > 0 {
                 rows.push(CardRow {
                     kind: CardRowKind::Tags,
-                    height: tag_rows as f32 * metrics.tag_height,
+                    height: tag_block_height(tag_rows, metrics),
                 });
             }
         }
@@ -235,7 +259,7 @@ pub fn plan_card(
             }
         }
         CardTier::Glyph => {
-            if content.thumbnail {
+            if content.image && content.thumbnail {
                 rows.push(CardRow {
                     kind: CardRowKind::Thumbnail,
                     height: thumbnail_height,
@@ -272,24 +296,42 @@ fn trim_to_height(plan: &mut CardPlan, limit: f32, metrics: &CardMetrics) {
             plan.tags_shown = 0;
             plan.tags_more = 0;
         }
+        if kind == CardRowKind::Thumbnail {
+            plan.title_overlay = false;
+        }
     }
 }
 
-fn tag_rows(widths: &[f32], visible: usize, width: f32, metrics: &CardMetrics) -> usize {
-    if visible == 0 {
+fn tag_block_height(rows: usize, metrics: &CardMetrics) -> f32 {
+    if rows == 0 {
+        return 0.0;
+    }
+    rows as f32 * metrics.tag_height + rows.saturating_sub(1) as f32 * metrics.gap
+}
+
+fn tag_rows(
+    widths: &[f32],
+    visible: usize,
+    more_width: Option<f32>,
+    width: f32,
+    metrics: &CardMetrics,
+) -> usize {
+    let mut items: Vec<f32> = widths.iter().take(visible).copied().collect();
+    items.extend(more_width);
+    if items.is_empty() {
         return 0;
     }
     let mut rows = 1;
     let mut used = 0.0;
-    for tag_width in widths.iter().take(visible) {
+    for tag_width in items {
         let needed = if used == 0.0 {
-            *tag_width
+            tag_width
         } else {
-            *tag_width + metrics.gap
+            tag_width + metrics.gap
         };
         if used + needed > width && used > 0.0 {
             rows += 1;
-            used = *tag_width;
+            used = tag_width;
         } else {
             used += needed;
         }
@@ -299,11 +341,15 @@ fn tag_rows(widths: &[f32], visible: usize, width: f32, metrics: &CardMetrics) -
 
 pub fn text_width(text: &str, em: f32) -> f32 {
     text.chars()
-        .map(
-            |character| {
-                if character.is_ascii() { em * 0.55 } else { em }
-            },
-        )
+        .map(|character| {
+            if character.is_ascii() {
+                em * 0.55
+            } else if character.is_whitespace() {
+                em * 0.3
+            } else {
+                em
+            }
+        })
         .sum()
 }
 
@@ -313,17 +359,17 @@ mod tests {
         CardContent, CardMetrics, CardRowKind, CardTier, plan_card, select_tier, text_width,
     };
 
-    fn metrics(scale: f32) -> CardMetrics {
+    fn metrics() -> CardMetrics {
         CardMetrics {
-            title_line: 20.0 * scale,
-            caption_line: 17.0 * scale,
-            reference_line: 17.0,
-            em: 13.0 * scale,
-            glyph: 13.0 * scale * 0.55,
-            gap: 4.0 * scale,
-            icon: 14.0 * scale,
-            tag_height: 14.0 * scale,
-            tag_em: 8.75 * scale,
+            title_line: 20.0,
+            caption_line: 17.0,
+            caption_em: 11.0,
+            em: 13.0,
+            glyph: 13.0 * 0.55,
+            gap: 4.0,
+            tag_height: 14.0,
+            tag_em: 8.75,
+            scale: 1.0,
         }
     }
 
@@ -337,69 +383,128 @@ mod tests {
         }
     }
 
+    fn tier_at(width: f32, zoom: f32) -> CardTier {
+        select_tier(width * zoom, &metrics().scaled(zoom), None)
+    }
+
     #[test]
     fn tiers_follow_on_screen_size_and_text_legibility() {
         for (zoom, expected) in [
             (0.25, CardTier::Glyph),
+            (0.4, CardTier::Minimal),
             (0.5, CardTier::Compact),
             (1.0, CardTier::Full),
             (2.0, CardTier::Full),
         ] {
-            let metrics = metrics(zoom);
-            let width = 224.0 * zoom;
-            assert_eq!(select_tier(width, &metrics, None), expected, "zoom {zoom}");
+            assert_eq!(tier_at(224.0, zoom), expected, "zoom {zoom}");
         }
+    }
+
+    #[test]
+    fn narrow_cards_drop_tiers_before_the_font_becomes_unreadable() {
+        assert_eq!(tier_at(48.0, 1.0), CardTier::Minimal);
+        assert_eq!(tier_at(20.0, 1.0), CardTier::Glyph);
+        assert_eq!(tier_at(900.0, 0.25), CardTier::Glyph);
     }
 
     #[test]
     fn tier_changes_need_a_few_pixels_of_hysteresis() {
-        let full = metrics(1.0);
-        let threshold = 18.0 * full.glyph;
-        assert_eq!(select_tier(threshold + 8.0, &full, None), CardTier::Full);
+        let metrics = metrics();
+        let threshold = super::FULL_MIN_GLYPHS * metrics.glyph;
+        assert_eq!(select_tier(threshold + 8.0, &metrics, None), CardTier::Full);
         assert_eq!(
-            select_tier(threshold - 2.0, &full, Some(CardTier::Full)),
+            select_tier(threshold - 2.0, &metrics, Some(CardTier::Full)),
             CardTier::Full
         );
         assert_eq!(
-            select_tier(threshold - 12.0, &full, Some(CardTier::Full)),
+            select_tier(threshold - 12.0, &metrics, Some(CardTier::Full)),
             CardTier::Compact
         );
         assert_eq!(
-            select_tier(threshold + 2.0, &full, Some(CardTier::Compact)),
+            select_tier(threshold + 2.0, &metrics, Some(CardTier::Compact)),
             CardTier::Compact
         );
         assert_eq!(
-            select_tier(threshold + 12.0, &full, Some(CardTier::Compact)),
+            select_tier(threshold + 12.0, &metrics, Some(CardTier::Compact)),
             CardTier::Full
         );
     }
 
     #[test]
-    fn rows_stack_without_overlap_in_every_tier() {
-        let metrics = metrics(1.0);
+    fn font_size_thresholds_hold_with_enough_width() {
+        let metrics = metrics();
+        let wide = 4_000.0;
+        assert_eq!(
+            select_tier(wide, &metrics.scaled(0.29), None),
+            CardTier::Glyph
+        );
+        assert_eq!(
+            select_tier(wide, &metrics.scaled(0.31), None),
+            CardTier::Minimal
+        );
+        assert_eq!(
+            select_tier(wide, &metrics.scaled(0.47), None),
+            CardTier::Compact
+        );
+        assert_eq!(
+            select_tier(wide, &metrics.scaled(0.74), None),
+            CardTier::Full
+        );
+    }
+
+    #[test]
+    fn rows_stack_without_overlap_at_every_zoom() {
         let content = card(3);
-        for (tier, zoom) in [
-            (CardTier::Full, 1.0),
-            (CardTier::Compact, 0.5),
-            (CardTier::Minimal, 0.25),
-            (CardTier::Glyph, 0.2),
-        ] {
-            let metrics = metrics(zoom);
+        for zoom in [0.25, 0.4, 0.5, 1.0, 2.0] {
+            let metrics = metrics().scaled(zoom);
             let width = 224.0 * zoom;
+            let tier = select_tier(width, &metrics, None);
             let plan = plan_card(tier, 2, &content, width, None, &metrics);
             let offsets = plan.row_offsets(&metrics);
             for pair in offsets.windows(2) {
-                assert!(pair[0].2 <= pair[1].1, "{tier:?} rows overlap");
+                assert!(
+                    pair[0].2 <= pair[1].1,
+                    "{tier:?} rows overlap at {zoom}: {offsets:?}"
+                );
             }
-            assert!(plan.title_lines <= 2);
         }
     }
 
     #[test]
-    fn lower_priority_rows_drop_before_the_title() {
-        let metrics = metrics(1.0);
+    fn content_priority_drops_rows_before_the_title() {
+        let metrics = metrics();
         let content = card(3);
         let full = plan_card(CardTier::Full, 2, &content, 224.0, None, &metrics);
+        assert_eq!(
+            full.rows.iter().map(|row| row.kind).collect::<Vec<_>>(),
+            vec![
+                CardRowKind::Title,
+                CardRowKind::Thumbnail,
+                CardRowKind::Address,
+                CardRowKind::Status,
+                CardRowKind::Tags,
+            ]
+        );
+        let address_trimmed = plan_card(
+            CardTier::Full,
+            2,
+            &content,
+            224.0,
+            Some(metrics.title_line * 2.0 + metrics.gap * 4.0),
+            &metrics,
+        );
+        assert!(
+            !address_trimmed
+                .rows
+                .iter()
+                .any(|row| row.kind == CardRowKind::Address)
+        );
+        assert!(
+            address_trimmed
+                .rows
+                .iter()
+                .any(|row| row.kind == CardRowKind::Title)
+        );
         let title_only = plan_card(
             CardTier::Full,
             2,
@@ -408,7 +513,6 @@ mod tests {
             Some(metrics.title_line * 2.0),
             &metrics,
         );
-        assert!(full.rows.iter().any(|row| row.kind == CardRowKind::Tags));
         assert_eq!(
             title_only
                 .rows
@@ -420,11 +524,55 @@ mod tests {
     }
 
     #[test]
-    fn compact_tags_collapse_to_one_chip_and_a_remainder() {
-        let metrics = metrics(1.0);
-        let plan = plan_card(CardTier::Compact, 1, &card(3), 224.0, None, &metrics);
-        assert_eq!(plan.tags_shown, 1);
-        assert_eq!(plan.tags_more, 2);
+    fn compact_keeps_the_thumbnail_status_and_one_tag() {
+        let metrics = metrics();
+        let compact = plan_card(CardTier::Compact, 2, &card(3), 224.0, None, &metrics);
+        assert_eq!(
+            compact.rows.iter().map(|row| row.kind).collect::<Vec<_>>(),
+            vec![
+                CardRowKind::Title,
+                CardRowKind::Thumbnail,
+                CardRowKind::Status,
+                CardRowKind::Tags,
+            ]
+        );
+        assert_eq!(compact.tags_shown, 1);
+        assert_eq!(compact.tags_more, 2);
+    }
+
+    #[test]
+    fn minimal_paints_an_image_with_a_title_overlay_and_a_plain_title_otherwise() {
+        let metrics = metrics();
+        let image = plan_card(CardTier::Minimal, 2, &card(3), 112.0, None, &metrics);
+        assert!(image.title_overlay);
+        assert_eq!(
+            image.rows.iter().map(|row| row.kind).collect::<Vec<_>>(),
+            vec![CardRowKind::Thumbnail]
+        );
+        let mut plain = card(0);
+        plain.thumbnail = false;
+        plain.image = false;
+        let text = plan_card(CardTier::Minimal, 2, &plain, 112.0, None, &metrics);
+        assert!(!text.title_overlay);
+        assert_eq!(
+            text.rows.iter().map(|row| row.kind).collect::<Vec<_>>(),
+            vec![CardRowKind::Title]
+        );
+    }
+
+    #[test]
+    fn glyph_paints_no_text_rows() {
+        let metrics = metrics().scaled(0.25);
+        let plan = plan_card(CardTier::Glyph, 2, &card(3), 56.0, None, &metrics);
+        assert!(
+            plan.rows
+                .iter()
+                .all(|row| row.kind == CardRowKind::Thumbnail)
+        );
+        let mut plain = card(0);
+        plain.thumbnail = false;
+        let plan = plan_card(CardTier::Glyph, 2, &plain, 56.0, None, &metrics);
+        assert!(plan.rows.is_empty());
     }
 
     #[test]

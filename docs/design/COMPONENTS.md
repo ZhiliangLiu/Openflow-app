@@ -493,7 +493,7 @@ Use for short state labels such as the workspace save indicator and the RunBar p
 | Item | Content |
 | --- | --- |
 | Purpose | All Dialogs and AlertDialogs |
-| API | `AppDialog::new(id).variant(DialogVariant::{Form, Confirm, Destructive}).size(DialogSize::{Small, Medium, Large}).title(…).subtitle(…).hint(…).max_h(px).child(…).actions(DialogActions::new().cancel(…).primary(…).leading(…)).dirty(bool)`; `window.open_app_dialog(move \|window, cx\| AppDialog::new(…))` |
+| API | `AppDialog::new(id).variant(DialogVariant::{Form, Confirm, Destructive}).size(DialogSize::{Small, Medium, Large, Preview}).title(…).subtitle(…).hint(…).max_h(px).child(…).actions(DialogActions::new().cancel(…).primary(…).leading(…)).dirty(bool)`; `window.open_app_dialog(move \|window, cx\| AppDialog::new(…))`. `Preview` takes the widest overlay width for media, below `layout.browse_max_width` and inside `layout.overlay_edge_margin`. |
 | Implementation | A form with body content draws a subtle divider above it. `hint` adds supporting text. `max_h` caps the dialog and constrains its scrolling body (`design/dialog.rs`). |
 | Tokens | `surface.raised`, `radius.overlay`, `shadow(Elevation::Overlay)` + `floating_shadow`, `surface.scrim`, `ModalTitle`, `Body`, `layout.dialog_*`; the 32 px icon container of Destructive is `danger_surface()` |
 | Replaces | `design.rs:359` `dialog_style`, `:365` `dialog_close_button`, `:376` `closable_dialog`, `:387` `alert_dialog_style`, `:393` `dialog_width`, `:399` `dialog_footer`, `:414` `confirm_footer`, `settings.rs:317` `styled_dialog`, `:321` `styled_alert`, `:330` `modal_title`; preferred-width literals 360 / 392 / 420 / 440 / 456 in various places |
