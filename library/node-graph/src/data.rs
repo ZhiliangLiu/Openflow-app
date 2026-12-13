@@ -348,8 +348,12 @@ impl GraphData {
     }
 
     pub(crate) fn node_at(&self, point: Point, selection: &Selection) -> Option<NodeId> {
+        let candidates = self.node_index.query_point(point);
         let mut best: Option<(&NodeRecord, (i32, bool, u32))> = None;
-        for record in &self.nodes {
+        for id in &candidates {
+            let Some(record) = self.node_record(id) else {
+                continue;
+            };
             if !record.rect.contains(point) {
                 continue;
             }
@@ -366,10 +370,14 @@ impl GraphData {
     }
 
     pub(crate) fn nodes_in_marquee(&self, marquee: Rect) -> Vec<NodeId> {
-        self.nodes
-            .iter()
-            .filter(|record| marquee_selects(record.rect, marquee, MarqueeRule::Partial))
-            .map(|record| record.node.id.clone())
+        let candidates = self.node_index.query(marquee);
+        candidates
+            .into_iter()
+            .filter(|id| {
+                self.node_record(id).is_some_and(|record| {
+                    marquee_selects(record.rect, marquee, MarqueeRule::Partial)
+                })
+            })
             .collect()
     }
 

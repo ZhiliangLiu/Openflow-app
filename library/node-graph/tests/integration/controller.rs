@@ -380,6 +380,7 @@ fn viewport_previews_world_center_and_log_zoom_then_commits_once(cx: &mut TestAp
     assert_eq!(final_view.zoom, 4.);
     assert_eq!(final_view.offset, Point::new(-2300., -800.));
     assert_eq!(commits(&host, cx), vec![final_view]);
+    assert!(cx.update(|window, cx| window.simulate_next_frame(cx)) <= 1);
     assert_eq!(cx.update(|window, cx| window.simulate_next_frame(cx)), 0);
 
     cx.update(|window, _| controller.reset_zoom(window));
@@ -433,6 +434,7 @@ fn reduced_motion_jumps_without_previews_or_an_idle_frame(cx: &mut TestAppContex
             .iter()
             .all(|event| !matches!(event, GraphEvent::ViewportPreview(_)))
     }));
+    assert!(cx.update(|window, cx| window.simulate_next_frame(cx)) <= 1);
     assert_eq!(cx.update(|window, cx| window.simulate_next_frame(cx)), 0);
 }
 

@@ -15,7 +15,7 @@ Because `canvases/*.json` stores only visual layout, card placement, notes, grou
 | Select / Marquee | Click a card to select it, or drag across empty canvas space to marquee-select multiple cards (`N selected`). |
 | Pan | Hold `Space` and drag, or use middle-mouse / trackpad pan to move across the infinite canvas. |
 | Zoom (`0.2x`–`8.0x`) | Scroll or pinch to zoom continuously from **0.2x** (macro overview) to **8.0x** (close inspection). |
-| Level of Detail (LOD) | At low zoom levels, cards automatically simplify visual chrome so large graphs stay fast and legible. |
+| Level of Detail (LOD) | Below `0.72x`, cards keep only their title; below `0.45x`, they collapse to category-colored blocks so large graphs stay fast and legible. |
 | Grid Snap | Optional grid snapping aligns dragged cards cleanly on spatial coordinates. |
 | Minimap | Displays a bird's-eye overview of all mounted cards and the active viewport rectangle for rapid panning. |
 | Auto-Layout (`Arrange on canvas`) | Automatically arranges selected or mounted cards in **Horizontal**, **Vertical**, or **Grid** layouts. |
