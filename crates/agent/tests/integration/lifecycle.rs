@@ -973,6 +973,13 @@ async fn naming_follows_triggers_and_truncates() {
                 .with_mentions(vec![mention(mention_three, &long_label)]),
             Some(format!("@{}", "y".repeat(59))),
         ),
+        (
+            UserMessage::new("").with_mentions(vec![mention(
+                "44444444-4444-4444-8444-444444444444",
+                "画布引用",
+            )]),
+            Some("画布引用".to_owned()),
+        ),
         (UserMessage::new("plain hello"), None),
     ];
     for (message, expected) in cases {
