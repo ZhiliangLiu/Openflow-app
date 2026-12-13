@@ -19,7 +19,7 @@ use support_runtime::fake_host::{FakeHost, HttpOutcome};
 use support_runtime::wat;
 use types::CancellationToken;
 
-const MEDIA_DESCRIPTOR_JSON: &str = r#"{"provider":"example","models":[{"id":"example-image","mediaType":"image"},{"id":"example-video","mediaType":"video"}]}"#;
+const MEDIA_DESCRIPTOR_JSON: &str = r#"{"provider":"example-media","models":[{"id":"example-image","mediaType":"image"},{"id":"example-video","mediaType":"video"}]}"#;
 
 const BROWSER_MANIFEST: &str = r#"schema_version = 1
 id = "example.browser"
@@ -944,7 +944,7 @@ async fn provider_bind_generate_resume_cancel_price_balance_round_trip()
         .await?;
     assert_eq!(
         catalog.descriptor_json(),
-        r#"{"provider":"example","models":[{"id":"example-image","mediaType":"image"},{"id":"example-video","mediaType":"video"}]}"#
+        r#"{"provider":"example-media","models":[{"id":"example-image","mediaType":"image"},{"id":"example-video","mediaType":"video"}]}"#
     );
     assert_eq!(
         catalog.model_schemas_json(),

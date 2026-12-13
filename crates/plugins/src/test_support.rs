@@ -97,7 +97,7 @@ const LIMITS_ACTIVATE_TRAP_B: &str = "\"activateTrap\": true";
 const LIMITS_DEACTIVATE_TRAP_B: &str = "\"deactivateTrap\": true";
 const LIMITS_URL: &str = "https://api.example.com/fixture";
 
-const MEDIA_DESCRIPTOR: &str = r#"{"provider":"example","models":[{"id":"example-image","mediaType":"image"},{"id":"example-video","mediaType":"video"}]}"#;
+const MEDIA_DESCRIPTOR: &str = r#"{"provider":"example-media","models":[{"id":"example-image","mediaType":"image"},{"id":"example-video","mediaType":"video"}]}"#;
 const MEDIA_SCHEMAS: &str = r#"{"example-image":{"prompt":{"type":"string"}},"example-video":{"prompt":{"type":"string"}}}"#;
 const MEDIA_REMOTE_ID: &str = "task-1";
 const MEDIA_EXTRA: &str = "{}";
