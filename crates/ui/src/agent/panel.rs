@@ -19,7 +19,7 @@ use crate::agent::cards;
 use crate::agent::composer::{Composer, ComposerEvent, ComposerModel, PendingMention};
 use crate::agent::transcript::{TranscriptModel, TranscriptRow};
 use crate::assets::{EmptyArtScene, empty_art_path};
-use crate::design::brand::BrandBackdrop;
+use crate::design::brand::{BrandBackdrop, card_media_radius};
 use crate::design::generative_art::art_fallback;
 use crate::design::icon_button::markdown_with_code_copy;
 use crate::design::icons::{Concept, concept, status};
@@ -1328,6 +1328,7 @@ fn render_empty_conversation(composer: &Entity<Composer>, cx: &App) -> AnyElemen
     let theme = cx.global::<AppTheme>();
     let size = theme.style.default_size;
     let banner_path = empty_art_path(EmptyArtScene::Agent, theme.mode);
+    let banner_radius = card_media_radius(theme);
     let title = SharedString::from(t!("agent.welcome").into_owned());
     let description = SharedString::from(t!("agent.empty.description").into_owned());
     let suggestions = [
@@ -1347,8 +1348,13 @@ fn render_empty_conversation(composer: &Entity<Composer>, cx: &App) -> AnyElemen
             img(banner_path)
                 .object_fit(ObjectFit::Cover)
                 .size_full()
-                .with_loading(move || art_fallback(AGENT_BANNER_ART_SEED, ArtTone::Soft))
-                .with_fallback(move || art_fallback(AGENT_BANNER_ART_SEED, ArtTone::Soft))
+                .rounded(banner_radius)
+                .with_loading(move || {
+                    art_fallback(AGENT_BANNER_ART_SEED, ArtTone::Soft, banner_radius)
+                })
+                .with_fallback(move || {
+                    art_fallback(AGENT_BANNER_ART_SEED, ArtTone::Soft, banner_radius)
+                })
                 .id("agent-welcome-banner"),
         )
         .when_some(banner_scrim(theme), |banner, scrim| {
@@ -1357,6 +1363,7 @@ fn render_empty_conversation(composer: &Entity<Composer>, cx: &App) -> AnyElemen
                     .id("agent-welcome-scrim")
                     .absolute()
                     .inset_0()
+                    .rounded(banner_radius)
                     .bg(scrim),
             )
         });

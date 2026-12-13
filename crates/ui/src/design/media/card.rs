@@ -21,6 +21,7 @@ use super::cache::ThumbnailPresentation;
 use super::extract::ScrubFrames;
 use super::frame::{MediaFit, MediaFrame, MediaItem, MediaMetadata, type_label};
 use super::waveform::Waveform;
+use crate::design::brand::card_media_radius;
 use crate::design::icons::{Concept, concept};
 use crate::design::typography;
 
@@ -424,6 +425,7 @@ impl RenderOnce for MediaCard {
         .asset_type(self.entry.asset_type())
         .fit(MediaFit::Cover)
         .aspect(Some(self.raster_aspect.unwrap_or_else(|| density.aspect())))
+        .corner_radius(card_media_radius(&theme))
         .focal(self.entry.focal_point())
         .show_state_icon(self.entry.asset_type() != app::AssetType::Audio);
         if self.entry.asset_type() != app::AssetType::Image {
@@ -714,7 +716,7 @@ mod tests {
 
     use gpui::test::TestWindowExt as _;
     use gpui::{Context, IntoElement, Render, TestAppContext, Window, div, px};
-    use theme::{ThemePreference, ThemeRegistry};
+    use theme::{StyleTheme, ThemePreference, ThemeRegistry};
 
     use super::super::frame::{MediaSource, MediaState};
     use super::*;
@@ -765,6 +767,44 @@ mod tests {
                     .on_open(move |_, _, _| opens.set(opens.get() + 1))
                     .on_change(move |_, _, _| changes.set(changes.get() + 1)),
             )
+        }
+    }
+
+    #[gpui_kit::test]
+    fn card_raster_follows_the_card_inner_radius(cx: &mut TestAppContext) {
+        cx.update(gpui::init);
+        for style in [StyleTheme::Precision, StyleTheme::Tactile] {
+            let theme = cx.update(|cx| {
+                let mut preference = ThemePreference::default();
+                preference.style = style;
+                let theme = ThemeRegistry::with_builtins().resolve(&preference, None);
+                theme::install(theme.clone(), cx);
+                theme
+            });
+            let (_, window) = cx.add_window_view(|_, cx| CardHost {
+                focus: cx.focus_handle().tab_stop(true),
+                opens: Rc::new(Cell::new(0)),
+                changes: Rc::new(Cell::new(0)),
+                disabled: false,
+                selection_mode: false,
+            });
+            activate(window);
+
+            let scale = window.update(|window, _| window.scale_factor());
+            let expected = card_media_radius(&theme).scale(scale);
+            let base = theme.media_checker_base();
+            let quads = window.update(|window, _| window.painted_quads());
+            let raster = quads.iter().find(|quad| {
+                quad.background == base
+                    && quad.corner_radii.top_left == expected
+                    && quad.corner_radii.top_right == expected
+                    && quad.corner_radii.bottom_left == expected
+                    && quad.corner_radii.bottom_right == expected
+            });
+            assert!(
+                raster.is_some(),
+                "{style:?}: the card raster uses the card inner radius"
+            );
         }
     }
 
