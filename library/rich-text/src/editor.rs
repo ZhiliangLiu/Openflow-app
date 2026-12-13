@@ -1151,6 +1151,26 @@ impl RichTextEditor {
         }
     }
 
+    pub fn insert_pasted_text(
+        &mut self,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), EditError> {
+        if self.session.read_only() {
+            return Ok(());
+        }
+        if self.caret_source().is_some_and(|source| source.in_code()) {
+            return self.execute(EditorCommand::InsertText(text.to_owned()), window, cx);
+        }
+        match self.execute(EditorCommand::InsertMarkdown(text.to_owned()), window, cx) {
+            Err(EditError::UnsupportedStructure) => {
+                self.execute(EditorCommand::InsertText(text.to_owned()), window, cx)
+            }
+            result => result,
+        }
+    }
+
     pub fn find(
         &mut self,
         query: &str,
