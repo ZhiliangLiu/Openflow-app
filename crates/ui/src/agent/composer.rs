@@ -1484,6 +1484,7 @@ impl Render for Composer {
         let pending_mentions = self.render_pending_mentions(cx);
         let measured = self.input_height;
         let overflowing = self.input_height.is_some_and(|measured| measured > max_height);
+        let scrollbar_gutter = Scrollbar::width();
         let scroll = self.input_scroll.clone();
         let composer = cx.weak_entity();
         let frame = v_flex()
@@ -1518,6 +1519,7 @@ impl Render for Composer {
                                     div()
                                         .w_full()
                                         .flex_shrink_0()
+                                        .pr(scrollbar_gutter)
                                         .text_size(text_metrics.size * scale)
                                         .line_height(line_height)
                                         .on_children_prepainted(move |children, window, cx| {
@@ -1562,7 +1564,7 @@ impl Render for Composer {
                         .absolute()
                         .top(vertical_padding)
                         .left(metrics.input_padding_x)
-                        .right(metrics.input_padding_x)
+                        .right(metrics.input_padding_x + scrollbar_gutter)
                         .h(line_height)
                         .items_center()
                         .overflow_hidden()
@@ -1655,6 +1657,7 @@ mod tests {
     use std::rc::Rc;
     use std::time::Duration;
 
+    use gpui_kit::base::Scrollbar;
     use gpui_kit::component::Size;
     use gpui_kit::test::{TestInput, TestWindowExt as _};
     use gpui_kit::{
@@ -2370,6 +2373,45 @@ mod tests {
         assert_eq!(
             multiline_frame.size.height,
             metrics.input_height + metrics.line_height
+        );
+    }
+
+    #[gpui_kit::test]
+    fn composer_reserves_a_scrollbar_gutter_beside_the_text(cx: &mut TestAppContext) {
+        let (composer, window) = assistant_width_composer(cx);
+        settle(window);
+        let metrics = composer_line_metrics(window);
+        let gutter = Scrollbar::width();
+        let (empty_frame, empty_editor, placeholder) = composer_bounds(window);
+        let placeholder = placeholder.expect("the empty composer shows its placeholder");
+        assert_eq!(
+            empty_frame.right() - empty_editor.right(),
+            metrics.border + metrics.padding_x + gutter,
+            "the text wraps before the scrollbar strip"
+        );
+        assert_eq!(
+            empty_frame.right() - placeholder.right(),
+            metrics.border + metrics.padding_x + gutter,
+            "the placeholder ends where the text does"
+        );
+
+        let long_text = "The rain kept falling over the inn while the lanterns swayed across the \
+            wet street and the character waited in the doorway. "
+            .repeat(3);
+        composer.update_in(window, |composer, window, cx| {
+            composer.set_value(long_text, window, cx);
+        });
+        settle(window);
+        let (wrapped_frame, wrapped_editor, placeholder) = composer_bounds(window);
+        assert!(placeholder.is_none());
+        assert_eq!(
+            wrapped_editor.size.width, empty_editor.size.width,
+            "wrapped text keeps the same content width"
+        );
+        assert_eq!(
+            wrapped_frame.right() - wrapped_editor.right(),
+            metrics.border + metrics.padding_x + gutter,
+            "the reserved strip stays free while the content scrolls"
         );
     }
 
