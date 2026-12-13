@@ -84,7 +84,7 @@ The supervised migration workflow keeps your original project untouched:
    - If blocking diagnostics or unresolved media references remain, click `Keep editing` to resolve them with the Assistant or in the Inspector.
    - Once there are zero blocking diagnostics and every media reference resolves, click `Finish migration` to create an initial checkpoint and detach the legacy mount.
 
-An unfinished migration stays tied to its project: after closing the result dialog or restarting Openflow, reopening the project focuses that same migration session with its saved transcript, so you can continue where it stopped.
+An unfinished migration stays tied to its project: after closing the result dialog or restarting Openflow, reopening the project focuses that same migration session with its saved transcript, so you can continue where it stopped. Once the migration is finished, reopening the project starts a new Assistant session instead.
 
 ## Workspace Shell Layout
 

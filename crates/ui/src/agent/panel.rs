@@ -2482,6 +2482,93 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn a_completed_migration_reopens_with_a_fresh_session(cx: &mut TestAppContext) {
+        let (environment, directory) = panel_environment();
+        let PanelEnvironment {
+            runtime, harness, ..
+        } = environment;
+        let handle = harness.handle();
+        let migration = runtime
+            .block_on(handle.create_agent_session())
+            .expect("migration session");
+        let migration_file = migration.file().clone();
+        let recorded_file = migration_file.clone();
+        runtime
+            .block_on(handle.update_local_project_state(move |state| {
+                state.set_migration(Some("/legacy/source"), Some(recorded_file.as_str()));
+                Ok(())
+            }))
+            .expect("migration recorded");
+        let (panel, window) = start_panel(cx, &handle);
+        wait_until(
+            &runtime,
+            window,
+            "the recorded migration session",
+            |window| {
+                window.update(|_, cx| {
+                    let panel = panel.read(cx);
+                    panel.session.is_some() && panel.current_file.as_ref() == Some(&migration_file)
+                })
+            },
+        );
+        runtime
+            .block_on(handle.update_local_project_state(|state| {
+                state.set_migration(None, None);
+                Ok(())
+            }))
+            .expect("migration session cleared");
+        let next = create_project(&handle, &runtime, "Next Project");
+        let next_directory = std::fs::canonicalize(next.path()).expect("next project path");
+        runtime
+            .block_on(handle.open_semantic_project(ProjectLocation::new(next_directory)))
+            .expect("next project opened");
+        wait_until(
+            &runtime,
+            window,
+            "a fresh session for the normal project",
+            |window| {
+                window.update(|_, cx| {
+                    let panel = panel.read(cx);
+                    panel.session.is_some()
+                        && panel
+                            .current_file
+                            .as_ref()
+                            .is_some_and(|file| file != &migration_file)
+                })
+            },
+        );
+        let migration_directory =
+            std::fs::canonicalize(directory.path()).expect("migration project path");
+        runtime
+            .block_on(
+                handle.open_semantic_project(ProjectLocation::new(migration_directory.clone())),
+            )
+            .expect("migration project reopened");
+        wait_until(
+            &runtime,
+            window,
+            "a fresh session for the completed migration",
+            |window| {
+                window.update(|_, cx| {
+                    let panel = panel.read(cx);
+                    let active = panel
+                        .app_state
+                        .read(cx)
+                        .project()
+                        .and_then(|project| std::fs::canonicalize(project.directory()).ok());
+                    active.as_deref() == Some(migration_directory.as_path())
+                        && panel.session.is_some()
+                        && panel
+                            .current_file
+                            .as_ref()
+                            .is_some_and(|file| file != &migration_file)
+                })
+            },
+        );
+        runtime.block_on(harness.shutdown()).expect("shutdown");
+    }
+
+    #[gpui_kit::test]
     fn a_draft_waiting_for_its_session_survives_a_project_switch(cx: &mut TestAppContext) {
         let (environment, directory) = panel_environment();
         let PanelEnvironment {
