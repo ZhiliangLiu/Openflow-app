@@ -1,0 +1,768 @@
+diff --git a/crates/ui/examples/chat_bench.rs b/crates/ui/examples/chat_bench.rs
+index b14481f..abf51d5 100644
+--- a/crates/ui/examples/chat_bench.rs
++++ b/crates/ui/examples/chat_bench.rs
+@@ -1,18 +1,19 @@
+ use std::cell::RefCell;
++use std::ops::Range;
+ use std::rc::Rc;
+-use std::sync::Arc;
++use std::sync::{Arc, OnceLock};
+ use std::time::{Duration, Instant};
+ 
+ use app::{AgentEvent, ToolCallView, ToolStatus};
+-use gpui_kit::base::text::{TextView as StreamingTextView, TextViewMotion};
++use gpui_kit::base::text::{CodeBlock, TextView as StreamingTextView, TextViewMotion};
+ use gpui_kit::base::v_flex;
+ use gpui_kit::component::message_scroller::MessageScroller;
+-use gpui_kit::component::text::TextView;
+ use gpui_kit::component::{Sizable as _, Size};
+ use gpui_kit::prelude::FluentBuilder;
+ use gpui_kit::*;
+ use serde_json::json;
+ use theme::{ThemePreference, ThemeRegistry};
++use ui::agent::markdown_block::render_markdown_block;
+ use ui::agent::{TranscriptModel, TranscriptRow};
+ use ui::design::Disclosure;
+ use ui::perf::{BudgetResult, FrameTimer, WorkloadCounters};
+@@ -34,6 +35,7 @@ const TOOL_OUTPUT_BYTES: usize = 60 * 1_024;
+ enum Scenario {
+     Stream,
+     Expand,
++    Million,
+ }
+ 
+ struct BenchView {
+@@ -87,14 +89,24 @@ impl BenchView {
+     }
+ 
+     fn seed_expand_scenario(&mut self, cx: &mut App) {
+-        for turn in 0..EXPAND_TURNS {
++        let turns = if self.scenario == Scenario::Million {
++            200
++        } else {
++            EXPAND_TURNS
++        };
++        let turn_pad = if self.scenario == Scenario::Million {
++            "Detailed production architecture note for virtualized transcript stress verification.\n".repeat(40)
++        } else {
++            String::new()
++        };
++        for turn in 0..turns {
+             self.transcript.update(cx, |model, cx| {
+                 model.push_stream_event(
+                     AgentEvent::Text {
+                         block_id: format!("bench-turn-{turn}"),
+                         delta: None,
+                         content: Some(format!(
+-                            "Turn {turn} reply with a short paragraph.\n\nSecond paragraph."
++                            "Turn {turn} reply with a short paragraph.\n\n{turn_pad}Second paragraph."
+                         )),
+                         done: true,
+                     },
+@@ -102,7 +114,12 @@ impl BenchView {
+                 );
+             });
+         }
+-        let thinking = "reasoning line\n".repeat(THINKING_BYTES / 15);
++        let thinking_bytes = if self.scenario == Scenario::Million {
++            120 * 1_024
++        } else {
++            THINKING_BYTES
++        };
++        let thinking = "reasoning line\n".repeat(thinking_bytes / 15);
+         self.transcript.update(cx, |model, cx| {
+             model.push_stream_event(
+                 AgentEvent::Thinking {
+@@ -114,7 +131,12 @@ impl BenchView {
+                 cx,
+             );
+         });
+-        let output = "command output line\n".repeat(TOOL_OUTPUT_BYTES / 20);
++        let tool_bytes = if self.scenario == Scenario::Million {
++            200 * 1_024
++        } else {
++            TOOL_OUTPUT_BYTES
++        };
++        let output = "command output line\n".repeat(tool_bytes / 20);
+         let result = format!("exit_code: 0\nsandboxed: true\nstdout:\n{output}");
+         self.transcript.update(cx, |model, cx| {
+             model.push_stream_event(
+@@ -175,6 +197,14 @@ impl Render for BenchView {
+     }
+ }
+ 
++fn shared_empty_highlighter()
++-> Arc<dyn Fn(&CodeBlock) -> Vec<(Range<usize>, HighlightStyle)> + Send + Sync> {
++    static HIGHLIGHTER: OnceLock<
++        Arc<dyn Fn(&CodeBlock) -> Vec<(Range<usize>, HighlightStyle)> + Send + Sync>,
++    > = OnceLock::new();
++    HIGHLIGHTER.get_or_init(|| Arc::new(|_| Vec::new())).clone()
++}
++
+ fn transcript_row(
+     row: &TranscriptRow,
+     transcript: &Entity<TranscriptModel>,
+@@ -183,43 +213,82 @@ fn transcript_row(
+ ) -> AnyElement {
+     match row {
+         TranscriptRow::AssistantChunk {
+-            text_view, sealed, ..
++            entry_id,
++            chunk_ix,
++            display,
++            text_view,
++            sealed,
++            ..
+         } => {
+             if *sealed {
+-                TextView::new(text_view).into_any_element()
++                render_markdown_block(
++                    ElementId::named_usize(
++                        SharedString::from(format!("bench-md-{entry_id}")),
++                        *chunk_ix,
++                    ),
++                    display,
++                    false,
++                    cx,
++                )
+             } else {
+-                StreamingTextView::new(text_view)
+-                    .code_block_highlighter(|_| Vec::new())
+-                    .motion(
+-                        TextViewMotion::default()
+-                            .with_stream_fade(STREAM_FADE)
+-                            .with_stream_fade_stagger(STREAM_FADE_STAGGER),
+-                    )
+-                    .into_any_element()
++                match text_view {
++                    Some(view) => StreamingTextView::new(view)
++                        .shared_code_block_highlighter(shared_empty_highlighter())
++                        .motion(
++                            TextViewMotion::default()
++                                .with_stream_fade(STREAM_FADE)
++                                .with_stream_fade_stagger(STREAM_FADE_STAGGER),
++                        )
++                        .into_any_element(),
++                    None => render_markdown_block(
++                        ElementId::named_usize(
++                            SharedString::from(format!("bench-stream-md-{entry_id}")),
++                            *chunk_ix,
++                        ),
++                        display,
++                        false,
++                        cx,
++                    ),
++                }
+             }
+         }
+         TranscriptRow::ThinkingCard {
+             entry_id,
+             elapsed_seconds,
+             expanded,
+-            detail,
+             ..
+         } => {
+             let summary = div().child(SharedString::from(format!(
+                 "Thought for {elapsed_seconds} s"
+             )));
+-            let disclosure =
+-                Disclosure::new(ElementId::Name(format!("bench-thinking-{entry_id}").into()))
+-                    .with_size(Size::Small)
+-                    .expanded(*expanded)
+-                    .summary(summary);
+-            v_flex()
+-                .child(disclosure)
+-                .when_some(detail.as_ref().filter(|_| *expanded), |column, detail| {
+-                    column.child(TextView::new(detail))
+-                })
++            Disclosure::new(ElementId::Name(format!("bench-thinking-{entry_id}").into()))
++                .with_size(Size::Small)
++                .expanded(*expanded)
++                .summary(summary)
+                 .into_any_element()
+         }
++        TranscriptRow::ThinkingDetailChunk {
++            parent_entry_id,
++            chunk_ix,
++            content,
++            ..
++        } => render_markdown_block(
++            ElementId::Name(format!("bench-thinking-md-{parent_entry_id}-{chunk_ix}").into()),
++            content,
++            true,
++            cx,
++        ),
++        TranscriptRow::ToolDetailChunk {
++            parent_tool_id,
++            chunk_ix,
++            content,
++            ..
++        } => render_markdown_block(
++            ElementId::Name(format!("bench-tool-md-{parent_tool_id}-{chunk_ix}").into()),
++            content,
++            false,
++            cx,
++        ),
+         TranscriptRow::ToolCall { row, .. } => {
+             let call = row.call();
+             let expanded = transcript.read(cx).tool_expanded(&call.id);
+@@ -228,17 +297,10 @@ fn transcript_row(
+                 call.name,
+                 if expanded { "open" } else { "closed" }
+             )));
+-            let disclosure =
+-                Disclosure::new(ElementId::Name(format!("bench-tool-{}", call.id).into()))
+-                    .with_size(Size::Small)
+-                    .expanded(expanded)
+-                    .summary(summary);
+-            v_flex()
+-                .child(disclosure)
+-                .when_some(
+-                    expanded.then(|| row.detail()).flatten(),
+-                    |column, detail| column.child(TextView::new(detail)),
+-                )
++            Disclosure::new(ElementId::Name(format!("bench-tool-{}", call.id).into()))
++                .with_size(Size::Small)
++                .expanded(expanded)
++                .summary(summary)
+                 .into_any_element()
+         }
+         TranscriptRow::Welcome
+@@ -476,6 +538,7 @@ fn main() {
+             "--scenario" => {
+                 scenario = match arguments.next().as_deref() {
+                     Some("expand") => Scenario::Expand,
++                    Some("million") => Scenario::Million,
+                     _ => Scenario::Stream,
+                 };
+             }
+diff --git a/crates/ui/src/agent/cards.rs b/crates/ui/src/agent/cards.rs
+index c5d4727..136d512 100644
+--- a/crates/ui/src/agent/cards.rs
++++ b/crates/ui/src/agent/cards.rs
+@@ -4,7 +4,6 @@ use std::sync::Arc;
+ 
+ use app::{AppHandle, AssetType, WorkspacePath};
+ use gpui_kit::Size as GeometrySize;
+-use gpui_kit::base::text::TextViewState;
+ use gpui_kit::component::button::ButtonVariants as _;
+ use gpui_kit::component::tag::Tag;
+ use gpui_kit::component::text::{TextView, TextViewStyle};
+@@ -15,10 +14,10 @@ use gpui_kit::*;
+ use rust_i18n::t;
+ use theme::{AppTheme, FocusRingPlacement, TypographyRole};
+ 
++use crate::agent::markdown_block::render_markdown_block;
+ use crate::agent::tool_details::{SkillRead, ToolPresentation, fence_for};
+ use crate::agent::transcript::{TranscriptModel, readable_references_text};
+ use crate::builtin_names::{builtin_skill_description, builtin_skill_name};
+-use crate::design::icon_button::{markdown_with_code_copy, muted_markdown_with_code_copy};
+ use crate::design::icons::{Concept, concept, status};
+ use crate::design::media::attachment::AttachmentChip;
+ use crate::design::media::cache::{
+@@ -422,9 +421,6 @@ pub(crate) fn render_thinking_row(
+     elapsed_seconds: u32,
+     streaming: bool,
+     expanded: bool,
+-    truncated: bool,
+-    full: bool,
+-    detail: Option<&Entity<TextViewState>>,
+     transcript: &WeakEntity<TranscriptModel>,
+     window: &Window,
+     cx: &App,
+@@ -457,58 +453,65 @@ pub(crate) fn render_thinking_row(
+         );
+     let toggle_transcript = transcript.clone();
+     let toggle_entry = entry_id.clone();
++    Disclosure::new(ElementId::Name(format!("agent-thinking-{entry_id}").into()))
++        .with_size(Size::Small)
++        .expanded(expanded)
++        .on_change(move |_, _, cx| {
++            if let Err(error) = toggle_transcript.update(cx, |model, cx| {
++                model.toggle_thinking(toggle_entry.as_ref(), cx);
++            }) {
++                logging::warn!(reason = ?error, "transcript released before thinking toggle");
++            }
++        })
++        .summary(summary)
++        .into_any_element()
++}
++
++pub(crate) fn render_thinking_detail_chunk(
++    parent_entry_id: &SharedString,
++    chunk_ix: usize,
++    content: &Arc<str>,
++    show_more: bool,
++    transcript: &WeakEntity<TranscriptModel>,
++    cx: &App,
++) -> AnyElement {
++    let theme = cx.global::<AppTheme>();
+     let more_transcript = transcript.clone();
+-    let more_entry = entry_id.clone();
++    let more_entry = parent_entry_id.clone();
++    let body = render_markdown_block(
++        ElementId::Name(format!("agent-thinking-md-{parent_entry_id}-{chunk_ix}").into()),
++        content,
++        true,
++        cx,
++    );
+     v_flex()
+         .w_full()
+         .min_w_0()
+-        .child(
+-            Disclosure::new(ElementId::Name(
+-                format!("agent-thinking-{entry_id}").into(),
+-            ))
+-            .with_size(Size::Small)
+-            .expanded(expanded)
+-            .on_change(move |_, _, cx| {
+-                if let Err(error) = toggle_transcript.update(cx, |model, cx| {
+-                    model.toggle_thinking(toggle_entry.as_ref(), cx);
+-                }) {
+-                    logging::warn!(reason = ?error, "transcript released before thinking toggle");
+-                }
+-            })
+-            .summary(summary),
+-        )
+-        .when(expanded, |column| {
++        .gap_2()
++        .pl(theme.style.space.panel_padding)
++        .border_l_1()
++        .border_color(theme.colors.border.subtle)
++        .child(body)
++        .when(show_more, |column| {
+             column.child(
+-                v_flex()
+-                    .w_full()
+-                    .min_w_0()
+-                    .gap_2()
+-                    .pt(theme.style.space.control_gap)
+-                    .when_some(detail.cloned(), |body, detail| {
+-                        body.child(muted_markdown_with_code_copy(&detail, cx))
+-                    })
+-                    .when(truncated && !full, |body| {
+-                        body.child(
+-                            action_button(
+-                                ElementId::Name(format!("agent-thinking-more-{entry_id}").into()),
+-                                true,
+-                                cx,
+-                            )
+-                            .ghost()
+-                            .xsmall()
+-                            .label(t!("agent.tool.show_more").into_owned())
+-                            .on_click(move |_, _, cx| {
+-                                if let Err(error) = more_transcript.update(cx, |model, cx| {
+-                                    model.show_more_thinking(more_entry.as_ref(), cx);
+-                                }) {
+-                                    logging::warn!(
+-                                        reason = ?error,
+-                                        "transcript released before thinking expand"
+-                                    );
+-                                }
+-                            }),
+-                        )
+-                    }),
++                action_button(
++                    ElementId::Name(format!("agent-thinking-more-{parent_entry_id}").into()),
++                    true,
++                    cx,
++                )
++                .ghost()
++                .xsmall()
++                .label(t!("agent.tool.show_more").into_owned())
++                .on_click(move |_, _, cx| {
++                    if let Err(error) = more_transcript.update(cx, |model, cx| {
++                        model.show_more_thinking(more_entry.as_ref(), cx);
++                    }) {
++                        logging::warn!(
++                            reason = ?error,
++                            "transcript released before thinking expand"
++                        );
++                    }
++                }),
+             )
+         })
+         .into_any_element()
+@@ -659,16 +662,10 @@ fn render_skill_cards(
+         .into_any_element()
+ }
+ 
+-#[expect(
+-    clippy::too_many_arguments,
+-    reason = "The tool row threads its cached detail, transcript callback, open action and theme through one render."
+-)]
+ pub(crate) fn render_tool_call(
+     tool: &app::ToolCallView,
+     presentation: &ToolPresentation,
+     expanded: bool,
+-    detail: Option<&Entity<TextViewState>>,
+-    full: bool,
+     transcript: &WeakEntity<TranscriptModel>,
+     on_open_skill: Option<SkillOpenHandler>,
+     cx: &App,
+@@ -712,39 +709,82 @@ pub(crate) fn render_tool_call(
+                 .text_color(theme.colors.text.secondary)
+                 .child(status_label),
+         );
+-    let show_more = presentation.truncated() && !full;
+-    let more_id = SharedString::from(tool.id.clone());
+-    let more_transcript = transcript.clone();
+     let error_key = if matches!(tool.status, app::ToolStatus::Interrupted) {
+         "agent.tool.interrupted"
+     } else {
+         "agent.tool.error"
+     };
++    let has_inline_body = presentation.error.is_some() || skill_read;
+     let skill_cards =
+         skill_read.then(|| render_skill_cards(&tool.id, presentation, on_open_skill.as_ref(), cx));
+-    let body = v_flex()
++    v_flex()
+         .w_full()
+         .min_w_0()
+-        .gap_2()
+-        .pt(theme.style.space.control_gap)
+-        .when_some(presentation.error.clone(), |body, error| {
+-            body.child(
+-                InlineAlert::new(
+-                    ElementId::Name(format!("agent-tool-error-{}", tool.id).into()),
+-                    SharedString::from(crate::i18n::localize_key(error_key)),
+-                )
+-                .tone(StatusTone::Danger)
+-                .detail(SharedString::from(error)),
++        .child(
++            Disclosure::new(ElementId::Name(format!("agent-tool-{}", tool.id).into()))
++                .with_size(Size::Small)
++                .expanded(expanded)
++                .on_change(move |_, _, cx| {
++                    if let Err(error) = toggle_transcript.update(cx, |model, cx| {
++                        model.toggle_tool(toggle_id.as_ref(), cx);
++                    }) {
++                        logging::warn!(reason = ?error, "transcript released before tool toggle");
++                    }
++                })
++                .summary(summary),
++        )
++        .when(expanded && has_inline_body, |column| {
++            column.child(
++                v_flex()
++                    .w_full()
++                    .min_w_0()
++                    .gap_2()
++                    .pt(theme.style.space.control_gap)
++                    .when_some(presentation.error.clone(), |body, error| {
++                        body.child(
++                            InlineAlert::new(
++                                ElementId::Name(format!("agent-tool-error-{}", tool.id).into()),
++                                SharedString::from(crate::i18n::localize_key(error_key)),
++                            )
++                            .tone(StatusTone::Danger)
++                            .detail(SharedString::from(error)),
++                        )
++                    })
++                    .when_some(skill_cards, |body, cards| body.child(cards)),
+             )
+         })
+-        .when_some(skill_cards, |body, cards| body.child(cards))
+-        .when_some(detail.cloned(), |body, detail| {
+-            body.child(markdown_with_code_copy(&detail, cx))
+-        })
+-        .when(show_more, |body| {
+-            body.child(
++        .into_any_element()
++}
++
++pub(crate) fn render_tool_detail_chunk(
++    parent_tool_id: &SharedString,
++    chunk_ix: usize,
++    content: &Arc<str>,
++    show_more: bool,
++    transcript: &WeakEntity<TranscriptModel>,
++    cx: &App,
++) -> AnyElement {
++    let theme = cx.global::<AppTheme>();
++    let more_id = parent_tool_id.clone();
++    let more_transcript = transcript.clone();
++    let body = render_markdown_block(
++        ElementId::Name(format!("agent-tool-md-{parent_tool_id}-{chunk_ix}").into()),
++        content,
++        false,
++        cx,
++    );
++    v_flex()
++        .w_full()
++        .min_w_0()
++        .gap_2()
++        .pl(theme.style.space.panel_padding)
++        .border_l_1()
++        .border_color(theme.colors.border.subtle)
++        .child(body)
++        .when(show_more, |column| {
++            column.child(
+                 action_button(
+-                    ElementId::Name(format!("agent-tool-more-{}", tool.id).into()),
++                    ElementId::Name(format!("agent-tool-more-{parent_tool_id}").into()),
+                     true,
+                     cx,
+                 )
+@@ -759,24 +799,7 @@ pub(crate) fn render_tool_call(
+                     }
+                 }),
+             )
+-        });
+-    v_flex()
+-        .w_full()
+-        .min_w_0()
+-        .child(
+-            Disclosure::new(ElementId::Name(format!("agent-tool-{}", tool.id).into()))
+-                .with_size(Size::Small)
+-                .expanded(expanded)
+-                .on_change(move |_, _, cx| {
+-                    if let Err(error) = toggle_transcript.update(cx, |model, cx| {
+-                        model.toggle_tool(toggle_id.as_ref(), cx);
+-                    }) {
+-                        logging::warn!(reason = ?error, "transcript released before tool toggle");
+-                    }
+-                })
+-                .summary(summary),
+-        )
+-        .when(expanded, |column| column.child(body))
++        })
+         .into_any_element()
+ }
+ 
+@@ -1015,14 +1038,9 @@ pub fn render_approval(
+                         .min_w_0()
+                         .child(Icon::new(concept(icon)).xsmall().text_color(warning))
+                         .child(
+-                            typography(
+-                                div().flex_1().min_w_0(),
+-                                TypographyRole::Control,
+-                                size,
+-                                cx,
+-                            )
+-                            .truncate()
+-                            .child(SharedString::from(title)),
++                            typography(div().flex_1().min_w_0(), TypographyRole::Control, size, cx)
++                                .truncate()
++                                .child(SharedString::from(title)),
+                         )
+                         .when(unsandboxed, |row| {
+                             row.child(
+@@ -1073,9 +1091,7 @@ pub fn render_approval(
+                                             cx,
+                                         )
+                                         .outline()
+-                                        .label(
+-                                            t!("agent.approval.allow_all").into_owned(),
+-                                        )
++                                        .label(t!("agent.approval.allow_all").into_owned())
+                                         .on_click(allow_all),
+                                     )
+                                 })
+@@ -1338,19 +1354,11 @@ mod tests {
+     #[test]
+     fn allow_all_appears_only_for_sandboxed_commands() {
+         let sandboxed = app::ApprovalRequest::AgentCommand {
+-            approval: app::CommandApproval::new(
+-                "call",
+-                vec!["make".to_owned()],
+-                "/tmp/project",
+-            ),
++            approval: app::CommandApproval::new("call", vec!["make".to_owned()], "/tmp/project"),
+         };
+         let unsandboxed = app::ApprovalRequest::AgentCommand {
+-            approval: app::CommandApproval::new(
+-                "call",
+-                vec!["make".to_owned()],
+-                "/tmp/project",
+-            )
+-            .with_unsandboxed(true),
++            approval: app::CommandApproval::new("call", vec!["make".to_owned()], "/tmp/project")
++                .with_unsandboxed(true),
+         };
+         let patch = app::ApprovalRequest::AgentPatch {
+             approval: app::PatchApproval::new("call", Vec::new()),
+diff --git a/crates/ui/src/design/disclosure.rs b/crates/ui/src/design/disclosure.rs
+index 3a961a4..c06e970 100644
+--- a/crates/ui/src/design/disclosure.rs
++++ b/crates/ui/src/design/disclosure.rs
+@@ -109,6 +109,57 @@ impl Disableable for Disclosure {
+ 
+ impl RenderOnce for Disclosure {
+     fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
++        if self.children.is_empty() {
++            let theme = cx.global::<AppTheme>();
++            let size = self.size.unwrap_or(theme.style.default_size);
++            let metrics = theme.style.size_metrics(size);
++            let icon_size = scaled(metrics.icon, cx);
++            let gap = scaled(metrics.gap, cx);
++            let focus_shadow =
++                theme.focus_ring(FocusRingPlacement::Inset, theme.colors.surface.raised);
++            let expanded = self.expanded;
++            let disabled = self.disabled;
++            let bordered = self.bordered;
++            let (_, chevron_target) = expansion_targets(expanded);
++            let summary = self.summary.take();
++            let on_change = self.on_change.clone();
++            let summary_button = Button::new(self.id.clone())
++                .ghost()
++                .with_size(size)
++                .disabled(disabled)
++                .focus_ring(false)
++                .aria_expanded(expanded)
++                .w_full()
++                .justify_start()
++                .when(!bordered, |button| button.px_0())
++                .when(!disabled, |button| {
++                    button.focus_visible(move |style| style.shadow(focus_shadow))
++                })
++                .when_some(on_change, |button, handler| {
++                    button.on_click(move |_, window, cx| handler(&!expanded, window, cx))
++                })
++                .child(
++                    h_flex()
++                        .w_full()
++                        .min_w_0()
++                        .items_center()
++                        .gap(gap)
++                        .child(
++                            Icon::new(KitIcon::ChevronRight)
++                                .with_size(Size::Size(icon_size))
++                                .rotate(radians(chevron_target)),
++                        )
++                        .when_some(summary, |row, summary| row.child(summary)),
++                );
++            let mut root = v_flex().w_full().min_w_0();
++            if bordered {
++                root = root
++                    .rounded(theme.style.radius.md)
++                    .border_1()
++                    .border_color(theme.colors.border.subtle);
++            }
++            return root.child(summary_button);
++        }
+         let state = window.use_keyed_state(
+             ElementId::NamedChild(Arc::new(self.id.clone()), "disclosure-state".into()),
+             cx,
+diff --git a/crates/ui/src/design/icon_button.rs b/crates/ui/src/design/icon_button.rs
+index 5cdd117..2ef0c81 100644
+--- a/crates/ui/src/design/icon_button.rs
++++ b/crates/ui/src/design/icon_button.rs
+@@ -1,7 +1,10 @@
++use std::cell::RefCell;
++use std::ops::Range;
+ use std::rc::Rc;
++use std::sync::{Arc, OnceLock};
+ 
+ use gpui_kit::base::h_flex;
+-use gpui_kit::base::text::TextViewState;
++use gpui_kit::base::text::{CodeBlock, TextViewState};
+ use gpui_kit::component::button::{Button, ButtonVariants as _};
+ use gpui_kit::component::highlighter::HighlightTheme;
+ use gpui_kit::component::text::{TextView, TextViewStyle};
+@@ -353,36 +356,82 @@ impl RenderOnce for IconButton {
+     }
+ }
+ 
+-fn markdown_text_view_style(cx: &App) -> TextViewStyle {
+-    let theme = cx.global::<AppTheme>();
+-    let mut style = TextViewStyle::default().inline_code(HighlightStyle {
+-        color: Some(theme.colors.text.primary),
+-        background_color: Some(theme.colors.surface.sunken),
+-        ..Default::default()
+-    });
+-    style.is_dark = matches!(theme.mode, ResolvedMode::Dark);
+-    style.highlight_theme = match theme.mode {
+-        ResolvedMode::Light => HighlightTheme::default_light(),
+-        ResolvedMode::Dark => HighlightTheme::default_dark(),
+-    };
+-    style
++#[derive(Clone, Copy, PartialEq, Eq)]
++struct MarkdownStyleKey {
++    dark: bool,
++    primary_bits: [u32; 4],
++    sunken_bits: [u32; 4],
++    top_padding_bits: u32,
+ }
+ 
+-fn markdown_with_code_copy_style(state: &Entity<TextViewState>, cx: &App, muted: bool) -> TextView {
++fn hsla_bits(color: gpui_kit::Hsla) -> [u32; 4] {
++    [
++        color.h.to_bits(),
++        color.s.to_bits(),
++        color.l.to_bits(),
++        color.a.to_bits(),
++    ]
++}
++
++thread_local! {
++    static CACHED_MARKDOWN_STYLE: RefCell<Option<(MarkdownStyleKey, TextViewStyle)>> =
++        const { RefCell::new(None) };
++}
++
++pub(crate) fn empty_code_block_highlighter()
++-> Arc<dyn Fn(&CodeBlock) -> Vec<(Range<usize>, HighlightStyle)> + Send + Sync> {
++    static HIGHLIGHTER: OnceLock<
++        Arc<dyn Fn(&CodeBlock) -> Vec<(Range<usize>, HighlightStyle)> + Send + Sync>,
++    > = OnceLock::new();
++    HIGHLIGHTER.get_or_init(|| Arc::new(|_| Vec::new())).clone()
++}
++
++fn cached_markdown_text_view_style(cx: &App) -> TextViewStyle {
+     let theme = cx.global::<AppTheme>();
+-    let style = &theme.style;
+-    let height = style.size_metrics(Size::XSmall).button_height;
++    let style_tokens = &theme.style;
++    let height = style_tokens.size_metrics(Size::XSmall).button_height;
+     let top_padding = scaled(
+-        height + style.space.control_gap + style.space.control_padding_x,
++        height + style_tokens.space.control_gap + style_tokens.space.control_padding_x,
+         cx,
+     );
+-    let mut code_block = StyleRefinement::default()
+-        .bg(theme.colors.surface.sunken)
+-        .text_color(theme.colors.text.primary);
+-    code_block.padding.top = Some(top_padding.into());
++    let dark = matches!(theme.mode, ResolvedMode::Dark);
++    let key = MarkdownStyleKey {
++        dark,
++        primary_bits: hsla_bits(theme.colors.text.primary),
++        sunken_bits: hsla_bits(theme.colors.surface.sunken),
++        top_padding_bits: f32::from(top_padding).to_bits(),
++    };
++    CACHED_MARKDOWN_STYLE.with(|cache| {
++        if let Some((cached_key, cached_style)) = cache.borrow().as_ref()
++            && *cached_key == key
++        {
++            return cached_style.clone();
++        }
++        let mut code_block = StyleRefinement::default()
++            .bg(theme.colors.surface.sunken)
++            .text_color(theme.colors.text.primary);
++        code_block.padding.top = Some(top_padding.into());
++        let mut style = TextViewStyle::default()
++            .inline_code(HighlightStyle {
++                color: Some(theme.colors.text.primary),
++                background_color: Some(theme.colors.surface.sunken),
++                ..Default::default()
++            })
++            .code_block(code_block);
++        style.is_dark = dark;
++        style.highlight_theme = match theme.mode {
++            ResolvedMode::Light => HighlightTheme::default_light(),
++            ResolvedMode::Dark => HighlightTheme::default_dark(),
++        };
++        *cache.borrow_mut() = Some((key, style.clone()));
++        style
++    })
++}
+ 
++fn markdown_with_code_copy_style(state: &Entity<TextViewState>, cx: &App, muted: bool) -> TextView {
++    let theme = cx.global::<AppTheme>();
+     let view = TextView::new(state)
+-        .style(markdown_text_view_style(cx).code_block(code_block))
++        .style(cached_markdown_text_view_style(cx))
+         .code_block_actions(|block, _, cx| {
+             let code = block.code();
+             h_flex()
