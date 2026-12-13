@@ -946,6 +946,12 @@ impl AppShell {
                 }
                 None => Err("projects view is unavailable".to_owned()),
             },
+            SnapshotOverlay::ProjectsDelete => match self.projects.as_ref() {
+                Some(projects) => {
+                    projects.update(cx, |projects, cx| projects.snapshot_open_delete(window, cx))
+                }
+                None => Err("projects view is unavailable".to_owned()),
+            },
             SnapshotOverlay::LegacyMigration => {
                 let inspection =
                     app::LegacyProjectInspection::new(PathBuf::from("legacy-project"), 2);

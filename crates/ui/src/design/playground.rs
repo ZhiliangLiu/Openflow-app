@@ -2689,7 +2689,7 @@ impl ComponentGalleryView {
                 action_button("demo-dialog-trigger", true, cx)
                     .outline()
                     .label(if destructive {
-                        t!("projects.action.remove").into_owned()
+                        t!("projects.action.delete").into_owned()
                     } else {
                         t!("projects.new.title").into_owned() + "…"
                     })
@@ -2703,13 +2703,13 @@ impl ComponentGalleryView {
                             let (title, subtitle, primary, reason) = if destructive {
                                 (
                                     t!(
-                                        "projects.remove.title",
+                                        "projects.delete.title",
                                         name = t!("projects.new.name_placeholder").into_owned()
                                     )
                                     .into_owned(),
-                                    t!("projects.remove.body").into_owned(),
-                                    t!("projects.remove.confirm").into_owned(),
-                                    t!("projects.remove.current_reason").into_owned(),
+                                    t!("projects.delete.body").into_owned(),
+                                    t!("projects.delete.confirm").into_owned(),
+                                    t!("projects.delete.current_reason").into_owned(),
                                 )
                             } else {
                                 (
