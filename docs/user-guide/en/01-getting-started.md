@@ -38,7 +38,7 @@ The Global Sidebar sits on the left edge of the window and provides top-level na
 | `Home` | Opens the launchpad with the prompt composer, `Quick start` templates, `Continue creating` recent projects, `Get started` checklist, `Task queue`, and `Assistant activity`. |
 | `Projects` | Opens the full Projects directory to create, open, filter, sort, rename, export, relocate, or remove recent projects. |
 | `Assets` | Opens the global Asset Library shared across projects. |
-| `Plugins` | Currently unavailable in this build; displays a notice with an `Open Connectors` button that opens `Settings` -> `Connectors` for external services. |
+| `Plugins` | Opens the Plugins directory to install, enable, inspect permissions for, or uninstall extensions (including plugin-provided media providers and canvas node actions). |
 | `Previz` | Displays the standalone `Previz` view with `Aspect ratio` and `Duration` controls; standalone previz generation is not yet enabled. |
 | `Recent` | Lists recently opened projects for one-click switching. |
 | `Local workspace` / `Local model · Off` | Status footer indicating local workspace mode and that local model execution is currently disabled. |
@@ -92,6 +92,8 @@ Two live feeds on `Home` keep long-running work visible across projects:
 
 - **`Task queue`**: Displays active and queued background jobs (image, video, and audio generation, canvas runs, exports) and reflects cancellation requests (`Cancellation requested`).
 - **`Assistant activity`**: This bordered panel groups recent Assistant actions under an `All` / `Needs attention` filter. With no activity yet, it offers actions to create or open a project; with nothing to review, it shows a short message. In a narrow window it appears below the rest of the Home content. Status badges highlight items that are `Waiting for approval`, `Completed`, `Cancelled`, `Interrupted`, or `Result needs review`.
+
+![Home Screen Active Task Queue and Assistant Activity](../assets/screenshots/en/home-activity.png)
 
 ---
 

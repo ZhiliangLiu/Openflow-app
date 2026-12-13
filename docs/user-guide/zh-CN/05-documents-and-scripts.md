@@ -14,7 +14,15 @@ Openflow 的`文档`编辑器专为剧本、分镜表、世界观设定与制作
 
 > **说明：** 如果某个外部 Markdown 文件包含当前富文本引擎尚不支持的特殊语法结构，编辑器会提示「此文档暂不支持富文本编辑，请使用原文视图。」，此时可以继续在`原文`模式下完整编辑并保存。
 
-![文档编辑器主视图](../assets/screenshots/zh-CN/document-editor.png)
+![文档编辑器富文本模式主视图](../assets/screenshots/zh-CN/document-editor.png)
+
+需要直接编辑 YAML Front Matter、显式 `{#anchor}` 标题锚点或原始 `@{...}` 语义引用时，可切换到`原文`模式：
+
+![文档编辑器原文模式](../assets/screenshots/zh-CN/document-source-mode.png)
+
+需要以无干扰的成稿排版通读剧本、分镜表与引用语法时，可切换到只读的`预览`模式：
+
+![文档编辑器预览模式](../assets/screenshots/zh-CN/document-preview-mode.png)
 
 ## 4 种文档类型与 YAML Front Matter
 
@@ -101,7 +109,7 @@ summary: 林晓在雨夜抵达荒郊客栈，与掌柜初次交锋。
 
 ### 工作区全文搜索与批量替换
 
-按 `Cmd/Ctrl + Shift + F` 打开**工作区全文搜索**，可在当前项目的全部文本文件与文档中执行跨文件检索与替换：
+点击标题栏右侧的放大镜图标打开**工作区全文搜索**，可在当前项目的全部文本文件与文档中执行跨文件检索与替换：
 
 1. **搜索模式**：
    - 在「查找文本（字面匹配）」框中输入关键词，可勾选**区分大小写**。

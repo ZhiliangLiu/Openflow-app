@@ -843,6 +843,239 @@ impl TranscriptModel {
         self.install_prepared(prepared, generation, cx);
     }
 
+    pub(crate) fn snapshot_show_thinking_and_tools(&mut self, cx: &mut Context<Self>) {
+        let zh = rust_i18n::locale().starts_with("zh");
+        self.load_generation = self.load_generation.saturating_add(1);
+        let generation = self.load_generation;
+        self.deferred_rows.clear();
+        self.expanded_tools.clear();
+        self.reply_diagnostics.clear();
+        self.reset_streaming_state();
+        self.session_name = Some(SharedString::from(if zh {
+            "雨夜分镜与工具调用"
+        } else {
+            "Rainy Night Storyboard & Tools"
+        }));
+        let user_text = if zh {
+            "检查 @{linxiao} 和 @{inn} 的设定，更新 `nodes/shot.xml` 并验证镜头连贯性。"
+        } else {
+            "Inspect @{linxiao} and @{inn}, update `nodes/shot.xml`, and verify shot continuity."
+        };
+        let thinking_text = if zh {
+            "1. 先读取 `entities/linxiao.xml` 确认主角外貌约束（左眉尾浅疤、青色布衣）。
+2. 对照 `nodes/shot.xml` 中的提示词与输入绑定，补全雨夜灯笼侧光细节。
+3. 派发连贯性子代理复核分镜节奏并输出验证结果。"
+        } else {
+            "1. Read `entities/linxiao.xml` to confirm character continuity traits (left eyebrow scar, cyan linen robe).
+2. Compare `nodes/shot.xml` prompt and input bindings, adding rainy lantern sidelight details.
+3. Dispatch a continuity sub-agent to verify shot pacing and report checks."
+        };
+        let tool_result = if zh {
+            r#"{"id":"linxiao","kind":"character","variant":"default","traits":["左眉尾浅疤","青色布衣","黑发微乱"]}"#
+        } else {
+            r#"{"id":"linxiao","kind":"character","variant":"default","traits":["left eyebrow scar","cyan linen robe","windswept dark hair"]}"#
+        };
+        let assistant_text = if zh {
+            "已完成设定核对与提示词补全。`nodes/shot.xml` 已引用 @{linxiao} 与 @{inn}，连贯性检查全部通过。"
+        } else {
+            "Completed entity verification and prompt refinement. `nodes/shot.xml` references @{linxiao} and @{inn}, and continuity checks passed."
+        };
+        let view = UserMessageView {
+            id: "snapshot-think-user".to_owned(),
+            queue_id: None,
+            content: user_text.to_owned(),
+            attachments: Vec::new(),
+            mentions: Vec::new(),
+            delivery: None,
+            automation: None,
+        };
+        let prepared = vec![
+            PreparedRow {
+                entry_id: SharedString::from("snapshot-think-user"),
+                chunk_ix: 0,
+                content: PreparedContent::User {
+                    view,
+                    from_automation: false,
+                },
+            },
+            PreparedRow {
+                entry_id: SharedString::from("snapshot-think-1"),
+                chunk_ix: 0,
+                content: PreparedContent::Thinking(thinking_text.to_owned()),
+            },
+            PreparedRow {
+                entry_id: SharedString::from("snapshot-tool-row-1"),
+                chunk_ix: 0,
+                content: PreparedContent::Tool(app::ToolCallView {
+                    id: "snapshot-tool-1".to_owned(),
+                    name: "read_file".to_owned(),
+                    arguments: serde_json::json!({
+                        "path": "entities/linxiao.xml"
+                    }),
+                    status: app::ToolStatus::Success,
+                    result: Some(tool_result.to_owned()),
+                    question: None,
+                }),
+            },
+            PreparedRow {
+                entry_id: SharedString::from("snapshot-think-reply"),
+                chunk_ix: 0,
+                content: PreparedContent::Text(assistant_text.to_owned()),
+            },
+        ];
+        self.install_prepared(prepared, generation, cx);
+        let mut checklist = app::Checklist::default();
+        checklist.explanation = Some(if zh {
+            "雨夜推门分镜核查计划".to_owned()
+        } else {
+            "Rainy night shot verification plan".to_owned()
+        });
+        checklist.items = vec![
+            app::ChecklistItem::new(
+                if zh {
+                    "读取角色与场景设定"
+                } else {
+                    "Read character and location definitions"
+                },
+                app::ChecklistStatus::Completed,
+            ),
+            app::ChecklistItem::new(
+                if zh {
+                    "校对 nodes/shot.xml 提示词绑定"
+                } else {
+                    "Verify nodes/shot.xml prompt bindings"
+                },
+                app::ChecklistStatus::InProgress,
+            ),
+            app::ChecklistItem::new(
+                if zh {
+                    "生成候选镜头并导入看片灯箱"
+                } else {
+                    "Generate candidate takes for Lightbox triage"
+                },
+                app::ChecklistStatus::Pending,
+            ),
+        ];
+        let sub_agent = app::SubAgentView {
+            file: app::SessionFile::default(),
+            run_id: None,
+            parent_file: app::SessionFile::default(),
+            name: if zh {
+                "子代理 · 镜头连贯性审查".to_owned()
+            } else {
+                "Sub-Agent · Shot Continuity Reviewer".to_owned()
+            },
+            task: if zh {
+                "校验角色外观与光线连贯性".to_owned()
+            } else {
+                "Verify character appearance and lighting continuity".to_owned()
+            },
+            status: app::SubAgentStatus::Completed,
+            result: None,
+            provider_id: None,
+            model_id: None,
+            thinking_level: None,
+        };
+        let insert_at = self.rows.len().saturating_sub(1);
+        self.rows.insert(
+            insert_at,
+            TranscriptRow::CommandCall {
+                entry_id: SharedString::from("snapshot-cmd-1"),
+                command: SharedString::from("openflow-validate --shots nodes/shot.xml"),
+                cwd: SharedString::from("openflow-semantic-sample"),
+                unsandboxed: false,
+                tail_lines: vec![
+                    SharedString::from("OK entities/linxiao.xml (2 media refs)"),
+                    SharedString::from("OK nodes/shot.xml (all @refs resolved)"),
+                ],
+                total_lines: 2,
+            },
+        );
+        self.rows
+            .insert(insert_at + 1, TranscriptRow::PlanChecklist { checklist });
+        self.rows
+            .insert(insert_at + 2, TranscriptRow::SubAgent { view: sub_agent });
+        let count = self.rows.len();
+        self.scroller.update(cx, |scroller, cx| {
+            scroller.reset(count, cx);
+        });
+        self.toggle_thinking("snapshot-think-1", cx);
+        self.toggle_tool("snapshot-tool-1", cx);
+        self.scroller.update(cx, |scroller, cx| {
+            if !scroller.scroll_to_item(1, cx) {
+                scroller.scroll_to_end(cx);
+            }
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn snapshot_show_approval_and_question(&mut self, cx: &mut Context<Self>) {
+        let zh = rust_i18n::locale().starts_with("zh");
+        self.load_generation = self.load_generation.saturating_add(1);
+        let generation = self.load_generation;
+        self.deferred_rows.clear();
+        self.expanded_tools.clear();
+        self.reply_diagnostics.clear();
+        self.reset_streaming_state();
+        self.session_name = Some(SharedString::from(if zh {
+            "审批与交互确认"
+        } else {
+            "Approvals & Confirmation"
+        }));
+        let user_text = if zh {
+            "把 @{linxiao} 的雨夜分镜改动写回 `nodes/shot.xml` 和 `docs/script.md`，并运行导出校验脚本。"
+        } else {
+            "Apply the rainy night storyboard updates to `nodes/shot.xml` and `docs/script.md`, then run the export validation script."
+        };
+        let view = UserMessageView {
+            id: "snapshot-approval-user".to_owned(),
+            queue_id: None,
+            content: user_text.to_owned(),
+            attachments: Vec::new(),
+            mentions: Vec::new(),
+            delivery: None,
+            automation: None,
+        };
+        let prepared = vec![
+            PreparedRow {
+                entry_id: SharedString::from("snapshot-approval-user"),
+                chunk_ix: 0,
+                content: PreparedContent::User {
+                    view,
+                    from_automation: false,
+                },
+            },
+            PreparedRow {
+                entry_id: SharedString::from("snapshot-approval-tool"),
+                chunk_ix: 0,
+                content: PreparedContent::Tool(app::ToolCallView {
+                    id: "snapshot-approval-call-1".to_owned(),
+                    name: "apply_patch".to_owned(),
+                    arguments: serde_json::json!({
+                        "files": ["nodes/shot.xml", "docs/script.md"]
+                    }),
+                    status: app::ToolStatus::Running,
+                    result: None,
+                    question: None,
+                }),
+            },
+        ];
+        self.install_prepared(prepared, generation, cx);
+        self.rows.push(TranscriptRow::Approval {
+            id: app::ApprovalId::from_host("snapshot-approval-patch"),
+            expired: false,
+        });
+        self.rows.push(TranscriptRow::Question {
+            id: app::QuestionId::from_host("snapshot-question-1"),
+        });
+        let count = self.rows.len();
+        self.scroller.update(cx, |scroller, cx| {
+            scroller.reset(count, cx);
+            scroller.scroll_to_end(cx);
+        });
+        cx.notify();
+    }
+
     pub fn load_snapshot(&mut self, snapshot: SessionSnapshot, cx: &mut Context<Self>) -> Task<()> {
         self.load_generation = self.load_generation.saturating_add(1);
         let generation = self.load_generation;

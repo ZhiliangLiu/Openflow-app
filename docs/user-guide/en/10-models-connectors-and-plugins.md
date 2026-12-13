@@ -27,6 +27,8 @@ Open **Settings > Text models** to manage the language model providers that powe
    - **Custom request headers** — Optional extra HTTP headers entered one per line as `Name: value`. Every header requires a unique, valid name.
 4. Save the provider (`Model settings saved`).
 
+![Add or edit text model provider dialog](../assets/screenshots/en/settings-text-provider-editor.png)
+
 ### Discovering and Configuring Models
 
 - **Fetch models**: Click **Fetch models** on a provider to query its endpoint and list available models (`Found {count} available models`). Click **Stop** to cancel an in-progress fetch, or **Retry fetch** if the request fails. Select the models you want and click **Add selected models ({count})**.
@@ -34,6 +36,8 @@ Open **Settings > Text models** to manage the language model providers that powe
   - **Model ID** and **Model name** (Model ID must be non-empty and unique per provider).
   - **Context** and **Max output** token limits (positive integers, or leave empty to **Inherit** the model catalog value).
   - **Reasoning**: Choose **From model catalog**, **Disabled**, or **Custom levels** (where every enabled reasoning level other than `off` specifies its **Wire value**).
+
+![Text model editor dialog with token limits and reasoning levels](../assets/screenshots/en/settings-text-model-editor.png)
 
 ### Credential Storage
 
@@ -70,12 +74,7 @@ Plugin packages can contribute media providers. Install and enable the package o
 
 The provider's **Source** badge in the details pane is read-only: **Built-in**, **Template · {digest}**, **Plugin · {name} {version}**, **Source disabled**, or **Unavailable** when the provider cannot be used for another reason. For plugin sources, the details pane also shows the configured **Plugin ID**. Switching a provider between sources is not available on this page.
 
-> **[Screenshot Placeholder: `settings-media-add-provider`]**
->
-> - **Target path:** `docs/user-guide/assets/screenshots/en/settings-media-add-provider.png`
-> - **Capture method:** `Add to docs/user-guide/screenshots.toml, then run python3 scripts/user-guide-screenshots.py --only settings-media-add-provider`
-> - **What to show:** The Add provider dialog over Settings > Media models, listing an installed plugin media provider with its plugin name, version, model count and Configured badge; Add as the only primary action.
-> - **Replace this block with:** `![Add provider dialog listing a plugin media provider](../assets/screenshots/en/settings-media-add-provider.png)`
+![Add provider dialog listing a plugin media provider](../assets/screenshots/en/settings-media-add-provider.png)
 
 ### Configuring a Provider
 
@@ -88,14 +87,9 @@ Click **Configure provider…** in the details pane and fill the fields declared
 
 Required fields carry a marker. Submitting validates every field, marks each invalid field, and keeps the dialog open; a rejected save shows the localized error without echoing field values. Clearing an optional field and saving removes its stored value.
 
-The **API key** field appears only when the provider needs a host-injected secret. The key is stored in your operating system keyring, never in project files or settings JSON. When a key is already saved, the field is empty and shows **Leave empty to keep the stored key.** Saving the form without a key keeps the stored one.
+The **API key** field appears only when the provider needs a host-injected secret. The key is stored in the local Openflow credentials file described above, never in project files or settings JSON. When a key is already saved, the field is empty and shows **Leave empty to keep the stored key.** Saving the form without a key keeps the stored one.
 
-> **[Screenshot Placeholder: `settings-media-configure`]**
->
-> - **Target path:** `docs/user-guide/assets/screenshots/en/settings-media-configure.png`
-> - **Capture method:** `Add to docs/user-guide/screenshots.toml, then run python3 scripts/user-guide-screenshots.py --only settings-media-configure`
-> - **What to show:** The Configure provider dialog with an input, a number field with its range, a switch, a select, and the API key field described by Leave empty to keep the stored key.
-> - **Replace this block with:** `![Configure media provider dialog with rule fields and the secret field](../assets/screenshots/en/settings-media-configure.png)`
+![Configure media provider dialog with rule fields and the secret field](../assets/screenshots/en/settings-media-configure.png)
 
 To remove a saved key, select the model and click **Clear credential** in the details pane, then confirm. Generation through that provider stays unavailable until you save a new key; the provider's rule values are kept.
 
@@ -117,6 +111,9 @@ Disabling, revoking, or uninstalling a plugin removes its providers from new tas
 
 - **Balance**: Click **Refresh balance** to fetch your current provider credit balance (`{amount} {unit}`). When the provider declares no balance API, the button is disabled and the details pane says **This provider has no balance API.** A failed refresh keeps the last confirmed value and marks it **Showing the last confirmed balance**.
 - **Cost reminder**: Click **Cost reminder…** to toggle **Show a reminder above this amount** and set a threshold **Amount**. When a generation request exceeds that amount, Openflow prompts you to approve the cost (`Approve this generation cost.`) before submitting. When a provider cannot quote a price, the dialog says **Price unknown** and the threshold comparison is unavailable for that run.
+
+![Media provider cost reminder threshold dialog](../assets/screenshots/en/settings-media-cost-reminder.png)
+
 - **Checkpoint Resume and Duplicate-Charge Protection**: During asynchronous generation (`Submitting request…` -> `Generating…` -> `Downloading result…`), Openflow saves a recovery checkpoint (`Saving recovery checkpoint…`). If the app closes mid-generation (`The app closed during generation`) or a response times out (`No result received. The provider may still be generating`), use **Check result** to poll the existing provider job rather than blindly resubmitting and risking a duplicate charge.
 
 ### Audio Output
@@ -185,6 +182,10 @@ The **Plugins** sidebar route manages installed plugin packages. Each card shows
 
 ![Plugins page with an installed plugin card](../assets/screenshots/en/plugins-installed.png)
 
+The same installed plugin list is also accessible under **Settings > Plugins**, which hosts each plugin's declarative configuration page:
+
+![Settings Plugins page with installed plugin list](../assets/screenshots/en/settings-plugins-installed.png)
+
 #### Installing a Plugin
 
 1. Click **Install plugin…** and choose a `.ofplugin` package.
@@ -192,15 +193,23 @@ The **Plugins** sidebar route manages installed plugin packages. Each card shows
 3. Click **Install** to approve. Cancelling the dialog installs nothing; the inspected package must be selected again.
 4. When a newer package replaces an installed version, the dialog warns that the new package must be approved again. If the package bytes differ from the installed version, review every permission again.
 
+![Plugin installation permission review dialog](../assets/screenshots/en/plugin-permission.png)
+
 #### Enabling, Configuring and Removing
 
 - Use the card switch to disable or enable a plugin. A disabled plugin keeps its approved permissions and can be enabled again without another confirmation.
 - Open **Configure…** to load the plugin's own settings page in **Settings > Plugins**. The page comes from the plugin's declarative tree, so it contains only host-rendered headings, text, callouts, badges, buttons, switches, inputs and progress bars. **All plugins** returns to the installed list.
 - Open the card overflow menu and choose **Uninstall…** to stop the plugin and revoke its permissions. Configuration, credentials and project content are kept. The uninstall dialog also offers **Delete local data…**, which opens a second confirmation before removing the installed package copy, configuration and credentials. Project content and published media are never deleted by either dialog.
 
+![Plugin uninstall confirmation dialog](../assets/screenshots/en/plugin-uninstall.png)
+
+![Plugin delete local data confirmation dialog](../assets/screenshots/en/plugin-delete-data.png)
+
 #### Plugin Actions and Status
 
 Plugins that declare node actions add a **Plugin actions** submenu to the semantic node context menu for the single selected node whose media type they support. If an action can contact network origins, Openflow first shows the destinations and asks for confirmation; actions without destinations run directly. While an action runs, the node card shows a read-only status row with the plugin label and a cancel button when the plugin allows cancellation.
+
+![Plugin node action network origin confirmation dialog](../assets/screenshots/en/plugin-action-permission.png)
 
 #### Browser Bridge Plugins and Download Capture
 
