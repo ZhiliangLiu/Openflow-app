@@ -25,6 +25,7 @@ const FIXTURE_SECRET: &str = "offline-fixture-secret";
 const NODE: &str = "hero";
 const LEGACY_PROVIDER: &str = "fake-media";
 const LEGACY_PLUGIN: &str = "example.media-provider";
+const TEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
 fn fixture_path(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -695,7 +696,9 @@ async fn disabling_the_plugin_mid_resume_keeps_the_result_unknown() {
                 .await
         }
     });
-    server.wait_for_download().await;
+    tokio::time::timeout(TEST_TIMEOUT, server.wait_for_download())
+        .await
+        .expect("download signal");
     let accepted = record_value(&handle, &task).await;
     assert_eq!(accepted["checkpoint"]["stage"], "accepted");
     assert_eq!(accepted["checkpoint"]["providerData"]["remoteId"], "task-1");
@@ -710,8 +713,9 @@ async fn disabling_the_plugin_mid_resume_keeps_the_result_unknown() {
         .await
         .expect("disable plugin");
     server.release_download();
-    let error = execute
+    let error = tokio::time::timeout(TEST_TIMEOUT, execute)
         .await
+        .expect("execute timed out")
         .expect("join")
         .expect_err("resume is ambiguous");
     assert_eq!(error.code().as_str(), "providers.result_unknown");
