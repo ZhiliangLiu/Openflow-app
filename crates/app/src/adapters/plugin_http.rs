@@ -165,16 +165,6 @@ enum PreparedBody {
     Shared(Arc<[u8]>),
 }
 
-impl PreparedBody {
-    fn len(&self) -> usize {
-        match self {
-            Self::Empty => 0,
-            Self::Owned(bytes) => bytes.len(),
-            Self::Shared(bytes) => bytes.len(),
-        }
-    }
-}
-
 struct AuthBinding<'a> {
     origin: &'a str,
     path_prefixes: &'a [String],
@@ -242,19 +232,20 @@ fn prepare_plugin_http(
             return Err(plugin_error(PluginErrorCode::PermissionDenied));
         }
     }
+    if request.media_body().is_some() && !request.body().is_empty() {
+        return Err(plugin_error(PluginErrorCode::PermissionDenied));
+    }
+    let body_length = request
+        .media_body()
+        .map_or_else(|| request.body().len(), |body| body.bytes().len());
+    if body_length > limits.request {
+        return Err(plugin_error(PluginErrorCode::ResourceLimit));
+    }
     let body = match media_body_bytes(request) {
-        Some(bytes) => {
-            if !request.body().is_empty() {
-                return Err(plugin_error(PluginErrorCode::PermissionDenied));
-            }
-            PreparedBody::Shared(bytes)
-        }
+        Some(bytes) => PreparedBody::Shared(bytes),
         None if !request.body().is_empty() => PreparedBody::Owned(request.body().to_vec()),
         None => PreparedBody::Empty,
     };
-    if body.len() > limits.request {
-        return Err(plugin_error(PluginErrorCode::ResourceLimit));
-    }
     let auth_header = auth.map(|auth| auth.header().to_ascii_lowercase());
     let mut headers = Vec::with_capacity(request.headers().len() + 1);
     for (name, value) in request.headers() {
