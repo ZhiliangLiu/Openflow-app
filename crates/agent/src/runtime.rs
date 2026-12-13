@@ -19,13 +19,13 @@ use crate::codex_tools::{
 use crate::contracts::{
     AgentCommand, AgentDependencies, AgentError, AgentEvent, AgentQueue, AgentStats, AppError,
     Attachment, ClientToolResult, CommandStream, ContextUsage, DeliveryMode, ExecutionMode,
-    FrozenProjectContext, InternalRun, MessagePart, ModelSelection, PatchPhase, QueueCommand,
-    QueueOutcome, QueuedMessage, ReportView, RunCompletion, RunOptions, RunOutcome, RunSource,
-    SessionDelivery, SessionHandle, SessionMessage, SessionMessageRole, SessionSnapshot,
-    SessionSummary, SubAgentStatus, SubAgentView, TemporaryControl, TemporaryEvents,
-    TemporaryHandle, TemporaryOptions, TemporaryRun, TemporaryStatus, ToolAccess, ToolCallView,
-    ToolContent, ToolContext, ToolError, ToolInvocation, ToolOutput, ToolRequest, ToolScope,
-    ToolStatus, UserMessage, UserMessageView, usage_from_value,
+    ForkPoint, ForkedSession, FrozenProjectContext, InternalRun, MessagePart, ModelSelection,
+    PatchPhase, QueueCommand, QueueOutcome, QueuedMessage, ReportView, RunCompletion, RunOptions,
+    RunOutcome, RunSource, SessionDelivery, SessionHandle, SessionMessage, SessionMessageRole,
+    SessionSnapshot, SessionSummary, SubAgentStatus, SubAgentView, TemporaryControl,
+    TemporaryEvents, TemporaryHandle, TemporaryOptions, TemporaryRun, TemporaryStatus, ToolAccess,
+    ToolCallView, ToolContent, ToolContext, ToolError, ToolInvocation, ToolOutput, ToolRequest,
+    ToolScope, ToolStatus, UserMessage, UserMessageDraft, UserMessageView, usage_from_value,
 };
 use crate::memory::{
     MemoryDeleteTool, MemoryListTool, MemoryReadTool, MemorySaveTool, MemorySearchTool,
@@ -750,6 +750,88 @@ impl AgentRuntime {
     ) -> Result<SessionHandle, AgentError> {
         let inner = self.inner.clone();
         inner.open_session(workspace, SessionOpenRequest::New).await
+    }
+
+    pub async fn fork_session(
+        &self,
+        source: &SessionHandle,
+        entry_id: &str,
+        point: ForkPoint,
+    ) -> Result<ForkedSession, AgentError> {
+        let state = self
+            .inner
+            .session_state(source)
+            .ok_or(AgentError::SessionNotFound)?;
+        let timestamp = now_iso(self.inner.dependencies.clock.as_ref());
+        let new_file = crate::contracts::SessionFile::new();
+        let new_id = uuid::Uuid::new_v4().to_string();
+        let (bytes, draft) = {
+            let loaded = state
+                .document
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let active = state
+                .active
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if active.is_some() {
+                return Err(AgentError::RunActive);
+            }
+            if loaded.document.readonly() {
+                return Err(AgentError::SessionInvalid);
+            }
+            let draft = match point {
+                ForkPoint::Before => {
+                    let entry = loaded
+                        .document
+                        .entry(entry_id)
+                        .ok_or(AgentError::ForkPointInvalid)?;
+                    if entry.role() != Some("user") {
+                        return Err(AgentError::ForkPointInvalid);
+                    }
+                    let metadata = user_metadata(&loaded.document, entry_id);
+                    Some(UserMessageDraft {
+                        text: metadata
+                            .as_ref()
+                            .and_then(|metadata| metadata.content.clone())
+                            .unwrap_or_else(|| entry.text_content()),
+                        mentions: metadata
+                            .as_ref()
+                            .map(|metadata| metadata.mentions.clone())
+                            .unwrap_or_default(),
+                        attachments: metadata
+                            .as_ref()
+                            .map(|metadata| metadata.attachments.clone())
+                            .unwrap_or_default(),
+                    })
+                }
+                ForkPoint::Through => None,
+            };
+            let fork = loaded
+                .document
+                .fork_document(entry_id, point, new_id, timestamp.clone())?;
+            (fork.encode()?, draft)
+        };
+        self.inner
+            .dependencies
+            .sessions
+            .create(source.workspace().clone(), new_file.clone(), bytes)
+            .await?;
+        let session = self
+            .inner
+            .clone()
+            .open_session(
+                source.workspace().clone(),
+                SessionOpenRequest::Existing(new_file),
+            )
+            .await?;
+        logging::info!(
+            session_id = %session.session_id(),
+            source_session_id = %source.session_id(),
+            point = ?point,
+            "agent session forked"
+        );
+        Ok(ForkedSession { session, draft })
     }
 
     pub async fn list_sessions(

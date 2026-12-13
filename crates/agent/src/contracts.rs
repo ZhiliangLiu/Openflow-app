@@ -588,6 +588,25 @@ pub struct UserMessage {
     pub automation: Option<AutomationSource>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ForkPoint {
+    Through,
+    Before,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UserMessageDraft {
+    pub text: String,
+    pub mentions: Vec<AgentMention>,
+    pub attachments: Vec<Attachment>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ForkedSession {
+    pub session: SessionHandle,
+    pub draft: Option<UserMessageDraft>,
+}
+
 impl UserMessage {
     pub fn new(content: impl Into<String>) -> Self {
         Self {
@@ -2728,6 +2747,8 @@ pub enum AgentError {
     SandboxUnavailable,
     #[error("approval request is invalid")]
     ApprovalInvalid,
+    #[error("fork point is invalid")]
+    ForkPointInvalid,
 }
 
 impl AgentError {
@@ -2766,6 +2787,7 @@ impl AgentError {
             Self::NothingToCompact => "agent.nothing_to_compact",
             Self::SandboxUnavailable => "agent.sandbox_unavailable",
             Self::ApprovalInvalid => "agent.approval_invalid",
+            Self::ForkPointInvalid => "agent.fork_point_invalid",
         }
     }
 
@@ -2891,6 +2913,7 @@ mod tests {
             AgentError::UnsupportedReasoningEffort,
             AgentError::MentionInvalid,
             AgentError::NothingToCompact,
+            AgentError::ForkPointInvalid,
         ];
         for error in errors {
             let code = error.code();

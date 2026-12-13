@@ -61,6 +61,13 @@ impl FakeSessions {
             .unwrap_or_default()
     }
 
+    fn remove(&self, workspace: &WorkspaceId, file: &str) {
+        self.files
+            .lock()
+            .unwrap()
+            .remove(&(workspace.as_str().to_owned(), file.to_owned()));
+    }
+
     fn contains(&self, workspace: &WorkspaceId, file: &str) -> bool {
         self.files
             .lock()
@@ -983,6 +990,360 @@ async fn branch_writes_a_new_file_with_parent_and_without_controls() {
         .find(|summary| summary.file.as_str() == branch.file().as_str())
         .expect("user branch stays listed");
     assert!(branch_summary.parent_file.is_none());
+}
+
+#[tokio::test]
+async fn fork_through_keeps_tool_pairs_and_before_returns_the_composer_draft() {
+    let workspace = WorkspaceId::parse("/tmp/agent-fork-session-test").unwrap();
+    let sessions = Arc::new(FakeSessions::new(Arc::new(Counters::default())));
+    let source = fork_history_bytes(&workspace);
+    sessions.insert(&workspace, "source.jsonl", source.clone(), 1);
+    let runtime = runtime(sessions.clone());
+    let session = runtime
+        .open_session(
+            workspace.clone(),
+            Some(SessionFile::parse("source.jsonl").unwrap()),
+        )
+        .await
+        .unwrap();
+
+    let through = runtime
+        .fork_session(&session, "asst-a", ForkPoint::Through)
+        .await
+        .unwrap();
+    assert!(through.draft.is_none());
+    assert_ne!(through.session.file().as_str(), "source.jsonl");
+    assert_eq!(sessions.bytes(&workspace, "source.jsonl"), source);
+    assert!(sessions.contains(&workspace, through.session.file().as_str()));
+
+    let through_bytes = sessions.bytes(&workspace, through.session.file().as_str());
+    let through_records = records(&through_bytes);
+    assert!(through_records[0].get("parentSession").is_none());
+    let ids = item_ids(&through_records);
+    assert_eq!(ids, vec!["user-a", "asst-a", "result-a", "asst-b"]);
+    let forks = custom_records(&through_records, "forked_from");
+    assert_eq!(forks.len(), 1);
+    assert_eq!(
+        forks[0]["data"]["session"],
+        json!(session.session_id().as_str())
+    );
+    assert_eq!(forks[0]["data"]["entryId"], json!("asst-a"));
+    assert_eq!(forks[0]["data"]["point"], json!("through"));
+    let contexts = custom_records(&through_records, "openflowProjectContext");
+    assert_eq!(contexts.len(), 1);
+    assert_eq!(contexts[0]["data"]["messageId"], json!("user-a"));
+    assert_eq!(
+        contexts[0]["data"]["sessionId"],
+        json!(through.session.session_id().as_str())
+    );
+
+    let (through_snapshot, _) = runtime.subscribe(&through.session).await.unwrap();
+    assert_eq!(through_snapshot.messages.len(), 2);
+    let assistant = &through_snapshot.messages[1];
+    assert_eq!(assistant.entry_id, "asst-a");
+    assert!(assistant.parts.iter().any(|part| matches!(
+        part,
+        MessagePart::Tool { call, .. }
+            if call.id == "call-1" && call.status == ToolStatus::Success
+    )));
+    assert!(assistant.content.contains("done"));
+
+    let before = runtime
+        .fork_session(&session, "user-b", ForkPoint::Before)
+        .await
+        .unwrap();
+    let draft = before.draft.expect("draft for a user message");
+    assert_eq!(draft.text, "second");
+    assert_eq!(
+        draft.attachments,
+        vec![Attachment {
+            name: "next.png".to_owned(),
+            path: "assets/next.png".to_owned(),
+            mime_type: "image/png".to_owned(),
+        }]
+    );
+    assert_eq!(draft.mentions.len(), 1);
+    assert_eq!(draft.mentions[0].label, "Next");
+    assert_eq!(sessions.bytes(&workspace, "source.jsonl"), source);
+
+    let before_bytes = sessions.bytes(&workspace, before.session.file().as_str());
+    let before_records = records(&before_bytes);
+    assert_eq!(
+        item_ids(&before_records),
+        vec!["user-a", "asst-a", "result-a", "asst-b"]
+    );
+    let (before_snapshot, _) = runtime.subscribe(&before.session).await.unwrap();
+    assert_eq!(before_snapshot.messages.len(), 2);
+    assert_eq!(before_snapshot.messages[0].content, "first");
+
+    let again = runtime
+        .fork_session(&before.session, "asst-b", ForkPoint::Through)
+        .await
+        .unwrap();
+    assert!(again.draft.is_none());
+    assert_eq!(
+        sessions.bytes(&workspace, before.session.file().as_str()),
+        before_bytes
+    );
+    let again_records = records(&sessions.bytes(&workspace, again.session.file().as_str()));
+    let forks = custom_records(&again_records, "forked_from");
+    assert_eq!(forks.len(), 2);
+    assert_eq!(
+        forks[1]["data"]["session"],
+        json!(before.session.session_id().as_str())
+    );
+
+    let unknown = runtime
+        .fork_session(&session, "missing", ForkPoint::Through)
+        .await;
+    assert_eq!(unknown.err(), Some(AgentError::ForkPointInvalid));
+    let through_on_user = runtime
+        .fork_session(&session, "user-b", ForkPoint::Through)
+        .await;
+    assert_eq!(through_on_user.err(), Some(AgentError::ForkPointInvalid));
+    let before_on_assistant = runtime
+        .fork_session(&session, "asst-b", ForkPoint::Before)
+        .await;
+    assert_eq!(
+        before_on_assistant.err(),
+        Some(AgentError::ForkPointInvalid)
+    );
+    assert_eq!(sessions.bytes(&workspace, "source.jsonl"), source);
+}
+
+#[tokio::test]
+async fn fork_refuses_a_source_with_an_active_run() {
+    let workspace = WorkspaceId::parse("/tmp/agent-fork-active-run-test").unwrap();
+    let sessions = Arc::new(FakeSessions::new(Arc::new(Counters::default())));
+    let source = fork_history_bytes(&workspace);
+    sessions.insert(&workspace, "source.jsonl", source.clone(), 1);
+    let runtime = runtime(sessions.clone());
+    let session = runtime
+        .open_session(
+            workspace.clone(),
+            Some(SessionFile::parse("source.jsonl").unwrap()),
+        )
+        .await
+        .unwrap();
+    let run = match runtime
+        .send(
+            &session,
+            UserMessage::new("next"),
+            RunOptions::new(selection()),
+        )
+        .await
+        .unwrap()
+    {
+        SendOutcome::Prepared(run) => run,
+        SendOutcome::Queued { .. } => panic!("unexpected queue"),
+        _ => panic!("unexpected send outcome"),
+    };
+
+    let fork = runtime
+        .fork_session(&session, "asst-a", ForkPoint::Through)
+        .await;
+    assert_eq!(fork.err(), Some(AgentError::RunActive));
+    assert_eq!(sessions.bytes(&workspace, "source.jsonl"), source);
+    drop(run);
+}
+
+#[tokio::test]
+async fn fork_keeps_attachment_references_after_the_source_session_is_deleted() {
+    let workspace = WorkspaceId::parse("/tmp/agent-fork-deletion-test").unwrap();
+    let sessions = Arc::new(FakeSessions::new(Arc::new(Counters::default())));
+    sessions.insert(
+        &workspace,
+        "source.jsonl",
+        fork_history_bytes(&workspace),
+        1,
+    );
+    let source_runtime = runtime(sessions.clone());
+    let session = source_runtime
+        .open_session(
+            workspace.clone(),
+            Some(SessionFile::parse("source.jsonl").unwrap()),
+        )
+        .await
+        .unwrap();
+    let forked = source_runtime
+        .fork_session(&session, "asst-a", ForkPoint::Through)
+        .await
+        .unwrap();
+    sessions.remove(&workspace, "source.jsonl");
+    let forked_file = forked.session.file().clone();
+
+    let reopened = runtime(sessions.clone());
+    let fork = reopened
+        .open_session(workspace.clone(), Some(forked_file))
+        .await
+        .unwrap();
+    let (snapshot, _) = reopened.subscribe(&fork).await.unwrap();
+    assert_eq!(snapshot.messages.len(), 2);
+    let attachment = snapshot.messages[0]
+        .attachments
+        .first()
+        .expect("attachment reference");
+    assert_eq!(attachment.path(), "assets/note.txt");
+    assert_eq!(snapshot.messages[0].content, "first");
+}
+
+#[tokio::test]
+async fn fork_follows_the_active_branch_of_a_rewound_session() {
+    let workspace = WorkspaceId::parse("/tmp/agent-fork-active-branch-test").unwrap();
+    let sessions = Arc::new(FakeSessions::new(Arc::new(Counters::default())));
+    sessions.insert(
+        &workspace,
+        "source.jsonl",
+        session_bytes(&[
+            header(
+                "44444444-4444-4444-8444-444444444444",
+                workspace.as_str(),
+                None,
+            ),
+            item("user-a", "user", "first"),
+            item_map(
+                "asst-a",
+                json!({
+                    "role": "assistant",
+                    "content": [{"type": "text", "text": "one"}],
+                    "stopReason": "stop",
+                }),
+            ),
+            item("user-b", "user", "second"),
+            item_map(
+                "asst-b",
+                json!({
+                    "role": "assistant",
+                    "content": [{"type": "text", "text": "two"}],
+                    "stopReason": "stop",
+                }),
+            ),
+            custom("rewind", "openflowRewind", json!({"entryId": "asst-a"})),
+        ]),
+        1,
+    );
+    let runtime = runtime(sessions.clone());
+    let session = runtime
+        .open_session(
+            workspace.clone(),
+            Some(SessionFile::parse("source.jsonl").unwrap()),
+        )
+        .await
+        .unwrap();
+
+    let through = runtime
+        .fork_session(&session, "asst-a", ForkPoint::Through)
+        .await
+        .unwrap();
+    let forked = records(&sessions.bytes(&workspace, through.session.file().as_str()));
+    assert_eq!(item_ids(&forked), vec!["user-a", "asst-a"]);
+
+    let rewound = runtime
+        .fork_session(&session, "asst-b", ForkPoint::Through)
+        .await;
+    assert_eq!(rewound.err(), Some(AgentError::ForkPointInvalid));
+}
+
+fn fork_history_bytes(workspace: &WorkspaceId) -> Vec<u8> {
+    session_bytes(&[
+        header(
+            "22222222-2222-4222-8222-222222222222",
+            workspace.as_str(),
+            None,
+        ),
+        item("user-a", "user", "first"),
+        custom(
+            "meta-a",
+            "openflowUserMessage",
+            json!({
+                "messageId": "user-a",
+                "content": "first",
+                "attachments": [{
+                    "name": "note.txt",
+                    "path": "assets/note.txt",
+                    "mimeType": "text/plain",
+                }],
+                "mentions": [],
+            }),
+        ),
+        custom(
+            "context-a",
+            "openflowProjectContext",
+            json!({
+                "messageId": "user-a",
+                "sessionId": "22222222-2222-4222-8222-222222222222",
+                "epoch": "epoch-1",
+            }),
+        ),
+        item_map(
+            "asst-a",
+            json!({
+                "role": "assistant",
+                "content": [
+                    {"type": "toolCall", "id": "call-1", "name": "read", "arguments": {}},
+                    {"type": "text", "text": "working"},
+                ],
+                "stopReason": "tool_calls",
+            }),
+        ),
+        item_map(
+            "result-a",
+            json!({
+                "role": "toolResult",
+                "toolCallId": "call-1",
+                "content": "file body",
+                "isError": false,
+            }),
+        ),
+        item_map(
+            "asst-b",
+            json!({
+                "role": "assistant",
+                "content": [{"type": "text", "text": "done"}],
+                "stopReason": "stop",
+            }),
+        ),
+        item("user-b", "user", "second"),
+        custom(
+            "meta-b",
+            "openflowUserMessage",
+            json!({
+                "messageId": "user-b",
+                "content": "second",
+                "attachments": [{
+                    "name": "next.png",
+                    "path": "assets/next.png",
+                    "mimeType": "image/png",
+                }],
+                "mentions": [{
+                    "id": "33333333-3333-4333-8333-333333333333",
+                    "label": "Next",
+                    "source": {"kind": "asset", "path": "assets/next.png"},
+                    "dataType": "STRING",
+                    "value": "next",
+                }],
+            }),
+        ),
+        item_map(
+            "asst-c",
+            json!({
+                "role": "assistant",
+                "content": [{"type": "text", "text": "third"}],
+                "stopReason": "stop",
+            }),
+        ),
+    ])
+}
+
+fn item_ids(records: &[Value]) -> Vec<&str> {
+    records
+        .iter()
+        .filter_map(|record| {
+            record["item"]["role"]
+                .as_str()
+                .map(|_| record["id"].as_str().unwrap())
+        })
+        .collect()
 }
 
 #[tokio::test]
