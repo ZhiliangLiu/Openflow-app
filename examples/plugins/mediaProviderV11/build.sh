@@ -55,3 +55,5 @@ cargo build --locked --release --target wasm32-unknown-unknown --features failur
 "$WASM_TOOLS" component new target/wasm32-unknown-unknown/release/example_media_provider_v11.wasm -o plugin.wasm
 "$WASM_TOOLS" validate plugin.wasm
 package example-media-provider-1.1-unknown-staging.ofplugin
+
+rm -rf dist plugin.wasm
