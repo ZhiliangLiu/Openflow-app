@@ -8,6 +8,8 @@ Open `Projects` from the Global Sidebar to manage every local project registered
 
 ![Openflow Projects Directory](../assets/screenshots/en/projects-directory.png)
 
+Use the single filter bar to narrow the results. The badge beside `Projects` shows the total. When filtering, it shows matches followed by the total. Cards wrap in equal columns and show only available metadata. The `…` menu stays visible on the current project. Hover over another card to reveal its menu.
+
 ### Searching, Filtering, Sorting, and Views
 
 | Control | Options |
@@ -19,7 +21,7 @@ Open `Projects` from the Global Sidebar to manage every local project registered
 
 ### Project Actions
 
-Top-bar and per-project `More actions` menus provide the full project lifecycle:
+Use the page header to open or create projects and `More actions` beside a card title to manage that project.
 
 | Action | Shortcut / Location | Behavior |
 | :--- | :--- | :--- |
@@ -90,12 +92,12 @@ Opening a project loads the **Workspace**, organized into five coordinated regio
 
 ### Titlebar and Center Modes
 
-The Workspace titlebar provides quick project controls:
+The borderless badge in the center of the titlebar shows the save state. Use the segmented control beside the tabs to switch views.
 
-- **`History`**: Opens the `Version history` drawer (`Cmd/Ctrl+Shift+H`).
+- Open `More` for `Version history`, `Trash` or `Creative Studio`.
 - **`Share`**: Triggers project export/sharing options.
 - **`Run` / `Stop`**: Starts or halts active generation runs.
-- **Center Mode Switcher**: Switches the central stage between three modes:
+- **Center modes**
   - `Canvas`: Full-width infinite semantic canvas.
   - `Document`: Full-width rich-text / Markdown document editor.
   - `Split`: Side-by-side canvas and document editors for simultaneous writing and visual assembly.
@@ -128,7 +130,6 @@ Toggle the right panel with `Cmd/Ctrl+J`. It switches between:
 
 The bottom status bar displays live workspace state:
 
-- Save indicator (`Saved`, `Unsaved`, or `Saving…`).
 - Active view metadata (`N nodes · M edges` on a canvas, or `Markdown` / `Text` in a document).
 - Capability alerts (`N capabilities unavailable`) when optional dependencies or providers need attention.
 - `Tasks` button to open the `Background tasks` center.
@@ -139,9 +140,11 @@ Openflow maintains unified Undo (`Cmd/Ctrl+Z`) and Redo (`Cmd/Ctrl+Shift+Z`, or 
 
 ## Version History (`Cmd/Ctrl+Shift+H`)
 
-Every V2 project uses local Git checkpoints so you can safely experiment, compare changes, and roll back at any time. Open the `Version history` drawer from the titlebar `History` button or by pressing `Cmd/Ctrl+Shift+H`.
+Choose `More` → `Version history` or press `Cmd/Ctrl+Shift+H` to review local Git checkpoints.
 
 ![Workspace Version History Drawer](../assets/screenshots/en/workspace-version-history.png)
+
+The `HEAD` badge marks the current checkpoint. Select a two-line entry to see counts for additions, modifications and deletions. Read any warnings above `Affected files` before restoring.
 
 ### Manual and Automatic Checkpoints
 
@@ -163,13 +166,15 @@ Select any checkpoint to open `Preview changes`, which summarizes `Added`, `Modi
 You can restore at two granularities:
 
 - **Single-file restore**: Click `Restore` next to an individual file in the diff list (`Only this file changes. You can undo the restore.`).
-- **Full project restore**: Click `Restore project` to roll back the entire project to that checkpoint, or `Create restore checkpoint` to record the restoration cleanly in history.
+- **Full project restore**. Review the changes and diff, then choose `Restore project` below them. Use `Create restore checkpoint` to record the restoration.
 
 ## Trash (`Cmd/Ctrl+Shift+R`)
 
-Replaced, superseded, or removed media files are not deleted immediately—Openflow moves them to `Trash` for **7 days** so you can recover earlier takes or reference images. Open the `Trash` drawer with `Cmd/Ctrl+Shift+R`.
+Replaced, superseded, or removed media files are not deleted immediately—Openflow moves them to `Trash` for **7 days** so you can recover earlier takes or reference images. Open the `Trash` drawer from `More` → `Trash` or with `Cmd/Ctrl+Shift+R`.
 
 ![Workspace Trash Drawer](../assets/screenshots/en/workspace-trash.png)
+
+Check the item count and total size above `Empty trash`. The icon beside each file identifies its media type.
 
 Each trashed item displays its reason (`Replaced`, `Variant removed`, `Source deleted`, `Superseded result`, `Candidate not adopted`, or `Moved to trash`), file size, and remaining retention (`N days left`, `Less than a day left`, or `Expired`).
 

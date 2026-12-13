@@ -4,15 +4,15 @@ use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::{Icon, Sizable as _, Size};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    AnyElement, App, ElementId, InteractiveElement as _, IntoElement, ObjectFit,
+    AnyElement, App, ElementId, FontWeight, InteractiveElement as _, IntoElement, ObjectFit,
     ParentElement as _, RenderOnce, SharedString, Styled, StyledImage as _, TestSupportExt as _,
     Window, div, img, relative,
 };
-use theme::{AppTheme, Elevation, TypographyRole};
+use theme::{AppTheme, Elevation, StyleTokens, TypographyRole};
 
 use super::drop_zone::DropZone;
 use super::generative_art::GenerativeArt;
-use super::typography;
+use super::{scaled, typography};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum EmptyStateVariant {
@@ -25,6 +25,49 @@ pub enum EmptyStateVariant {
 impl EmptyStateVariant {
     fn shows_art(self) -> bool {
         matches!(self, Self::Page)
+    }
+
+    fn title_role(self) -> TypographyRole {
+        match self {
+            Self::Page => TypographyRole::SectionTitle,
+            Self::Inline => TypographyRole::Body,
+            Self::Compact => TypographyRole::Caption,
+        }
+    }
+
+    fn title_weight(self) -> Option<FontWeight> {
+        (self == Self::Inline).then_some(FontWeight::MEDIUM)
+    }
+
+    fn title_uses_primary(self) -> bool {
+        self == Self::Inline
+    }
+
+    fn description_role(self) -> TypographyRole {
+        match self {
+            Self::Inline => TypographyRole::Caption,
+            Self::Page | Self::Compact => TypographyRole::Body,
+        }
+    }
+
+    fn icon_text_gap(self, style: &StyleTokens) -> gpui_kit::Pixels {
+        match self {
+            Self::Inline => style.space.control_padding_x,
+            Self::Page | Self::Compact => style.space.control_gap,
+        }
+    }
+
+    fn icon_span(self, style: &StyleTokens) -> gpui_kit::Pixels {
+        style
+            .typography(TypographyRole::Body, style.default_size)
+            .line_height
+    }
+
+    fn action_gap(self, style: &StyleTokens) -> gpui_kit::Pixels {
+        match self {
+            Self::Inline => style.space.control_gap,
+            Self::Page | Self::Compact => gpui_kit::Pixels::ZERO,
+        }
     }
 }
 
@@ -161,32 +204,38 @@ impl RenderOnce for EmptyState {
                     .into_any_element(),
             }),
             EmptyStateVariant::Inline => Some(
-                self.icon
-                    .with_size(metrics.icon)
-                    .text_color(theme.colors.text.secondary)
+                div()
+                    .flex()
+                    .flex_shrink_0()
+                    .items_center()
+                    .justify_center()
+                    .size(scaled(self.variant.icon_span(&theme.style), cx))
+                    .child(
+                        self.icon
+                            .with_size(metrics.icon)
+                            .text_color(theme.colors.text.secondary),
+                    )
                     .into_any_element(),
             ),
             EmptyStateVariant::Compact => None,
         };
-        let title = typography(
-            div().min_w_0(),
-            match self.variant {
-                EmptyStateVariant::Page => TypographyRole::SectionTitle,
-                EmptyStateVariant::Inline => TypographyRole::Body,
-                EmptyStateVariant::Compact => TypographyRole::Caption,
-            },
-            size,
-            cx,
-        )
-        .when(!self.variant.shows_art(), |title| {
-            title.text_color(theme.colors.text.secondary)
-        })
-        .when(self.variant == EmptyStateVariant::Compact, |title| {
-            title.truncate()
-        })
-        .child(self.title);
+        let title = typography(div().min_w_0(), self.variant.title_role(), size, cx)
+            .when_some(self.variant.title_weight(), |title, weight| {
+                title.font_weight(weight)
+            })
+            .when(self.variant.title_uses_primary(), |title| {
+                title.text_color(theme.colors.text.primary)
+            })
+            .when(
+                !self.variant.shows_art() && !self.variant.title_uses_primary(),
+                |title| title.text_color(theme.colors.text.secondary),
+            )
+            .when(self.variant == EmptyStateVariant::Compact, |title| {
+                title.truncate()
+            })
+            .child(self.title);
         let description = self.description.map(|description| {
-            typography(div(), TypographyRole::Body, size, cx)
+            typography(div(), self.variant.description_role(), size, cx)
                 .text_color(theme.colors.text.secondary)
                 .child(description)
         });
@@ -221,13 +270,20 @@ impl RenderOnce for EmptyState {
                 .w_full()
                 .min_w_0()
                 .items_start()
-                .gap(theme.style.space.control_gap)
+                .gap(self.variant.icon_text_gap(&theme.style))
                 .children(illustration)
                 .child(
                     content
                         .child(title)
                         .children(description)
-                        .children(self.action)
+                        .when_some(self.action, |content, action| {
+                            content.child(
+                                div()
+                                    .w_full()
+                                    .pt(self.variant.action_gap(&theme.style))
+                                    .child(action),
+                            )
+                        })
                         .children(self.drop_target),
                 ),
             EmptyStateVariant::Compact => h_flex()
@@ -245,6 +301,9 @@ impl RenderOnce for EmptyState {
 
 #[cfg(test)]
 mod tests {
+    use gpui_kit::FontWeight;
+    use theme::{StyleTokens, TypographyRole};
+
     use super::EmptyStateVariant;
 
     #[test]
@@ -252,5 +311,70 @@ mod tests {
         assert!(EmptyStateVariant::Page.shows_art());
         assert!(!EmptyStateVariant::Inline.shows_art());
         assert!(!EmptyStateVariant::Compact.shows_art());
+    }
+
+    #[test]
+    fn inline_empty_states_use_body_metrics_with_tight_gaps() {
+        let style = StyleTokens::default();
+        let body = style.typography(TypographyRole::Body, style.default_size);
+        assert_eq!(
+            EmptyStateVariant::Inline.icon_span(&style),
+            body.line_height
+        );
+        assert_eq!(
+            EmptyStateVariant::Inline.icon_text_gap(&style),
+            style.space.control_padding_x
+        );
+        assert_eq!(
+            EmptyStateVariant::Inline.action_gap(&style),
+            style.space.control_gap
+        );
+    }
+
+    #[test]
+    fn inline_empty_state_titles_are_emphasized_and_descriptions_are_captions() {
+        assert_eq!(EmptyStateVariant::Inline.title_role(), TypographyRole::Body);
+        assert_eq!(
+            EmptyStateVariant::Inline.title_weight(),
+            Some(FontWeight::MEDIUM)
+        );
+        assert!(EmptyStateVariant::Inline.title_uses_primary());
+        assert_eq!(
+            EmptyStateVariant::Inline.description_role(),
+            TypographyRole::Caption
+        );
+    }
+
+    #[test]
+    fn page_and_compact_empty_states_keep_their_typography_and_gaps() {
+        assert_eq!(
+            EmptyStateVariant::Page.title_role(),
+            TypographyRole::SectionTitle
+        );
+        assert_eq!(
+            EmptyStateVariant::Compact.title_role(),
+            TypographyRole::Caption
+        );
+        assert_eq!(EmptyStateVariant::Page.title_weight(), None);
+        assert_eq!(EmptyStateVariant::Compact.title_weight(), None);
+        assert!(!EmptyStateVariant::Page.title_uses_primary());
+        assert!(!EmptyStateVariant::Compact.title_uses_primary());
+        assert_eq!(
+            EmptyStateVariant::Page.description_role(),
+            TypographyRole::Body
+        );
+        assert_eq!(
+            EmptyStateVariant::Compact.description_role(),
+            TypographyRole::Body
+        );
+        let style = StyleTokens::default();
+        assert_eq!(
+            EmptyStateVariant::Page.icon_text_gap(&style),
+            style.space.control_gap
+        );
+        assert_eq!(
+            EmptyStateVariant::Compact.icon_text_gap(&style),
+            style.space.control_gap
+        );
     }
 }

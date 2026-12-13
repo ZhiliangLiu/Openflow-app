@@ -1,7 +1,7 @@
 _version: 2
 command.placeholder:
-  en: 'Search projects and commands. Type > for commands only…'
-  zh-CN: '搜索项目和命令。输入 > 只搜命令…'
+  en: 'Search projects and commands…'
+  zh-CN: '搜索项目和命令…'
 command.group.recent:
   en: 'Recent'
   zh-CN: '最近使用'
@@ -29,9 +29,15 @@ command.truncated_100:
 command.files.truncated:
   en: 'Searching the first %{count} files'
   zh-CN: '仅搜索前 %{count} 个文件'
-command.footer.hints:
-  en: '↑↓ Select · ↵ Open · Esc Close'
-  zh-CN: '↑↓ 选择 · ↵ 打开 · Esc 关闭'
+command.footer.select:
+  en: 'Select'
+  zh-CN: '选择'
+command.footer.open:
+  en: 'Open'
+  zh-CN: '打开'
+command.footer.close:
+  en: 'Close'
+  zh-CN: '关闭'
 command.files.no_project:
   en: 'Open a project to search its files'
   zh-CN: '打开项目后即可搜索文件'

@@ -13,7 +13,7 @@ This document specifies interaction patterns that recur across screens: search, 
 | Clear | A clear button appears at the end when there is content; `Esc` clears first, a second `Esc` blurs |
 | Filters | Mutually exclusive type filters use SegmentedControl (≤ 5 items) or Select; stackable conditions are listed on the second row of the filter bar as Tags, each removable, with "清除全部" (Clear all) at the end |
 | Sort | Select showing the current sort name; direction is included in the option ("最近修改" (Recently modified), "名称 A–Z" (Name A–Z), "大小" (Size)), with no separate direction button; asset sort options in `crates/app/src/contracts.rs:2035-2039` |
-| Count | The header count shows "12 / 24"; when there are no results see [Interaction Guidelines · Empty States](UX_GUIDELINES.md#empty-loading-error-and-success) |
+| Count | Use one result count. The Projects header badge shows the total, or visible / total while filtering, including `0 / 24`. Omit it when no projects are registered. See `home/projects.rs` · `project_count`. |
 | Memory | Filters, sorting, view, and density persist per page; the search term does not persist |
 | URL-like state | Returning to a page restores filters, sorting, and scroll position ([Page Layout · Scrolling](LAYOUT.md#scrolling-and-sticky-elements)) |
 
@@ -26,7 +26,7 @@ This document specifies interaction patterns that recur across screens: search, 
 | Local collections (projects, assets, files, logs) | Always load on scroll, never paginate; when the data source is batched, fetch the next batch one screen from the bottom (assets page `load_more`, `home/assets.rs:373`), showing a one-line Spinner at the end of the list while loading |
 | Remote paginated APIs | Also implement as load-on-scroll; Kit `Pagination` is only for remote results where users need to jump to page N (no such screens currently) |
 
-- The projects page currently paginates at 12 per page (`home/projects.rs:27`); change it to virtualized scrolling.
+- Projects virtualizes both grid and list rows (`home/projects.rs` · `render_grid_entries` and `render_list_entries`).
 - Selection, focus, and expansion state are saved by domain ID, not row number, and survive data refreshes.
 - When new data is inserted at the top of the list and the user has scrolled down, do not move the visible content; show an "N 个新项目" (N new projects) button at the top.
 
@@ -74,7 +74,7 @@ External file drag-in, drag-out, and media-related targets are in [Media Present
 
 ### Shortcut Display
 
-- Use Kit `Kbd` (`gpui-component-0.12.0/src/kbd.rs:75`, `:107` reads bindings from registered actions); do not hand-write key text.
+- Use Kit `Kbd` with registered action bindings for shortcuts. The palette footer uses fixed key labels for navigation, activation and dismissal.
 - Menu items show it right-aligned at the end; in Tooltips write "name ⌘K" with one space between name and keys.
 - macOS uses symbols (⌘ ⇧ ⌥ ⌃), other platforms use "Ctrl+Shift+K"; do not mix them on the same screen.
 - Shortcut conflict rules are in [Page Layout · Multi-Panel Focus](LAYOUT.md#multi-panel-focus): while a text input has focus, text editing shortcuts take precedence.
@@ -84,9 +84,9 @@ External file drag-in, drag-out, and media-related targets are in [Media Present
 | Item | Rule |
 | --- | --- |
 | Coverage | Every menu command, every command with a shortcut, and every settings section has a palette entry |
-| Naming | Verb + object: "切换侧栏" (Toggle sidebar), "新建项目" (New project), "打开外观设置" (Open appearance settings); never "点击" (Click) or "按钮" (Button) |
-| Grouping | Recently used (max 5) → current context (canvas, document) → navigation → projects → settings → help |
-| Right side | Shortcut (Kbd); navigation entries show the target path as `Caption` |
+| Grouping | Separate result groups with spacing and a single heading per group. |
+| Right side | Show the bound shortcut in a keycap or the relative path for file results. |
+| Naming | Use a verb and object, such as Toggle sidebar or Open settings. |
 | Unavailable | Commands that do not apply to the current context do not appear; applicable but temporarily unavailable commands show as disabled with the reason in the subtitle |
 | Search | Matches name, aliases (e.g. "主题" (Theme) matches "外观" (Appearance)), and English names, regardless of Chinese or English input |
 
@@ -120,8 +120,8 @@ Rules:
 
 | Item | Rule |
 | --- | --- |
-| Task entry | The workspace status bar's left "2 个任务运行中" (2 tasks running) (existing count, `workspace/workspace.rs:1328`); clicking opens the task Popover; non-workspace pages show the same entry at the bottom of the global sidebar; no notification center ([Decided #18](DESIGN_LANGUAGE.md#decided)) |
-| Task Popover | Width 360; each row: type icon, name, source (project / node), progress or stage, elapsed, cancel; completed tasks stay for 10 minutes with "打开结果" (Open result) |
+| Task entry | Open Background tasks from Tasks in the workspace status bar or the sidebar task entry. |
+| Task Popover | The fixed header shows the active count, Clear completed and close. Esc dismisses the panel. Group Active above Recent. Hide elapsed time for queued tasks and show `<1 s` / `<1 秒` below one second (`design/task_center.rs`, `locales/format.yml`). |
 | Progress | Use determinate progress when a ratio can be computed; otherwise show only the stage name and elapsed time, never a fake percentage; show remaining time only when reliable |
 | Queue | Shows "排队中 · 第 N 位" (Queued · position N); queue order can be reordered by dragging in the Popover (within the same provider) |
 | Cancel | Immediately change the state to "正在取消…" (Cancelling…) and disable the cancel button; becomes "已取消" (Cancelled) once the provider confirms; cancelling does not ask for confirmation |
@@ -161,7 +161,7 @@ Rules:
 
 | Stage | Rule |
 | --- | --- |
-| Welcome (`welcome`) | Wizard archetype ([Page Layout · H](LAYOUT.md#h-wizard-and-onboarding)), E3 first step: a left-aligned Hero title and one sentence of value with an uncropped 4:3 studio arch beside the content (behind it under Compact); the toolbar carries the language dropdown and Skip; subsequent steps: connect a model provider (skippable) → create the first project or open an existing folder |
+| Welcome (`welcome`) | Wizard archetype ([Page Layout · H](LAYOUT.md#h-wizard-and-onboarding)), E3 first step: a left-aligned Hero title and one sentence of value with a rounded 4:3 art card beside the content and no sidebar; the toolbar carries the language dropdown and Skip; subsequent steps: connect a model provider (skippable) → create the first project or open an existing folder |
 | Skip | Every step can be skipped; after skipping model setup, the first generation attempt is guided to provider settings with an InlineAlert |
 | Getting-started checklist | The activity column starts with the three-item "开始使用" (Get started) checklist in a content-sized panel: "连接模型" (Connect model), "创建项目" (Create project), "完成第一次生成" (Complete the first generation), with completed items checked; it disappears when all are done or the user closes it |
 | Empty project | E3 empty state in the center of the canvas: curated empty-canvas studio art over a GenerativeArt fallback, a "从一句话开始" (Start with a sentence) input, and three starter template cards; disappears after the first node is added |
@@ -201,8 +201,8 @@ Rules: a failed save never loses data; error text never blames the user; technic
 | Element | Used for | Rule |
 | --- | --- | --- |
 | Status dot | Persistent state of an object (running, failed, connected) | 6 px (lists, tables) / 8 px (node header, `node_card.rs:26`); color from `status.*`; must have text or a Tooltip beside it |
-| Count badge | Quantity needing attention (3 to review, 2 failed) | Height 16, min width 16, horizontal padding 4, `Metadata` 10/14; neutral background `state.pressed`; use an `accent.default` background only when "the user must act"; over 99 shows "99+" |
-| Inline count | Collection size (24 projects) | No background, `Metadata` `text.muted`, right after the label |
+| Count badge | Browse totals or quantities needing attention | Height 16, min width 16, horizontal padding 4, `Metadata` 10/14; neutral background `state.pressed`; use an `accent.default` background only when "the user must act"; over 99 shows "99+" |
+| Inline count | Secondary totals such as the denominator after a filtered Projects badge | Muted text beside the badge |
 | StatusBadge | Status in tables and details | See [Component Interfaces · StatusBadge](COMPONENTS.md#statusbadge-and-statusdot) |
 
 A status dot and a count badge never appear on the same object at once; the concept of "unread" does not exist in Openflow, so no unread red dots are designed.

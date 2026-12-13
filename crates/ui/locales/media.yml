@@ -158,6 +158,15 @@ media.generation.details:
 media.attachment.remove:
   en: 'Remove %{name}'
   zh-CN: '移除%{name}'
+media.info.title:
+  en: 'Details'
+  zh-CN: '详细信息'
+media.info.filename:
+  en: 'File name'
+  zh-CN: '文件名'
+media.info.path:
+  en: 'Path'
+  zh-CN: '路径'
 media.info.dimensions:
   en: 'Dimensions'
   zh-CN: '尺寸'
@@ -245,6 +254,12 @@ media.viewer.info:
 media.viewer.compare:
   en: 'Compare images'
   zh-CN: '对比图片'
+media.viewer.compare_title:
+  en: 'Compare: %{before} ↔ %{after}'
+  zh-CN: '对比：%{before} ↔ %{after}'
+media.viewer.compare_badge:
+  en: '%{role} · %{name}'
+  zh-CN: '%{role} · %{name}'
 media.viewer.compare_unavailable:
   en: 'Two images are required to compare'
   zh-CN: '需要两张图片才能对比'

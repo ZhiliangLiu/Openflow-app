@@ -1749,43 +1749,6 @@ fn open_reference_completion(
     pump_frames(window_handle, POST_SETTLE_FRAMES, Some(POINTER_AWAY), cx)
 }
 
-fn open_reference_picker(
-    window_handle: AnyWindowHandle,
-    shell: &Entity<AppShell>,
-    cx: &mut HeadlessAppContext,
-) -> Result<(), String> {
-    cx.update_window(window_handle, |_, window, cx| {
-        let workspace = shell
-            .read(cx)
-            .workspace()
-            .cloned()
-            .ok_or_else(|| "workspace unavailable for the reference picker".to_owned())?;
-        workspace.update(cx, |workspace, cx| {
-            workspace.snapshot_open_reference_picker("@{linxiao}", window, cx);
-        });
-        Ok::<(), String>(())
-    })
-    .map_err(|error| format!("window unavailable while opening the reference picker: {error}"))??;
-    settle(cx, ROUTE_SETTLE_DELAY);
-    pump_frames(window_handle, POST_SETTLE_FRAMES, Some(POINTER_AWAY), cx)
-}
-
-fn clear_reference_completion(window_handle: AnyWindowHandle, cx: &mut HeadlessAppContext) {
-    if let Err(error) = dispatch_key(
-        window_handle,
-        "z",
-        Some("z"),
-        snapshot_control_modifiers(),
-        cx,
-    ) {
-        eprintln!("failed to undo the snapshot reference: {error}");
-    }
-    settle(cx, FRAME_STEP_DELAY);
-    if let Err(error) = pump_frames(window_handle, POST_SETTLE_FRAMES, Some(POINTER_AWAY), cx) {
-        eprintln!("failed to settle after undoing the snapshot reference: {error}");
-    }
-}
-
 fn ensure_reference_project(projects: &SnapshotProjects<'_>) -> Result<(), String> {
     if projects.reference_directory.join("openflow.toml").exists() {
         return Ok(());
@@ -2147,8 +2110,6 @@ fn capture_route_inner(
         settle(cx, ROUTE_SETTLE_DELAY);
         pump_frames(window_handle, PRE_SETTLE_FRAMES, Some(POINTER_AWAY), cx)?;
         if spec.slug == "document-reference-picker" {
-            open_reference_picker(window_handle, shell, cx)?;
-        } else {
             open_reference_completion(window_handle, cx)?;
         }
     }
@@ -2161,9 +2122,6 @@ fn capture_route_inner(
             cx,
         )?;
         pump_frames(window_handle, PRE_SETTLE_FRAMES, Some(POINTER_AWAY), cx)?;
-    }
-    if reference && spec.slug != "document-reference-picker" {
-        clear_reference_completion(window_handle, cx);
     }
     if spec.fixture == FixtureState::DeveloperUnlocked {
         cx.update(|cx| {

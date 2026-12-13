@@ -255,3 +255,12 @@ canvas.semantic.plugin_status.cancel:
 canvas.semantic.plugin_status.cancelling:
   en: 'Cancelling…'
   zh-CN: '正在取消…'
+canvas.semantic.zoom_in:
+  en: 'Zoom in'
+  zh-CN: '放大'
+canvas.semantic.zoom_out:
+  en: 'Zoom out'
+  zh-CN: '缩小'
+canvas.semantic.reset_zoom:
+  en: 'Reset zoom'
+  zh-CN: '重置缩放'

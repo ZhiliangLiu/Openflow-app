@@ -58,8 +58,6 @@ In the tables below, `Cmd/Ctrl` means `Cmd` on macOS and `Ctrl` on Windows and L
 | `Cmd/Ctrl+Shift+Z` / `Ctrl+Y` | **Redo** |
 | `Cmd/Ctrl+K` | Open inline AI edit prompt for selected unlocked canvas nodes |
 
-Canvas shortcuts can also be customized in **Settings > General > Canvas shortcuts**.
-
 ### Inspector Recipe
 
 | Shortcut | Action |
@@ -127,7 +125,7 @@ Canvas shortcuts can also be customized in **Settings > General > Canvas shortcu
 
 ### Command Palette (`Cmd/Ctrl+K`)
 
-Press `Cmd+K` (macOS) or `Ctrl+K` (Windows/Linux) to open the **Command Palette** (`Search projects and commands. Type > for commands only…`). Navigate results with `↑` / `↓`, press `Enter` (`↵`) to run or open the highlighted item, and press `Esc` to close.
+Press `Cmd/Ctrl+K` to open the palette and type in `Search projects and commands…`. Results are grouped with shortcut keys on the right. The footer groups the keys for moving (`↑↓`), opening or running (`↵`) and closing (`Esc`).
 
 ![Command Palette overlay with grouped actions and shortcut badges](../assets/screenshots/en/command-palette.png)
 

@@ -9,6 +9,7 @@ use app::{
     NewSemanticProject, NodeId, Point, Protocol, ProviderConfig, ReferenceView, SemanticCanvasEdit,
     SymbolId, TextProviderChange, ViewPatch, WorkspacePath,
 };
+use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AppContext as _, Entity, TestAppContext, px, size};
 use theme::{ThemePreference, ThemeRegistry};
 
@@ -330,6 +331,26 @@ fn the_inspector_builds_schema_fields_with_defaults(cx: &mut TestAppContext) {
             .find(|parameter| parameter.key() == "doc-glossary")
             .expect("doc-glossary");
         assert_eq!(glossary.default_value(), Some("false"));
+    });
+    window.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        assert!(
+            window
+                .try_find("semantic-generation-param-doc-glossary-switch")
+                .is_some(),
+            "a boolean parameter renders a switch"
+        );
+        assert!(
+            window
+                .try_find("semantic-generation-param-vision-fixed")
+                .is_some(),
+            "a single allowed value renders as fixed"
+        );
+        assert!(
+            window
+                .try_find("semantic-generation-param-vision-input")
+                .is_none()
+        );
     });
     runtime.block_on(harness.shutdown()).expect("test shutdown");
 }

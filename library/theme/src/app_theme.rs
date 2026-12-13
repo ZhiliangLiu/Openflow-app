@@ -294,11 +294,19 @@ impl AppTheme {
         self.colors.surface.scrim.opacity(0.6)
     }
 
-    pub fn danger_surface(&self) -> Hsla {
-        self.colors.status.danger.alpha(match self.mode {
+    pub fn transparent(&self) -> Hsla {
+        self.colors.surface.panel.alpha(0.)
+    }
+
+    pub fn surface_tint(&self, color: Hsla) -> Hsla {
+        color.alpha(match self.mode {
             ResolvedMode::Light => 0.10,
             ResolvedMode::Dark => 0.16,
         })
+    }
+
+    pub fn danger_surface(&self) -> Hsla {
+        self.surface_tint(self.colors.status.danger)
     }
 
     pub fn category(&self, category: Category) -> Hsla {
@@ -941,6 +949,22 @@ mod tests {
             ),
         ] {
             assert_eq!(theme.state_layer(base, interaction), expected);
+        }
+    }
+
+    #[test]
+    fn surface_tint_keeps_the_tone_and_applies_the_mode_alpha() {
+        let palette = palette_by_id("graphite");
+        let tone = hsla(0.02, 0.64, 0.47, 1.);
+        for (mode, alpha) in [(ResolvedMode::Light, 0.10), (ResolvedMode::Dark, 0.16)] {
+            let theme = AppTheme::resolve(StyleTheme::Precision, &palette, mode, None);
+            let tint = theme.surface_tint(tone);
+            assert_eq!((tint.h, tint.s, tint.l), (tone.h, tone.s, tone.l));
+            assert_eq!(tint.a, alpha);
+            assert_eq!(
+                theme.danger_surface(),
+                theme.surface_tint(theme.colors.status.danger)
+            );
         }
     }
 

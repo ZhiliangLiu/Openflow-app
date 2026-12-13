@@ -802,6 +802,7 @@ pub enum AppEvent {
     TaskChanged {
         task: TaskSnapshot,
     },
+    TasksCleared,
     QuestionChanged {
         id: QuestionId,
     },
