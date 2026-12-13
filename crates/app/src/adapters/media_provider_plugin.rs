@@ -1352,7 +1352,7 @@ fn parse_auth_document(
             Some(origin)
         }
         (None, Some(field)) => {
-            if !valid_auth_setting_key(field) {
+            if field != "baseUrl" {
                 return Err(provider_error("providers.invalid_config"));
             }
             match settings.get(field) {
@@ -1402,15 +1402,6 @@ fn parse_auth_document(
         header,
         scheme,
     })
-}
-
-fn valid_auth_setting_key(value: &str) -> bool {
-    let bytes = value.as_bytes();
-    !bytes.is_empty()
-        && bytes.len() <= 64
-        && bytes
-            .iter()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(*byte, b'.' | b'-' | b'_'))
 }
 
 fn auth_scheme_token(value: &str) -> Result<String, AppError> {
@@ -3635,6 +3626,27 @@ mod tests {
     }
 
     #[test]
+    fn loopback_origin_from_a_non_base_url_setting_is_rejected() {
+        let mut descriptor = loopback_descriptor();
+        descriptor["auth"]["originFromSetting"] = json!("serverUrl");
+        let mut settings = Map::new();
+        settings.insert("serverUrl".to_owned(), json!("http://127.0.0.1:8295"));
+        let error = parse_provider_catalog(
+            "colab",
+            &Version::new(1, 2, 0),
+            &catalog(descriptor, loopback_schemas()),
+            &BTreeSet::new(),
+            LoopbackGrant {
+                permitted: true,
+                confirmed_origin: Some("http://127.0.0.1:8295"),
+            },
+            &settings,
+        )
+        .expect_err("originFromSetting must name baseUrl");
+        assert_eq!(error.code().as_str(), "providers.invalid_config");
+    }
+
+    #[test]
     fn loopback_origin_needs_the_matching_grant_and_permission() {
         let mut settings = Map::new();
         settings.insert("baseUrl".to_owned(), json!("http://127.0.0.1:8295"));
@@ -3712,7 +3724,7 @@ mod tests {
     fn wit_1_1_catalogs_reject_the_new_fields() {
         let mut descriptor = loopback_descriptor();
         descriptor["auth"] = json!({
-            "header": "X-Key",
+            "header": "Authorization",
             "origin": "https://example.com/",
             "pathPrefixes": ["/v1/"]
         });
