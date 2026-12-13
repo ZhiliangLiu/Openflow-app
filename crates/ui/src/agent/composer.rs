@@ -1234,11 +1234,9 @@ impl Composer {
             .enumerate()
             .map(|(index, model)| (index, model.label.clone()))
             .collect::<Vec<_>>();
-        action_button("agent-composer-model", true, cx)
+        let button = action_button("agent-composer-model", true, cx)
             .outline()
             .with_size(Size::Small)
-            .flex_auto()
-            .min_w_0()
             .justify_start()
             .dropdown_caret(true)
             .tooltip(label.clone())
@@ -1283,7 +1281,12 @@ impl Composer {
                             .on_click(on_select),
                     )
                 })
-            })
+            });
+        div()
+            .id("agent-composer-model-slot")
+            .min_w_0()
+            .test_support()
+            .child(button)
             .into_any_element()
     }
 
@@ -1301,35 +1304,39 @@ impl Composer {
             .iter()
             .map(|level| (*level, reasoning_label(*level)))
             .collect::<Vec<_>>();
-        Some(
-            action_button("agent-composer-reasoning", true, cx)
-                .outline()
-                .with_size(Size::Small)
-                .flex_shrink_0()
-                .dropdown_caret(true)
-                .label(label)
-                .dropdown_menu(move |menu, _, cx| {
-                    entries.iter().fold(menu, |menu, (level, entry_label)| {
-                        let on_select = {
-                            let composer = composer.clone();
-                            let level = *level;
-                            move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
-                                if let Err(error) = composer.update(cx, |composer, cx| {
-                                    composer.select_reasoning_level(level, cx)
-                                }) {
-                                    logging::warn!(
-                                        reason = %error,
-                                        "composer closed before the reasoning level was applied"
-                                    );
-                                }
+        let button = action_button("agent-composer-reasoning", true, cx)
+            .outline()
+            .with_size(Size::Small)
+            .dropdown_caret(true)
+            .label(label)
+            .dropdown_menu(move |menu, _, cx| {
+                entries.iter().fold(menu, |menu, (level, entry_label)| {
+                    let on_select = {
+                        let composer = composer.clone();
+                        let level = *level;
+                        move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                            if let Err(error) = composer.update(cx, |composer, cx| {
+                                composer.select_reasoning_level(level, cx)
+                            }) {
+                                logging::warn!(
+                                    reason = %error,
+                                    "composer closed before the reasoning level was applied"
+                                );
                             }
-                        };
-                        menu.item(
-                            check_menu_item(entry_label.clone(), current == *level, None, cx)
-                                .on_click(on_select),
-                        )
-                    })
+                        }
+                    };
+                    menu.item(
+                        check_menu_item(entry_label.clone(), current == *level, None, cx)
+                            .on_click(on_select),
+                    )
                 })
+            });
+        Some(
+            div()
+                .id("agent-composer-reasoning-slot")
+                .flex_shrink_0()
+                .test_support()
+                .child(button)
                 .into_any_element(),
         )
     }
@@ -1374,6 +1381,7 @@ impl Composer {
                 .tooltip(move |window, cx| {
                     Tooltip::new(accessibility_label.clone()).build(window, cx)
                 })
+                .test_support()
                 .into_any_element(),
         )
     }
@@ -1570,6 +1578,7 @@ impl Render for Composer {
                         h_flex()
                             .flex_1()
                             .min_w_0()
+                            .overflow_x_hidden()
                             .gap_1()
                             .items_center()
                             .when(!self.models.is_empty(), |row| {
@@ -1580,7 +1589,13 @@ impl Render for Composer {
                             }),
                     )
                     .when_some(self.render_context_usage(cx), |row, usage| row.child(usage))
-                    .child(self.render_action(cx)),
+                    .child(
+                        div()
+                            .id("agent-composer-action-slot")
+                            .flex_shrink_0()
+                            .test_support()
+                            .child(self.render_action(cx)),
+                    ),
             )
     }
 }
@@ -1620,9 +1635,9 @@ mod tests {
     use crate::design::{MENTION_WINDOW, MentionCandidate, MentionCandidateKind, MentionState};
 
     use super::{
-        AtTrigger, AtTriggerKind, Composer, ComposerEvent, EnterAction, MentionContext,
-        PendingMention, RemoteMentionRequest, SendButtonStyle, context_warning, enter_action,
-        has_real_input, outgoing_text, parse_at_trigger, push_pending_mention,
+        AtTrigger, AtTriggerKind, Composer, ComposerEvent, ComposerModel, EnterAction,
+        MentionContext, PendingMention, RemoteMentionRequest, SendButtonStyle, context_warning,
+        enter_action, has_real_input, outgoing_text, parse_at_trigger, push_pending_mention,
         refinement_acceptance, refinement_marker, send_button_style, unified_candidates,
     };
 
@@ -1778,9 +1793,7 @@ mod tests {
         }
     }
 
-    fn test_composer(
-        cx: &mut TestAppContext,
-    ) -> (Entity<Composer>, &mut gpui_kit::VisualTestContext) {
+    fn install_test_theme(cx: &mut TestAppContext) {
         cx.update(|cx| {
             gpui_kit::init(cx);
             theme::install(
@@ -1788,6 +1801,12 @@ mod tests {
                 cx,
             );
         });
+    }
+
+    fn test_composer(
+        cx: &mut TestAppContext,
+    ) -> (Entity<Composer>, &mut gpui_kit::VisualTestContext) {
+        install_test_theme(cx);
         let (host, window) = cx.add_window_view(|window, cx| {
             let composer = cx.new(|cx| Composer::new(window, cx));
             let subscription = cx.subscribe(&composer, |_: &mut Host, _, _: &ComposerEvent, _| {});
@@ -2143,13 +2162,14 @@ mod tests {
 
     struct AssistantWidthHost {
         composer: Entity<Composer>,
+        width: Pixels,
     }
 
     impl Render for AssistantWidthHost {
         fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
             gpui_kit::base::v_flex()
                 .size_full()
-                .w(px(360.))
+                .w(self.width)
                 .child(div().flex_1())
                 .child(self.composer.clone())
         }
@@ -2158,16 +2178,17 @@ mod tests {
     fn assistant_width_composer(
         cx: &mut TestAppContext,
     ) -> (Entity<Composer>, &mut VisualTestContext) {
-        cx.update(|cx| {
-            gpui_kit::init(cx);
-            theme::install(
-                ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None),
-                cx,
-            );
-        });
+        install_test_theme(cx);
+        composer_at_width(cx, px(360.))
+    }
+
+    fn composer_at_width(
+        cx: &mut TestAppContext,
+        width: Pixels,
+    ) -> (Entity<Composer>, &mut VisualTestContext) {
         let (host, window) = cx.add_window_view(|window, cx| {
             let composer = cx.new(|cx| Composer::new(window, cx));
-            AssistantWidthHost { composer }
+            AssistantWidthHost { composer, width }
         });
         let composer = host.read_with(window, |host, _| host.composer.clone());
         (composer, window)
@@ -2192,6 +2213,10 @@ mod tests {
 
     fn height_of(window: &mut VisualTestContext, id: &'static str) -> Pixels {
         window.update(|window, _| window.find(id).bounds().size.height)
+    }
+
+    fn bounds_of(window: &mut VisualTestContext, id: &'static str) -> Bounds<Pixels> {
+        window.update(|window, _| window.find(id).bounds())
     }
 
     fn measured_input_height(
@@ -2375,6 +2400,68 @@ mod tests {
         assert!(
             (shrunk_frame - one_line_frame).abs() <= px(1.),
             "the composer returns to its one-line height: {shrunk_frame:?} vs {one_line_frame:?}"
+        );
+    }
+
+    fn configure_toolbar_models(composer: &Entity<Composer>, window: &mut VisualTestContext) {
+        composer.update_in(window, |composer, _window, cx| {
+            let selection = app::ModelSelection::new(
+                "local-test",
+                app::Protocol::OpenAiCompletions,
+                "qwen3.8-flash-next",
+                128_000,
+                4_096,
+            )
+            .with_connection_revision("test-revision");
+            composer.set_models(
+                vec![ComposerModel::new(
+                    "Colab Client · qwen3.8-flash-next",
+                    selection,
+                    vec![app::ThinkingLevel::Off, app::ThinkingLevel::High],
+                )],
+                cx,
+            );
+            composer.select_model(0, cx);
+            composer.set_context_usage(
+                Some(app::ContextUsage {
+                    tokens: 0,
+                    context_window: 1_000_000,
+                    percent: 0.,
+                }),
+                cx,
+            );
+        });
+    }
+
+    #[gpui_kit::test]
+    fn composer_toolbar_truncates_the_model_name_before_the_reasoning_button(
+        cx: &mut TestAppContext,
+    ) {
+        install_test_theme(cx);
+        let (narrow_composer, narrow) = composer_at_width(cx, px(360.));
+        configure_toolbar_models(&narrow_composer, narrow);
+        settle(narrow);
+        let narrow_model = bounds_of(narrow, "agent-composer-model-slot");
+        let reasoning = bounds_of(narrow, "agent-composer-reasoning-slot");
+        let readout = bounds_of(narrow, "agent-context-usage");
+        let send = bounds_of(narrow, "agent-composer-action-slot");
+
+        let (wide_composer, wide) = composer_at_width(cx, px(720.));
+        configure_toolbar_models(&wide_composer, wide);
+        settle(wide);
+        let natural_model = bounds_of(wide, "agent-composer-model-slot");
+
+        assert!(
+            narrow_model.size.width < natural_model.size.width,
+            "the narrow toolbar truncates the model name: {narrow_model:?} vs {natural_model:?}"
+        );
+        assert!(
+            reasoning.right() <= readout.left(),
+            "the reasoning button clears the context readout: {reasoning:?} vs {readout:?}"
+        );
+        assert!(
+            readout.left() <= send.left(),
+            "the context readout clears the send button: {readout:?} vs {send:?}"
         );
     }
 }
