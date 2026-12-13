@@ -155,6 +155,8 @@ pub struct AppConfig {
     pub(crate) credential_store: Option<Arc<dyn CredentialStore>>,
     pub(crate) update_config: UpdateConfig,
     pub(crate) media_loopback_downloads: bool,
+    #[cfg(feature = "test-support")]
+    pub(crate) plugin_loopback_http: bool,
 }
 
 impl AppConfig {
@@ -173,6 +175,8 @@ impl AppConfig {
             credential_store: None,
             update_config: UpdateConfig::from_build(),
             media_loopback_downloads: false,
+            #[cfg(feature = "test-support")]
+            plugin_loopback_http: false,
         }
     }
 
@@ -204,6 +208,13 @@ impl AppConfig {
     #[doc(hidden)]
     pub fn with_media_loopback_downloads_for_tests(mut self) -> Self {
         self.media_loopback_downloads = true;
+        self
+    }
+
+    #[cfg(feature = "test-support")]
+    #[doc(hidden)]
+    pub fn with_plugin_loopback_http_for_tests(mut self) -> Self {
+        self.plugin_loopback_http = true;
         self
     }
 
@@ -2807,6 +2818,11 @@ pub enum MediaProviderChange {
         settings: Map<String, Value>,
         api_key: Option<String>,
     },
+    SelectPlugin {
+        provider: String,
+        plugin: plugins::PluginId,
+        package_digest: String,
+    },
     Clear {
         provider: String,
     },
@@ -2951,12 +2967,84 @@ impl MediaProviderSettings {
 }
 
 #[derive(Clone, Debug)]
+#[non_exhaustive]
+pub enum MediaProviderSource {
+    Builtin,
+    Template {
+        digest: String,
+    },
+    Plugin {
+        plugin: plugins::PluginId,
+        name: String,
+        version: semver::Version,
+        digest: String,
+    },
+    Unavailable {
+        reason: AppError,
+    },
+}
+
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct PluginMediaProviderChoice {
+    pub(crate) plugin: plugins::PluginId,
+    pub(crate) plugin_name: String,
+    pub(crate) version: semver::Version,
+    pub(crate) provider_id: String,
+    pub(crate) label: String,
+    pub(crate) rules: Vec<Value>,
+    pub(crate) requires_secret: bool,
+    pub(crate) models: Vec<String>,
+    pub(crate) configured: bool,
+}
+
+impl PluginMediaProviderChoice {
+    pub fn plugin(&self) -> &plugins::PluginId {
+        &self.plugin
+    }
+
+    pub fn plugin_name(&self) -> &str {
+        &self.plugin_name
+    }
+
+    pub fn version(&self) -> &semver::Version {
+        &self.version
+    }
+
+    pub fn provider_id(&self) -> &str {
+        &self.provider_id
+    }
+
+    pub fn label(&self) -> &str {
+        &self.label
+    }
+
+    pub fn rules(&self) -> &[Value] {
+        &self.rules
+    }
+
+    pub fn requires_secret(&self) -> bool {
+        self.requires_secret
+    }
+
+    pub fn models(&self) -> &[String] {
+        &self.models
+    }
+
+    pub fn configured(&self) -> bool {
+        self.configured
+    }
+}
+
+#[derive(Clone, Debug)]
 pub struct MediaProviderEntry {
     pub(crate) descriptor: ProviderDescriptor,
     pub(crate) settings: Map<String, Value>,
     pub(crate) has_api_key: bool,
     pub(crate) available_models: Vec<String>,
     pub(crate) cost_reminder: CostReminder,
+    pub(crate) source: MediaProviderSource,
+    pub(crate) missing_fields: Vec<String>,
 }
 
 impl MediaProviderEntry {
@@ -2978,6 +3066,19 @@ impl MediaProviderEntry {
 
     pub fn cost_reminder(&self) -> CostReminder {
         self.cost_reminder.clone()
+    }
+
+    pub fn source(&self) -> &MediaProviderSource {
+        &self.source
+    }
+
+    pub fn missing_fields(&self) -> &[String] {
+        &self.missing_fields
+    }
+
+    pub fn is_ready(&self) -> bool {
+        self.missing_fields.is_empty()
+            && !matches!(&self.source, MediaProviderSource::Unavailable { .. })
     }
 }
 
@@ -4952,6 +5053,8 @@ mod tests {
         let _ = contract_size::<TextProviderDraft>();
         let _ = contract_size::<MediaProviderSettings>();
         let _ = contract_size::<MediaProviderEntry>();
+        let _ = contract_size::<MediaProviderSource>();
+        let _ = contract_size::<PluginMediaProviderChoice>();
         let _ = contract_size::<DocumentId>();
         let _ = contract_size::<DocumentView>();
         let _ = contract_size::<TextEncoding>();

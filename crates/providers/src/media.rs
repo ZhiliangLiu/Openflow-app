@@ -135,6 +135,7 @@ pub(crate) fn generate(
                 checkpoint.stage = Some(SubmissionStage::ResultsAvailable);
                 checkpoint.asset_count = Some(assets.len());
                 checkpoint.assets = checkpoint_assets(&assets);
+                checkpoint.files = checkpoint_files(&assets);
                 if let Err(error) = client.checkpoints.save(&task_id, &checkpoint).await {
                     logging::warn!(task_id = %task_id, error.code = error.code(), "media result checkpoint write failed");
                     if let Err(delivery) = deliver_inline_assets(&client, &task_id, &assets).await {
@@ -218,6 +219,7 @@ pub(crate) fn generate(
                             checkpoint.stage = Some(SubmissionStage::ResultsAvailable);
                             checkpoint.asset_count = Some(assets.len());
                             checkpoint.assets = checkpoint_assets(&assets);
+                            checkpoint.files = checkpoint_files(&assets);
                             if let Err(error) = client.checkpoints.save(&task_id, &checkpoint).await {
                                 logging::warn!(task_id = %task_id, error.code = error.code(), "media result checkpoint write failed");
                                 if let Err(delivery) = deliver_inline_assets(&client, &task_id, &assets).await {
@@ -341,8 +343,9 @@ pub(crate) fn resume(
             }
         }
         if let Some(count) = checkpoint.asset_count
-            && (checkpoint.assets.len() > count
-                || checkpoint.assets.iter().any(|asset| asset.index >= count))
+            && (checkpoint.assets.len() + checkpoint.files.len() > count
+                || checkpoint.assets.iter().any(|asset| asset.index >= count)
+                || checkpoint.files.iter().any(|file| file.index >= count))
         {
             yield failed(&task_id, ProviderError::invalid_config(
                 "checkpoint asset indexes are outside the recorded count",
@@ -360,7 +363,7 @@ pub(crate) fn resume(
         if checkpoint.provider_data.is_none() {
             checkpoint.provider_data = legacy_task_data(&adapter, &checkpoint);
         }
-        if !checkpoint.assets.is_empty() {
+        if !checkpoint.assets.is_empty() || !checkpoint.files.is_empty() {
             let assets = assets_from_checkpoint(&checkpoint);
             if downloads_needed(&assets, &verified_indices) {
                 yield stage_progress(&task_id, PROGRESS_DOWNLOADING);
@@ -449,6 +452,7 @@ pub(crate) fn resume(
                     checkpoint.stage = Some(SubmissionStage::ResultsAvailable);
                     checkpoint.asset_count = Some(assets.len());
                     checkpoint.assets = checkpoint_assets(&assets);
+                    checkpoint.files = checkpoint_files(&assets);
                     if let Err(error) = client.checkpoints.save(&task_id, &checkpoint).await {
                         logging::warn!(task_id = %task_id, error.code = error.code(), "media result checkpoint write failed");
                         if let Err(delivery) = deliver_inline_assets(&client, &task_id, &assets).await {
@@ -724,10 +728,12 @@ async fn deliver_inline_assets(
     task_id: &TaskId,
     assets: &[GeneratedMedia],
 ) -> Result<(), ProviderError> {
-    if !assets
-        .iter()
-        .any(|asset| matches!(asset.source, MediaSource::Bytes(_)))
-    {
+    if !assets.iter().any(|asset| {
+        matches!(
+            asset.source,
+            MediaSource::Bytes(_) | MediaSource::Staged { .. }
+        )
+    }) {
         return Ok(());
     }
     let Some(delivery) = client.inline_assets.as_ref() else {
@@ -737,9 +743,9 @@ async fn deliver_inline_assets(
 }
 
 fn checkpoint_assets(assets: &[GeneratedMedia]) -> Vec<CheckpointAsset> {
-    if !assets
+    if assets
         .iter()
-        .all(|asset| matches!(asset.source, MediaSource::Url(_)))
+        .any(|asset| matches!(asset.source, MediaSource::Bytes(_)))
     {
         return Vec::new();
     }
@@ -752,6 +758,32 @@ fn checkpoint_assets(assets: &[GeneratedMedia]) -> Vec<CheckpointAsset> {
                 checkpoint.media_type = Some(asset.kind);
                 checkpoint.expires_at = asset.expires_at;
                 Some(checkpoint)
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+fn checkpoint_files(assets: &[GeneratedMedia]) -> Vec<CheckpointFile> {
+    if assets
+        .iter()
+        .any(|asset| matches!(asset.source, MediaSource::Bytes(_)))
+    {
+        return Vec::new();
+    }
+    assets
+        .iter()
+        .filter_map(|asset| {
+            if let MediaSource::Staged { path, hash, size } = &asset.source {
+                Some(CheckpointFile::new(
+                    asset.index,
+                    path.clone(),
+                    *size,
+                    hash.clone(),
+                    asset.mime_type.clone(),
+                    Some(asset.kind),
+                ))
             } else {
                 None
             }
@@ -776,14 +808,31 @@ fn assets_from_checkpoint(checkpoint: &MediaCheckpoint) -> Vec<GeneratedMedia> {
             )
             .with_expiry(asset.expires_at)
         })
+        .chain(checkpoint.files.iter().map(|file| {
+            let kind = file
+                .media_type
+                .or_else(|| media_type_from_mime(&file.mime_type))
+                .unwrap_or(MediaType::Image);
+            GeneratedMedia::new(
+                file.index,
+                kind,
+                MediaSource::Staged {
+                    path: file.path.clone(),
+                    hash: file.hash.clone(),
+                    size: file.bytes,
+                },
+                file.mime_type.clone(),
+            )
+        }))
         .collect::<Vec<_>>();
     assets.sort_by_key(|asset| asset.index);
     assets
 }
 
 fn downloads_needed(assets: &[GeneratedMedia], verified_indices: &BTreeSet<usize>) -> bool {
-    assets.iter().any(|asset| {
-        matches!(asset.source, MediaSource::Url(_)) && !verified_indices.contains(&asset.index)
+    assets.iter().any(|asset| match &asset.source {
+        MediaSource::Url(_) => !verified_indices.contains(&asset.index),
+        MediaSource::Bytes(_) | MediaSource::Staged { .. } => false,
     })
 }
 
@@ -827,6 +876,10 @@ async fn finish_assets(
         let kind = current.kind;
         let mime_type = current.mime_type.clone();
         let expires_at = current.expires_at;
+        let staged = match &current.source {
+            MediaSource::Staged { path, hash, size } => Some((path.clone(), hash.clone(), *size)),
+            MediaSource::Url(_) | MediaSource::Bytes(_) => None,
+        };
         if output.iter().any(|asset| asset.index == index) || verified_indices.contains(&index) {
             position += 1;
             continue;
@@ -871,6 +924,20 @@ async fn finish_assets(
                     return Err(error);
                 }
             }
+            continue;
+        }
+        if let Some((path, hash, size)) = staged {
+            if size == 0 || size > MAX_MEDIA_BYTES {
+                return Err(ProviderError::bad_response("media result size is invalid"));
+            }
+            output.push(GeneratedMedia {
+                index,
+                kind,
+                source: MediaSource::Staged { path, hash, size },
+                mime_type,
+                expires_at,
+            });
+            position += 1;
             continue;
         }
         let mut bytes = Vec::new();
@@ -971,6 +1038,7 @@ async fn refresh_assets(
     checkpoint.stage = Some(SubmissionStage::ResultsAvailable);
     checkpoint.asset_count = Some(refreshed.len());
     checkpoint.assets = checkpoint_assets(&refreshed);
+    checkpoint.files = checkpoint_files(&refreshed);
     if client.checkpoints.save(task_id, checkpoint).await.is_err() {
         return Err(ProviderError::ResultUnknown {
             remote_id: Some(remote),

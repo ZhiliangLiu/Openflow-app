@@ -382,7 +382,7 @@ pub const CATALOG: &[StoryEntry] = &[
         category: StoryCategory::Collections,
         origin: ComponentOrigin::Hybrid,
         module_path: "design::row::Row / design::list_row",
-        summary: "Tree/collection Row alongside theme-styled gpui-kit ListItem.",
+        summary: "Tree/collection Row alongside theme-styled gpui-kit ListItem; the Row activates on Enter and Space.",
         icon: Concept::Folder,
     },
     StoryEntry {
@@ -2399,6 +2399,10 @@ impl ComponentGalleryView {
                     .gap(theme.style.space.control_gap)
                     .child(caption("Custom Row (design::row::Row)", cx))
                     .child(row)
+                    .child(caption(
+                        "Focus the row and press Enter or Space to activate it",
+                        cx,
+                    ))
                     .child(caption("Kit Wrapped ListItem (design::list_row)", cx))
                     .child(
                         list_row("demo-list-row", !p.disabled, p.selected, cx)

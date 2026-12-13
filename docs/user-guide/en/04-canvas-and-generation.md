@@ -93,7 +93,7 @@ Openflow does not maintain fragile manual-only wiring that drifts out of sync wi
 
 Selecting a generation node opens the **Generation recipe** editor in the right-panel `Inspector`:
 
-- **`Provider` and `Model`**: Select the target provider and model. Changing the model automatically rechecks all parameters against the new model's schema and highlights any unsupported fields (`Not accepted by this model`) with a one-click `Remove incompatible parameters` fix.
+- **`Provider` and `Model`**: Select the target provider and model. Providers contributed by plugins appear after the plugin is installed and its media provider is added in **Settings > Media models**. Audio results from plugin providers are WAV only; Openflow does not transcode audio. Changing the model automatically rechecks all parameters against the new model's schema and highlights any unsupported fields (`Not accepted by this model`) with a one-click `Remove incompatible parameters` fix.
 - **`Parameters`**: Generated dynamically from the selected model's schema, displaying `required` markers, `default` values, allowed enums (`one of`), numeric `range`, and character limits (`up to N characters`).
 - **`Prompt`**: Supports live `@` autocomplete for project entities, variants, nodes, documents, and `#selectors`.
 - **`Preview compiled result`**: Compiles the recipe without spending credits, showing the deterministic recipe fingerprint, number of bound slots, and whether media inputs are `content bound`, `content not yet bound`, or `Waiting for media facts`.

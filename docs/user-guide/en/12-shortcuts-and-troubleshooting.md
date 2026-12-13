@@ -160,6 +160,15 @@ Press `Cmd+P` (macOS) or `Ctrl+P` (Windows/Linux) to launch the palette pre-scop
   3. On **macOS**, open Keychain Access if prompted to grant Openflow permission to read its stored credentials.
   4. On **Windows**, verify Windows Credential Manager is accessible for your user account.
 
+### Disabled Media Provider Source
+
+- **Symptoms**: **Settings > Media models** shows **Source disabled** for the provider, generation nodes using it are not callable, or a save reports `The source for this provider is disabled. Enable its plugin, then save the provider again.`
+- **Resolution**:
+  1. Open **Settings > Plugins**, find the plugin shown as **Plugin ID** in the provider's details, and enable it. An uninstalled or revoked plugin must be installed and approved again.
+  2. Return to **Settings > Media models**. The provider returns to **Ready** or **Needs configuration** after the plugin is active and the settings reload.
+  3. If the plugin was uninstalled, its contribution is gone; install the package again before the provider can run. Configured values stay in settings until you save the provider again.
+  4. A generation that may already have been submitted before the plugin was disabled stays **result unknown**. Openflow does not resubmit it; check the provider console before starting a new run.
+
 ### Broken Media Links and Relinking
 
 - **Symptoms**: Media cards or viewer frames show `File not found`, `No read permission`, or `This media was permanently deleted and can no longer be restored.`

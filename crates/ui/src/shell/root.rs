@@ -893,6 +893,27 @@ impl AppShell {
         }
     }
 
+    pub fn snapshot_open_media_add_provider(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        self.navigate(Route::Settings(SettingsSection::MediaModels), cx);
+        self.ensure_route_view(window, cx);
+        match self.settings.as_ref() {
+            Some(settings) => settings.update(cx, |settings, cx| {
+                settings.snapshot_open_media_add_provider(window, cx)
+            }),
+            None => Err("settings view is unavailable".to_owned()),
+        }
+    }
+
+    pub fn snapshot_media_add_provider_ready(&self, cx: &App) -> bool {
+        self.settings
+            .as_ref()
+            .is_some_and(|settings| settings.read(cx).snapshot_media_add_provider_ready(cx))
+    }
+
     pub fn snapshot_close_plugin_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(settings) = self.settings.as_ref() {
             settings.update(cx, |settings, cx| {

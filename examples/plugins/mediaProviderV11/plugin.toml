@@ -1,0 +1,14 @@
+schema_version = 1
+id = "example.media-provider-v11"
+name = "Example Media Provider 1.1"
+version = "1.1.0"
+world = "media-provider-plugin"
+wit_version = "1.1.0"
+
+[permissions]
+network_origins = ["https://generativelanguage.googleapis.com"]
+
+[contributions]
+
+[[contributions.media_providers]]
+id = "fake-media-v11"

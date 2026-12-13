@@ -595,6 +595,14 @@ impl TestAppHarness {
     }
 
     pub async fn install_plugin_fixture(&self, name: &str) -> Result<InstalledPlugin, AppError> {
+        if name == "example.media-provider-v11" {
+            return self
+                .install_plugin_package(
+                    include_bytes!("../tests/fixtures/plugins/example-media-provider-1.1.ofplugin")
+                        .to_vec(),
+                )
+                .await;
+        }
         let (manifest, component, locales) = match name {
             "example.preferences" => (
                 plugins::test_support::SETTINGS_MANIFEST,
