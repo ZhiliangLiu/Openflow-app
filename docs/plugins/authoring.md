@@ -508,6 +508,15 @@ A status with `cancellable = true` shows a cancel button on the node card. Cance
 
 `descriptor-json`, `model-schemas-json`, price, and balance are opaque to the kernel. The shapes consumed by the host provider wiring are `{"provider":"<id>","models":[{"id":"<model>","mediaType":"image"}]}`, `{"<model>":{"prompt":{"type":"string"}}}`, and `{"amount":"1.00","currency":"USD"}`.
 
+The descriptor `rules` array is validated by `app` when the catalog binds. Each rule has `field`, `type`, `label`, and an optional `value` used as the initial value:
+
+```json
+{"field":"region","type":"select","label":"Region","value":"global","required":true,
+ "options":[{"value":"global","label":"Global"},{"value":"eu","label":"Europe"}]}
+```
+
+`type` is `input`, `number` with optional `minimum` and `maximum`, `boolean`, or `select` with a non-empty `options` array. Set `"required": true` to reject a save that omits the field with `providers.invalid_config`; the settings editor marks the field as required. Field names are unique, cannot be empty, and cannot be secret-like (`apiKey`, `secret`, `token`, `authorization`, `source`, `apiKeyRef`, or any name containing `password` or `credential`). Unknown rule properties and wrong value types reject the catalog with `providers.invalid_config`.
+
 Artifacts are `artifact::remote(remote-artifact)` with an https URL and an optional expiry, `artifact::inline(inline-artifact)` with the media type and the encoded bytes, or, in 1.1.0 packages, `artifact::staged(staged-artifact)` with a staging handle from `host-media.stage` or `host-http.send-staged`. Inline bytes count against the per-call memory budget and are limited to 2 MiB per item and in total; stage larger results.
 
 In 1.1.0 packages `bind` is pure: it may read `host-core.get-config` but `set-config`, `host-http` and `host-media` are rejected with `plugins.permission_denied`. `host-media.info`, `read` and `stage`, and `body::media`, are available only during `generate` and `resume`. `price` and `balance` may send HTTP with `use-bound-auth` when the provider declares auth; `generate` and `resume` may also stage results.

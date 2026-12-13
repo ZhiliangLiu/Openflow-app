@@ -1363,6 +1363,7 @@ fn valid_auth_header(header: &str) -> bool {
 pub(crate) struct ProviderRule {
     pub(crate) field: String,
     pub(crate) kind: ProviderRuleType,
+    pub(crate) required: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -1388,7 +1389,14 @@ pub(crate) fn parse_provider_rules(rules: &[Value]) -> Result<Vec<ProviderRule>,
         for key in object.keys() {
             if !matches!(
                 key.as_str(),
-                "field" | "type" | "label" | "value" | "options" | "minimum" | "maximum"
+                "field"
+                    | "type"
+                    | "label"
+                    | "value"
+                    | "options"
+                    | "minimum"
+                    | "maximum"
+                    | "required"
             ) {
                 return Err(provider_error("providers.invalid_config"));
             }
@@ -1460,9 +1468,16 @@ pub(crate) fn parse_provider_rules(rules: &[Value]) -> Result<Vec<ProviderRule>,
                 return Err(provider_error("providers.invalid_config"));
             }
         };
+        let required = match object.get("required") {
+            Some(value) => value
+                .as_bool()
+                .ok_or_else(|| provider_error("providers.invalid_config"))?,
+            None => false,
+        };
         parsed.push(ProviderRule {
             field: field.to_owned(),
             kind,
+            required,
         });
     }
     Ok(parsed)
@@ -1504,6 +1519,9 @@ fn validate_parsed_provider_settings(
     }
     for rule in rules {
         let Some(value) = settings.get(&rule.field) else {
+            if rule.required {
+                return Err(provider_error("providers.invalid_config"));
+            }
             continue;
         };
         let valid = match &rule.kind {
@@ -3328,6 +3346,25 @@ mod tests {
         settings.insert("retries".into(), json!(2));
         settings.insert("region".into(), json!("other"));
         assert!(validate_provider_settings(&rules, &settings).is_err());
+    }
+
+    #[test]
+    fn required_rule_values_must_be_present() {
+        let rules = vec![
+            json!({ "field": "name", "type": "input", "label": "Name", "required": true }),
+            json!({ "field": "note", "type": "input", "label": "Note" }),
+        ];
+        let error = validate_provider_settings(&rules, &Map::new()).expect_err("missing required");
+        assert_eq!(error.code().as_str(), "providers.invalid_config");
+        let mut settings = Map::new();
+        settings.insert("name".into(), json!("x"));
+        validate_provider_settings(&rules, &settings).expect("required value");
+        assert!(
+            parse_provider_rules(&[json!({
+                "field": "name", "type": "input", "label": "Name", "required": "yes"
+            })])
+            .is_err()
+        );
     }
 
     #[test]

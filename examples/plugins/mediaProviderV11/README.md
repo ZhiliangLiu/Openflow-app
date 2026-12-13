@@ -20,7 +20,7 @@ returns deterministic bytes.
 ## Behavior
 
 `bind` returns a two-model catalog (`fake-image`, `fake-video`) with full 1.1.0 model schemas,
-one rule of each type (`fixtureKey` text, `batch` number, `watermark` boolean, `region` select),
+one rule of each type (`fixtureKey` required text, `batch` number, `watermark` boolean, `region` select),
 a `baseUrl` text rule for the loopback HTTP tests, and a Google-shaped `auth` declaration so the
 host requires a stored secret.
 

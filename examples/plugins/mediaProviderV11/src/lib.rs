@@ -45,7 +45,7 @@ const DESCRIPTOR_JSON: &str = r#"{
     "pathPrefixes": ["/v1beta/", "/upload/v1beta/"]
   },
   "rules": [
-    {"field": "fixtureKey", "type": "input", "label": "Fixture key", "value": "offline-key"},
+    {"field": "fixtureKey", "type": "input", "label": "Fixture key", "value": "offline-key", "required": true},
     {"field": "baseUrl", "type": "input", "label": "Loopback base URL", "value": ""},
     {"field": "batch", "type": "number", "label": "Batch size", "value": 1, "minimum": 1, "maximum": 4},
     {"field": "watermark", "type": "boolean", "label": "Watermark", "value": false},
