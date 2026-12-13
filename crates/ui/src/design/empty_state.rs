@@ -10,6 +10,7 @@ use gpui_kit::{
 };
 use theme::{AppTheme, Elevation, StyleTokens, TypographyRole};
 
+use super::brand::card_media_radius;
 use super::drop_zone::DropZone;
 use super::generative_art::GenerativeArt;
 use super::{scaled, typography};
@@ -139,6 +140,7 @@ impl RenderOnce for EmptyState {
         let theme = cx.global::<AppTheme>();
         let size = theme.style.default_size;
         let metrics = theme.style.size_metrics(Size::Medium);
+        let art_radius = card_media_radius(theme);
         let art = self.art.filter(|_| self.variant.shows_art());
         let artwork = self.artwork.filter(|_| self.variant.shows_art());
         let illustration = match self.variant {
@@ -163,11 +165,20 @@ impl RenderOnce for EmptyState {
                                 img(path)
                                     .object_fit(ObjectFit::Cover)
                                     .size_full()
+                                    .rounded(art_radius)
                                     .with_loading(move || {
-                                        loading.clone().size_full().into_any_element()
+                                        loading
+                                            .clone()
+                                            .size_full()
+                                            .rounded(art_radius)
+                                            .into_any_element()
                                     })
                                     .with_fallback(move || {
-                                        failed.clone().size_full().into_any_element()
+                                        failed
+                                            .clone()
+                                            .size_full()
+                                            .rounded(art_radius)
+                                            .into_any_element()
                                     })
                                     .id(artwork_id)
                                     .into_any_element()
@@ -175,6 +186,7 @@ impl RenderOnce for EmptyState {
                             None => img(path)
                                 .object_fit(ObjectFit::Cover)
                                 .size_full()
+                                .rounded(art_radius)
                                 .into_any_element(),
                         })
                         .into_any_element()
@@ -187,7 +199,7 @@ impl RenderOnce for EmptyState {
                     .border_1()
                     .border_color(theme.colors.border.subtle)
                     .overflow_hidden()
-                    .child(art.size_full())
+                    .child(art.size_full().rounded(art_radius))
                     .into_any_element(),
                 (None, None) => div()
                     .size(metrics.button_height * 2.)

@@ -157,7 +157,7 @@ impl RenderOnce for HeroHeader {
                     .flex_shrink_0()
                     .overflow_hidden()
                     .rounded(card_radius)
-                    .child(art)
+                    .child(art.rounded(card_radius))
                     .map(|slot| {
                         let mut slot = slot;
                         slot.style().aspect_ratio = Some(HERO_ART_ASPECT);
