@@ -23,6 +23,7 @@ use theme::{AppTheme, Elevation, FocusRingPlacement, TypographyRole};
 
 use super::icons::{Concept, concept};
 use super::{Row, typography};
+use crate::builtin_names::{builtin_template_description, builtin_template_name};
 
 pub const MENTION_LIMIT: usize = 50;
 pub const MENTION_WINDOW: usize = 8;
@@ -126,11 +127,22 @@ impl MentionCandidate {
 
     pub fn from_template(entry: &app::TemplateEntry) -> Self {
         let id = entry.id().to_owned();
+        let (label, preview) = if entry.scope() == app::TemplateScope::Builtin {
+            (
+                builtin_template_name(&id, entry.display_name()),
+                builtin_template_description(&id, entry.description()),
+            )
+        } else {
+            (
+                entry.display_name().to_owned(),
+                entry.description().to_owned(),
+            )
+        };
         Self {
-            label: entry.display_name().to_owned(),
+            label,
             address: format!("template:{id}"),
             insert_text: format!("@template:{id}"),
-            preview: entry.description().to_owned(),
+            preview,
             category: SymbolCategory::Document,
             kind: MentionCandidateKind::Template {
                 id,
@@ -189,18 +201,29 @@ impl MentionCandidate {
                 category: SymbolCategory::Project,
                 kind: MentionCandidateKind::AssetDirectory { path: path.clone() },
             }),
-            app::MentionCandidateRef::Template { id, kind, scope } => Some(Self {
-                label: item.label().to_owned(),
-                address: format!("template:{id}"),
-                insert_text: format!("@template:{id}"),
-                preview: detail,
-                category: SymbolCategory::Document,
-                kind: MentionCandidateKind::Template {
-                    id: id.clone(),
-                    kind: *kind,
-                    scope: *scope,
-                },
-            }),
+            app::MentionCandidateRef::Template { id, kind, scope } => {
+                let builtin = *scope == app::TemplateScope::Builtin;
+                Some(Self {
+                    label: if builtin {
+                        builtin_template_name(id, item.label())
+                    } else {
+                        item.label().to_owned()
+                    },
+                    address: format!("template:{id}"),
+                    insert_text: format!("@template:{id}"),
+                    preview: if builtin {
+                        builtin_template_description(id, &detail)
+                    } else {
+                        detail
+                    },
+                    category: SymbolCategory::Document,
+                    kind: MentionCandidateKind::Template {
+                        id: id.clone(),
+                        kind: *kind,
+                        scope: *scope,
+                    },
+                })
+            }
             _ => None,
         }
     }
