@@ -104,6 +104,30 @@ agent.composer.steer:
 agent.composer.stop:
   en: 'Stop'
   zh-CN: '停止'
+agent.composer.stopping:
+  en: 'Stopping'
+  zh-CN: '正在停止'
+agent.queue.label:
+  en: 'Queued messages'
+  zh-CN: '排队消息'
+agent.queue.steer_tooltip:
+  en: 'Send as steer and continue the current run; completed work is not undone'
+  zh-CN: '发送引导，按这条消息继续当前任务，已完成的操作不会撤销'
+agent.queue.steer_local_disabled:
+  en: 'Messages with mentions or attachments can only be queued'
+  zh-CN: '带提及或附件的消息只能排队，不能引导'
+agent.queue.steer_unavailable:
+  en: 'Wait for the current run to end before steering'
+  zh-CN: '请等待当前运行结束后再引导'
+agent.queue.delete:
+  en: 'Delete'
+  zh-CN: '删除'
+agent.queue.edit:
+  en: 'Edit'
+  zh-CN: '编辑'
+agent.queue.edit_blocked:
+  en: 'Send or clear the composer before editing a queued message'
+  zh-CN: '请先发送或清空输入框，再编辑排队消息'
 agent.composer.jump_latest:
   en: 'Jump to latest'
   zh-CN: '回到最新消息'

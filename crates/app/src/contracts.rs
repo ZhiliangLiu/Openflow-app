@@ -20,8 +20,8 @@ pub use agent::{
     AutomationRun, AutomationRunStatus, AutomationSchedule, AutomationSource, Checklist,
     ChecklistItem, ChecklistStatus, CommandStream, ContextUsage, DeliveryMode, GoalCommand,
     GoalState, GoalStatus, MentionSource, MessagePart, ModelSelection, PatchFileView, PatchPhase,
-    PeerMessageView, PlanState, QuestionField, QueueCommand, QueuedMessage, ReportView,
-    SessionMessage, SessionMessageRole, SessionRevision, SessionSummary, SkillEntry,
+    PeerMessageView, PlanState, QuestionField, QueueCommand, QueueOutcome, QueuedMessage,
+    ReportView, SessionMessage, SessionMessageRole, SessionRevision, SessionSummary, SkillEntry,
     SubAgentStatus, SubAgentView, ToolCallView, ToolStatus, UserMessageView,
 };
 pub use canvas::{
