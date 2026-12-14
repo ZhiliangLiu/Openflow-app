@@ -20,8 +20,8 @@ use crate::design::icons::{Concept, concept};
 use crate::design::{
     ActionState, MENTION_WINDOW, MentionAcceptance, MentionCandidate, MentionCandidateKind,
     MentionPicker, MentionState, MultiStateButton, action_button, apply_mention, check_menu_item,
-    completion, icon_button, insert_reference, reference_addresses, reference_catalog_for,
-    text_scale, typography,
+    completion, contain_vertical_scroll, icon_button, insert_reference, reference_addresses,
+    reference_catalog_for, text_scale, typography,
 };
 use crate::format;
 use crate::motion::{self, MotionChannel, MotionDuration, MotionEasing};
@@ -1535,6 +1535,12 @@ impl Render for Composer {
                                 .when_some(viewport_height, |scroll, height| scroll.h(height))
                                 .overflow_y_scroll()
                                 .track_scroll(&scroll)
+                                .on_scroll({
+                                    let scroll = scroll.clone();
+                                    move |event, window, cx| {
+                                        contain_vertical_scroll(&scroll, event, window, cx)
+                                    }
+                                })
                                 .child(
                                     div()
                                         .w_full()

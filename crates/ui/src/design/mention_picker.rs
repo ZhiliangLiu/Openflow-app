@@ -22,6 +22,7 @@ use rust_i18n::t;
 use theme::{AppTheme, Elevation, FocusRingPlacement, TypographyRole};
 
 use super::icons::{Concept, concept};
+use super::scroll_region::contain_vertical_scroll;
 use super::{Row, typography};
 use crate::builtin_names::{builtin_template_description, builtin_template_name};
 
@@ -823,6 +824,7 @@ impl RenderOnce for MentionPicker {
             (ScrollHandle::new(), std::cell::Cell::new(None::<usize>))
         });
         let (scroll, previous) = scroll_state.read(cx);
+        let scroll = scroll.clone();
         let theme = cx.global::<AppTheme>();
         let size = theme.style.default_size;
         let muted = theme.colors.text.muted;
@@ -994,8 +996,14 @@ impl RenderOnce for MentionPicker {
                     .min_w_0()
                     .max_h(window.viewport_size().height * 0.4)
                     .gap(theme.style.space.control_gap)
-                    .track_scroll(scroll)
+                    .track_scroll(&scroll)
                     .overflow_y_scroll()
+                    .on_scroll({
+                        let scroll = scroll.clone();
+                        move |event, window, cx| {
+                            contain_vertical_scroll(&scroll, event, window, cx)
+                        }
+                    })
                     .children(rows),
             )
             .when(!preview.1.is_empty(), |popup| {

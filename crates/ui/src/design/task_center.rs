@@ -16,8 +16,8 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     Anchor, AnyElement, App, ClickEvent, Context, ElementId, Entity, FocusHandle, Hsla,
     InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, RenderOnce,
-    SharedString, StatefulInteractiveElement as _, Styled, Subscription, Task, WeakEntity, Window,
-    div,
+    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled, Subscription, Task,
+    WeakEntity, Window, div,
 };
 use rust_i18n::t;
 use theme::{AppTheme, Elevation, TypographyRole};
@@ -32,6 +32,7 @@ use crate::state::{AppState, AppStateEvent, ErrorCenter};
 use super::count_badge::CountBadge;
 use super::icons::{Concept, concept};
 use super::rolling_number::RollingNumber;
+use super::scroll_region::{contain_vertical_scroll, persistent_scroll_handle};
 use super::toast::Toast;
 use super::{StatusDot, StatusTone, action_button, icon_button, typography};
 
@@ -445,7 +446,7 @@ impl TaskCenterPopover {
 }
 
 impl Render for TaskCenterPopover {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tasks = self.visible_tasks(cx);
         let active = tasks.iter().filter(|task| is_active(task.state())).count();
         let attention = tasks.iter().any(|task| needs_attention(task.state()));
@@ -456,6 +457,7 @@ impl Render for TaskCenterPopover {
         let weak = cx.weak_entity();
         let open_weak = weak.clone();
         let close_weak = weak.clone();
+        let list_scroll = persistent_scroll_handle("task-center-list-scroll", window, cx);
         let trigger = TaskCenterButton::new("task-center-trigger")
             .count(active)
             .attention(attention)
@@ -492,6 +494,7 @@ impl Render for TaskCenterPopover {
                     close_weak.clone(),
                     window,
                     cx,
+                    list_scroll.clone(),
                 )
             })
     }
@@ -504,6 +507,7 @@ fn render_panel(
     weak: WeakEntity<TaskCenterPopover>,
     window: &mut Window,
     cx: &App,
+    list_scroll: ScrollHandle,
 ) -> AnyElement {
     let theme = cx.global::<AppTheme>();
     let style = &theme.style;
@@ -598,6 +602,11 @@ fn render_panel(
         .flex_1()
         .min_h_0()
         .overflow_y_scroll()
+        .track_scroll(&list_scroll)
+        .on_scroll({
+            let list_scroll = list_scroll.clone();
+            move |event, window, cx| contain_vertical_scroll(&list_scroll, event, window, cx)
+        })
         .p(style.space.panel_padding)
         .gap(style.space.control_gap)
         .when(active_count > 0, move |list| {

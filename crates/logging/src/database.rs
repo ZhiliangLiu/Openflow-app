@@ -672,7 +672,10 @@ impl Database {
         query: &LogQuery,
         slow_threshold_ms: u64,
     ) -> Result<LogSummary, StorageFailure> {
-        let (conditions, mut values) = query_conditions(query);
+        let mut unpaged = query.clone();
+        unpaged.to_id = None;
+        unpaged.cursor = None;
+        let (conditions, mut values) = query_conditions(&unpaged);
         let where_clause = conditions.join(" AND ");
         let counts_sql = format!(
             "SELECT level, COUNT(*) FROM logs WHERE {where_clause} GROUP BY level"
@@ -1781,5 +1784,11 @@ mod tests {
         assert_eq!(summary.top_slow()[0].max_duration_ms(), 3400);
         assert_eq!(summary.top_slow()[1].message(), "plugins.call_slow");
         assert_eq!(summary.top_slow()[1].max_duration_ms(), 1850);
+
+        let paginated = reader
+            .summarize(&LogQuery::new().with_cursor(1).with_limit(1), 1_000)
+            .expect("summarize paginated");
+        assert_eq!(paginated.total_records(), 4);
+        assert_eq!(paginated.error_count(), 1);
     }
 }

@@ -25,7 +25,7 @@ use gpui_kit::{
     InteractiveElement as _, IntoElement, KeyDownEvent, LayoutId, ListAlignment, ListState,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Point,
     Rems, Render, Role, ScrollHandle, StatefulInteractiveElement as _, Styled as _, Subscription,
-    Toggled, Window, div, fill, list, point, px, size,
+    Toggled, TouchPhase, Window, div, fill, list, point, px, size,
 };
 use theme::{AppTheme, ResolvedMode, ThemePreference, ThemeRegistry};
 
@@ -2719,6 +2719,7 @@ impl Render for RichTextEditor {
         let weak = cx.entity().downgrade();
         let drag_weak = weak.clone();
         let drop_weak = weak.clone();
+        let list_state = self.list_state.clone();
         let rendered = self.rendered.clone();
         let selected_cells = Rc::new(selected_cells);
         let table_selection = selected_cells.clone();
@@ -2766,7 +2767,23 @@ impl Render for RichTextEditor {
             .role(Role::MultilineTextInput)
             .aria_label("Rich text editor")
             .w_full()
-            .when(!self.content_sized, |editor| editor.size_full())
+            .when(!self.content_sized, |editor| {
+                let list_state = list_state.clone();
+                editor.size_full().on_scroll(move |event, window, cx| {
+                    let delta = event.delta.pixel_delta(window.line_height());
+                    let max_y = list_state.max_offset_for_scrollbar().y;
+                    let top = list_state.logical_scroll_top();
+                    let overflows =
+                        max_y > px(0.) || top.item_ix > 0 || top.offset_in_item > px(0.);
+                    let vertical = delta.y.abs() >= delta.x.abs() && delta.y != px(0.);
+                    let touch_gesture =
+                        matches!(event.touch_phase, TouchPhase::Started | TouchPhase::Moved)
+                            && delta.y.abs() >= delta.x.abs();
+                    if overflows && (vertical || touch_gesture) {
+                        cx.stop_propagation();
+                    }
+                })
+            })
             .on_key_down(cx.listener(Self::handle_key_down))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::handle_mouse_down))
             .on_mouse_move(cx.listener(Self::handle_mouse_move))
@@ -4660,6 +4677,131 @@ mod tests {
         assert!(
             !paragraph.last,
             "the list below the paragraph keeps its gap"
+        );
+    }
+
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{Modifiers, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext};
+
+    struct NestedEditorHost {
+        editor: Entity<RichTextEditor>,
+        outer: ScrollHandle,
+    }
+
+    impl Render for NestedEditorHost {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .id("editor-outer-scroll")
+                .test_support()
+                .size_full()
+                .overflow_y_scroll()
+                .track_scroll(&self.outer)
+                .child(div().w_full().h(px(240.)).child(self.editor.clone()))
+                .child(div().w_full().h(px(1600.)))
+        }
+    }
+
+    fn mount_nested_editor<'a>(
+        cx: &'a mut TestAppContext,
+        source: &str,
+    ) -> (Entity<NestedEditorHost>, &'a mut VisualTestContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::install(theme(), cx);
+        });
+        cx.add_window_view(|window, cx| NestedEditorHost {
+            editor: RichTextEditor::open(source, window, cx).expect("editor opens"),
+            outer: ScrollHandle::new(),
+        })
+    }
+
+    fn settle_editor(window: &mut VisualTestContext) {
+        window.update(|window, cx| window.draw(cx).clear(cx));
+        window.run_until_parked();
+        window.update(|window, cx| window.draw(cx).clear(cx));
+        window.run_until_parked();
+    }
+
+    fn scroll_over_editor(window: &mut VisualTestContext, delta_y: f32) {
+        let bounds = window.update(|window, _| window.find("rich-text-editor").bounds());
+        window.simulate_event(ScrollEvent {
+            position: bounds.center(),
+            delta: ScrollDelta::Pixels(point(px(0.), px(delta_y))),
+            modifiers: Modifiers::default(),
+            ..Default::default()
+        });
+        window.run_until_parked();
+        window.update(|window, cx| window.draw(cx).clear(cx));
+        window.run_until_parked();
+    }
+
+    #[gpui_kit::test]
+    fn overflowing_editor_contains_its_vertical_scroll(cx: &mut TestAppContext) {
+        let source = (0..80)
+            .map(|index| format!("paragraph {index}\n\n"))
+            .collect::<String>();
+        let (host, window) = mount_nested_editor(cx, &source);
+        settle_editor(window);
+        let max_offset = host.read_with(window, |host, cx| {
+            host.editor.read(cx).list_state.max_offset_for_scrollbar()
+        });
+        assert!(max_offset.y > px(0.), "the editor must overflow to scroll");
+
+        scroll_over_editor(window, -120.);
+        let top = host.read_with(window, |host, cx| {
+            host.editor.read(cx).list_state.logical_scroll_top()
+        });
+        assert!(top.item_ix > 0, "the editor scrolled inside itself");
+        assert_eq!(
+            host.read_with(window, |host, _| host.outer.offset()),
+            point(px(0.), px(0.)),
+            "the outer container must not scroll with the editor"
+        );
+
+        for _ in 0..200 {
+            let at_end = host.read_with(window, |host, cx| {
+                host.editor.read(cx).list_state.is_scrolled_to_end()
+            });
+            if at_end == Some(true) {
+                break;
+            }
+            scroll_over_editor(window, -600.);
+        }
+        let at_end = host.read_with(window, |host, cx| {
+            host.editor.read(cx).list_state.is_scrolled_to_end()
+        });
+        assert_eq!(at_end, Some(true), "the editor reached its bottom");
+        let bottom = host.read_with(window, |host, cx| {
+            host.editor.read(cx).list_state.logical_scroll_top()
+        });
+        scroll_over_editor(window, -600.);
+        let after_bottom = host.read_with(window, |host, cx| {
+            host.editor.read(cx).list_state.logical_scroll_top()
+        });
+        assert_eq!(
+            after_bottom, bottom,
+            "the editor cannot scroll past its bottom"
+        );
+        assert_eq!(
+            host.read_with(window, |host, _| host.outer.offset()),
+            point(px(0.), px(0.)),
+            "momentum at the editor bottom stays out of the outer container"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn short_editor_passes_vertical_scroll_to_the_outer_container(cx: &mut TestAppContext) {
+        let (host, window) = mount_nested_editor(cx, "short paragraph\n");
+        settle_editor(window);
+        let max_offset = host.read_with(window, |host, cx| {
+            host.editor.read(cx).list_state.max_offset_for_scrollbar()
+        });
+        assert_eq!(max_offset.y, px(0.), "the editor has nothing to scroll");
+
+        scroll_over_editor(window, -120.);
+        assert!(
+            host.read_with(window, |host, _| host.outer.offset().y) < px(0.),
+            "the outer container receives the scroll"
         );
     }
 }
