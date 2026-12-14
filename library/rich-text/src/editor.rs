@@ -3319,6 +3319,15 @@ fn rebuild_table_rows_incremental(
         DisplayRowKind::TableRow(table) => table.layout.clone(),
         _ => return None,
     };
+    let columns = grid
+        .rows
+        .iter()
+        .map(|row| row.cells.len())
+        .max()
+        .unwrap_or(0);
+    if layout.columns() != columns {
+        return None;
+    }
     let mut fingerprints = Vec::with_capacity(old_rows.len());
     for row in old_rows {
         let DisplayRowKind::TableRow(table) = &row.kind else {

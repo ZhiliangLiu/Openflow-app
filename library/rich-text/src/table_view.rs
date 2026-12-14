@@ -52,6 +52,10 @@ impl TableColumnLayout {
     fn weight(&self, column: usize) -> f32 {
         self.weights.get(column).copied().unwrap_or(6.0)
     }
+
+    pub(crate) fn columns(&self) -> usize {
+        self.weights.len()
+    }
 }
 
 fn text_weight(text: &str) -> usize {
