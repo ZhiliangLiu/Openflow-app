@@ -419,8 +419,8 @@ Replaces: the text segmented control and accent color text buttons in `settings/
 | --- | --- |
 | Purpose | Persistent region-level condition |
 | API | `InlineAlert::new(id, message).tone(StatusTone::{Info, Success, Warning, Danger}).title(…).detail(external_message).action(Button).dismissible(bool)` |
-| Implementation | Wrap a transparent Kit `Alert` in a tone-tinted surface with a subtle border (`design/inline_alert.rs`). |
-| Tokens | `border.subtle`, tone-colored icon, `radius.md`, `Body` |
+| Implementation | Wrap a transparent Kit `Alert` in a tone-tinted surface with a tone-colored left accent border, a subtle border on the other sides and matching corner radii (`design/inline_alert.rs`). |
+| Tokens | `border.subtle`, tone-colored icon and left accent, `radius.md`, `Body` |
 | Replaces | The custom-drawn error bar in `state/errors.rs`; the "temporarily unavailable" text in `home/plugins.rs` and `settings/shell_and_general.rs:1682` |
 
 #### Toast

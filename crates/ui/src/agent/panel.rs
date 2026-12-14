@@ -12,6 +12,7 @@ use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::input::{Escape, Input};
 use gpui_kit::component::menu::DropdownMenu;
 use gpui_kit::component::message_scroller::MessageScroller;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Disableable as _, Icon, Sizable as _, Size};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -30,9 +31,10 @@ use crate::design::icon_button::empty_code_block_highlighter;
 use crate::design::icons::{Concept, concept, status};
 use crate::design::media::cache::{ThumbnailCache, ThumbnailRequest};
 use crate::design::mention_picker::reference_display_name;
+use crate::design::toast::Toast;
 use crate::design::{
     AppMenu, AppMenuItem, ArtTone, IconButton, InlineAlert, ReferenceAnchor, ReferenceDetails,
-    ReferenceDetailsEvent, StageProgress, StatusTone, Surface, SurfaceVariant, action_button,
+    ReferenceDetailsEvent, Row, StageProgress, StatusTone, Surface, SurfaceVariant, action_button,
     apply_reference_edit, diagnostic_message, icon_button, reference_chips, typography,
 };
 use crate::i18n::localize_error;
@@ -59,6 +61,12 @@ struct PendingDraft {
     mentions: Vec<PendingMention>,
 }
 
+#[derive(Clone)]
+struct QueuedPrompt {
+    id: u64,
+    message: LastMessage,
+}
+
 fn merge_pending_drafts(drafts: impl IntoIterator<Item = LastMessage>) -> PendingDraft {
     let mut text = String::new();
     let mut mentions = Vec::new();
@@ -73,6 +81,20 @@ fn merge_pending_drafts(drafts: impl IntoIterator<Item = LastMessage>) -> Pendin
         text.push_str(&draft.text);
     }
     PendingDraft { text, mentions }
+}
+
+fn queued_preview(message: &LastMessage) -> SharedString {
+    if !message.text.trim().is_empty() {
+        return SharedString::from(message.text.clone());
+    }
+    SharedString::from(
+        message
+            .mentions
+            .iter()
+            .map(|mention| mention.label.clone())
+            .collect::<Vec<_>>()
+            .join(", "),
+    )
 }
 
 fn draft_mentions(mentions: &[app::AgentMention]) -> Vec<PendingMention> {
@@ -211,6 +233,19 @@ enum ApprovalChoice {
     AllowAllSandboxed,
 }
 
+#[derive(Clone, Copy)]
+enum QueueAction {
+    Steer,
+    Delete,
+    Edit,
+}
+
+#[derive(Clone)]
+enum QueueTarget {
+    Local(u64),
+    Runtime(String),
+}
+
 struct TranscriptViewportView {
     app_state: Entity<AppState>,
     transcript: Entity<TranscriptModel>,
@@ -261,6 +296,10 @@ pub struct AgentPanel {
     session: Option<app::SessionHandle>,
     current_file: Option<app::SessionFile>,
     run: Option<app::TaskHandle<app::AgentOutput>>,
+    run_id: Option<app::RunId>,
+    queue: app::AgentQueue,
+    queue_recovering: bool,
+    queue_busy: bool,
     project_generation: u64,
     generation: u64,
     opening: bool,
@@ -271,9 +310,11 @@ pub struct AgentPanel {
     templates_task: Option<Task<()>>,
     templates: Vec<app::TemplateEntry>,
     last_message: Option<LastMessage>,
-    pending_prompts: VecDeque<LastMessage>,
-    deferred_prompts: VecDeque<LastMessage>,
+    pending_prompts: VecDeque<QueuedPrompt>,
+    deferred_prompts: VecDeque<QueuedPrompt>,
+    next_local_id: u64,
     session_running: bool,
+    stopping: bool,
     session_readonly: bool,
     window_handle: AnyWindowHandle,
     _subscriptions: Vec<Subscription>,
@@ -337,6 +378,10 @@ impl AgentPanel {
             session: None,
             current_file: None,
             run: None,
+            run_id: None,
+            queue: app::AgentQueue::default(),
+            queue_recovering: false,
+            queue_busy: false,
             project_generation: 0,
             generation: 0,
             opening: false,
@@ -349,7 +394,9 @@ impl AgentPanel {
             last_message: None,
             pending_prompts: VecDeque::new(),
             deferred_prompts: VecDeque::new(),
+            next_local_id: 1,
             session_running: false,
+            stopping: false,
             session_readonly: false,
             window_handle,
             _subscriptions: Vec::new(),
@@ -368,8 +415,13 @@ impl AgentPanel {
                             .update(cx, |state, _| state.take_pending_agent_session())
                             .or_else(|| migration_session_file(&this.app_state, cx));
                         this.run = None;
+                        this.run_id = None;
+                        this.queue = app::AgentQueue::default();
+                        this.queue_recovering = false;
+                        this.queue_busy = false;
                         this.opening = false;
                         this.session_running = false;
+                        this.stopping = false;
                         this.session_readonly = false;
                         this.deferred_prompts.append(&mut this.pending_prompts);
                         this.last_message = None;
@@ -379,6 +431,7 @@ impl AgentPanel {
                         this.refresh_approvals(cx);
                         this.composer.update(cx, |composer, cx| {
                             composer.set_templates(Vec::new(), cx);
+                            composer.set_stopping(false, cx);
                             composer.clear_pending_mentions(cx);
                         });
                         this.open_session(cx);
@@ -768,6 +821,7 @@ impl AgentPanel {
             return;
         }
         if !matches!(&target, SessionTarget::Current) {
+            self.deferred_prompts.append(&mut self.pending_prompts);
             self.history.update(cx, |history, cx| history.clear_rename(cx));
         }
         let handle = self.app_state.read(cx).handle().clone();
@@ -798,9 +852,15 @@ impl AgentPanel {
         self.generation = self.generation.wrapping_add(1);
         self.session = None;
         self.run = None;
+        self.run_id = None;
+        self.queue = app::AgentQueue::default();
+        self.queue_recovering = false;
+        self.queue_busy = false;
         self.session_running = false;
+        self.stopping = false;
         self.session_readonly = false;
         self.sandboxed_auto_approve = false;
+        self.clear_stale_run_error();
         self.opening = true;
         let generation = self.generation;
         let project_generation = self.project_generation;
@@ -895,11 +955,17 @@ impl AgentPanel {
                 }
                 let running = snapshot.running;
                 panel.session_running = running;
+                panel.stopping = false;
+                panel.run_id = snapshot.run_id.clone();
+                panel.queue = snapshot.queue.clone();
+                panel.queue_recovering = false;
+                panel.queue_busy = false;
                 panel.session_readonly = snapshot.readonly;
                 let context_usage = snapshot.context_usage.clone();
                 let semantic = panel.app_state.read(cx).semantic_snapshot().cloned();
                 panel.composer.update(cx, |composer, cx| {
                     composer.set_running(running, cx);
+                    composer.set_stopping(false, cx);
                     composer.set_context_usage(context_usage, cx);
                     composer.set_semantic_snapshot(semantic.clone(), cx);
                 });
@@ -922,6 +988,7 @@ impl AgentPanel {
                             .take_deferred_drafts()
                             .or_else(|| forked_draft.as_ref().map(pending_from_fork))
                             .map(|draft| (panel.window_handle, panel.composer.clone(), draft));
+                        panel.recover_queued_prompts(cx);
                         panel.dispatch_pending_prompt(cx);
                         draft
                     });
@@ -982,6 +1049,14 @@ impl AgentPanel {
                             app::AgentEvent::Done { outcome, .. } => Some(outcome.clone()),
                             _ => None,
                         };
+                        let queue = match &event {
+                            app::AgentEvent::Queue(queue) => Some(queue.clone()),
+                            _ => None,
+                        };
+                        let started_run = match &event {
+                            app::AgentEvent::Session { run_id, .. } => Some(run_id.clone()),
+                            _ => None,
+                        };
                         let context_usage = match &event {
                             app::AgentEvent::Stats { context, .. } => Some(context.clone()),
                             _ => None,
@@ -993,6 +1068,22 @@ impl AgentPanel {
                             panel.transcript.update(cx, |model, cx| {
                                 model.push_stream_event(event, cx);
                             });
+                            if let Some(queue) = queue {
+                                if queue.revision > panel.queue.revision {
+                                    panel.queue = queue;
+                                }
+                            }
+                            if let Some(run_id) = started_run {
+                                panel.run_id = Some(run_id);
+                                if !panel.session_running {
+                                    panel.session_running = true;
+                                    panel.stopping = false;
+                                    panel.composer.update(cx, |composer, cx| {
+                                        composer.set_running(true, cx);
+                                        composer.set_stopping(false, cx);
+                                    });
+                                }
+                            }
                             if let Some(usage) = context_usage {
                                 panel.composer.update(cx, |composer, cx| {
                                     composer.set_context_usage(usage, cx);
@@ -1059,35 +1150,164 @@ impl AgentPanel {
         }
         let pending = std::mem::take(&mut self.pending_prompts);
         let deferred = std::mem::take(&mut self.deferred_prompts);
-        Some(merge_pending_drafts(pending.into_iter().chain(deferred)))
+        Some(merge_pending_drafts(
+            pending
+                .into_iter()
+                .chain(deferred)
+                .map(|prompt| prompt.message),
+        ))
     }
 
     fn take_deferred_drafts(&mut self) -> Option<PendingDraft> {
         if self.deferred_prompts.is_empty() {
             return None;
         }
-        Some(merge_pending_drafts(std::mem::take(
-            &mut self.deferred_prompts,
-        )))
+        Some(merge_pending_drafts(
+            std::mem::take(&mut self.deferred_prompts)
+                .into_iter()
+                .map(|prompt| prompt.message),
+        ))
+    }
+
+    fn enqueue_local(&mut self, message: LastMessage) {
+        let id = self.next_local_id;
+        self.next_local_id = self.next_local_id.wrapping_add(1);
+        self.pending_prompts.push_back(QueuedPrompt { id, message });
     }
 
     fn finish_run(&mut self, outcome: app::RunOutcome, cx: &mut Context<Self>) {
-        self.run = None;
-        self.session_running = false;
-        self.composer
-            .update(cx, |composer, cx| composer.set_running(false, cx));
+        self.clear_stale_run_error();
+        self.finish_stopping(cx);
         if let app::RunOutcome::Failed(error) = outcome {
             self.report_error(error.into(), cx);
         }
         if self.history_open {
             self.history.update(cx, |history, cx| history.refresh(cx));
         }
+        self.recover_queued_prompts(cx);
         self.dispatch_pending_prompt(cx);
         cx.notify();
     }
 
+    fn finish_stopping(&mut self, cx: &mut Context<Self>) {
+        self.run = None;
+        self.run_id = None;
+        self.stopping = false;
+        self.session_running = false;
+        self.composer.update(cx, |composer, cx| {
+            composer.set_running(false, cx);
+            composer.set_stopping(false, cx);
+        });
+    }
+
+    fn recover_queued_prompts(&mut self, cx: &mut Context<Self>) {
+        if self.session_running || self.stopping {
+            return;
+        }
+        if self.queue.steering.is_empty() && self.queue.follow_up.is_empty() {
+            return;
+        }
+        let orphaned = self
+            .queue
+            .steering
+            .iter()
+            .chain(self.queue.follow_up.iter())
+            .cloned()
+            .collect::<Vec<_>>();
+        let session = self.session.clone();
+        let generation = self.generation;
+        let project_generation = self.project_generation;
+        let handle = self.app_state.read(cx).handle().clone();
+        self.queue.steering.clear();
+        self.queue.follow_up.clear();
+        self.queue.run_id = None;
+        self.queue_recovering = true;
+        self.queue_busy = true;
+        cx.spawn(async move |this, cx| {
+            let mut reclaimed = Vec::new();
+            let mut latest = None;
+            if let Some(session) = session.as_ref() {
+                match handle.agent_queue(session).await {
+                    Ok(mut queue) => {
+                        let candidates = queue
+                            .steering
+                            .iter()
+                            .chain(queue.follow_up.iter())
+                            .cloned()
+                            .collect::<Vec<_>>();
+                        let run_id = queue.run_id.clone();
+                        for message in candidates {
+                            let Some(run_id) = run_id.as_ref() else {
+                                break;
+                            };
+                            match handle
+                                .edit_agent_queue(
+                                    session,
+                                    app::QueueCommand::Take {
+                                        run_id: run_id.clone(),
+                                        message_id: message.id.clone(),
+                                        revision: queue.revision,
+                                    },
+                                )
+                                .await
+                            {
+                                Ok(outcome) => {
+                                    queue = outcome.queue;
+                                    reclaimed.push(message.content);
+                                }
+                                Err(error) => logging::warn!(
+                                    code = error.code().as_str(),
+                                    "orphaned queued message was not reclaimed"
+                                ),
+                            }
+                        }
+                        latest = handle.agent_queue(session).await.ok().or(Some(queue));
+                    }
+                    Err(error) => logging::warn!(
+                        code = error.code().as_str(),
+                        "session queue unavailable during recovery"
+                    ),
+                }
+            }
+            if latest.is_none() {
+                reclaimed = orphaned
+                    .into_iter()
+                    .map(|message| message.content)
+                    .collect();
+            }
+            if let Err(error) = this.update(cx, |panel, cx| {
+                if !panel.is_current_generation(generation, project_generation) {
+                    return;
+                }
+                if let Some(queue) = latest {
+                    panel.queue = queue;
+                }
+                panel.queue_recovering = false;
+                panel.queue_busy = false;
+                for text in reclaimed {
+                    panel.enqueue_local(LastMessage {
+                        text,
+                        mentions: Vec::new(),
+                        selection: None,
+                    });
+                }
+                panel.dispatch_pending_prompt(cx);
+                cx.notify();
+            }) {
+                logging::warn!(reason = ?error, "agent panel released before queue recovery");
+            }
+        })
+        .detach();
+    }
+
     fn dispatch_pending_prompt(&mut self, cx: &mut Context<Self>) {
-        if self.opening || self.run.is_some() {
+        if self.opening
+            || self.queue_recovering
+            || self.session_running
+            || self.stopping
+            || self.run.is_some()
+            || !self.queue.follow_up.is_empty()
+        {
             return;
         }
         let Some(session) = self.session.clone() else {
@@ -1096,7 +1316,7 @@ impl AgentPanel {
         let Some(prompt) = self.pending_prompts.pop_front() else {
             return;
         };
-        self.submit_message(session, prompt, cx);
+        self.submit_message(session, prompt.message, cx);
     }
 
     pub fn insert_skill_command(
@@ -1491,6 +1711,25 @@ impl AgentPanel {
         cx.notify();
     }
 
+    fn dismiss_error(&mut self, cx: &mut Context<Self>) {
+        self.retry_task = None;
+        self.error = None;
+        cx.notify();
+    }
+
+    fn clear_stale_run_error(&mut self) {
+        let stale = self.error.as_ref().is_some_and(|chat_error| {
+            matches!(
+                chat_error.error.code().as_str(),
+                "agent.run_active" | "agent.run_not_found"
+            )
+        });
+        if stale {
+            self.retry_task = None;
+            self.error = None;
+        }
+    }
+
     fn retry(&mut self, cx: &mut Context<Self>) {
         let Some(last) = self.last_message.clone() else {
             return;
@@ -1641,13 +1880,83 @@ impl AgentPanel {
             selection,
         };
         let Some(session) = self.session.clone() else {
-            self.pending_prompts.push_back(message);
+            self.enqueue_local(message);
             if !self.opening {
                 self.open_session(cx);
             }
+            cx.notify();
             return;
         };
+        if self.session_running
+            || self.stopping
+            || self.queue_recovering
+            || self.run.is_some()
+        {
+            if message.mentions.is_empty() && !self.queue_recovering {
+                self.enqueue_runtime(session, message, cx);
+            } else {
+                self.enqueue_local(message);
+                cx.notify();
+            }
+            return;
+        }
         self.submit_message(session, message, cx);
+    }
+
+    fn enqueue_runtime(
+        &mut self,
+        session: app::SessionHandle,
+        message: LastMessage,
+        cx: &mut Context<Self>,
+    ) {
+        let handle = self.app_state.read(cx).handle().clone();
+        let generation = self.generation;
+        let project_generation = self.project_generation;
+        let selection = message
+            .selection
+            .clone()
+            .or_else(|| self.default_selection.clone());
+        self.retry_task = None;
+        self.error = None;
+        let fallback_message = message.clone();
+        cx.spawn(async move |this, cx| {
+            let request = app::AgentMessage::new(
+                session,
+                app::UserMessage::new(message.text.clone()),
+                app::RunOptions {
+                    delivery: Some(app::DeliveryMode::FollowUp),
+                    selection,
+                },
+            );
+            match handle.send_agent_message(request).await {
+                Ok(_) => {}
+                Err(error) if error.code().as_str() == "agent.run_active" => {
+                    if let Err(update) = this.update(cx, |panel, cx| {
+                        if !panel.is_current_generation(generation, project_generation) {
+                            return;
+                        }
+                        panel.enqueue_local(fallback_message);
+                        panel.dispatch_pending_prompt(cx);
+                        cx.notify();
+                    }) {
+                        logging::warn!(reason = ?update, "agent panel released before queued retry");
+                    }
+                }
+                Err(error) => {
+                    release_failed_prompt(
+                        this,
+                        &message,
+                        Some(error),
+                        generation,
+                        project_generation,
+                        true,
+                        cx,
+                    );
+                }
+            }
+        })
+        .detach();
+        cx.notify();
     }
 
     fn submit_message(
@@ -1673,6 +1982,7 @@ impl AgentPanel {
         self.session_running = true;
         self.composer
             .update(cx, |composer, cx| composer.set_running(true, cx));
+        let fallback_message = message.clone();
         cx.spawn(async move |this, cx| {
             let mut resolved = Vec::with_capacity(message.mentions.len());
             for item in &message.mentions {
@@ -1692,6 +2002,7 @@ impl AgentPanel {
                             Some(error),
                             generation,
                             project_generation,
+                            false,
                             cx,
                         );
                         return;
@@ -1709,6 +2020,7 @@ impl AgentPanel {
                         None,
                         generation,
                         project_generation,
+                        false,
                         cx,
                     );
                     return;
@@ -1737,6 +2049,23 @@ impl AgentPanel {
                         logging::warn!(reason = ?error, "agent panel released after send");
                     }
                 }
+                Err(error) if error.code().as_str() == "agent.run_active" => {
+                    if let Err(update) = this.update(cx, |panel, cx| {
+                        if !panel.is_current_generation(generation, project_generation) {
+                            return;
+                        }
+                        panel.last_message = None;
+                        panel.session_running = true;
+                        panel.composer.update(cx, |composer, cx| {
+                            composer.set_running(true, cx);
+                        });
+                        panel.enqueue_local(fallback_message);
+                        panel.dispatch_pending_prompt(cx);
+                        cx.notify();
+                    }) {
+                        logging::warn!(reason = ?update, "agent panel released before local retry");
+                    }
+                }
                 Err(error) => {
                     release_failed_prompt(
                         this.clone(),
@@ -1744,6 +2073,7 @@ impl AgentPanel {
                         Some(error),
                         generation,
                         project_generation,
+                        false,
                         cx,
                     );
                 }
@@ -1753,13 +2083,373 @@ impl AgentPanel {
     }
 
     fn stop(&mut self, cx: &mut Context<Self>) {
+        if self.stopping || !self.session_running {
+            return;
+        }
         if let Some(run) = self.run.take() {
             run.cancel();
+        } else if let Some(run_id) = self.run_id.clone() {
+            let handle = self.app_state.read(cx).handle().clone();
+            let generation = self.generation;
+            let project_generation = self.project_generation;
+            cx.spawn(async move |this, cx| {
+                if let Err(error) = handle.stop_agent_run(run_id).await {
+                    if let Err(update) = this.update(cx, |panel, cx| {
+                        if !panel.is_current_generation(generation, project_generation) {
+                            return;
+                        }
+                        if error.code().as_str() == "agent.run_not_found" {
+                            panel.finish_stopping(cx);
+                            panel.recover_queued_prompts(cx);
+                            panel.dispatch_pending_prompt(cx);
+                        } else {
+                            panel.stopping = false;
+                            panel.composer.update(cx, |composer, cx| {
+                                composer.set_stopping(false, cx);
+                            });
+                            panel.report_error(error, cx);
+                        }
+                        cx.notify();
+                    }) {
+                        logging::warn!(reason = ?update, "agent panel released before stop error");
+                    }
+                }
+            })
+            .detach();
+        } else {
+            self.finish_stopping(cx);
+            self.recover_queued_prompts(cx);
+            self.dispatch_pending_prompt(cx);
+            cx.notify();
+            return;
         }
-        self.session_running = false;
-        self.composer
-            .update(cx, |composer, cx| composer.set_running(false, cx));
+        self.stopping = true;
+        self.clear_stale_run_error();
+        self.composer.update(cx, |composer, cx| {
+            composer.set_stopping(true, cx);
+        });
         cx.notify();
+    }
+
+    fn apply_queue_action(
+        &mut self,
+        target: QueueTarget,
+        action: QueueAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match action {
+            QueueAction::Steer => {
+                let QueueTarget::Runtime(message_id) = target else {
+                    return;
+                };
+                if self.stopping
+                    || self.queue_busy
+                    || !self.session_running
+                    || self.queue.run_id.is_none()
+                {
+                    return;
+                }
+                let Some(session) = self.session.clone() else {
+                    return;
+                };
+                let Some(run_id) = self.queue.run_id.clone() else {
+                    return;
+                };
+                self.run_queue_command(
+                    session,
+                    app::QueueCommand::Steer {
+                        run_id,
+                        message_id,
+                        revision: self.queue.revision,
+                    },
+                    false,
+                    cx,
+                );
+            }
+            QueueAction::Delete => match target {
+                QueueTarget::Local(id) => {
+                    self.pending_prompts.retain(|prompt| prompt.id != id);
+                    cx.notify();
+                }
+                QueueTarget::Runtime(message_id) => {
+                    if self.queue_busy {
+                        return;
+                    }
+                    let Some(session) = self.session.clone() else {
+                        return;
+                    };
+                    let Some(run_id) = self.queue.run_id.clone() else {
+                        return;
+                    };
+                    self.run_queue_command(
+                        session,
+                        app::QueueCommand::Take {
+                            run_id,
+                            message_id,
+                            revision: self.queue.revision,
+                        },
+                        false,
+                        cx,
+                    );
+                }
+            },
+            QueueAction::Edit => {
+                if self.composer.read(cx).has_content(cx) {
+                    Toast::info(t!("agent.queue.edit_blocked").into_owned()).push(window, cx);
+                    return;
+                }
+                match target {
+                    QueueTarget::Local(id) => {
+                        let Some(index) = self
+                            .pending_prompts
+                            .iter()
+                            .position(|prompt| prompt.id == id)
+                        else {
+                            return;
+                        };
+                        let Some(prompt) = self.pending_prompts.remove(index) else {
+                            return;
+                        };
+                        self.composer.update(cx, |composer, cx| {
+                            composer.restore_draft(
+                                prompt.message.text,
+                                prompt.message.mentions,
+                                window,
+                                cx,
+                            );
+                        });
+                        cx.notify();
+                    }
+                    QueueTarget::Runtime(message_id) => {
+                        if self.queue_busy {
+                            return;
+                        }
+                        let Some(session) = self.session.clone() else {
+                            return;
+                        };
+                        let Some(run_id) = self.queue.run_id.clone() else {
+                            return;
+                        };
+                        self.run_queue_command(
+                            session,
+                            app::QueueCommand::Take {
+                                run_id,
+                                message_id,
+                                revision: self.queue.revision,
+                            },
+                            true,
+                            cx,
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    fn run_queue_command(
+        &mut self,
+        session: app::SessionHandle,
+        command: app::QueueCommand,
+        restore_text: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let handle = self.app_state.read(cx).handle().clone();
+        let generation = self.generation;
+        let project_generation = self.project_generation;
+        self.queue_busy = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = handle.edit_agent_queue(&session, command).await;
+            let restored = this.update(cx, |panel, cx| {
+                if !panel.is_current_generation(generation, project_generation) {
+                    return None;
+                }
+                panel.queue_busy = false;
+                match result {
+                    Ok(outcome) => {
+                        if outcome.queue.revision > panel.queue.revision {
+                            panel.queue = outcome.queue;
+                        }
+                        if restore_text {
+                            outcome.message.map(|message| {
+                                (
+                                    panel.window_handle,
+                                    panel.composer.clone(),
+                                    message.content,
+                                )
+                            })
+                        } else {
+                            None
+                        }
+                    }
+                    Err(error) => {
+                        panel.report_error(error, cx);
+                        None
+                    }
+                }
+            });
+            match restored {
+                Ok(Some((window_handle, composer, text))) => restore_draft(
+                    window_handle,
+                    &composer,
+                    PendingDraft {
+                        text,
+                        mentions: Vec::new(),
+                    },
+                    cx,
+                ),
+                Ok(None) => {}
+                Err(error) => {
+                    logging::warn!(reason = ?error, "agent panel released before queue action");
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn render_queue(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.queue.follow_up.is_empty() && self.pending_prompts.is_empty() {
+            return None;
+        }
+        let runtime_rows = self
+            .queue
+            .follow_up
+            .iter()
+            .map(|message| {
+                self.render_queue_row(
+                    QueueTarget::Runtime(message.id.clone()),
+                    SharedString::from(message.content.clone()),
+                    false,
+                    false,
+                    cx,
+                )
+            })
+            .collect::<Vec<_>>();
+        let local_rows = self
+            .pending_prompts
+            .iter()
+            .map(|prompt| {
+                self.render_queue_row(
+                    QueueTarget::Local(prompt.id),
+                    queued_preview(&prompt.message),
+                    true,
+                    !prompt.message.mentions.is_empty(),
+                    cx,
+                )
+            })
+            .collect::<Vec<_>>();
+        Some(
+            v_flex()
+                .id("agent-message-queue")
+                .flex_shrink_0()
+                .gap_1()
+                .px_3()
+                .pb_2()
+                .aria_label(t!("agent.queue.label").into_owned())
+                .children(runtime_rows)
+                .children(local_rows)
+                .into_any_element(),
+        )
+    }
+
+    fn render_queue_row(
+        &self,
+        target: QueueTarget,
+        text: SharedString,
+        local: bool,
+        local_only: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let icon_color = cx.global::<AppTheme>().colors.text.muted;
+        let size = cx.global::<AppTheme>().style.default_size;
+        let key = match &target {
+            QueueTarget::Local(id) => format!("local-{id}"),
+            QueueTarget::Runtime(id) => id.clone(),
+        };
+        let can_act = !self.queue_busy;
+        let can_delete = can_act && (local || self.queue.run_id.is_some());
+        let can_steer = !local
+            && can_act
+            && self.session_running
+            && !self.stopping
+            && self.queue.run_id.is_some();
+        let steer_reason = if local_only {
+            Some(SharedString::from(t!("agent.queue.steer_local_disabled")))
+        } else if !self.session_running || self.stopping || self.queue.run_id.is_none() {
+            Some(SharedString::from(t!("agent.queue.steer_unavailable")))
+        } else {
+            None
+        };
+        let steer_tooltip = steer_reason
+            .clone()
+            .unwrap_or_else(|| SharedString::from(t!("agent.queue.steer_tooltip")));
+        let steer_target = target.clone();
+        let steer = action_button(
+            ElementId::Name(format!("agent-queue-steer-{key}").into()),
+            can_steer,
+            cx,
+        )
+        .ghost()
+        .xsmall()
+        .label(t!("agent.composer.steer").into_owned())
+        .on_click(cx.listener(move |panel, _, window, cx| {
+            panel.apply_queue_action(steer_target.clone(), QueueAction::Steer, window, cx);
+        }));
+        let steer = div()
+            .id(ElementId::Name(format!("agent-queue-steer-why-{key}").into()))
+            .tooltip(move |window, cx| Tooltip::new(steer_tooltip.clone()).build(window, cx))
+            .child(steer)
+            .into_any_element();
+        let delete_target = target.clone();
+        let delete = icon_button(
+            ElementId::Name(format!("agent-queue-delete-{key}").into()),
+            concept(Concept::Delete),
+            t!("agent.queue.delete"),
+            can_delete,
+            cx,
+        )
+        .xsmall()
+        .cursor_default()
+        .on_click(cx.listener(move |panel, _, window, cx| {
+            panel.apply_queue_action(delete_target.clone(), QueueAction::Delete, window, cx);
+        }));
+        let edit_target = target;
+        let edit = icon_button(
+            ElementId::Name(format!("agent-queue-edit-{key}").into()),
+            concept(Concept::Edit),
+            t!("agent.queue.edit"),
+            can_delete,
+            cx,
+        )
+        .xsmall()
+        .cursor_default()
+        .on_click(cx.listener(move |panel, _, window, cx| {
+            panel.apply_queue_action(edit_target.clone(), QueueAction::Edit, window, cx);
+        }));
+        let text_tooltip = text.clone();
+        Row::new(ElementId::Name(format!("agent-queue-row-{key}").into()))
+            .with_size(Size::XSmall)
+            .leading(
+                Icon::new(concept(Concept::Tasks))
+                    .with_size(Size::XSmall)
+                    .text_color(icon_color),
+            )
+            .child(
+                div()
+                    .id(ElementId::Name(format!("agent-queue-text-{key}").into()))
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .tooltip(move |window, cx| Tooltip::new(text_tooltip.clone()).build(window, cx))
+                    .child(
+                        typography(div(), TypographyRole::Body, size, cx)
+                            .truncate()
+                            .child(text),
+                    ),
+            )
+            .trailing(h_flex().items_center().gap_1().child(steer).child(delete).child(edit))
+            .into_any_element()
     }
 
     fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1769,7 +2459,6 @@ impl AgentPanel {
             .as_ref()
             .and_then(|file| self.history.read(cx).renaming_input_for(file).cloned());
         let panel = cx.weak_entity();
-        let new_chat_label = SharedString::from(t!("agent.new_chat"));
         let rename_label = SharedString::from(t!("agent.history.rename"));
         let running = self.opening || self.run.is_some() || self.session_running;
         let can_rename =
@@ -1876,21 +2565,8 @@ impl AgentPanel {
                             cx,
                         )
                         .dropdown_menu(move |menu, window, cx| {
-                            let panel = panel.clone();
                             let rename_panel = panel.clone();
                             AppMenu::new()
-                                .item(AppMenuItem::new(new_chat_label.clone()).on_select(
-                                    move |_, window, cx| {
-                                        if let Err(error) = panel.update(cx, |panel, cx| {
-                                            panel.new_chat(window, cx);
-                                        }) {
-                                            logging::warn!(
-                                                reason = ?error,
-                                                "agent panel released before new session"
-                                            );
-                                        }
-                                    },
-                                ))
                                 .item(
                                     AppMenuItem::new(rename_label.clone())
                                         .concept(Concept::Personalization)
@@ -2006,7 +2682,10 @@ impl AgentPanel {
                 .label(retry_label)
                 .on_click(cx.listener(|panel, _, _, cx| panel.retry(cx)))
         });
-        let mut alert = InlineAlert::new("agent-error", localized.message).tone(tone);
+        let mut alert = InlineAlert::new("agent-error", localized.message)
+            .tone(tone)
+            .dismissible(true)
+            .on_close(cx.listener(|panel, _, _, cx| panel.dismiss_error(cx)));
         if let Some(retry) = retry {
             alert = alert.action(retry);
         }
@@ -2048,15 +2727,18 @@ fn release_failed_prompt(
     error: Option<app::AppError>,
     generation: u64,
     project_generation: u64,
+    keeps_running: bool,
     cx: &mut AsyncApp,
 ) {
     let restored = this.update(cx, |panel, cx| {
         if panel.is_current_generation(generation, project_generation) {
-            panel.last_message = None;
-            panel.session_running = false;
-            panel
-                .composer
-                .update(cx, |composer, cx| composer.set_running(false, cx));
+            if !keeps_running {
+                panel.last_message = None;
+                panel.session_running = false;
+                panel
+                    .composer
+                    .update(cx, |composer, cx| composer.set_running(false, cx));
+            }
             if let Some(error) = error {
                 panel.report_error(error, cx);
             }
@@ -3041,6 +3723,7 @@ impl Render for AgentPanel {
                 .into_any_element();
         }
         let error = self.render_error(cx);
+        let queue = self.render_queue(cx);
 
         v_flex()
             .size_full()
@@ -3056,6 +3739,7 @@ impl Render for AgentPanel {
             })
             .children(error)
             .children(self.render_sandboxed_auto_approve(cx))
+            .children(queue)
             .child(self.composer.clone())
             .child(self.reference_details.clone())
             .into_any_element()
@@ -3089,12 +3773,13 @@ mod tests {
         ProjectLocation, Protocol, ProviderConfig, TextProviderChange,
     };
     use gpui_kit::test::TestWindowExt as _;
-    use gpui_kit::{AppContext as _, SharedString, TestAppContext, VisualTestContext};
+    use gpui_kit::{AppContext as _, ElementId, SharedString, TestAppContext, VisualTestContext};
     use theme::{AppTheme, ResolvedMode, StyleTheme, ThemePreference, ThemeRegistry};
 
     use super::{
-        AgentPanel, ApprovalAnswers, ApprovalChoice, TranscriptRow, banner_scrim, error_tone,
-        header_title, retry_seconds, suggestion_affordance, tick_retry_remaining,
+        AgentPanel, ApprovalAnswers, ApprovalChoice, QueueAction, QueueTarget, TranscriptRow,
+        banner_scrim, error_tone, header_title, retry_seconds, suggestion_affordance,
+        tick_retry_remaining,
     };
     use crate::agent::history_and_auto::{can_delete, can_fork};
     use crate::design::StatusTone;
@@ -3635,6 +4320,17 @@ mod tests {
                         .any(|row| matches!(row, TranscriptRow::AssistantChunk { .. }))
             })
         });
+    }
+
+    fn session_queue(
+        runtime: &tokio::runtime::Runtime,
+        handle: &AppHandle,
+        session: &app::SessionHandle,
+    ) -> app::AgentQueue {
+        runtime
+            .block_on(handle.subscribe_agent_session(session))
+            .map(|(snapshot, _)| snapshot.queue)
+            .unwrap_or_default()
     }
 
     fn current_session_file(
@@ -4334,6 +5030,407 @@ mod tests {
         });
         pump(&runtime);
         window.run_until_parked();
+        runtime.block_on(harness.shutdown()).expect("shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn the_error_close_button_clears_the_banner(cx: &mut TestAppContext) {
+        let (environment, _directory) = panel_environment();
+        let PanelEnvironment {
+            runtime, harness, ..
+        } = environment;
+        let handle = harness.handle();
+        let (panel, window) = start_panel(cx, &handle);
+        wait_for_current_session(&runtime, window, &panel);
+        window.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.report_error(
+                    AppError::builder(app::ErrorCode::from_static("agent.run_active")).build(),
+                    cx,
+                );
+            });
+        });
+        window.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+        window.update(|window, cx| {
+            window.click(
+                ElementId::NamedChild(Arc::new(ElementId::from("agent-error")), "close".into()),
+                cx,
+            );
+        });
+        assert!(
+            window.update(|_, cx| panel.read(cx).error.is_none()),
+            "the close button dismisses the assistant error"
+        );
+        runtime.block_on(harness.shutdown()).expect("shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn a_run_active_error_clears_when_the_reply_finishes(cx: &mut TestAppContext) {
+        let (environment, _directory) = panel_environment();
+        let PanelEnvironment {
+            runtime, harness, ..
+        } = environment;
+        let handle = harness.handle();
+        let (panel, window) = start_panel(cx, &handle);
+        wait_for_current_session(&runtime, window, &panel);
+        window.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.send("hello".to_owned(), Vec::new(), Some(test_selection()), cx);
+                panel.report_error(
+                    AppError::builder(app::ErrorCode::from_static("agent.run_active")).build(),
+                    cx,
+                );
+                assert!(panel.error.is_some());
+            });
+        });
+        wait_until(&runtime, window, "the finished reply", |window| {
+            window.update(|_, cx| {
+                let panel = panel.read(cx);
+                !panel.session_running
+                    && panel.run.is_none()
+                    && panel.error.is_none()
+                    && panel
+                        .transcript
+                        .read(cx)
+                        .rows()
+                        .iter()
+                        .any(|row| matches!(row, TranscriptRow::AssistantChunk { .. }))
+            })
+        });
+        runtime.block_on(harness.shutdown()).expect("shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn enter_while_a_reply_runs_queues_a_follow_up(cx: &mut TestAppContext) {
+        let (environment, directory) = panel_environment();
+        let PanelEnvironment {
+            runtime, harness, ..
+        } = environment;
+        let handle = harness.handle();
+        harness.install_text_provider(patch_approval_provider());
+        let (panel, window) = start_panel(cx, &handle);
+        let approval = wait_for_patch_approval(&runtime, window, &panel, &directory);
+        let session = window
+            .update(|_, cx| panel.read(cx).session.clone())
+            .expect("the running session");
+        let composer = window.update(|_, cx| panel.read(cx).composer.clone());
+        composer.update_in(window, |composer, window, cx| {
+            composer.set_value("queued while running", window, cx);
+            composer.focus(window, cx);
+        });
+        window.simulate_keystrokes("enter");
+        wait_until(&runtime, window, "the queued follow-up", |_| {
+            session_queue(&runtime, &handle, &session)
+                .follow_up
+                .iter()
+                .any(|message| message.content.contains("queued while running"))
+        });
+        assert!(
+            window.update(|_, cx| {
+                let panel = panel.read(cx);
+                panel.error.is_none() && panel.composer.read(cx).text(cx).is_empty()
+            }),
+            "Enter queues the message without an error and clears the composer"
+        );
+        window.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.answer(
+                    approval,
+                    ApprovalChoice::Decide(app::ApprovalDecision::Deny),
+                    cx,
+                );
+            });
+        });
+        pump(&runtime);
+        window.run_until_parked();
+        runtime.block_on(harness.shutdown()).expect("shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn steering_a_queued_message_moves_it_into_the_run(cx: &mut TestAppContext) {
+        let (environment, directory) = panel_environment();
+        let PanelEnvironment {
+            runtime, harness, ..
+        } = environment;
+        let handle = harness.handle();
+        harness.install_text_provider(patch_approval_provider());
+        let (panel, window) = start_panel(cx, &handle);
+        let approval = wait_for_patch_approval(&runtime, window, &panel, &directory);
+        let session = window
+            .update(|_, cx| panel.read(cx).session.clone())
+            .expect("the running session");
+        window.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.send(
+                    "queued for steering".to_owned(),
+                    Vec::new(),
+                    Some(test_selection()),
+                    cx,
+                );
+            });
+        });
+        wait_until(&runtime, window, "the queued message", |window| {
+            window.update(|_, cx| !panel.read(cx).queue.follow_up.is_empty())
+        });
+        let message_id = session_queue(&runtime, &handle, &session)
+            .follow_up
+            .first()
+            .map(|message| message.id.clone())
+            .expect("the queued message id");
+        window.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+        window.update(|window, cx| {
+            window.click(
+                ElementId::Name(format!("agent-queue-steer-{message_id}").into()),
+                cx,
+            );
+        });
+        wait_until(&runtime, window, "the steered message", |_| {
+            let queue = session_queue(&runtime, &handle, &session);
+            queue.follow_up.is_empty()
+                && queue
+                    .steering
+                    .iter()
+                    .any(|message| message.content.contains("queued for steering"))
+        });
+        assert!(window.update(|_, cx| panel.read(cx).error.is_none()));
+        window.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.answer(
+                    approval,
+                    ApprovalChoice::Decide(app::ApprovalDecision::Deny),
+                    cx,
+                );
+            });
+        });
+        pump(&runtime);
+        window.run_until_parked();
+        runtime.block_on(harness.shutdown()).expect("shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn queued_messages_can_be_deleted_and_edited(cx: &mut TestAppContext) {
+        let (environment, directory) = panel_environment();
+        let PanelEnvironment {
+            runtime, harness, ..
+        } = environment;
+        let handle = harness.handle();
+        harness.install_text_provider(patch_approval_provider());
+        let (panel, window) = start_panel(cx, &handle);
+        let approval = wait_for_patch_approval(&runtime, window, &panel, &directory);
+        let session = window
+            .update(|_, cx| panel.read(cx).session.clone())
+            .expect("the running session");
+        window.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.send(
+                    "delete me".to_owned(),
+                    Vec::new(),
+                    Some(test_selection()),
+                    cx,
+                );
+                panel.send(
+                    "edit me".to_owned(),
+                    Vec::new(),
+                    Some(test_selection()),
+                    cx,
+                );
+            });
+        });
+        wait_until(&runtime, window, "the queued messages", |window| {
+            window.update(|_, cx| panel.read(cx).queue.follow_up.len() == 2)
+        });
+        let queue = session_queue(&runtime, &handle, &session);
+        let delete_id = queue
+            .follow_up
+            .iter()
+            .find(|message| message.content == "delete me")
+            .map(|message| message.id.clone())
+            .expect("the delete message id");
+        let edit_id = queue
+            .follow_up
+            .iter()
+            .find(|message| message.content == "edit me")
+            .map(|message| message.id.clone())
+            .expect("the edit message id");
+        window.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+        window.update(|window, cx| {
+            window.click(
+                ElementId::Name(format!("agent-queue-delete-{delete_id}").into()),
+                cx,
+            );
+        });
+        wait_until(&runtime, window, "the deleted message", |window| {
+            window.update(|_, cx| {
+                let panel = panel.read(cx);
+                !panel.queue_busy
+                    && panel.queue.follow_up.len() == 1
+                    && panel
+                        .queue
+                        .follow_up
+                        .iter()
+                        .all(|message| message.content != "delete me")
+            })
+        });
+        let composer = window.update(|_, cx| panel.read(cx).composer.clone());
+        composer.update_in(window, |composer, window, cx| {
+            composer.set_value("draft in the composer", window, cx);
+        });
+        window.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+        window.update(|window, cx| {
+            window.click(
+                ElementId::Name(format!("agent-queue-edit-{edit_id}").into()),
+                cx,
+            );
+        });
+        pump(&runtime);
+        window.run_until_parked();
+        assert!(
+            session_queue(&runtime, &handle, &session)
+                .follow_up
+                .iter()
+                .any(|message| message.content == "edit me"),
+            "editing is refused while the composer holds a draft"
+        );
+        assert_eq!(
+            window.update(|_, cx| panel.read(cx).composer.read(cx).text(cx)),
+            "draft in the composer"
+        );
+        composer.update_in(window, |composer, window, cx| {
+            composer.set_value("", window, cx);
+        });
+        window.update(|window, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.apply_queue_action(
+                    QueueTarget::Runtime(edit_id.clone()),
+                    QueueAction::Edit,
+                    window,
+                    cx,
+                );
+            });
+        });
+        wait_until(&runtime, window, "the edited message", |window| {
+            window.update(|_, cx| {
+                let panel = panel.read(cx);
+                panel.composer.read(cx).text(cx) == "edit me"
+                    && panel.queue.follow_up.is_empty()
+                    && !panel.queue_busy
+            })
+        });
+        window.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.answer(
+                    approval,
+                    ApprovalChoice::Decide(app::ApprovalDecision::Deny),
+                    cx,
+                );
+            });
+        });
+        pump(&runtime);
+        window.run_until_parked();
+        runtime.block_on(harness.shutdown()).expect("shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn a_mention_message_queues_locally_and_sends_after_the_run(cx: &mut TestAppContext) {
+        let (environment, directory) = panel_environment();
+        let PanelEnvironment {
+            runtime, harness, ..
+        } = environment;
+        let handle = harness.handle();
+        let provider = patch_approval_provider();
+        harness.install_text_provider(provider.clone());
+        let (panel, window) = start_panel(cx, &handle);
+        let approval = wait_for_patch_approval(&runtime, window, &panel, &directory);
+        let session = window
+            .update(|_, cx| panel.read(cx).session.clone())
+            .expect("the running session");
+        let mentions = super::draft_mentions(&[app::AgentMention {
+            id: "00000000-0000-0000-0000-000000000001".to_owned(),
+            label: "Storyboard".to_owned(),
+            source: app::MentionSource::Template {
+                id: "storyboard".to_owned(),
+                template_kind: "drafting".to_owned(),
+            },
+            data_type: "NODE".to_owned(),
+            value: serde_json::Value::Null,
+        }]);
+        window.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.send(
+                    "mention while running".to_owned(),
+                    mentions,
+                    Some(test_selection()),
+                    cx,
+                );
+            });
+        });
+        assert!(
+            window.update(|_, cx| {
+                let panel = panel.read(cx);
+                panel.error.is_none()
+                    && panel
+                        .pending_prompts
+                        .iter()
+                        .any(|prompt| prompt.message.text.contains("mention while running"))
+            }),
+            "a message with a mention waits in the local queue"
+        );
+        assert!(session_queue(&runtime, &handle, &session).follow_up.is_empty());
+        window.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.answer(
+                    approval,
+                    ApprovalChoice::Decide(app::ApprovalDecision::Deny),
+                    cx,
+                );
+            });
+        });
+        wait_until(&runtime, window, "the local queued message", |_| {
+            requests_contain(&provider, "mention while running")
+        });
+        runtime.block_on(harness.shutdown()).expect("shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn stop_then_send_queues_until_the_run_ends(cx: &mut TestAppContext) {
+        let (environment, directory) = panel_environment();
+        let PanelEnvironment {
+            runtime, harness, ..
+        } = environment;
+        let handle = harness.handle();
+        let provider = patch_approval_provider();
+        harness.install_text_provider(provider.clone());
+        let (panel, window) = start_panel(cx, &handle);
+        let _approval = wait_for_patch_approval(&runtime, window, &panel, &directory);
+        window.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.stop(cx);
+                assert!(panel.stopping, "the panel stays in the stopping state");
+                panel.send(
+                    "queued after stop".to_owned(),
+                    Vec::new(),
+                    Some(test_selection()),
+                    cx,
+                );
+                assert!(
+                    panel.session_running,
+                    "sending after Stop does not make the panel look idle"
+                );
+                assert!(panel.error.is_none());
+            });
+        });
+        wait_until(&runtime, window, "the message queued after Stop", |window| {
+            !window.update(|_, cx| panel.read(cx).stopping)
+                && requests_contain(&provider, "queued after stop")
+        });
         runtime.block_on(harness.shutdown()).expect("shutdown");
     }
 

@@ -4,6 +4,7 @@ use std::rc::Rc;
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
 use gpui_kit::component::label::Label;
+use gpui_kit::component::select::{Select, SelectEvent, SelectState};
 use gpui_kit::component::{Icon, Sizable, Size, WindowExt};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -16,8 +17,9 @@ use crate::design::dialog::{
 use crate::design::toast::Toast;
 use crate::design::{
     Disclosure, Field, FieldRow, InlineAlert, SegmentedControl, SegmentedItem, StatusTone,
-    action_button, input_style, textarea_style, typography,
+    action_button, input_style, select_style, textarea_style, typography,
 };
+use crate::settings::{SettingsChoice, choice_select};
 use crate::shell::root::{Navigate, Route};
 use crate::state::{AppState, ErrorCenter};
 
@@ -132,7 +134,6 @@ pub enum CreationIssue {
     Resolution,
     FrameRate,
     Language,
-    ModelPair(app::ModelTask),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -188,11 +189,6 @@ impl CreationDraft {
             };
             if let Some(issue) = issue {
                 issues.push(issue);
-            }
-        }
-        for (task, provider, model) in &self.model_pairs {
-            if provider.trim().is_empty() != model.trim().is_empty() {
-                issues.push(CreationIssue::ModelPair(*task));
             }
         }
         issues
@@ -712,6 +708,7 @@ pub fn show_new_project_dialog(
     cx: &mut App,
 ) -> Entity<NewProjectDialog> {
     let dialog = cx.new(|cx| NewProjectDialog::new(initial_prompt, app_state, window, cx));
+    dialog.update(cx, |dialog, cx| dialog.load_models(window, cx));
     let initial_draft = dialog.read(cx).draft(cx);
     let initial_prompt = dialog.read(cx).prompt.read(cx).value();
     let content = dialog.clone();
@@ -847,7 +844,7 @@ pub struct NewProjectDialog {
     aspect_ratio: String,
     resolution: String,
     fps: u32,
-    model_pairs: Vec<ModelPairInputs>,
+    model_pairs: Vec<ModelChoiceInputs>,
     models_expanded: bool,
     directory: Option<PathBuf>,
     status: Option<app::ProjectDirectoryStatus>,
@@ -859,10 +856,26 @@ pub struct NewProjectDialog {
     _input_subscriptions: Vec<Subscription>,
 }
 
-struct ModelPairInputs {
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ModelChoice {
+    provider: String,
+    model: String,
+}
+
+impl ModelChoice {
+    fn new(provider: impl Into<String>, model: impl Into<String>) -> Self {
+        Self {
+            provider: provider.into(),
+            model: model.into(),
+        }
+    }
+}
+
+struct ModelChoiceInputs {
     task: app::ModelTask,
-    provider: Entity<InputState>,
-    model: Entity<InputState>,
+    select: Entity<SelectState<Vec<SettingsChoice<Option<ModelChoice>>>>>,
+    loading: bool,
+    configured: bool,
 }
 
 impl EventEmitter<Navigate> for NewProjectDialog {}
@@ -922,26 +935,30 @@ impl NewProjectDialog {
         let model_pairs = app::ModelTask::ALL
             .iter()
             .map(|task| {
-                let provider = cx.new(|cx| {
-                    InputState::new(window, cx)
-                        .placeholder(t!("projects.new.provider_placeholder").into_owned())
-                });
-                let model = cx.new(|cx| {
-                    InputState::new(window, cx)
-                        .placeholder(t!("projects.new.model_placeholder").into_owned())
-                });
-                input_subscriptions.push(cx.observe_in(&provider, window, |_, _, window, cx| {
-                    window.refresh();
-                    cx.notify();
-                }));
-                input_subscriptions.push(cx.observe_in(&model, window, |_, _, window, cx| {
-                    window.refresh();
-                    cx.notify();
-                }));
-                ModelPairInputs {
+                let select: Entity<SelectState<Vec<SettingsChoice<Option<ModelChoice>>>>> =
+                    choice_select(
+                        vec![SettingsChoice::new(t!("projects.new.model_not_set"), None)],
+                        Some(0),
+                        window,
+                        cx,
+                    );
+                input_subscriptions.push(cx.subscribe_in(
+                    &select,
+                    window,
+                    |_,
+                     _,
+                     _: &SelectEvent<Vec<SettingsChoice<Option<ModelChoice>>>>,
+                     window,
+                     cx| {
+                        window.refresh();
+                        cx.notify();
+                    },
+                ));
+                ModelChoiceInputs {
                     task: *task,
-                    provider,
-                    model,
+                    select,
+                    loading: true,
+                    configured: false,
                 }
             })
             .collect();
@@ -983,13 +1000,71 @@ impl NewProjectDialog {
             draft = draft.with_description(Some(description));
         }
         for pair in &self.model_pairs {
-            draft = draft.with_model_pair(
-                pair.task,
-                pair.provider.read(cx).value().trim().to_owned(),
-                pair.model.read(cx).value().trim().to_owned(),
-            );
+            let Some(choice) = pair
+                .select
+                .read(cx)
+                .selected_value()
+                .and_then(|value| value.as_ref())
+                .cloned()
+            else {
+                continue;
+            };
+            draft = draft.with_model_pair(pair.task, choice.provider, choice.model);
         }
         draft
+    }
+
+    fn load_models(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let handle = self.app_state.read(cx).handle().clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let text = handle.text_model_choices().await;
+            let media = handle.media_provider_settings().await;
+            if let Err(error) = this.update_in(cx, |dialog, window, cx| {
+                dialog.apply_model_choices(text, media, window, cx);
+            }) {
+                logging::warn!(reason = ?error, "new project model choices update failed");
+            }
+        })
+        .detach();
+    }
+
+    fn apply_model_choices(
+        &mut self,
+        text: Result<Vec<app::TextModelChoice>, app::AppError>,
+        media: Result<app::MediaProviderSettings, app::AppError>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let text = match text {
+            Ok(choices) => choices,
+            Err(error) => {
+                logging::warn!(
+                    error.code = %error.code(),
+                    "new project text model choices unavailable"
+                );
+                Vec::new()
+            }
+        };
+        let media = match media {
+            Ok(settings) => Some(settings.providers().to_vec()),
+            Err(error) => {
+                logging::warn!(
+                    error.code = %error.code(),
+                    "new project media model choices unavailable"
+                );
+                None
+            }
+        };
+        for pair in &mut self.model_pairs {
+            let choices = task_model_choices(pair.task, &text, media.as_deref());
+            pair.loading = false;
+            pair.configured = choices.len() > 1;
+            pair.select.update(cx, |state, cx| {
+                state.set_items(choices, window, cx);
+            });
+        }
+        window.refresh();
+        cx.notify();
     }
 
     fn submission(&self, prompt_nonempty: bool) -> SubmissionAction {
@@ -1318,10 +1393,62 @@ fn creation_issue_message(issue: Option<CreationIssue>) -> Option<SharedString> 
         CreationIssue::Resolution => Some(t!("projects.new.resolution_invalid").into()),
         CreationIssue::FrameRate => Some(t!("projects.new.frame_rate_invalid").into()),
         CreationIssue::Language => Some(t!("projects.new.language_invalid").into()),
-        CreationIssue::ModelPair(task) => {
-            let task = t!(model_task_key(task));
-            Some(t!("projects.new.model_pair_error", task = task).into())
+    }
+}
+
+fn task_model_choices(
+    task: app::ModelTask,
+    text: &[app::TextModelChoice],
+    media: Option<&[app::MediaProviderEntry]>,
+) -> Vec<SettingsChoice<Option<ModelChoice>>> {
+    let mut choices = vec![SettingsChoice::new(t!("projects.new.model_not_set"), None)];
+    match task {
+        app::ModelTask::Text => {
+            choices.extend(text.iter().map(|choice| {
+                SettingsChoice::new(
+                    choice.label().to_owned(),
+                    Some(ModelChoice::new(
+                        choice.selection().provider_id.clone(),
+                        choice.selection().model_id.clone(),
+                    )),
+                )
+            }));
         }
+        app::ModelTask::Image | app::ModelTask::Video | app::ModelTask::Audio => {
+            let Some(providers) = media else {
+                return choices;
+            };
+            let Some(model_type) = media_model_type(task) else {
+                return choices;
+            };
+            for entry in providers {
+                if !entry.is_ready() {
+                    continue;
+                }
+                let provider = entry.descriptor().id.clone();
+                let label = entry.descriptor().label.clone();
+                for model in &entry.descriptor().models {
+                    if model.model_type != model_type {
+                        continue;
+                    }
+                    choices.push(SettingsChoice::new(
+                        format!("{label} · {}", model.label),
+                        Some(ModelChoice::new(provider.clone(), model.id.clone())),
+                    ));
+                }
+            }
+        }
+        _ => {}
+    }
+    choices
+}
+
+fn media_model_type(task: app::ModelTask) -> Option<app::ProviderModelType> {
+    match task {
+        app::ModelTask::Image => Some(app::ProviderModelType::Image),
+        app::ModelTask::Video => Some(app::ProviderModelType::Video),
+        app::ModelTask::Audio => Some(app::ProviderModelType::Audio),
+        _ => None,
     }
 }
 
@@ -1477,30 +1604,27 @@ impl Render for NewProjectDialog {
         );
         let mut model_rows = v_flex().w_full().gap(theme.style.space.control_gap);
         for pair in &self.model_pairs {
+            let hint = if pair.loading {
+                Some(t!("projects.new.models_loading").into_owned())
+            } else if !pair.configured {
+                Some(t!("projects.new.models_empty").into_owned())
+            } else {
+                None
+            };
+            let label = t!(model_task_key(pair.task));
+            let field = match hint {
+                Some(hint) => Field::new(label.clone()).description(hint),
+                None => Field::new(label.clone()),
+            };
             model_rows = model_rows.child(
-                Field::new(t!(model_task_key(pair.task))).child(
-                    FieldRow::new()
-                        .child(input_style(
-                            Input::new(&pair.provider)
-                                .w_full()
-                                .aria_label(t!("projects.new.provider_placeholder").into_owned()),
-                            size,
-                            enabled,
-                            pair.provider.read(cx).focus_handle(cx).is_focused(window),
-                            false,
-                            cx,
-                        ))
-                        .child(input_style(
-                            Input::new(&pair.model)
-                                .w_full()
-                                .aria_label(t!("projects.new.model_placeholder").into_owned()),
-                            size,
-                            enabled,
-                            pair.model.read(cx).focus_handle(cx).is_focused(window),
-                            false,
-                            cx,
-                        )),
-                ),
+                field.child(select_style(
+                    Select::new(&pair.select)
+                        .w_full()
+                        .accessibility_label(label.into_owned()),
+                    size,
+                    enabled && !pair.loading && pair.configured,
+                    cx,
+                )),
             );
         }
         let models_field = Disclosure::new("new-project-models")
@@ -1580,8 +1704,8 @@ mod tests {
     use app::{CreativeDefaults, NewSemanticProject};
 
     use super::{
-        NewProjectDialog, ProjectOpenFailure, SubmissionAction, open_project_request,
-        show_new_project_dialog, submission_action,
+        CreationDraft, CreationPresets, NewProjectDialog, ProjectOpenFailure, SubmissionAction,
+        open_project_request, show_new_project_dialog, submission_action,
     };
     use crate::state::AppState;
 
@@ -1832,5 +1956,36 @@ mod tests {
             ))
             .expect("semantic project opens");
         runtime.block_on(harness.shutdown()).expect("shutdown");
+    }
+
+    #[test]
+    fn selected_model_defaults_write_provider_and_model_edits() {
+        let draft = CreationDraft::new("Inn", CreationPresets::for_locale("en")).with_model_pair(
+            app::ModelTask::Image,
+            "studio",
+            "poster",
+        );
+        assert_eq!(
+            draft.model_edits(),
+            vec![
+                app::ManifestEdit::new(
+                    app::ManifestField::Provider(app::ModelTask::Image),
+                    app::ManifestValue::Text("studio".to_owned()),
+                ),
+                app::ManifestEdit::new(
+                    app::ManifestField::Model(app::ModelTask::Image),
+                    app::ManifestValue::Text("poster".to_owned()),
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn not_set_model_defaults_write_no_edits() {
+        let draft = CreationDraft::new("Inn", CreationPresets::for_locale("en"));
+        assert!(draft.model_edits().is_empty());
+        let empty_pair = CreationDraft::new("Inn", CreationPresets::for_locale("en"))
+            .with_model_pair(app::ModelTask::Text, "", "");
+        assert!(empty_pair.model_edits().is_empty());
     }
 }

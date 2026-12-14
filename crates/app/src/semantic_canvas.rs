@@ -1463,7 +1463,8 @@ pub(crate) fn encode_canvas_patches(
             | ViewPatch::ResizeNode { .. }
             | ViewPatch::ClearSize { .. }
             | ViewPatch::SetParent { .. }
-            | ViewPatch::SetData { .. } => None,
+            | ViewPatch::SetData { .. }
+            | ViewPatch::BringNodesToFront { .. } => None,
             _ => None,
         })
         .collect();
@@ -1486,7 +1487,8 @@ pub(crate) fn validate_canvas_patches(
             | ViewPatch::MoveNode { .. }
             | ViewPatch::ResizeNode { .. }
             | ViewPatch::ClearSize { .. }
-            | ViewPatch::SetParent { .. } => None,
+            | ViewPatch::SetParent { .. }
+            | ViewPatch::BringNodesToFront { .. } => None,
             _ => None,
         };
         if let Some(node) = node {

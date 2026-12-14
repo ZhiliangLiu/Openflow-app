@@ -101,7 +101,7 @@ On macOS without a hardware GPU (e.g., macOS VMs, CI runners, headless nodes), `
 
 * Renders into a BGRA8 offscreen texture matching GPUI's native `RenderImage` pixel layout (zero channel swizzle).
 * Uses 1× logical pixel resolution while a pan/zoom gesture is active, upgrading to full `window.scale_factor()` resolution once the viewport settles.
-* Caches the rendered `Arc<RenderImage>` keyed by the retained scene key (graph identity and version, node appearance, selection, drag/resize preview, hover, connection preview, run state, theme colors and style tokens), the pixel size and render scale, the viewport bits, and the grid settings. Idle frames reuse the cached image with no GPU submission or readback.
+* Caches the rendered `Arc<RenderImage>` keyed by the retained scene key (graph identity and version, node appearance and z order, selection, drag/resize preview, hover, connection preview, run state, theme colors and style tokens), the pixel size and render scale, the viewport bits, and the grid settings. Idle frames reuse the cached image with no GPU submission or readback. Node z-order changes bump the graph version, so a raise or a persisted reorder invalidates the image while a pan or zoom keeps it because only the camera uniforms change.
 * Explicitly calls `window.drop_image(previous)` whenever the cached `Arc<RenderImage>` is replaced so GPUI's `WgpuAtlas` / Metal sprite atlas reaps previous textures on the next frame without VRAM growth.
 
 ## 5. WGSL 4-Pass Analytic SDF Pipeline (`library/node-graph/src/canvas_shaders.wgsl`)
@@ -158,6 +158,8 @@ cargo test -p node-graph --lib -- --ignored --nocapture phase3_pan_zoom_microben
 cargo build -p ui --example canvas_bench
 xvfb-run -a -s "-screen 0 1280x800x24" ./target/debug/examples/canvas_bench --bench --nodes 50 --edges 150 --frames 15
 xvfb-run -a -s "-screen 0 1280x800x24" ./target/debug/examples/canvas_bench --bench --nodes 1000 --edges 3000 --frames 15
+xvfb-run -a -s "-screen 0 1280x800x24" ./target/debug/examples/canvas_bench --bench --nodes 1000 --edges 3000 --frames 15 --spread
+xvfb-run -a -s "-screen 0 1280x800x24" ./target/debug/examples/canvas_bench --bench --nodes 1000 --edges 3000 --frames 15 --spread --groups
 OPENFLOW_CANVAS_BACKEND=software ./target/debug/examples/canvas_bench --bench --nodes 1000 --edges 3000 --frames 30
 OPENFLOW_CANVAS_BACKEND=gpui ./target/debug/examples/canvas_bench --bench --nodes 1000 --edges 3000 --frames 30
 ```
@@ -204,3 +206,17 @@ Re-measure with `cargo test -p node-graph --lib -- --ignored --nocapture phase3_
 ### 8.5 Tier 1 Presentation Cost
 
 Tier 1 presents through a GPU-to-CPU hop: `WgpuCanvasRenderer::render` copies the offscreen texture into a staging buffer, waits for the device, and wraps the pixels in `Arc<RenderImage>`, which GPUI uploads into its sprite atlas. That hop sets the per-frame floor for the backend and is why Tier 1 renders gestures at 1x and restores `window.scale_factor()` resolution once the viewport settles.
+
+### 8.6 Overlapping Card Paint Order
+
+Cards are hosted GPUI elements, so their text and media cannot be rasterized into the offscreen card layer. A single batched frame pass followed by one content pass would paint every card's content above every card's frame, letting a lower card's text show through a higher card. The canvas therefore composites only the cards that take part in an overlap, in ascending z order, after the batched content:
+
+1. Background, inactive and active edges, run glows, connection preview and alignment guides.
+2. Batched card frames and ports, or the Tier 1/2 offscreen image that already contains every frame and port.
+3. Content of every card that does not overlap another painted card.
+4. Each overlapping card in ascending z order: its frame (batched frame style, including selection and hover borders and the category strip), then its content element, then its ports in `GpuiBatched`.
+5. Resize handles, focus glow and marquee.
+
+`GraphData` maintains the overlap membership incrementally: same-layer cards are marked when their world rectangles have a positive intersection area, while a group only marks against a higher card when the group's `content_size` rectangle (its title/header band, falling back to a 32-world-unit top band when unset) intersects that card, so a group's background frame and its members do not start an occlusion. The marks are refreshed only for the inserted, moved, resized or removed node, a changed `content_size` or layer, and their previous and current neighbours. Rendering reads membership in O(1) per painted card, so no spatial query is added to a frame. Cards outside any overlap keep the batched frame and content passes in all three tiers, and the Tier 1/2 retained image is unchanged. Preview moves and resizes raise the affected card and any card intersecting the resize preview for the duration of the gesture, and the marks are not part of the retained scene key. A raised card enters the per-card pass only when its preview frame intersects another painted card's frame, so a multi-selection drag of non-overlapping cards stays batched.
+
+Ordering is `(layer, session raise, selection, document order)`, with groups at `layer = -1` so they stay below member cards. `GraphData::raise_nodes` advances a session-only counter on click, marquee selection and drag release; a completed drag also writes `ViewPatch::BringNodesToFront` in the same canvas transaction as its move so the node order in the canvas file records the new stacking for the next session. The reorder moves a raised node after its last sibling's subtree under the same parent, and moves a raised group with its whole subtree in parent-first order, so the document keeps parents before children. A click that does not move a card changes only the session counter and writes no file. Hit testing uses the same key, so the top-most card is painted last and found first by hit testing.
