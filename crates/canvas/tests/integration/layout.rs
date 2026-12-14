@@ -727,8 +727,8 @@ fn smart_layout_places_structural_inputs_above_prompt_inputs() {
         "id": "layout",
         "name": "Layout",
         "nodes": [
-            node("structural", 0.0, 0.0),
             node("prompt", 0.0, 0.0),
+            node("structural", 0.0, 0.0),
             node("target", 600.0, 0.0)
         ]
     }));
@@ -765,9 +765,9 @@ fn smart_layout_orders_a_rank_by_semantic_role() {
         "id": "layout",
         "name": "Layout",
         "nodes": [
-            node("character", 0.0, 0.0),
-            node("location", 0.0, 0.0),
             node("document", 0.0, 0.0),
+            node("location", 0.0, 0.0),
+            node("character", 0.0, 0.0),
             node("target", 600.0, 0.0)
         ]
     }));

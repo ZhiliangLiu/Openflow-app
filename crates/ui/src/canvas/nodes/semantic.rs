@@ -936,8 +936,8 @@ fn semantic_card_role(
                 };
             }
             match snapshot
-                .and_then(|snapshot| card.address())
-                .and_then(|address| snapshot.row(address))
+                .zip(card.address())
+                .and_then(|(snapshot, address)| snapshot.row(address))
                 .map(SymbolRow::category)
             {
                 Some(SymbolCategory::Document)

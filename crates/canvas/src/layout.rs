@@ -647,10 +647,10 @@ fn compute_smart(input: &LayoutInput) -> Result<Arrangement, CanvasError> {
 
     let mut lifted: HashMap<(usize, usize), LiftedEdge> = HashMap::new();
     for edge in &input.edges {
-        let Some(source) = lift_to_root(input, &roots_by_name, edge.source()) else {
+        let Some(source) = lift_to_root(input, &roots_by_name, &edge.source) else {
             continue;
         };
-        let Some(target) = lift_to_root(input, &roots_by_name, edge.target()) else {
+        let Some(target) = lift_to_root(input, &roots_by_name, &edge.target) else {
             continue;
         };
         if source == target {
@@ -662,7 +662,7 @@ fn compute_smart(input: &LayoutInput) -> Result<Arrangement, CanvasError> {
             structural: 0,
             prompt: 0,
         });
-        match edge.purpose() {
+        match edge.purpose {
             ProjectionPurpose::StructuralInput => entry.structural += 1,
             ProjectionPurpose::Prompt => entry.prompt += 1,
         }
@@ -1176,10 +1176,7 @@ fn sort_rank(entries: &mut [SmartEntry], keys: &HashMap<usize, Option<f64>>) {
                 .then(left.root.cmp(&right.root)),
             (Some(_), None) => Ordering::Less,
             (None, Some(_)) => Ordering::Greater,
-            (None, None) => left
-                .vertical
-                .total_cmp(&right.vertical)
-                .then(left.root.cmp(&right.root)),
+            (None, None) => Ordering::Equal,
         }
     });
 }
