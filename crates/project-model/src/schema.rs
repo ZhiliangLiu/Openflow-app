@@ -2551,7 +2551,7 @@ fn parse_generation_params(
                 DiagnosticCode::INVALID_XML,
                 attribute.range_qname(),
                 Some(format!("params.{name}").as_str()),
-                Some("lowercase-hyphenated-name"),
+                Some("ascii-parameter-name"),
             );
             continue;
         }
@@ -2650,19 +2650,38 @@ pub fn is_generation_parameter_name(value: &str) -> bool {
     let Some(first) = bytes.next() else {
         return false;
     };
-    first.is_ascii_lowercase()
-        && bytes.all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+    first.is_ascii_alphabetic()
+        && bytes.all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
 }
 
 fn valid_creative_parameter(name: &str, value: &str) -> bool {
     match name {
-        "aspect-ratio" => match value.split_once(':') {
-            Some((width, height)) => {
-                positive_integer(width).is_some() && positive_integer(height).is_some()
+        "aspect-ratio" => {
+            matches!(value, "adaptive" | "auto")
+                || match value.split_once(':') {
+                    Some((width, height)) => {
+                        positive_integer(width).is_some() && positive_integer(height).is_some()
+                    }
+                    None => false,
+                }
+        }
+        "resolution" => {
+            if let Some(digits) = value
+                .strip_suffix('p')
+                .or_else(|| value.strip_suffix('P'))
+            {
+                return positive_integer(digits).is_some();
             }
-            None => false,
-        },
-        "resolution" => value.strip_suffix('p').and_then(positive_integer).is_some(),
+            if let Some(digits) = value.strip_suffix('k').or_else(|| value.strip_suffix('K')) {
+                return positive_decimal(digits).is_some();
+            }
+            match value.split_once('x') {
+                Some((width, height)) => {
+                    positive_integer(width).is_some() && positive_integer(height).is_some()
+                }
+                None => false,
+            }
+        }
         "fps" => positive_integer(value).is_some(),
         "language" => {
             !value.is_empty()
@@ -2677,12 +2696,29 @@ fn valid_creative_parameter(name: &str, value: &str) -> bool {
 
 fn creative_parameter_expected(name: &str) -> &'static str {
     match name {
-        "aspect-ratio" => "positive-integer:positive-integer",
-        "resolution" => "positive-integer-p",
+        "aspect-ratio" => "positive-integer:positive-integer|adaptive|auto",
+        "resolution" => "positive-integer-p|positive-number-k|positive-integer-x-positive-integer",
         "fps" => "positive-integer",
         "language" => "bcp-47-language-tag",
         _ => "value",
     }
+}
+
+fn positive_decimal(value: &str) -> Option<f64> {
+    let mut parts = value.split('.');
+    let whole = parts.next()?;
+    let fraction = parts.next();
+    if parts.next().is_some()
+        || whole.is_empty()
+        || !whole.bytes().all(|byte| byte.is_ascii_digit())
+        || fraction.is_some_and(|digits| {
+            digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit())
+        })
+    {
+        return None;
+    }
+    let parsed = value.parse::<f64>().ok()?;
+    (parsed.is_finite() && parsed > 0.0).then_some(parsed)
 }
 
 fn positive_integer(value: &str) -> Option<u64> {
@@ -2747,7 +2783,12 @@ fn parse_inputs(
 }
 
 fn is_role_name(value: &str) -> bool {
-    is_generation_parameter_name(value)
+    let mut bytes = value.bytes();
+    let Some(first) = bytes.next() else {
+        return false;
+    };
+    first.is_ascii_lowercase()
+        && bytes.all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
 }
 
 fn is_input_target(value: &str) -> bool {
@@ -3320,4 +3361,75 @@ fn ownership_conflict(
         ));
     }
     diagnostic
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{is_generation_parameter_name, valid_creative_parameter};
+
+    #[test]
+    fn generation_parameter_names_accept_ascii_parameter_names() {
+        for name in [
+            "aspect_ratio",
+            "image_size",
+            "aspectRatio",
+            "imageSize",
+            "aspect-ratio",
+            "negative_prompt",
+            "seed",
+            "output_format",
+            "generate_audio",
+        ] {
+            assert!(is_generation_parameter_name(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn generation_parameter_names_reject_unsafe_xml_names() {
+        for name in [
+            "",
+            "1abc",
+            "-bad",
+            "_bad",
+            "bad:name",
+            "xmlns:foo",
+            "bad name",
+            "bad<",
+            "bad>",
+            "bad\"",
+            "bad=",
+            "bad/",
+        ] {
+            assert!(!is_generation_parameter_name(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn creative_parameters_accept_provider_declared_values() {
+        for value in ["16:9", "1:1", "adaptive", "auto"] {
+            assert!(valid_creative_parameter("aspect-ratio", value), "{value}");
+        }
+        for value in [
+            "4k", "4K", "1K", "1.5K", "2K", "1080p", "768P", "480P", "1024x1024",
+        ] {
+            assert!(valid_creative_parameter("resolution", value), "{value}");
+        }
+        assert!(valid_creative_parameter("fps", "24"));
+        assert!(valid_creative_parameter("language", "zh-CN"));
+    }
+
+    #[test]
+    fn creative_parameters_reject_malformed_values() {
+        for value in ["16:", "0:9", "wide", "16:9:1", ""] {
+            assert!(!valid_creative_parameter("aspect-ratio", value), "{value}");
+        }
+        for value in [
+            "0K", "K", "1024x", "abc", "0p", "1.5.2K", "-1K", "1024x0", ".K", "NaNK", "infK",
+            ".5K", "1.K",
+        ] {
+            assert!(!valid_creative_parameter("resolution", value), "{value}");
+        }
+        assert!(!valid_creative_parameter("fps", "0"));
+        assert!(!valid_creative_parameter("language", "en US"));
+    }
 }

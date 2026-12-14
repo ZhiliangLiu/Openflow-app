@@ -1173,14 +1173,58 @@ pub fn diagnostic_key(code: &str) -> String {
     format!("semantic_diagnostics.project_model.{bare}")
 }
 
-pub fn diagnostic_message(code: &str) -> String {
-    let key = diagnostic_key(code);
-    let message = t!(&key).into_owned();
-    if message.contains("translation missing") {
-        t!("semantic_diagnostics.project_model.unknown", code = code).into_owned()
-    } else {
-        message
+pub fn format_diagnostic(diagnostic: &app::Diagnostic) -> String {
+    format_diagnostic_parts(
+        diagnostic.code().as_str(),
+        diagnostic.field(),
+        diagnostic.expected(),
+    )
+}
+
+pub fn format_diagnostic_error(error: &app::AppError) -> String {
+    let field = error_param(error, "field").or_else(|| error_param(error, "parameter"));
+    let expected = error_param(error, "expected");
+    format_diagnostic_parts(error.code().as_str(), field.as_deref(), expected.as_deref())
+}
+
+fn error_param(error: &app::AppError, key: &str) -> Option<String> {
+    match error.params().get(key)? {
+        app::ParamValue::Text(text) => Some(text.clone()),
+        app::ParamValue::Integer(value) => Some(value.to_string()),
+        app::ParamValue::Bool(value) => Some(value.to_string()),
+        _ => None,
     }
+}
+
+fn format_diagnostic_parts(code: &str, field: Option<&str>, expected: Option<&str>) -> String {
+    let key = diagnostic_key(code);
+    let field = field.filter(|value| !value.is_empty());
+    let expected = expected.filter(|value| !value.is_empty());
+    let message = match (field, expected) {
+        (Some(field), Some(expected)) => t!(&key, field = field, expected = expected).into_owned(),
+        (Some(field), None) => t!(&key, field = field).into_owned(),
+        (None, Some(expected)) => t!(&key, expected = expected).into_owned(),
+        (None, None) => t!(&key).into_owned(),
+    };
+    if message == key || message.contains("translation missing") {
+        return t!("semantic_diagnostics.project_model.unknown", code = code).into_owned();
+    }
+    if !message.contains("%{") {
+        return message;
+    }
+    let generic_key = format!("{key}_generic");
+    let generic = t!(&generic_key).into_owned();
+    if generic == generic_key
+        || generic.contains("translation missing")
+        || generic.contains("%{")
+    {
+        return t!("semantic_diagnostics.project_model.unknown", code = code).into_owned();
+    }
+    generic
+}
+
+pub fn diagnostic_message(code: &str) -> String {
+    format_diagnostic_parts(code, None, None)
 }
 
 pub fn reference_addresses(source: &str) -> Vec<String> {
@@ -1318,8 +1362,8 @@ mod tests {
         Styled as _, TestAppContext, Window, div, px,
     };
     use project_model::{
-        CreativeDefaults, SemanticSnapshot, SemanticUpdate, SourceFile, SymbolCategory,
-        parse_source, update_snapshot,
+        CreativeDefaults, Diagnostic, DiagnosticCode, SemanticSnapshot, SemanticUpdate, Severity,
+        SourceFile, SymbolCategory, parse_source, update_snapshot,
     };
     use rust_i18n::t;
     use theme::{ThemePreference, ThemeRegistry};
@@ -1327,8 +1371,9 @@ mod tests {
     use super::{
         MentionAcceptance, MentionCandidate, MentionCandidateKind, MentionPicker, MentionState,
         ReferenceSelectorMode, candidate_badge, candidate_group_label, diagnostic_key,
-        diagnostic_message, reference_addresses, reference_at_offset, reference_catalog_for,
-        reference_display_name, rewrite_reference_selector,
+        diagnostic_message, format_diagnostic, format_diagnostic_error, reference_addresses,
+        reference_at_offset, reference_catalog_for, reference_display_name,
+        rewrite_reference_selector,
     };
 
     const LINXIAO: &str = r#"<entity id="linxiao" kind="character" name="林霄">
@@ -1549,6 +1594,86 @@ mod tests {
             diagnostic_message("project_model.ref.unknown_code"),
             "translation missing"
         );
+    }
+
+    #[test]
+    fn format_diagnostic_interpolates_the_parameter_field() {
+        let _locale_guard = crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
+        let diagnostic = Diagnostic::new(
+            DiagnosticCode::new("invalid_parameter"),
+            Severity::Error,
+            0..0,
+            String::new(),
+        )
+        .with_field("aspect_ratio");
+        let message = format_diagnostic(&diagnostic);
+        assert!(message.contains("aspect_ratio"), "{message}");
+        assert!(!message.contains("%{field}"), "{message}");
+    }
+
+    #[test]
+    fn format_diagnostic_interpolates_field_and_expected() {
+        let _locale_guard = crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
+        let diagnostic = Diagnostic::new(
+            DiagnosticCode::new("manifest.invalid_value"),
+            Severity::Error,
+            0..0,
+            String::new(),
+        )
+        .with_field("resolution")
+        .with_expected("720p");
+        let message = format_diagnostic(&diagnostic);
+        assert!(message.contains("resolution"), "{message}");
+        assert!(message.contains("720p"), "{message}");
+        assert!(!message.contains("%{"), "{message}");
+    }
+
+    #[test]
+    fn format_diagnostic_error_interpolates_error_params() {
+        let _locale_guard = crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
+        let error = app::AppError::builder(app::ErrorCode::from_static(
+            "project_model.invalid_parameter",
+        ))
+        .param("field", "aspect_ratio")
+        .build();
+        let message = format_diagnostic_error(&error);
+        assert!(message.contains("aspect_ratio"), "{message}");
+        assert!(!message.contains("%{"), "{message}");
+    }
+
+    #[test]
+    fn diagnostic_message_never_leaks_placeholders() {
+        let _locale_guard = crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
+        for code in [
+            "project_model.invalid_parameter",
+            "project_model.manifest.invalid_value",
+            "project_model.xml.unknown_attribute",
+            "project_model.duplicate_id",
+            "project_model.identity.invalid_alias",
+            "project_model.identity.duplicate_search_name",
+            "project_model.manifest.unknown_key",
+            "project_model.manifest.required_field",
+            "project_model.manifest.read_only_field",
+            "project_model.unknown",
+        ] {
+            let message = diagnostic_message(code);
+            assert!(!message.contains("%{"), "{message}");
+        }
+    }
+
+    #[test]
+    fn format_diagnostic_never_leaks_a_missing_parameter_placeholder() {
+        let _locale_guard = crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
+        let diagnostic = Diagnostic::new(
+            DiagnosticCode::new("manifest.invalid_value"),
+            Severity::Error,
+            0..0,
+            String::new(),
+        )
+        .with_field("resolution");
+        let message = format_diagnostic(&diagnostic);
+        assert!(!message.contains("%{"), "{message}");
+        assert!(!message.contains("resolution"), "{message}");
     }
 
     #[test]

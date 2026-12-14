@@ -728,26 +728,88 @@ fn now_milliseconds() -> u64 {
 }
 
 fn plan_diagnostic_error(diagnostic: Diagnostic) -> AppError {
-    match diagnostic.code().as_str() {
-        "dependency_cycle" => app_error("project_model.dependency_cycle"),
-        "duplicate_id" => app_error("project_model.duplicate_id"),
-        "output_owner_conflict" => app_error("project_model.output_owner_conflict"),
-        "ref.root_missing" | "project_model.ref.root_missing" => {
-            app_error("project_model.ref.root_missing")
-        }
-        _ => app_error("project_model.invalid_parameter"),
+    let mut builder = AppError::builder(ErrorCode::from_static(plan_diagnostic_code(
+        diagnostic.code().as_str(),
+    )));
+    if let Some(field) = diagnostic.field() {
+        builder = builder.param("field", field);
+    }
+    if let Some(expected) = diagnostic.expected() {
+        builder = builder.param("expected", expected);
+    }
+    builder.build()
+}
+
+fn plan_diagnostic_code(code: &'static str) -> &'static str {
+    let bare = code.strip_prefix("project_model.").unwrap_or(code);
+    match bare {
+        "dependency_cycle" => "project_model.dependency_cycle",
+        "duplicate_id" => "project_model.duplicate_id",
+        "output_owner_conflict" => "project_model.output_owner_conflict",
+        "ref.root_missing" => "project_model.ref.root_missing",
+        "invalid_xml" => "project_model.invalid_xml",
+        "invalid_manifest" => "project_model.invalid_manifest",
+        "invalid_schema" => "project_model.invalid_schema",
+        "identity.invalid_alias" => "project_model.identity.invalid_alias",
+        "identity.duplicate_search_name" => "project_model.identity.duplicate_search_name",
+        "xml.unknown_attribute" => "project_model.xml.unknown_attribute",
+        "entity.default_variant_missing" => "project_model.entity.default_variant_missing",
+        "entity.default_variant_duplicate" => "project_model.entity.default_variant_duplicate",
+        "manifest.unknown_key" => "project_model.manifest.unknown_key",
+        "manifest.required_field" => "project_model.manifest.required_field",
+        "manifest.invalid_value" => "project_model.manifest.invalid_value",
+        "manifest.unsupported_version" => "project_model.manifest.unsupported_version",
+        "manifest.model_pair" => "project_model.manifest.model_pair",
+        "invalid_markdown" => "project_model.invalid_markdown",
+        "upstream_source_invalid" => "project_model.upstream_source_invalid",
+        "generation.invalid_creative_default" => "project_model.generation.invalid_creative_default",
+        "missing_output" => "project_model.missing_output",
+        "output_unverified" => "project_model.output_unverified",
+        "model_unavailable" => "project_model.model_unavailable",
+        "invalid_parameter" => "project_model.invalid_parameter",
+        "required_slot_unavailable" => "project_model.required_slot_unavailable",
+        "limit_exceeded" => "project_model.limit_exceeded",
+        "implicit_slot_dropped" => "project_model.implicit_slot_dropped",
+        "no_variant_media" => "project_model.no_variant_media",
+        "stale_plan" => "project_model.stale_plan",
+        "manifest.identity_changed" => "project_model.manifest.identity_changed",
+        "manifest.read_only_field" => "project_model.manifest.read_only_field",
+        _ if code.starts_with("project_model.") => code,
+        _ => "project_model.invalid_parameter",
     }
 }
 
 fn diagnostic_from_error(error: &AppError) -> Diagnostic {
-    let code = match error.code().as_str() {
-        "project_model.stale_plan" => DiagnosticCode::STALE_PLAN,
-        "project_model.output_unverified" => DiagnosticCode::OUTPUT_UNVERIFIED,
-        "project_model.revision_conflict" => DiagnosticCode::new("revision_conflict"),
-        "project_model.media_purged" => DiagnosticCode::new("media_purged"),
+    let bare = error
+        .code()
+        .as_str()
+        .strip_prefix("project_model.")
+        .unwrap_or(error.code().as_str());
+    let code = match bare {
+        "stale_plan" => DiagnosticCode::STALE_PLAN,
+        "output_unverified" => DiagnosticCode::OUTPUT_UNVERIFIED,
+        "model_unavailable" => DiagnosticCode::MODEL_UNAVAILABLE,
+        "revision_conflict" => DiagnosticCode::new("revision_conflict"),
+        "media_purged" => DiagnosticCode::new("media_purged"),
         _ => DiagnosticCode::INVALID_PARAMETER,
     };
-    Diagnostic::new(code, Severity::Error, 0..0, String::new())
+    let mut diagnostic = Diagnostic::new(code, Severity::Error, 0..0, String::new());
+    if let Some(field) = error_param(error, "field").or_else(|| error_param(error, "parameter")) {
+        diagnostic = diagnostic.with_field(field);
+    }
+    if let Some(expected) = error_param(error, "expected") {
+        diagnostic = diagnostic.with_expected(expected);
+    }
+    diagnostic
+}
+
+fn error_param(error: &AppError, key: &str) -> Option<String> {
+    match error.params().get(key)? {
+        ParamValue::Text(text) => Some(text.clone()),
+        ParamValue::Integer(value) => Some(value.to_string()),
+        ParamValue::Bool(value) => Some(value.to_string()),
+        _ => None,
+    }
 }
 
 fn output_record_path(node: &SymbolId, kind: GenerationKind) -> Result<WorkspacePath, AppError> {

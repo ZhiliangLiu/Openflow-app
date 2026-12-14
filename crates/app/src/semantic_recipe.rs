@@ -12,7 +12,7 @@ use types::CancellationToken;
 use workspace::{FileRevision, WorkspacePath};
 
 use crate::project_transaction::{ProjectPatch, ProjectTransaction};
-use crate::{AppError, AppHandle, app_error};
+use crate::{AppError, AppHandle, ErrorCode, app_error};
 
 const MODEL_ATTRIBUTES: [&str; 2] = ["provider", "model"];
 
@@ -247,7 +247,11 @@ fn validate_parameters(edit: &SemanticGenerationRecipeEdit) -> Result<(), AppErr
             || !is_generation_parameter_name(name)
             || !seen.insert(name.as_str())
         {
-            return Err(app_error("project_model.invalid_parameter"));
+            return Err(
+                AppError::builder(ErrorCode::from_static("project_model.invalid_parameter"))
+                    .param("field", name.as_str())
+                    .build(),
+            );
         }
     }
     Ok(())
