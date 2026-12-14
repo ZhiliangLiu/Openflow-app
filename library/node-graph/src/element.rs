@@ -1449,7 +1449,7 @@ impl GraphCanvas {
                 } else {
                     None
                 },
-                overlay: !show_blocks && preview_raises(&preview, &node.id),
+                overlay: false,
                 element,
             });
         }
@@ -1693,7 +1693,7 @@ fn raise_preview_nodes(order: &mut [NodeId], preview: &Preview) {
     if preview.moved.is_empty() && preview.resized.is_none() {
         return;
     }
-    order.sort_by_key(|id| !preview_raises(preview, id));
+    order.sort_by_key(|id| preview_raises(preview, id));
 }
 
 fn apply_overlay_flags(
@@ -1703,9 +1703,28 @@ fn apply_overlay_flags(
     preview: &Preview,
 ) {
     for (index, node) in painted.iter_mut().enumerate() {
-        let id = nodes.get(index).map(|node| &node.id);
-        node.overlay |= overlapping.get(index).copied().unwrap_or(false)
-            || id.is_some_and(|id| preview_raises(preview, id));
+        node.overlay |= overlapping.get(index).copied().unwrap_or(false);
+    }
+    if preview.moved.is_empty() && preview.resized.is_none() {
+        return;
+    }
+    // A dragged card only needs the per-card pass when it can cover another visible card;
+    // otherwise it stays in the batch and still sorts above the rest via `raise_preview_nodes`.
+    for index in 0..painted.len() {
+        let Some(id) = nodes.get(index).map(|node| &node.id) else {
+            continue;
+        };
+        if painted[index].overlay || !preview_raises(preview, id) {
+            continue;
+        }
+        let frame = painted[index].frame;
+        if painted
+            .iter()
+            .enumerate()
+            .any(|(other, node)| other != index && node.frame.intersects(&frame))
+        {
+            painted[index].overlay = true;
+        }
     }
     let Some((resized_id, _)) = &preview.resized else {
         return;
@@ -1716,7 +1735,10 @@ fn apply_overlay_flags(
     let Some(resized_frame) = painted.get(resized_index).map(|node| node.frame) else {
         return;
     };
-    for node in painted {
+    for (index, node) in painted.iter_mut().enumerate() {
+        if nodes.get(index).is_some_and(|node| node.id == *resized_id) {
+            continue;
+        }
         if node.frame.intersects(&resized_frame) {
             node.overlay = true;
         }
@@ -2836,6 +2858,32 @@ mod tests {
             order,
             vec![NodeId::new("a"), NodeId::new("c"), NodeId::new("b")]
         );
+    }
+
+    #[test]
+    fn dragging_many_non_overlapping_cards_yields_no_overlay_participants() {
+        let count = 200;
+        let nodes = (0..count)
+            .map(|index| graph_node(&format!("n{index}")))
+            .collect::<Vec<_>>();
+        let mut painted = (0..count)
+            .map(|index| painted(frame(index as f32 * 200.0, 0.0, 100.0, 100.0)))
+            .collect::<Vec<_>>();
+        let preview = Preview {
+            moved: nodes
+                .iter()
+                .enumerate()
+                .map(|(index, node)| {
+                    (
+                        node.id.clone(),
+                        Point::new(index as f32 * 200.0 + 10.0, 10.0),
+                    )
+                })
+                .collect(),
+            ..Preview::default()
+        };
+        apply_overlay_flags(&nodes, &mut painted, &vec![false; count], &preview);
+        assert_eq!(painted.iter().filter(|node| node.overlay).count(), 0);
     }
 
     fn positions(paints: &[PortPaint]) -> Vec<PixelPoint> {
