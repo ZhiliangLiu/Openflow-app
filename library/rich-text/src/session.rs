@@ -1006,7 +1006,7 @@ impl EditSession {
 
     fn commit(
         &mut self,
-        transaction: Transaction,
+        mut transaction: Transaction,
         coalesce: bool,
     ) -> Result<SessionChange, EditError> {
         if is_noop(&transaction) {
@@ -1016,11 +1016,11 @@ impl EditSession {
             self.selection = transaction.selection_after;
             return Ok(SessionChange::Selection);
         }
+        if !self.source_mode {
+            preserve_heading_anchors(&mut transaction)?;
+        }
         editing::apply(&mut self.document, &transaction, true)?;
         self.revealed.clear();
-        if !self.source_mode {
-            preserve_heading_anchors(&mut self.document, &transaction);
-        }
         let serialized = match serialize(&self.document) {
             Ok(serialized) => serialized,
             Err(error) => {
@@ -1081,8 +1081,8 @@ fn atomic_replace_range(projection: &LeafProjection, range: &Range<usize>) -> Ra
     start..end
 }
 
-fn preserve_heading_anchors(document: &mut SourceDocument, transaction: &Transaction) {
-    for (offset, inserted) in transaction.inserted.iter().enumerate() {
+fn preserve_heading_anchors(transaction: &mut Transaction) -> Result<(), EditError> {
+    for inserted in &mut transaction.inserted {
         let Some(removed) = transaction
             .removed
             .iter()
@@ -1099,34 +1099,37 @@ fn preserve_heading_anchors(document: &mut SourceDocument, transaction: &Transac
         let Some(anchor_range) = heading_anchor(&removed_text.text) else {
             continue;
         };
-        let Some(anchor) = removed_text.text.get(anchor_range) else {
+        let Some(anchor) = removed_text.text.get(anchor_range).map(ToOwned::to_owned) else {
             continue;
         };
-        let Some(block) = document.blocks.get_mut(transaction.at + offset) else {
+        let BlockContent::Heading { text, .. } = inserted.content_mut() else {
             continue;
         };
-        if block.id != inserted.id {
-            continue;
-        }
-        let BlockContent::Heading { text, .. } = block.content_mut() else {
-            continue;
-        };
-        if heading_anchor(&text.text).is_some_and(|range| text.text.get(range) == Some(anchor)) {
+        if heading_anchor(&text.text)
+            .is_some_and(|range| text.text.get(range) == Some(anchor.as_str()))
+        {
             continue;
         }
         if let Some(range) = heading_anchor(&text.text) {
-            text.text.replace_range(range, "");
+            text.splice(range, Leaf::default())?;
         }
-        while let Some(found) = text.text.find(anchor) {
-            text.text.replace_range(found..found + anchor.len(), "");
+        while let Some(found) = text.text.find(&anchor) {
+            text.splice(found..found + anchor.len(), Leaf::default())?;
         }
         let trimmed = text.text.trim_end().len();
-        text.text.truncate(trimmed);
-        if !text.text.is_empty() {
-            text.text.push(' ');
+        let len = text.text.len();
+        if trimmed < len {
+            text.splice(trimmed..len, Leaf::default())?;
         }
-        text.text.push_str(anchor);
+        let suffix = if text.text.is_empty() {
+            anchor
+        } else {
+            format!(" {anchor}")
+        };
+        let end = text.text.len();
+        text.splice(end..end, Leaf::plain(&suffix))?;
     }
+    Ok(())
 }
 
 fn is_noop(transaction: &Transaction) -> bool {

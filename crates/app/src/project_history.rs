@@ -383,6 +383,11 @@ impl ProjectHistory {
         idle.cascade_checked = false;
     }
 
+    pub(crate) fn reset_idle(&self) {
+        let mut idle = self.idle.lock().unwrap_or_else(|error| error.into_inner());
+        idle.idle_checked = false;
+    }
+
     pub(crate) fn invalidate_head(&self) {
         let mut references = self
             .head_references
@@ -499,7 +504,11 @@ pub(crate) async fn managed_files(
             Ok(entries) => {
                 for entry in entries {
                     match entry.entry_type() {
-                        EntryType::File => files.push(entry.path().clone()),
+                        EntryType::File => {
+                            if is_managed_text_path(entry.path()) {
+                                files.push(entry.path().clone());
+                            }
+                        }
                         EntryType::Directory => directories.push(entry.path().clone()),
                         _ => {}
                     }
@@ -550,6 +559,9 @@ async fn head_paths_uncached(
     };
     let mut paths = BTreeSet::new();
     for entry in entries {
+        if !is_managed_text_path(entry.path()) {
+            continue;
+        }
         let Some(blob) = workspace
             .repository_blob(head, entry.path(), cancel)
             .await
@@ -723,6 +735,7 @@ impl AppHandle {
         let future = async move {
             handle.settle_project_operations().await?;
             let _lane = semantic.lane.lock().await;
+            handle.validate_epoch(&semantic, None)?;
             handle
                 .checkpoint_locked(
                     &workspace,
@@ -760,6 +773,10 @@ impl AppHandle {
             return Err(error);
         }
         let _lane = semantic.lane.lock().await;
+        if let Err(error) = self.validate_epoch(&semantic, Some(&epoch)) {
+            semantic.history.reset_cascade();
+            return Err(error);
+        }
         if cancel.is_cancelled() {
             semantic.history.reset_cascade();
             return Err(app_error("app.cancelled"));
@@ -787,17 +804,29 @@ impl AppHandle {
         if !semantic.history.idle_due(idle_for) {
             return Ok(None);
         }
-        self.settle_project_operations().await?;
+        if let Err(error) = self.settle_project_operations().await {
+            semantic.history.reset_idle();
+            return Err(error);
+        }
         let cancel = CancellationToken::new();
         let _lane = semantic.lane.lock().await;
-        self.checkpoint_locked(
-            &workspace,
-            &semantic,
-            CheckpointTrigger::Idle.message(),
-            RepositoryAuthor::application(),
-            &cancel,
-        )
-        .await
+        if let Err(error) = self.validate_epoch(&semantic, None) {
+            semantic.history.reset_idle();
+            return Err(error);
+        }
+        let result = self
+            .checkpoint_locked(
+                &workspace,
+                &semantic,
+                CheckpointTrigger::Idle.message(),
+                RepositoryAuthor::application(),
+                &cancel,
+            )
+            .await;
+        if result.is_err() {
+            semantic.history.reset_idle();
+        }
+        result
     }
 
     async fn checkpoint_automatic(
@@ -812,6 +841,11 @@ impl AppHandle {
         }
         self.settle_project_operations().await?;
         let _lane = semantic.lane.lock().await;
+        self.validate_epoch_with(
+            &semantic,
+            epoch,
+            matches!(trigger, CheckpointTrigger::Close),
+        )?;
         if cancel.is_cancelled() {
             return Err(app_error("app.cancelled"));
         }
@@ -1125,8 +1159,9 @@ impl AppHandle {
                 }
             }
             RestoreScope::Paths(paths) => {
+                let mut seen = BTreeSet::new();
                 for path in paths {
-                    if target_paths.contains(path.as_str()) {
+                    if !seen.insert(path.as_str()) || target_paths.contains(path.as_str()) {
                         continue;
                     }
                     match workspace.read(path, cancel).await {

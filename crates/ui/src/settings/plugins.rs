@@ -948,7 +948,6 @@ impl EventEmitter<Navigate> for PluginsSettingsPage {}
 
 impl Render for PluginsSettingsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.window_handle = Some(window.window_handle());
         let theme = cx.global::<AppTheme>().clone();
         let content = match self.selected.clone() {
             Some(selected) => match self.summary(cx, &selected) {

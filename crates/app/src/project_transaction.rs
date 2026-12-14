@@ -2530,7 +2530,9 @@ impl AppHandle {
                 {
                     match workspace.stat(path).await {
                         Ok(Some(_)) => {}
-                        Ok(None) => return Err(app_error("project_model.media_purged")),
+                        Ok(None) | Err(WorkspaceError::NotFound) => {
+                            return Err(app_error("project_model.media_purged"));
+                        }
                         Err(error) => return Err(error.into()),
                     }
                 }
@@ -2615,12 +2617,31 @@ impl AppHandle {
         semantic: &Arc<crate::semantic::SemanticProject>,
         epoch: Option<&ProjectEpoch>,
     ) -> Result<(), AppError> {
-        let Some(epoch) = epoch else {
-            return Ok(());
-        };
+        self.validate_epoch_with(semantic, epoch, false)
+    }
+
+    pub(crate) fn validate_epoch_with(
+        &self,
+        semantic: &Arc<crate::semantic::SemanticProject>,
+        epoch: Option<&ProjectEpoch>,
+        allow_closing: bool,
+    ) -> Result<(), AppError> {
         let state = self.state();
+        if allow_closing {
+            if state.closed {
+                return Err(app_error("app.shutdown_in_progress"));
+            }
+        } else {
+            state.available()?;
+        }
         let project = state.project()?;
-        if project.id != epoch.session() || semantic.epoch().project() != epoch.project() {
+        let active_match = Arc::ptr_eq(&project.semantic, semantic);
+        if !active_match {
+            return Err(app_error("project_model.stale_plan"));
+        }
+        if let Some(epoch) = epoch
+            && (project.id != epoch.session() || semantic.epoch().project() != epoch.project())
+        {
             return Err(app_error("project_model.stale_plan"));
         }
         Ok(())
@@ -2866,32 +2887,7 @@ impl AppHandle {
     ) -> Result<(), AppError> {
         self.refresh_file_revisions(project_id, semantic, files)
             .await;
-        let recompute_nodes = crate::semantic::collect_affected_nodes(
-            None,
-            outcome.snapshot.core(),
-            &paths,
-            &[],
-            paths.iter().any(|path| path.as_str() == "project.toml"),
-        );
-        let recompute_epoch = semantic.epoch().clone();
-        if !recompute_nodes.is_empty() {
-            let handle = self.clone();
-            tokio::spawn(async move {
-                if let Err(error) = handle
-                    .recompute_freshness_for_nodes(
-                        &recompute_epoch,
-                        recompute_nodes,
-                        &CancellationToken::new(),
-                    )
-                    .await
-                {
-                    logging::warn!(
-                        error.code = error.code().as_str(),
-                        "app.semantic_freshness_update_failed"
-                    );
-                }
-            });
-        }
+        self.spawn_freshness_recompute(semantic, outcome);
         let snapshot = Arc::clone(&outcome.snapshot);
         let symbols = outcome.symbols.clone();
         let semantic_project = semantic.epoch().project().clone();
@@ -2940,6 +2936,33 @@ impl AppHandle {
         Ok(())
     }
 
+    fn spawn_freshness_recompute(
+        &self,
+        semantic: &Arc<crate::semantic::SemanticProject>,
+        outcome: &crate::semantic::SnapshotOutcome,
+    ) {
+        let recompute_nodes = outcome.invalidated.clone();
+        let recompute_epoch = semantic.epoch().clone();
+        if !recompute_nodes.is_empty() {
+            let handle = self.clone();
+            tokio::spawn(async move {
+                if let Err(error) = handle
+                    .recompute_freshness_for_nodes(
+                        &recompute_epoch,
+                        recompute_nodes,
+                        &CancellationToken::new(),
+                    )
+                    .await
+                {
+                    logging::warn!(
+                        error.code = error.code().as_str(),
+                        "app.semantic_freshness_update_failed"
+                    );
+                }
+            });
+        }
+    }
+
     async fn after_agent_transaction(
         &self,
         project_id: u64,
@@ -2950,6 +2973,7 @@ impl AppHandle {
     ) -> Result<(), AppError> {
         self.refresh_file_revisions(project_id, semantic, files)
             .await;
+        self.spawn_freshness_recompute(semantic, outcome);
         let snapshot = Arc::clone(&outcome.snapshot);
         let symbols = outcome.symbols.clone();
         let semantic_project = semantic.epoch().project().clone();

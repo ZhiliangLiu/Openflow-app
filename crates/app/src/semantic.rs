@@ -469,6 +469,7 @@ impl ManifestOverview {
 pub(crate) struct SemanticSnapshotChange {
     pub(crate) snapshot: Arc<SemanticSnapshot>,
     pub(crate) symbols: Vec<SymbolId>,
+    pub(crate) invalidated: BTreeSet<SymbolId>,
 }
 
 pub(crate) struct SnapshotOutcome {
@@ -478,6 +479,7 @@ pub(crate) struct SnapshotOutcome {
     pub(crate) can_undo: bool,
     pub(crate) can_redo: bool,
     pub(crate) recorded_in_history: bool,
+    pub(crate) invalidated: BTreeSet<SymbolId>,
 }
 
 #[derive(Clone, Debug)]
@@ -1343,7 +1345,27 @@ impl SemanticProject {
                 },
             );
         }
+        let defaults_changed = changed_paths
+            .iter()
+            .any(|path| path.as_str() == MANIFEST_PATH_TEXT);
+        let cleared = collect_affected_nodes(
+            Some(&previous),
+            &previous,
+            &changed_paths,
+            &[],
+            defaults_changed,
+        );
+        for node in &cleared {
+            update = update.without_freshness_input(node.clone());
+        }
         let core = update_snapshot(Some(&previous), update);
+        let invalidated = collect_affected_nodes(
+            Some(&previous),
+            &core,
+            &changed_paths,
+            &[],
+            defaults_changed,
+        );
         let symbols = changed_symbols(&previous, &core, &changed_paths);
         let current = Arc::new(
             SemanticSnapshot::new(data.manifest.id().clone(), data.manifest.clone(), core)
@@ -1353,6 +1375,7 @@ impl SemanticProject {
         Ok(Some(SemanticSnapshotChange {
             snapshot: current,
             symbols,
+            invalidated,
         }))
     }
 
@@ -1378,6 +1401,37 @@ impl SemanticProject {
         SemanticSnapshotChange {
             snapshot,
             symbols: Vec::new(),
+            invalidated: BTreeSet::new(),
+        }
+    }
+
+    pub(crate) fn touch_snapshot_with_invalidated_media(
+        &self,
+        path: &WorkspacePath,
+    ) -> SemanticSnapshotChange {
+        let mut data = self.data.lock().unwrap_or_else(|error| error.into_inner());
+        let previous = data.snapshot.core.clone();
+        let invalidated = collect_affected_nodes(
+            Some(&previous),
+            &previous,
+            std::slice::from_ref(path),
+            &[],
+            false,
+        );
+        let mut update = SemanticUpdate::new();
+        for node in &invalidated {
+            update = update.without_freshness_input(node.clone());
+        }
+        let core = update_snapshot(Some(&previous), update);
+        let snapshot = Arc::new(
+            SemanticSnapshot::new(data.manifest.id().clone(), data.manifest.clone(), core)
+                .with_scanner_diagnostics(data.scanner_diagnostics.clone()),
+        );
+        data.snapshot = Arc::clone(&snapshot);
+        SemanticSnapshotChange {
+            snapshot,
+            symbols: Vec::new(),
+            invalidated,
         }
     }
 
@@ -1415,8 +1469,7 @@ impl SemanticProject {
         for row in core.symbols() {
             if row.category() == SymbolCategory::GenerationNode {
                 let symbol = row.root();
-                if previous.freshness(symbol) != core.freshness(symbol)
-                    && !symbols.contains(symbol)
+                if previous.freshness(symbol) != core.freshness(symbol) && !symbols.contains(symbol)
                 {
                     symbols.push(symbol.clone());
                 }
@@ -1430,7 +1483,11 @@ impl SemanticProject {
         }
         let snapshot = Arc::new(snapshot);
         data.snapshot = Arc::clone(&snapshot);
-        Ok(SemanticSnapshotChange { snapshot, symbols })
+        Ok(SemanticSnapshotChange {
+            snapshot,
+            symbols,
+            invalidated: BTreeSet::new(),
+        })
     }
 
     pub(crate) fn complete_snapshot_update(
@@ -1442,8 +1499,13 @@ impl SemanticProject {
         use crate::project_transaction::HistoryOutcome;
         let mut update = SemanticUpdate::new();
         let mut changed_paths = Vec::new();
+        let mut affected_paths = Vec::new();
         let mut scanner_updates: Vec<(String, Vec<Diagnostic>)> = Vec::new();
         for file in files {
+            if let Some(from) = &file.moved_from {
+                affected_paths.push(from.clone());
+            }
+            affected_paths.push(file.path.clone());
             if let Some(from) = &file.moved_from
                 && source_kind(from).is_some()
             {
@@ -1535,28 +1597,43 @@ impl SemanticProject {
                 data.scanner_diagnostics.remove(file.path.as_str());
             }
         }
-        let (current, symbols) = if changed_paths.is_empty() {
-            (Arc::clone(&data.snapshot), Vec::new())
+        let previous = data.snapshot.core.clone();
+        let defaults_changed = affected_paths
+            .iter()
+            .any(|path| path.as_str() == MANIFEST_PATH_TEXT);
+        let cleared = if affected_paths.is_empty() {
+            BTreeSet::new()
         } else {
-            let previous = data.snapshot.core.clone();
-            let invalidated = collect_affected_nodes(
+            collect_affected_nodes(
                 Some(&previous),
                 &previous,
-                &changed_paths,
+                &affected_paths,
                 &[],
-                changed_paths.iter().any(|path| path.as_str() == "project.toml"),
-            );
-            for node in invalidated {
-                update = update.without_freshness_input(node);
-            }
-            let core = update_snapshot(Some(&previous), update);
-            let symbols = changed_symbols(&previous, &core, &changed_paths);
-            let current = Arc::new(
-                SemanticSnapshot::new(data.manifest.id().clone(), data.manifest.clone(), core)
-                    .with_scanner_diagnostics(data.scanner_diagnostics.clone()),
-            );
-            (current, symbols)
+                defaults_changed,
+            )
         };
+        let (current, symbols, invalidated) =
+            if changed_paths.is_empty() && cleared.is_empty() {
+                (Arc::clone(&data.snapshot), Vec::new(), BTreeSet::new())
+            } else {
+                for node in &cleared {
+                    update = update.without_freshness_input(node.clone());
+                }
+                let core = update_snapshot(Some(&previous), update);
+                let invalidated = collect_affected_nodes(
+                    Some(&previous),
+                    &core,
+                    &affected_paths,
+                    &[],
+                    defaults_changed,
+                );
+                let symbols = changed_symbols(&previous, &core, &changed_paths);
+                let current = Arc::new(
+                    SemanticSnapshot::new(data.manifest.id().clone(), data.manifest.clone(), core)
+                        .with_scanner_diagnostics(data.scanner_diagnostics.clone()),
+                );
+                (current, symbols, invalidated)
+            };
         data.snapshot = Arc::clone(&current);
         let (history_version, recorded_in_history) = match history {
             HistoryOutcome::Record => {
@@ -1596,6 +1673,7 @@ impl SemanticProject {
             can_undo,
             can_redo,
             recorded_in_history,
+            invalidated,
         })
     }
 
@@ -2135,10 +2213,7 @@ impl AppHandle {
     ) -> Result<SemanticSnapshotChange, AppError> {
         let semantic = self.semantic_project()?;
         let previous = semantic.snapshot();
-        let changed_media: Vec<String> = facts
-            .iter()
-            .map(|fact| fact.path().to_owned())
-            .collect();
+        let changed_media: Vec<String> = facts.iter().map(|fact| fact.path().to_owned()).collect();
         let affected = collect_affected_nodes(
             Some(previous.core()),
             previous.core(),
@@ -2816,14 +2891,43 @@ impl AppHandle {
     }
 
     pub(crate) async fn semantic_watch(&self, change: &WorkspaceChange) -> Result<(), AppError> {
-        let (workspace, semantic) = match self.semantic_workspace() {
-            Ok(value) => value,
-            Err(error) if error.code().as_str() == "app.semantic_project_unavailable" => {
+        self.semantic_watch_inner(None, change).await
+    }
+
+    pub(crate) async fn semantic_watch_for_project(
+        &self,
+        project_id: u64,
+        change: &WorkspaceChange,
+    ) -> Result<(), AppError> {
+        self.semantic_watch_inner(Some(project_id), change).await
+    }
+
+    async fn semantic_watch_inner(
+        &self,
+        expected_project_id: Option<u64>,
+        change: &WorkspaceChange,
+    ) -> Result<(), AppError> {
+        let (workspace, semantic) = {
+            let state = self.state();
+            let Some(project) = state.project.as_ref() else {
+                return Ok(());
+            };
+            if expected_project_id.is_some_and(|expected| project.id != expected) {
                 return Ok(());
             }
-            Err(error) => return Err(error),
+            (project.workspace.clone(), Arc::clone(&project.semantic))
         };
         let _lane = semantic.lane.lock().await;
+        {
+            let state = self.state();
+            let active = state.project.as_ref().is_some_and(|project| {
+                expected_project_id.is_none_or(|expected| project.id == expected)
+                    && Arc::ptr_eq(&project.semantic, &semantic)
+            });
+            if !active {
+                return Ok(());
+            }
+        }
         semantic.history.note_activity();
         match change {
             WorkspaceChange::PathChanged(path) => {
@@ -2863,8 +2967,7 @@ impl AppHandle {
                             self.rescan_semantic(&workspace, &semantic, Some(vec![path.clone()]))
                                 .await?;
                         } else if is_media_path(path) {
-                            let change = semantic.touch_snapshot();
-                            self.publish_snapshot_change(&semantic, &change, vec![path.clone()]);
+                            self.handle_media_watch_change(&semantic, path);
                         }
                     }
                     PathWatchState::Missing => {
@@ -2877,12 +2980,7 @@ impl AppHandle {
                                 self.rescan_semantic(&workspace, &semantic, Some(paths))
                                     .await?;
                             } else if is_media_path(path) {
-                                let change = semantic.touch_snapshot();
-                                self.publish_snapshot_change(
-                                    &semantic,
-                                    &change,
-                                    vec![path.clone()],
-                                );
+                                self.handle_media_watch_change(&semantic, path);
                             }
                         }
                     }
@@ -2900,6 +2998,31 @@ impl AppHandle {
             _ => {}
         }
         Ok(())
+    }
+
+    fn handle_media_watch_change(&self, semantic: &Arc<SemanticProject>, path: &WorkspacePath) {
+        let change = semantic.touch_snapshot_with_invalidated_media(path);
+        let recompute_nodes = change.invalidated.clone();
+        self.publish_snapshot_change(semantic, &change, vec![path.clone()]);
+        if !recompute_nodes.is_empty() {
+            let handle = self.clone();
+            let epoch = semantic.epoch().clone();
+            tokio::spawn(async move {
+                if let Err(error) = handle
+                    .recompute_freshness_for_nodes(
+                        &epoch,
+                        recompute_nodes,
+                        &CancellationToken::new(),
+                    )
+                    .await
+                {
+                    logging::warn!(
+                        error.code = error.code().as_str(),
+                        "app.semantic_freshness_update_failed"
+                    );
+                }
+            });
+        }
     }
 
     async fn rescan_semantic(
@@ -2965,13 +3088,7 @@ impl AppHandle {
         if let Some(change) = &updated {
             let mut changed_paths = removed;
             changed_paths.extend(update_paths);
-            let recompute_nodes = collect_affected_nodes(
-                None,
-                change.snapshot.core(),
-                &changed_paths,
-                &[],
-                changed_paths.iter().any(|path| path.as_str() == "project.toml"),
-            );
+            let recompute_nodes = change.invalidated.clone();
             self.publish_snapshot_change(semantic, change, changed_paths);
             if !recompute_nodes.is_empty() {
                 let handle = self.clone();
@@ -5125,10 +5242,10 @@ pub(crate) fn collect_affected_nodes(
         if text.starts_with("canvases/") {
             continue;
         }
-        if let Some(node_stem) = text
-            .strip_prefix("results/")
-            .and_then(|rest| rest.strip_suffix(".json").or_else(|| rest.strip_suffix(".md")))
-            && let Ok(symbol) = SymbolId::parse(node_stem)
+        if let Some(node_stem) = text.strip_prefix("results/").and_then(|rest| {
+            rest.strip_suffix(".json")
+                .or_else(|| rest.strip_suffix(".md"))
+        }) && let Ok(symbol) = SymbolId::parse(node_stem)
         {
             seeds.insert(symbol);
             continue;
@@ -5154,6 +5271,7 @@ pub(crate) fn collect_affected_nodes(
     }
 
     let mut affected = BTreeSet::new();
+    let mut visited = seeds.clone();
     let mut queue: std::collections::VecDeque<SymbolId> = seeds.into_iter().collect();
     while let Some(symbol) = queue.pop_front() {
         if current
@@ -5164,21 +5282,13 @@ pub(crate) fn collect_affected_nodes(
         }
         if let Some(prev) = previous {
             for dependent in prev.dependents(&symbol) {
-                if current
-                    .row(dependent.as_str())
-                    .is_some_and(|row| row.category() == SymbolCategory::GenerationNode)
-                    && affected.insert(dependent.clone())
-                {
+                if visited.insert(dependent.clone()) {
                     queue.push_back(dependent.clone());
                 }
             }
         }
         for dependent in current.dependents(&symbol) {
-            if current
-                .row(dependent.as_str())
-                .is_some_and(|row| row.category() == SymbolCategory::GenerationNode)
-                && affected.insert(dependent.clone())
-            {
+            if visited.insert(dependent.clone()) {
                 queue.push_back(dependent.clone());
             }
         }

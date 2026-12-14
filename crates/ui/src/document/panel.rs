@@ -178,6 +178,7 @@ pub struct DocumentPanel {
     autosave_task: Option<Task<()>>,
     editor_subscription: Option<Subscription>,
     load_generation: u64,
+    save_generation: u64,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -232,6 +233,7 @@ impl DocumentPanel {
             autosave_task: None,
             editor_subscription: None,
             load_generation: 0,
+            save_generation: 0,
             _subscriptions: Vec::new(),
         };
         let state_subscription = cx.subscribe(
@@ -317,6 +319,7 @@ impl DocumentPanel {
         self.error = None;
         self.refresh_dirty(cx);
         self.sync_preview(cx);
+        self.save_generation = self.save_generation.wrapping_add(1);
         self.load_generation = self.load_generation.wrapping_add(1);
         let generation = self.load_generation;
         cx.spawn_in(window, async move |this, cx| {
@@ -792,10 +795,8 @@ impl DocumentPanel {
         ) else {
             return false;
         };
-        self.mention.set_reopen_restore(
-            reopened.restore_start(),
-            reopened.restore_text().to_owned(),
-        );
+        self.mention
+            .set_reopen_restore(reopened.restore_start(), reopened.restore_text().to_owned());
         let acceptance = reopened.acceptance().clone();
         self.apply_mention(acceptance, window, cx);
         true
@@ -883,13 +884,17 @@ impl DocumentPanel {
         if !self.dirty {
             return Task::ready(Ok(()));
         }
+        self.save_generation = self.save_generation.wrapping_add(1);
+        let generation = self.save_generation;
         let id = *document.id();
         let text = self.editor_text(cx);
         let handle = self.app_state.read(cx).handle().clone();
         cx.spawn(async move |this, cx| {
             let result = handle.save_document(&id, text, None).await;
             if let Some(this) = this.upgrade() {
-                this.update(cx, |panel, cx| panel.apply_save_result(&result, cx));
+                this.update(cx, |panel, cx| {
+                    panel.apply_save_result(id, generation, &result, cx)
+                });
             }
             result.map(|_| ())
         })
@@ -897,9 +902,16 @@ impl DocumentPanel {
 
     fn apply_save_result(
         &mut self,
+        expected_id: app::DocumentId,
+        generation: u64,
         result: &Result<app::DocumentView, app::AppError>,
         cx: &mut Context<Self>,
     ) {
+        if self.save_generation != generation
+            || self.document.as_ref().map(|document| *document.id()) != Some(expected_id)
+        {
+            return;
+        }
         match result {
             Ok(document) => {
                 self.saved_text = document.text().clone();
@@ -961,6 +973,8 @@ impl DocumentPanel {
         let Some(document) = self.document.as_ref() else {
             return;
         };
+        self.save_generation = self.save_generation.wrapping_add(1);
+        let generation = self.save_generation;
         let id = *document.id();
         let handle = self.app_state.read(cx).handle().clone();
         cx.spawn_in(window, async move |this, cx| {
@@ -973,6 +987,11 @@ impl DocumentPanel {
                 .await;
             if let Some(this) = this.upgrade()
                 && let Err(error) = this.update_in(cx, |panel, window, cx| {
+                    if panel.save_generation != generation
+                        || panel.document.as_ref().map(|document| *document.id()) != Some(id)
+                    {
+                        return;
+                    }
                     match result {
                         Ok(document) => {
                             panel.apply_loaded_document(document, window, cx);
@@ -1017,6 +1036,8 @@ impl DocumentPanel {
         let Some(document) = self.document.as_ref() else {
             return;
         };
+        self.save_generation = self.save_generation.wrapping_add(1);
+        let generation = self.save_generation;
         let id = *document.id();
         let revision = document.revision().clone();
         let text = self.editor_text(cx);
@@ -1032,7 +1053,9 @@ impl DocumentPanel {
                 )
                 .await;
             if let Some(this) = this.upgrade() {
-                this.update(cx, |panel, cx| panel.apply_save_result(&result, cx));
+                this.update(cx, |panel, cx| {
+                    panel.apply_save_result(id, generation, &result, cx)
+                });
             }
         })
         .detach();
@@ -1422,9 +1445,7 @@ impl Render for DocumentPanel {
                 .on_drill(move |index, window, cx| {
                     if let Some(panel) = drill_panel.upgrade() {
                         panel.update(cx, |panel, cx| {
-                            if let Some(acceptance) =
-                                panel.mention.refinement_at(index, '/')
-                            {
+                            if let Some(acceptance) = panel.mention.refinement_at(index, '/') {
                                 panel.apply_mention(acceptance, window, cx);
                             }
                         });

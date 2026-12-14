@@ -203,7 +203,27 @@ struct SettingsPageState {
     locale: String,
     tree: Option<Arc<plugins::UiTree>>,
     loaded: bool,
-    in_flight: bool,
+    in_flight: Arc<AtomicBool>,
+}
+
+struct SettingsInFlightGuard {
+    flag: Arc<AtomicBool>,
+}
+
+impl SettingsInFlightGuard {
+    fn acquire(flag: &Arc<AtomicBool>) -> Option<Self> {
+        flag.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .ok()
+            .map(|_| Self {
+                flag: Arc::clone(flag),
+            })
+    }
+}
+
+impl Drop for SettingsInFlightGuard {
+    fn drop(&mut self) {
+        self.flag.store(false, Ordering::Release);
+    }
 }
 
 struct PendingInstall {
@@ -1904,7 +1924,21 @@ impl PluginCoordinator {
                 loop {
                     let event = match receiver.recv().await {
                         Ok(event) => event,
-                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(dropped)) => {
+                            logging::warn!(dropped, "app.browser_plugin_events_lagged");
+                            if listener_state.session.is_closed() {
+                                plugin_handle.scope().revoke_browser_handles();
+                                if plugin_handle
+                                    .notify_host_event(plugins::HostEvent::BrowserClosed)
+                                    .await
+                                    .is_err()
+                                {
+                                    logging::debug!("app.browser_plugin_close_notification_failed");
+                                }
+                                break;
+                            }
+                            continue;
+                        }
                         Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                     };
                     match event {
@@ -3172,8 +3206,8 @@ impl PluginCoordinator {
             settings,
             localization,
         } = self.settings_target(query.plugin(), query.generation())?;
-        let mut state = settings.lock().await;
-        if state.in_flight {
+        let state = settings.lock().await;
+        if state.in_flight.load(Ordering::Acquire) {
             return Err(plugins::PluginError::new(plugins::PluginErrorCode::StaleHandle).into());
         }
         if state.loaded
@@ -3189,11 +3223,12 @@ impl PluginCoordinator {
                 Arc::clone(tree),
             ));
         }
-        state.in_flight = true;
+        let Some(_in_flight) = SettingsInFlightGuard::acquire(&state.in_flight) else {
+            return Err(plugins::PluginError::new(plugins::PluginErrorCode::StaleHandle).into());
+        };
         drop(state);
         let snapshot = plugin_handle.render_settings(cancel).await;
         let mut state = settings.lock().await;
-        state.in_flight = false;
         let snapshot = match snapshot {
             Ok(snapshot) => snapshot,
             Err(error) => {
@@ -3236,20 +3271,21 @@ impl PluginCoordinator {
             settings,
             localization,
         } = self.settings_target(event.plugin(), event.generation())?;
-        let mut state = settings.lock().await;
-        if state.in_flight {
+        let state = settings.lock().await;
+        if state.in_flight.load(Ordering::Acquire) {
             return Err(plugins::PluginError::new(plugins::PluginErrorCode::StaleHandle).into());
         }
         if !state.loaded || state.revision != event.revision() {
             return Err(plugins::PluginError::new(plugins::PluginErrorCode::StaleHandle).into());
         }
-        state.in_flight = true;
+        let Some(_in_flight) = SettingsInFlightGuard::acquire(&state.in_flight) else {
+            return Err(plugins::PluginError::new(plugins::PluginErrorCode::StaleHandle).into());
+        };
         drop(state);
         let snapshot = plugin_handle
             .settings_event(event.event().clone(), cancel)
             .await;
         let mut state = settings.lock().await;
-        state.in_flight = false;
         let snapshot = match snapshot {
             Ok(snapshot) => snapshot,
             Err(error) => {
@@ -4442,10 +4478,15 @@ impl AppHandle {
         confirmation_id: &str,
         cancel: CancellationToken,
     ) -> Result<TransactionReceipt, AppError> {
-        self.0
-            .plugins
-            .confirm_capture(self, confirmation_id, cancel)
-            .await
+        let app = self.clone();
+        let confirmation_id = confirmation_id.to_owned();
+        self.on_runtime(async move {
+            app.0
+                .plugins
+                .confirm_capture(&app, &confirmation_id, cancel)
+                .await
+        })
+        .await
     }
 
     pub fn dismiss_plugin_capture(&self, confirmation_id: &str) -> Result<(), AppError> {

@@ -192,9 +192,8 @@ fn prepare_plugin_http(
     if !url.username().is_empty() || url.password().is_some() {
         return Err(plugin_error(PluginErrorCode::PermissionDenied));
     }
-    let auth_matches_origin = auth.is_some_and(|auth| {
-        url.origin().ascii_serialization() == auth.origin()
-    });
+    let auth_matches_origin =
+        auth.is_some_and(|auth| url.origin().ascii_serialization() == auth.origin());
     let loopback = is_loopback_http_target(&url)
         && grants.permits_loopback()
         && request.uses_bound_auth()
@@ -413,12 +412,17 @@ async fn execute_plugin_http_inner(
         PreparedBody::Owned(bytes) => http.with_body(bytes),
         PreparedBody::Shared(bytes) => http.with_body_shared(bytes),
     };
-    let policy = request_policy(prepared.loopback.then_some(
-        prepared
-            .url
-            .port()
-            .ok_or_else(|| plugin_error(PluginErrorCode::PermissionDenied))?,
-    ), &prepared.host, limits)?;
+    let loopback_port = if prepared.loopback {
+        Some(
+            prepared
+                .url
+                .port()
+                .ok_or_else(|| plugin_error(PluginErrorCode::PermissionDenied))?,
+        )
+    } else {
+        None
+    };
+    let policy = request_policy(loopback_port, &prepared.host, limits)?;
     let search = SearchOptions::default();
     let fetch = FetchOptions::default().with_network(WebNetwork::Direct);
     let client = if prepared.loopback {
@@ -900,13 +904,11 @@ mod tests {
             "x-local-key",
             logging::Secret::new("local-secret".to_owned()),
         );
-        let request = PluginHttpRequest::new(
-            PluginHttpMethod::Get,
-            "http://127.0.0.1:8295/v1/info",
-        )
-        .with_header("x-local-key", "guest")
-        .expect("guest header")
-        .with_bound_auth(true);
+        let request =
+            PluginHttpRequest::new(PluginHttpMethod::Get, "http://127.0.0.1:8295/v1/info")
+                .with_header("x-local-key", "guest")
+                .expect("guest header")
+                .with_bound_auth(true);
         let prepared = prepare_plugin_http(
             &request,
             &loopback_grants(),
@@ -990,9 +992,8 @@ mod tests {
         let staged = media_limits(ResponseMode::Staged);
         assert_eq!(staged.response, 128 * 1024 * 1024);
         assert_eq!(staged.staged_file, Some(100 * 1024 * 1024));
-        let other =
-            HttpLimits::for_call(CallPurpose::NodeAction, ResponseMode::Buffered)
-                .expect("node limits");
+        let other = HttpLimits::for_call(CallPurpose::NodeAction, ResponseMode::Buffered)
+            .expect("node limits");
         assert_eq!(other.request, MAX_PLUGIN_HTTP_BODY);
         assert_eq!(other.response, MAX_PLUGIN_HTTP_BODY);
         assert!(HttpLimits::for_call(CallPurpose::NodeAction, ResponseMode::Staged).is_err());

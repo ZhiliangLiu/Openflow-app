@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::future::Future;
 use std::hash::{Hash, Hasher};
-use std::io::Write as _;
+use std::io::{Read as _, Write as _};
 #[cfg(unix)]
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -25,8 +25,8 @@ use crate::contracts::{
     MediaLeaseBody, NodeActionInput, NodeBinding, NodeLease, PackageDigest, PermissionGrants,
     PluginAudioFormat, PluginError, PluginErrorCode, PluginGeneration, PluginHttpMethod,
     PluginHttpRequest, PluginHttpResponse, PluginId, PluginManifest, PluginMediaType,
-    PluginStagedResponse,
-    PluginState, PluginSummary, PluginWorld, ProviderAuth, ProviderDispatch, StagingFile, TabLease,
+    PluginStagedResponse, PluginState, PluginSummary, PluginWorld, ProviderAuth, ProviderDispatch,
+    StagingFile, TabLease,
 };
 use crate::package::{VerifiedPackage, inspect_package};
 use crate::scope::{MediaLeaseGuard, PluginScope};
@@ -84,6 +84,7 @@ const COMPONENT_CACHE_FORMAT: &str = "openflow-wasmtime-component-cache-v1";
 const COMPONENT_CACHE_MAGIC: &[u8] = b"openflow-cwasm01";
 const COMPONENT_CACHE_DIGEST_BYTES: usize = 32;
 const COMPONENT_CACHE_COMPAT_PREFIX_LEN: usize = 16;
+const MAX_COMPONENT_CACHE_BYTES: u64 = 128 * 1024 * 1024;
 
 mod interactive_abi {
     wasmtime::component::bindgen!({
@@ -1224,7 +1225,7 @@ impl PluginHost {
     fn load_disk_component(&self, digest: &PackageDigest) -> Option<Arc<Component>> {
         let target = self.component_cache_target(digest)?;
         let path = target.directory.join(&target.file_name);
-        let metadata = match std::fs::symlink_metadata(&path) {
+        let link_metadata = match std::fs::symlink_metadata(&path) {
             Ok(metadata) => metadata,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
             Err(error) => {
@@ -1232,18 +1233,49 @@ impl PluginHost {
                 return None;
             }
         };
-        if !component_cache_entry_is_trusted(&metadata) {
+        if link_metadata.file_type().is_symlink()
+            || !component_cache_entry_is_trusted(&link_metadata)
+        {
             remove_component_cache_file(&path);
             return None;
         }
-        let envelope = match std::fs::read(&path) {
-            Ok(envelope) => envelope,
+        let file = match std::fs::File::open(&path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
             Err(error) => {
                 logging::warn!(reason = %error, "plugins.component_cache_read_failed");
                 remove_component_cache_file(&path);
                 return None;
             }
         };
+        let fd_metadata = match file.metadata() {
+            Ok(metadata) => metadata,
+            Err(error) => {
+                logging::warn!(reason = %error, "plugins.component_cache_metadata_failed");
+                remove_component_cache_file(&path);
+                return None;
+            }
+        };
+        if !component_cache_entry_is_trusted(&fd_metadata)
+            || !component_cache_same_entry(&link_metadata, &fd_metadata)
+            || fd_metadata.len() > MAX_COMPONENT_CACHE_BYTES
+        {
+            remove_component_cache_file(&path);
+            return None;
+        }
+        let mut envelope = Vec::new();
+        if let Err(error) = file
+            .take(MAX_COMPONENT_CACHE_BYTES.saturating_add(1))
+            .read_to_end(&mut envelope)
+        {
+            logging::warn!(reason = %error, "plugins.component_cache_read_failed");
+            remove_component_cache_file(&path);
+            return None;
+        }
+        if envelope.len() as u64 > MAX_COMPONENT_CACHE_BYTES {
+            remove_component_cache_file(&path);
+            return None;
+        }
         let component = verify_component_cache_envelope(&self.engine, &target.key, &envelope);
         if component.is_none() {
             remove_component_cache_file(&path);
@@ -1387,6 +1419,22 @@ fn component_cache_entry_is_trusted(metadata: &std::fs::Metadata) -> bool {
     metadata.file_type().is_file()
 }
 
+#[cfg(unix)]
+fn component_cache_same_entry(
+    link_metadata: &std::fs::Metadata,
+    fd_metadata: &std::fs::Metadata,
+) -> bool {
+    link_metadata.dev() == fd_metadata.dev() && link_metadata.ino() == fd_metadata.ino()
+}
+
+#[cfg(not(unix))]
+fn component_cache_same_entry(
+    _link_metadata: &std::fs::Metadata,
+    _fd_metadata: &std::fs::Metadata,
+) -> bool {
+    true
+}
+
 fn write_component_cache_file(target: &ComponentCacheTarget, component: &Component) {
     let payload = match component.serialize() {
         Ok(payload) => payload,
@@ -1406,9 +1454,10 @@ fn write_component_cache_file(target: &ComponentCacheTarget, component: &Compone
     envelope.extend_from_slice(envelope_digest.as_slice());
     envelope.extend_from_slice(&payload);
     let final_path = target.directory.join(&target.file_name);
-    let temporary_path = target
-        .directory
-        .join(format!("{}.tmp.{}", target.file_name, Uuid::new_v4()));
+    let temporary_path =
+        target
+            .directory
+            .join(format!("{}.tmp.{}", target.file_name, Uuid::new_v4()));
     if let Err(error) = write_component_cache_temporary(&temporary_path, &envelope) {
         logging::warn!(reason = %error, "plugins.component_cache_write_failed");
         remove_component_cache_file(&temporary_path);
@@ -1933,14 +1982,18 @@ impl PluginHandle {
                 deadline,
                 cancel.clone(),
             )
-            .with_provider_context(provider.auth, provider.dispatch, provider.download_budget);
+            .with_provider_context(
+                provider.auth,
+                provider.dispatch,
+                provider.download_budget,
+            );
             let deadline_handle = context.deadline_handle();
-            let permit =
-                match tokio::time::timeout_at(deadline.into(), pool.acquire_owned()).await {
-                    Err(_) => return Err(timeout_error()),
-                    Ok(Err(_)) => return Err(stale_handle()),
-                    Ok(Ok(permit)) => permit,
-                };
+            let permit = match tokio::time::timeout_at(deadline.into(), pool.acquire_owned()).await
+            {
+                Err(_) => return Err(timeout_error()),
+                Ok(Err(_)) => return Err(stale_handle()),
+                Ok(Ok(permit)) => permit,
+            };
             let (sender, receiver) = oneshot::channel();
             match self.shared.sender.try_send(build(context, sender)) {
                 Ok(()) => {}
@@ -4619,13 +4672,9 @@ macro_rules! impl_host_media_v1_2 {
                 &mut self,
                 bytes: Vec<u8>,
                 options: $abi::openflow::plugin::host_media::AudioConversion,
-            ) -> wasmtime::Result<
-                Result<Vec<u8>, $abi::openflow::plugin::types::Failure>,
-            > {
+            ) -> wasmtime::Result<Result<Vec<u8>, $abi::openflow::plugin::types::Failure>> {
                 let format = match options.format {
-                    $abi::openflow::plugin::host_media::AudioFormat::Mp3 => {
-                        PluginAudioFormat::Mp3
-                    }
+                    $abi::openflow::plugin::host_media::AudioFormat::Mp3 => PluginAudioFormat::Mp3,
                 };
                 match self
                     .host_convert_audio(bytes, format, options.sample_rate, options.bitrate_kbps)
@@ -5963,7 +6012,7 @@ fn stale_handle() -> PluginError {
 
 #[cfg(test)]
 mod tests {
-    use std::io::{Cursor, Write as _};
+    use std::io::Cursor;
 
     use zip::write::SimpleFileOptions;
     use zip::{CompressionMethod, DateTime, ZipWriter};

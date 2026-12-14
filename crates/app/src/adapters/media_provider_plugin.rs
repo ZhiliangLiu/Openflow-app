@@ -4524,7 +4524,7 @@ mod tests {
             let mut schema_document = schema_with_syntax(json!("ref-brace"));
             schema_document["exclusiveRoleGroups"] = groups;
             let schema = parse_single_schema(schema_document);
-            let parsed = schema.exclusive_role_groups.expect("groups");
+            let parsed = schema.exclusive_role_groups.as_ref().expect("groups");
             assert_eq!(parsed.len(), 1);
             assert_eq!(parsed[0].left, expected_left);
             assert_eq!(parsed[0].right, expected_right);

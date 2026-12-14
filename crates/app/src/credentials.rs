@@ -152,7 +152,16 @@ impl CredentialStore for FileCredentialStore {
         let Some(secret) = secret else {
             return Ok(None);
         };
-        match self.insert(key, &secret) {
+        let migrated = {
+            let _guard = self.lock.lock().unwrap_or_else(|error| error.into_inner());
+            let mut entries = self.read()?;
+            if let Some(existing) = entries.get(key.as_str()) {
+                return Ok(Some(Secret::new(existing.clone())));
+            }
+            entries.insert(key.as_str().to_owned(), secret.expose().to_owned());
+            self.write(&entries)
+        };
+        match migrated {
             Ok(()) => {
                 if let Err(error) = legacy.delete(key) {
                     logging::warn!(
@@ -172,7 +181,16 @@ impl CredentialStore for FileCredentialStore {
     }
 
     fn set(&self, key: &CredentialKey, secret: &Secret<String>) -> Result<(), AppError> {
-        self.insert(key, secret)
+        self.insert(key, secret)?;
+        if let Some(legacy) = &self.legacy
+            && let Err(error) = legacy.delete(key)
+        {
+            logging::warn!(
+                error.code = %error.code(),
+                "legacy credential cleanup failed"
+            );
+        }
+        Ok(())
     }
 
     fn delete(&self, key: &CredentialKey) -> Result<(), AppError> {
@@ -500,7 +518,7 @@ mod tests {
             Some(legacy.clone() as Arc<dyn CredentialStore>),
         );
         store.set(&key, &secret("file")).expect("set");
-        assert_eq!(legacy.value(&key), Some("legacy".to_owned()));
+        assert_eq!(legacy.value(&key), None);
         assert_eq!(
             store.get(&key).expect("get").map(Secret::into_inner),
             Some("file".to_owned())

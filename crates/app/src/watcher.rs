@@ -29,9 +29,11 @@ pub(super) async fn watch_project(
             refresh_document_targets(&change, &document_paths, insensitive)
         };
         for path in documents {
-            handle.refresh_document_external_change(&path).await;
+            handle
+                .refresh_document_external_change(project_id, &path)
+                .await;
         }
-        if let Err(error) = handle.semantic_watch(&change).await {
+        if let Err(error) = handle.semantic_watch_for_project(project_id, &change).await {
             logging::warn!(
                 error.code = %error.code(),
                 "app.semantic_snapshot_watch_refresh_failed"

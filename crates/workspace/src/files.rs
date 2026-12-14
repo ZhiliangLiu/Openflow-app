@@ -754,8 +754,17 @@ impl Workspace {
                     identity,
                 });
                 if info.kind == EntryKind::Directory {
-                    let child = directory.open_dir(&name)?;
-                    stack.push((path, child));
+                    match directory.open_dir(&name) {
+                        Ok(child) => stack.push((path, child)),
+                        Err(
+                            WorkspaceError::NotFound
+                            | WorkspaceError::Symlink
+                            | WorkspaceError::UnsupportedEntry,
+                        ) => {
+                            entries.pop();
+                        }
+                        Err(error) => return Err(error),
+                    }
                 }
             }
         }

@@ -207,7 +207,7 @@ impl ReferenceBounds {
         }
         let listener = self.listener.borrow().clone();
         if let Some(listener) = listener {
-            listener(cx);
+            cx.defer(move |cx| listener(cx));
         }
     }
 
@@ -1749,20 +1749,20 @@ impl RichTextEditor {
         self.caret_scroll_pending = self.caret_scroll.is_some();
     }
 
-    fn reveal_caret_in_scroll(&mut self, cx: &mut Context<Self>) {
+    fn reveal_caret_in_scroll(&mut self) -> bool {
         if !self.caret_scroll_pending {
-            return;
+            return false;
         }
         let Some(handle) = self.caret_scroll.clone() else {
             self.caret_scroll_pending = false;
-            return;
+            return false;
         };
         let Some(caret) = self.caret_rect() else {
-            return;
+            return false;
         };
         let viewport = handle.bounds();
         if viewport.size.height <= Pixels::ZERO {
-            return;
+            return false;
         }
         self.caret_scroll_pending = false;
         let offset = handle.offset();
@@ -1773,14 +1773,15 @@ impl RichTextEditor {
         } else if painted_bottom > viewport.size.height {
             offset.y + viewport.size.height - painted_bottom
         } else {
-            return;
+            return false;
         };
         let max_offset = handle.max_offset().y;
         let target = point(offset.x, target.min(Pixels::ZERO).max(-max_offset));
         if target != offset {
             handle.set_offset(target);
-            cx.notify();
+            return true;
         }
+        false
     }
 
     fn operation(&self, command: EditorCommand) -> Result<EditOperation, EditError> {
@@ -2857,12 +2858,18 @@ impl Element for EditorElement {
         });
         let (_, geometry) = collect_leaf_geometry(decorations, || content.prepaint(window, cx));
         let clip = window.content_mask().bounds.intersect(&bounds);
-        self.editor.update(cx, |editor, cx| {
+        let needs_notify = self.editor.update(cx, |editor, cx| {
             editor.geometry = geometry;
             editor.update_caret_bounds(clip, cx);
             editor.update_tracked_reference_bounds(clip, cx);
-            editor.reveal_caret_in_scroll(cx);
+            editor.reveal_caret_in_scroll()
         });
+        if needs_notify {
+            let editor = self.editor.clone();
+            window.defer(cx, move |_window, cx| {
+                editor.update(cx, |_, cx| cx.notify());
+            });
+        }
     }
 
     fn paint(
@@ -4668,10 +4675,9 @@ mod tests {
         assert_eq!(tail.previous, Some(PrevFlow::Other));
         assert!(tail.last);
 
-        let session = EditSession::new(
-            parse_document("# Title\n\npara\n\n- a\n").expect("document parses"),
-        )
-        .expect("session opens");
+        let session =
+            EditSession::new(parse_document("# Title\n\npara\n\n- a\n").expect("document parses"))
+                .expect("session opens");
         let rendered = build_rendered(&session, &theme());
         let paragraph = kit_key(&rendered.rows[1]).expect("paragraph renders as a block");
         assert!(

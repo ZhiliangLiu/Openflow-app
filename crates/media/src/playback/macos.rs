@@ -1904,12 +1904,12 @@ fn extract_poster(
     let second = Duration::from_secs(1).max(duration / 10);
     let second = second.min(duration.saturating_sub(Duration::from_millis(1)));
     let generator = image_generator(asset, max_size)?;
+    let deadline = Instant::now() + EXTRACTION_TIMEOUT;
     if cancel.load(Ordering::SeqCst) {
         return Err(PlaybackError::Cancelled);
     }
-    let started = Instant::now();
     let first_image = generate_image(&generator, first, max_size);
-    if started.elapsed() >= EXTRACTION_TIMEOUT {
+    if Instant::now() >= deadline {
         return Err(PlaybackError::TimedOut);
     }
     match first_image {
@@ -1920,9 +1920,8 @@ fn extract_poster(
             if cancel.load(Ordering::SeqCst) {
                 return Err(PlaybackError::Cancelled);
             }
-            let started = Instant::now();
             let later = generate_image(&generator, second, max_size);
-            if started.elapsed() >= EXTRACTION_TIMEOUT {
+            if Instant::now() >= deadline {
                 return Err(PlaybackError::TimedOut);
             }
             if let Ok((later_time, later)) = later
@@ -1932,7 +1931,16 @@ fn extract_poster(
             }
             Ok((time, frame))
         }
-        Err(_) => generate_image(&generator, second, max_size),
+        Err(_) => {
+            if cancel.load(Ordering::SeqCst) {
+                return Err(PlaybackError::Cancelled);
+            }
+            let fallback = generate_image(&generator, second, max_size);
+            if Instant::now() >= deadline {
+                return Err(PlaybackError::TimedOut);
+            }
+            fallback
+        }
     }
 }
 
@@ -1945,19 +1953,22 @@ fn extract_scrub(
 ) -> Result<Vec<(Duration, BgraFrame)>, PlaybackError> {
     let duration = metadata.duration.unwrap_or(Duration::ZERO);
     let generator = image_generator(asset, max_size)?;
+    let deadline = Instant::now() + EXTRACTION_TIMEOUT;
     let mut frames = Vec::new();
     for index in 0..count {
         if cancel.load(Ordering::SeqCst) {
             return Err(PlaybackError::Cancelled);
         }
+        if Instant::now() >= deadline {
+            return Err(PlaybackError::TimedOut);
+        }
         let fraction = (2 * index as u64 + 1) as f64 / (2.0 * f64::from(count));
         let time = Duration::try_from_secs_f64(duration.as_secs_f64() * fraction)
             .unwrap_or(Duration::ZERO);
-        let started = Instant::now();
         if let Ok(frame) = generate_image(&generator, time, max_size) {
             frames.push(frame);
         }
-        if started.elapsed() >= EXTRACTION_TIMEOUT {
+        if Instant::now() >= deadline {
             return Err(PlaybackError::TimedOut);
         }
     }
@@ -2009,8 +2020,6 @@ fn bgra_from_image(image: &CGImage, max_size: PixelSize) -> Option<BgraFrame> {
             std::ptr::null_mut(),
         )
     }?;
-    CGContext::translate_ctm(Some(&context), 0.0, height as f64);
-    CGContext::scale_ctm(Some(&context), 1.0, -1.0);
     CGContext::draw_image(
         Some(&context),
         CGRect::new(CGPoint::ZERO, CGSize::new(width as f64, height as f64)),
@@ -2119,6 +2128,7 @@ fn extract_waveform(
         .map(|duration| (duration.as_secs_f64() * sample_rate as f64) as u64)
         .unwrap_or(0)
         .max(1);
+    let deadline = Instant::now() + EXTRACTION_TIMEOUT;
     let mut minimum = vec![0.0f32; bins as usize];
     let mut maximum = vec![0.0f32; bins as usize];
     let mut frame_index = 0u64;
@@ -2128,6 +2138,12 @@ fn extract_waveform(
                 reader.cancelReading();
             }
             return Err(PlaybackError::Cancelled);
+        }
+        if Instant::now() >= deadline {
+            unsafe {
+                reader.cancelReading();
+            }
+            return Err(PlaybackError::TimedOut);
         }
         let Some(data) = (unsafe { sample.data_buffer() }) else {
             continue;
@@ -2155,6 +2171,11 @@ fn extract_waveform(
             maximum[bin] = maximum[bin].max((high as f32 / i16::MAX as f32).clamp(-1.0, 1.0));
             frame_index += 1;
         }
+    }
+    match unsafe { reader.status() } {
+        AVAssetReaderStatus::Completed => {}
+        AVAssetReaderStatus::Cancelled => return Err(PlaybackError::Cancelled),
+        _ => return Err(PlaybackError::CorruptMedia),
     }
     let mut peaks = vec![0.0f32; bins as usize * 2];
     for bin in 0..bins as usize {

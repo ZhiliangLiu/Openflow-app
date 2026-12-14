@@ -319,6 +319,9 @@ pub struct LeftSidebarPanel {
     templates: Vec<app::TemplateEntry>,
     templates_loading: bool,
     templates_error: Option<app::AppError>,
+    project_generation: u64,
+    project_epoch: Option<app::ProjectEpoch>,
+    skills_generation: u64,
     templates_generation: u64,
     templates_task: Option<Task<()>>,
     template_filter: Entity<InputState>,
@@ -384,6 +387,9 @@ impl LeftSidebarPanel {
             templates: Vec::new(),
             templates_loading: false,
             templates_error: None,
+            project_generation: 0,
+            project_epoch: app_state.read(cx).handle().project_epoch().ok(),
+            skills_generation: 0,
             templates_generation: 0,
             templates_task: None,
             template_filter,
@@ -395,6 +401,8 @@ impl LeftSidebarPanel {
             &app_state,
             |this, _, event: &AppStateEvent, cx| match event {
                 AppStateEvent::ProjectChanged => {
+                    this.project_generation = this.project_generation.wrapping_add(1);
+                    this.project_epoch = this.app_state.read(cx).handle().project_epoch().ok();
                     this.refresh(true, cx);
                     this.load_skills(cx);
                     this.load_templates(cx);
@@ -688,15 +696,23 @@ impl LeftSidebarPanel {
     }
 
     fn load_skills(&mut self, cx: &mut Context<Self>) {
+        self.skills_generation = self.skills_generation.wrapping_add(1);
+        let generation = self.skills_generation;
         let handle = self.app_state.read(cx).handle().clone();
-        cx.spawn(async move |this, cx| {
-            if let Ok(skills) = handle.list_skills().await
-                && let Some(this) = this.upgrade()
-            {
-                this.update(cx, |panel, cx| {
-                    panel.skills = skills;
-                    cx.notify();
-                });
+        cx.spawn(async move |this, cx| match handle.list_skills().await {
+            Ok(skills) => {
+                if let Some(this) = this.upgrade() {
+                    this.update(cx, |panel, cx| {
+                        if panel.skills_generation != generation {
+                            return;
+                        }
+                        panel.skills = skills;
+                        cx.notify();
+                    });
+                }
+            }
+            Err(error) => {
+                logging::warn!(error.code = %error.code(), "skill list refresh failed");
             }
         })
         .detach();
@@ -1125,7 +1141,11 @@ impl LeftSidebarPanel {
     }
 
     fn create_entry(&mut self, directory: &str, is_directory: bool, cx: &mut Context<Self>) {
+        let generation = self.project_generation;
         let handle = self.app_state.read(cx).handle().clone();
+        let Some(epoch) = self.project_epoch.clone() else {
+            return;
+        };
         let directory = directory.to_owned();
         let default_name = if is_directory {
             t!("file_tree.default_folder_name").to_string()
@@ -1134,9 +1154,13 @@ impl LeftSidebarPanel {
         };
         cx.spawn(async move |this, cx| {
             let result =
-                create_unique_entry(&handle, &directory, &default_name, is_directory).await;
+                create_unique_entry(&handle, &epoch, &directory, &default_name, is_directory)
+                    .await;
             if let Some(this) = this.upgrade() {
                 this.update(cx, |panel, cx| {
+                    if panel.project_generation != generation {
+                        return;
+                    }
                     match result {
                         Ok(path) => {
                             panel.tree.expanded.insert(directory.clone());
@@ -1238,14 +1262,23 @@ impl LeftSidebarPanel {
                 return;
             }
         };
+        let generation = self.project_generation;
         let handle = self.app_state.read(cx).handle().clone();
+        let Some(epoch) = self.project_epoch.clone() else {
+            return;
+        };
         let source = source.to_owned();
         let event_source = source.clone();
         let event_target = target.clone();
         cx.spawn(async move |this, cx| {
-            let result = handle.rename_project_entry(&from, &to).await;
+            let result = handle
+                .rename_project_entry_for_epoch(epoch, &from, &to)
+                .await;
             if let Some(this) = this.upgrade() {
                 this.update(cx, |panel, cx| {
+                    if panel.project_generation != generation {
+                        return;
+                    }
                     match result {
                         Ok(()) => {
                             panel.rekey_paths(&source, &target);
@@ -1335,12 +1368,21 @@ impl LeftSidebarPanel {
                 return;
             }
         };
+        let generation = self.project_generation;
         let handle = self.app_state.read(cx).handle().clone();
+        let Some(epoch) = self.project_epoch.clone() else {
+            return;
+        };
         let path = path.to_owned();
         cx.spawn(async move |this, cx| {
-            let result = handle.delete_project_entry(&target, is_directory).await;
+            let result = handle
+                .delete_project_entry_for_epoch(epoch, &target, is_directory)
+                .await;
             if let Some(this) = this.upgrade() {
                 this.update(cx, |panel, cx| {
+                    if panel.project_generation != generation {
+                        return;
+                    }
                     match result {
                         Ok(()) => {
                             panel.tree.prune_directory(&path);
@@ -1953,7 +1995,8 @@ pub(crate) fn file_icon(path: &str, is_canvas: bool) -> IconName {
     if is_canvas {
         concept(Concept::Canvas)
     } else {
-        crate::design::icons::asset_type(crate::workspace::creative_studio::media_asset_type(path)).0
+        crate::design::icons::asset_type(crate::workspace::creative_studio::media_asset_type(path))
+            .0
     }
 }
 
@@ -2079,12 +2122,15 @@ fn sort_entries(entries: &mut [TreeEntry]) {
 
 async fn create_unique_entry(
     handle: &app::AppHandle,
+    epoch: &app::ProjectEpoch,
     directory: &str,
     default_name: &str,
     is_directory: bool,
 ) -> Result<String, app::AppError> {
     let parent = app::WorkspacePath::parse(directory)?;
-    let entries = handle.list_project_entries(&parent).await?;
+    let entries = handle
+        .list_project_entries_for_epoch(epoch.clone(), &parent)
+        .await?;
     let existing = entries
         .iter()
         .map(|entry| leaf_name(entry.path().as_str()).to_owned())
@@ -2092,9 +2138,13 @@ async fn create_unique_entry(
     let name = unique_name(default_name, &existing);
     let path = parent.join(&name)?;
     if is_directory {
-        handle.create_project_directory(&path).await?;
+        handle
+            .create_project_directory_for_epoch(epoch.clone(), &path)
+            .await?;
     } else {
-        handle.create_project_file(&path).await?;
+        handle
+            .create_project_file_for_epoch(epoch.clone(), &path)
+            .await?;
     }
     Ok(path.as_str().to_owned())
 }
@@ -2584,7 +2634,8 @@ mod tests {
     }
 
     #[test]
-    fn media_and_binary_files_are_distinct_from_text_documents() -> Result<(), Box<dyn std::error::Error>> {
+    fn media_and_binary_files_are_distinct_from_text_documents()
+    -> Result<(), Box<dyn std::error::Error>> {
         for (name, icon) in [
             ("cover.PNG", Concept::Image),
             ("clip.mp4", Concept::Video),
@@ -2592,10 +2643,17 @@ mod tests {
             ("notes.md", Concept::Document),
             ("canvases/main.json", Concept::Canvas),
         ] {
-            assert_eq!(super::file_icon(name, is_canvas_path(name)), super::concept(icon));
+            assert_eq!(
+                super::file_icon(name, is_canvas_path(name)),
+                super::concept(icon)
+            );
         }
-        assert!(app::is_binary_extension(&app::WorkspacePath::parse("book.PDF")?));
-        assert!(!app::is_binary_extension(&app::WorkspacePath::parse("notes.json")?));
+        assert!(app::is_binary_extension(&app::WorkspacePath::parse(
+            "book.PDF"
+        )?));
+        assert!(!app::is_binary_extension(&app::WorkspacePath::parse(
+            "notes.json"
+        )?));
         Ok(())
     }
 
@@ -2785,7 +2843,9 @@ mod tests {
 
     #[test]
     fn rename_requires_a_changed_single_name() {
-        for name in ["", " ", " old.md ", ".", "..", "con.txt", "a?", "a/b", "a\\b", "a\nb"] {
+        for name in [
+            "", " ", " old.md ", ".", "..", "con.txt", "a?", "a/b", "a\\b", "a\nb",
+        ] {
             assert!(!super::valid_rename("docs/old.md", name));
         }
         assert!(super::valid_rename("docs/old.md", "新名称.md"));

@@ -411,12 +411,14 @@ fn canonical_origin(raw: &str) -> Result<String, PluginError> {
     let Host::Domain(domain) = host else {
         return Err(invalid_package());
     };
-    if domain.is_empty()
-        || domain == "localhost"
-        || domain.ends_with(".local")
-        || domain.ends_with('.')
-        || domain.starts_with('.')
-        || !domain.contains('.')
+    let lower = domain.to_ascii_lowercase();
+    if lower.is_empty()
+        || lower == "localhost"
+        || lower.ends_with(".localhost")
+        || lower.ends_with(".local")
+        || lower.ends_with('.')
+        || lower.starts_with('.')
+        || !lower.contains('.')
     {
         return Err(invalid_package());
     }

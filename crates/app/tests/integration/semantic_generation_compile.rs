@@ -804,7 +804,7 @@ async fn compiled_preview_exposes_text_slot_markers_and_resolved_sources() {
         _ => panic!("preview should be ready"),
     };
     let compiled = app::compiled_prompt(&plan);
-    assert_eq!(compiled.text(), "Draw Image 1 and Image 1");
+    assert_eq!(compiled.text(), "Draw Image 1 and Image 1\nLanguage: en");
     let slots = compiled
         .parts()
         .iter()
@@ -848,7 +848,7 @@ async fn compiled_preview_renders_the_target_model_prompt_slot_syntax() {
     };
     assert_eq!(
         app::compiled_prompt(&plan).text(),
-        "Draw <image1> and <image1>"
+        "Draw <image1> and <image1>\nLanguage: en"
     );
     let schema = handle
         .semantic_model_schema(node)

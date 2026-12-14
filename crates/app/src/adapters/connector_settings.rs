@@ -353,10 +353,11 @@ impl AppHandle {
         let mut operations = Vec::new();
         for field in ["deepseek_api_key", "tavily_api_key"] {
             let key = web_search_credential_key(field)?;
-            let had_previous = previous
+            let previous_ref = previous
                 .pointer(&format!("/web_search/{field}"))
-                .and_then(Value::as_str)
-                .is_some_and(|text| !text.trim().is_empty());
+                .and_then(Value::as_str);
+            let had_previous = previous_ref.is_some_and(|text| !text.trim().is_empty());
+            let mut clear_slot = false;
             let current_value = updated
                 .get_mut("web_search")
                 .and_then(Value::as_object_mut)
@@ -365,10 +366,15 @@ impl AppHandle {
                 Some(slot @ Value::String(_)) => {
                     let raw = slot.as_str().unwrap_or_default().to_owned();
                     if raw.trim().is_empty() {
+                        clear_slot = true;
                         if had_previous {
                             operations.push(ConnectorCredentialOp::Delete(key));
                         }
-                    } else if CredentialKey::parse_reference(&raw).is_none() {
+                    } else if let Some(parsed) = CredentialKey::parse_reference(&raw) {
+                        if parsed != key || previous_ref != Some(raw.as_str()) {
+                            return Err(invalid_settings());
+                        }
+                    } else {
                         operations.push(ConnectorCredentialOp::Set(
                             key.clone(),
                             logging::Secret::new(raw),
@@ -381,6 +387,11 @@ impl AppHandle {
                         operations.push(ConnectorCredentialOp::Delete(key));
                     }
                 }
+            }
+            if clear_slot
+                && let Some(search) = updated.get_mut("web_search").and_then(Value::as_object_mut)
+            {
+                search.remove(field);
             }
         }
 
@@ -412,7 +423,17 @@ impl AppHandle {
                     let raw = slot.as_str().unwrap_or_default().to_owned();
                     if !raw.is_empty() {
                         let key = a2a_token_credential_key(name)?;
-                        if CredentialKey::parse_reference(&raw).is_none() {
+                        let previous_token = previous
+                            .pointer("/a2a/remote_teams")
+                            .and_then(Value::as_object)
+                            .and_then(|teams| teams.get(name))
+                            .and_then(|team| team.get("token"))
+                            .and_then(Value::as_str);
+                        if let Some(parsed) = CredentialKey::parse_reference(&raw) {
+                            if parsed != key || previous_token != Some(raw.as_str()) {
+                                return Err(invalid_settings());
+                            }
+                        } else {
                             operations.push(ConnectorCredentialOp::Set(
                                 key.clone(),
                                 logging::Secret::new(raw),
@@ -453,7 +474,13 @@ impl AppHandle {
                             for (name, slot) in env.iter_mut() {
                                 if let Value::String(raw) = slot {
                                     let key = mcp_env_credential_key(&server_id, name)?;
-                                    if CredentialKey::parse_reference(raw).is_none() {
+                                    let previous_secret =
+                                        previous_mcp_secret_value(previous, &server_id, true, name);
+                                    if let Some(parsed) = CredentialKey::parse_reference(raw) {
+                                        if parsed != key || previous_secret != Some(raw.as_str()) {
+                                            return Err(invalid_settings());
+                                        }
+                                    } else {
                                         operations.push(ConnectorCredentialOp::Set(
                                             key.clone(),
                                             logging::Secret::new(raw.clone()),
@@ -476,7 +503,14 @@ impl AppHandle {
                             for (name, slot) in headers.iter_mut() {
                                 if let Value::String(raw) = slot {
                                     let key = mcp_header_credential_key(&server_id, name)?;
-                                    if CredentialKey::parse_reference(raw).is_none() {
+                                    let previous_secret = previous_mcp_secret_value(
+                                        previous, &server_id, false, name,
+                                    );
+                                    if let Some(parsed) = CredentialKey::parse_reference(raw) {
+                                        if parsed != key || previous_secret != Some(raw.as_str()) {
+                                            return Err(invalid_settings());
+                                        }
+                                    } else {
                                         operations.push(ConnectorCredentialOp::Set(
                                             key.clone(),
                                             logging::Secret::new(raw.clone()),
@@ -1224,12 +1258,30 @@ fn validate_web_search(section: &WebSearchSection) -> Result<(), AppError> {
     validate_secret(&section.tavily_api_key)
 }
 
+fn previous_mcp_secret_value<'a>(
+    previous: &'a Value,
+    server_id: &str,
+    is_env: bool,
+    name: &str,
+) -> Option<&'a str> {
+    let field = if is_env { "env" } else { "headers" };
+    previous
+        .pointer("/mcp/servers")
+        .and_then(Value::as_array)?
+        .iter()
+        .find(|server| server.get("id").and_then(Value::as_str) == Some(server_id))
+        .and_then(|server| server.get(field))
+        .and_then(Value::as_object)
+        .and_then(|map| map.get(name))
+        .and_then(Value::as_str)
+}
+
 fn validate_secret(value: &Option<String>) -> Result<(), AppError> {
     let Some(value) = value else {
         return Ok(());
     };
     let trimmed = value.trim();
-    if trimmed.is_empty() || trimmed.encode_utf16().count() > MAX_SECRET_CHARS {
+    if trimmed.encode_utf16().count() > MAX_SECRET_CHARS {
         return Err(invalid_settings());
     }
     Ok(())

@@ -492,8 +492,9 @@ impl RuntimeInner {
                                     .collect::<Vec<_>>()
                             })
                             .unwrap_or_default();
+                        let fallback_summary = if entries.is_empty() { summary } else { None };
                         entries.extend(branch[position + 1..].iter().cloned());
-                        (None, entries)
+                        (fallback_summary, entries)
                     }
                 }
             }
@@ -1471,9 +1472,10 @@ fn build_system_prompt(
         ));
     }
     if let Some(cheat_sheet) = cheat_sheet.filter(|text| !text.trim().is_empty()) {
+        let bounded = truncate_utf8(cheat_sheet, MAX_CHEAT_SHEET_BYTES);
         extras.push(format!(
             "## 项目编辑速查\n<project_cheat_sheet>\n{}\n</project_cheat_sheet>",
-            truncate_utf8(cheat_sheet, MAX_CHEAT_SHEET_BYTES)
+            escape_xml(bounded)
         ));
     }
     if plan_active {

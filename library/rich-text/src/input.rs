@@ -42,6 +42,30 @@ fn utf8_to_utf16(text: &str, range: &Range<usize>) -> Range<usize> {
     utf16_offset(text, range.start)..utf16_offset(text, range.end)
 }
 
+fn adjust_range_after_cancel(
+    range: Range<usize>,
+    marked: Range<usize>,
+    replaced_utf16_len: usize,
+) -> Range<usize> {
+    let marked_len = marked.end.saturating_sub(marked.start);
+    let map_point = |point: usize, clamp_to_end: bool| {
+        if point <= marked.start {
+            point
+        } else if point >= marked.end {
+            point
+                .saturating_sub(marked_len)
+                .saturating_add(replaced_utf16_len)
+        } else if clamp_to_end {
+            marked.start.saturating_add(replaced_utf16_len)
+        } else {
+            marked.start
+        }
+    };
+    let start = map_point(range.start, false);
+    let end = map_point(range.end, true).max(start);
+    start..end
+}
+
 impl RichTextEditor {
     fn input_text(&self) -> Option<String> {
         let head = self.session().selection().head;
@@ -74,6 +98,34 @@ impl RichTextEditor {
         let projection = self.input_projection()?;
         let range = utf16_to_utf8(&text, range);
         Some(projection.source_range_for_coordinate(&range))
+    }
+
+    fn cancel_composition_and_adjust_range(
+        &mut self,
+        range: Option<Range<usize>>,
+        marked: Option<Range<usize>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Range<usize>> {
+        let replaced_source = self
+            .session()
+            .composition()
+            .map(|composition| composition.replaced.clone());
+        let change = self.session_mut().cancel_composition();
+        self.after_change(change, window, cx);
+        let replaced_utf16_len = replaced_source
+            .and_then(|source| {
+                let text = self.input_text()?;
+                let projection = self.input_projection()?;
+                let start = projection.coordinate_offset_for_source(source.start);
+                let end = projection.coordinate_offset_for_source(source.end);
+                Some(utf16_offset(&text, end).saturating_sub(utf16_offset(&text, start)))
+            })
+            .unwrap_or(0);
+        range.map(|range| match marked {
+            Some(marked) => adjust_range_after_cancel(range, marked, replaced_utf16_len),
+            None => range,
+        })
     }
 
     fn apply_input(
@@ -168,14 +220,11 @@ impl EntityInputHandler for RichTextEditor {
 
     fn replace_text_in_range(
         &mut self,
-        range: Option<Range<usize>>,
+        mut range: Option<Range<usize>>,
         text: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let source_range = range
-            .as_ref()
-            .and_then(|range| self.source_range_from_display(range));
         if self.session().composition().is_some() {
             let marked = self
                 .input_text()
@@ -190,11 +239,12 @@ impl EntityInputHandler for RichTextEditor {
                 }
                 return;
             }
-            let change = self.session_mut().cancel_composition();
-            self.after_change(change, window, cx);
+            range = self.cancel_composition_and_adjust_range(range, marked, window, cx);
         }
         let head = self.session().selection().head;
-        let range = source_range;
+        let range = range
+            .as_ref()
+            .and_then(|range| self.source_range_from_display(range));
         let operation = if text == "\n" {
             if let Some(range) = range {
                 let selection = Selection {
@@ -226,15 +276,12 @@ impl EntityInputHandler for RichTextEditor {
 
     fn replace_and_mark_text_in_range(
         &mut self,
-        range: Option<Range<usize>>,
+        mut range: Option<Range<usize>>,
         new_text: &str,
         new_selected_range: Option<Range<usize>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let source_range = range
-            .as_ref()
-            .and_then(|range| self.source_range_from_display(range));
         if self.session().composition().is_some() {
             let marked = self
                 .input_text()
@@ -243,11 +290,13 @@ impl EntityInputHandler for RichTextEditor {
                 .as_ref()
                 .is_some_and(|range| Some(range) != marked.as_ref())
             {
-                let change = self.session_mut().cancel_composition();
-                self.after_change(change, window, cx);
+                range = self.cancel_composition_and_adjust_range(range, marked, window, cx);
             }
         }
         if self.session().composition().is_none() && range.is_some() {
+            let source_range = range
+                .as_ref()
+                .and_then(|range| self.source_range_from_display(range));
             let head = self.session().selection().head;
             if let Some(range) = source_range {
                 let selection = Selection {

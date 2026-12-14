@@ -55,8 +55,8 @@ pub use providers::{
     InputRoleSpec, KeyBalance, MediaInput, MediaInputSource, MediaProviderConfig,
     MediaProviderPlugin, MediaRequest, MediaSelection, MediaSource, MediaTimeouts, MediaType,
     ModelConfig, PromptSlotSyntax, Protocol, ProviderBalance, ProviderConfig, ProviderDescriptor,
-    ProviderModel, ProviderModelType, ProviderPrice, ReasoningEfforts, ReferenceMode, ReferenceRole,
-    ReferenceSlot, SlotNumbering, ThinkingLevel, VideoMode, VideoRequest,
+    ProviderModel, ProviderModelType, ProviderPrice, ReasoningEfforts, ReferenceMode,
+    ReferenceRole, ReferenceSlot, SlotNumbering, ThinkingLevel, VideoMode, VideoRequest,
 };
 pub use scene::{
     BodyProportions, CompiledPosePrompt, ContactPin, ContactPinTarget, DepthPlacement,
@@ -2728,7 +2728,7 @@ pub struct WebFetchSettingsView {
     pub network: String,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 #[non_exhaustive]
 pub enum ConnectorSettingsCommand {
     UpsertMcpServer {
@@ -2766,6 +2766,73 @@ pub enum ConnectorSettingsCommand {
         timeout_ms: u64,
         network: String,
     },
+}
+
+impl std::fmt::Debug for ConnectorSettingsCommand {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::UpsertMcpServer { server } => f
+                .debug_struct("UpsertMcpServer")
+                .field("server", server)
+                .finish(),
+            Self::RemoveMcpServer { server } => f
+                .debug_struct("RemoveMcpServer")
+                .field("server", server)
+                .finish(),
+            Self::SetMcpServerEnabled { server, enabled } => f
+                .debug_struct("SetMcpServerEnabled")
+                .field("server", server)
+                .field("enabled", enabled)
+                .finish(),
+            Self::ImportMcpServers { .. } => f
+                .debug_struct("ImportMcpServers")
+                .field("source", &"<redacted>")
+                .finish(),
+            Self::RemoveRemoteTeam { name } => f
+                .debug_struct("RemoveRemoteTeam")
+                .field("name", name)
+                .finish(),
+            Self::SetRemoteTeamEnabled { name, enabled } => f
+                .debug_struct("SetRemoteTeamEnabled")
+                .field("name", name)
+                .field("enabled", enabled)
+                .finish(),
+            Self::ReplaceBrowser { executable_path } => f
+                .debug_struct("ReplaceBrowser")
+                .field("executable_path", executable_path)
+                .finish(),
+            Self::ReplaceWebSearch {
+                provider,
+                max_results,
+                timeout_ms,
+                deepseek_api_key,
+                tavily_api_key,
+            } => f
+                .debug_struct("ReplaceWebSearch")
+                .field("provider", provider)
+                .field("max_results", max_results)
+                .field("timeout_ms", timeout_ms)
+                .field(
+                    "deepseek_api_key",
+                    &deepseek_api_key.as_ref().map(|_| "<redacted>"),
+                )
+                .field(
+                    "tavily_api_key",
+                    &tavily_api_key.as_ref().map(|_| "<redacted>"),
+                )
+                .finish(),
+            Self::ReplaceWebFetch {
+                max_chars,
+                timeout_ms,
+                network,
+            } => f
+                .debug_struct("ReplaceWebFetch")
+                .field("max_chars", max_chars)
+                .field("timeout_ms", timeout_ms)
+                .field("network", network)
+                .finish(),
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -2821,7 +2888,7 @@ impl McpTransportInput {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 #[non_exhaustive]
 pub enum McpTransportInput {
     Stdio {
@@ -2836,10 +2903,52 @@ pub enum McpTransportInput {
     },
 }
 
-#[derive(Clone, Debug)]
+impl std::fmt::Debug for McpTransportInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Stdio {
+                command,
+                args,
+                env,
+                cwd,
+            } => {
+                let redacted_env: Vec<(&str, Option<&str>)> = env
+                    .iter()
+                    .map(|(k, v)| (k.as_str(), v.as_ref().map(|_| "<redacted>")))
+                    .collect();
+                f.debug_struct("Stdio")
+                    .field("command", command)
+                    .field("args", args)
+                    .field("env", &redacted_env)
+                    .field("cwd", cwd)
+                    .finish()
+            }
+            Self::StreamableHttp { url, headers } => {
+                let redacted_headers: Vec<(&str, Option<&str>)> = headers
+                    .iter()
+                    .map(|(k, v)| (k.as_str(), v.as_ref().map(|_| "<redacted>")))
+                    .collect();
+                f.debug_struct("StreamableHttp")
+                    .field("url", url)
+                    .field("headers", &redacted_headers)
+                    .finish()
+            }
+        }
+    }
+}
+
+#[derive(Clone)]
 #[non_exhaustive]
 pub struct ConnectorSettingsChange {
     pub(crate) value: Value,
+}
+
+impl std::fmt::Debug for ConnectorSettingsChange {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ConnectorSettingsChange")
+            .field("value", &"<redacted>")
+            .finish()
+    }
 }
 
 impl ConnectorSettingsChange {
@@ -3030,7 +3139,7 @@ impl LegacyMediaProvider {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 #[non_exhaustive]
 pub enum MediaProviderChange {
     Configure {
@@ -3055,6 +3164,51 @@ pub enum MediaProviderChange {
         file_name: String,
         confirmation: String,
     },
+}
+
+impl std::fmt::Debug for MediaProviderChange {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Configure {
+                provider,
+                settings,
+                api_key,
+                confirm_loopback,
+            } => f
+                .debug_struct("Configure")
+                .field("provider", provider)
+                .field("settings_keys", &settings.keys().collect::<Vec<_>>())
+                .field("api_key", &api_key.as_ref().map(|_| "<redacted>"))
+                .field("confirm_loopback", confirm_loopback)
+                .finish(),
+            Self::SelectPlugin {
+                provider,
+                plugin,
+                package_digest,
+            } => f
+                .debug_struct("SelectPlugin")
+                .field("provider", provider)
+                .field("plugin", plugin)
+                .field("package_digest", package_digest)
+                .finish(),
+            Self::Clear { provider } => {
+                f.debug_struct("Clear").field("provider", provider).finish()
+            }
+            Self::SetCostReminder { provider, reminder } => f
+                .debug_struct("SetCostReminder")
+                .field("provider", provider)
+                .field("reminder", reminder)
+                .finish(),
+            Self::RemoveLegacy {
+                file_name,
+                confirmation,
+            } => f
+                .debug_struct("RemoveLegacy")
+                .field("file_name", file_name)
+                .field("confirmation", confirmation)
+                .finish(),
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -3122,7 +3276,7 @@ impl TextModelChoice {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 #[non_exhaustive]
 pub enum TextProviderChange {
     Upsert {
@@ -3138,10 +3292,40 @@ pub enum TextProviderChange {
     },
 }
 
-#[derive(Clone, Debug)]
+impl std::fmt::Debug for TextProviderChange {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Upsert { config, api_key } => f
+                .debug_struct("Upsert")
+                .field("config", config)
+                .field("api_key", &api_key.as_ref().map(|_| "<redacted>"))
+                .finish(),
+            Self::Remove { provider } => f
+                .debug_struct("Remove")
+                .field("provider", provider)
+                .finish(),
+            Self::UpdateModel { provider, model } => f
+                .debug_struct("UpdateModel")
+                .field("provider", provider)
+                .field("model", model)
+                .finish(),
+        }
+    }
+}
+
+#[derive(Clone)]
 pub struct TextProviderDraft {
     pub(crate) config: ProviderConfig,
     pub(crate) api_key: Option<String>,
+}
+
+impl std::fmt::Debug for TextProviderDraft {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TextProviderDraft")
+            .field("config", &self.config)
+            .field("api_key", &self.api_key.as_ref().map(|_| "<redacted>"))
+            .finish()
+    }
 }
 
 impl TextProviderDraft {

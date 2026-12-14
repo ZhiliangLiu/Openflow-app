@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -10,6 +11,7 @@ use crate::*;
 struct UpdatePayload {
     update: Option<Update>,
     downloaded: Option<(String, Vec<u8>)>,
+    generation: u64,
 }
 
 pub(crate) struct UpdateCoordinator {
@@ -58,11 +60,49 @@ impl UpdateCoordinator {
             .unwrap_or_else(|error| error.into_inner()) = status;
     }
 
+    fn next_generation(&self) -> u64 {
+        let mut payload = self
+            .payload
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        payload.generation = payload.generation.saturating_add(1);
+        payload.generation
+    }
+
+    fn reset_download_locked(&self) {
+        let available = {
+            let mut payload = self
+                .payload
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            payload.downloaded = None;
+            payload
+                .update
+                .as_ref()
+                .map(|update| (update.version.clone(), update.body.clone()))
+        };
+        let channel = self.config.channel().to_owned();
+        if let Some((version, notes)) = available {
+            self.set_status(UpdateStatus::Available {
+                channel,
+                version,
+                notes,
+            });
+        } else {
+            self.set_status(UpdateStatus::UpToDate {
+                channel,
+                version: env!("CARGO_PKG_VERSION").to_owned(),
+                checked_at_ms: now_ms(),
+            });
+        }
+    }
+
     pub(crate) fn check(&self) -> Result<UpdateStatus, AppError> {
         let _op = self
             .operation
             .lock()
             .unwrap_or_else(|error| error.into_inner());
+        self.next_generation();
         let channel = self.config.channel().to_owned();
         if self.config.uses_package_manager() {
             let status = UpdateStatus::PackageManager { channel };
@@ -148,12 +188,17 @@ impl UpdateCoordinator {
 
     pub(crate) fn download(
         &self,
+        cancel: &CancellationToken,
         on_progress: impl Fn(u64, Option<u64>) + Send + Sync,
-    ) -> Result<UpdateStatus, AppError> {
+    ) -> Result<(UpdateStatus, u64), AppError> {
         let _op = self
             .operation
             .lock()
             .unwrap_or_else(|error| error.into_inner());
+        if cancel.is_cancelled() {
+            return Err(app_error("app.cancelled"));
+        }
+        let generation = self.next_generation();
         let channel = self.config.channel().to_owned();
         let update = self
             .payload
@@ -169,16 +214,44 @@ impl UpdateCoordinator {
             received: 0,
             total: None,
         });
-        let bytes = update
-            .download_extended(|received, total| on_progress(received as u64, total), || {})
-            .map_err(update_error)?;
+        let cumulative = Cell::new(0u64);
+        let downloaded = update.download_extended(
+            |chunk, total| {
+                let received = cumulative.get().saturating_add(chunk as u64);
+                cumulative.set(received);
+                on_progress(received, total);
+            },
+            || {},
+        );
+        if cancel.is_cancelled() {
+            self.reset_download_locked();
+            return Err(app_error("app.cancelled"));
+        }
+        let bytes = downloaded.map_err(update_error)?;
         self.payload
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .downloaded = Some((version.clone(), bytes));
         let status = UpdateStatus::Downloaded { channel, version };
         self.set_status(status.clone());
-        Ok(status)
+        Ok((status, generation))
+    }
+
+    pub(crate) fn clear_downloaded(&self, generation: u64) {
+        let _op = self
+            .operation
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let current = {
+            let payload = self
+                .payload
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            payload.generation == generation && payload.downloaded.is_some()
+        };
+        if current {
+            self.reset_download_locked();
+        }
     }
 
     pub(crate) fn install(&self) -> Result<UpdateStatus, AppError> {
@@ -186,6 +259,7 @@ impl UpdateCoordinator {
             .operation
             .lock()
             .unwrap_or_else(|error| error.into_inner());
+        self.next_generation();
         let channel = self.config.channel().to_owned();
         let (update, bytes) = {
             let mut payload = self
@@ -256,21 +330,32 @@ impl AppHandle {
                 .await
                 .map_err(join_error)
                 .and_then(|result| result);
-            let terminal = match &outcome {
-                Ok(_) => TaskState::Succeeded,
-                Err(error) if error.code().as_str() == "app.cancelled" => TaskState::Cancelled,
-                Err(error) => TaskState::Failed(error.clone()),
+            let cancelled = cancel.is_cancelled();
+            let terminal = if cancelled {
+                TaskState::Cancelled
+            } else {
+                match &outcome {
+                    Ok(_) => TaskState::Succeeded,
+                    Err(error) if error.code().as_str() == "app.cancelled" => TaskState::Cancelled,
+                    Err(error) => TaskState::Failed(error.clone()),
+                }
             };
             app.finish_task_execution(&task_id, execution_id, terminal);
             match &outcome {
                 Ok(status) => app.emit_update(status.clone()),
-                Err(error) if error.code().as_str() == "app.cancelled" => {}
+                Err(error) if error.code().as_str() == "app.cancelled" => {
+                    app.emit_update(app.0.updates.status())
+                }
                 Err(error) => app.emit_update(UpdateStatus::Failed {
                     channel: app.0.updates.config.channel().to_owned(),
                     error: error.clone(),
                 }),
             }
-            drop(result_tx.send(outcome));
+            drop(result_tx.send(if cancelled {
+                Err(app_error("app.cancelled"))
+            } else {
+                outcome
+            }));
         });
         Ok(task_handle)
     }
@@ -299,43 +384,68 @@ impl AppHandle {
             }
             let coordinator = Arc::clone(&app.0.updates);
             let progress_app = app.clone();
+            let progress_cancel = cancel.clone();
+            let download_cancel = cancel.clone();
             let outcome = tokio::task::spawn_blocking(move || {
                 if download {
-                    coordinator.download(move |received, total| {
-                        progress_app.emit_update(UpdateStatus::Downloading {
-                            channel: progress_app.0.updates.config.channel().to_owned(),
-                            version: progress_app
-                                .0
-                                .updates
-                                .status()
-                                .version()
-                                .unwrap_or_default(),
-                            received,
-                            total,
-                        });
-                    })
+                    coordinator
+                        .download(&download_cancel, move |received, total| {
+                            if progress_cancel.is_cancelled() {
+                                return;
+                            }
+                            progress_app.emit_update(UpdateStatus::Downloading {
+                                channel: progress_app.0.updates.config.channel().to_owned(),
+                                version: progress_app
+                                    .0
+                                    .updates
+                                    .status()
+                                    .version()
+                                    .unwrap_or_default(),
+                                received,
+                                total,
+                            });
+                        })
+                        .map(|(status, generation)| (status, Some(generation)))
                 } else {
-                    coordinator.check()
+                    coordinator.check().map(|status| (status, None))
                 }
             })
             .await
             .map_err(join_error)
             .and_then(|result| result);
-            let terminal = match &outcome {
-                Ok(_) => TaskState::Succeeded,
-                Err(error) if error.code().as_str() == "app.cancelled" => TaskState::Cancelled,
-                Err(error) => TaskState::Failed(error.clone()),
+            let cancelled = cancel.is_cancelled();
+            if cancelled
+                && let Ok((_, Some(generation))) = &outcome
+            {
+                app.0.updates.clear_downloaded(*generation);
+            }
+            let outcome = outcome.map(|(status, _)| status);
+            let terminal = if cancelled {
+                TaskState::Cancelled
+            } else {
+                match &outcome {
+                    Ok(_) => TaskState::Succeeded,
+                    Err(error) if error.code().as_str() == "app.cancelled" => TaskState::Cancelled,
+                    Err(error) => TaskState::Failed(error.clone()),
+                }
             };
             app.finish_task_execution(&task_id, execution_id, terminal);
             match &outcome {
-                Ok(status) => app.emit_update(status.clone()),
-                Err(error) if error.code().as_str() == "app.cancelled" => {}
+                Ok(status) if !cancelled => app.emit_update(status.clone()),
+                Ok(_) => app.emit_update(app.0.updates.status()),
+                Err(error) if error.code().as_str() == "app.cancelled" => {
+                    app.emit_update(app.0.updates.status())
+                }
                 Err(error) => app.emit_update(UpdateStatus::Failed {
                     channel: app.0.updates.config.channel().to_owned(),
                     error: error.clone(),
                 }),
             }
-            drop(result_tx.send(outcome));
+            drop(result_tx.send(if cancelled {
+                Err(app_error("app.cancelled"))
+            } else {
+                outcome
+            }));
         });
         Ok(task_handle)
     }

@@ -1369,6 +1369,7 @@ fn graph_signature(snapshot: &SemanticSnapshot) -> u64 {
         mix(&[4]);
         for usage in usages {
             mix(usage.target.as_str().as_bytes());
+            mix(&[7, u8::from(usage.role.as_deref() == Some("sequence"))]);
             if let Some(root) = usage.target.root()
                 && let Some(target_row) = snapshot.rows.get(root.as_str())
             {
@@ -3682,8 +3683,9 @@ fn role_for_media_type(
             }
         }
         Consumer::VideoPrompt => {
-            let frame_selected = selector
-                .is_some_and(|selector| selector == SelectorValue::Image || selector_is_frame(selector));
+            let frame_selected = selector.is_some_and(|selector| {
+                selector == SelectorValue::Image || selector_is_frame(selector)
+            });
             if media_type.is_video() {
                 if frame_selected {
                     Some(InputRole::ReferenceImage)
@@ -3703,9 +3705,7 @@ fn role_for_media_type(
             MediaType::Image | MediaType::Video | MediaType::Other => None,
         },
         Consumer::TextPrompt(policy) => {
-            if policy.vision()
-                && model.vision()
-                && (media_type.is_image() || media_type.is_video())
+            if policy.vision() && model.vision() && (media_type.is_image() || media_type.is_video())
             {
                 Some(InputRole::ReferenceImage)
             } else {
@@ -4144,8 +4144,9 @@ fn input_effect(
                 );
                 let compatible = match required_type {
                     None => true,
-                    Some(MediaType::Image) => media_type
-                        .is_some_and(|value| value.is_image() || value.is_video()),
+                    Some(MediaType::Image) => {
+                        media_type.is_some_and(|value| value.is_image() || value.is_video())
+                    }
                     Some(MediaType::Video) => {
                         media_type.is_some_and(MediaType::is_video) && !frame_transform
                     }
@@ -4483,68 +4484,66 @@ fn reference_effect_with_mode(
             });
             effect
         }
-        SymbolCategory::GenerationNode => {
-            match target.generation_kind() {
-                Some(GenerationKind::Text) => {
-                    effect.push_text(target.display_name());
-                    match target.output_text() {
-                        Some(output) => effect.push_text(output.to_owned()),
-                        None => effect.push_diagnostic(
-                            DiagnosticCode::MISSING_OUTPUT,
-                            Severity::Error,
-                            "an adopted text output",
-                        ),
-                    }
-                    effect
+        SymbolCategory::GenerationNode => match target.generation_kind() {
+            Some(GenerationKind::Text) => {
+                effect.push_text(target.display_name());
+                match target.output_text() {
+                    Some(output) => effect.push_text(output.to_owned()),
+                    None => effect.push_diagnostic(
+                        DiagnosticCode::MISSING_OUTPUT,
+                        Severity::Error,
+                        "an adopted text output",
+                    ),
                 }
-                Some(GenerationKind::Image) => {
-                    let slot_bound = media_generation_effect(
-                        &mut effect,
-                        target,
-                        &consumer,
-                        model,
-                        mode,
-                        GenerationKind::Image,
-                    );
-                    if !slot_bound {
-                        effect.push_text(target.display_name());
-                    }
-                    effect
-                }
-                Some(GenerationKind::Video) => {
-                    let slot_bound = media_generation_effect(
-                        &mut effect,
-                        target,
-                        &consumer,
-                        model,
-                        mode,
-                        GenerationKind::Video,
-                    );
-                    if !slot_bound {
-                        effect.push_text(target.display_name());
-                    }
-                    effect
-                }
-                Some(GenerationKind::Audio) => {
-                    let slot_bound = media_generation_effect(
-                        &mut effect,
-                        target,
-                        &consumer,
-                        model,
-                        mode,
-                        GenerationKind::Audio,
-                    );
-                    if !slot_bound {
-                        effect.push_text(target.display_name());
-                    }
-                    effect
-                }
-                None => {
-                    effect.push_text(target.display_name());
-                    effect
-                }
+                effect
             }
-        }
+            Some(GenerationKind::Image) => {
+                let slot_bound = media_generation_effect(
+                    &mut effect,
+                    target,
+                    &consumer,
+                    model,
+                    mode,
+                    GenerationKind::Image,
+                );
+                if !slot_bound {
+                    effect.push_text(target.display_name());
+                }
+                effect
+            }
+            Some(GenerationKind::Video) => {
+                let slot_bound = media_generation_effect(
+                    &mut effect,
+                    target,
+                    &consumer,
+                    model,
+                    mode,
+                    GenerationKind::Video,
+                );
+                if !slot_bound {
+                    effect.push_text(target.display_name());
+                }
+                effect
+            }
+            Some(GenerationKind::Audio) => {
+                let slot_bound = media_generation_effect(
+                    &mut effect,
+                    target,
+                    &consumer,
+                    model,
+                    mode,
+                    GenerationKind::Audio,
+                );
+                if !slot_bound {
+                    effect.push_text(target.display_name());
+                }
+                effect
+            }
+            None => {
+                effect.push_text(target.display_name());
+                effect
+            }
+        },
         SymbolCategory::TimeMarker => {
             let Some(media) = target.media() else {
                 effect.push_diagnostic(
@@ -5455,7 +5454,10 @@ fn expand_document_body(
 fn strip_heading_anchors(text: &str) -> String {
     let mut output = String::with_capacity(text.len());
     for line in text.split_inclusive('\n') {
-        let trimmed = line.trim_end_matches('\n');
+        let trimmed = line
+            .strip_suffix("\r\n")
+            .or_else(|| line.strip_suffix('\n'))
+            .unwrap_or(line);
         let newline = &line[trimmed.len()..];
         match trimmed.rfind(" {#") {
             Some(start) if trimmed.ends_with('}') => output.push_str(&trimmed[..start]),

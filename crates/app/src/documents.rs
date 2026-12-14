@@ -479,12 +479,19 @@ impl AppHandle {
         .await
     }
 
-    pub(crate) async fn refresh_document_external_change(&self, path: &WorkspacePath) {
+    pub(crate) async fn refresh_document_external_change(
+        &self,
+        project_id: u64,
+        path: &WorkspacePath,
+    ) {
         let (workspace, slots) = {
             let state = self.state();
             let Ok(project) = state.project() else {
                 return;
             };
+            if project.id != project_id {
+                return;
+            }
             let slots = project
                 .documents
                 .values()
@@ -522,10 +529,20 @@ impl AppHandle {
             if state.external_change != change {
                 state.external_change = change.clone();
                 drop(state);
-                self.state().emit(AppEvent::ExternalChange {
-                    path: slot.path(),
-                    change,
+                let mut app_state = self.state();
+                let still_open = app_state.project.as_ref().is_some_and(|project| {
+                    project.id == project_id
+                        && project
+                            .documents
+                            .values()
+                            .any(|active| Arc::ptr_eq(active, &slot))
                 });
+                if still_open {
+                    app_state.emit(AppEvent::ExternalChange {
+                        path: slot.path(),
+                        change,
+                    });
+                }
             }
         }
     }
@@ -641,18 +658,23 @@ impl AppHandle {
 
     pub(crate) fn notify_open_document_replaced(
         &self,
+        project_id: u64,
         path: &WorkspacePath,
         revision: FileRevision,
     ) {
         let slot = {
             let state = self.state();
-            state.project.as_ref().and_then(|project| {
-                project
-                    .documents
-                    .values()
-                    .find(|slot| paths_match(&slot.path(), path))
-                    .cloned()
-            })
+            state
+                .project
+                .as_ref()
+                .filter(|project| project.id == project_id)
+                .and_then(|project| {
+                    project
+                        .documents
+                        .values()
+                        .find(|slot| paths_match(&slot.path(), path))
+                        .cloned()
+                })
         };
         let Some(slot) = slot else {
             return;
@@ -662,10 +684,20 @@ impl AppHandle {
         if state.external_change != change {
             state.external_change = change.clone();
             drop(state);
-            self.state().emit(AppEvent::ExternalChange {
-                path: slot.path(),
-                change,
+            let mut app_state = self.state();
+            let still_open = app_state.project.as_ref().is_some_and(|project| {
+                project.id == project_id
+                    && project
+                        .documents
+                        .values()
+                        .any(|active| Arc::ptr_eq(active, &slot))
             });
+            if still_open {
+                app_state.emit(AppEvent::ExternalChange {
+                    path: slot.path(),
+                    change,
+                });
+            }
         }
     }
 }

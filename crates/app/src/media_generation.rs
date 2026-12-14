@@ -1537,6 +1537,7 @@ impl SemanticTaskStore {
         ordered.sort_by_key(|asset| asset.index);
         let created_at_milliseconds = now_milliseconds();
         let node = state.record.node.clone();
+        let _write_guard = self.coordinator.begin_write(self.runtime_id)?;
         let lane = self.coordinator.write_lock.lock().await;
         for asset in ordered {
             let index = u32::try_from(asset.index)
@@ -1654,6 +1655,10 @@ impl SemanticTaskStore {
         let path = semantic_text_candidate_path(&state.record.node, &self.task_id)?;
         let directory =
             WorkspacePath::parse(SEMANTIC_CANDIDATES_DIRECTORY).map_err(AppError::from)?;
+        let _write_guard = self
+            .coordinator
+            .begin_write(self.runtime_id)
+            .map_err(AppError::from)?;
         let lane = self.coordinator.write_lock.lock().await;
         create_semantic_directory(&self.workspace, &directory)
             .await
@@ -1742,11 +1747,11 @@ impl SemanticTaskStore {
                 SymbolId::parse(&state.record.node).ok(),
             )
         };
-        if let Some(node) = node {
-            let version = handle
-                .semantic_snapshot()
-                .map(|snapshot| snapshot.version())
-                .unwrap_or_default();
+        if let Some(node) = node
+            && let Ok(semantic) = handle.semantic_project()
+            && semantic.epoch() == &self.epoch
+        {
+            let version = semantic.snapshot().version();
             let mut app_state = handle.state();
             app_state.emit(AppEvent::SemanticCandidatesChanged {
                 project: self.project.clone(),
@@ -2601,8 +2606,38 @@ impl AppHandle {
             match event {
                 Ok(TextEvent::TextDelta { text, .. }) => body.push_str(&text),
                 Ok(TextEvent::Finished { .. }) => {
-                    store.stage_text(&cancel, &body, cost).await?;
-                    return store.mark_ready(self, &cancel, None).await;
+                    if let Err(error) = store.stage_text(&cancel, &body, cost).await {
+                        if let Err(persist_error) = store
+                            .mark_terminal(
+                                &CancellationToken::new(),
+                                SemanticTaskState::Failed,
+                                Some(error.code().as_str()),
+                            )
+                            .await
+                        {
+                            logging::warn!(
+                                error.code = %persist_error.code(),
+                                "app.semantic_task_terminal_record_update_failed"
+                            );
+                        }
+                        return Err(error);
+                    }
+                    let ready = store.mark_ready(self, &cancel, None).await;
+                    if let Err(error) = &ready
+                        && let Err(persist_error) = store
+                            .mark_terminal(
+                                &CancellationToken::new(),
+                                SemanticTaskState::Failed,
+                                Some(error.code().as_str()),
+                            )
+                            .await
+                    {
+                        logging::warn!(
+                            error.code = %persist_error.code(),
+                            "app.semantic_task_terminal_record_update_failed"
+                        );
+                    }
+                    return ready;
                 }
                 Ok(
                     TextEvent::ThinkingDelta { .. }
@@ -2821,9 +2856,38 @@ impl AppHandle {
                 TaskEvent::Started { .. } | TaskEvent::Progress(_) => {}
                 TaskEvent::Succeeded { output, .. } => {
                     if let Err(error) = store.stage_assets(cancel, &output).await {
-                        return Err(error.into());
+                        let error: AppError = error.into();
+                        if let Err(persist_error) = store
+                            .mark_terminal(
+                                &CancellationToken::new(),
+                                SemanticTaskState::Failed,
+                                Some(error.code().as_str()),
+                            )
+                            .await
+                        {
+                            logging::warn!(
+                                error.code = %persist_error.code(),
+                                "app.semantic_task_terminal_record_update_failed"
+                            );
+                        }
+                        return Err(error);
                     }
-                    return store.mark_ready(self, cancel, cost).await;
+                    let ready = store.mark_ready(self, cancel, cost).await;
+                    if let Err(error) = &ready
+                        && let Err(persist_error) = store
+                            .mark_terminal(
+                                &CancellationToken::new(),
+                                SemanticTaskState::Failed,
+                                Some(error.code().as_str()),
+                            )
+                            .await
+                    {
+                        logging::warn!(
+                            error.code = %persist_error.code(),
+                            "app.semantic_task_terminal_record_update_failed"
+                        );
+                    }
+                    return ready;
                 }
                 TaskEvent::ResultUnknown { error, .. } => {
                     store
@@ -2856,24 +2920,14 @@ impl AppHandle {
                             .await?;
                         return Err(unknown);
                     }
-                    let state = if had_acceptance {
-                        SemanticTaskState::ResultUnknown
-                    } else {
-                        SemanticTaskState::Failed
-                    };
-                    let returned = if matches!(state, SemanticTaskState::Failed) {
-                        error.clone()
-                    } else {
-                        AppError::from(ProviderError::ResultUnknown { remote_id: None })
-                    };
                     store
                         .mark_terminal(
                             &CancellationToken::new(),
-                            state,
-                            Some(returned.code().as_str()),
+                            SemanticTaskState::Failed,
+                            Some(error.code().as_str()),
                         )
                         .await?;
-                    return Err(returned);
+                    return Err(error);
                 }
                 TaskEvent::Cancelled { .. } => {
                     let checkpoint = store.checkpoint().await;
@@ -3165,6 +3219,9 @@ impl AppHandle {
         };
         let (workspace, semantic) = self.semantic_workspace()?;
         let project = semantic.manifest().id().clone();
+        let Some(_claim) = self.0.media.claim_semantic_attempt(&task) else {
+            return Err(app_error("app.task_already_running"));
+        };
         let loaded = {
             let _lane = self.0.media.write_lock.lock().await;
             read_semantic_record(&workspace, project.as_str(), &task).await?
@@ -3190,9 +3247,6 @@ impl AppHandle {
                 &project,
             ));
         }
-        let Some(_claim) = self.0.media.claim_semantic_attempt(&task) else {
-            return Err(app_error("app.task_already_running"));
-        };
         if matches!(loaded.record.engine, StoredSemanticEngine::Text) {
             let unknown: AppError = ProviderError::ResultUnknown { remote_id: None }.into();
             let store = SemanticTaskStore::restore(
@@ -3504,7 +3558,8 @@ impl AppHandle {
                     .await?;
             }
         }
-        let binding_path = crate::adoption_binding::AdoptedNodeBinding::path_for_node(request.node())?;
+        let binding_path =
+            crate::adoption_binding::AdoptedNodeBinding::path_for_node(request.node())?;
         let binding_revision = crate::adoption_binding::read_adoption_binding_revision(
             &workspace,
             request.node(),
@@ -3518,10 +3573,11 @@ impl AppHandle {
             )
             .await?;
         }
-        let consumed_summary = crate::creative_workflow::CreativeWorkflowService::adopted_digest_record(
-            snapshot.core(),
-            request.node(),
-        );
+        let consumed_summary =
+            crate::creative_workflow::CreativeWorkflowService::adopted_digest_record(
+                snapshot.core(),
+                request.node(),
+            );
         let binding = crate::adoption_binding::AdoptedNodeBinding {
             version: crate::adoption_binding::ADOPTION_BINDING_VERSION,
             project_id: project.as_str().to_owned(),
@@ -3533,7 +3589,11 @@ impl AppHandle {
             consumed_summary,
         };
         let binding_bytes = crate::adoption_binding::encode_adoption_binding(&binding)?;
-        patches.push(ProjectPatch::write(binding_path, binding_bytes, binding_revision));
+        patches.push(ProjectPatch::write(
+            binding_path,
+            binding_bytes,
+            binding_revision,
+        ));
         let saved_meta = if let Some(prepared) = prepared_entity_save {
             patches.extend(prepared.patches);
             Some(prepared.meta)
@@ -3615,7 +3675,8 @@ impl AppHandle {
                 let Some(loaded) = loaded else {
                     return Err(app_error("app.task_not_resumable"));
                 };
-                if loaded.record.node != node.as_str() || !loaded.record.state.exposes_candidates() {
+                if loaded.record.node != node.as_str() || !loaded.record.state.exposes_candidates()
+                {
                     return Err(app_error("app.task_not_resumable"));
                 }
                 let index = take.output_index();
@@ -4764,9 +4825,16 @@ async fn build_entity_image_patches(
         || target.placement() == project_model::EntityMediaPlacement::SetPrimary;
     if will_change_primary
         && !target.primary_change_confirmed()
-        && node_reads_variant_primary_image(snapshot, source_node, target.entity(), target.variant())
+        && node_reads_variant_primary_image(
+            snapshot,
+            source_node,
+            target.entity(),
+            target.variant(),
+        )
     {
-        return Err(app_error("app.entity_primary_self_read_confirmation_required"));
+        return Err(app_error(
+            "app.entity_primary_self_read_confirmation_required",
+        ));
     }
 
     let entity_path = WorkspacePath::parse(entity_row.file())?;
@@ -4775,8 +4843,8 @@ async fn build_entity_image_patches(
     if &current_revision != target.expected_entity_revision() {
         return Err(app_error("app.conflict"));
     }
-    let source_xml = String::from_utf8(entity_bytes)
-        .map_err(|_| app_error("project_model.invalid_schema"))?;
+    let source_xml =
+        String::from_utf8(entity_bytes).map_err(|_| app_error("project_model.invalid_schema"))?;
 
     let (media_id, media_path) = allocate_unique_entity_media_slot(
         workspace,

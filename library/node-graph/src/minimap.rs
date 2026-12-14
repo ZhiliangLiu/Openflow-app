@@ -231,6 +231,13 @@ impl Element for MiniMapCanvas {
             && state.borrow().pressed.is_none()
             && content.is_none_or(|bounds| visible.is_some_and(|view| view.contains_rect(&bounds)))
         {
+            let had_hover = state.borrow_mut().hovered.take().is_some();
+            if had_hover {
+                let controller = self.controller.clone();
+                window.defer(cx, move |window, cx| {
+                    controller.emit(GraphEvent::MiniMapNodeHovered(None), window, cx);
+                });
+            }
             return None;
         }
         let theme = match cx.try_global::<AppTheme>() {

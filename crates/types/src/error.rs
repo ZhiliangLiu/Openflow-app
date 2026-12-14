@@ -282,28 +282,11 @@ fn deserialize_params<'de, D: Deserializer<'de>>(
     deserializer.deserialize_map(ParamsVisitor)
 }
 
-struct ExternalMessageVisitor;
-
-impl<'de> Visitor<'de> for ExternalMessageVisitor {
-    type Value = Option<ExternalMessage>;
-
-    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("a string")
-    }
-
-    fn visit_str<E: de::Error>(self, value: &str) -> Result<Self::Value, E> {
-        Ok(ExternalMessage::new(value))
-    }
-
-    fn visit_string<E: de::Error>(self, value: String) -> Result<Self::Value, E> {
-        Ok(ExternalMessage::new(&value))
-    }
-}
-
 fn deserialize_external_message<'de, D: Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<ExternalMessage>, D::Error> {
-    deserializer.deserialize_string(ExternalMessageVisitor)
+    let text = Option::<String>::deserialize(deserializer)?;
+    Ok(text.and_then(|value| ExternalMessage::new(&value)))
 }
 
 struct CausesVisitor;
@@ -843,11 +826,20 @@ mod tests {
             format!(r#"{{"id": "{id}", "code": "types.test", "params": []}}"#),
             format!(r#"{{"id": "{id}", "code": "types.test", "retryable": null}}"#),
             format!(r#"{{"id": "{id}", "code": "types.test", "params": null}}"#),
-            format!(r#"{{"id": "{id}", "code": "types.test", "external_message": null}}"#),
             format!(r#"{{"id": "{id}", "code": "types.test", "causes": null}}"#),
         ];
         for input in invalid_inputs {
             assert!(serde_json::from_str::<AppError>(&input).is_err(), "{input}");
         }
+    }
+
+    #[test]
+    fn deserialize_accepts_null_external_message() {
+        let input = format!(
+            r#"{{"id": "{}", "code": "types.test", "external_message": null}}"#,
+            valid_id()
+        );
+        let error: AppError = serde_json::from_str(&input).unwrap();
+        assert!(error.external_message().is_none());
     }
 }

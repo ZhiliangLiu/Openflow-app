@@ -2114,7 +2114,11 @@ impl RuntimeInner {
         let session_id = prepared.state.handle.session_id().clone();
         logging::info!(agent_run_id = %run_id, session_id = %session_id, "agent.run_started");
         let span = logging::info_span!("run", agent_run_id = %run_id, session_id = %session_id);
-        let result = self.clone().execute_run_inner(prepared).instrument(span).await;
+        let result = self
+            .clone()
+            .execute_run_inner(prepared)
+            .instrument(span)
+            .await;
         let duration_ms = started.elapsed().as_millis() as u64;
         match &result {
             RunOutcome::Completed => {
@@ -2428,7 +2432,7 @@ impl RuntimeInner {
             {
                 match message_id {
                     Ok(()) => {}
-                    Err(error) => return RunOutcome::Failed(error),
+                    Err(error) => return error_outcome(error),
                 }
             }
             let request = match self
@@ -2436,7 +2440,7 @@ impl RuntimeInner {
                 .await
             {
                 Ok(request) => request,
-                Err(error) => return RunOutcome::Failed(error),
+                Err(error) => return error_outcome(error),
             };
             let turn = match self
                 .model_turn(
@@ -2445,36 +2449,28 @@ impl RuntimeInner {
                 .await
             {
                 Ok(turn) => turn,
-                Err(AgentError::Cancelled) => {
-                    state
-                        .streaming
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner())
-                        .take();
-                    return RunOutcome::Cancelled;
-                }
                 Err(error) => {
                     state
                         .streaming
                         .lock()
                         .unwrap_or_else(|poisoned| poisoned.into_inner())
                         .take();
-                    return RunOutcome::Failed(error);
+                    return error_outcome(error);
                 }
             };
             turn_index += 1;
             let timestamp = now_iso(self.dependencies.clock.as_ref());
-            if let Err(error) = self
+            let persist_result = self
                 .persist_assistant(state, selection, &turn, &timestamp, false, cancel)
-                .await
-            {
-                return RunOutcome::Failed(error);
-            }
+                .await;
             state
                 .streaming
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .take();
+            if let Err(error) = persist_result {
+                return error_outcome(error);
+            }
             self.publish_stats(state, selection);
             if let Some(reason) = &turn.reason {
                 match reason {
@@ -2520,10 +2516,7 @@ impl RuntimeInner {
                                 .persist_tool_result(state, call, &output, true, true, cancel)
                                 .await
                             {
-                                return match error {
-                                    AgentError::Cancelled => RunOutcome::Cancelled,
-                                    error => RunOutcome::Failed(error),
-                                };
+                                return error_outcome(error);
                             }
                         }
                         if !length_compacted {
@@ -2545,19 +2538,13 @@ impl RuntimeInner {
                                         })
                                         .await
                                     {
-                                        return match error {
-                                            AgentError::Cancelled => RunOutcome::Cancelled,
-                                            error => RunOutcome::Failed(error),
-                                        };
+                                        return error_outcome(error);
                                     }
                                     length_compacted = true;
                                     continue;
                                 }
                                 Ok(false) => {}
-                                Err(AgentError::Cancelled) => {
-                                    return RunOutcome::Cancelled;
-                                }
-                                Err(error) => return RunOutcome::Failed(error),
+                                Err(error) => return error_outcome(error),
                             }
                         }
                         return RunOutcome::Limited(AgentError::ContextOverflow);
@@ -2592,29 +2579,31 @@ impl RuntimeInner {
                     Ok(None) => {
                         *goal_round = None;
                     }
-                    Err(error) => return RunOutcome::Failed(error),
+                    Err(error) => return error_outcome(error),
                 }
             }
-            if let Some(next) = self
-                .drain_queue(state, run_id, DeliveryMode::Steer, logical)
-                .await
-            {
-                if let Err(error) = next {
-                    return RunOutcome::Failed(error);
+            loop {
+                if let Some(next) = self
+                    .drain_queue(state, run_id, DeliveryMode::Steer, logical)
+                    .await
+                {
+                    if let Err(error) = next {
+                        return error_outcome(error);
+                    }
+                    break;
                 }
-                continue;
-            }
-            if let Some(next) = self
-                .drain_queue(state, run_id, DeliveryMode::FollowUp, logical)
-                .await
-            {
-                if let Err(error) = next {
-                    return RunOutcome::Failed(error);
+                if let Some(next) = self
+                    .drain_queue(state, run_id, DeliveryMode::FollowUp, logical)
+                    .await
+                {
+                    if let Err(error) = next {
+                        return error_outcome(error);
+                    }
+                    break;
                 }
-                continue;
-            }
-            if state.claim_completion(run_id) {
-                return RunOutcome::Completed;
+                if state.claim_completion(run_id) {
+                    return RunOutcome::Completed;
+                }
             }
         }
     }
@@ -4418,6 +4407,13 @@ fn report(entry: &SessionEntry) -> Option<ReportView> {
         name: details.get("name")?.as_str()?.to_owned(),
         content: entry.text_content(),
     })
+}
+
+fn error_outcome(error: AgentError) -> RunOutcome {
+    match error {
+        AgentError::Cancelled => RunOutcome::Cancelled,
+        other => RunOutcome::Failed(other),
+    }
 }
 
 fn turn_tool_signature(calls: &[TurnCall]) -> String {

@@ -201,7 +201,7 @@ impl SettingsStore {
     }
 
     async fn set_locked(&self, path: &[&str], value: Value) -> Result<(), WorkspaceError> {
-        if path.is_empty() {
+        if path.is_empty() || path.iter().any(|segment| segment.is_empty()) {
             return Err(WorkspaceError::InvalidSettingsValue);
         }
         let (mut updated, current_revision) = read_settings(&self.state.workspace).await?;

@@ -396,18 +396,27 @@ impl AppHandle {
         if let Some(reused) = reused {
             return Ok(reused);
         }
-        let root = self.0.data_root().await?;
-        let temporary_root = PrivateTemporaryRoot::open(&root).await?;
-        let temporary = temporary_root.create_directory("connector-browser").await?;
         let mut options = BrowserOptions::default();
         if let Some(executable) = executable {
             options = options
                 .with_executable_path(executable)
                 .map_err(AppError::from)?;
         }
-        options = options
-            .with_profile_root(temporary.path().to_path_buf())
-            .map_err(AppError::from)?;
+        let root = self.0.data_root().await?;
+        let temporary_root = PrivateTemporaryRoot::open(&root).await?;
+        let temporary = temporary_root.create_directory("connector-browser").await?;
+        let options = match options.with_profile_root(temporary.path().to_path_buf()) {
+            Ok(options) => options,
+            Err(error) => {
+                if let Err(cleanup) = temporary.remove().await {
+                    logging::warn!(
+                        error.code = %cleanup.code(),
+                        "app.connector_browser_profile_cleanup_failed"
+                    );
+                }
+                return Err(AppError::from(error));
+            }
+        };
         let client = match BrowserClient::new(options) {
             Ok(client) => client,
             Err(error) => {

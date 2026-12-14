@@ -236,15 +236,17 @@ impl Shared {
     }
 
     pub(crate) fn maintenance(&self) -> Result<MaintenanceReport, LogError> {
-        let (reply, receive) = mpsc::sync_channel(1);
         if self.stopped.load(Ordering::Acquire) || self.stop.load(Ordering::Acquire) {
             return Err(LogError::Worker);
         }
+        let (reply, receive) = mpsc::sync_channel(1);
         self.maintenance_sender
-            .send(reply)
+            .try_send(reply)
             .map_err(|_| LogError::Worker)?;
         self.wake();
-        receive.recv().map_err(|_| LogError::Worker)
+        receive
+            .recv_timeout(CONTROL_TIMEOUT)
+            .map_err(|_| LogError::Worker)
     }
 
     pub(crate) fn status(&self, run_id: &str) -> LogStatus {
@@ -692,6 +694,7 @@ impl<'a> Worker<'a> {
                 self.shared.retention_days.load(Ordering::Relaxed),
                 self.settings.max_bytes,
                 trigger,
+                &self.settings.run.run_id,
             )
         } else {
             let sizes = database::file_sizes(&self.settings.database_path).ok();

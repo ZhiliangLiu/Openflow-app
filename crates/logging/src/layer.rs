@@ -13,14 +13,13 @@ use tracing_subscriber::registry::LookupSpan;
 use crate::contracts::{LogRecord, SpanInfo};
 use crate::live::LiveBuffer;
 use crate::redact::{
-    Vocabulary, bool_field_name, identifier_field, safe_module, safe_span_name, safe_text_field,
-    text_field_name,
+    MAX_TEXT_BYTES, Vocabulary, bool_field_name, identifier_field, safe_module, safe_span_name,
+    safe_text_field, text_field_name,
 };
 use crate::writer::Shared;
 
 const MAX_FIELDS: usize = 12;
 const MAX_SPANS: usize = 8;
-const MAX_TEXT_BYTES: usize = 1024;
 
 struct BoundedText {
     value: String,
@@ -44,8 +43,6 @@ fn formatted_text(value: &dyn fmt::Debug) -> Option<String> {
     Some(text.value)
 }
 
-/// `file:line` of a first-party event, used when its message is not a
-/// registered event name. Absolute paths and generated sources are rejected.
 fn event_origin(metadata: &tracing::Metadata<'_>) -> Option<String> {
     let file = metadata.file()?;
     let line = metadata.line()?;
@@ -154,7 +151,7 @@ impl Visit for FieldVisitor<'_> {
                 .module
                 .and_then(|module| self.vocabulary.message(value, module))
                 .map(str::to_owned);
-        } else if safe_text_field(name, value) {
+        } else if value.len() <= MAX_TEXT_BYTES && safe_text_field(name, value) {
             self.fields.set(name, || value.to_owned());
         }
     }
@@ -331,9 +328,6 @@ where
             level: *metadata.level(),
             target: module.unwrap_or("third_party").to_owned(),
             message: visitor.message.unwrap_or_else(|| match module {
-                // The message literal is not part of the log vocabulary, so a
-                // first-party event without a registered name reports its call
-                // site instead of dropping the only locator it has.
                 Some(_) => event_origin(metadata).unwrap_or_else(|| "log event".to_owned()),
                 None => "third-party log event".to_owned(),
             }),
@@ -1019,6 +1013,8 @@ mod tests {
         assert_eq!(report.record_count(), 6);
         assert!(!report.files().is_empty());
 
-        if let Err(error) = std::fs::remove_dir_all(&dir) { eprintln!("cleanup failed: {}", error.kind()); }
+        if let Err(error) = std::fs::remove_dir_all(&dir) {
+            eprintln!("cleanup failed: {}", error.kind());
+        }
     }
 }

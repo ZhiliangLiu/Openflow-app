@@ -863,6 +863,9 @@ fn build_yaml_tree(
                     errors.push(MarkdownError::InvalidFrontMatterValue {
                         range: event_offset..event_offset,
                     });
+                    if let Some(YamlFrame::Mapping { key, .. }) = frames.last_mut() {
+                        *key = None;
+                    }
                     skip_depth = 1;
                     continue;
                 }
@@ -894,6 +897,9 @@ fn build_yaml_tree(
                     errors.push(MarkdownError::InvalidFrontMatterValue {
                         range: event_offset..event_offset,
                     });
+                    if let Some(YamlFrame::Mapping { key, .. }) = frames.last_mut() {
+                        *key = None;
+                    }
                     skip_depth = 1;
                     continue;
                 }
@@ -1289,5 +1295,44 @@ mod tests {
                 .iter()
                 .any(|error| matches!(error, MarkdownError::MultipleFrontMatterDocuments { .. }))
         );
+    }
+
+    #[test]
+    fn skipping_over_depth_mapping_does_not_desync_following_entries() {
+        let yaml = "a:
+  b:
+    c:
+      d:
+        e:
+          f:
+            g:
+              too_deep:
+                x: 1
+              sibling: ok
+";
+        let mut collector = CollectedEvents::default();
+        let mut parser = Parser::new_from_str(yaml);
+        parser
+            .load(&mut collector, true)
+            .expect("the deep probe document parses");
+        let (root, errors) = build_yaml_tree(&collector.events, yaml, 0);
+        assert!(
+            errors
+                .iter()
+                .any(|error| matches!(error, MarkdownError::InvalidFrontMatterValue { .. }))
+        );
+        let mut current = root.expect("root mapping exists");
+        for _ in 0..7 {
+            let YamlValue::Mapping(mut entries) = current.value else {
+                panic!("expected mapping");
+            };
+            current = entries.remove(0).1;
+        }
+        let YamlValue::Mapping(entries) = current.value else {
+            panic!("expected innermost mapping");
+        };
+        assert_eq!(entries.len(), 1);
+        assert!(matches!(&entries[0].0.value, YamlValue::Scalar(key) if key == "sibling"));
+        assert!(matches!(&entries[0].1.value, YamlValue::Scalar(value) if value == "ok"));
     }
 }

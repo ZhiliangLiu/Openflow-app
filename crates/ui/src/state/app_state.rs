@@ -73,6 +73,7 @@ pub struct AppState {
     generation: u64,
     last_error: Option<AppError>,
     notifications: u64,
+    projects_generation: u64,
     plugin_availability: PluginAvailability,
     installed_plugins: Vec<app::InstalledPlugin>,
     plugin_statuses: Vec<app::PluginNodeStatus>,
@@ -114,6 +115,7 @@ impl AppState {
             generation: 0,
             last_error: None,
             notifications: 0,
+            projects_generation: 0,
             plugin_availability: PluginAvailability::Loading,
             installed_plugins: Vec::new(),
             plugin_statuses: Vec::new(),
@@ -206,6 +208,7 @@ impl AppState {
                 self.semantic_candidates.clear();
                 self.refresh_active_canvas();
                 self.refresh_semantic_snapshot();
+                self.sync_plugin_canvas_state();
                 cx.emit(AppStateEvent::ProjectChanged);
                 true
             }
@@ -240,6 +243,7 @@ impl AppState {
             }
             AppEvent::SemanticCanvasChanged { path, .. } => {
                 self.active_canvas = Some(path);
+                self.sync_plugin_canvas_state();
                 true
             }
             AppEvent::ExternalChange { path, change } => {
@@ -369,6 +373,7 @@ impl AppState {
 
     pub fn set_active_canvas(&mut self, canvas: Option<WorkspacePath>) {
         self.active_canvas = canvas;
+        self.sync_plugin_canvas_state();
     }
 
     pub fn open_agent_session(&mut self, file: app::SessionFile, cx: &mut gpui_kit::Context<Self>) {
@@ -525,16 +530,19 @@ impl AppState {
         cx.notify();
     }
 
-    pub fn refresh_plugin_statuses(&mut self, cx: &mut gpui_kit::Context<Self>) {
+    fn sync_plugin_canvas_state(&mut self) {
         let Some(canvas) = self.active_canvas() else {
             self.plugin_statuses.clear();
             self.plugin_captures.clear();
-            cx.notify();
             return;
         };
         let locale = rust_i18n::locale().to_string();
         self.plugin_statuses = self.handle.plugin_node_statuses(&canvas, &locale);
         self.plugin_captures = self.handle.pending_plugin_capture_confirmations(&canvas);
+    }
+
+    pub fn refresh_plugin_statuses(&mut self, cx: &mut gpui_kit::Context<Self>) {
+        self.sync_plugin_canvas_state();
         cx.notify();
     }
 
@@ -569,6 +577,7 @@ impl AppState {
             .iter()
             .map(|save| (*save.document(), save.clone()))
             .collect();
+        self.semantic_candidates.clear();
         self.active_canvas = local_state_canvas(&self.handle);
         self.refresh_semantic_snapshot();
         self.queue.clear();
@@ -580,16 +589,24 @@ impl AppState {
     }
 
     pub fn refresh_projects(&mut self, cx: &mut gpui_kit::Context<Self>) {
+        self.projects_generation = self.projects_generation.wrapping_add(1);
+        let generation = self.projects_generation;
         let handle = self.handle.clone();
-        cx.spawn(async move |this, cx| {
-            if let Ok(projects) = handle.list_projects().await
-                && let Some(this) = this.upgrade()
-            {
-                this.update(cx, |state, cx| {
-                    state.projects = projects;
-                    cx.emit(AppStateEvent::ProjectsListChanged);
-                    cx.notify();
-                });
+        cx.spawn(async move |this, cx| match handle.list_projects().await {
+            Ok(projects) => {
+                if let Some(this) = this.upgrade() {
+                    this.update(cx, |state, cx| {
+                        if state.projects_generation != generation {
+                            return;
+                        }
+                        state.projects = projects;
+                        cx.emit(AppStateEvent::ProjectsListChanged);
+                        cx.notify();
+                    });
+                }
+            }
+            Err(error) => {
+                logging::warn!(error.code = %error.code(), "project list refresh failed");
             }
         })
         .detach();

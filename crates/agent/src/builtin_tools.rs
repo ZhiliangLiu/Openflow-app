@@ -869,7 +869,8 @@ async fn run_child(
                             });
                         }
                         Ok(_) => {}
-                        Err(_) => break,
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                     }
                 }
             }
@@ -914,6 +915,8 @@ async fn run_child(
         child_run_id = %child_run_id,
         "agent.subagent_started"
     );
+    let mut drop_guard =
+        ForegroundSubagentDropGuard::new(inner.clone(), child_run_id.clone(), forward_stop.clone());
     let run = ChildRun {
         inner: inner.clone(),
         parent_state,
@@ -927,6 +930,7 @@ async fn run_child(
         started_ms,
     };
     if background {
+        drop_guard.disarm();
         let file = run.handle.file().clone();
         let result_name = run.result_name.clone();
         let completion = run_handle.completion();
@@ -961,10 +965,12 @@ async fn run_child(
     });
     match select(run_handle.completion(), question_wait).await {
         Either::Left((outcome, _)) => {
+            drop_guard.disarm();
             forward_stop.notify_one();
             Ok(finalize_child(run, outcome).await)
         }
         Either::Right((_, completion)) => {
+            drop_guard.disarm();
             let question = lock(&pending_question).clone().unwrap_or_default();
             let file = run.handle.file().clone();
             let result_name = run.result_name.clone();
@@ -993,6 +999,43 @@ async fn run_child(
                 context_id: None,
                 usage: providers::TokenUsage::default(),
             })
+        }
+    }
+}
+
+struct ForegroundSubagentDropGuard {
+    inner: Arc<RuntimeInner>,
+    child_run_id: types::RunId,
+    forward_stop: Arc<tokio::sync::Notify>,
+    armed: bool,
+}
+
+impl ForegroundSubagentDropGuard {
+    fn new(
+        inner: Arc<RuntimeInner>,
+        child_run_id: types::RunId,
+        forward_stop: Arc<tokio::sync::Notify>,
+    ) -> Self {
+        Self {
+            inner,
+            child_run_id,
+            forward_stop,
+            armed: true,
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for ForegroundSubagentDropGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            if let Some(control) = lock(&self.inner.runs).get(&self.child_run_id).cloned() {
+                control.cancel();
+            }
+            self.forward_stop.notify_one();
         }
     }
 }

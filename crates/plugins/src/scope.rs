@@ -170,7 +170,7 @@ impl PluginScope {
         let mut state = self.lock_state();
         let now = Instant::now();
         purge_expired(&mut state, now);
-        if state.nodes.len() + state.media.len() >= MAX_SCOPE_ENTRIES {
+        if total_entries(&state) >= MAX_SCOPE_ENTRIES {
             return Err(PluginError::new(PluginErrorCode::ResourceLimit));
         }
         let token = new_token();
@@ -191,7 +191,7 @@ impl PluginScope {
         let mut state = self.lock_state();
         let now = Instant::now();
         purge_expired(&mut state, now);
-        if state.nodes.len() + state.media.len() >= MAX_SCOPE_ENTRIES {
+        if total_entries(&state) >= MAX_SCOPE_ENTRIES {
             return Err(PluginError::new(PluginErrorCode::ResourceLimit));
         }
         let token = new_token();

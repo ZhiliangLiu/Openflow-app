@@ -88,10 +88,12 @@ fn retry_available(state: &TaskState, retry: &Option<TaskRetryInput>) -> bool {
         return false;
     }
     match state {
-        TaskState::Failed(_) | TaskState::Interrupted | TaskState::ResultUnknown(_) => true,
-        TaskState::Queued | TaskState::Running | TaskState::Succeeded | TaskState::Cancelled => {
-            false
-        }
+        TaskState::Failed(_) | TaskState::Interrupted => true,
+        TaskState::Queued
+        | TaskState::Running
+        | TaskState::Succeeded
+        | TaskState::Cancelled
+        | TaskState::ResultUnknown(_) => false,
     }
 }
 
@@ -1143,13 +1145,11 @@ impl AppHandle {
                 return Err(AgentError::ApprovalInvalid.into());
             };
             match record.approval.request() {
-                ApprovalRequest::AgentCommand { approval } if !approval.unsandboxed => {
-                    record
-                        .approval
-                        .session()
-                        .cloned()
-                        .ok_or_else(|| app_error("app.invalid_approval_decision"))?
-                }
+                ApprovalRequest::AgentCommand { approval } if !approval.unsandboxed => record
+                    .approval
+                    .session()
+                    .cloned()
+                    .ok_or_else(|| app_error("app.invalid_approval_decision"))?,
                 ApprovalRequest::ProcessLaunch { .. }
                 | ApprovalRequest::NonLoopbackHttp { .. }
                 | ApprovalRequest::BundleInstall { .. }

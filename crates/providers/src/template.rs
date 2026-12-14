@@ -1202,8 +1202,13 @@ fn origin_key(value: &str) -> Result<String, ProviderError> {
 fn is_loopback(url: &Url) -> bool {
     match url.host() {
         Some(url::Host::Ipv4(address)) => address.is_loopback(),
-        Some(url::Host::Ipv6(address)) => address.is_loopback(),
-        Some(url::Host::Domain(domain)) => domain.eq_ignore_ascii_case("localhost"),
+        Some(url::Host::Ipv6(address)) => {
+            address.is_loopback()
+                || address
+                    .to_ipv4_mapped()
+                    .is_some_and(|ipv4| ipv4.is_loopback())
+        }
+        Some(url::Host::Domain(domain)) => crate::media::is_localhost_domain(domain),
         None => false,
     }
 }

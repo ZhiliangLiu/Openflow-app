@@ -2,7 +2,6 @@ use std::ffi::OsString;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::{Arc, Mutex as StdMutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -10,6 +9,11 @@ use types::CancellationToken;
 
 const RENDER_POLL_INTERVAL: Duration = Duration::from_millis(50);
 const RENDER_MAX_RUNTIME: Duration = Duration::from_secs(60 * 60);
+const PROBE_MAX_RUNTIME: Duration = Duration::from_secs(30);
+const MAX_STDERR_BYTES: u64 = 64 * 1024;
+const MAX_PROBE_STDOUT_BYTES: u64 = 256 * 1024;
+const MAX_ANALYSIS_STDERR_BYTES: u64 = 1024 * 1024;
+const MAX_FRAME_STDOUT_BYTES: u64 = 64 * 1024;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct MediaQualityProbe {
@@ -100,7 +104,8 @@ impl FfmpegQualityProber {
 
     pub fn probe_media_quality(&self, path: &Path) -> Result<MediaQualityProbe, MediaProbeError> {
         let started = Instant::now();
-        let probe_out = Command::new(&self.ffprobe)
+        let mut probe_cmd = Command::new(&self.ffprobe);
+        probe_cmd
             .args([
                 "-v",
                 "error",
@@ -110,20 +115,25 @@ impl FfmpegQualityProber {
                 "stream=width,height,r_frame_rate:format=duration",
                 "-of",
                 "flat=s=_",
+                "-protocol_whitelist",
+                "file",
                 "-i",
             ])
-            .arg(path)
-            .stdin(Stdio::null())
-            .output()
-            .map_err(|e| {
-                logging::warn!(
-                    operation = "probe",
-                    error.code = "media.probe_failed",
-                    duration_ms = started.elapsed().as_millis() as u64,
-                    "media.probe_failed"
-                );
-                MediaProbeError::IoFailure(e.to_string())
-            })?;
+            .arg(path);
+        let probe_out = run_bounded_command(
+            &mut probe_cmd,
+            PROBE_MAX_RUNTIME,
+            MAX_PROBE_STDOUT_BYTES,
+            MAX_STDERR_BYTES,
+        )
+        .inspect_err(|_| {
+            logging::warn!(
+                operation = "probe",
+                error.code = "media.probe_failed",
+                duration_ms = started.elapsed().as_millis() as u64,
+                "media.probe_failed"
+            );
+        })?;
 
         if !probe_out.status.success() {
             logging::warn!(
@@ -141,8 +151,9 @@ impl FfmpegQualityProber {
         let stdout = String::from_utf8_lossy(&probe_out.stdout);
         let mut metrics = parse_ffprobe_flat(&stdout);
 
-        if let Ok(black_out) = Command::new(&self.ffmpeg)
-            .args(["-v", "info", "-i"])
+        let mut black_cmd = Command::new(&self.ffmpeg);
+        black_cmd
+            .args(["-v", "info", "-protocol_whitelist", "file", "-i"])
             .arg(path)
             .args([
                 "-vf",
@@ -151,10 +162,13 @@ impl FfmpegQualityProber {
                 "-f",
                 "null",
                 "-",
-            ])
-            .stdin(Stdio::null())
-            .output()
-            && black_out.status.success()
+            ]);
+        if let Ok(black_out) = run_bounded_command(
+            &mut black_cmd,
+            PROBE_MAX_RUNTIME,
+            MAX_STDERR_BYTES,
+            MAX_ANALYSIS_STDERR_BYTES,
+        ) && black_out.status.success()
         {
             let stderr = String::from_utf8_lossy(&black_out.stderr);
             let total_black_s = parse_blackdetect_seconds(&stderr);
@@ -166,13 +180,17 @@ impl FfmpegQualityProber {
             }
         }
 
-        if let Ok(vol_out) = Command::new(&self.ffmpeg)
-            .args(["-v", "info", "-i"])
+        let mut vol_cmd = Command::new(&self.ffmpeg);
+        vol_cmd
+            .args(["-v", "info", "-protocol_whitelist", "file", "-i"])
             .arg(path)
-            .args(["-vn", "-af", "volumedetect", "-f", "null", "-"])
-            .stdin(Stdio::null())
-            .output()
-            && vol_out.status.success()
+            .args(["-vn", "-af", "volumedetect", "-f", "null", "-"]);
+        if let Ok(vol_out) = run_bounded_command(
+            &mut vol_cmd,
+            PROBE_MAX_RUNTIME,
+            MAX_STDERR_BYTES,
+            MAX_ANALYSIS_STDERR_BYTES,
+        ) && vol_out.status.success()
         {
             let stderr = String::from_utf8_lossy(&vol_out.stderr);
             metrics.peak_audio_dbfs = parse_volumedetect_max_db(&stderr);
@@ -187,21 +205,27 @@ impl FfmpegQualityProber {
     }
 
     pub fn has_audio_stream(&self, path: &Path) -> Result<bool, MediaProbeError> {
-        let out = Command::new(&self.ffprobe)
-            .args([
-                "-v",
-                "error",
-                "-select_streams",
-                "a:0",
-                "-show_entries",
-                "stream=index",
-                "-of",
-                "csv=p=0",
-            ])
-            .arg(path)
-            .stdin(Stdio::null())
-            .output()
-            .map_err(|error| MediaProbeError::IoFailure(error.to_string()))?;
+        let mut cmd = Command::new(&self.ffprobe);
+        cmd.args([
+            "-v",
+            "error",
+            "-select_streams",
+            "a:0",
+            "-show_entries",
+            "stream=index",
+            "-of",
+            "csv=p=0",
+            "-protocol_whitelist",
+            "file",
+            "-i",
+        ])
+        .arg(path);
+        let out = run_bounded_command(
+            &mut cmd,
+            PROBE_MAX_RUNTIME,
+            MAX_STDERR_BYTES,
+            MAX_STDERR_BYTES,
+        )?;
         if !out.status.success() {
             return Err(MediaProbeError::CommandFailed {
                 tool: "ffprobe".into(),
@@ -229,12 +253,19 @@ impl FfmpegQualityProber {
         if cancel.is_cancelled() {
             return Err(MediaProbeError::Cancelled);
         }
-        let resolved = segments
-            .iter()
-            .map(|segment| self.resolve_segment_audio(segment))
-            .collect::<Vec<_>>();
+        let mut resolved = Vec::with_capacity(segments.len());
+        for segment in segments {
+            if cancel.is_cancelled() {
+                return Err(MediaProbeError::Cancelled);
+            }
+            resolved.push(self.resolve_segment_audio(segment));
+        }
+        if cancel.is_cancelled() {
+            return Err(MediaProbeError::Cancelled);
+        }
         let args = build_rough_cut_ffmpeg_args(&resolved, width, height, fps, output_path);
         let started = Instant::now();
+        let existed_before = output_path.exists();
         let mut child = Command::new(&self.ffmpeg)
             .args(&args)
             .stdin(Stdio::null())
@@ -250,63 +281,75 @@ impl FfmpegQualityProber {
                 );
                 MediaProbeError::IoFailure(error.to_string())
             })?;
-        let stderr = Arc::new(StdMutex::new(String::new()));
-        let reader = child.stderr.take().map(|mut pipe| {
-            let collected = Arc::clone(&stderr);
-            thread::spawn(move || {
-                let mut buffer = String::new();
-                if pipe.read_to_string(&mut buffer).is_ok() {
-                    collected
-                        .lock()
-                        .unwrap_or_else(|error| error.into_inner())
-                        .push_str(&buffer);
+        let reader = child
+            .stderr
+            .take()
+            .map(|pipe| thread::spawn(move || read_bounded(pipe, MAX_STDERR_BYTES)));
+        let wait_result = wait_for_render(&mut child, cancel, started);
+        let stderr_bytes = match reader {
+            Some(reader) => match reader.join() {
+                Ok(bytes) => bytes,
+                Err(_) => {
+                    logging::debug!(
+                        state = "degraded",
+                        "rough cut stderr reader terminated unexpectedly"
+                    );
+                    Vec::new()
                 }
-            })
-        });
-        let status = wait_for_render(&mut child, cancel, started).inspect_err(|error| {
-            if !matches!(error, MediaProbeError::Cancelled) {
+            },
+            None => Vec::new(),
+        };
+        let status = match wait_result {
+            Ok(status) => status,
+            Err(error) => {
+                if !existed_before {
+                    remove_partial_output(output_path);
+                }
+                if !matches!(error, MediaProbeError::Cancelled) {
+                    logging::warn!(
+                        operation = "render_rough_cut",
+                        error.code = "media.encode_failed",
+                        duration_ms = started.elapsed().as_millis() as u64,
+                        "media.render_rough_cut_failed"
+                    );
+                }
+                return Err(error);
+            }
+        };
+        if !status.success() {
+            if !existed_before {
+                remove_partial_output(output_path);
+            }
+            logging::warn!(
+                operation = "render_rough_cut",
+                error.code = "media.encode_failed",
+                duration_ms = started.elapsed().as_millis() as u64,
+                "media.render_rough_cut_failed"
+            );
+            return Err(MediaProbeError::CommandFailed {
+                tool: "ffmpeg".into(),
+                stderr: String::from_utf8_lossy(&stderr_bytes).into_owned(),
+            });
+        }
+        let metadata = match std::fs::metadata(output_path) {
+            Ok(metadata) => metadata,
+            Err(error) => {
+                if !existed_before {
+                    remove_partial_output(output_path);
+                }
                 logging::warn!(
                     operation = "render_rough_cut",
                     error.code = "media.encode_failed",
                     duration_ms = started.elapsed().as_millis() as u64,
                     "media.render_rough_cut_failed"
                 );
+                return Err(MediaProbeError::IoFailure(error.to_string()));
             }
-        })?;
-        if let Some(reader) = reader
-            && reader.join().is_err()
-        {
-            logging::debug!(
-                state = "degraded",
-                "rough cut stderr reader terminated unexpectedly"
-            );
-        }
-        if !status.success() {
-            logging::warn!(
-                operation = "render_rough_cut",
-                error.code = "media.encode_failed",
-                duration_ms = started.elapsed().as_millis() as u64,
-                "media.render_rough_cut_failed"
-            );
-            let stderr = stderr
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .clone();
-            return Err(MediaProbeError::CommandFailed {
-                tool: "ffmpeg".into(),
-                stderr,
-            });
-        }
-        let metadata = std::fs::metadata(output_path).map_err(|error| {
-            logging::warn!(
-                operation = "render_rough_cut",
-                error.code = "media.encode_failed",
-                duration_ms = started.elapsed().as_millis() as u64,
-                "media.render_rough_cut_failed"
-            );
-            MediaProbeError::IoFailure(error.to_string())
-        })?;
+        };
         if metadata.len() == 0 {
+            if !existed_before {
+                remove_partial_output(output_path);
+            }
             logging::warn!(
                 operation = "render_rough_cut",
                 error.code = "media.encode_failed",
@@ -351,8 +394,8 @@ impl FfmpegQualityProber {
     }
 
     pub fn extract_rgb_frame_48x48(&self, path: &Path) -> Result<Vec<u8>, MediaProbeError> {
-        let out = Command::new(&self.ffmpeg)
-            .args(["-v", "error", "-i"])
+        let mut cmd = Command::new(&self.ffmpeg);
+        cmd.args(["-v", "error", "-protocol_whitelist", "file", "-i"])
             .arg(path)
             .args([
                 "-frames:v",
@@ -364,10 +407,13 @@ impl FfmpegQualityProber {
                 "-pix_fmt",
                 "rgb24",
                 "pipe:1",
-            ])
-            .stdin(Stdio::null())
-            .output()
-            .map_err(|e| MediaProbeError::IoFailure(e.to_string()))?;
+            ]);
+        let out = run_bounded_command(
+            &mut cmd,
+            PROBE_MAX_RUNTIME,
+            MAX_FRAME_STDOUT_BYTES,
+            MAX_STDERR_BYTES,
+        )?;
         if !out.status.success() {
             return Err(MediaProbeError::CommandFailed {
                 tool: "ffmpeg".into(),
@@ -597,6 +643,8 @@ pub fn build_rough_cut_ffmpeg_args(
         match segment.visual_path.as_deref() {
             Some(path) if segment.is_still_image => {
                 args.extend([
+                    OsString::from("-protocol_whitelist"),
+                    OsString::from("file"),
                     OsString::from("-loop"),
                     OsString::from("1"),
                     OsString::from("-t"),
@@ -607,6 +655,10 @@ pub fn build_rough_cut_ffmpeg_args(
             }
             Some(path) => {
                 let in_point_s = (segment.in_point_ms as f64) / 1000.0;
+                args.extend([
+                    OsString::from("-protocol_whitelist"),
+                    OsString::from("file"),
+                ]);
                 if segment.in_point_ms > 0 {
                     args.extend([
                         OsString::from("-ss"),
@@ -638,6 +690,8 @@ pub fn build_rough_cut_ffmpeg_args(
                 audio_inputs.push(Some(audio_input));
                 next_input += 1;
                 args.extend([
+                    OsString::from("-protocol_whitelist"),
+                    OsString::from("file"),
                     OsString::from("-t"),
                     OsString::from(format!("{duration_s:.3}")),
                     OsString::from("-i"),
@@ -717,6 +771,115 @@ fn segment_with_audio(segment: &ConcatSegment, audio: ConcatAudio) -> ConcatSegm
         duration_ms: segment.duration_ms,
         in_point_ms: segment.in_point_ms,
         audio,
+    }
+}
+
+struct BoundedOutput {
+    status: std::process::ExitStatus,
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+}
+
+fn read_bounded(mut pipe: impl Read, limit: u64) -> Vec<u8> {
+    let mut out = Vec::new();
+    if let Err(error) = pipe.by_ref().take(limit).read_to_end(&mut out) {
+        logging::debug!(
+            state = "degraded",
+            reason = %error,
+            "media probe pipe read failed"
+        );
+        return out;
+    }
+    if let Err(error) = std::io::copy(&mut pipe, &mut std::io::sink()) {
+        logging::debug!(
+            state = "degraded",
+            reason = %error,
+            "media probe pipe drain failed"
+        );
+    }
+    out
+}
+
+fn run_bounded_command(
+    command: &mut Command,
+    timeout: Duration,
+    max_stdout: u64,
+    max_stderr: u64,
+) -> Result<BoundedOutput, MediaProbeError> {
+    let started = Instant::now();
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| MediaProbeError::IoFailure(error.to_string()))?;
+    let stdout_reader = child
+        .stdout
+        .take()
+        .map(|pipe| thread::spawn(move || read_bounded(pipe, max_stdout)));
+    let stderr_reader = child
+        .stderr
+        .take()
+        .map(|pipe| thread::spawn(move || read_bounded(pipe, max_stderr)));
+    let status_result = loop {
+        if started.elapsed() > timeout {
+            terminate_child(&mut child);
+            break Err(MediaProbeError::TimedOut);
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => break Ok(status),
+            Ok(None) => thread::sleep(RENDER_POLL_INTERVAL),
+            Err(error) => {
+                terminate_child(&mut child);
+                break Err(MediaProbeError::IoFailure(error.to_string()));
+            }
+        }
+    };
+    let stdout = match stdout_reader {
+        Some(reader) => match reader.join() {
+            Ok(bytes) => bytes,
+            Err(_) => {
+                logging::debug!(
+                    state = "degraded",
+                    "media probe stdout reader terminated unexpectedly"
+                );
+                Vec::new()
+            }
+        },
+        None => Vec::new(),
+    };
+    let stderr = match stderr_reader {
+        Some(reader) => match reader.join() {
+            Ok(bytes) => bytes,
+            Err(_) => {
+                logging::debug!(
+                    state = "degraded",
+                    "media probe stderr reader terminated unexpectedly"
+                );
+                Vec::new()
+            }
+        },
+        None => Vec::new(),
+    };
+    let status = status_result?;
+    Ok(BoundedOutput {
+        status,
+        stdout,
+        stderr,
+    })
+}
+
+fn remove_partial_output(path: &Path) {
+    match std::fs::remove_file(path) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => {
+            logging::debug!(
+                state = "degraded",
+                reason = %error,
+                "rough cut partial output cleanup failed"
+            );
+        }
     }
 }
 

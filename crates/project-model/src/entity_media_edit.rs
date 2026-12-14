@@ -164,13 +164,44 @@ fn media_element(id: &str, source: &str, name: &str) -> String {
     )
 }
 
+struct VariantElement {
+    start: usize,
+    open_end: usize,
+    close_end: usize,
+    self_closing: bool,
+}
+
+fn is_tag_name_boundary(source: &str, offset: usize) -> bool {
+    matches!(
+        source.as_bytes().get(offset),
+        Some(byte) if byte.is_ascii_whitespace() || *byte == b'>' || *byte == b'/'
+    )
+}
+
 fn append_media_insertion(
     source: &str,
     variant: &str,
     element: &str,
 ) -> Option<(Range<usize>, String)> {
-    let (_, open_end, close_end) = variant_element(source, variant)?;
-    let close_start = close_end.saturating_sub("</variant>".len());
+    let found = variant_element(source, variant)?;
+    if found.self_closing {
+        let open_tag = source.get(found.start..found.open_end)?;
+        let prefix = open_tag
+            .strip_suffix('>')?
+            .trim_end()
+            .strip_suffix('/')?
+            .trim_end();
+        let replacement = if source.contains('\n') {
+            let variant_indent = line_indent(source, found.start).unwrap_or_default();
+            let media_indent = format!("{variant_indent}  ");
+            format!("{prefix}>\n{media_indent}{element}\n{variant_indent}</variant>")
+        } else {
+            format!("{prefix}>{element}</variant>")
+        };
+        return Some((found.start..found.open_end, replacement));
+    }
+    let open_end = found.open_end;
+    let close_start = found.close_end.saturating_sub("</variant>".len());
     let body = source.get(open_end..close_start)?;
     if !body.contains('\n') {
         let separator = if source
@@ -226,12 +257,15 @@ fn append_media_insertion(
 }
 
 fn media_elements(source: &str, variant: &str) -> Vec<(String, Range<usize>)> {
-    let Some((_, open_end, close_end)) = variant_element(source, variant) else {
+    let Some(found) = variant_element(source, variant) else {
         return Vec::new();
     };
-    let close_start = close_end.saturating_sub("</variant>".len());
+    if found.self_closing {
+        return Vec::new();
+    }
+    let close_start = found.close_end.saturating_sub("</variant>".len());
     let mut elements = Vec::new();
-    let mut cursor = open_end;
+    let mut cursor = found.open_end;
     while cursor < close_start {
         let Some(offset) = source
             .get(cursor..close_start)
@@ -240,6 +274,11 @@ fn media_elements(source: &str, variant: &str) -> Vec<(String, Range<usize>)> {
             break;
         };
         let start = cursor + offset;
+        let name_end = start + "<media".len();
+        if !is_tag_name_boundary(source, name_end) {
+            cursor = name_end;
+            continue;
+        }
         let Some(tag_end) = source
             .get(start..close_start)
             .and_then(|rest| rest.find('>'))
@@ -271,17 +310,34 @@ fn media_elements(source: &str, variant: &str) -> Vec<(String, Range<usize>)> {
     elements
 }
 
-fn variant_element(source: &str, variant: &str) -> Option<(usize, usize, usize)> {
+fn variant_element(source: &str, variant: &str) -> Option<VariantElement> {
     let mut cursor = 0usize;
     while let Some(offset) = source.get(cursor..)?.find("<variant") {
         let start = cursor + offset;
+        let name_end = start + "<variant".len();
+        if !is_tag_name_boundary(source, name_end) {
+            cursor = name_end;
+            continue;
+        }
         let tag_end = source.get(start..)?.find('>')? + start + 1;
-        let id = attribute_value_range(source, start, tag_end, "id")
-            .and_then(|range| source.get(range));
-        let close_offset = source.get(tag_end..)?.find("</variant>")?;
-        let close_end = tag_end + close_offset + "</variant>".len();
+        let self_closing = source
+            .get(start..tag_end)
+            .is_some_and(|tag| tag.trim_end().ends_with("/>"));
+        let close_end = if self_closing {
+            tag_end
+        } else {
+            let close_offset = source.get(tag_end..)?.find("</variant>")?;
+            tag_end + close_offset + "</variant>".len()
+        };
+        let id =
+            attribute_value_range(source, start, tag_end, "id").and_then(|range| source.get(range));
         if id == Some(variant) {
-            return Some((start, tag_end, close_end));
+            return Some(VariantElement {
+                start,
+                open_end: tag_end,
+                close_end,
+                self_closing,
+            });
         }
         cursor = close_end;
     }
@@ -296,10 +352,22 @@ fn attribute_value_range(
 ) -> Option<Range<usize>> {
     let tag = source.get(tag_start..tag_end)?;
     let pattern = format!("{name}=\"");
-    let offset = tag.find(&pattern)?;
-    let value_start = tag_start + offset + pattern.len();
-    let value_end = source.get(value_start..tag_end)?.find('"')? + value_start;
-    Some(value_start..value_end)
+    let mut search_from = 0usize;
+    while let Some(relative) = tag.get(search_from..)?.find(&pattern) {
+        let offset = search_from + relative;
+        if offset > 0
+            && tag
+                .as_bytes()
+                .get(offset - 1)
+                .is_some_and(u8::is_ascii_whitespace)
+        {
+            let value_start = tag_start + offset + pattern.len();
+            let value_end = source.get(value_start..tag_end)?.find('"')? + value_start;
+            return Some(value_start..value_end);
+        }
+        search_from = offset + pattern.len();
+    }
+    None
 }
 
 fn line_indent(source: &str, position: usize) -> Option<String> {
@@ -323,9 +391,7 @@ fn element_line_indent(source: &str, needle: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        EntityMediaPlacement, insert_entity_variant_media, reorder_entity_variant_media,
-    };
+    use super::{EntityMediaPlacement, insert_entity_variant_media, reorder_entity_variant_media};
 
     #[test]
     fn append_and_set_primary_preserve_indentation_and_siblings() {
@@ -397,5 +463,33 @@ mod tests {
             EntityMediaPlacement::Append,
         );
         assert!(duplicate.is_none());
+    }
+
+    #[test]
+    fn self_closing_variant_expands_without_borrowing_sibling_and_respects_boundaries() {
+        let source = "<entity id=\"linxiao\" kind=\"character\" name=\"Lin Xiao\">\n  <variant id=\"default\" name=\"Default\" />\n  <variant id=\"raincoat\" name=\"Raincoat\">\n    <desc>Yellow raincoat</desc>\n  </variant>\n</entity>\n";
+        let (range, replacement) = super::append_media_insertion(
+            source,
+            "default",
+            "<media id=\"image-1\" src=\"media/imports/linxiao-default-image-1.png\" name=\"Portrait\" />",
+        )
+        .expect("self-closing variant expands cleanly");
+        let mut updated = String::new();
+        updated.push_str(&source[..range.start]);
+        updated.push_str(&replacement);
+        updated.push_str(&source[range.end..]);
+        assert!(
+            updated
+                .contains("<variant id=\"default\" name=\"Default\">\n    <media id=\"image-1\"")
+        );
+        assert!(updated.contains("</variant>\n  <variant id=\"raincoat\" name=\"Raincoat\">"));
+        assert_eq!(updated.matches("</variant>").count(), 2);
+
+        let raincoat = super::variant_element(source, "raincoat").expect("sibling variant found");
+        assert!(!raincoat.self_closing);
+
+        let tag = "<variant data-id=\"wrong\" id=\"default\" />";
+        let range = super::attribute_value_range(tag, 0, tag.len(), "id").expect("id attr");
+        assert_eq!(&tag[range], "default");
     }
 }

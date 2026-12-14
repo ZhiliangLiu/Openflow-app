@@ -44,10 +44,25 @@ impl SceneConfig {
     }
 }
 
+#[derive(Deserialize)]
+struct RawPreviewSize {
+    width: u32,
+    height: u32,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "RawPreviewSize")]
 pub struct PreviewSize {
     width: u32,
     height: u32,
+}
+
+impl TryFrom<RawPreviewSize> for PreviewSize {
+    type Error = SceneError;
+
+    fn try_from(raw: RawPreviewSize) -> Result<Self, Self::Error> {
+        Self::new(raw.width, raw.height)
+    }
 }
 
 impl Default for PreviewSize {

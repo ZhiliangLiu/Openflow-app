@@ -4,13 +4,13 @@ use std::fmt;
 use crate::contracts::{LogError, LogEvents};
 
 const REDACTED: &str = "[redacted]";
+pub(crate) const MAX_TEXT_BYTES: usize = 1024;
 const MODULES: &[&str] = &[
     "agent",
     "app",
     "canvas",
     "connectors",
     "document",
-    // Integration test binaries are named after their `tests/integration` target.
     "integration",
     "local_models",
     "logging",
@@ -293,7 +293,7 @@ pub(crate) fn safe_text_field(name: &str, value: &str) -> bool {
         "error.code" => error_code(value),
         "error.id" => uuid(value),
         "error.causes" => error_causes(value),
-        "error.message" => true,
+        "error.message" => safe_error_message(value),
         "provider_id" => {
             !value.is_empty()
                 && value.len() <= 64
@@ -327,6 +327,91 @@ pub(crate) fn safe_text_field(name: &str, value: &str) -> bool {
         ),
         _ => false,
     }
+}
+
+fn contains_url_with_auth(value: &str) -> bool {
+    let mut remaining = value;
+    while let Some(index) = remaining.find("://") {
+        let after_scheme = &remaining[index + 3..];
+        let authority_end = after_scheme
+            .find(|character: char| {
+                matches!(
+                    character,
+                    '/' | '?' | '#' | ' ' | '\t' | '\r' | '\n' | '"' | '\''
+                )
+            })
+            .unwrap_or(after_scheme.len());
+        if after_scheme[..authority_end].contains('@') {
+            return true;
+        }
+        remaining = after_scheme;
+    }
+    false
+}
+
+fn safe_error_message(value: &str) -> bool {
+    if value.is_empty() || value.len() > MAX_TEXT_BYTES {
+        return false;
+    }
+    if value
+        .chars()
+        .any(|character| character.is_control() && !matches!(character, '\n' | '\r' | '\t'))
+    {
+        return false;
+    }
+    if contains_url_with_auth(value) {
+        return false;
+    }
+    if value.contains("AKIA") || value.contains("AIza") || value.contains("eyJ") {
+        return false;
+    }
+    let lower = value.to_ascii_lowercase();
+    const BLOCKED_SUBSTRINGS: &[&str] = &[
+        "bearer ",
+        "basic ",
+        "authorization:",
+        "x-api-key:",
+        "api_key=",
+        "api_key:",
+        "apikey=",
+        "apikey:",
+        "access_token=",
+        "access_token:",
+        "auth_token=",
+        "auth_token:",
+        "refresh_token=",
+        "refresh_token:",
+        "client_secret=",
+        "client_secret:",
+        "password=",
+        "password:",
+        "passwd=",
+        "secret=",
+        "secret:",
+        "token=",
+        "key=",
+        "sk-",
+        "sk_live_",
+        "sk_test_",
+        "pk_live_",
+        "rk_live_",
+        "ghp_",
+        "gho_",
+        "ghu_",
+        "ghs_",
+        "ghr_",
+        "github_pat_",
+        "glpat-",
+        "xoxb-",
+        "xoxp-",
+        "xoxa-",
+        "xoxr-",
+        "xoxs-",
+        "-----begin ",
+    ];
+    !BLOCKED_SUBSTRINGS
+        .iter()
+        .any(|pattern| lower.contains(pattern))
 }
 
 pub(crate) fn safe_span_name(value: &str) -> &str {

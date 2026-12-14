@@ -315,18 +315,20 @@ pub(crate) fn table_bands(grid: &TableGrid) -> Vec<(usize, usize)> {
 }
 
 pub(crate) fn table_cell_columns(grid: &TableGrid, map: &TableMap) -> Vec<Vec<usize>> {
-    let mut columns: Vec<Vec<usize>> = grid
+    let mut columns: Vec<Vec<Option<usize>>> = grid
         .rows
         .iter()
-        .map(|row| vec![0; row.cells.len()])
+        .map(|row| vec![None; row.cells.len()])
         .collect();
-    if map.width == 0 {
-        return columns;
-    }
-    for (slot, &(row, cell)) in map.slots.iter().enumerate() {
-        if let Some(column) = columns.get_mut(row).and_then(|row| row.get_mut(cell)) {
-            *column = slot % map.width;
+    if map.width > 0 {
+        for (slot, &(row, cell)) in map.slots.iter().enumerate() {
+            if let Some(column @ None) = columns.get_mut(row).and_then(|row| row.get_mut(cell)) {
+                *column = Some(slot % map.width);
+            }
         }
     }
     columns
+        .into_iter()
+        .map(|row| row.into_iter().map(|col| col.unwrap_or(0)).collect())
+        .collect()
 }

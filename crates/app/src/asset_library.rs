@@ -378,11 +378,12 @@ impl AppHandle {
             Err(error) => return Err(error.into()),
         };
         let mut files = Vec::new();
+        let mut subdirectories = Vec::new();
         if info.entry_type() == EntryType::Directory {
             if !recursive {
                 return Err(WorkspaceError::UnsupportedEntry.into());
             }
-            collect_media_files(&workspace, &target, &mut files).await?;
+            collect_media_entries(&workspace, &target, &mut files, &mut subdirectories).await?;
         } else {
             files.push(target.clone());
         }
@@ -396,9 +397,16 @@ impl AppHandle {
                 .with_candidate(MediaTrashCandidate::from_listing(info, TrashReason::Manual));
         }
         if !files.is_empty() {
-            self.trash_media(request, CancellationToken::new()).await?;
+            let report = self.trash_media(request, CancellationToken::new()).await?;
+            if !report.retained().is_empty() {
+                return Err(app_error("app.conflict"));
+            }
         }
         if info.entry_type() == EntryType::Directory {
+            for directory in subdirectories.into_iter().rev() {
+                let deletion = workspace.prepare_deletion(&directory, false).await?;
+                workspace.remove(deletion.confirmed_by_user()).await?;
+            }
             let deletion = workspace.prepare_deletion(&target, false).await?;
             workspace.remove(deletion.confirmed_by_user()).await?;
         }
@@ -644,14 +652,22 @@ fn suffixed_name(name: &str, number: usize) -> String {
 
 const MEDIA_ROOT: &str = "media";
 
-async fn collect_media_files(
+async fn collect_media_entries(
     workspace: &Workspace,
     directory: &WorkspacePath,
     files: &mut Vec<WorkspacePath>,
+    subdirectories: &mut Vec<WorkspacePath>,
 ) -> Result<(), AppError> {
     for entry in workspace.list(directory).await? {
         if entry.entry_type() == EntryType::Directory {
-            Box::pin(collect_media_files(workspace, entry.path(), files)).await?;
+            subdirectories.push(entry.path().clone());
+            Box::pin(collect_media_entries(
+                workspace,
+                entry.path(),
+                files,
+                subdirectories,
+            ))
+            .await?;
         } else {
             files.push(entry.path().clone());
         }

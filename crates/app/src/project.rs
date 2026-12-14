@@ -79,6 +79,10 @@ impl AppHandle {
         };
         let result: Result<(ProjectSummary, crate::semantic::SemanticOpen), AppError> = async {
             self.settle_project_operations().await?;
+            let epoch = ProjectEpoch::new(plan.manifest.id().clone(), runtime_id);
+            let opened = self
+                .prepare_semantic_project(&root, &workspace, plan, epoch)
+                .await?;
             if previous_id.is_some() {
                 self.close_history_hooks().await;
             }
@@ -86,10 +90,6 @@ impl AppHandle {
                 self.close_all_for_project(previous_id).await;
                 self.cancel_all_for_project(previous_id);
             }
-            let epoch = ProjectEpoch::new(plan.manifest.id().clone(), runtime_id);
-            let opened = self
-                .prepare_semantic_project(&root, &workspace, plan, epoch)
-                .await?;
             let (project_id, name) = opened.project.manifest_summary();
             let summary = ProjectSummary::new(
                 root.path().to_path_buf(),
@@ -198,7 +198,7 @@ impl AppHandle {
                 }
             }
             for change in pending {
-                if let Err(error) = self.semantic_watch(&change).await {
+                if let Err(error) = self.semantic_watch_for_project(runtime_id, &change).await {
                     logging::warn!(
                         error.code = %error.code(),
                         "app.initial_semantic_snapshot_watch_refresh_failed"
@@ -264,17 +264,11 @@ impl AppHandle {
         self.freeze_project();
         let result = async {
             self.settle_project_operations().await?;
-            self.close_history_hooks().await;
             let directory = self
                 .state()
                 .project
                 .as_ref()
                 .map(|project| project.root.path().to_path_buf());
-            let open_project_id = self.state().project.as_ref().map(|project| project.id);
-            if let Some(project_id) = open_project_id {
-                self.close_all_for_project(project_id).await;
-                self.cancel_all_for_project(project_id);
-            }
             if !shutdown && let (Some(registry), Some(path)) = (&self.0.registry, directory) {
                 let result = registry.clear_current(&path).await;
                 if matches!(result, Err(WorkspaceError::Conflict))
@@ -285,6 +279,12 @@ impl AppHandle {
                 } else {
                     result?;
                 }
+            }
+            self.close_history_hooks().await;
+            let open_project_id = self.state().project.as_ref().map(|project| project.id);
+            if let Some(project_id) = open_project_id {
+                self.close_all_for_project(project_id).await;
+                self.cancel_all_for_project(project_id);
             }
             Ok::<(), AppError>(())
         }

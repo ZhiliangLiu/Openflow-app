@@ -137,6 +137,8 @@ pub(crate) struct CommandSession {
     child: Child,
     stdout: Arc<Mutex<BoundedOutput>>,
     stderr: Arc<Mutex<BoundedOutput>>,
+    stdout_handle: Option<std::thread::JoinHandle<()>>,
+    stderr_handle: Option<std::thread::JoinHandle<()>>,
     started: Instant,
     run_id: types::RunId,
     sandboxed: bool,
@@ -381,8 +383,8 @@ impl Tool for ExecCommandTool {
             let mut child = ChildGuard::new(child);
             let stdout = Arc::new(Mutex::new(BoundedOutput::default()));
             let stderr = Arc::new(Mutex::new(BoundedOutput::default()));
-            capture(child.child_mut()?.stdout.take(), stdout.clone())?;
-            capture(child.child_mut()?.stderr.take(), stderr.clone())?;
+            let mut stdout_handle = capture(child.child_mut()?.stdout.take(), stdout.clone())?;
+            let mut stderr_handle = capture(child.child_mut()?.stderr.take(), stderr.clone())?;
             let session_id = call.call_id.clone();
             let deadline =
                 Instant::now() + timeout.unwrap_or(Duration::from_millis(DEFAULT_YIELD_MS));
@@ -393,10 +395,22 @@ impl Tool for ExecCommandTool {
                 }
                 match child.child_mut()?.try_wait() {
                     Ok(Some(status)) => {
+                        let exited = child.take();
+                        drop(exited);
+                        join_capture_handles(stdout_handle.take(), stderr_handle.take()).await;
                         let stdout = take_text(&stdout, output_limit);
                         let stderr = take_text(&stderr, output_limit);
                         let code = status.code();
-                        return Ok(command_output(code, &stdout, &stderr, false, !unsandboxed));
+                        let signal = exit_signal(&status);
+                        return Ok(command_output(
+                            code,
+                            signal,
+                            &stdout,
+                            &stderr,
+                            false,
+                            false,
+                            !unsandboxed,
+                        ));
                     }
                     Ok(None) => {}
                     Err(_) => return Err(ToolError::Failed("命令状态未知".to_owned())),
@@ -412,13 +426,22 @@ impl Tool for ExecCommandTool {
                                 .ok_or_else(|| ToolError::Failed("命令状态未知".to_owned()))?,
                             stdout: stdout.clone(),
                             stderr: stderr.clone(),
+                            stdout_handle: stdout_handle.take(),
+                            stderr_handle: stderr_handle.take(),
                             started: Instant::now(),
                             run_id: self.run_id.clone(),
                             sandboxed: !unsandboxed,
                         },
                     );
-                    let mut output =
-                        command_output(None, &partial_stdout, &partial_stderr, false, !unsandboxed);
+                    let mut output = command_output(
+                        None,
+                        None,
+                        &partial_stdout,
+                        &partial_stderr,
+                        false,
+                        true,
+                        !unsandboxed,
+                    );
                     output.details = Some(json!({
                         "sessionId": session_id,
                         "running": true,
@@ -569,22 +592,41 @@ impl Tool for WriteStdinTool {
                 }
                 match session.child.try_wait() {
                     Ok(Some(status)) => {
-                        let stdout = take_text(&session.stdout, output_limit);
-                        let stderr = take_text(&session.stderr, output_limit);
                         let elapsed = session.started.elapsed().as_millis() as u64;
                         let sandboxed = session.sandboxed;
-                        sessions.remove(session_id);
-                        let mut output =
-                            command_output(status.code(), &stdout, &stderr, false, sandboxed);
-                        output.details = Some(json!({
-                            "exitCode": status.code(),
-                            "timedOut": false,
-                            "sandboxed": sandboxed,
-                            "stdoutBytes": stdout.len(),
-                            "stderrBytes": stderr.len(),
-                            "elapsedMs": elapsed,
-                        }));
-                        return Ok(output);
+                        let removed = sessions.remove(session_id);
+                        drop(sessions);
+                        if let Some(mut finished) = removed {
+                            join_capture_handles(
+                                finished.stdout_handle.take(),
+                                finished.stderr_handle.take(),
+                            )
+                            .await;
+                            let stdout = take_text(&finished.stdout, output_limit);
+                            let stderr = take_text(&finished.stderr, output_limit);
+                            let signal = exit_signal(&status);
+                            let mut output = command_output(
+                                status.code(),
+                                signal,
+                                &stdout,
+                                &stderr,
+                                false,
+                                false,
+                                sandboxed,
+                            );
+                            output.details = Some(json!({
+                                "exitCode": status.code(),
+                                "signal": signal,
+                                "timedOut": false,
+                                "running": false,
+                                "sandboxed": sandboxed,
+                                "stdoutBytes": stdout.len(),
+                                "stderrBytes": stderr.len(),
+                                "elapsedMs": elapsed,
+                            }));
+                            return Ok(output);
+                        }
+                        return Ok(ToolOutput::failure("命令会话不存在"));
                     }
                     Ok(None) => {}
                     Err(_) => return Err(ToolError::Failed("命令状态未知".to_owned())),
@@ -592,8 +634,15 @@ impl Tool for WriteStdinTool {
                 if Instant::now() >= deadline {
                     let stdout = take_text(&session.stdout, output_limit);
                     let stderr = take_text(&session.stderr, output_limit);
-                    let mut output =
-                        command_output(None, &stdout, &stderr, false, session.sandboxed);
+                    let mut output = command_output(
+                        None,
+                        None,
+                        &stdout,
+                        &stderr,
+                        false,
+                        true,
+                        session.sandboxed,
+                    );
                     output.details = Some(json!({
                         "exitCode": null,
                         "timedOut": false,
@@ -937,10 +986,14 @@ fn workdir(arguments: &Value, root: &Path) -> Result<PathBuf, ToolError> {
     };
     let path = crate::execution::normalize(&path)
         .map_err(|_| ToolError::InvalidArguments("workdir".to_owned()))?;
-    if !path.starts_with(root) {
+    let canonical_root = std::fs::canonicalize(root)
+        .map_err(|_| ToolError::InvalidArguments("workdir".to_owned()))?;
+    let canonical_path = std::fs::canonicalize(&path)
+        .map_err(|_| ToolError::InvalidArguments("workdir".to_owned()))?;
+    if !canonical_path.starts_with(&canonical_root) {
         return Err(ToolError::InvalidArguments("workdir".to_owned()));
     }
-    Ok(path)
+    Ok(canonical_path)
 }
 
 fn command_needs_approval(
@@ -994,11 +1047,10 @@ fn known_safe(argv: &[String]) -> bool {
     } else {
         argv.to_vec()
     };
-    let Some(program) = argv.first().and_then(|value| Path::new(value).file_name()) else {
+    let Some(program) = argv.first().and_then(|value| allowed_program_name(value)) else {
         return false;
     };
-    let program = program.to_string_lossy();
-    match program.as_ref() {
+    match program {
         "ls" | "cat" | "head" | "tail" | "wc" | "pwd" | "echo" | "which" | "stat" | "file"
         | "grep" | "diff" => true,
         "rg" => safe_rg_args(&argv[1..]),
@@ -1288,29 +1340,87 @@ fn git_flag_takes_value(arg: &str) -> bool {
     matches!(arg, "-n" | "-S" | "-G" | "-I" | "-L")
 }
 
+fn allowed_program_name(value: &str) -> Option<&str> {
+    if value.is_empty() {
+        return None;
+    }
+    if let Some(name) = value
+        .strip_prefix("/usr/bin/")
+        .or_else(|| value.strip_prefix("/bin/"))
+    {
+        return (!name.is_empty()
+            && !name.contains('/')
+            && !name.contains('\\')
+            && name != "."
+            && name != "..")
+            .then_some(name);
+    }
+    let mut components = Path::new(value).components();
+    match (components.next(), components.next()) {
+        (Some(std::path::Component::Normal(_)), None)
+            if !value.contains('/') && !value.contains('\\') =>
+        {
+            Some(value)
+        }
+        _ => None,
+    }
+}
+
 fn capture<T: std::io::Read + Send + 'static>(
     stream: Option<T>,
     buffer: Arc<Mutex<BoundedOutput>>,
-) -> Result<(), ToolError> {
+) -> Result<Option<std::thread::JoinHandle<()>>, ToolError> {
     let Some(mut stream) = stream else {
-        return Ok(());
+        return Ok(None);
     };
-    std::thread::spawn(move || {
-        let mut chunk = [0u8; 8192];
-        loop {
-            match stream.read(&mut chunk) {
-                Ok(0) => break,
-                Ok(size) => {
-                    let mut output = buffer
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner());
-                    output.push(&chunk[..size]);
+    let handle = std::thread::Builder::new()
+        .spawn(move || {
+            let mut chunk = [0u8; 8192];
+            loop {
+                match stream.read(&mut chunk) {
+                    Ok(0) => break,
+                    Ok(size) => {
+                        let mut output = buffer
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        output.push(&chunk[..size]);
+                    }
+                    Err(_) => break,
                 }
-                Err(_) => break,
+            }
+        })
+        .map_err(|_| ToolError::Failed("命令输出捕获失败".to_owned()))?;
+    Ok(Some(handle))
+}
+
+async fn join_capture_handles(
+    stdout_handle: Option<std::thread::JoinHandle<()>>,
+    stderr_handle: Option<std::thread::JoinHandle<()>>,
+) {
+    let deadline = Instant::now() + Duration::from_millis(200);
+    for handle in [stdout_handle, stderr_handle].into_iter().flatten() {
+        while !handle.is_finished() && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        if handle.is_finished() {
+            match handle.join() {
+                Ok(()) | Err(_) => {}
             }
         }
-    });
-    Ok(())
+    }
+}
+
+fn exit_signal(status: &std::process::ExitStatus) -> Option<i32> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        status.signal()
+    }
+    #[cfg(not(unix))]
+    {
+        let _unused = status;
+        None
+    }
 }
 
 fn take_text(buffer: &Arc<Mutex<BoundedOutput>>, limit: usize) -> String {
@@ -1338,18 +1448,24 @@ fn truncate(text: &str, limit: usize) -> String {
 
 fn command_output(
     exit_code: Option<i32>,
+    signal: Option<i32>,
     stdout: &str,
     stderr: &str,
     timed_out: bool,
+    running: bool,
     sandboxed: bool,
 ) -> ToolOutput {
     let mut text = String::new();
     if let Some(code) = exit_code {
         text.push_str(&format!("exit_code: {code}\n"));
+    } else if let Some(signal) = signal {
+        text.push_str(&format!("exit_code: signal {signal}\n"));
     } else if timed_out {
         text.push_str("exit_code: timeout\n");
-    } else {
+    } else if running {
         text.push_str("exit_code: running\n");
+    } else {
+        text.push_str("exit_code: terminated\n");
     }
     text.push_str(&format!("sandboxed: {sandboxed}\n"));
     if !stdout.is_empty() {
@@ -1360,12 +1476,16 @@ fn command_output(
         text.push_str("stderr:\n");
         text.push_str(stderr);
     }
+    let failed =
+        exit_code.is_some_and(|code| code != 0) || timed_out || (!running && exit_code.is_none());
     ToolOutput {
         content: vec![crate::contracts::ToolContent::Text(text)],
-        failed: exit_code.is_some_and(|code| code != 0) || timed_out,
+        failed,
         details: Some(json!({
             "exitCode": exit_code,
+            "signal": signal,
             "timedOut": timed_out,
+            "running": running,
             "sandboxed": sandboxed,
             "stdoutBytes": stdout.len(),
             "stderrBytes": stderr.len(),
@@ -1451,6 +1571,8 @@ mod tests {
                 child,
                 stdout: Arc::new(Mutex::new(BoundedOutput::default())),
                 stderr: Arc::new(Mutex::new(BoundedOutput::default())),
+                stdout_handle: None,
+                stderr_handle: None,
                 started: Instant::now(),
                 run_id: types::RunId::new(),
                 sandboxed: true,
@@ -1471,9 +1593,10 @@ mod tests {
 
     #[test]
     fn workdir_cannot_escape_the_root() {
-        let root = Path::new("/tmp/openflow-root");
-        assert!(workdir(&json!({"workdir": "../outside"}), root).is_err());
-        assert!(workdir(&json!({"workdir": "inside"}), root).is_ok());
+        let root = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir(root.path().join("inside")).expect("inside dir");
+        assert!(workdir(&json!({"workdir": "../outside"}), root.path()).is_err());
+        assert!(workdir(&json!({"workdir": "inside"}), root.path()).is_ok());
     }
 
     #[test]
@@ -2207,10 +2330,8 @@ mod tests {
         let workspace = crate::contracts::WorkspaceId::new();
         let session = test_session_key(&workspace, "current.jsonl");
         let other = test_session_key(&workspace, "other.jsonl");
-        let other_workspace = test_session_key(
-            &crate::contracts::WorkspaceId::new(),
-            "current.jsonl",
-        );
+        let other_workspace =
+            test_session_key(&crate::contracts::WorkspaceId::new(), "current.jsonl");
         let unknown = vec!["/bin/sh".to_owned(), "-c".to_owned(), "make".to_owned()];
         assert!(!policy.allows(&session));
         assert!(command_needs_approval(

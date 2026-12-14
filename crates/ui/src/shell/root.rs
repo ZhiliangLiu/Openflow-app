@@ -588,8 +588,7 @@ impl AppShell {
                     let has_protocol = !request.protocol_urls.is_empty();
                     crate::shell::menu_and_window::enqueue_protocol_urls(request.protocol_urls);
                     if has_protocol
-                        && let Some(window) = cx.active_window()
-                        && let Err(error) = window.update(cx, |_, window, cx| {
+                        && let Err(error) = shell.window.update(cx, |_, window, cx| {
                             Toast::info(t!("menu.protocol_unavailable")).push(window, cx);
                         })
                     {
@@ -818,6 +817,9 @@ impl AppShell {
                 return;
             };
             this.update(cx, |shell, cx| {
+                if shell.reduce_motion_hydrated || shell.prefs.read(cx).reduce_motion_modified() {
+                    return;
+                }
                 shell.reduce_motion_hydrated = true;
                 set_reduce_motion_preference(preference, cx);
             });

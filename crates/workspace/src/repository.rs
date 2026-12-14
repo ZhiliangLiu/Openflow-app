@@ -1451,6 +1451,7 @@ fn mark_checkpoint(
     repository: &gix::Repository,
     marker: &CheckpointMarker,
 ) -> Result<(), WorkspaceError> {
+    let git_dir = repository.git_dir();
     let path = checkpoint_marker(repository);
     let bytes = serde_json::to_vec(&marker.to_value()).map_err(|_| {
         WorkspaceError::io(
@@ -1459,14 +1460,61 @@ fn mark_checkpoint(
             io::Error::other("checkpoint marker serialization failed"),
         )
     })?;
-    let mut file = std::fs::File::create(&path).map_err(|error| {
-        WorkspaceError::io("create checkpoint marker", Some(path.as_path()), error)
+    let temp_name = format!("openflow-checkpoint.{}.tmp", uuid::Uuid::new_v4());
+    let temp_path = git_dir.join(temp_name);
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temp_path)
+        .map_err(|error| {
+            WorkspaceError::io("create checkpoint marker", Some(temp_path.as_path()), error)
+        })?;
+    if let Err(error) = file.write_all(&bytes).and_then(|()| file.sync_all()) {
+        drop(file);
+        if let Err(cleanup) = std::fs::remove_file(&temp_path) {
+            let cleanup_error = WorkspaceError::io(
+                "remove checkpoint marker temp",
+                Some(temp_path.as_path()),
+                cleanup,
+            );
+            logging::warn!(
+                state = "degraded",
+                "error.code" = %cleanup_error.code(),
+                "workspace.checkpoint_marker_temp_cleanup_failed"
+            );
+        }
+        return Err(WorkspaceError::io(
+            "write checkpoint marker",
+            Some(temp_path.as_path()),
+            error,
+        ));
+    }
+    drop(file);
+    if let Err(error) = std::fs::rename(&temp_path, &path) {
+        if let Err(cleanup) = std::fs::remove_file(&temp_path) {
+            let cleanup_error = WorkspaceError::io(
+                "remove checkpoint marker temp",
+                Some(temp_path.as_path()),
+                cleanup,
+            );
+            logging::warn!(
+                state = "degraded",
+                "error.code" = %cleanup_error.code(),
+                "workspace.checkpoint_marker_temp_cleanup_failed"
+            );
+        }
+        return Err(WorkspaceError::io(
+            "rename checkpoint marker",
+            Some(path.as_path()),
+            error,
+        ));
+    }
+    let parent_directory = std::fs::File::open(git_dir).map_err(|error| {
+        WorkspaceError::io("open checkpoint marker directory", Some(git_dir), error)
     })?;
-    file.write_all(&bytes).map_err(|error| {
-        WorkspaceError::io("write checkpoint marker", Some(path.as_path()), error)
-    })?;
-    file.sync_all()
-        .map_err(|error| WorkspaceError::io("sync checkpoint marker", Some(path.as_path()), error))
+    parent_directory.sync_all().map_err(|error| {
+        WorkspaceError::io("sync checkpoint marker directory", Some(git_dir), error)
+    })
 }
 
 fn index_digest(repository: &gix::Repository) -> Result<Option<String>, WorkspaceError> {

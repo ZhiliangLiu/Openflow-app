@@ -324,46 +324,47 @@ fn write_leaf_inline(leaf: &Leaf) -> String {
     let mut active_fence = String::new();
     let mut active_pad = false;
     for (start, end, marks) in segments {
-        for mark in active.iter().rev() {
-            if !marks.iter().any(|candidate| candidate == mark) {
-                match mark {
-                    Mark::Code => {
-                        if active_pad {
-                            output.push(' ');
-                        }
-                        output.push_str(&active_fence);
+        let common = active
+            .iter()
+            .zip(&marks)
+            .take_while(|(left, right)| left == right)
+            .count();
+        for mark in active[common..].iter().rev() {
+            match mark {
+                Mark::Code => {
+                    if active_pad {
+                        output.push(' ');
                     }
-                    Mark::Link { href, title } => {
-                        output.push(']');
-                        output.push('(');
-                        output.push_str(&write_destination(href, title));
-                        output.push(')');
-                    }
-                    Mark::Bold => output.push_str("**"),
-                    Mark::Italic => output.push('*'),
-                    Mark::Strike => output.push_str("~~"),
-                    Mark::Underline | Mark::Highlight | Mark::Superscript | Mark::Subscript => {}
+                    output.push_str(&active_fence);
                 }
+                Mark::Link { href, title } => {
+                    output.push(']');
+                    output.push('(');
+                    output.push_str(&write_destination(href, title));
+                    output.push(')');
+                }
+                Mark::Bold => output.push_str("**"),
+                Mark::Italic => output.push('*'),
+                Mark::Strike => output.push_str("~~"),
+                Mark::Underline | Mark::Highlight | Mark::Superscript | Mark::Subscript => {}
             }
         }
-        for mark in &marks {
-            if !active.iter().any(|candidate| candidate == mark) {
-                match mark {
-                    Mark::Code => {
-                        let (fence, pad) = code_fence_for(leaf, start, &marks);
-                        active_fence = fence;
-                        active_pad = pad;
-                        output.push_str(&active_fence);
-                        if active_pad {
-                            output.push(' ');
-                        }
+        for mark in &marks[common..] {
+            match mark {
+                Mark::Code => {
+                    let (fence, pad) = code_fence_for(leaf, start, &marks);
+                    active_fence = fence;
+                    active_pad = pad;
+                    output.push_str(&active_fence);
+                    if active_pad {
+                        output.push(' ');
                     }
-                    Mark::Link { .. } => output.push('['),
-                    Mark::Bold => output.push_str("**"),
-                    Mark::Italic => output.push('*'),
-                    Mark::Strike => output.push_str("~~"),
-                    Mark::Underline | Mark::Highlight | Mark::Superscript | Mark::Subscript => {}
                 }
+                Mark::Link { .. } => output.push('['),
+                Mark::Bold => output.push_str("**"),
+                Mark::Italic => output.push('*'),
+                Mark::Strike => output.push_str("~~"),
+                Mark::Underline | Mark::Highlight | Mark::Superscript | Mark::Subscript => {}
             }
         }
         let code = marks.iter().any(|mark| matches!(mark, Mark::Code));

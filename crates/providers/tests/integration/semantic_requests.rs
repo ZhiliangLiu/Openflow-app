@@ -1507,7 +1507,7 @@ fn text_models_declare_parameters_and_vision_from_their_configuration() {
             .with_part(PromptPart::slot(0)),
     )
     .unwrap();
-    assert_eq!(lowered.prompt, "describe ");
+    assert_eq!(lowered.prompt, "describe");
     assert_eq!(lowered.slots.len(), 1);
     assert_eq!(lowered.slots[0].role, ReferenceRole::ReferenceImage);
     assert_eq!(lowered.slots[0].media_type, Some(MediaType::Image));

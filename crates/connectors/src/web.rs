@@ -17,8 +17,10 @@ use http::Extensions;
 use http::HeaderName;
 use http::HeaderValue;
 use http::Method;
+use http::Uri;
 use hyper_util::client::legacy::connect::Connection;
 use hyper_util::client::legacy::connect::HttpInfo;
+use hyper_util::client::proxy::matcher::Matcher;
 use logging::Secret;
 use mime::Mime;
 use reqwest::StatusCode;
@@ -1290,10 +1292,26 @@ impl WebClient {
                 self.direct_client(&addresses, service)
             }
             WebNetwork::SystemProxy => {
-                validate_proxy_target(url, service)?;
-                self.proxy_client(service)
+                if self.system_proxy_applies(url) {
+                    validate_proxy_target(url, service)?;
+                    self.proxy_client(service)
+                } else {
+                    validate_proxy_target(url, service)?;
+                    let addresses = self.resolve_hop(url, service).await?;
+                    self.direct_client(&addresses, service)
+                }
             }
         }
+    }
+
+    fn system_proxy_applies(&self, url: &Url) -> bool {
+        if self.network.proxy_probe.is_some() {
+            return true;
+        }
+        let Ok(uri) = url.as_str().parse::<Uri>() else {
+            return true;
+        };
+        Matcher::from_system().intercept(&uri).is_some()
     }
 
     async fn resolve_hop(
@@ -3908,7 +3926,13 @@ mod tests {
             );
         }
         let redirect = Url::parse("http://127.0.0.1:9000/v1/info").unwrap();
-        assert!(policy.clone().with_follow_redirects(false).allows(&redirect).is_err());
+        assert!(
+            policy
+                .clone()
+                .with_follow_redirects(false)
+                .allows(&redirect)
+                .is_err()
+        );
     }
 
     #[tokio::test]

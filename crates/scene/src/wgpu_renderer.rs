@@ -201,6 +201,15 @@ impl WgpuPoseBackend {
         let camera = camera.validate()?;
         let width = size.width();
         let height = size.height();
+        let max_dimension = self.device.limits().max_texture_dimension_2d;
+        if width == 0 || height == 0 || width > max_dimension || height > max_dimension {
+            return Err(SceneError::new(
+                SceneErrorCode::InvalidSize,
+                format!(
+                    "preview dimensions {width}x{height} exceed wgpu texture limit 1..={max_dimension}"
+                ),
+            ));
+        }
         let (vertices, indices) = build_scene_mesh(scene, channel);
         let mut vertex_bytes = Vec::with_capacity(vertices.len() * (VERTEX_STRIDE as usize));
         for vertex in &vertices {

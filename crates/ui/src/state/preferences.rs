@@ -131,7 +131,9 @@ pub struct UiPreferences {
     agent_model: Option<AgentModelPreference>,
     agent_thinking_levels: BTreeMap<String, Option<ThinkingLevel>>,
     pending: BTreeMap<Vec<String>, Value>,
+    reduce_motion_modified: bool,
     scheduled: bool,
+    flushing: bool,
     flush_generation: u64,
     flush_retries: u32,
 }
@@ -180,7 +182,9 @@ impl UiPreferences {
             agent_model: None,
             agent_thinking_levels: BTreeMap::new(),
             pending: BTreeMap::new(),
+            reduce_motion_modified: false,
             scheduled: false,
+            flushing: false,
             flush_generation: 0,
             flush_retries: 0,
         };
@@ -715,9 +719,9 @@ impl UiPreferences {
     }
 
     pub fn agent_model(&self) -> Option<(&str, &str)> {
-        self.agent_model.as_ref().map(|model| {
-            (model.provider_id.as_str(), model.model_id.as_str())
-        })
+        self.agent_model
+            .as_ref()
+            .map(|model| (model.provider_id.as_str(), model.model_id.as_str()))
     }
 
     pub fn agent_thinking_levels(&self) -> &BTreeMap<String, Option<ThinkingLevel>> {
@@ -919,7 +923,18 @@ impl UiPreferences {
         self.revision.as_ref()
     }
 
+    pub fn reduce_motion_modified(&self) -> bool {
+        self.reduce_motion_modified
+    }
+
     fn queue(&mut self, path: Vec<String>, value: Value, cx: &mut gpui_kit::Context<Self>) {
+        if path
+            .iter()
+            .map(String::as_str)
+            .eq(["settings", "ui", "reduce_motion"])
+        {
+            self.reduce_motion_modified = true;
+        }
         self.pending.insert(path, value);
         self.flush_retries = 0;
         cx.notify();
@@ -950,13 +965,14 @@ impl UiPreferences {
 
     fn flush(&mut self, cx: &mut gpui_kit::Context<Self>) {
         self.scheduled = false;
-        if self.pending.is_empty() {
+        if self.flushing || self.pending.is_empty() {
             return;
         }
         let Some(revision) = self.revision.clone() else {
             self.refresh(cx);
             return;
         };
+        self.flushing = true;
         let pending = std::mem::take(&mut self.pending);
         let handle = self.handle.clone();
         cx.spawn(async move |this, cx| {
@@ -973,6 +989,10 @@ impl UiPreferences {
                             this.update(cx, |preferences, cx| {
                                 preferences.revision = Some(settings.revision().clone());
                                 preferences.flush_retries = 0;
+                                preferences.flushing = false;
+                                if !preferences.pending.is_empty() {
+                                    preferences.flush(cx);
+                                }
                                 cx.notify();
                             });
                         }
@@ -1001,14 +1021,26 @@ impl UiPreferences {
                             retryable,
                             "ui preference save failed"
                         );
-                        if retryable && let Some(this) = this.upgrade() {
+                        if let Some(this) = this.upgrade() {
                             this.update(cx, |preferences, cx| {
-                                for (path, value) in pending {
-                                    preferences.pending.entry(path).or_insert(value);
+                                preferences.flushing = false;
+                                if retryable {
+                                    for (path, value) in pending {
+                                        preferences.pending.entry(path).or_insert(value);
+                                    }
+                                    preferences.flush_retries =
+                                        preferences.flush_retries.saturating_add(1);
+                                    preferences.schedule_flush(cx);
+                                } else {
+                                    crate::state::ErrorCenter::report(
+                                        "state.preferences",
+                                        error,
+                                        cx,
+                                    );
+                                    if !preferences.pending.is_empty() {
+                                        preferences.flush(cx);
+                                    }
                                 }
-                                preferences.flush_retries =
-                                    preferences.flush_retries.saturating_add(1);
-                                preferences.schedule_flush(cx);
                                 cx.notify();
                             });
                         }

@@ -826,13 +826,15 @@ fn insert_column(
             let right = slot_cell(map, row_index, at);
             if left.is_some() && left == right {
                 let (cell_row, cell_index) = left.ok_or(EditError::InvalidEdit)?;
-                let cell = grid
-                    .rows
-                    .get_mut(cell_row)
-                    .and_then(|row| row.cells.get_mut(cell_index))
-                    .ok_or(EditError::InvalidEdit)?;
-                cell.col_span = cell.col_span.checked_add(1).ok_or(EditError::InvalidEdit)?;
-                cell.col_widths = None;
+                if cell_row == row_index {
+                    let cell = grid
+                        .rows
+                        .get_mut(cell_row)
+                        .and_then(|row| row.cells.get_mut(cell_index))
+                        .ok_or(EditError::InvalidEdit)?;
+                    cell.col_span = cell.col_span.checked_add(1).ok_or(EditError::InvalidEdit)?;
+                    cell.col_widths = None;
+                }
                 continue;
             }
         }

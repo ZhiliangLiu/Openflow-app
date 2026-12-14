@@ -1026,11 +1026,8 @@ fn draw_world_line(
     else {
         return;
     };
-    let (screen_start, _, visible_start) = projection.project_point(clipped_start);
-    let (screen_end, _, visible_end) = projection.project_point(clipped_end);
-    if !visible_start && !visible_end {
-        return;
-    }
+    let (screen_start, _, _) = projection.project_point(clipped_start);
+    let (screen_end, _, _) = projection.project_point(clipped_end);
     draw_screen_line(
         rgba,
         width,
@@ -1160,9 +1157,15 @@ fn rasterize_capsule(
     else {
         return;
     };
-    let (start_2d, start_depth, start_visible) = projection.project_point(clipped_start);
-    let (end_2d, end_depth, end_visible) = projection.project_point(clipped_end);
-    if !start_visible && !end_visible {
+    let (start_2d, start_depth, _) = projection.project_point(clipped_start);
+    let (end_2d, end_depth, _) = projection.project_point(clipped_end);
+    if !start_2d.x.is_finite()
+        || !start_2d.y.is_finite()
+        || !end_2d.x.is_finite()
+        || !end_2d.y.is_finite()
+        || width == 0
+        || height == 0
+    {
         return;
     }
 
@@ -1170,18 +1173,20 @@ fn rasterize_capsule(
     let end_radius_px = projection.world_radius_to_pixels(capsule.radius, end_depth.max(0.1));
     let max_radius_px = start_radius_px.max(end_radius_px).max(1.5);
 
-    let min_x = (start_2d.x.min(end_2d.x) - max_radius_px - 1.0)
-        .floor()
-        .max(0.0) as u32;
-    let max_x = (start_2d.x.max(end_2d.x) + max_radius_px + 1.0)
-        .ceil()
-        .min((width.saturating_sub(1)) as f32) as u32;
-    let min_y = (start_2d.y.min(end_2d.y) - max_radius_px - 1.0)
-        .floor()
-        .max(0.0) as u32;
-    let max_y = (start_2d.y.max(end_2d.y) + max_radius_px + 1.0)
-        .ceil()
-        .min((height.saturating_sub(1)) as f32) as u32;
+    let raw_min_x = (start_2d.x.min(end_2d.x) - max_radius_px - 1.0).floor();
+    let raw_max_x = (start_2d.x.max(end_2d.x) + max_radius_px + 1.0).ceil();
+    let raw_min_y = (start_2d.y.min(end_2d.y) - max_radius_px - 1.0).floor();
+    let raw_max_y = (start_2d.y.max(end_2d.y) + max_radius_px + 1.0).ceil();
+    let max_bound_x = (width - 1) as f32;
+    let max_bound_y = (height - 1) as f32;
+    if raw_max_x < 0.0 || raw_min_x > max_bound_x || raw_max_y < 0.0 || raw_min_y > max_bound_y {
+        return;
+    }
+
+    let min_x = raw_min_x.max(0.0) as u32;
+    let max_x = raw_max_x.min(max_bound_x) as u32;
+    let min_y = raw_min_y.max(0.0) as u32;
+    let max_y = raw_max_y.min(max_bound_y) as u32;
 
     let seg_x = end_2d.x - start_2d.x;
     let seg_y = end_2d.y - start_2d.y;

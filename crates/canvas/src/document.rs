@@ -899,7 +899,8 @@ impl CanvasDocumentV2 {
                 continue;
             }
             let mut block = Vec::new();
-            collect_subtree(id, &children, &mut block);
+            let mut visited = HashSet::new();
+            collect_subtree(id, &children, &mut visited, &mut block);
             handled.extend(block.iter().cloned());
             let parent = parents.get(id).cloned().flatten();
             let block_ids = block.iter().cloned().collect::<HashSet<_>>();
@@ -958,11 +959,19 @@ impl CanvasDocumentV2 {
     }
 }
 
-fn collect_subtree(id: &NodeId, children: &HashMap<NodeId, Vec<NodeId>>, out: &mut Vec<NodeId>) {
+fn collect_subtree(
+    id: &NodeId,
+    children: &HashMap<NodeId, Vec<NodeId>>,
+    visited: &mut HashSet<NodeId>,
+    out: &mut Vec<NodeId>,
+) {
+    if !visited.insert(id.clone()) {
+        return;
+    }
     out.push(id.clone());
     if let Some(kids) = children.get(id) {
         for kid in kids {
-            collect_subtree(kid, children, out);
+            collect_subtree(kid, children, visited, out);
         }
     }
 }
@@ -972,14 +981,16 @@ fn top_child_under(
     parent: &NodeId,
     parents: &HashMap<NodeId, Option<NodeId>>,
 ) -> Option<NodeId> {
+    let mut visited = HashSet::new();
     let mut current = id.clone();
-    loop {
+    while visited.insert(current.clone()) {
         match parents.get(&current)?.clone() {
             Some(current_parent) if &current_parent == parent => return Some(current),
             Some(current_parent) => current = current_parent,
             None => return None,
         }
     }
+    None
 }
 
 fn point_object(point: Point) -> Map<String, Value> {
@@ -1117,4 +1128,30 @@ fn valid_scene_path(path: &str) -> bool {
     }
     let segments: Vec<&str> = path.split('/').collect();
     matches!(segments.as_slice(), ["scenes", scene, "scene.json"] if valid_canvas_id(scene))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::{HashMap, HashSet};
+
+    use super::{NodeId, collect_subtree, top_child_under};
+
+    #[test]
+    fn cyclic_parent_graph_terminates_in_subtree_and_ancestor_walk() {
+        let a = NodeId::parse("node_a").expect("valid node id");
+        let b = NodeId::parse("node_b").expect("valid node id");
+        let c = NodeId::parse("node_c").expect("valid node id");
+        let mut children: HashMap<NodeId, Vec<NodeId>> = HashMap::new();
+        children.insert(a.clone(), vec![b.clone()]);
+        children.insert(b.clone(), vec![a.clone()]);
+        let mut visited = HashSet::new();
+        let mut out = Vec::new();
+        collect_subtree(&a, &children, &mut visited, &mut out);
+        assert_eq!(out, vec![a.clone(), b.clone()]);
+
+        let mut parents: HashMap<NodeId, Option<NodeId>> = HashMap::new();
+        parents.insert(a.clone(), Some(b.clone()));
+        parents.insert(b.clone(), Some(a.clone()));
+        assert_eq!(top_child_under(&a, &c, &parents), None);
+    }
 }

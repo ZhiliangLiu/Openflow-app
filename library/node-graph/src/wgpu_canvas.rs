@@ -1222,26 +1222,84 @@ fn draw_software_segment(
     stroke_width: f32,
     color: [u8; 4],
 ) {
-    let min_x = start[0].min(end[0]) - stroke_width;
-    let max_x = start[0].max(end[0]) + stroke_width;
-    let min_y = start[1].min(end[1]) - stroke_width;
-    let max_y = start[1].max(end[1]) + stroke_width;
-    if max_x < clip.min_x as f32
-        || max_y < clip.min_y as f32
-        || min_x >= clip.max_x as f32
-        || min_y >= clip.max_y as f32
+    if !start[0].is_finite()
+        || !start[1].is_finite()
+        || !end[0].is_finite()
+        || !end[1].is_finite()
+        || !stroke_width.is_finite()
     {
         return;
     }
-    let dx = end[0] - start[0];
-    let dy = end[1] - start[1];
+    let full_dx = end[0] - start[0];
+    let full_dy = end[1] - start[1];
+    if !full_dx.is_finite() || !full_dy.is_finite() {
+        return;
+    }
+    let (origin_x, origin_y, dx, dy) = if full_dx.abs().max(full_dy.abs()) <= 65_536.0 {
+        let min_x = start[0].min(end[0]) - stroke_width;
+        let max_x = start[0].max(end[0]) + stroke_width;
+        let min_y = start[1].min(end[1]) - stroke_width;
+        let max_y = start[1].max(end[1]) + stroke_width;
+        if max_x < clip.min_x as f32
+            || max_y < clip.min_y as f32
+            || min_x >= clip.max_x as f32
+            || min_y >= clip.max_y as f32
+        {
+            return;
+        }
+        (start[0], start[1], full_dx, full_dy)
+    } else {
+        let pad = stroke_width.max(1.0).min(8.0) + 2.0;
+        let clip_min_x = clip.min_x as f32 - pad;
+        let clip_max_x = clip.max_x as f32 + pad;
+        let clip_min_y = clip.min_y as f32 - pad;
+        let clip_max_y = clip.max_y as f32 + pad;
+        let mut t0 = 0.0_f32;
+        let mut t1 = 1.0_f32;
+        let edges = [
+            (-full_dx, start[0] - clip_min_x),
+            (full_dx, clip_max_x - start[0]),
+            (-full_dy, start[1] - clip_min_y),
+            (full_dy, clip_max_y - start[1]),
+        ];
+        for (p, q) in edges {
+            if p == 0.0 {
+                if q < 0.0 {
+                    return;
+                }
+            } else {
+                let r = q / p;
+                if p < 0.0 {
+                    if r > t1 {
+                        return;
+                    }
+                    if r > t0 {
+                        t0 = r;
+                    }
+                } else {
+                    if r < t0 {
+                        return;
+                    }
+                    if r < t1 {
+                        t1 = r;
+                    }
+                }
+            }
+        }
+        (
+            start[0] + t0 * full_dx,
+            start[1] + t0 * full_dy,
+            t1 * full_dx - t0 * full_dx,
+            t1 * full_dy - t0 * full_dy,
+        )
+    };
     let steps = dx.abs().max(dy.abs()).ceil().max(1.0) as i32;
     let inv_steps = 1.0 / steps as f32;
     let step_x = dx * inv_steps;
     let step_y = dy * inv_steps;
     let thick = stroke_width > 1.6;
-    let mut x = start[0];
-    let mut y = start[1];
+    let mut x = origin_x;
+    let mut y = origin_y;
     for _ in 0..=steps {
         let ix = x.floor() as i32;
         let iy = y.floor() as i32;

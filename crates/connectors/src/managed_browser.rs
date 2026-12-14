@@ -329,16 +329,16 @@ fn is_public_ipv6(ip: Ipv6Addr) -> bool {
         return is_public_ipv4(compatible);
     }
     let segments = ip.segments();
+    if (segments[0] & 0xe000) != 0x2000 {
+        return false;
+    }
     !(ip.is_loopback()
         || ip.is_unspecified()
         || ip.is_multicast()
         || (segments[0] & 0xfe00) == 0xfc00
         || (segments[0] & 0xffc0) == 0xfe80
         || segments[0] == 0x2002
-        || (segments[0] == 0x2001 && segments[1] == 0)
-        || (segments[0] == 0x2001 && segments[1] == 0x0002)
-        || (segments[0] == 0x2001 && (segments[1] & 0xfff0) == 0x0010)
-        || (segments[0] == 0x2001 && (segments[1] & 0xfff0) == 0x0020)
+        || (segments[0] == 0x2001 && segments[1] <= 0x01ff)
         || (segments[0] == 0x2001 && segments[1] == 0x0db8)
         || (segments[0] == 0x3fff && (segments[1] & 0xf000) == 0)
         || (segments[0] == 0x0064 && segments[1] == 0xff9b))
@@ -963,10 +963,7 @@ async fn handle_proxy_connection(
 ) -> Result<(), ConnectorError> {
     let mut reader = BufReader::new((&mut client).take(PROXY_HEADER_LIMIT as u64));
     let mut request_line = String::new();
-    let read = reader
-        .read_line(&mut request_line)
-        .await
-        .map_err(|_| ConnectorError::new(ConnectorErrorCode::ProtocolError))?;
+    let read = read_proxy_line(&mut reader, &mut request_line, &shutdown).await?;
     if read == 0 || request_line.len() > PROXY_HEADER_LIMIT {
         return Err(ConnectorError::new(ConnectorErrorCode::ProtocolError));
     }
@@ -984,10 +981,7 @@ async fn handle_proxy_connection(
     let mut extra_headers = Vec::new();
     loop {
         let mut line = String::new();
-        let count = reader
-            .read_line(&mut line)
-            .await
-            .map_err(|_| ConnectorError::new(ConnectorErrorCode::ProtocolError))?;
+        let count = read_proxy_line(&mut reader, &mut line, &shutdown).await?;
         if count == 0 {
             return Err(ConnectorError::new(ConnectorErrorCode::ProtocolError));
         }
@@ -1076,6 +1070,23 @@ async fn handle_proxy_connection(
     Ok(())
 }
 
+async fn read_proxy_line<R: tokio::io::AsyncBufRead + Unpin>(
+    reader: &mut R,
+    buffer: &mut String,
+    shutdown: &CancellationToken,
+) -> Result<usize, ConnectorError> {
+    tokio::select! {
+        _ = shutdown.cancelled() => Err(ConnectorError::cancelled()),
+        result = tokio::time::timeout(PROXY_CONNECT_TIMEOUT, reader.read_line(buffer)) => {
+            match result {
+                Ok(Ok(count)) => Ok(count),
+                Ok(Err(_)) => Err(ConnectorError::new(ConnectorErrorCode::ProtocolError)),
+                Err(_) => Err(ConnectorError::timeout()),
+            }
+        }
+    }
+}
+
 async fn write_proxy_error(stream: &mut TcpStream, status: &str) {
     let response = format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
     if stream.write_all(response.as_bytes()).await.is_err() {
@@ -1092,7 +1103,12 @@ fn parse_authority(authority: &str, default_port: u16) -> Result<(String, u16), 
             Some(value) => value
                 .parse::<u16>()
                 .map_err(|_| ConnectorError::new(ConnectorErrorCode::ProtocolError))?,
-            None => default_port,
+            None => {
+                if !after.is_empty() {
+                    return Err(ConnectorError::new(ConnectorErrorCode::ProtocolError));
+                }
+                default_port
+            }
         };
         return Ok((format!("[{host}]"), port));
     }
@@ -1241,15 +1257,29 @@ impl ManagedBrowserSession {
             }
         };
 
-        let (browser, mut handler) =
-            match Browser::connect_with_config(&websocket, handler_config()).await {
-                Ok(pair) => pair,
-                Err(_) => {
-                    terminate_child(child).await;
-                    proxy.stop().await;
-                    return Err(ConnectorError::new(ConnectorErrorCode::BrowserLaunchFailed));
-                }
-            };
+        let remaining = context
+            .deadline()
+            .saturating_duration_since(Instant::now())
+            .min(LAUNCH_TIMEOUT);
+        let connect_result = tokio::select! {
+            _ = context.cancellation().cancelled() => Err(ConnectorError::cancelled()),
+            result = tokio::time::timeout(
+                remaining,
+                Browser::connect_with_config(&websocket, handler_config()),
+            ) => match result {
+                Ok(Ok(pair)) => Ok(pair),
+                Ok(Err(_)) => Err(ConnectorError::new(ConnectorErrorCode::BrowserLaunchFailed)),
+                Err(_) => Err(ConnectorError::timeout()),
+            },
+        };
+        let (browser, mut handler) = match connect_result {
+            Ok(pair) => pair,
+            Err(error) => {
+                terminate_child(child).await;
+                proxy.stop().await;
+                return Err(error);
+            }
+        };
 
         let (events_tx, _) = broadcast::channel(256);
         let closed = Arc::new(AtomicBool::new(false));
@@ -2010,9 +2040,7 @@ fn is_editable_dom_node(node: &chromiumoxide::cdp::browser_protocol::dom::Node) 
         return true;
     }
     if tag == "INPUT" {
-        let Some(attributes) = node.attributes.as_ref() else {
-            return false;
-        };
+        let attributes = node.attributes.as_deref().unwrap_or(&[]);
         let input_type = attributes
             .as_chunks::<2>()
             .0

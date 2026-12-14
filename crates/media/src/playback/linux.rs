@@ -2276,9 +2276,10 @@ fn extract_waveform(
     let bins = usize::from(bins).max(1);
     let session = DecodeSession::open(path, DecodeKind::Audio, audio_caps())?;
     session.play()?;
+    let deadline = Instant::now() + EXTRACTION_TIMEOUT;
     let mut state: Option<Waveform> = None;
     loop {
-        let Some(sample) = session.pull_sample(Instant::now() + EXTRACTION_TIMEOUT, cancel)? else {
+        let Some(sample) = session.pull_sample(deadline, cancel)? else {
             break;
         };
         let Some(caps) = sample.caps() else {
@@ -2389,11 +2390,12 @@ fn count_audio_frames(
 ) -> Result<(u32, u64, u32), PlaybackError> {
     let session = DecodeSession::open(path, DecodeKind::Audio, audio_caps())?;
     session.play()?;
+    let deadline = Instant::now() + EXTRACTION_TIMEOUT;
     let mut channels = 0u32;
     let mut rate = 0u32;
     let mut frames = 0u64;
     loop {
-        let Some(sample) = session.pull_sample(Instant::now() + EXTRACTION_TIMEOUT, cancel)? else {
+        let Some(sample) = session.pull_sample(deadline, cancel)? else {
             break;
         };
         let Some(caps) = sample.caps() else {
@@ -2493,8 +2495,9 @@ fn find_step_target(
     };
     session.seek(start, Instant::now() + SEEK_TIMEOUT, cancel)?;
     session.play()?;
+    let deadline = Instant::now() + EXTRACTION_TIMEOUT;
     let mut previous = None;
-    while let Some(frame) = session.sample(Instant::now() + EXTRACTION_TIMEOUT, cancel)? {
+    while let Some(frame) = session.sample(deadline, cancel)? {
         match step {
             FrameStep::Next => {
                 if frame.pts > anchor {

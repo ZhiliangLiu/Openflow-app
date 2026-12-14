@@ -170,7 +170,7 @@ pub(crate) fn plan(
                 }
                 (BlockContent::Paragraph(leaf), BlockType::Heading(level)) => {
                     BlockContent::Heading {
-                        level,
+                        level: level.clamp(1, 6),
                         text: leaf.clone(),
                     }
                 }
@@ -393,7 +393,8 @@ fn move_by(
     let Some(leaf) = document.leaf(position) else {
         return position;
     };
-    if let Some(offset) = step(&leaf.text, position.offset, direction) {
+    let clamped = clamp_char_boundary(&leaf.text, position.offset);
+    if let Some(offset) = step(&leaf.text, clamped, direction) {
         return Position { offset, ..position };
     }
     match direction {
@@ -403,7 +404,7 @@ fn move_by(
 }
 
 fn move_word(text: &str, offset: usize, direction: Direction) -> Option<usize> {
-    let offset = offset.min(text.len());
+    let offset = clamp_char_boundary(text, offset);
     match direction {
         Direction::Forward => {
             let mut position = offset;
@@ -891,32 +892,48 @@ fn lift_list_item(
     if caret.leaf != base || caret.offset != 0 || !first_child_starts_item {
         return Ok(None);
     }
-    let item = list.items.remove(item_index);
+    let suffix_items = list.items.split_off(item_index + 1);
+    let item = list.items.pop().ok_or(EditError::InvalidEdit)?;
     let lifted: Vec<BlockContent> = item.children;
-    let prefix_items = list.items.len();
-    let list_empty = prefix_items == 0;
-    let new_blocks: Vec<Block> = lifted
+    let has_prefix = !list.items.is_empty();
+    let suffix_block = if suffix_items.is_empty() {
+        None
+    } else {
+        let suffix_start = if list.ordered {
+            list.start.saturating_add(item_index as u32 + 1)
+        } else {
+            list.start
+        };
+        Some(Block::new(
+            BlockContent::List(List {
+                ordered: list.ordered,
+                start: suffix_start,
+                spread: list.spread,
+                marker: list.marker,
+                items: suffix_items,
+            }),
+            double.to_string(),
+        ))
+    };
+    let mut new_blocks: Vec<Block> = lifted
         .into_iter()
         .map(|content| Block::new(content, double.to_string()))
         .collect();
-    if list_empty {
+    let caret_block = new_blocks.first().map(|block| block.id);
+    if let Some(suffix_block) = suffix_block {
+        new_blocks.push(suffix_block);
+    }
+    if has_prefix {
+        blocks.splice(index + 1..index + 1, new_blocks);
+    } else {
         blocks.remove(index);
         blocks.splice(index..index, new_blocks);
-        let caret_block = blocks[index].id;
-        Ok(Some(Position {
-            block: caret_block,
-            leaf: 0,
-            offset: 0,
-        }))
-    } else {
-        let caret_block = new_blocks.first().map(|block| block.id);
-        blocks.splice(index + 1..index + 1, new_blocks);
-        Ok(caret_block.map(|block| Position {
-            block,
-            leaf: 0,
-            offset: 0,
-        }))
     }
+    Ok(caret_block.map(|block| Position {
+        block,
+        leaf: 0,
+        offset: 0,
+    }))
 }
 
 fn delete_forward_at_end(
@@ -1165,10 +1182,40 @@ fn lift_empty_item(
             offset: 0,
         }));
     }
-    list.items.remove(item_index);
+    let suffix_items = list.items.split_off(item_index + 1);
+    list.items.pop();
+    let has_prefix = !list.items.is_empty();
+    let suffix_block = if suffix_items.is_empty() {
+        None
+    } else {
+        let suffix_start = if list.ordered {
+            list.start.saturating_add(item_index as u32 + 1)
+        } else {
+            list.start
+        };
+        Some(Block::new(
+            BlockContent::List(List {
+                ordered: list.ordered,
+                start: suffix_start,
+                spread: list.spread,
+                marker: list.marker,
+                items: suffix_items,
+            }),
+            double.to_string(),
+        ))
+    };
     let block = Block::new(BlockContent::Paragraph(Leaf::default()), double.to_string());
     let id = block.id;
-    blocks.insert(index + 1, block);
+    let mut new_blocks = vec![block];
+    if let Some(suffix_block) = suffix_block {
+        new_blocks.push(suffix_block);
+    }
+    if has_prefix {
+        blocks.splice(index + 1..index + 1, new_blocks);
+    } else {
+        blocks.remove(index);
+        blocks.splice(index..index, new_blocks);
+    }
     Ok(Some(Position {
         block: id,
         leaf: 0,
@@ -1261,7 +1308,10 @@ fn split_content(
                 for cell in &mut row.cells {
                     for paragraph_index in 0..cell.paragraphs.len() {
                         if remaining == 0 {
-                            cell.paragraphs.insert(paragraph_index + 1, Leaf::default());
+                            let target = &mut cell.paragraphs[paragraph_index];
+                            let suffix = target.slice(offset..target.len())?;
+                            target.splice(offset..target.len(), Leaf::default())?;
+                            cell.paragraphs.insert(paragraph_index + 1, suffix);
                             return Ok((None, leaf + 1, 0));
                         }
                         remaining -= 1;
@@ -1576,7 +1626,7 @@ fn build_transaction(
     }
     let removed = old[prefix..old.len() - suffix].to_vec();
     let inserted = blocks[prefix..blocks.len() - suffix].to_vec();
-    let selection_after = clamp_selection(&inserted, selection_after)
+    let selection_after = clamp_selection(&blocks, selection_after)
         .or_else(|| {
             inserted.first().map(|block| {
                 Selection::caret(Position {
@@ -1604,17 +1654,33 @@ fn same_block(left: &Block, right: &Block) -> bool {
         && left.baseline.as_deref() == right.baseline.as_deref()
 }
 
-fn clamp_selection(blocks: &[Block], selection: Selection) -> Option<Selection> {
-    let block = blocks
-        .iter()
-        .find(|block| block.id == selection.head.block)?;
+fn clamp_char_boundary(text: &str, offset: usize) -> usize {
+    let mut clamped = offset.min(text.len());
+    while clamped > 0 && !text.is_char_boundary(clamped) {
+        clamped -= 1;
+    }
+    clamped
+}
+
+fn clamp_position(blocks: &[Block], position: Position) -> Option<Position> {
+    let block = blocks.iter().find(|block| block.id == position.block)?;
     let leaves = block.content.leaves();
-    let leaf = leaves.get(selection.head.leaf as usize)?;
-    Some(Selection::caret(Position {
+    let leaf = leaves.get(position.leaf as usize)?;
+    Some(Position {
         block: block.id,
-        leaf: selection.head.leaf,
-        offset: selection.head.offset.min(leaf.len()),
-    }))
+        leaf: position.leaf,
+        offset: clamp_char_boundary(&leaf.text, position.offset),
+    })
+}
+
+fn clamp_selection(blocks: &[Block], selection: Selection) -> Option<Selection> {
+    let head = clamp_position(blocks, selection.head)?;
+    let anchor = if selection.is_collapsed() {
+        head
+    } else {
+        clamp_position(blocks, selection.anchor).unwrap_or(head)
+    };
+    Some(Selection { anchor, head })
 }
 
 #[cfg(test)]

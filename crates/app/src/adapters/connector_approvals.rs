@@ -27,6 +27,38 @@ fn approvals() -> &'static Mutex<HashMap<ApprovalId, ApprovalEntry>> {
     APPROVALS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+struct ApprovalClaimGuard {
+    id: ApprovalId,
+    active: bool,
+}
+
+impl ApprovalClaimGuard {
+    fn new(id: ApprovalId) -> Self {
+        Self { id, active: true }
+    }
+
+    fn disarm(&mut self) {
+        self.active = false;
+    }
+}
+
+impl Drop for ApprovalClaimGuard {
+    fn drop(&mut self) {
+        if self.active {
+            release_approval_claim_by_id(&self.id);
+        }
+    }
+}
+
+fn release_approval_claim_by_id(id: &ApprovalId) {
+    let mut registry = approvals()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    if let Some(entry) = registry.get_mut(id) {
+        entry.in_progress = false;
+    }
+}
+
 fn conflict() -> AppError {
     app_error("app.conflict")
 }
@@ -194,30 +226,28 @@ impl AppHandle {
             return Err(app_error("app.invalid_approval_decision"));
         }
         let entry = self.claim_valid_approval_entry(id)?;
+        let mut claim_guard = ApprovalClaimGuard::new(id.clone());
         match decision {
             ApprovalDecision::Deny => {
                 self.remove_approval(id);
+                claim_guard.disarm();
                 logging::info!(approval = %id, decision = "deny", "app.connector_approval_resolved");
                 Ok(())
             }
-            ApprovalDecision::Abort => {
-                self.release_approval_claim(id);
-                Err(app_error("app.invalid_approval_decision"))
-            }
+            ApprovalDecision::Abort => Err(app_error("app.invalid_approval_decision")),
             ApprovalDecision::Approve => match self.persist_grant(&entry).await {
                 Ok(()) => {
                     self.remove_approval(id);
+                    claim_guard.disarm();
                     logging::info!(approval = %id, decision = "approve", "app.connector_approval_resolved");
                     Ok(())
                 }
                 Err(error) if error.code().as_str() == "app.conflict" => {
                     self.remove_approval(id);
+                    claim_guard.disarm();
                     Err(error)
                 }
-                Err(error) => {
-                    self.release_approval_claim(id);
-                    Err(error)
-                }
+                Err(error) => Err(error),
             },
         }
     }
@@ -308,15 +338,6 @@ impl AppHandle {
             self.remove_approval(id);
         }
         result
-    }
-
-    fn release_approval_claim(&self, id: &ApprovalId) {
-        let mut registry = approvals()
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        if let Some(entry) = registry.get_mut(id) {
-            entry.in_progress = false;
-        }
     }
 
     fn validate_grant(

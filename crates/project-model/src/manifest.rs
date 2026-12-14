@@ -1594,7 +1594,7 @@ fn trim_added_final_newline(merged: &mut String) {
 
 fn restore_line_endings(original: &str, serialized: &str) -> String {
     let mut restored = if source_terminator(original) == "\r\n" {
-        serialized.replace('\n', "\r\n")
+        serialized.replace("\r\n", "\n").replace('\n', "\r\n")
     } else {
         serialized.to_owned()
     };

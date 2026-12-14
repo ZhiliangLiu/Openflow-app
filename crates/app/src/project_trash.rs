@@ -690,11 +690,15 @@ impl AppHandle {
         let mut entries = Vec::new();
         let mut retained = Vec::new();
         let mut pending = Vec::new();
+        let mut seen_candidates = std::collections::BTreeSet::new();
         for candidate in request.candidates() {
             if cancel.is_cancelled() {
                 return Err(app_error("app.cancelled"));
             }
             let path = candidate.path();
+            if !seen_candidates.insert(path.as_str()) {
+                continue;
+            }
             if !path.as_str().starts_with("media/imports/")
                 && !path.as_str().starts_with("media/outputs/")
             {
@@ -758,6 +762,7 @@ impl AppHandle {
         let (references, active_inputs) = reference_guard(&workspace, &semantic, &cancel).await?;
         let active_inputs = active_input_strings(&request, active_inputs);
         let mut patches = Vec::new();
+        let mut created_dirs = Vec::new();
         for (entry, revision) in pending {
             if is_referenced(entry.original_path(), &references, &active_inputs) {
                 retained.push(entry.original_path().clone());
@@ -766,6 +771,7 @@ impl AppHandle {
             let file_path = trash_file_path(&entry)?;
             let entry_path = trash_entry_path(entry.id())?;
             create_trash_directories(&workspace, entry.id()).await?;
+            created_dirs.push(entry.id().clone());
             let record = serde_json::to_vec_pretty(&entry.to_record())
                 .map_err(|_| app_error("app.invalid_trash_entry"))?;
             patches.push(ProjectPatch::move_file(
@@ -784,7 +790,12 @@ impl AppHandle {
         if !request.records_history() {
             transaction = transaction.without_undo();
         }
-        self.commit_locked(transaction, cancel).await?;
+        if let Err(error) = self.commit_locked(transaction, cancel).await {
+            for id in &created_dirs {
+                remove_trash_entry_directory(&workspace, id).await;
+            }
+            return Err(error);
+        }
         logging::info!(
             count = entries.len() as u64,
             "app.media_moved_to_project_trash"
@@ -817,6 +828,7 @@ impl AppHandle {
         let (workspace, semantic) = self.semantic_workspace()?;
         let cancel = CancellationToken::new();
         let _lane = semantic.lane.lock().await;
+        self.validate_epoch(&semantic, None)?;
         if journal_pending(&workspace).await? {
             return Err(app_error("app.media_reference_pending"));
         }
@@ -838,6 +850,7 @@ impl AppHandle {
                 stored.entry_revision.clone(),
             ));
         let receipt = self.commit_locked(transaction, cancel).await?;
+        remove_trash_entry_directory(&workspace, &entry).await;
         self.emit_trash_changed(&semantic);
         Ok(receipt)
     }
@@ -855,6 +868,7 @@ impl AppHandle {
         let handle = self.clone();
         let future = async move {
             let _lane = semantic.lane.lock().await;
+            handle.validate_epoch(&semantic, None)?;
             let page = load_trash_page(&workspace, &task_cancel).await?;
             if page.digest() != approval.digest() {
                 return Err(app_error("project_model.stale_plan"));
@@ -881,8 +895,15 @@ impl AppHandle {
         let mut purged = Vec::new();
         let mut retained = Vec::new();
         let mut bytes = 0u64;
+        let mut seen = std::collections::BTreeSet::new();
         for id in selected {
+            if !seen.insert(id.as_str()) {
+                continue;
+            }
             if cancel.is_cancelled() {
+                if !purged.is_empty() {
+                    self.emit_trash_changed(semantic);
+                }
                 return Err(app_error("app.cancelled"));
             }
             let Some(stored) = stored.iter().find(|stored| stored.entry.id() == id) else {
@@ -892,8 +913,13 @@ impl AppHandle {
                 retained.push(id.clone());
                 continue;
             }
+            if let Err(error) = remove_trash_entry(workspace, stored, cancel).await {
+                if !purged.is_empty() {
+                    self.emit_trash_changed(semantic);
+                }
+                return Err(error);
+            }
             bytes = bytes.saturating_add(stored.entry.size());
-            remove_trash_entry(workspace, stored, cancel).await?;
             purged.push(id.clone());
         }
         if !purged.is_empty() {
@@ -943,6 +969,9 @@ impl AppHandle {
         let mut bytes = 0u64;
         for id in expired {
             if cancel.is_cancelled() {
+                if !purged.is_empty() {
+                    self.emit_trash_changed(semantic);
+                }
                 return Err(app_error("app.cancelled"));
             }
             let Some(stored) = stored.iter().find(|stored| stored.entry.id() == &id) else {
@@ -952,8 +981,13 @@ impl AppHandle {
                 retained.push(id);
                 continue;
             }
+            if let Err(error) = remove_trash_entry(workspace, stored, &cancel).await {
+                if !purged.is_empty() {
+                    self.emit_trash_changed(semantic);
+                }
+                return Err(error);
+            }
             bytes = bytes.saturating_add(stored.entry.size());
-            remove_trash_entry(workspace, stored, &cancel).await?;
             purged.push(id);
         }
         if !purged.is_empty() {
@@ -1020,5 +1054,18 @@ async fn remove_trash_entry(
         Err(WorkspaceError::NotFound) => {}
         Err(error) => return Err(error.into()),
     }
+    remove_trash_entry_directory(workspace, stored.entry.id()).await;
     Ok(())
+}
+
+async fn remove_trash_entry_directory(workspace: &Workspace, id: &TrashId) {
+    if let Ok(directory) = WorkspacePath::parse(&format!("{TRASH_FILES_DIRECTORY}/{}", id.as_str()))
+        && let Ok(target) = workspace.prepare_deletion(&directory, false).await
+        && let Err(error) = workspace.remove(target.confirmed_by_user()).await
+    {
+        logging::debug!(
+            error.code = %error.code(),
+            "app.project_trash_directory_cleanup_skipped"
+        );
+    }
 }

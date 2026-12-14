@@ -554,29 +554,51 @@ fn apply_accent_override(colors: &mut ColorTokens, color: Rgba, mode: ResolvedMo
     let color = color.alpha(1.);
     let accent: Hsla = color.into();
     colors.accent.default = accent;
-    colors.accent.hover = match mode {
-        ResolvedMode::Light => mix_srgb(
-            color,
-            Rgba {
-                r: 0.,
-                g: 0.,
-                b: 0.,
-                a: 1.,
-            },
-            0.8,
-        ),
-        ResolvedMode::Dark => mix_srgb(
-            color,
-            Rgba {
-                r: 1.,
-                g: 1.,
-                b: 1.,
-                a: 1.,
-            },
-            0.8,
-        ),
-    }
+    let darkened: Hsla = mix_srgb(
+        color,
+        Rgba {
+            r: 0.,
+            g: 0.,
+            b: 0.,
+            a: 1.,
+        },
+        0.8,
+    )
     .into();
+    let lightened: Hsla = mix_srgb(
+        color,
+        Rgba {
+            r: 1.,
+            g: 1.,
+            b: 1.,
+            a: 1.,
+        },
+        0.8,
+    )
+    .into();
+    let (preferred_hover, fallback_hover) = match mode {
+        ResolvedMode::Light => (darkened, lightened),
+        ResolvedMode::Dark => (lightened, darkened),
+    };
+    let (hover, on_accent_color) = {
+        let candidate = on_accent(accent, preferred_hover, &colors.surface);
+        let preferred_score = crate::color::contrast_ratio(candidate, accent)
+            .min(crate::color::contrast_ratio(candidate, preferred_hover));
+        if preferred_score >= 4.5 {
+            (preferred_hover, candidate)
+        } else {
+            let fallback_candidate = on_accent(accent, fallback_hover, &colors.surface);
+            let fallback_score = crate::color::contrast_ratio(fallback_candidate, accent).min(
+                crate::color::contrast_ratio(fallback_candidate, fallback_hover),
+            );
+            if fallback_score > preferred_score {
+                (fallback_hover, fallback_candidate)
+            } else {
+                (preferred_hover, candidate)
+            }
+        }
+    };
+    colors.accent.hover = hover;
     colors.accent.subtle = accent.alpha(match mode {
         ResolvedMode::Light => 0.10,
         ResolvedMode::Dark => 0.16,
@@ -597,7 +619,7 @@ fn apply_accent_override(colors: &mut ColorTokens, color: Rgba, mode: ResolvedMo
         mode,
     );
     colors.canvas.edge_active = raise_contrast(accent, &[colors.surface.canvas], 3., mode);
-    colors.text.on_accent = on_accent(accent, colors.accent.hover, &colors.surface);
+    colors.text.on_accent = on_accent_color;
 }
 
 fn on_accent(default: Hsla, hover: Hsla, surfaces: &crate::SurfaceColors) -> Hsla {

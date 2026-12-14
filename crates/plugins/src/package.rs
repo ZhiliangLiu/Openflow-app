@@ -345,23 +345,19 @@ fn validate_path_collisions(entries: &[ParsedEntry]) -> Result<(), PluginError> 
             return Err(invalid_package());
         }
     }
-    for (path, kind) in &raw_paths {
-        check_prefix_conflicts(path, *kind, &raw_paths)?;
+    for path in raw_paths.keys() {
+        check_prefix_conflicts(path, &raw_paths)?;
     }
-    for (path, kind) in &folded_paths {
-        check_prefix_conflicts(path, *kind, &folded_paths)?;
+    for path in folded_paths.keys() {
+        check_prefix_conflicts(path, &folded_paths)?;
     }
     Ok(())
 }
 
 fn check_prefix_conflicts(
     path: &str,
-    kind: EntryKind,
     paths: &BTreeMap<String, EntryKind>,
 ) -> Result<(), PluginError> {
-    if kind != EntryKind::File {
-        return Ok(());
-    }
     let segments: Vec<&str> = path.split('/').collect();
     for end in 1..segments.len() {
         let prefix = segments[..end].join("/");

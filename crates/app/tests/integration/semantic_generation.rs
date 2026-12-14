@@ -724,12 +724,21 @@ async fn automatic_cascade_adopts_each_layer_before_compiling_next() {
         .await
         .expect("plan cascade");
     assert_eq!(quote.layers().len(), 3);
-    let summary = handle
+    let (_snapshot, mut events) = handle.subscribe();
+    let run = handle
         .run_semantic_plan(quote, CascadeMode::Automatic)
-        .expect("run handle")
-        .result()
-        .await
-        .expect("run summary");
+        .expect("run handle");
+    for _ in 0..2 {
+        let (requote_id, requote) = wait_for_approval(&handle, &mut events, is_requote).await;
+        assert!(matches!(
+            requote,
+            app::ApprovalRequest::SemanticGenerationRequote { .. }
+        ));
+        handle
+            .answer_approval(requote_id, app::ApprovalDecision::Approve)
+            .expect("approve requote");
+    }
+    let summary = run.result().await.expect("run summary");
     for node in ["a", "b", "c"] {
         let outcome = summary
             .outcomes()

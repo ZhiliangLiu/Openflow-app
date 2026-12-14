@@ -195,14 +195,33 @@ pub(crate) fn generate(
                         });
                         return;
                     }
-                    if stage.expired() {
+                    let Some(remaining) = stage.remaining() else {
                         yield result_unknown(&task_id, started, ProviderError::ResultUnknown {
                             remote_id: remote.clone(),
                         });
                         return;
-                    }
+                    };
                     let context = PluginContext::new(Some(task_id.clone()), cancel.clone());
-                    match adapter.resume(data.clone(), context).await {
+                    let poll_result = tokio::select! {
+                        _ = cancel.cancelled() => {
+                            yield result_unknown(&task_id, started, ProviderError::ResultUnknown {
+                                remote_id: remote.clone(),
+                            });
+                            return;
+                        }
+                        result = tokio::time::timeout(remaining, adapter.resume(data.clone(), context)) => {
+                            match result {
+                                Ok(result) => result,
+                                Err(_) => {
+                                    yield result_unknown(&task_id, started, ProviderError::ResultUnknown {
+                                        remote_id: remote.clone(),
+                                    });
+                                    return;
+                                }
+                            }
+                        }
+                    };
+                    match poll_result {
                         Ok(MediaPoll::Pending(fraction)) => {
                             yield polling_progress(&task_id, fraction);
                             if stage.sleep_next().await == PollWait::Cancelled {
@@ -411,14 +430,33 @@ pub(crate) fn resume(
                 });
                 return;
             }
-            if stage.expired() {
+            let Some(remaining) = stage.remaining() else {
                 yield result_unknown(&task_id, started, ProviderError::ResultUnknown {
                     remote_id: remote.clone(),
                 });
                 return;
-            }
+            };
             let context = PluginContext::new(Some(task_id.clone()), cancel.clone());
-            match adapter.resume(data.clone(), context).await {
+            let poll_result = tokio::select! {
+                _ = cancel.cancelled() => {
+                    yield result_unknown(&task_id, started, ProviderError::ResultUnknown {
+                        remote_id: remote.clone(),
+                    });
+                    return;
+                }
+                result = tokio::time::timeout(remaining, adapter.resume(data.clone(), context)) => {
+                    match result {
+                        Ok(result) => result,
+                        Err(_) => {
+                            yield result_unknown(&task_id, started, ProviderError::ResultUnknown {
+                                remote_id: remote.clone(),
+                            });
+                            return;
+                        }
+                    }
+                }
+            };
+            match poll_result {
                 Ok(MediaPoll::Pending(fraction)) => {
                     yield polling_progress(&task_id, fraction);
                     if stage.sleep_next().await == PollWait::Cancelled {
@@ -1408,7 +1446,7 @@ fn validate_download_url(url: &Url, allow_loopback: bool) -> Result<(), Provider
     Ok(())
 }
 
-fn is_localhost_domain(domain: &str) -> bool {
+pub(crate) fn is_localhost_domain(domain: &str) -> bool {
     let trimmed = domain.trim_end_matches('.');
     trimmed.eq_ignore_ascii_case("localhost")
         || trimmed
@@ -1926,16 +1964,21 @@ impl PollStage {
         }
     }
 
-    fn expired(&self) -> bool {
-        Instant::now() >= self.deadline
+    fn remaining(&self) -> Option<Duration> {
+        let remaining = self.deadline.saturating_duration_since(Instant::now());
+        (!remaining.is_zero()).then_some(remaining)
     }
 
     async fn sleep_next(&mut self) -> PollWait {
-        let delay = self.delay.min(Duration::from_secs(30));
+        let Some(remaining) = self.remaining() else {
+            return PollWait::Ready;
+        };
+        let base_delay = self.delay.min(Duration::from_secs(30));
+        let delay = base_delay.min(remaining);
         tokio::select! {
             _ = self.cancel.cancelled() => PollWait::Cancelled,
             _ = sleep(delay) => {
-                self.delay = (delay * 2).min(Duration::from_secs(30));
+                self.delay = (base_delay * 2).min(Duration::from_secs(30));
                 PollWait::Ready
             }
         }

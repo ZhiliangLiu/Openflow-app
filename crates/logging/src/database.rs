@@ -477,10 +477,13 @@ fn extract_duration_ms(fields: &[(String, String)]) -> Option<u64> {
         ) {
             continue;
         }
-        let parsed = value
-            .parse::<u64>()
-            .ok()
-            .or_else(|| value.parse::<f64>().ok().filter(|v| v.is_finite() && *v >= 0.0).map(|v| v.round() as u64));
+        let parsed = value.parse::<u64>().ok().or_else(|| {
+            value
+                .parse::<f64>()
+                .ok()
+                .filter(|v| v.is_finite() && *v >= 0.0)
+                .map(|v| v.round() as u64)
+        });
         if let Some(ms) = parsed {
             best = Some(best.map_or(ms, |current| current.max(ms)));
         }
@@ -677,10 +680,12 @@ impl Database {
         unpaged.cursor = None;
         let (conditions, mut values) = query_conditions(&unpaged);
         let where_clause = conditions.join(" AND ");
-        let counts_sql = format!(
-            "SELECT level, COUNT(*) FROM logs WHERE {where_clause} GROUP BY level"
-        );
-        let mut counts_stmt = self.connection.prepare(&counts_sql).map_err(sqlite_failure)?;
+        let counts_sql =
+            format!("SELECT level, COUNT(*) FROM logs WHERE {where_clause} GROUP BY level");
+        let mut counts_stmt = self
+            .connection
+            .prepare(&counts_sql)
+            .map_err(sqlite_failure)?;
         let count_rows = counts_stmt
             .query_map(params_from_iter(&values), |row| {
                 Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?))
@@ -759,12 +764,14 @@ impl Database {
 
         let mut top_slow = slow_ops
             .into_iter()
-            .map(|((target, message), (count, max_duration_ms))| SlowOperationSummary {
-                target,
-                message,
-                count,
-                max_duration_ms,
-            })
+            .map(
+                |((target, message), (count, max_duration_ms))| SlowOperationSummary {
+                    target,
+                    message,
+                    count,
+                    max_duration_ms,
+                },
+            )
             .collect::<Vec<_>>();
         top_slow.sort_by(|left, right| {
             right
@@ -897,6 +904,7 @@ impl Database {
         retention_days: u32,
         max_bytes: u64,
         trigger: MaintenanceTrigger,
+        active_run_id: &str,
     ) -> MaintenanceReport {
         let started = Instant::now();
         let mut report = MaintenanceReport {
@@ -911,8 +919,14 @@ impl Database {
             checkpoint_blocked: None,
             reclaimed_pages: 0,
         };
-        let result =
-            self.maintain_with_report(now, retention_days, max_bytes, started, &mut report);
+        let result = self.maintain_with_report(
+            now,
+            retention_days,
+            max_bytes,
+            active_run_id,
+            started,
+            &mut report,
+        );
         let final_sizes = file_sizes(&self.path);
         if let Ok(sizes) = &final_sizes {
             report.still_over_threshold = Some(sizes.total() > max_bytes);
@@ -950,12 +964,20 @@ impl Database {
         now: i64,
         retention_days: u32,
         max_bytes: u64,
+        active_run_id: &str,
         started: Instant,
         report: &mut MaintenanceReport,
     ) -> Result<bool, StorageFailure> {
         let lock = lock_file(&self.path.with_file_name(MAINTENANCE_FILE))?;
         lock.try_lock().map_err(lock_failure)?;
-        let result = self.maintain_locked(now, retention_days, max_bytes, started, report);
+        let result = self.maintain_locked(
+            now,
+            retention_days,
+            max_bytes,
+            active_run_id,
+            started,
+            report,
+        );
         lock.unlock().map_err(io_failure)?;
         result
     }
@@ -965,6 +987,7 @@ impl Database {
         now: i64,
         retention_days: u32,
         max_bytes: u64,
+        active_run_id: &str,
         started: Instant,
         report: &mut MaintenanceReport,
     ) -> Result<bool, StorageFailure> {
@@ -996,12 +1019,14 @@ impl Database {
                 .execute(
                     "DELETE FROM runs WHERE run_id IN (
                     SELECT run_id FROM runs
-                    WHERE ended_at < ?1 AND NOT EXISTS (
-                        SELECT 1 FROM logs WHERE logs.run_id = runs.run_id
-                    )
-                    ORDER BY ended_at, run_id LIMIT ?2
+                    WHERE COALESCE(ended_at, heartbeat, started_at) < ?1
+                        AND run_id != ?3
+                        AND NOT EXISTS (
+                            SELECT 1 FROM logs WHERE logs.run_id = runs.run_id
+                        )
+                    ORDER BY COALESCE(ended_at, heartbeat, started_at), run_id LIMIT ?2
                 )",
-                    params![cutoff, EXPIRATION_BATCH as i64],
+                    params![cutoff, EXPIRATION_BATCH as i64, active_run_id],
                 )
                 .map_err(sqlite_failure)?;
             expired_complete &= removed < EXPIRATION_BATCH;
@@ -1373,7 +1398,7 @@ mod tests {
             .write_batch(&[record("ended", 1, "old"), record("active", 2, "at cutoff")])
             .expect("records");
         let now = 2 + 7 * 86_400_000_000;
-        let report = writer.maintain(now, 7, u64::MAX, MaintenanceTrigger::Manual);
+        let report = writer.maintain(now, 7, u64::MAX, MaintenanceTrigger::Manual, "active");
         assert_eq!(report.expired_rows(), 1);
         assert_eq!(report.capacity_rows(), 0);
         assert_eq!(report.outcome(), MaintenanceOutcome::Complete);
@@ -1419,7 +1444,7 @@ mod tests {
         let sizes = file_sizes(&path).expect("physical DB and WAL lengths");
         assert!(sizes.wal() > 1);
         let threshold = sizes.database() + sizes.wal() / 2;
-        let blocked = writer.maintain(100, 7, threshold, MaintenanceTrigger::Capacity);
+        let blocked = writer.maintain(100, 7, threshold, MaintenanceTrigger::Capacity, "run");
         assert_eq!(blocked.checkpoint_blocked(), Some(true));
         assert_eq!(blocked.capacity_rows(), 0);
         assert_eq!(blocked.still_over_threshold(), Some(true));
@@ -1427,7 +1452,7 @@ mod tests {
             .connection
             .execute_batch("COMMIT")
             .expect("release read snapshot");
-        let retried = writer.maintain(100, 7, threshold, MaintenanceTrigger::Capacity);
+        let retried = writer.maintain(100, 7, threshold, MaintenanceTrigger::Capacity, "run");
         assert_eq!(retried.checkpoint_blocked(), Some(false));
         assert!(
             retried
@@ -1780,7 +1805,10 @@ mod tests {
         assert_eq!(summary.top_errors()[0].key(), "app.lock_unavailable");
         assert_eq!(summary.top_errors()[0].count(), 2);
         assert_eq!(summary.top_slow().len(), 2);
-        assert_eq!(summary.top_slow()[0].message(), "providers.text_stream_finished");
+        assert_eq!(
+            summary.top_slow()[0].message(),
+            "providers.text_stream_finished"
+        );
         assert_eq!(summary.top_slow()[0].max_duration_ms(), 3400);
         assert_eq!(summary.top_slow()[1].message(), "plugins.call_slow");
         assert_eq!(summary.top_slow()[1].max_duration_ms(), 1850);

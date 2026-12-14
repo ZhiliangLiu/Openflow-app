@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -466,8 +466,10 @@ pub fn permission_element_id(token: &str) -> ElementId {
 pub fn permission_rows(permissions: &[String], cx: &App) -> Vec<AnyElement> {
     let theme = cx.global::<AppTheme>();
     let size = theme.style.default_size;
+    let mut seen = HashSet::new();
     permissions
         .iter()
+        .filter(|permission| seen.insert(permission.as_str()))
         .map(|permission| {
             let label = permission_text(permission);
             let check = Icon::new(concept(Concept::Copied))
@@ -635,7 +637,9 @@ pub(crate) fn show_install_confirmation(
         return;
     }
     let state = Rc::new(RefCell::new(PluginDialogState::default()));
+    let closed = Rc::new(Cell::new(false));
     let dialog_state = state.clone();
+    let dialog_closed = closed.clone();
     let dialog_pending = pending.clone();
     let dialog_source = source_name.clone();
     let dialog_app_state = app_state.clone();
@@ -643,6 +647,8 @@ pub(crate) fn show_install_confirmation(
     let dialog_restore = restore.clone();
     restore.focus(window, cx);
     window.open_app_dialog(cx, move |_, cx| {
+        let confirm_closed = dialog_closed.clone();
+        let cancel_closed = dialog_closed.clone();
         let pending = &dialog_pending;
         let state = dialog_state.borrow();
         let actions = DialogActions::new()
@@ -788,9 +794,11 @@ pub(crate) fn show_install_confirmation(
                 state.borrow_mut().submitting = true;
                 state.borrow_mut().error = None;
                 window.refresh();
+                let window_handle = window.window_handle();
                 let request = app::PluginInstallRequest::new(ticket.clone()).approve_permissions();
                 let handle = handle.clone();
                 let state = state.clone();
+                let closed = confirm_closed.clone();
                 let plugin_name = plugin_name.clone();
                 let confirm_restore = confirm_restore.clone();
                 let confirm_fallback = confirm_fallback.clone();
@@ -799,18 +807,17 @@ pub(crate) fn show_install_confirmation(
                         .confirm_plugin_install(request, app::CancellationToken::new())
                         .await;
                     cx.update(|cx| {
-                        let Some(window) = cx.active_window() else {
-                            return;
-                        };
-                        if let Err(error) = window.update(cx, |_, window, cx| match result {
+                        if let Err(error) = window_handle.update(cx, |_, window, cx| match result {
                             Ok(_) => {
-                                window.close_dialog(cx);
-                                defer_focus_restore(
-                                    confirm_restore.clone(),
-                                    confirm_fallback.clone(),
-                                    window,
-                                    cx,
-                                );
+                                if !closed.get() {
+                                    window.close_dialog(cx);
+                                    defer_focus_restore(
+                                        confirm_restore.clone(),
+                                        confirm_fallback.clone(),
+                                        window,
+                                        cx,
+                                    );
+                                }
                                 Toast::success(t!(
                                     "plugins.notice.installed",
                                     name = plugin_name.clone()
@@ -831,6 +838,7 @@ pub(crate) fn show_install_confirmation(
                 false
             })
             .on_cancel(move |_, window, cx| {
+                cancel_closed.set(true);
                 defer_focus_restore(cancel_restore.clone(), cancel_fallback.clone(), window, cx);
             })
     });
@@ -883,16 +891,20 @@ pub(crate) fn show_uninstall_confirmation(
         return;
     }
     let state = Rc::new(RefCell::new(PluginDialogState::default()));
+    let closed = Rc::new(Cell::new(false));
     let dialog_state = state.clone();
+    let dialog_closed = closed.clone();
     let dialog_plugin = plugin.clone();
     let dialog_app_state = app_state.clone();
     let dialog_fallback = fallback;
     let dialog_restore = restore.clone();
     restore.focus(window, cx);
     window.open_app_dialog(cx, move |_, cx| {
+        let confirm_closed = dialog_closed.clone();
+        let cancel_closed = dialog_closed.clone();
         let plugin = &dialog_plugin;
         let state = dialog_state.borrow();
-        let delete = action_button("plugin-uninstall-delete-data", true, cx)
+        let delete = action_button("plugin-uninstall-delete-data", !state.submitting, cx)
             .outline()
             .danger()
             .label(t!("plugins.uninstall.delete_data"))
@@ -901,11 +913,13 @@ pub(crate) fn show_uninstall_confirmation(
                 let app_state = dialog_app_state.clone();
                 let restore = dialog_restore.clone();
                 let fallback = dialog_fallback.clone();
+                let closed = dialog_closed.clone();
                 move |_, window, cx| {
                     let plugin = plugin.clone();
                     let app_state = app_state.clone();
                     let restore = restore.clone();
                     let fallback = fallback.clone();
+                    closed.set(true);
                     window.close_dialog(cx);
                     window.defer(cx, move |window, cx| {
                         show_delete_data_confirmation(
@@ -951,27 +965,28 @@ pub(crate) fn show_uninstall_confirmation(
                 state.borrow_mut().submitting = true;
                 state.borrow_mut().error = None;
                 window.refresh();
+                let window_handle = window.window_handle();
                 let request = app::PluginUninstallRequest::new(plugin_id.clone(), generation);
                 let handle = handle.clone();
                 let state = state.clone();
+                let closed = confirm_closed.clone();
                 let name = name.clone();
                 let confirm_restore = confirm_restore.clone();
                 let confirm_fallback = confirm_fallback.clone();
                 cx.spawn(async move |cx| {
                     let result = handle.uninstall_plugin(request).await;
                     cx.update(|cx| {
-                        let Some(window) = cx.active_window() else {
-                            return;
-                        };
-                        if let Err(error) = window.update(cx, |_, window, cx| match result {
+                        if let Err(error) = window_handle.update(cx, |_, window, cx| match result {
                             Ok(_) => {
-                                window.close_dialog(cx);
-                                defer_focus_restore(
-                                    confirm_restore.clone(),
-                                    confirm_fallback.clone(),
-                                    window,
-                                    cx,
-                                );
+                                if !closed.get() {
+                                    window.close_dialog(cx);
+                                    defer_focus_restore(
+                                        confirm_restore.clone(),
+                                        confirm_fallback.clone(),
+                                        window,
+                                        cx,
+                                    );
+                                }
                                 Toast::success(t!(
                                     "plugins.notice.uninstalled",
                                     name = name.clone()
@@ -992,6 +1007,7 @@ pub(crate) fn show_uninstall_confirmation(
                 false
             })
             .on_cancel(move |_, window, cx| {
+                cancel_closed.set(true);
                 defer_focus_restore(cancel_restore.clone(), cancel_fallback.clone(), window, cx);
             })
     });
@@ -1009,12 +1025,19 @@ pub(crate) fn show_delete_data_confirmation(
         return;
     }
     let state = Rc::new(RefCell::new(PluginDialogState::default()));
+    let closed = Rc::new(Cell::new(false));
+    let uninstalled = Rc::new(Cell::new(false));
     let dialog_state = state.clone();
+    let dialog_closed = closed.clone();
+    let dialog_uninstalled = uninstalled.clone();
     let dialog_app_state = app_state.clone();
     let dialog_fallback = fallback;
     let dialog_restore = restore.clone();
     restore.focus(window, cx);
     window.open_app_dialog(cx, move |_, cx| {
+        let confirm_closed = dialog_closed.clone();
+        let cancel_closed = dialog_closed.clone();
+        let confirm_uninstalled = dialog_uninstalled.clone();
         let state = dialog_state.borrow();
         let error_banner = state
             .error
@@ -1052,38 +1075,43 @@ pub(crate) fn show_delete_data_confirmation(
                 state.borrow_mut().submitting = true;
                 state.borrow_mut().error = None;
                 window.refresh();
+                let window_handle = window.window_handle();
                 let handle = handle.clone();
                 let state = state.clone();
+                let closed = confirm_closed.clone();
+                let uninstalled = confirm_uninstalled.clone();
                 let plugin_id = plugin_id.clone();
                 let name = name.clone();
                 let confirm_restore = confirm_restore.clone();
                 let confirm_fallback = confirm_fallback.clone();
                 cx.spawn(async move |cx| {
                     let result = async {
-                        handle
-                            .uninstall_plugin(app::PluginUninstallRequest::new(
-                                plugin_id.clone(),
-                                generation,
-                            ))
-                            .await?;
+                        if !uninstalled.get() {
+                            handle
+                                .uninstall_plugin(app::PluginUninstallRequest::new(
+                                    plugin_id.clone(),
+                                    generation,
+                                ))
+                                .await?;
+                            uninstalled.set(true);
+                        }
                         let target = handle.plugin_deletion_target(&plugin_id).await?;
                         let approval = target.confirmed_by_user();
                         handle.delete_plugin_data(approval).await
                     }
                     .await;
                     cx.update(|cx| {
-                        let Some(window) = cx.active_window() else {
-                            return;
-                        };
-                        if let Err(error) = window.update(cx, |_, window, cx| match result {
+                        if let Err(error) = window_handle.update(cx, |_, window, cx| match result {
                             Ok(()) => {
-                                window.close_dialog(cx);
-                                defer_focus_restore(
-                                    confirm_restore.clone(),
-                                    confirm_fallback.clone(),
-                                    window,
-                                    cx,
-                                );
+                                if !closed.get() {
+                                    window.close_dialog(cx);
+                                    defer_focus_restore(
+                                        confirm_restore.clone(),
+                                        confirm_fallback.clone(),
+                                        window,
+                                        cx,
+                                    );
+                                }
                                 Toast::success(t!(
                                     "plugins.notice.data_deleted",
                                     name = name.clone()
@@ -1104,6 +1132,7 @@ pub(crate) fn show_delete_data_confirmation(
                 false
             })
             .on_cancel(move |_, window, cx| {
+                cancel_closed.set(true);
                 defer_focus_restore(cancel_restore.clone(), cancel_fallback.clone(), window, cx);
             })
     });

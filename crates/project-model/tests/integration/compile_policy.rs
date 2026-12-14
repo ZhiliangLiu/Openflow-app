@@ -1109,7 +1109,7 @@ fn preview_binds_pending_upstream_slots_while_execution_reports_them() {
         other => panic!("video preview should be ready: {}", plan_text(&other)),
     };
     assert_eq!(video.slots().len(), 1);
-    assert_eq!(video.slots()[0].role(), InputRole::ReferenceVideo);
+    assert_eq!(video.slots()[0].role(), InputRole::ReferenceImage);
     assert!(matches!(
         video.slots()[0].source(),
         SlotSource::PendingUpstream { node, .. } if node.as_str() == "su-bai-village"

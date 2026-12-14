@@ -38,8 +38,8 @@ use crate::design::media::viewer::ViewerOpenResult;
 use crate::design::toast::Toast;
 use crate::design::{
     AppMenu, AppMenuItem, AppSplit, ArtTone, EmptyState, EmptyStateVariant, GenerativeArt,
-    IconButton, OverlayHeader, OverlayPanel, SegmentedControl, SegmentedItem, SplitPanel, StatusDot,
-    StatusTone, TaskCenterPopover, TextStateSwap, action_button, icon_button, tab_style,
+    IconButton, OverlayHeader, OverlayPanel, SegmentedControl, SegmentedItem, SplitPanel,
+    StatusDot, StatusTone, TaskCenterPopover, TextStateSwap, action_button, icon_button, tab_style,
     typography,
 };
 use crate::document::panel::{
@@ -441,13 +441,15 @@ impl WorkspaceShell {
         });
         shell._subscriptions.push(state_subscription);
         let mut pending = shell.agent.read(cx).has_pending_approval();
-        shell._subscriptions.push(cx.observe(&shell.agent, move |_, agent, cx| {
-            let next = agent.read(cx).has_pending_approval();
-            if pending != next {
-                pending = next;
-                cx.notify();
-            }
-        }));
+        shell
+            ._subscriptions
+            .push(cx.observe(&shell.agent, move |_, agent, cx| {
+                let next = agent.read(cx).has_pending_approval();
+                if pending != next {
+                    pending = next;
+                    cx.notify();
+                }
+            }));
         let tree_subscription = cx.subscribe_in(
             &shell.left,
             window,
@@ -2385,7 +2387,8 @@ Cut closer on @{linxiao} pushing the wooden door, continuing @{shot}.
                 let handle = self.app_state.read(cx).handle().clone();
                 let result = open_image_viewer(handle, vec![item], 0, None, window, cx);
                 if result != ViewerOpenResult::Opened {
-                    Toast::error(t!("tasks.error.viewer_unavailable").into_owned()).push(window, cx);
+                    Toast::error(t!("tasks.error.viewer_unavailable").into_owned())
+                        .push(window, cx);
                 }
             }
             _ if app::is_binary_extension(&path) => self.left.update(cx, |sidebar, cx| {
@@ -3039,10 +3042,12 @@ Cut closer on @{linxiao} pushing the wooden door, continuing @{shot}.
                     return;
                 }
             };
-            if let Ok(task) = handle.export_project(target)
-                && let Err(error) = task.result().await
-            {
-                logging::warn!(reason = ?error, "project export failed");
+            let export_result = match handle.export_project(target) {
+                Ok(task) => task.result().await,
+                Err(error) => Err(error),
+            };
+            if let Err(error) = export_result {
+                cx.update(|cx| ErrorCenter::report("workspace.export", error, cx));
             }
         })
         .detach();
@@ -3197,13 +3202,11 @@ Cut closer on @{linxiao} pushing the wooden door, continuing @{shot}.
                 let close_all = context_workspace.clone();
                 let reopen = context_workspace.clone();
                 AppMenu::new()
-                    .item(
-                        close_item.on_select(move |_, _, cx| {
-                            run_workspace_action(&close, cx, |this, window, cx| {
-                                this.close_tab(close_target.clone(), window, cx)
-                            });
-                        }),
-                    )
+                    .item(close_item.on_select(move |_, _, cx| {
+                        run_workspace_action(&close, cx, |this, window, cx| {
+                            this.close_tab(close_target.clone(), window, cx)
+                        });
+                    }))
                     .item(
                         AppMenuItem::new(t!("workspace.tab.close_others"))
                             .disabled(context_targets.len() <= 1)
@@ -4350,9 +4353,9 @@ Cut closer on @{linxiao} pushing the wooden door, continuing @{shot}.
                 let mut remaining = symbols;
                 while !remaining.is_empty() {
                     let next = remaining.iter().enumerate().find_map(|(index, symbol)| {
-                        let blocked = sequence_edges.iter().any(|(source, target)| {
-                            target == symbol && remaining.contains(source)
-                        });
+                        let blocked = sequence_edges
+                            .iter()
+                            .any(|(source, target)| target == symbol && remaining.contains(source));
                         (!blocked).then_some(index)
                     });
                     let Some(index) = next else {
@@ -5087,7 +5090,9 @@ fn subscribe_canvas_events(
     cx.subscribe(panel, |_this, _, event: &SemanticCanvasEvent, cx| {
         let (target, focus_prompt, focus_inputs) = match event {
             SemanticCanvasEvent::OpenInspector(target) => (target.clone(), false, false),
-            SemanticCanvasEvent::OpenInspectorAndFocusPrompt(target) => (target.clone(), true, false),
+            SemanticCanvasEvent::OpenInspectorAndFocusPrompt(target) => {
+                (target.clone(), true, false)
+            }
             SemanticCanvasEvent::OpenInspectorAndFocusInputs(target) => {
                 (target.clone(), false, true)
             }
@@ -5103,16 +5108,12 @@ fn subscribe_canvas_events(
             if let Err(error) = window.update(cx, |_, window, cx| {
                 workspace.update(cx, |workspace, cx| {
                     workspace.open_inspector_target(target.clone(), window, cx);
-                    if focus_prompt
-                        && let SemanticInspectorTarget::Address(address) = &target
-                    {
+                    if focus_prompt && let SemanticInspectorTarget::Address(address) = &target {
                         workspace.inspector.update(cx, |inspector, cx| {
                             inspector.request_prompt_focus(address.clone(), window, cx);
                         });
                     }
-                    if focus_inputs
-                        && let SemanticInspectorTarget::Address(address) = &target
-                    {
+                    if focus_inputs && let SemanticInspectorTarget::Address(address) = &target {
                         workspace.inspector.update(cx, |inspector, cx| {
                             inspector.request_inputs_focus(address.clone(), window, cx);
                         });
@@ -5494,8 +5495,7 @@ impl Render for WorkspaceShell {
         };
         let right_open = if self.is_compact() {
             self.compact_right_open
-                || (self.right_tab == WorkspaceRightTab::Inspector
-                    && !self.layout.right_collapsed)
+                || (self.right_tab == WorkspaceRightTab::Inspector && !self.layout.right_collapsed)
         } else {
             !self.layout.right_collapsed
         };
@@ -6278,7 +6278,10 @@ mod tests {
             split.update(cx, |state, cx| state.resize_panel(0, px(300.), window, cx));
             window.draw(cx).clear(cx);
             assert_eq!(split.read(cx).sizes().as_slice(), &[px(300.), px(240.)]);
-            assert_eq!(window.find("workspace-center").bounds().size.width, px(540.));
+            assert_eq!(
+                window.find("workspace-center").bounds().size.width,
+                px(540.)
+            );
         });
         runtime.block_on(harness.shutdown()).expect("test shutdown");
     }

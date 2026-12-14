@@ -33,6 +33,14 @@ fn vs_main(input: VertexInput) -> VertexOutput {
     return output;
 }
 
+fn safe_normalize(v: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {
+    let len_sq = dot(v, v);
+    if len_sq > 1e-12 {
+        return v * inverseSqrt(len_sq);
+    }
+    return fallback;
+}
+
 @fragment
 fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
     if camera.mode.x > 0.5 {
@@ -40,11 +48,11 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
         let normalized = clamp(1.0 - ((camera_depth - 0.6) / 6.0), 0.0, 1.0);
         return vec4<f32>(normalized, normalized, normalized, 1.0);
     }
-    let normal = normalize(input.world_normal);
+    let normal = safe_normalize(input.world_normal, vec3<f32>(0.0, 1.0, 0.0));
     let key_dir = normalize(camera.light_key.xyz);
     let rim_dir = normalize(camera.light_rim.xyz);
-    let view_dir = normalize(camera.eye.xyz - input.world_position);
-    let half_vec = normalize(key_dir + view_dir);
+    let view_dir = safe_normalize(camera.eye.xyz - input.world_position, vec3<f32>(0.0, 0.0, 1.0));
+    let half_vec = safe_normalize(key_dir + view_dir, normal);
     let diffuse = max(dot(normal, key_dir), 0.0);
     let rim = max(dot(normal, rim_dir), 0.0) * 0.34;
     let spec = pow(max(dot(normal, half_vec), 0.0), 24.0) * 0.14;

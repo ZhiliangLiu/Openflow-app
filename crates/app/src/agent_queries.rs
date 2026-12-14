@@ -842,7 +842,7 @@ impl ProjectAgentContext for AppProjectAgentContext {
 
     fn finish_turn<'a>(
         &'a self,
-        _session: SessionHandle,
+        session: SessionHandle,
         run: types::RunId,
         message_id: String,
     ) -> PortFuture<'a, Result<(), agent::AgentError>> {
@@ -850,9 +850,20 @@ impl ProjectAgentContext for AppProjectAgentContext {
             let Some(handle) = self.handle.upgrade().map(AppHandle) else {
                 return Ok(());
             };
-            let Ok(epoch) = handle.project_epoch() else {
-                return Ok(());
+            let (epoch, expected_workspace) = {
+                let state = handle.state();
+                let Ok(project) = state.project() else {
+                    return Ok(());
+                };
+                let Ok(workspace_id) = WorkspaceId::parse(&format!("project-{}", project.id))
+                else {
+                    return Ok(());
+                };
+                (project.semantic.epoch().clone(), workspace_id)
             };
+            if session.workspace() != &expected_workspace {
+                return Ok(());
+            }
             let turn = AgentTurnKey::new(run, message_id);
             handle
                 .finish_agent_turn(&epoch, &turn)
@@ -863,7 +874,7 @@ impl ProjectAgentContext for AppProjectAgentContext {
 
     fn diagnose_reply<'a>(
         &'a self,
-        _session: SessionHandle,
+        session: SessionHandle,
         text: String,
         cancel: CancellationToken,
     ) -> PortFuture<'a, Result<Option<Value>, agent::AgentError>> {
@@ -874,9 +885,21 @@ impl ProjectAgentContext for AppProjectAgentContext {
             let Some(handle) = self.handle.upgrade().map(AppHandle) else {
                 return Ok(None);
             };
-            let Ok(snapshot) = handle.semantic_snapshot() else {
-                return Ok(None);
+            let (semantic, expected_workspace) = {
+                let state = handle.state();
+                let Ok(project) = state.project() else {
+                    return Ok(None);
+                };
+                let Ok(workspace_id) = WorkspaceId::parse(&format!("project-{}", project.id))
+                else {
+                    return Ok(None);
+                };
+                (Arc::clone(&project.semantic), workspace_id)
             };
+            if session.workspace() != &expected_workspace {
+                return Ok(None);
+            }
+            let snapshot = semantic.snapshot();
             let diagnostics = reply_reference_diagnostics(&snapshot, &text);
             if diagnostics.is_empty() {
                 return Ok(None);

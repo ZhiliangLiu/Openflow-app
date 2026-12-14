@@ -8,6 +8,8 @@ use tokio::process::Command;
 use crate::contracts::{AgentError, ExecutionEnvironment};
 
 pub(crate) const MACOS_PATH_TO_SEATBELT_EXECUTABLE: &str = "/usr/bin/sandbox-exec";
+const MAX_PIPE_CAPTURE_BYTES: usize = 2 * 1024 * 1024;
+const PIPE_DRAIN_TIMEOUT: Duration = Duration::from_millis(500);
 use crate::codex::SEATBELT_BASE_POLICY as BASE_POLICY;
 use crate::codex::SEATBELT_PREFERENCES_POLICY as PREFERENCES_POLICY;
 
@@ -44,6 +46,8 @@ pub(crate) enum SandboxError {
     Spawn,
     #[error("command io failed")]
     Io,
+    #[error("command was cancelled")]
+    Cancelled,
 }
 
 impl From<SandboxError> for AgentError {
@@ -51,6 +55,7 @@ impl From<SandboxError> for AgentError {
         match error {
             SandboxError::Unavailable => Self::SandboxUnavailable,
             SandboxError::Spawn | SandboxError::Io => Self::ToolFailed,
+            SandboxError::Cancelled => Self::Cancelled,
         }
     }
 }
@@ -164,37 +169,33 @@ pub(crate) async fn run(
     command.process_group(0);
     let mut child = command.spawn().map_err(|_| SandboxError::Spawn)?;
     let process_id = child.id();
-    let mut stdout = child.stdout.take().ok_or(SandboxError::Io)?;
-    let mut stderr = child.stderr.take().ok_or(SandboxError::Io)?;
-    let stdout_task = tokio::spawn(async move {
-        let mut buffer = Vec::new();
-        stdout.read_to_end(&mut buffer).await.map(|_| buffer)
-    });
-    let stderr_task = tokio::spawn(async move {
-        let mut buffer = Vec::new();
-        stderr.read_to_end(&mut buffer).await.map(|_| buffer)
-    });
+    let stdout = child.stdout.take().ok_or(SandboxError::Io)?;
+    let stderr = child.stderr.take().ok_or(SandboxError::Io)?;
+    let stdout_task = tokio::spawn(read_bounded(stdout, MAX_PIPE_CAPTURE_BYTES));
+    let stderr_task = tokio::spawn(read_bounded(stderr, MAX_PIPE_CAPTURE_BYTES));
     let mut timed_out = false;
     let status = tokio::select! {
         status = child.wait() => status.map_err(|_| SandboxError::Io)?,
         _ = cancel.cancelled() => {
-            terminate(process_id);
-            child.wait().await.map_err(|_| SandboxError::Io)?
+            terminate(process_id).await;
+            if tokio::time::timeout(PIPE_DRAIN_TIMEOUT, child.wait())
+                .await
+                .is_err()
+            {
+                logging::debug!("agent.sandbox_cleanup_failed");
+            }
+            stdout_task.abort();
+            stderr_task.abort();
+            return Err(SandboxError::Cancelled);
         }
         _ = wait_timeout(request.timeout) => {
             timed_out = true;
-            terminate(process_id);
+            terminate(process_id).await;
             child.wait().await.map_err(|_| SandboxError::Io)?
         }
     };
-    let stdout = stdout_task
-        .await
-        .map_err(|_| SandboxError::Io)?
-        .map_err(|_| SandboxError::Io)?;
-    let stderr = stderr_task
-        .await
-        .map_err(|_| SandboxError::Io)?
-        .map_err(|_| SandboxError::Io)?;
+    let stdout = drain_pipe(stdout_task).await?;
+    let stderr = drain_pipe(stderr_task).await?;
     Ok(CommandResult {
         exit_code: status.code(),
         stdout: String::from_utf8_lossy(&stdout).into_owned(),
@@ -204,6 +205,38 @@ pub(crate) async fn run(
     })
 }
 
+async fn read_bounded<R: tokio::io::AsyncRead + Unpin>(
+    mut reader: R,
+    limit: usize,
+) -> std::io::Result<Vec<u8>> {
+    let mut buffer = Vec::new();
+    let mut chunk = [0u8; 8192];
+    loop {
+        let read = reader.read(&mut chunk).await?;
+        if read == 0 {
+            break;
+        }
+        if buffer.len() < limit {
+            let remaining = limit - buffer.len();
+            buffer.extend_from_slice(&chunk[..read.min(remaining)]);
+        }
+    }
+    Ok(buffer)
+}
+
+async fn drain_pipe(
+    mut task: tokio::task::JoinHandle<std::io::Result<Vec<u8>>>,
+) -> Result<Vec<u8>, SandboxError> {
+    match tokio::time::timeout(PIPE_DRAIN_TIMEOUT, &mut task).await {
+        Ok(Ok(Ok(bytes))) => Ok(bytes),
+        Ok(Ok(Err(_))) | Ok(Err(_)) => Err(SandboxError::Io),
+        Err(_) => {
+            task.abort();
+            Ok(Vec::new())
+        }
+    }
+}
+
 async fn wait_timeout(timeout: Option<Duration>) {
     match timeout {
         Some(timeout) => tokio::time::sleep(timeout).await,
@@ -211,12 +244,13 @@ async fn wait_timeout(timeout: Option<Duration>) {
     }
 }
 
-fn terminate(process_id: Option<u32>) {
+async fn terminate(process_id: Option<u32>) {
     if let Some(process_id) = process_id
-        && let Err(error) = std::process::Command::new("/bin/kill")
+        && let Err(error) = Command::new("/bin/kill")
             .arg("-KILL")
             .arg(format!("-{process_id}"))
             .status()
+            .await
     {
         logging::debug!(error = %error, "agent.sandbox_cleanup_failed");
     }
@@ -298,9 +332,9 @@ mod tests {
         });
         tokio::time::sleep(Duration::from_millis(200)).await;
         token.cancel();
-        let result = task.await.expect("join").expect("run");
+        let result = task.await.expect("join");
         assert!(started.elapsed() < Duration::from_secs(5));
-        assert!(result.exit_code.is_none());
+        assert_eq!(result, Err(SandboxError::Cancelled));
     }
 
     #[cfg(target_os = "macos")]

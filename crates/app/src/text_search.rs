@@ -317,7 +317,7 @@ async fn replace_project(
             }
             return report;
         }
-        let outcome = replace_one(app, workspace, file, request).await;
+        let outcome = replace_one(app, workspace, project_id, file, request).await;
         match &outcome {
             ReplaceFileOutcome::Replaced { count, .. } => {
                 report.replaced_files += 1;
@@ -345,6 +345,7 @@ async fn replace_project(
 async fn replace_one(
     app: &AppHandle,
     workspace: &Workspace,
+    project_id: u64,
     file: &TextReplaceFile,
     request: &TextReplaceRequest,
 ) -> ReplaceFileOutcome {
@@ -422,7 +423,7 @@ async fn replace_one(
         .await
     {
         Ok(revision) => {
-            app.notify_open_document_replaced(&file.path, revision.clone());
+            app.notify_open_document_replaced(project_id, &file.path, revision.clone());
             drop(guard);
             ReplaceFileOutcome::Replaced {
                 count: ordered.len(),

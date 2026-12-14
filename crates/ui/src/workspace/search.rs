@@ -215,6 +215,11 @@ impl ProjectSearchPanel {
         } else {
             request
         };
+        let origin_project = self
+            .app_state
+            .read(cx)
+            .project()
+            .map(|project| project.directory().to_path_buf());
         let handle = self.app_state.read(cx).handle().clone();
         self.running = true;
         let task = match handle.search_project_text(request) {
@@ -237,6 +242,18 @@ impl ProjectSearchPanel {
                     }
                     panel.running = false;
                     panel.app_task = None;
+                    let current_project = panel
+                        .app_state
+                        .read(cx)
+                        .project()
+                        .map(|project| project.directory().to_path_buf());
+                    if current_project != origin_project {
+                        panel.selected.clear();
+                        panel.rows = Arc::new(Vec::new());
+                        panel.report = None;
+                        cx.notify();
+                        return;
+                    }
                     match result {
                         Ok(report) => {
                             panel.selected = report
@@ -355,6 +372,11 @@ impl ProjectSearchPanel {
         } else {
             request
         };
+        let origin_project = self
+            .app_state
+            .read(cx)
+            .project()
+            .map(|project| project.directory().to_path_buf());
         let handle = self.app_state.read(cx).handle().clone();
         self.replacing = true;
         cx.notify();
@@ -366,6 +388,18 @@ impl ProjectSearchPanel {
             if let Some(this) = this.upgrade() {
                 this.update(cx, |panel, cx| {
                     panel.replacing = false;
+                    let current_project = panel
+                        .app_state
+                        .read(cx)
+                        .project()
+                        .map(|project| project.directory().to_path_buf());
+                    if current_project != origin_project {
+                        panel.selected.clear();
+                        panel.rows = Arc::new(Vec::new());
+                        panel.report = None;
+                        cx.notify();
+                        return;
+                    }
                     match result {
                         Ok(report) => {
                             panel.search(cx);
@@ -578,14 +612,11 @@ impl Render for ProjectSearchPanel {
                     .items_center()
                     .flex_wrap()
                     .child(
-                        div()
-                            .flex_1()
-                            .min_w_32()
-                            .child(
-                                SearchField::new(&self.query)
-                                    .with_size(size)
-                                    .disabled(replacing),
-                            ),
+                        div().flex_1().min_w_32().child(
+                            SearchField::new(&self.query)
+                                .with_size(size)
+                                .disabled(replacing),
+                        ),
                     )
                     .child(
                         Checkbox::new("search-case-sensitive")
@@ -724,8 +755,9 @@ impl Render for ProjectSearchPanel {
                                 move |range, _, cx| {
                                     range
                                         .filter_map(|index| {
-                                            rows.get(index)
-                                                .map(|row| result_row(row, panel.clone(), replacing, cx))
+                                            rows.get(index).map(|row| {
+                                                result_row(row, panel.clone(), replacing, cx)
+                                            })
                                         })
                                         .collect::<Vec<AnyElement>>()
                                 },

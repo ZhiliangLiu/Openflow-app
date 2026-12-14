@@ -332,12 +332,21 @@ impl ReferenceContext {
         let (reference_start, body_start) = match reference_start {
             Some(found) => found,
             None => {
-                let trimmed = before.trim_end_matches(|character: char| character != '@');
-                if trimmed.is_empty() {
+                let line_start = before.rfind('\n').map_or(0, |offset| offset + 1);
+                let line_before = &before[line_start..];
+                let at_in_line = line_before.rfind('@')?;
+                let at = line_start + at_in_line;
+                if at > 0
+                    && let Some(&previous) = before.as_bytes().get(at - 1)
+                    && (previous == b'\\' || previous.is_ascii_alphanumeric() || previous == b'_')
+                {
                     return None;
                 }
-                let at = trimmed.len() - 1;
-                if at > 0 && before.as_bytes().get(at - 1) == Some(&b'\\') {
+                let after_at = &before[at + 1..];
+                if after_at
+                    .chars()
+                    .any(|character| character.is_whitespace() || character == '}')
+                {
                     return None;
                 }
                 (at, at + 1)
@@ -470,16 +479,18 @@ fn complete_selector(
         .into_iter()
         .take(limit)
         .enumerate()
-        .map(|(index, (canonical_address, insert_text, label))| CompletionItem {
-            insertion_range: context.reference_start..context.insertion_end,
-            canonical_address,
-            insert_text,
-            label,
-            category: resolved.category(),
-            matched: CompletionMatch::default(),
-            preview: String::new(),
-            score: u32::MAX - index as u32,
-        })
+        .map(
+            |(index, (canonical_address, insert_text, label))| CompletionItem {
+                insertion_range: context.reference_start..context.insertion_end,
+                canonical_address,
+                insert_text,
+                label,
+                category: resolved.category(),
+                matched: CompletionMatch::default(),
+                preview: String::new(),
+                score: u32::MAX - index as u32,
+            },
+        )
         .collect()
 }
 
@@ -1336,11 +1347,9 @@ mod tests {
     use std::sync::Arc;
 
     use crate::compiler::{parse_source, update_snapshot};
-    use crate::contracts::{
-        CompletionItem, CreativeDefaults, SemanticSnapshot, SemanticUpdate, SourceFile,
-    };
+    use crate::contracts::{CreativeDefaults, SemanticSnapshot, SemanticUpdate, SourceFile};
 
-    use super::{CompletionQuery, complete};
+    use super::{CompletionItem, CompletionQuery, complete};
 
     fn snapshot() -> SemanticSnapshot {
         let entity = r#"<entity id="hero" kind="character" name="Hero">
@@ -1389,26 +1398,48 @@ mod tests {
             .map(CompletionItem::canonical_address)
             .collect::<Vec<_>>();
         assert_eq!(addresses, vec!["elder-hall", "hero"]);
-        assert!(items.iter().all(|item| !item.canonical_address().contains('/')));
+        assert!(
+            items
+                .iter()
+                .all(|item| !item.canonical_address().contains('/'))
+        );
         let bare = complete(&snapshot, CompletionQuery::new("@", 1, 20));
         assert_eq!(bare.len(), 2);
-        assert!(bare.iter().all(|item| !item.canonical_address().contains('/')));
+        assert!(
+            bare.iter()
+                .all(|item| !item.canonical_address().contains('/'))
+        );
     }
 
     #[test]
     fn top_level_search_reaches_variants_and_media_with_roots_first() {
         let snapshot = snapshot();
-        let variant = complete(&snapshot, CompletionQuery::new("@{Rain", "@{Rain".len(), 20));
+        let variant = complete(
+            &snapshot,
+            CompletionQuery::new("@{Rain", "@{Rain".len(), 20),
+        );
         assert_eq!(
-            variant.iter().map(CompletionItem::canonical_address).collect::<Vec<_>>(),
+            variant
+                .iter()
+                .map(CompletionItem::canonical_address)
+                .collect::<Vec<_>>(),
             vec!["hero/default"]
         );
-        let media = complete(&snapshot, CompletionQuery::new("@{Front", "@{Front".len(), 20));
+        let media = complete(
+            &snapshot,
+            CompletionQuery::new("@{Front", "@{Front".len(), 20),
+        );
         assert_eq!(
-            media.iter().map(CompletionItem::canonical_address).collect::<Vec<_>>(),
+            media
+                .iter()
+                .map(CompletionItem::canonical_address)
+                .collect::<Vec<_>>(),
             vec!["hero/default/front"]
         );
-        let ranked = complete(&snapshot, CompletionQuery::new("@{Elder", "@{Elder".len(), 20));
+        let ranked = complete(
+            &snapshot,
+            CompletionQuery::new("@{Elder", "@{Elder".len(), 20),
+        );
         let addresses = ranked
             .iter()
             .map(CompletionItem::canonical_address)
@@ -1439,5 +1470,52 @@ mod tests {
         unique.sort();
         unique.dedup();
         assert_eq!(unique.len(), addresses.len());
+    }
+
+    #[test]
+    fn bare_at_completion_respects_line_whitespace_and_identifier_boundaries() {
+        let snapshot = snapshot();
+        assert!(
+            complete(
+                &snapshot,
+                CompletionQuery::new("user@hero", "user@hero".len(), 20)
+            )
+            .is_empty()
+        );
+        assert!(
+            complete(
+                &snapshot,
+                CompletionQuery::new("foo_@hero", "foo_@hero".len(), 20)
+            )
+            .is_empty()
+        );
+        assert!(
+            complete(
+                &snapshot,
+                CompletionQuery::new("@hero next", "@hero next".len(), 20)
+            )
+            .is_empty()
+        );
+        assert!(
+            complete(
+                &snapshot,
+                CompletionQuery::new("@{hero} tail", "@{hero} tail".len(), 20)
+            )
+            .is_empty()
+        );
+        assert!(
+            complete(
+                &snapshot,
+                CompletionQuery::new("@hero\nnext", "@hero\nnext".len(), 20)
+            )
+            .is_empty()
+        );
+        assert!(
+            !complete(
+                &snapshot,
+                CompletionQuery::new("(@hero", "(@hero".len(), 20)
+            )
+            .is_empty()
+        );
     }
 }

@@ -1306,17 +1306,15 @@ mod tests {
     fn seedream_resolution_accepts_declared_tiers() {
         let schema = seedream_schema(PROVIDER_ID, DEFAULT_IMAGE_MODEL);
         for tier in IMAGE_SIZES {
-            let resolved = schema.resolve(
-                &CreativeValues::new().with_resolution(tier),
-                &BTreeMap::new(),
-            );
+            let resolved =
+                schema.resolve(&CreativeValues::new().with_resolution(tier), &Map::new());
             assert!(resolved.diagnostics.is_empty(), "{tier}");
             assert_eq!(
                 resolved
                     .values
                     .get("resolution")
                     .and_then(Value::as_str),
-                Some(*tier),
+                Some(tier),
                 "{tier}"
             );
         }

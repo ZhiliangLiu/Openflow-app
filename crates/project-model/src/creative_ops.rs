@@ -181,6 +181,7 @@ pub fn evaluate_continuity(
         });
     }
 
+    let mut aspect_ratio_checked = false;
     if let (Some((ew, eh)), Some((aw, ah))) =
         (metrics.expected_aspect_ratio, metrics.actual_dimensions)
         && ew > 0
@@ -188,6 +189,7 @@ pub fn evaluate_continuity(
         && aw > 0
         && ah > 0
     {
+        aspect_ratio_checked = true;
         let expected = (ew as f32) / (eh as f32);
         let actual = (aw as f32) / (ah as f32);
         let rel_err = (actual - expected).abs() / expected;
@@ -243,7 +245,7 @@ pub fn evaluate_continuity(
     if !visual_reference_checked {
         unchecked.push(ContinuityCheck::VisualReference);
     }
-    if metrics.expected_aspect_ratio.is_none() || metrics.actual_dimensions.is_none() {
+    if !aspect_ratio_checked {
         unchecked.push(ContinuityCheck::AspectRatio);
     }
     if metrics.black_frame_ratio.is_none() {
@@ -628,6 +630,25 @@ mod tests {
         assert!(report.issues.is_empty());
         assert!(report.is_complete());
         assert!(report.passed);
+    }
+
+    #[test]
+    fn continuity_marks_aspect_ratio_unchecked_when_dimension_is_zero() {
+        let report = evaluate_continuity(
+            "shot_01",
+            "take_01",
+            &ContinuityProbeMetrics {
+                upper_region_color_similarity: Some(0.9),
+                expected_aspect_ratio: Some((16, 0)),
+                actual_dimensions: Some((1920, 1080)),
+                black_frame_ratio: Some(0.0),
+                peak_audio_dbfs: Some(-6.0),
+                ..Default::default()
+            },
+            ContinuityThresholds::default(),
+        );
+        assert!(report.unchecked.contains(&ContinuityCheck::AspectRatio));
+        assert!(!report.passed);
     }
 
     #[test]

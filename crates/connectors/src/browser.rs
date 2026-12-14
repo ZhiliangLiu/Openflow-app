@@ -3876,8 +3876,16 @@ async fn enable_document_policy(page: &Page) -> Result<(), ConnectorError> {
                     .await
                     .map(|_| ())
             };
-            if outcome.is_err() {
-                break;
+            if let Err(error) = outcome {
+                match error {
+                    CdpError::Ws(_) | CdpError::Io(_) | CdpError::ChannelSendError(_) => break,
+                    _ => {
+                        logging::debug!(
+                            phase = "document_policy",
+                            "connectors.browser_action_failed"
+                        );
+                    }
+                }
             }
         }
     });

@@ -735,11 +735,11 @@ impl AppHandle {
         let (_, budget_status) = self
             .reserve_budget_batch(reservations.clone(), enforce_budget_cap)
             .await?;
-        let run_summary = match self
-            .run_semantic_plan(quote, CascadeMode::Automatic)?
-            .result()
-            .await
-        {
+        let run_result = match self.run_semantic_plan(quote, CascadeMode::Automatic) {
+            Ok(task) => task.result().await,
+            Err(error) => Err(error),
+        };
+        let run_summary = match run_result {
             Ok(summary) => summary,
             Err(error) => {
                 if let Err(release_error) = self.release_budget_batch(batch_id).await {
@@ -959,11 +959,11 @@ impl AppHandle {
                     error,
                 ));
             }
-            let run_summary = match self
-                .run_semantic_plan(quote, CascadeMode::Single)?
-                .result()
-                .await
-            {
+            let run_result = match self.run_semantic_plan(quote, CascadeMode::Single) {
+                Ok(task) => task.result().await,
+                Err(error) => Err(error),
+            };
+            let run_summary = match run_result {
                 Ok(summary) => summary,
                 Err(error) => {
                     if let Err(release_error) = self.release_budget_batch(batch_id.clone()).await {

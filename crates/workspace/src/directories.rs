@@ -253,7 +253,9 @@ impl Workspace {
         let requested = path.clone();
         blocking("create private directory", move || {
             workspace.ensure_no_committed_record()?;
-            if workspace.resolve_directory(&requested).is_ok() {
+            if let Ok(existing) = workspace.resolve_directory(&requested) {
+                existing.set_mode(PRIVATE_DIRECTORY_MODE)?;
+                existing.sync()?;
                 return Ok(());
             }
             let _guard = workspace.lock_structure(&[&requested])?;
@@ -275,6 +277,7 @@ impl Workspace {
                     }
                 }
             }
+            handle.set_mode(PRIVATE_DIRECTORY_MODE)?;
             handle.sync()?;
             Ok(())
         })
@@ -426,8 +429,15 @@ fn walk_page(
                         && state.query.is_some()
                         && depth + 1 < MAX_SEARCH_DEPTH
                     {
-                        let child = directory.open_dir(&name)?;
-                        walk_page(&child, &entry_path, depth + 1, state)?;
+                        match directory.open_dir(&name) {
+                            Ok(child) => walk_page(&child, &entry_path, depth + 1, state)?,
+                            Err(
+                                WorkspaceError::NotFound
+                                | WorkspaceError::Symlink
+                                | WorkspaceError::UnsupportedEntry,
+                            ) => {}
+                            Err(error) => return Err(error),
+                        }
                     }
                     continue;
                 }
@@ -437,8 +447,15 @@ fn walk_page(
                         && depth + 1 < MAX_SEARCH_DEPTH
                         && is_strict_prefix(entry_path.as_str(), resume)
                     {
-                        let child = directory.open_dir(&name)?;
-                        walk_page(&child, &entry_path, depth + 1, state)?;
+                        match directory.open_dir(&name) {
+                            Ok(child) => walk_page(&child, &entry_path, depth + 1, state)?,
+                            Err(
+                                WorkspaceError::NotFound
+                                | WorkspaceError::Symlink
+                                | WorkspaceError::UnsupportedEntry,
+                            ) => {}
+                            Err(error) => return Err(error),
+                        }
                     }
                     continue;
                 }
@@ -471,8 +488,15 @@ fn walk_page(
             && state.entries.len() < state.limit
             && state.scanned < MAX_PAGE_SCAN
         {
-            let child = directory.open_dir(&name)?;
-            walk_page(&child, &entry_path, depth + 1, state)?;
+            match directory.open_dir(&name) {
+                Ok(child) => walk_page(&child, &entry_path, depth + 1, state)?,
+                Err(
+                    WorkspaceError::NotFound
+                    | WorkspaceError::Symlink
+                    | WorkspaceError::UnsupportedEntry,
+                ) => {}
+                Err(error) => return Err(error),
+            }
         }
         if state.entries.len() >= state.limit || state.scanned >= MAX_PAGE_SCAN {
             state.stopped = true;

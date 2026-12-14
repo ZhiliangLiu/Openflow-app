@@ -65,22 +65,62 @@ pub(crate) fn grid_spacing(grid_size: f32, zoom: f32) -> f32 {
 }
 
 pub(crate) fn grid_dots(view: Size, viewport: Viewport, spacing_world: f32) -> Vec<Point> {
-    if !spacing_world.is_finite() || spacing_world <= 0.0 {
+    if !spacing_world.is_finite()
+        || spacing_world <= 0.0
+        || !view.width.is_finite()
+        || !view.height.is_finite()
+        || view.width <= 0.0
+        || view.height <= 0.0
+    {
         return Vec::new();
     }
     let top_left = screen_to_world(viewport, Point::new(0.0, 0.0));
     let bottom_right = screen_to_world(viewport, Point::new(view.width, view.height));
-    let start_x = (top_left.x / spacing_world).floor() * spacing_world;
-    let start_y = (top_left.y / spacing_world).floor() * spacing_world;
-    let mut dots = Vec::new();
-    let mut y = start_y;
-    while y <= bottom_right.y {
-        let mut x = start_x;
-        while x <= bottom_right.x {
-            dots.push(Point::new(x, y));
-            x += spacing_world;
+    if !top_left.x.is_finite()
+        || !top_left.y.is_finite()
+        || !bottom_right.x.is_finite()
+        || !bottom_right.y.is_finite()
+    {
+        return Vec::new();
+    }
+    let spacing = f64::from(spacing_world);
+    let min_col_f = (f64::from(top_left.x) / spacing).floor();
+    let max_col_f = (f64::from(bottom_right.x) / spacing).floor();
+    let min_row_f = (f64::from(top_left.y) / spacing).floor();
+    let max_row_f = (f64::from(bottom_right.y) / spacing).floor();
+    if !min_col_f.is_finite()
+        || !max_col_f.is_finite()
+        || !min_row_f.is_finite()
+        || !max_row_f.is_finite()
+        || min_col_f < i64::MIN as f64
+        || max_col_f > i64::MAX as f64
+        || min_row_f < i64::MIN as f64
+        || max_row_f > i64::MAX as f64
+    {
+        return Vec::new();
+    }
+    let first_col = min_col_f as i64;
+    let last_col = max_col_f as i64;
+    let first_row = min_row_f as i64;
+    let last_row = max_row_f as i64;
+    let cols = last_col.saturating_sub(first_col).saturating_add(1);
+    let rows = last_row.saturating_sub(first_row).saturating_add(1);
+    if cols <= 0 || rows <= 0 || cols.saturating_mul(rows) > 100_000 {
+        return Vec::new();
+    }
+    let mut dots = Vec::with_capacity((cols * rows) as usize);
+    for row in first_row..=last_row {
+        let y = (row as f64 * spacing) as f32;
+        if y > bottom_right.y {
+            continue;
         }
-        y += spacing_world;
+        for col in first_col..=last_col {
+            let x = (col as f64 * spacing) as f32;
+            if x > bottom_right.x {
+                continue;
+            }
+            dots.push(Point::new(x, y));
+        }
     }
     dots
 }

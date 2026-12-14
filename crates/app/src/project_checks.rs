@@ -198,9 +198,7 @@ fn header_marker(bytes: &[u8]) -> Option<LegacyCanvasMarker> {
         return None;
     }
     let root_prefix = compact.get(start..).unwrap_or_default();
-    let root_prefix = root_prefix
-        .get(..root_prefix.len().min(200))
-        .unwrap_or_default();
+    let root_prefix: String = root_prefix.chars().take(200).collect();
     if root_prefix.contains(CANVAS_VERSION_KEY) {
         return None;
     }

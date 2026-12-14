@@ -487,10 +487,41 @@ impl ScriptCanvasLinkIndex {
 fn split_markdown_sections(content: &str) -> Vec<(String, Range<usize>)> {
     let mut headings: Vec<(String, usize)> = Vec::new();
     let mut offset = 0usize;
+    let mut active_fence: Option<(u8, usize)> = None;
     for line in content.split_inclusive('\n') {
-        let trimmed = line.trim_start();
-        if trimmed.starts_with('#') {
-            let title = trimmed.trim_start_matches('#').trim().to_string();
+        let line_body = line
+            .strip_suffix("\r\n")
+            .or_else(|| line.strip_suffix('\n'))
+            .unwrap_or(line);
+        let trimmed = line_body.trim_start();
+        let fence_byte = trimmed.as_bytes().first().copied();
+        if let Some((open_byte, open_len)) = active_fence {
+            if fence_byte == Some(open_byte) {
+                let run_len = trimmed
+                    .bytes()
+                    .take_while(|&byte| byte == open_byte)
+                    .count();
+                if run_len >= open_len && trimmed[run_len..].trim().is_empty() {
+                    active_fence = None;
+                }
+            }
+            offset += line.len();
+            continue;
+        }
+        if matches!(fence_byte, Some(b'`' | b'~'))
+            && let Some(marker) = fence_byte
+        {
+            let run_len = trimmed.bytes().take_while(|&byte| byte == marker).count();
+            if run_len >= 3 && (marker != b'`' || !trimmed[run_len..].contains('`')) {
+                active_fence = Some((marker, run_len));
+                offset += line.len();
+                continue;
+            }
+        }
+        let hashes = trimmed.bytes().take_while(|&byte| byte == b'#').count();
+        if (1..=6).contains(&hashes) && matches!(trimmed.as_bytes().get(hashes), Some(b' ' | b'\t'))
+        {
+            let title = trimmed[hashes..].trim().to_string();
             if !title.is_empty() {
                 headings.push((title, offset));
             }
@@ -521,6 +552,10 @@ fn extract_matching_refs(text: &str, known_nodes: &BTreeSet<String>) -> Vec<Stri
     let mut i = 0usize;
     while i + 2 < bytes.len() {
         if bytes[i] == b'@' && bytes[i + 1] == b'{' {
+            if i > 0 && bytes.get(i - 1) == Some(&b'\\') {
+                i += 2;
+                continue;
+            }
             let start = i + 2;
             if let Some(rel_end) = text[start..].find('}') {
                 let raw = &text[start..start + rel_end];
@@ -703,5 +738,32 @@ mod tests {
         let anchors = index.anchors_for_node("shot_02");
         assert_eq!(anchors.len(), 1);
         assert_eq!(anchors[0].heading, "Shot 2");
+    }
+
+    #[test]
+    fn script_canvas_link_index_skips_escaped_refs_fenced_headings_and_non_atx_hashes() {
+        let mut docs = BTreeMap::new();
+        docs.insert(
+            "docs/ep02.md".into(),
+            "# Real Heading
+```md
+# Fake Fenced Heading
+```
+~~~text
+## Fake Tilde Heading
+~~~
+#hashtag
+####### Seven
+Escaped \\@{shot_01} and real @{shot_02}.
+"
+            .into(),
+        );
+        let nodes = BTreeSet::from(["shot_01".into(), "shot_02".into()]);
+        let index = ScriptCanvasLinkIndex::build(&docs, &nodes);
+
+        assert!(index.anchors_for_node("shot_01").is_empty());
+        let anchors = index.anchors_for_node("shot_02");
+        assert_eq!(anchors.len(), 1);
+        assert_eq!(anchors[0].heading, "Real Heading");
     }
 }

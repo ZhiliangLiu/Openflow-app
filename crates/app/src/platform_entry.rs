@@ -107,6 +107,25 @@ impl AppHandle {
         Ok((project.workspace.clone(), project.root.clone()))
     }
 
+    fn project_workspace_for_epoch(
+        &self,
+        epoch: Option<&ProjectEpoch>,
+    ) -> Result<Workspace, AppError> {
+        let state = self.state();
+        state.available()?;
+        let project = state.project()?;
+        if epoch.is_some_and(|epoch| project.semantic.epoch() != epoch) {
+            return Err(app_error("project_model.stale_plan"));
+        }
+        Ok(project.workspace.clone())
+    }
+
+    fn project_matches_epoch(&self, epoch: &ProjectEpoch) -> bool {
+        self.state()
+            .project()
+            .is_ok_and(|project| project.semantic.epoch() == epoch)
+    }
+
     pub fn clone_project(
         &self,
         request: CloneProjectRequest,
@@ -312,12 +331,30 @@ impl AppHandle {
         &self,
         path: &WorkspacePath,
     ) -> Result<Vec<ProjectEntry>, AppError> {
+        self.list_project_entries_with_epoch(None, path).await
+    }
+
+    pub async fn list_project_entries_for_epoch(
+        &self,
+        epoch: ProjectEpoch,
+        path: &WorkspacePath,
+    ) -> Result<Vec<ProjectEntry>, AppError> {
+        self.list_project_entries_with_epoch(Some(epoch), path).await
+    }
+
+    async fn list_project_entries_with_epoch(
+        &self,
+        epoch: Option<ProjectEpoch>,
+        path: &WorkspacePath,
+    ) -> Result<Vec<ProjectEntry>, AppError> {
         let requested_at = Instant::now();
         let handle = self.clone();
         let path = path.clone();
         self.on_runtime(async move {
             let mut timing = ListTiming::new(requested_at, Instant::now());
-            let result = handle.list_project_entries_inner(path, &mut timing).await;
+            let result = handle
+                .list_project_entries_inner(epoch.as_ref(), path, &mut timing)
+                .await;
             timing.finish(result.as_ref().map_or(0, |entries| entries.len() as u64));
             result
         })
@@ -326,16 +363,14 @@ impl AppHandle {
 
     async fn list_project_entries_inner(
         &self,
+        epoch: Option<&ProjectEpoch>,
         path: WorkspacePath,
         timing: &mut ListTiming,
     ) -> Result<Vec<ProjectEntry>, AppError> {
-        let workspace = {
-            let lock_started = Instant::now();
-            let state = self.state();
-            timing.state_lock += lock_started.elapsed();
-            state.available()?;
-            state.project()?.workspace.clone()
-        };
+        let lock_started = Instant::now();
+        let workspace = self.project_workspace_for_epoch(epoch);
+        timing.state_lock += lock_started.elapsed();
+        let workspace = workspace?;
         let read_started = Instant::now();
         let entries = workspace.list(&path).await?;
         timing.read = read_started.elapsed();
@@ -358,13 +393,32 @@ impl AppHandle {
     }
 
     pub async fn create_project_file(&self, path: &WorkspacePath) -> Result<(), AppError> {
+        self.create_project_file_with_epoch(None, path).await
+    }
+
+    pub async fn create_project_file_for_epoch(
+        &self,
+        epoch: ProjectEpoch,
+        path: &WorkspacePath,
+    ) -> Result<(), AppError> {
+        self.create_project_file_with_epoch(Some(epoch), path).await
+    }
+
+    async fn create_project_file_with_epoch(
+        &self,
+        epoch: Option<ProjectEpoch>,
+        path: &WorkspacePath,
+    ) -> Result<(), AppError> {
         let handle = self.clone();
         let path = path.clone();
         self.on_runtime(async move {
-            handle.state().available()?;
-            let workspace = handle.current_project()?.0;
+            let workspace = handle.project_workspace_for_epoch(epoch.as_ref())?;
             workspace.write(&path, b"", WriteMode::CreateNew).await?;
-            if let Ok(semantic) = handle.semantic_project() {
+            if epoch
+                .as_ref()
+                .is_none_or(|epoch| handle.project_matches_epoch(epoch))
+                && let Ok(semantic) = handle.semantic_project()
+            {
                 semantic.forget_file_revision(&path);
             }
             Ok(())
@@ -468,14 +522,37 @@ impl AppHandle {
         from: &WorkspacePath,
         to: &WorkspacePath,
     ) -> Result<(), AppError> {
+        self.rename_project_entry_with_epoch(None, from, to).await
+    }
+
+    pub async fn rename_project_entry_for_epoch(
+        &self,
+        epoch: ProjectEpoch,
+        from: &WorkspacePath,
+        to: &WorkspacePath,
+    ) -> Result<(), AppError> {
+        self.rename_project_entry_with_epoch(Some(epoch), from, to)
+            .await
+    }
+
+    async fn rename_project_entry_with_epoch(
+        &self,
+        epoch: Option<ProjectEpoch>,
+        from: &WorkspacePath,
+        to: &WorkspacePath,
+    ) -> Result<(), AppError> {
         let handle = self.clone();
         let from = from.clone();
         let to = to.clone();
         self.on_runtime(async move {
-            handle.state().available()?;
-            let workspace = handle.current_project()?.0;
+            let workspace = handle.project_workspace_for_epoch(epoch.as_ref())?;
             workspace.rename(&from, &to).await?;
-            handle.coordinate_entry_change(&from, Some(&to)).await;
+            if epoch
+                .as_ref()
+                .is_none_or(|epoch| handle.project_matches_epoch(epoch))
+            {
+                handle.coordinate_entry_change(&from, Some(&to)).await;
+            }
             Ok(())
         })
         .await
@@ -502,11 +579,27 @@ impl AppHandle {
     }
 
     pub async fn create_project_directory(&self, path: &WorkspacePath) -> Result<(), AppError> {
+        self.create_project_directory_with_epoch(None, path).await
+    }
+
+    pub async fn create_project_directory_for_epoch(
+        &self,
+        epoch: ProjectEpoch,
+        path: &WorkspacePath,
+    ) -> Result<(), AppError> {
+        self.create_project_directory_with_epoch(Some(epoch), path)
+            .await
+    }
+
+    async fn create_project_directory_with_epoch(
+        &self,
+        epoch: Option<ProjectEpoch>,
+        path: &WorkspacePath,
+    ) -> Result<(), AppError> {
         let handle = self.clone();
         let path = path.clone();
         self.on_runtime(async move {
-            handle.state().available()?;
-            let workspace = handle.current_project()?.0;
+            let workspace = handle.project_workspace_for_epoch(epoch.as_ref())?;
             workspace.create_directory(&path).await?;
             Ok(())
         })
@@ -819,6 +912,26 @@ impl AppHandle {
         path: &WorkspacePath,
         recursive: bool,
     ) -> Result<(), AppError> {
+        self.delete_project_entry_with_epoch(None, path, recursive)
+            .await
+    }
+
+    pub async fn delete_project_entry_for_epoch(
+        &self,
+        epoch: ProjectEpoch,
+        path: &WorkspacePath,
+        recursive: bool,
+    ) -> Result<(), AppError> {
+        self.delete_project_entry_with_epoch(Some(epoch), path, recursive)
+            .await
+    }
+
+    async fn delete_project_entry_with_epoch(
+        &self,
+        epoch: Option<ProjectEpoch>,
+        path: &WorkspacePath,
+        recursive: bool,
+    ) -> Result<(), AppError> {
         let handle = self.clone();
         let path = path.clone();
         self.on_runtime(async move {
@@ -826,6 +939,12 @@ impl AppHandle {
             let (project_id, workspace, case_insensitive, file_ops) = {
                 let state = handle.state();
                 let project = state.project()?;
+                if epoch
+                    .as_ref()
+                    .is_some_and(|epoch| project.semantic.epoch() != epoch)
+                {
+                    return Err(app_error("project_model.stale_plan"));
+                }
                 (
                     project.id,
                     project.workspace.clone(),
@@ -836,29 +955,39 @@ impl AppHandle {
             let _guard = file_ops.lock().await;
             {
                 let state = handle.state();
+                state.available()?;
                 let project = state.project()?;
-                if project.id != project_id {
+                if project.id != project_id
+                    || epoch
+                        .as_ref()
+                        .is_some_and(|epoch| project.semantic.epoch() != epoch)
+                {
                     return Err(app_error("app.no_project"));
                 }
             }
             let target = workspace.prepare_deletion(&path, recursive).await?;
             ensure_not_last_canvas(&workspace, &path, recursive, case_insensitive).await?;
             workspace.remove(target.confirmed_by_user()).await?;
-            handle.coordinate_entry_change(&path, None).await;
-            let deleted_canvas = path.clone();
-            if let Err(error) = handle
-                .update_local_project_state(move |local_state| {
-                    if local_state.last_canvas() == Some(deleted_canvas.as_str()) {
-                        local_state.set_last_canvas(None);
-                    }
-                    Ok(())
-                })
-                .await
+            if epoch
+                .as_ref()
+                .is_none_or(|epoch| handle.project_matches_epoch(epoch))
             {
-                logging::warn!(
-                    error.code = %error.code(),
-                    "app.local_state_update_after_entry_deletion_failed"
-                );
+                handle.coordinate_entry_change(&path, None).await;
+                let deleted_canvas = path.clone();
+                if let Err(error) = handle
+                    .update_local_project_state(move |local_state| {
+                        if local_state.last_canvas() == Some(deleted_canvas.as_str()) {
+                            local_state.set_last_canvas(None);
+                        }
+                        Ok(())
+                    })
+                    .await
+                {
+                    logging::warn!(
+                        error.code = %error.code(),
+                        "app.local_state_update_after_entry_deletion_failed"
+                    );
+                }
             }
             Ok(())
         })
@@ -1453,9 +1582,7 @@ fn render_preview_prompt(plan: &CompilePlan, schema: &ModelParameterSchema) -> S
     let video_count = plan
         .slots()
         .iter()
-        .filter(|slot| {
-            preview_slot_media_type(slot, schema) == Some(providers::MediaType::Video)
-        })
+        .filter(|slot| preview_slot_media_type(slot, schema) == Some(providers::MediaType::Video))
         .count();
     let mut modality_counts: BTreeMap<Option<providers::MediaType>, usize> = BTreeMap::new();
     let mut reference_count = 0usize;
@@ -1508,16 +1635,20 @@ fn render_preview_prompt(plan: &CompilePlan, schema: &ModelParameterSchema) -> S
                 after_slot = false;
             }
             PromptPart::Language(value) => {
+                if !text.is_empty() {
+                    text.push('\n');
+                }
+                text.push_str("Language: ");
                 text.push_str(value);
                 after_slot = false;
             }
             PromptPart::Slot(index) => {
-                let Some((media_type, position, modality_index)) =
-                    slot_info.get(*index).copied()
+                let Some((media_type, position, modality_index)) = slot_info.get(*index).copied()
                 else {
                     continue;
                 };
-                let Some(marker) = syntax.render_slot(media_type, position, modality_index, video_count)
+                let Some(marker) =
+                    syntax.render_slot(media_type, position, modality_index, video_count)
                 else {
                     omitted_slot = true;
                     after_slot = true;
@@ -2071,24 +2202,31 @@ impl AppHandle {
         node: &SymbolId,
         cancel: &CancellationToken,
     ) -> Result<PreparedSemanticGeneration, AppError> {
-        if cancel.is_cancelled() {
-            return Err(app_error("app.cancelled"));
-        }
-        self.ensure_semantic_scope_current(scope)?;
-        let resolved = match self
-            .resolve_semantic_node_schema(scope, node, cancel)
-            .await?
-        {
-            Ok(resolved) => resolved,
-            Err(diagnostics) => return Ok(PreparedSemanticGeneration::Invalid(diagnostics)),
-        };
-        self.prepare_semantic_generation_with_resolved(
-            scope,
-            node,
-            resolved,
-            cancel,
-            CompileMode::Execution,
-        )
+        let app = self.clone();
+        let scope = scope.clone();
+        let node = node.clone();
+        let cancel = cancel.clone();
+        self.on_runtime(async move {
+            if cancel.is_cancelled() {
+                return Err(app_error("app.cancelled"));
+            }
+            app.ensure_semantic_scope_current(&scope)?;
+            let resolved = match app
+                .resolve_semantic_node_schema(&scope, &node, &cancel)
+                .await?
+            {
+                Ok(resolved) => resolved,
+                Err(diagnostics) => return Ok(PreparedSemanticGeneration::Invalid(diagnostics)),
+            };
+            app.prepare_semantic_generation_with_resolved(
+                &scope,
+                &node,
+                resolved,
+                &cancel,
+                CompileMode::Execution,
+            )
+            .await
+        })
         .await
     }
 
@@ -2652,9 +2790,16 @@ impl AppHandle {
                     Err(error)
                         if error.code().as_str() == "app.cancelled" && !cancel.is_cancelled() =>
                     {
-                        probe_semantic_fact(&workspace, &root, backend, &path, frame_schedule, &cancel)
-                            .await?
-                            .entry
+                        probe_semantic_fact(
+                            &workspace,
+                            &root,
+                            backend,
+                            &path,
+                            frame_schedule,
+                            &cancel,
+                        )
+                        .await?
+                        .entry
                     }
                     other => other?,
                 };
@@ -2816,6 +2961,23 @@ impl AppHandle {
         ready: &PreparedSemanticRequest,
         cancel: &CancellationToken,
     ) -> Result<SemanticProviderRequest, AppError> {
+        let app = self.clone();
+        let scope = scope.clone();
+        let ready = ready.clone();
+        let cancel = cancel.clone();
+        self.on_runtime(async move {
+            app.materialize_semantic_request_inner(&scope, &ready, &cancel)
+                .await
+        })
+        .await
+    }
+
+    async fn materialize_semantic_request_inner(
+        &self,
+        scope: &SemanticRunScope,
+        ready: &PreparedSemanticRequest,
+        cancel: &CancellationToken,
+    ) -> Result<SemanticProviderRequest, AppError> {
         if cancel.is_cancelled() {
             return Err(app_error("app.cancelled"));
         }
@@ -2909,11 +3071,9 @@ impl AppHandle {
         let explicit_parameters = explicit_parameter_names(scope, plan.node());
         let mut neutral =
             providers::NeutralRequest::new().with_creative(creative_values(plan.params()));
-        for (name, value) in parameter_overrides(
-            plan.params(),
-            &provider_schema,
-            &explicit_parameters,
-        ) {
+        for (name, value) in
+            parameter_overrides(plan.params(), &provider_schema, &explicit_parameters)
+        {
             neutral = neutral.with_override(name, value);
         }
         for part in parts {

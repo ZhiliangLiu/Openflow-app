@@ -231,13 +231,27 @@ impl UiEvent {
     pub fn validate(&self, tree: &UiTree) -> Result<(), PluginError> {
         let node = tree.node(&self.id).ok_or_else(invalid_ui)?;
         match (node.content(), self.kind, &self.value) {
-            (UiContent::Button { .. }, UiEventKind::Click, UiEventValue::Null) => Ok(()),
-            (UiContent::Switch { .. }, UiEventKind::Commit, UiEventValue::Bool(_)) => Ok(()),
-            (UiContent::TextInput { .. }, UiEventKind::Commit, UiEventValue::Text(text))
-                if text.chars().count() <= MAX_UI_STRING_CHARS =>
-            {
-                Ok(())
-            }
+            (
+                UiContent::Button {
+                    disabled: false, ..
+                },
+                UiEventKind::Click,
+                UiEventValue::Null,
+            ) => Ok(()),
+            (
+                UiContent::Switch {
+                    disabled: false, ..
+                },
+                UiEventKind::Commit,
+                UiEventValue::Bool(_),
+            ) => Ok(()),
+            (
+                UiContent::TextInput {
+                    disabled: false, ..
+                },
+                UiEventKind::Commit,
+                UiEventValue::Text(text),
+            ) if text.chars().count() <= MAX_UI_STRING_CHARS => Ok(()),
             _ => Err(invalid_ui()),
         }
     }

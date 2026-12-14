@@ -325,7 +325,8 @@ fn expand_session_id(value: &str, session_id: &str) -> String {
 
 fn is_opencode_url(url: &Url) -> bool {
     url.host_str().is_some_and(|host| {
-        host.eq_ignore_ascii_case("opencode.ai") || host.to_ascii_lowercase().ends_with(".opencode.ai")
+        host.eq_ignore_ascii_case("opencode.ai")
+            || host.to_ascii_lowercase().ends_with(".opencode.ai")
     })
 }
 
@@ -1361,8 +1362,13 @@ fn deepseek_endpoint(config: &ProviderConfig, allow_loopback: bool) -> Option<St
 fn is_loopback_host(url: &Url) -> bool {
     match url.host() {
         Some(Host::Ipv4(address)) => address.is_loopback(),
-        Some(Host::Ipv6(address)) => address.is_loopback(),
-        Some(Host::Domain(domain)) => domain.eq_ignore_ascii_case("localhost"),
+        Some(Host::Ipv6(address)) => {
+            address.is_loopback()
+                || address
+                    .to_ipv4_mapped()
+                    .is_some_and(|ipv4| ipv4.is_loopback())
+        }
+        Some(Host::Domain(domain)) => crate::media::is_localhost_domain(domain),
         None => false,
     }
 }
@@ -1434,7 +1440,14 @@ impl DeepSeekFiles {
             return Ok(());
         }
         let file = self
-            .upload(client, &bytes, &digest, &input.mime_type, session_id, cancel)
+            .upload(
+                client,
+                &bytes,
+                &digest,
+                &input.mime_type,
+                session_id,
+                cancel,
+            )
             .await?;
         if let Some(cache) = client.cache.as_ref() {
             cache
@@ -2102,6 +2115,9 @@ fn chat_stream(
         let mut events = response.bytes_stream().eventsource();
         let mut state = ChatState::default();
         while let Some(next) = next_event(&mut events, &cancel, &secret).await? {
+            if next.data.trim().is_empty() {
+                continue;
+            }
             if next.data.trim() == "[DONE]" {
                 break;
             }
@@ -2355,7 +2371,10 @@ fn responses_stream(
                     let block_id = data.get("item_id").and_then(Value::as_str).unwrap_or("").to_owned();
                     if let Some(arguments) = data.get("arguments").and_then(Value::as_str)
                         && let Some(tool) = state.tools.get_mut(&block_id) {
-                            if !tool.arguments.is_empty() && tool.arguments != arguments {
+                            if !tool.arguments.is_empty()
+                                && tool.arguments != arguments
+                                && !json_arguments_equivalent(&tool.arguments, arguments)
+                            {
                                 Err(ProviderError::bad_response("function call arguments changed while streaming"))?;
                             }
                             tool.arguments = arguments.to_owned();
@@ -2392,8 +2411,7 @@ fn responses_stream(
                             };
                             if !tool.arguments.is_empty()
                                 && !tool.arguments.eq(full_arguments)
-                                && serde_json::from_str::<Value>(&tool.arguments).ok()
-                                    != serde_json::from_str::<Value>(full_arguments).ok()
+                                && !json_arguments_equivalent(&tool.arguments, full_arguments)
                             {
                                 Err(ProviderError::bad_response(
                                     "function call arguments changed while streaming",
@@ -2692,6 +2710,16 @@ async fn next_event(
                 None => Ok(None),
             }
         }
+    }
+}
+
+fn json_arguments_equivalent(left: &str, right: &str) -> bool {
+    match (
+        serde_json::from_str::<Value>(left),
+        serde_json::from_str::<Value>(right),
+    ) {
+        (Ok(left), Ok(right)) => left == right,
+        _ => false,
     }
 }
 
@@ -3319,9 +3347,14 @@ mod tests {
     #[test]
     fn opencode_hosts_get_the_session_header_unless_the_user_configures_one() {
         for api_url in ["https://opencode.ai/v1", "https://api.opencode.ai/v1"] {
-            let headers =
-                build_headers(&header_config(api_url, Vec::new()), "key", "session-1", true, false)
-                    .unwrap();
+            let headers = build_headers(
+                &header_config(api_url, Vec::new()),
+                "key",
+                "session-1",
+                true,
+                false,
+            )
+            .unwrap();
             assert_eq!(
                 header_value(&headers, OPENCODE_SESSION_HEADER).as_deref(),
                 Some("session-1"),
@@ -3353,10 +3386,7 @@ mod tests {
             Some(OPENFLOW_USER_AGENT)
         );
 
-        let custom = header_config(
-            "https://example.com/v1",
-            vec![("User-Agent", "client/1.0")],
-        );
+        let custom = header_config("https://example.com/v1", vec![("User-Agent", "client/1.0")]);
         let headers = build_headers(&custom, "key", "session-1", true, false).unwrap();
         assert_eq!(
             header_value(&headers, "user-agent").as_deref(),
@@ -3509,7 +3539,12 @@ mod tests {
                 "thinking",
                 json!({ "type": "disabled" }),
             ),
-            (Some("zai"), false, "thinking", json!({ "type": "disabled" })),
+            (
+                Some("zai"),
+                false,
+                "thinking",
+                json!({ "type": "disabled" }),
+            ),
             (Some("qwen"), false, "enable_thinking", json!(false)),
             (
                 Some("together"),
@@ -3523,12 +3558,7 @@ mod tests {
                 "reasoning",
                 json!({ "effort": "none" }),
             ),
-            (
-                Some("string-thinking"),
-                false,
-                "thinking",
-                json!("none"),
-            ),
+            (Some("string-thinking"), false, "thinking", json!("none")),
             (Some("openai"), true, "reasoning_effort", json!("none")),
             (None, true, "reasoning_effort", json!("none")),
         ];
@@ -3622,13 +3652,11 @@ mod tests {
             &[ThinkingLevel::Off, ThinkingLevel::Low, ThinkingLevel::High],
             None,
         );
-        let compat = thinking_compat(None, false);
         let default = build_anthropic_body(
             &config,
             &thinking_request(None),
             &limits,
             &reasoning,
-            &compat,
             None,
         )
         .unwrap();
@@ -3639,7 +3667,6 @@ mod tests {
             &thinking_request(Some(ThinkingLevel::Off)),
             &limits,
             &reasoning,
-            &compat,
             None,
         )
         .unwrap();
@@ -3651,7 +3678,6 @@ mod tests {
             &thinking_request(Some(ThinkingLevel::High)),
             &limits,
             &reasoning,
-            &compat,
             None,
         )
         .unwrap();
@@ -3664,11 +3690,12 @@ mod tests {
     #[test]
     fn validation_accepts_model_default_and_rejects_unsupported_levels() {
         let config = thinking_config(Protocol::OpenAiCompletions).with_models(vec![
-            ModelConfig::new("fixture", "Fixture")
-                .with_reasoning_efforts(ReasoningEfforts::Explicit(BTreeMap::from([(
+            ModelConfig::new("fixture", "Fixture").with_reasoning_efforts(
+                ReasoningEfforts::Explicit(BTreeMap::from([(
                     ThinkingLevel::High,
                     Some("high".to_owned()),
-                )]))),
+                )])),
+            ),
         ]);
         let client =
             TextClient::new(config, logging::Secret::new("fixture-key".to_owned())).unwrap();

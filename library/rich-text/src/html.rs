@@ -519,9 +519,14 @@ fn write_content(content: &BlockContent) -> Result<String, EditError> {
             ),
             None => format!("<p>{}</p>", write_leaf_html(leaf)),
         },
-        BlockContent::Heading { level, text } => {
-            format!("<h{level}>{}</h{level}>", write_leaf_html(text))
-        }
+        BlockContent::Heading { level, text } => match text.align {
+            Some(align) => format!(
+                "<h{level} style=\"text-align: {}\">{}</h{level}>",
+                align_name(align),
+                write_leaf_html(text)
+            ),
+            None => format!("<h{level}>{}</h{level}>", write_leaf_html(text)),
+        },
         BlockContent::CodeBlock { info, text, .. } => {
             let language = info.split_whitespace().next().unwrap_or("");
             let escaped = escape_text(&text.text);
@@ -633,15 +638,16 @@ fn write_leaf_inline(leaf: &Leaf, output: &mut String) {
     }
     let mut active: Vec<Mark> = Vec::new();
     for (start, end, marks) in segments {
-        for mark in active.iter().rev() {
-            if !marks.iter().any(|candidate| candidate == mark) {
-                output.push_str(close_mark(mark));
-            }
+        let common = active
+            .iter()
+            .zip(&marks)
+            .take_while(|(left, right)| left == right)
+            .count();
+        for mark in active[common..].iter().rev() {
+            output.push_str(close_mark(mark));
         }
-        for mark in &marks {
-            if !active.iter().any(|candidate| candidate == mark) {
-                output.push_str(&open_mark(mark));
-            }
+        for mark in &marks[common..] {
+            output.push_str(&open_mark(mark));
         }
         write_text_segment(leaf, start, end, output);
         active = marks;
@@ -675,10 +681,17 @@ fn open_mark(mark: &Mark) -> String {
         Mark::Highlight => "<mark>".to_string(),
         Mark::Superscript => "<sup>".to_string(),
         Mark::Subscript => "<sub>".to_string(),
-        Mark::Link { href, .. } => format!(
-            "<a target=\"_blank\" rel=\"noopener noreferrer nofollow\" href=\"{}\">",
-            escape_attribute(href)
-        ),
+        Mark::Link { href, title } => match title {
+            Some(title) if !title.is_empty() => format!(
+                "<a target=\"_blank\" rel=\"noopener noreferrer nofollow\" href=\"{}\" title=\"{}\">",
+                escape_attribute(href),
+                escape_attribute(title)
+            ),
+            _ => format!(
+                "<a target=\"_blank\" rel=\"noopener noreferrer nofollow\" href=\"{}\">",
+                escape_attribute(href)
+            ),
+        },
     }
 }
 

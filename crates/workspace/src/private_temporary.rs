@@ -134,6 +134,9 @@ impl PrivateTemporaryRoot {
         blocking("create private temporary directory", move || {
             let handle = root.handle();
             let name = format!("{prefix}-{}", Uuid::new_v4().hyphenated());
+            if !is_valid_segment(&name) {
+                return Err(WorkspaceError::InvalidPath);
+            }
             handle.create_dir_mode(&name, PRIVATE_DIRECTORY_MODE)?;
             handle.sync()?;
             let directory = handle.open_dir(&name)?;
