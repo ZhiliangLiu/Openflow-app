@@ -51,7 +51,7 @@ Click `New project…` (`Cmd/Ctrl+N`) to configure:
   - `Resolution`: Short-side pixel tier (for example, `1080p`).
   - `Frame rate`: Positive integer (for example, `24`).
   - `Content language`: BCP 47 language tag (for example, `en` or `zh-CN`) used for names and prompts.
-- **Default models (optional)**: Optional provider and model pairs for `text`, `image`, `video`, and `audio` tasks.
+- **Default models (optional)**: One dropdown each for `Text`, `Image`, `Video`, and `Audio` tasks. Each lists the configured models that can perform that task as `provider · model`; leave a task at `Not set` to keep its default unassigned. A task with no configured models stays disabled until you add models in `Settings`.
 
 ![New Project Dialog](../assets/screenshots/en/new-project-dialog.png)
 
