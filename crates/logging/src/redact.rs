@@ -9,6 +9,7 @@ const MODULES: &[&str] = &[
     "app",
     "canvas",
     "connectors",
+    "document",
     "local_models",
     "logging",
     "media",

@@ -1,11 +1,67 @@
 use std::sync::Arc;
+use std::sync::atomic::AtomicU64;
+use std::time::Duration;
+use std::time::Instant;
 
 use types::CancellationToken;
 use workspace::WriteMode;
 
+use crate::perf::micros;
+use crate::perf::millis;
 use crate::*;
 
 const MAX_DOCUMENT_BYTES: u64 = 20 * 1024 * 1024;
+
+static SLOW_OPEN_WARN: AtomicU64 = AtomicU64::new(crate::perf::WARN_NEVER);
+
+struct OpenTiming {
+    requested_at: Instant,
+    started_at: Instant,
+    state_lock: Duration,
+    read: Duration,
+    decode: Duration,
+    bytes: u64,
+}
+
+impl OpenTiming {
+    fn new(requested_at: Instant, started_at: Instant) -> Self {
+        Self {
+            requested_at,
+            started_at,
+            state_lock: Duration::ZERO,
+            read: Duration::ZERO,
+            decode: Duration::ZERO,
+            bytes: 0,
+        }
+    }
+
+    fn finish(&self) {
+        let total = self.requested_at.elapsed();
+        let total_ms = millis(total);
+        logging::debug!(
+            target: "document::perf",
+            queue_us = micros(self.started_at.saturating_duration_since(self.requested_at)),
+            state_lock_us = micros(self.state_lock),
+            read_us = micros(self.read),
+            decode_us = micros(self.decode),
+            total_ms,
+            bytes = self.bytes,
+            "document.perf_open"
+        );
+        if total_ms > crate::perf::SLOW_THRESHOLD_MS
+            && crate::perf::allow_slow_operation(&SLOW_OPEN_WARN)
+        {
+            logging::warn!(
+                target: "document::perf",
+                operation = 0_u64,
+                duration_ms = total_ms,
+                threshold_ms = crate::perf::SLOW_THRESHOLD_MS,
+                bytes = self.bytes,
+                "document.perf_slow_operation"
+            );
+        }
+    }
+}
 
 pub(crate) struct DocumentSlot {
     pub(crate) id: DocumentId,
@@ -69,10 +125,16 @@ impl DocumentSlot {
 
 impl AppHandle {
     pub async fn open_document(&self, path: &WorkspacePath) -> Result<DocumentView, AppError> {
+        let requested_at = Instant::now();
         let handle = self.clone();
         let path = path.clone();
-        self.on_runtime(async move { handle.open_document_inner(path).await })
-            .await
+        self.on_runtime(async move {
+            let mut timing = OpenTiming::new(requested_at, Instant::now());
+            let result = handle.open_document_inner(path, &mut timing).await;
+            timing.finish();
+            result
+        })
+        .await
     }
 
     pub fn document_save_state(&self, id: &DocumentId) -> Result<DocumentSaveState, AppError> {
@@ -93,21 +155,35 @@ impl AppHandle {
             .collect()
     }
 
-    async fn open_document_inner(&self, path: WorkspacePath) -> Result<DocumentView, AppError> {
-        self.state().available()?;
+    async fn open_document_inner(
+        &self,
+        path: WorkspacePath,
+        timing: &mut OpenTiming,
+    ) -> Result<DocumentView, AppError> {
         let (project_id, workspace) = {
+            let lock_started = Instant::now();
             let state = self.state();
+            timing.state_lock += lock_started.elapsed();
+            state.available()?;
             let project = state.project()?;
             (project.id, project.workspace.clone())
         };
+        let read_started = Instant::now();
         let snapshot = workspace
             .read_limited(&path, MAX_DOCUMENT_BYTES, &CancellationToken::new())
             .await?;
+        timing.read = read_started.elapsed();
         let path = snapshot.path().clone();
         let entry = snapshot.entry_key().clone();
         let (bytes, revision) = snapshot.into_parts();
-        let (text, encoding) = decode_text_bytes(&bytes)?;
+        timing.bytes = bytes.len() as u64;
+        let decode_started = Instant::now();
+        let decoded = decode_text_bytes(&bytes);
+        timing.decode = decode_started.elapsed();
+        let (text, encoding) = decoded?;
+        let lock_started = Instant::now();
         let mut state = self.state();
+        timing.state_lock += lock_started.elapsed();
         state.available()?;
         let project = state.project()?;
         if project.id != project_id {
