@@ -105,13 +105,10 @@ fn has_real_input(text: &str, mentions: &[PendingMention]) -> bool {
 enum SendButtonStyle {
     Outline,
     Primary,
-    Stop,
 }
 
-fn send_button_style(running: bool, has_text: bool) -> SendButtonStyle {
-    if running {
-        SendButtonStyle::Stop
-    } else if has_text {
+fn send_button_style(_running: bool, has_text: bool) -> SendButtonStyle {
+    if has_text {
         SendButtonStyle::Primary
     } else {
         SendButtonStyle::Outline
@@ -361,6 +358,7 @@ pub struct Composer {
     mention_context: Option<MentionContext>,
     remote_request: Option<RemoteMentionRequest>,
     running: bool,
+    stopping: bool,
     models: Vec<ComposerModel>,
     selected_model: Option<usize>,
     context_usage: Option<app::ContextUsage>,
@@ -441,6 +439,7 @@ impl Composer {
             mention_context: None,
             remote_request: None,
             running: false,
+            stopping: false,
             models: Vec::new(),
             selected_model: None,
             context_usage: None,
@@ -1043,6 +1042,18 @@ impl Composer {
         cx.notify();
     }
 
+    pub fn set_stopping(&mut self, stopping: bool, cx: &mut Context<Self>) {
+        if self.stopping == stopping {
+            return;
+        }
+        self.stopping = stopping;
+        cx.notify();
+    }
+
+    pub(crate) fn has_content(&self, cx: &App) -> bool {
+        self.has_text(cx)
+    }
+
     pub fn set_models(&mut self, models: Vec<ComposerModel>, cx: &mut Context<Self>) {
         self.models = models;
         if self
@@ -1392,35 +1403,46 @@ impl Composer {
 
     fn render_action(&self, cx: &mut Context<Self>) -> AnyElement {
         let running = self.running;
+        let stopping = self.stopping;
         let has_text = self.has_text(cx);
         let style = send_button_style(running, has_text);
-        let state = if running {
-            ActionState::Running { progress: None }
+        let label = if running || stopping {
+            t!("agent.composer.queue")
         } else {
-            ActionState::Idle
+            t!("agent.composer.send")
         };
-        let button = MultiStateButton::new("agent-composer-send", state)
+        let button = MultiStateButton::new("agent-composer-send", ActionState::Idle)
             .with_size(Size::Small)
-            .label(ActionState::Idle, t!("agent.composer.send"))
-            .label(
-                ActionState::Running { progress: None },
-                t!("agent.composer.stop"),
-            )
-            .disabled(!running && !has_text)
+            .label(ActionState::Idle, label)
+            .disabled(!has_text)
             .on_click(cx.listener(|composer, _, window, cx| {
-                if composer.running {
-                    cx.emit(ComposerEvent::Stop);
-                } else {
-                    composer.submit(window, cx);
-                }
+                composer.submit(window, cx);
             }));
-        match style {
-            SendButtonStyle::Outline | SendButtonStyle::Stop => button
-                .variant(ButtonVariant::Secondary)
-                .outline()
-                .into_any_element(),
-            SendButtonStyle::Primary => button.variant(ButtonVariant::Primary).into_any_element(),
-        }
+        let button = match style {
+            SendButtonStyle::Outline => button.variant(ButtonVariant::Secondary).outline(),
+            SendButtonStyle::Primary => button.variant(ButtonVariant::Primary),
+        };
+        let stop = (running || stopping).then(|| {
+            action_button("agent-composer-stop", !stopping, cx)
+                .ghost()
+                .small()
+                .label(if stopping {
+                    t!("agent.composer.stopping").into_owned()
+                } else {
+                    t!("agent.composer.stop").into_owned()
+                })
+                .on_click(cx.listener(|composer, _, _, cx| {
+                    if !composer.stopping {
+                        cx.emit(ComposerEvent::Stop);
+                    }
+                }))
+        });
+        h_flex()
+            .items_center()
+            .gap_1()
+            .children(stop)
+            .child(button)
+            .into_any_element()
     }
 }
 
@@ -1728,9 +1750,9 @@ mod tests {
     }
 
     #[test]
-    fn running_send_is_stop() {
-        assert_eq!(send_button_style(true, false), SendButtonStyle::Stop);
-        assert_eq!(send_button_style(true, true), SendButtonStyle::Stop);
+    fn running_send_stays_a_send_action() {
+        assert_eq!(send_button_style(true, false), SendButtonStyle::Outline);
+        assert_eq!(send_button_style(true, true), SendButtonStyle::Primary);
     }
 
     #[test]

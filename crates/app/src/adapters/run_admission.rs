@@ -3,13 +3,13 @@ use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use agent::{
-    AgentCommand, AgentDependencies, AgentError, AgentEvent, AgentRuntime, Attachment,
+    AgentCommand, AgentDependencies, AgentError, AgentEvent, AgentQueue, AgentRuntime, Attachment,
     AttachmentStore, CommandOutcome, EventStream, ForkPoint, ForkedSession, HostEnvironment,
-    ImageInput, ImageReference, InternalRun, MentionMedia, RemoteTeamPort, RemoteTeamReply,
-    RemoteTeamRequest, RunAdmission, RunCompletion, RunHandle, RunOutcome, RunSource, SendOutcome,
-    SessionDelivery, SessionFile, SessionHandle, SessionListing, SessionRevision, SessionSnapshot,
-    SessionStore, StoredSession, TeamCatalog, TeamDefinition, TeamSummary, Tool, ToolProvider,
-    ToolRequest, ToolScope, ToolStatus, UserMessage, WorkspaceId,
+    ImageInput, ImageReference, InternalRun, MentionMedia, QueueCommand, QueueOutcome,
+    RemoteTeamPort, RemoteTeamReply, RemoteTeamRequest, RunAdmission, RunCompletion, RunHandle,
+    RunOutcome, RunSource, SendOutcome, SessionDelivery, SessionFile, SessionHandle, SessionListing,
+    SessionRevision, SessionSnapshot, SessionStore, StoredSession, TeamCatalog, TeamDefinition,
+    TeamSummary, Tool, ToolProvider, ToolRequest, ToolScope, ToolStatus, UserMessage, WorkspaceId,
 };
 use tokio::sync::oneshot;
 use types::{CancellationToken, RunId, TaskId};
@@ -1259,6 +1259,45 @@ impl AppHandle {
                 .subscribe(&session)
                 .await
                 .map_err(AppError::from)
+        })
+        .await
+    }
+
+    pub async fn agent_queue(&self, session: &SessionHandle) -> Result<AgentQueue, AppError> {
+        let handle = self.clone();
+        let session = session.clone();
+        self.on_runtime(async move {
+            let manager = AgentManager::for_handle(&handle)?;
+            manager.verify_session_project(&session)?;
+            manager.runtime.queue(&session).await.map_err(AppError::from)
+        })
+        .await
+    }
+
+    pub async fn edit_agent_queue(
+        &self,
+        session: &SessionHandle,
+        command: QueueCommand,
+    ) -> Result<QueueOutcome, AppError> {
+        let handle = self.clone();
+        let session = session.clone();
+        self.on_runtime(async move {
+            let manager = AgentManager::for_handle(&handle)?;
+            manager.verify_session_project(&session)?;
+            manager
+                .runtime
+                .edit_queued(&session, command)
+                .await
+                .map_err(AppError::from)
+        })
+        .await
+    }
+
+    pub async fn stop_agent_run(&self, run_id: RunId) -> Result<(), AppError> {
+        let handle = self.clone();
+        self.on_runtime(async move {
+            let manager = AgentManager::for_handle(&handle)?;
+            manager.runtime.stop(&run_id).await.map_err(AppError::from)
         })
         .await
     }
