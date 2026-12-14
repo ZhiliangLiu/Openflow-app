@@ -71,6 +71,7 @@ struct RenameState {
     file: SessionFile,
     original: String,
     input: Entity<InputState>,
+    restore_focus: Option<FocusHandle>,
     saving: bool,
     _subscription: Subscription,
 }
@@ -245,6 +246,13 @@ impl HistoryView {
         &self.sessions
     }
 
+    pub(crate) fn renaming_input_for(&self, file: &SessionFile) -> Option<&Entity<InputState>> {
+        self.renaming
+            .as_ref()
+            .filter(|rename| &rename.file == file)
+            .map(|rename| &rename.input)
+    }
+
     #[cfg(test)]
     pub(crate) fn renaming_input(&self) -> Option<&Entity<InputState>> {
         self.renaming.as_ref().map(|rename| &rename.input)
@@ -364,10 +372,39 @@ impl HistoryView {
         if summary.running || summary.readonly {
             return;
         }
-        let original: String = session_title(&summary)
-            .chars()
-            .take(RENAME_MAX_CHARS)
-            .collect();
+        let restore_focus = self.focus.clone();
+        self.begin_rename(
+            file,
+            session_title(&summary).to_string(),
+            Some(restore_focus),
+            window,
+            cx,
+        );
+    }
+
+    pub(crate) fn start_header_rename(
+        &mut self,
+        file: SessionFile,
+        title: SharedString,
+        restore_focus: Option<FocusHandle>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.renaming.is_some() {
+            return;
+        }
+        self.begin_rename(file, title.to_string(), restore_focus, window, cx);
+    }
+
+    fn begin_rename(
+        &mut self,
+        file: SessionFile,
+        original: String,
+        restore_focus: Option<FocusHandle>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let original: String = original.chars().take(RENAME_MAX_CHARS).collect();
         let prefill = original.clone();
         let input = cx.new(|cx| InputState::new(window, cx).default_value(prefill.clone()));
         let range = 0..prefill.len();
@@ -395,11 +432,21 @@ impl HistoryView {
             file,
             original,
             input,
+            restore_focus,
             saving: false,
             _subscription: subscription,
         });
         window.focus(&focus, cx);
         cx.notify();
+    }
+
+    pub(crate) fn clear_rename(&mut self, cx: &mut Context<Self>) {
+        if self.renaming.as_ref().is_some_and(|rename| rename.saving) {
+            return;
+        }
+        if self.renaming.take().is_some() {
+            cx.notify();
+        }
     }
 
     fn finish_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -414,6 +461,7 @@ impl HistoryView {
         let original = rename.original.clone();
         let file = rename.file.clone();
         let input = rename.input.clone();
+        let restore_focus = rename.restore_focus.clone();
         if name.is_empty()
             || name.chars().count() > RENAME_MAX_CHARS
             || name == original.trim()
@@ -454,8 +502,8 @@ impl HistoryView {
                     }
                     Err(error) => ErrorCenter::report("agent.history", error, cx),
                 }
-                if input_focused {
-                    window.focus(&view.focus, cx);
+                if input_focused && let Some(focus) = restore_focus {
+                    window.focus(&focus, cx);
                 }
                 cx.notify();
             });
@@ -466,15 +514,19 @@ impl HistoryView {
         .detach();
     }
 
-    fn cancel_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn cancel_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(rename) = self.renaming.as_ref() else {
             return;
         };
         if rename.saving {
             return;
         }
+        let focused = rename.input.read(cx).focus_handle(cx).is_focused(window);
+        let restore_focus = rename.restore_focus.clone();
         self.renaming = None;
-        window.focus(&self.focus, cx);
+        if focused && let Some(focus) = restore_focus {
+            window.focus(&focus, cx);
+        }
         cx.notify();
     }
 

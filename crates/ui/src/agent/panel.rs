@@ -9,6 +9,8 @@ use gpui_kit::assets::IconName;
 use gpui_kit::base::text::{TextView as StreamingTextView, TextViewMotion};
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::button::ButtonVariants as _;
+use gpui_kit::component::input::{Escape, Input};
+use gpui_kit::component::menu::DropdownMenu;
 use gpui_kit::component::message_scroller::MessageScroller;
 use gpui_kit::component::{Disableable as _, Icon, Sizable as _, Size};
 use gpui_kit::prelude::FluentBuilder;
@@ -272,6 +274,7 @@ pub struct AgentPanel {
     pending_prompts: VecDeque<LastMessage>,
     deferred_prompts: VecDeque<LastMessage>,
     session_running: bool,
+    session_readonly: bool,
     window_handle: AnyWindowHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -347,6 +350,7 @@ impl AgentPanel {
             pending_prompts: VecDeque::new(),
             deferred_prompts: VecDeque::new(),
             session_running: false,
+            session_readonly: false,
             window_handle,
             _subscriptions: Vec::new(),
         };
@@ -366,6 +370,7 @@ impl AgentPanel {
                         this.run = None;
                         this.opening = false;
                         this.session_running = false;
+                        this.session_readonly = false;
                         this.deferred_prompts.append(&mut this.pending_prompts);
                         this.last_message = None;
                         this.error = None;
@@ -502,6 +507,12 @@ impl AgentPanel {
             },
         );
         panel._subscriptions.push(transcript_subscription);
+        let history_subscription = cx.observe(&panel.history, |panel, _, cx| {
+            if !panel.history_open {
+                cx.notify();
+            }
+        });
+        panel._subscriptions.push(history_subscription);
         let activation_subscription = cx.observe_window_activation(window, |panel, window, cx| {
             if !window.is_window_active() {
                 panel
@@ -579,6 +590,26 @@ impl AgentPanel {
             self.session_name_override = Some((file.clone(), name));
             cx.notify();
         }
+    }
+
+    fn start_header_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(file) = self.current_file.clone() else {
+            return;
+        };
+        if self.opening || self.run.is_some() || self.session_running || self.session_readonly {
+            return;
+        }
+        let title: SharedString = header_title(self.session_name(cx))
+            .unwrap_or_else(|| t!("agent.history.untitled").into_owned().into());
+        let restore_focus = self
+            .composer
+            .read(cx)
+            .input()
+            .map(|input| input.read(cx).focus_handle(cx));
+        self.history.update(cx, |history, cx| {
+            history.start_header_rename(file, title, restore_focus, window, cx);
+        });
+        cx.notify();
     }
 
     fn session_name<'a>(&'a self, cx: &'a App) -> Option<&'a SharedString> {
@@ -736,6 +767,9 @@ impl AgentPanel {
         if self.app_state.read(cx).project().is_none() {
             return;
         }
+        if !matches!(&target, SessionTarget::Current) {
+            self.history.update(cx, |history, cx| history.clear_rename(cx));
+        }
         let handle = self.app_state.read(cx).handle().clone();
         let current_file = match &target {
             SessionTarget::Current => self.current_file.clone(),
@@ -765,6 +799,7 @@ impl AgentPanel {
         self.session = None;
         self.run = None;
         self.session_running = false;
+        self.session_readonly = false;
         self.sandboxed_auto_approve = false;
         self.opening = true;
         let generation = self.generation;
@@ -860,6 +895,7 @@ impl AgentPanel {
                 }
                 let running = snapshot.running;
                 panel.session_running = running;
+                panel.session_readonly = snapshot.readonly;
                 let context_usage = snapshot.context_usage.clone();
                 let semantic = panel.app_state.read(cx).semantic_snapshot().cloned();
                 panel.composer.update(cx, |composer, cx| {
@@ -1728,7 +1764,26 @@ impl AgentPanel {
 
     fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let name = header_title(self.session_name(cx));
+        let file = self.current_file.clone();
+        let renaming = file
+            .as_ref()
+            .and_then(|file| self.history.read(cx).renaming_input_for(file).cloned());
+        let panel = cx.weak_entity();
+        let new_chat_label = SharedString::from(t!("agent.new_chat"));
+        let rename_label = SharedString::from(t!("agent.history.rename"));
+        let running = self.opening || self.run.is_some() || self.session_running;
+        let can_rename =
+            file.is_some() && !running && !self.session_readonly && renaming.is_none();
+        let size = control_size(cx);
         let theme = cx.global::<AppTheme>();
+        let border_width = theme.style.border.width;
+        let border_color = theme.colors.border.subtle;
+        let rename_line_height = theme
+            .style
+            .typography(TypographyRole::PanelTitle, size)
+            .line_height
+            * crate::design::text_scale(cx);
+        let rename_text_color = theme.colors.text.primary;
         h_flex()
             .min_h(rems(2.75))
             .flex_shrink_0()
@@ -1736,15 +1791,54 @@ impl AgentPanel {
             .justify_between()
             .gap_2()
             .px_3()
-            .border_b(theme.style.border.width)
-            .border_color(theme.colors.border.subtle)
-            .child(h_flex().flex_1().min_w_0().when_some(name, |row, name| {
-                row.child(
-                    typography(div(), TypographyRole::PanelTitle, control_size(cx), cx)
-                        .min_w_0()
-                        .truncate()
-                        .child(name),
-                )
+            .border_b(border_width)
+            .border_color(border_color)
+            .child(h_flex().flex_1().min_w_0().map(|row| {
+                match renaming {
+                    Some(input) => row.child(
+                        div()
+                            .id("agent-header-rename")
+                            .test_support()
+                            .w_full()
+                            .min_w_0()
+                            .on_action(cx.listener(|panel, _: &Escape, window, cx| {
+                                panel.history.update(cx, |history, cx| {
+                                    history.cancel_rename(window, cx);
+                                });
+                                cx.stop_propagation();
+                            }))
+                            .on_key_down(|event: &KeyDownEvent, _, cx| {
+                                if matches!(event.keystroke.key.as_str(), "enter" | "escape") {
+                                    cx.stop_propagation();
+                                }
+                            })
+                            .child(
+                                typography(
+                                    Input::new(&input)
+                                        .aria_label(t!("agent.history.rename").into_owned())
+                                        .appearance(false)
+                                        .bordered(false)
+                                        .focus_bordered(false)
+                                        .with_size(size)
+                                        .h(rename_line_height)
+                                        .px_0()
+                                        .py_0(),
+                                    TypographyRole::PanelTitle,
+                                    size,
+                                    cx,
+                                )
+                                .text_color(rename_text_color),
+                            ),
+                    ),
+                    None => row.when_some(name, |row, name| {
+                        row.child(
+                            typography(div(), TypographyRole::PanelTitle, size, cx)
+                                .min_w_0()
+                                .truncate()
+                                .child(name),
+                        )
+                    }),
+                }
             }))
             .child(
                 h_flex()
@@ -1772,6 +1866,50 @@ impl AgentPanel {
                         .on_click(
                             cx.listener(|panel, _, window, cx| panel.open_history(window, cx)),
                         ),
+                    )
+                    .child(
+                        icon_button(
+                            "agent-session-menu",
+                            concept(Concept::More),
+                            t!("agent.transcript.menu"),
+                            true,
+                            cx,
+                        )
+                        .dropdown_menu(move |menu, window, cx| {
+                            let panel = panel.clone();
+                            let rename_panel = panel.clone();
+                            AppMenu::new()
+                                .item(AppMenuItem::new(new_chat_label.clone()).on_select(
+                                    move |_, window, cx| {
+                                        if let Err(error) = panel.update(cx, |panel, cx| {
+                                            panel.new_chat(window, cx);
+                                        }) {
+                                            logging::warn!(
+                                                reason = ?error,
+                                                "agent panel released before new session"
+                                            );
+                                        }
+                                    },
+                                ))
+                                .item(
+                                    AppMenuItem::new(rename_label.clone())
+                                        .concept(Concept::Personalization)
+                                        .disabled(!can_rename)
+                                        .on_select(move |_, window, cx| {
+                                            if let Err(error) =
+                                                rename_panel.update(cx, |panel, cx| {
+                                                    panel.start_header_rename(window, cx);
+                                                })
+                                            {
+                                                logging::warn!(
+                                                    reason = ?error,
+                                                    "agent panel released before header rename"
+                                                );
+                                            }
+                                        }),
+                                )
+                                .build_in(menu, window, cx)
+                        }),
                     ),
             )
     }
@@ -3773,6 +3911,137 @@ mod tests {
                 panel.read(cx).session_name_override().is_none(),
                 "a rename of the previous session does not title the new one"
             );
+        });
+        runtime.block_on(harness.shutdown()).expect("shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn header_rename_saves_and_cancels_the_current_conversation_title(cx: &mut TestAppContext) {
+        let (environment, _directory) = panel_environment();
+        let PanelEnvironment {
+            runtime,
+            harness,
+            provider,
+        } = environment;
+        let handle = harness.handle();
+        let (panel, window) = start_panel(cx, &handle);
+        let (_first, current) = seed_two_sessions(&runtime, window, &panel, &provider);
+        open_history(&runtime, window, &panel);
+        window.update(|_, cx| {
+            panel.update(cx, |panel, cx| panel.open_history_session(current.clone(), cx));
+        });
+        wait_until(&runtime, window, "the reopened session title", |window| {
+            window.update(|_, cx| {
+                let panel = panel.read(cx);
+                !panel.history_open()
+                    && !panel.opening
+                    && panel
+                        .session
+                        .as_ref()
+                        .is_some_and(|session| session.file() == &current)
+                    && panel.session_name(cx).is_some()
+            })
+        });
+        let original = window
+            .update(|_, cx| {
+                panel
+                    .read(cx)
+                    .session_name(cx)
+                    .map(|name| name.to_string())
+            })
+            .expect("the current session title");
+        let input_id = "agent-header-rename";
+        let begin_header_rename = |window: &mut VisualTestContext| {
+            window.update(|window, cx| {
+                panel.update(cx, |panel, cx| {
+                    panel.start_header_rename(window, cx);
+                });
+                window.render_frame(cx);
+            });
+            window.run_until_parked();
+        };
+
+        begin_header_rename(window);
+        window.update(|window, cx| {
+            let history = panel.read(cx).history_view().read(cx);
+            let input = history
+                .renaming_input_for(&current)
+                .expect("the header rename input");
+            assert_eq!(input.read(cx).value().as_ref(), original.as_str());
+            assert_eq!(input.read(cx).selected_range(), 0..original.len());
+            assert!(window.try_find(input_id).is_some());
+        });
+
+        window.simulate_keystrokes("escape");
+        window.run_until_parked();
+        window.update(|window, cx| window.render_frame(cx));
+        window.update(|window, cx| {
+            let panel = panel.read(cx);
+            assert!(panel.history_view().read(cx).renaming_input().is_none());
+            assert!(panel.session_name_override().is_none());
+            assert!(window.try_find(input_id).is_none());
+        });
+
+        begin_header_rename(window);
+        window.update(|window, cx| window.press("enter", cx));
+        window.run_until_parked();
+        window.update(|_, cx| {
+            let panel = panel.read(cx);
+            assert!(
+                panel.history_view().read(cx).renaming_input().is_none(),
+                "an unchanged title cancels the rename"
+            );
+            assert!(panel.session_name_override().is_none());
+        });
+
+        begin_header_rename(window);
+        window.update(|window, cx| {
+            window.input("   ", cx);
+            window.press("enter", cx);
+        });
+        window.run_until_parked();
+        window.update(|_, cx| {
+            let panel = panel.read(cx);
+            assert!(
+                panel.history_view().read(cx).renaming_input().is_none(),
+                "a whitespace-only title cancels the rename"
+            );
+            assert!(panel.session_name_override().is_none());
+        });
+
+        begin_header_rename(window);
+        window.update(|window, cx| {
+            window.input("Renamed from the header", cx);
+            window.press("enter", cx);
+        });
+        wait_until(&runtime, window, "the renamed header title", |window| {
+            window.update(|_, cx| {
+                panel
+                    .read(cx)
+                    .session_name_override()
+                    .map(|name| name.as_ref())
+                    == Some("Renamed from the header")
+            })
+        });
+        window.update(|window, cx| window.render_frame(cx));
+        window.update(|window, cx| {
+            let panel = panel.read(cx);
+            assert!(panel.history_view().read(cx).renaming_input().is_none());
+            assert_eq!(
+                panel.session_name(cx).map(|name| name.as_ref()),
+                Some("Renamed from the header")
+            );
+            assert_eq!(
+                panel
+                    .history_view()
+                    .read(cx)
+                    .sessions()
+                    .iter()
+                    .find(|session| session.file == current)
+                    .and_then(|session| session.name.as_deref()),
+                Some("Renamed from the header")
+            );
+            assert!(window.try_find(input_id).is_none());
         });
         runtime.block_on(harness.shutdown()).expect("shutdown");
     }
