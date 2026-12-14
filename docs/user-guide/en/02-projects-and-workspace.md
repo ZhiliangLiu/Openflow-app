@@ -102,6 +102,7 @@ Opening a project loads the **Workspace**, organized into five coordinated regio
 
 The borderless badge in the center of the titlebar shows the save state. Use the segmented control beside the tabs to switch views.
 
+- **Sidebar toggles**: the panel buttons at the far left and far right of the titlebar collapse and expand the left and right sidebars. Collapsing and expanding animate smoothly, so the canvas or document reclaims the full width instead of jumping.
 - Open `More` for `Version history`, `Trash` or `Creative Studio`.
 - **`Share`**: Triggers project export/sharing options.
 - **`Run` / `Stop`**: Starts or halts active generation runs.
@@ -129,7 +130,7 @@ Right-click a tab to see which tab the close command targets. `Close others` is 
 
 ### Left Panel (6 Tabs)
 
-Toggle the left panel with `Cmd/Ctrl+B` (when focus is outside the Rich Text Editor). It houses six tabs:
+Toggle the left panel with `Cmd/Ctrl+B` (when focus is outside the Rich Text Editor) or with the `Collapse left sidebar` / `Expand left sidebar` button at the far left of the titlebar. The panel slides and fades to give the canvas or document the full width. It houses six tabs:
 
 | Tab | Role |
 | :--- | :--- |
@@ -156,7 +157,7 @@ Switching to the `Assets` tab in the left sidebar shows the project-level assets
 
 ### Right Panel (2 Tabs)
 
-Toggle the right panel with `Cmd/Ctrl+J`. It switches between:
+Toggle the right panel with `Cmd/Ctrl+J` or with the `Collapse right sidebar` / `Expand right sidebar` button at the far right of the titlebar. It slides and fades in or out, and switches between:
 
 - **`Inspector`**: Context-sensitive editor for the selected entity, generation node recipe, document reference, or broken links. Its sticky header keeps `Name`, `Locate on Canvas`, and `Send to Assistant` visible, while identity and advanced controls collapse below the primary content.
 - **`Assistant`**: The embedded AI Assistant conversation panel with `@` mentions, `/` skills, Plan Mode, and approval cards.

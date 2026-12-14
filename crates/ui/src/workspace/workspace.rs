@@ -38,7 +38,7 @@ use crate::design::media::viewer::ViewerOpenResult;
 use crate::design::toast::Toast;
 use crate::design::{
     AppMenu, AppMenuItem, AppSplit, ArtTone, EmptyState, EmptyStateVariant, GenerativeArt,
-    OverlayHeader, OverlayPanel, SegmentedControl, SegmentedItem, SplitPanel, StatusDot,
+    IconButton, OverlayHeader, OverlayPanel, SegmentedControl, SegmentedItem, SplitPanel, StatusDot,
     StatusTone, TaskCenterPopover, TextStateSwap, action_button, icon_button, tab_style,
     typography,
 };
@@ -1340,21 +1340,26 @@ impl WorkspaceShell {
             self.reset_columns(cx);
             return;
         }
-        self.layout.left_collapsed = !self.layout.left_collapsed;
-        if !self.layout.left_collapsed {
-            self.left_auto_collapsed = false;
-        }
+        let left_open = !self.layout.left_collapsed && !self.left_auto_collapsed;
+        self.layout.left_collapsed = left_open;
+        self.left_auto_collapsed = false;
         self.persist_layout(cx);
         self.reset_columns(cx);
     }
 
     pub fn toggle_right_panel(&mut self, cx: &mut Context<Self>) {
         if self.right_tab == WorkspaceRightTab::Inspector {
-            self.layout.right_collapsed = !self.layout.right_collapsed;
-            if self.layout.right_collapsed {
+            if self.is_compact() && self.compact_right_open {
+                self.compact_right_open = false;
+                self.layout.right_collapsed = true;
                 self.left_auto_collapsed = false;
-            } else if self.is_compact() {
-                self.left_auto_collapsed = true;
+            } else {
+                self.layout.right_collapsed = !self.layout.right_collapsed;
+                if self.layout.right_collapsed {
+                    self.left_auto_collapsed = false;
+                } else if self.is_compact() {
+                    self.left_auto_collapsed = true;
+                }
             }
             self.persist_layout(cx);
             self.persist_local_state(cx);
@@ -3314,7 +3319,7 @@ Cut closer on @{linxiao} pushing the wooden door, continuing @{shot}.
                 && self.compact_left_visible
                 && !self.compact_left_overlay
         } else {
-            !self.layout.left_collapsed && !self.left_auto_collapsed
+            workspace_left_open(self.layout.left_collapsed, self.left_auto_collapsed)
         };
         let show_right = if compact {
             self.compact_right_open
@@ -3347,16 +3352,15 @@ Cut closer on @{linxiao} pushing the wooden door, continuing @{shot}.
             .test_support();
         let left_priority = if inspector { 0 } else { 1 };
         let right_priority = if inspector { 1 } else { 0 };
-        let mut split = AppSplit::horizontal(group_id, &self.columns_state)
+        let split = AppSplit::horizontal(group_id, &self.columns_state)
             .available(available)
-            .main(px(CENTER_WIDTH_MIN), main);
-        if show_left {
-            split = split.panel(
+            .main(px(CENTER_WIDTH_MIN), main)
+            .panel(
                 SplitPanel::new("workspace-left")
                     .side(Side::Left)
                     .default(px(self.left_width(cx)))
                     .range(px(LEFT_WIDTH_MIN)..px(LEFT_WIDTH_MAX))
-                    .collapsed(false)
+                    .collapsed(!show_left)
                     .priority(left_priority)
                     .child(
                         v_flex()
@@ -3365,15 +3369,13 @@ Cut closer on @{linxiao} pushing the wooden door, continuing @{shot}.
                             .track_focus(&self.left_focus)
                             .child(self.left.clone().cached(full_size())),
                     ),
-            );
-        }
-        if show_right {
-            split = split.panel(
+            )
+            .panel(
                 SplitPanel::new("workspace-right")
                     .side(Side::Right)
                     .default(px(right_width))
                     .range(px(RIGHT_WIDTH_MIN)..px(RIGHT_WIDTH_MAX))
-                    .collapsed(false)
+                    .collapsed(!show_right)
                     .priority(right_priority)
                     .child(
                         v_flex()
@@ -3381,40 +3383,33 @@ Cut closer on @{linxiao} pushing the wooden door, continuing @{shot}.
                             .overflow_hidden()
                             .child(self.right_panel(cx)),
                     ),
-            );
-        }
-        let split = split.on_persist(move |sizes, cx| {
-            let Some(workspace) = workspace.upgrade() else {
-                return;
-            };
-            workspace.update(cx, |workspace, cx| {
-                if workspace.is_compact() {
+            )
+            .on_persist(move |sizes, cx| {
+                let Some(workspace) = workspace.upgrade() else {
                     return;
-                }
-                let left_index = show_left.then_some(0);
-                let right_index = show_right.then_some(if show_left { 2 } else { 1 });
-                if let Some(width) = left_index
-                    .and_then(|index| sizes.get(index))
-                    .map(|size| size.as_f32())
-                    .filter(|width| *width > 0.0)
-                {
-                    if workspace.left_tab_key(cx) == "library" {
-                        workspace.library_width = width.clamp(LIBRARY_WIDTH_MIN, LIBRARY_WIDTH_MAX);
-                    } else {
-                        workspace.layout.left_width = width.clamp(LEFT_WIDTH_MIN, LEFT_WIDTH_MAX);
+                };
+                workspace.update(cx, |workspace, cx| {
+                    if workspace.is_compact() {
+                        return;
                     }
-                }
-                if let Some(width) = right_index
-                    .and_then(|index| sizes.get(index))
-                    .map(|size| size.as_f32())
-                    .filter(|width| *width > 0.0)
-                {
-                    workspace.layout.right_width = width.clamp(RIGHT_WIDTH_MIN, RIGHT_WIDTH_MAX);
-                }
-                workspace.persist_local_state(cx);
-                workspace.persist_layout(cx);
+                    let (left_width, right_width) = column_widths(sizes);
+                    if show_left && let Some(width) = left_width {
+                        if workspace.left_tab_key(cx) == "library" {
+                            workspace.library_width =
+                                width.clamp(LIBRARY_WIDTH_MIN, LIBRARY_WIDTH_MAX);
+                        } else {
+                            workspace.layout.left_width =
+                                width.clamp(LEFT_WIDTH_MIN, LEFT_WIDTH_MAX);
+                        }
+                    }
+                    if show_right && let Some(width) = right_width {
+                        workspace.layout.right_width =
+                            width.clamp(RIGHT_WIDTH_MIN, RIGHT_WIDTH_MAX);
+                    }
+                    workspace.persist_local_state(cx);
+                    workspace.persist_layout(cx);
+                });
             });
-        });
         let mut container = div().relative().size_full().child(split);
         if self.is_compact() && self.compact_left_overlay && self.compact_left_visible {
             container = container.child(self.compact_panel(Side::Left, cx));
@@ -5132,6 +5127,41 @@ fn workspace_surface_selected(
     }
 }
 
+fn workspace_left_open(collapsed: bool, auto_collapsed: bool) -> bool {
+    !collapsed && !auto_collapsed
+}
+
+fn column_widths(sizes: &[Pixels]) -> (Option<f32>, Option<f32>) {
+    let width = |index: usize| {
+        sizes
+            .get(index)
+            .map(|size| size.as_f32())
+            .filter(|width| *width > 0.0)
+    };
+    (width(0), width(2))
+}
+
+fn workspace_panel_toggle(side: Side, open: bool) -> (IconName, &'static str) {
+    match (side, open) {
+        (Side::Left, true) => (
+            IconName::PanelLeftClose,
+            "workspace.titlebar.collapse_left_panel",
+        ),
+        (Side::Left, false) => (
+            IconName::PanelLeftOpen,
+            "workspace.titlebar.expand_left_panel",
+        ),
+        (Side::Right, true) => (
+            IconName::PanelRightClose,
+            "workspace.titlebar.collapse_right_panel",
+        ),
+        (Side::Right, false) => (
+            IconName::PanelRightOpen,
+            "workspace.titlebar.expand_right_panel",
+        ),
+    }
+}
+
 fn creative_drawer_inset(
     drawer_open: bool,
     drawer_width: Pixels,
@@ -5376,6 +5406,24 @@ impl Render for WorkspaceShell {
                 })
                 .build(menu)
         };
+        let left_open = if self.is_compact() {
+            self.library_overlay
+                || self.compact_left_overlay
+                || (!self.compact_right_open
+                    && self.compact_left_visible
+                    && !self.left_auto_collapsed)
+        } else {
+            workspace_left_open(self.layout.left_collapsed, self.left_auto_collapsed)
+        };
+        let right_open = if self.is_compact() {
+            self.compact_right_open
+                || (self.right_tab == WorkspaceRightTab::Inspector
+                    && !self.layout.right_collapsed)
+        } else {
+            !self.layout.right_collapsed
+        };
+        let (left_icon, left_label) = workspace_panel_toggle(Side::Left, left_open);
+        let (right_icon, right_label) = workspace_panel_toggle(Side::Right, right_open);
         let title_bar = h_flex()
             .min_h(rems(2.75))
             .flex_shrink_0()
@@ -5385,7 +5433,24 @@ impl Render for WorkspaceShell {
             .bg(theme.colors.surface.panel)
             .border_b(theme.style.border.width)
             .border_color(theme.colors.border.subtle)
-            .child(h_flex().flex_1().min_w_0().items_center().child(breadcrumb))
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        IconButton::new(
+                            "workspace-toggle-left-panel",
+                            Icon::new(left_icon),
+                            t!(left_label).into_owned(),
+                        )
+                        .with_size(size)
+                        .shortcut(&ToggleLeftPanel)
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_left_panel(cx))),
+                    )
+                    .child(breadcrumb),
+            )
             .when_some(save_badge.as_ref(), |row, badge| {
                 row.child(self.render_save_badge(badge, cx))
             })
@@ -5435,7 +5500,17 @@ impl Render for WorkspaceShell {
                             .label(t!("workspace.titlebar.share"))
                             .on_click(cx.listener(|this, _, _, cx| this.share(cx))),
                     )
-                    .child(run_button),
+                    .child(run_button)
+                    .child(
+                        IconButton::new(
+                            "workspace-toggle-right-panel",
+                            Icon::new(right_icon),
+                            t!(right_label).into_owned(),
+                        )
+                        .with_size(size)
+                        .shortcut(&ToggleRightPanel)
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_right_panel(cx))),
+                    ),
             );
         let tab_bar = self.tab_bar(cx);
         let columns = self.columns(window, cx);
@@ -5666,6 +5741,7 @@ mod tests {
     extern crate gpui_kit as gpui;
 
     use app::test_support::TestAppHarness;
+    use gpui_kit::base::Side;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
         AppContext as _, Context, Focusable as _, InteractiveElement as _, IntoElement, KeyBinding,
@@ -5675,7 +5751,8 @@ mod tests {
 
     use super::{
         ToggleLeftPanel, WORKSPACE_MODE_CONTROLS, WORKSPACE_MORE_ACTIONS, WorkspaceChromeSurface,
-        WorkspaceMoreAction, WorkspaceRegion, WorkspaceShell, creative_drawer_inset,
+        WorkspaceMoreAction, WorkspaceRegion, WorkspaceRightTab, WorkspaceShell, column_widths,
+        creative_drawer_inset, workspace_left_open, workspace_panel_toggle,
         workspace_surface_selected,
     };
     use crate::design::StatusTone;
@@ -5896,6 +5973,59 @@ mod tests {
     }
 
     #[test]
+    fn sidebar_toggle_buttons_follow_the_stored_panel_state() {
+        assert!(workspace_left_open(false, false));
+        assert!(!workspace_left_open(true, false));
+        assert!(!workspace_left_open(false, true));
+        assert!(!workspace_left_open(true, true));
+        assert_eq!(
+            workspace_panel_toggle(Side::Left, true),
+            (
+                IconName::PanelLeftClose,
+                "workspace.titlebar.collapse_left_panel"
+            )
+        );
+        assert_eq!(
+            workspace_panel_toggle(Side::Left, false),
+            (
+                IconName::PanelLeftOpen,
+                "workspace.titlebar.expand_left_panel"
+            )
+        );
+        assert_eq!(
+            workspace_panel_toggle(Side::Right, true),
+            (
+                IconName::PanelRightClose,
+                "workspace.titlebar.collapse_right_panel"
+            )
+        );
+        assert_eq!(
+            workspace_panel_toggle(Side::Right, false),
+            (
+                IconName::PanelRightOpen,
+                "workspace.titlebar.expand_right_panel"
+            )
+        );
+    }
+
+    #[test]
+    fn column_widths_read_the_left_and_right_slots_past_hidden_panels() {
+        assert_eq!(
+            column_widths(&[px(330.), px(540.), px(530.)]),
+            (Some(330.), Some(530.))
+        );
+        assert_eq!(
+            column_widths(&[px(0.), px(630.), px(530.)]),
+            (None, Some(530.))
+        );
+        assert_eq!(
+            column_widths(&[px(330.), px(630.), px(0.)]),
+            (Some(330.), None)
+        );
+        assert_eq!(column_widths(&[]), (None, None));
+    }
+
+    #[test]
     fn mode_control_keeps_canvas_document_and_split_order() {
         assert_eq!(
             WORKSPACE_MODE_CONTROLS.map(|(mode, _)| mode),
@@ -6041,7 +6171,7 @@ mod tests {
 
         for (width, expected, center_width) in [
             (1400., vec![330., 540., 530.], 540.),
-            (960., vec![330., 630.], 630.),
+            (960., vec![330., 630., 0.], 630.),
             (1400., vec![330., 540., 530.], 540.),
         ] {
             window.update(|window, cx| {
@@ -6145,6 +6275,30 @@ mod tests {
             window.draw(cx).clear(cx);
             window.draw(cx).clear(cx);
             assert!(window.try_find("workspace-left-overlay").is_some());
+            shell.update(cx, |shell, cx| {
+                shell.toggle_left_panel(cx);
+                shell.right_tab = WorkspaceRightTab::Inspector;
+                shell.layout.right_collapsed = false;
+                shell.compact_right_open = true;
+                shell.reset_columns(cx);
+            });
+            window.draw(cx).clear(cx);
+            window.draw(cx).clear(cx);
+            assert_eq!(
+                window.find("workspace-center").bounds().size.width,
+                px(640.)
+            );
+            shell.update(cx, |shell, cx| shell.toggle_right_panel(cx));
+            window.draw(cx).clear(cx);
+            window.draw(cx).clear(cx);
+            assert_eq!(
+                window.find("workspace-center").bounds().size.width,
+                px(728.)
+            );
+            assert_eq!(
+                shell.read(cx).columns_state.read(cx).sizes().as_slice(),
+                &[px(232.), px(728.), px(0.)]
+            );
         });
 
         runtime.block_on(harness.shutdown()).expect("test shutdown");
