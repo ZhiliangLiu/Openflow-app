@@ -2301,6 +2301,7 @@ impl ProjectsView {
                 .id(ids.list),
             )
             .on_change(cx.listener(|this, mode: &ProjectViewMode, _, cx| {
+                this.grid_interest.set(None);
                 this.prefs.update(cx, |prefs, cx| {
                     prefs.set_projects_view(mode.preference(), cx)
                 });
@@ -2351,14 +2352,8 @@ impl ProjectsView {
         metrics: GridMetrics,
     ) -> Vec<AnyElement> {
         let scale = window.scale_factor();
-        let scroll_handle = self.grid_scroll.as_ref();
-        let viewport_height = scroll_handle.bounds().size.height.as_f32();
-        let offset = (-scroll_handle.offset().y).max(px(0.)).as_f32();
-        let advance = metrics.row_height.as_f32().max(1.);
-        let first_row = (offset / advance).floor() as usize;
-        let visible_rows = (viewport_height / advance).ceil().max(1.) as usize;
-        let visible_start = first_row.min(rows.len());
-        let visible_end = first_row.saturating_add(visible_rows).min(rows.len());
+        let visible_start = range.start.min(rows.len());
+        let visible_end = range.end.min(rows.len());
         let prefetch_start = visible_start.saturating_sub(GRID_PREFETCH_ROWS);
         let prefetch_end = (visible_end + GRID_PREFETCH_ROWS).min(rows.len());
         let interest_key = GridInterestKey {

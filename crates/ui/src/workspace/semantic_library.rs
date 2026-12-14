@@ -678,7 +678,7 @@ struct SemanticGridInterest {
     visible_end: usize,
     prefetch_start: usize,
     prefetch_end: usize,
-    entries_revision: u64,
+    visible_revision: u64,
     scale_bits: u32,
     row_bits: u32,
     columns: usize,
@@ -1580,6 +1580,26 @@ impl SemanticLibrary {
     }
 }
 
+fn visible_row_range(
+    row_count: usize,
+    offset: f32,
+    viewport_height: f32,
+    max_offset: f32,
+) -> Range<usize> {
+    if row_count == 0 {
+        return 0..0;
+    }
+    let content_height = max_offset + viewport_height;
+    if content_height <= viewport_height {
+        return 0..row_count;
+    }
+    let advance = (content_height / row_count as f32).max(1.);
+    let visible_rows = ((viewport_height / advance).ceil() as usize).max(1) + 1;
+    let first_row = (offset.max(0.) / advance).floor() as usize;
+    let start = first_row.min(row_count);
+    start..start.saturating_add(visible_rows).min(row_count)
+}
+
 fn thumbnail_requests_for_rows(
     entries: &[LibraryEntry],
     rows: Range<usize>,
@@ -2454,7 +2474,7 @@ impl Render for SemanticLibraryGrid {
         let card_height = library_card_height(&theme);
         let row_height = library_row_height(&theme);
         let grid_gap = theme.style.space.section_gap;
-        let (entries, entries_revision, columns, selection) =
+        let (entries, visible_revision, columns, selection) =
             panel.read_with(cx, |library, cx| {
                 let entries = library.visible_entries_shared();
                 let revision = library.visible_revision.get();
@@ -2466,10 +2486,11 @@ impl Render for SemanticLibraryGrid {
             return div().into_any_element();
         }
         let selected_indices = (selection.len() > 1).then(|| {
+            let selected: HashSet<&str> = selection.iter().map(String::as_str).collect();
             entries
                 .iter()
                 .enumerate()
-                .filter(|(_, entry)| selection.iter().any(|address| address == &entry.address))
+                .filter(|(_, entry)| selected.contains(entry.address.as_str()))
                 .map(|(index, _)| index)
                 .collect::<HashSet<usize>>()
         });
@@ -2557,27 +2578,34 @@ impl Render for SemanticLibraryGrid {
                     width.set(measured_width);
                     let panel = interest_panel.clone();
                     window.defer(cx, move |_window, cx| {
-                        if let Some(panel) = panel.upgrade()
-                            && let Err(error) = panel.update(cx, |library, cx| {
+                        if let Some(panel) = panel.upgrade() {
+                            panel.update(cx, |library, cx| {
                                 if library.grid_width != measured_width {
                                     library.grid_width = measured_width;
                                     cx.notify();
                                 }
-                            })
-                        {
-                            logging::debug!(reason = %error, "library width update dropped");
+                            });
                         }
                     });
                 }
                 let viewport_height = first.size.height.as_f32();
-                let offset = (-interest_scroll.0.borrow().base_handle.offset().y)
-                    .max(px(0.))
-                    .as_f32();
-                let advance = row_height.as_f32().max(1.);
-                let first_row = (offset / advance).floor() as usize;
-                let visible_rows = (viewport_height / advance).ceil().max(1.) as usize;
-                let visible_start = first_row.min(row_count);
-                let visible_end = first_row.saturating_add(visible_rows).min(row_count);
+                let (offset, max_offset) = {
+                    let scroll_handle = interest_scroll.0.borrow();
+                    (
+                        (-scroll_handle.base_handle.offset().y)
+                            .max(px(0.))
+                            .as_f32(),
+                        scroll_handle.base_handle.max_offset().y.as_f32(),
+                    )
+                };
+                let visible_range = visible_row_range(
+                    row_count,
+                    offset,
+                    viewport_height,
+                    max_offset,
+                );
+                let visible_start = visible_range.start;
+                let visible_end = visible_range.end;
                 let prefetch_start = visible_start.saturating_sub(PREFETCH_ROWS);
                 let prefetch_end = (visible_end + PREFETCH_ROWS).min(row_count);
                 let scale = window.scale_factor();
@@ -2586,7 +2614,7 @@ impl Render for SemanticLibraryGrid {
                     visible_end,
                     prefetch_start,
                     prefetch_end,
-                    entries_revision,
+                    visible_revision,
                     scale_bits: scale.to_bits(),
                     row_bits: row_height.as_f32().to_bits(),
                     columns,
@@ -2680,5 +2708,22 @@ fn filter_key(filter: LibraryFilter) -> &'static str {
         LibraryFilter::OtherEntities => "other-entities",
         LibraryFilter::GenerationNodes => "generation-nodes",
         LibraryFilter::Documents => "documents",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::visible_row_range;
+
+    #[test]
+    fn visible_row_range_uses_measured_uniform_row_height() {
+        assert_eq!(visible_row_range(100, 0., 600., 19_400.), 0..4);
+        assert_eq!(visible_row_range(100, 400., 600., 19_400.), 2..6);
+    }
+
+    #[test]
+    fn visible_row_range_covers_every_row_when_content_fits() {
+        assert_eq!(visible_row_range(3, 0., 900., 0.), 0..3);
+        assert_eq!(visible_row_range(0, 0., 600., 0.), 0..0);
     }
 }

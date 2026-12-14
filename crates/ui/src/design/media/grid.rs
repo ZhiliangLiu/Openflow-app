@@ -261,6 +261,7 @@ struct GridRaster {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct GridInterestKey {
     view: MediaView,
+    density: Density,
     start: usize,
     end: usize,
     prefetch_start: usize,
@@ -268,7 +269,7 @@ struct GridInterestKey {
     scale_bits: u32,
     card_width_bits: u32,
     items_len: usize,
-    items_ptr: usize,
+    items_address: usize,
     first_id: Option<ElementId>,
     last_id: Option<ElementId>,
 }
@@ -643,22 +644,10 @@ impl RenderOnce for MediaGrid {
                     MediaView::List => 1,
                     _ => column_count(first.size.width, density, gap).max(1),
                 };
-                let (row_advance, rendered_rows) = match view {
-                    MediaView::List => {
-                        let advance = LIST_ROW_HEIGHT.max(1.);
-                        (
-                            advance,
-                            (first.size.height.as_f32() / advance).ceil().max(1.) as usize + 1,
-                        )
-                    }
-                    MediaView::Grid => {
-                        let advance = row_height.as_f32().max(1.);
-                        (
-                            advance,
-                            (first.size.height.as_f32() / advance).ceil().max(1.) as usize + 1,
-                        )
-                    }
-                    MediaView::Rows => (1., bounds.len().max(1)),
+                let row_advance = match view {
+                    MediaView::List => LIST_ROW_HEIGHT.max(1.),
+                    MediaView::Grid => row_height.as_f32().max(1.),
+                    MediaView::Rows => 1.,
                 };
                 let offset_y = state
                     .read_with(cx, |state, _| match view {
@@ -672,6 +661,16 @@ impl RenderOnce for MediaGrid {
                 let first_row = match view {
                     MediaView::Rows => row_index_at(&row_heights, offset_y),
                     _ => (offset_y.max(0.) / row_advance).floor() as usize,
+                };
+                let rendered_rows = match view {
+                    MediaView::List | MediaView::Grid => {
+                        (first.size.height.as_f32() / row_advance).ceil().max(1.) as usize + 1
+                    }
+                    MediaView::Rows => {
+                        let start = first_row.min(row_heights.len());
+                        row_index_at(&row_heights[start..], first.size.height.as_f32())
+                            .saturating_add(1)
+                    }
                 };
                 let (start, end) = match view {
                     MediaView::Rows => {
@@ -700,6 +699,7 @@ impl RenderOnce for MediaGrid {
                 let prefetch_end = end.saturating_add(span).min(items.len());
                 let interest_key = GridInterestKey {
                     view,
+                    density,
                     start,
                     end,
                     prefetch_start,
@@ -707,7 +707,7 @@ impl RenderOnce for MediaGrid {
                     scale_bits: scale.to_bits(),
                     card_width_bits: card_width.to_bits(),
                     items_len: items.len(),
-                    items_ptr: items.as_ptr() as usize,
+                    items_address: items.as_ptr() as usize,
                     first_id: items.first().map(|item| item.id().clone()),
                     last_id: items.last().map(|item| item.id().clone()),
                 };

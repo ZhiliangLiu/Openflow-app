@@ -354,8 +354,11 @@ impl ThumbnailCache {
     }
 
     pub fn entry_cap(&self) -> usize {
-        let unique = self.interest_keys().len().saturating_mul(2);
-        unique.max(MIN_ENTRY_CAP)
+        Self::entry_cap_for(self.interest_keys().len())
+    }
+
+    fn entry_cap_for(interest_len: usize) -> usize {
+        interest_len.saturating_mul(2).max(MIN_ENTRY_CAP)
     }
 
     fn interest_keys(&self) -> HashSet<CacheKey> {
@@ -665,7 +668,7 @@ impl ThumbnailCache {
                 rung: self.needed_rung(request),
             })
             .collect();
-        let cap = interest.len().saturating_mul(2).max(MIN_ENTRY_CAP);
+        let cap = Self::entry_cap_for(interest.len());
         while self.bytes_used > self.byte_budget || self.resident.len() > cap {
             let Some(candidate) = self.eviction_candidate(&interest, &prefetch) else {
                 break;
