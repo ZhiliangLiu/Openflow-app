@@ -3,17 +3,19 @@ use std::rc::Rc;
 
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::button::ButtonVariants as _;
-use gpui_kit::component::{Sizable as _, Size as ComponentSize};
+use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::{Icon, Sizable as _, Size as ComponentSize};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use rust_i18n::t;
 use theme::{AppTheme, TypographyRole};
 
 use crate::canvas::candidate_strip::CandidateStrip;
+use crate::design::icons::{Concept, concept};
 use crate::design::{
-    InlineAlert, RollingNumber, StatusBadge, StatusDot, StatusTone, Surface, SurfaceVariant,
-    TextStateSwap, action_button, contain_vertical_scroll, diagnostic_message,
-    persistent_scroll_handle, typography,
+    IconButton, InlineAlert, RollingNumber, Row, StatusBadge, StatusDot, StatusTone, Surface,
+    SurfaceVariant, TextStateSwap, action_button, contain_vertical_scroll, format_diagnostic,
+    format_diagnostic_error, persistent_scroll_handle, typography,
 };
 use crate::state::{AppState, AppStateEvent};
 
@@ -123,6 +125,88 @@ pub struct RunBarOutcome {
     pub disposition: app::RunDisposition,
     pub candidates: usize,
     pub adopted: bool,
+    pub reason: Option<SharedString>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct OutcomeSummary {
+    succeeded: usize,
+    failed: usize,
+    blocked: usize,
+    cancelled: usize,
+}
+
+impl OutcomeSummary {
+    fn from_outcomes(outcomes: &[RunBarOutcome]) -> Self {
+        let mut summary = Self::default();
+        for outcome in outcomes {
+            match outcome.disposition {
+                app::RunDisposition::Adopted
+                | app::RunDisposition::Ready
+                | app::RunDisposition::Reused
+                | app::RunDisposition::Locked => summary.succeeded += 1,
+                app::RunDisposition::Failed | app::RunDisposition::ResultUnknown => {
+                    summary.failed += 1;
+                }
+                app::RunDisposition::Blocked => summary.blocked += 1,
+                app::RunDisposition::Cancelled => summary.cancelled += 1,
+                _ => summary.failed += 1,
+            }
+        }
+        summary
+    }
+
+    fn status(self) -> (StatusTone, &'static str) {
+        if self.failed == 0 && self.blocked == 0 && self.cancelled == 0 {
+            (StatusTone::Success, "node.run_bar.phase.finished")
+        } else if self.succeeded > 0 {
+            (StatusTone::Warning, "node.run_bar.phase.partial")
+        } else if self.failed > 0 {
+            (StatusTone::Danger, "node.run_bar.phase.failed")
+        } else if self.blocked > 0 {
+            (StatusTone::Warning, "node.run_bar.phase.blocked")
+        } else {
+            (StatusTone::Neutral, "node.run_bar.phase.cancelled")
+        }
+    }
+
+    fn detail(self) -> SharedString {
+        let mut parts = vec![
+            t!(
+                "node.run_bar.summary.succeeded",
+                count = crate::format::integer(self.succeeded as i64)
+            )
+            .into_owned(),
+        ];
+        if self.failed > 0 {
+            parts.push(
+                t!(
+                    "node.run_bar.summary.failed",
+                    count = crate::format::integer(self.failed as i64)
+                )
+                .into_owned(),
+            );
+        }
+        if self.blocked > 0 {
+            parts.push(
+                t!(
+                    "node.run_bar.summary.blocked",
+                    count = crate::format::integer(self.blocked as i64)
+                )
+                .into_owned(),
+            );
+        }
+        if self.cancelled > 0 {
+            parts.push(
+                t!(
+                    "node.run_bar.summary.cancelled",
+                    count = crate::format::integer(self.cancelled as i64)
+                )
+                .into_owned(),
+            );
+        }
+        SharedString::from(parts.join(" · "))
+    }
 }
 
 pub fn reason_label(reason: app::RunQuoteReason) -> RunBarReason {
@@ -155,10 +239,7 @@ pub fn plan_view(quote: &app::RunQuote, app_state: &AppState) -> RunBarPlan {
         let price = provider_price.map(|price| SharedString::from(price.price.clone()));
         let price_amount = provider_price.and_then(|price| price.total_amount);
         let waiting_for_upstream = matches!(entry.quote(), app::RunQuoteState::PendingUpstream);
-        let detail = entry
-            .diagnostics()
-            .first()
-            .map(|diagnostic| diagnostic_message(diagnostic.code().as_str()));
+        let detail = entry.diagnostics().first().map(format_diagnostic);
         let row = RunBarEntry {
             node: entry.node().clone(),
             name: name(entry.node()),
@@ -365,8 +446,11 @@ impl RunBar {
     }
 
     pub fn set_targets(&mut self, targets: Vec<app::SymbolId>, cx: &mut Context<Self>) {
-        if self.targets != targets {
-            self.targets = targets;
+        if self.targets == targets {
+            return;
+        }
+        self.targets = targets;
+        if self.phase != RunBarPhase::Finished {
             self.quote = None;
             self.plan = None;
             self.outcomes.clear();
@@ -375,8 +459,26 @@ impl RunBar {
             self.task = None;
             self.phase = RunBarPhase::Idle;
             self.error = None;
-            cx.notify();
         }
+        cx.notify();
+    }
+
+    pub fn dismiss(&mut self, cx: &mut Context<Self>) {
+        if !matches!(
+            self.phase,
+            RunBarPhase::Planned | RunBarPhase::Finished | RunBarPhase::Failed
+        ) {
+            return;
+        }
+        self.phase = RunBarPhase::Idle;
+        self.quote = None;
+        self.plan = None;
+        self.outcomes.clear();
+        self.error = None;
+        self.gate = None;
+        self.requote = None;
+        self.task = None;
+        cx.notify();
     }
 
     pub fn plan(&mut self, cx: &mut Context<Self>) {
@@ -416,6 +518,15 @@ impl RunBar {
             }
         })
         .detach();
+    }
+
+    pub fn retry_failed(&mut self, cx: &mut Context<Self>) {
+        let targets = retryable_targets(&self.outcomes);
+        if targets.is_empty() {
+            return;
+        }
+        self.targets = targets;
+        self.plan(cx);
     }
 
     pub fn start_automatic(&mut self, cx: &mut Context<Self>) {
@@ -480,9 +591,22 @@ impl RunBar {
         };
         let handle = self.app_state.read(cx).handle().clone();
         if let Err(error) = handle.cancel(&task) {
-            self.error = Some(crate::i18n::localize_error(&error).message.into());
+            self.error = Some(error_message(&error));
         }
         cx.notify();
+    }
+
+    fn key_down(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        if event.keystroke.key != "escape" || event.keystroke.modifiers.modified() {
+            return;
+        }
+        if matches!(
+            self.phase,
+            RunBarPhase::Planned | RunBarPhase::Finished | RunBarPhase::Failed
+        ) {
+            cx.stop_propagation();
+            self.dismiss(cx);
+        }
     }
 
     fn finish(&mut self, summary: app::RunSummary, cx: &mut Context<Self>) {
@@ -502,6 +626,7 @@ impl RunBar {
                     disposition: outcome.disposition(),
                     candidates: outcome.candidates().len(),
                     adopted: outcome.adopted().is_some(),
+                    reason: outcome_reason(outcome.disposition(), outcome.diagnostics()),
                 }
             })
             .collect();
@@ -511,7 +636,7 @@ impl RunBar {
     }
 
     fn fail(&mut self, error: app::AppError, cx: &mut Context<Self>) {
-        self.error = Some(crate::i18n::localize_error(&error).message.into());
+        self.error = Some(error_message(&error));
         self.phase = RunBarPhase::Failed;
         self.gate = None;
         self.requote = None;
@@ -683,6 +808,73 @@ impl RunBar {
 }
 
 impl RunBar {
+    fn outcome_row(&self, outcome: &RunBarOutcome, cx: &App) -> AnyElement {
+        let theme = cx.global::<AppTheme>();
+        let reason_color = disposition_reason_tone(outcome.disposition).color(theme);
+        let locate = self.locate.clone();
+        let node = outcome.node.clone();
+        let locate_hint = t!("node.run_bar.locate_hint").into_owned();
+        let tooltip = match outcome.reason.clone() {
+            Some(reason) if self.locate.is_some() => Some(SharedString::from(format!(
+                "{reason} · {locate_hint}"
+            ))),
+            Some(reason) => Some(reason),
+            None if self.locate.is_some() => Some(SharedString::from(locate_hint)),
+            None => None,
+        };
+        let row = Row::new(ElementId::Name(
+            format!("run-bar-outcome-{}", outcome.node.as_str()).into(),
+        ))
+        .with_size(ComponentSize::Small)
+        .multiline()
+        .label(outcome.name.clone())
+        .hide_label()
+        .trailing(StatusBadge::new(
+            disposition_tone(outcome.disposition),
+            disposition_label(outcome.disposition),
+        ))
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .child(
+                    typography(
+                        div().min_w_0().truncate(),
+                        TypographyRole::Body,
+                        ComponentSize::Small,
+                        cx,
+                    )
+                    .child(outcome.name.clone()),
+                )
+                .when_some(outcome.reason.clone(), |column, reason| {
+                    column.child(
+                        typography(
+                            div().truncate(),
+                            TypographyRole::Caption,
+                            ComponentSize::Small,
+                            cx,
+                        )
+                        .text_color(reason_color)
+                        .child(reason),
+                    )
+                }),
+        )
+        .when_some(locate, |row, locate| {
+            row.on_click(move |_, window, cx| locate(&node, window, cx))
+        });
+        div()
+            .id(ElementId::Name(
+                format!("run-bar-outcome-hover-{}", outcome.node.as_str()).into(),
+            ))
+            .w_full()
+            .min_w_0()
+            .when_some(tooltip, move |wrapper, tooltip| {
+                wrapper.tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+            })
+            .child(row)
+            .into_any_element()
+    }
+
     fn entry_row(&self, entry: &RunBarEntry, cx: &App) -> AnyElement {
         let theme = cx.global::<AppTheme>();
         let reason = t!(entry.reason.label_key()).into_owned();
@@ -870,35 +1062,24 @@ impl Render for RunBar {
             (requoted.scheduled_count(), self.plan_body(&requoted, cx))
         });
         let progress = self.task_progress(cx);
+        let summary = OutcomeSummary::from_outcomes(&self.outcomes);
+        let (status_tone, status_key) = match self.phase {
+            RunBarPhase::Finished => summary.status(),
+            _ => (self.phase.tone(), self.phase.label_key()),
+        };
+        let summary_detail = summary.detail();
+        let has_retryable = !retryable_targets(&self.outcomes).is_empty();
         let outcomes = self
             .outcomes
             .iter()
-            .map(|outcome| {
-                h_flex()
-                    .w_full()
-                    .items_center()
-                    .justify_between()
-                    .gap(theme.style.space.control_gap)
-                    .child(
-                        typography(
-                            div().truncate(),
-                            TypographyRole::Body,
-                            ComponentSize::Small,
-                            cx,
-                        )
-                        .child(outcome.name.clone()),
-                    )
-                    .child(StatusBadge::new(
-                        disposition_tone(outcome.disposition),
-                        disposition_label(outcome.disposition),
-                    ))
-                    .into_any_element()
-            })
+            .map(|outcome| self.outcome_row(outcome, cx))
             .collect::<Vec<_>>();
         div()
             .id("semantic-run-bar")
             .test_support()
+            .key_context("RunBar")
             .track_focus(&self.focus_handle)
+            .on_key_down(cx.listener(Self::key_down))
             .when(self.phase == RunBarPhase::Idle, |bar| {
                 bar.max_w(theme.style.layout.dialog_sm)
             })
@@ -927,11 +1108,11 @@ impl Render for RunBar {
                                         .min_w_0()
                                         .items_center()
                                         .gap(theme.style.space.control_gap)
-                                        .child(StatusDot::new(self.phase.tone()))
+                                        .child(StatusDot::new(status_tone))
                                         .child(
                                             TextStateSwap::new(
                                                 "run-bar-phase",
-                                                t!(self.phase.label_key()),
+                                                t!(status_key),
                                             )
                                             .text_color(theme.colors.text.secondary)
                                             .reserve(
@@ -945,7 +1126,15 @@ impl Render for RunBar {
                                                     RunBarPhase::Finished,
                                                     RunBarPhase::Failed,
                                                 ]
-                                                .map(|phase| t!(phase.label_key()).into_owned()),
+                                                .map(|phase| t!(phase.label_key()).into_owned())
+                                                .into_iter()
+                                                .chain([
+                                                    t!("node.run_bar.phase.finished").into_owned(),
+                                                    t!("node.run_bar.phase.failed").into_owned(),
+                                                    t!("node.run_bar.phase.partial").into_owned(),
+                                                    t!("node.run_bar.phase.blocked").into_owned(),
+                                                    t!("node.run_bar.phase.cancelled").into_owned(),
+                                                ]),
                                             ),
                                         )
                                         .when(self.phase == RunBarPhase::Idle, |row| {
@@ -977,7 +1166,28 @@ impl Render for RunBar {
                                                 this.plan(cx);
                                             })),
                                     )
-                                }),
+                                })
+                                .when(
+                                    matches!(
+                                        self.phase,
+                                        RunBarPhase::Planned
+                                            | RunBarPhase::Finished
+                                            | RunBarPhase::Failed
+                                    ),
+                                    |row| {
+                                        row.child(
+                                            IconButton::new(
+                                                "run-bar-dismiss",
+                                                Icon::new(concept(Concept::Close)),
+                                                t!("node.run_bar.dismiss"),
+                                            )
+                                            .with_size(ComponentSize::Small)
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.dismiss(cx);
+                                            })),
+                                        )
+                                    },
+                                ),
                         )
                         .when(self.phase == RunBarPhase::Planning, |bar| {
                             bar.child(
@@ -1172,7 +1382,6 @@ impl Render for RunBar {
                             })
                         })
                         .when(self.phase == RunBarPhase::Finished, |bar| {
-                            let count = outcomes.len();
                             bar.child(
                                 typography(
                                     div(),
@@ -1181,10 +1390,7 @@ impl Render for RunBar {
                                     cx,
                                 )
                                 .text_color(theme.colors.text.secondary)
-                                .child(t!(
-                                    "node.run_bar.finished",
-                                    count = crate::format::integer(count as i64)
-                                )),
+                                .child(summary_detail.clone()),
                             )
                             .child(scrollable_body(
                                 "run-bar-outcomes-scroll",
@@ -1197,6 +1403,31 @@ impl Render for RunBar {
                                 window,
                                 cx,
                             ))
+                            .child(
+                                h_flex()
+                                    .w_full()
+                                    .flex_wrap()
+                                    .gap(theme.style.space.control_gap)
+                                    .when(has_retryable, |row| {
+                                        row.child(
+                                            action_button("run-bar-retry-failed", true, cx)
+                                                .xsmall()
+                                                .label(t!("node.run_bar.retry_failed"))
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.retry_failed(cx);
+                                                })),
+                                        )
+                                    })
+                                    .child(
+                                        action_button("run-bar-close", true, cx)
+                                            .xsmall()
+                                            .outline()
+                                            .label(t!("node.run_bar.dismiss"))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.dismiss(cx);
+                                            })),
+                                    ),
+                            )
                         })
                         .when_some(self.error.clone(), |bar, error| {
                             bar.child(
@@ -1257,10 +1488,97 @@ fn disposition_tone(disposition: app::RunDisposition) -> StatusTone {
     }
 }
 
+fn disposition_reason_tone(disposition: app::RunDisposition) -> StatusTone {
+    match disposition {
+        app::RunDisposition::Failed => StatusTone::Danger,
+        app::RunDisposition::Blocked
+        | app::RunDisposition::Cancelled
+        | app::RunDisposition::ResultUnknown => StatusTone::Warning,
+        app::RunDisposition::Reused
+        | app::RunDisposition::Locked
+        | app::RunDisposition::Ready
+        | app::RunDisposition::Adopted => StatusTone::Neutral,
+        _ => StatusTone::Neutral,
+    }
+}
+
+fn retryable_targets(outcomes: &[RunBarOutcome]) -> Vec<app::SymbolId> {
+    let mut targets = Vec::new();
+    for outcome in outcomes {
+        let retryable = match outcome.disposition {
+            app::RunDisposition::Failed
+            | app::RunDisposition::Blocked
+            | app::RunDisposition::ResultUnknown
+            | app::RunDisposition::Cancelled => true,
+            app::RunDisposition::Adopted
+            | app::RunDisposition::Ready
+            | app::RunDisposition::Reused
+            | app::RunDisposition::Locked => false,
+            _ => false,
+        };
+        if retryable && !targets.contains(&outcome.node) {
+            targets.push(outcome.node.clone());
+        }
+    }
+    targets
+}
+
+fn error_message(error: &app::AppError) -> SharedString {
+    if error.code().as_str().starts_with("project_model.") {
+        SharedString::from(format_diagnostic_error(error))
+    } else {
+        SharedString::from(crate::i18n::localize_error(error).message)
+    }
+}
+
+fn outcome_reason(
+    disposition: app::RunDisposition,
+    diagnostics: &[app::Diagnostic],
+) -> Option<SharedString> {
+    if !diagnostics.is_empty() {
+        let messages = diagnostics
+            .iter()
+            .map(format_diagnostic)
+            .collect::<Vec<_>>()
+            .join(" · ");
+        return Some(SharedString::from(messages));
+    }
+    match disposition {
+        app::RunDisposition::Blocked => {
+            Some(t!("node.run_bar.outcome.blocked_reason").into_owned().into())
+        }
+        app::RunDisposition::Reused
+        | app::RunDisposition::Locked
+        | app::RunDisposition::Ready
+        | app::RunDisposition::Adopted
+        | app::RunDisposition::Failed
+        | app::RunDisposition::Cancelled
+        | app::RunDisposition::ResultUnknown => None,
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::scheduled_for_run;
-    use app::SymbolId;
+    use super::{
+        OutcomeSummary, RunBarOutcome, error_message, outcome_reason, retryable_targets,
+        scheduled_for_run,
+    };
+    use crate::design::StatusTone;
+    use app::{RunDisposition, SymbolId};
+    use gpui_kit::SharedString;
+    use project_model::{Diagnostic, DiagnosticCode, Severity};
+
+    fn outcome(node: &str, disposition: RunDisposition) -> RunBarOutcome {
+        RunBarOutcome {
+            node: SymbolId::parse(node).expect("symbol"),
+            name: SharedString::from(node.to_owned()),
+            disposition,
+            candidates: 0,
+            adopted: false,
+            reason: None,
+        }
+    }
 
     #[test]
     fn scheduled_nodes_are_found_across_quote_layers() {
@@ -1272,5 +1590,202 @@ mod tests {
         assert!(scheduled_for_run(&layers, &second));
         assert!(!scheduled_for_run(&layers, &unrelated));
         assert!(!scheduled_for_run(&[], &first));
+    }
+
+    #[test]
+    fn outcome_summary_counts_dispositions() {
+        let summary = OutcomeSummary::from_outcomes(&[
+            outcome("adopted", RunDisposition::Adopted),
+            outcome("ready", RunDisposition::Ready),
+            outcome("reused", RunDisposition::Reused),
+            outcome("locked", RunDisposition::Locked),
+            outcome("failed", RunDisposition::Failed),
+            outcome("unknown", RunDisposition::ResultUnknown),
+            outcome("blocked", RunDisposition::Blocked),
+            outcome("cancelled", RunDisposition::Cancelled),
+        ]);
+        assert_eq!(
+            summary,
+            OutcomeSummary {
+                succeeded: 4,
+                failed: 2,
+                blocked: 1,
+                cancelled: 1,
+            }
+        );
+    }
+
+    #[test]
+    fn all_succeeded_summary_is_success() {
+        let summary = OutcomeSummary {
+            succeeded: 3,
+            ..OutcomeSummary::default()
+        };
+        assert_eq!(
+            summary.status(),
+            (StatusTone::Success, "node.run_bar.phase.finished")
+        );
+    }
+
+    #[test]
+    fn all_failed_summary_is_danger() {
+        let summary = OutcomeSummary {
+            failed: 2,
+            ..OutcomeSummary::default()
+        };
+        assert_eq!(
+            summary.status(),
+            (StatusTone::Danger, "node.run_bar.phase.failed")
+        );
+    }
+
+    #[test]
+    fn mixed_summary_is_warning() {
+        let summary = OutcomeSummary {
+            succeeded: 2,
+            failed: 1,
+            ..OutcomeSummary::default()
+        };
+        assert_eq!(
+            summary.status(),
+            (StatusTone::Warning, "node.run_bar.phase.partial")
+        );
+    }
+
+    #[test]
+    fn blocked_summary_is_warning() {
+        let summary = OutcomeSummary {
+            blocked: 2,
+            ..OutcomeSummary::default()
+        };
+        assert_eq!(
+            summary.status(),
+            (StatusTone::Warning, "node.run_bar.phase.blocked")
+        );
+    }
+
+    #[test]
+    fn cancelled_summary_is_neutral() {
+        let summary = OutcomeSummary {
+            cancelled: 2,
+            ..OutcomeSummary::default()
+        };
+        assert_eq!(
+            summary.status(),
+            (StatusTone::Neutral, "node.run_bar.phase.cancelled")
+        );
+    }
+
+    #[test]
+    fn retryable_targets_keep_order_and_skip_successful_nodes() {
+        let targets = retryable_targets(&[
+            outcome("ready", RunDisposition::Ready),
+            outcome("failed", RunDisposition::Failed),
+            outcome("adopted", RunDisposition::Adopted),
+            outcome("blocked", RunDisposition::Blocked),
+            outcome("reused", RunDisposition::Reused),
+            outcome("unknown", RunDisposition::ResultUnknown),
+            outcome("cancelled", RunDisposition::Cancelled),
+            outcome("locked", RunDisposition::Locked),
+            outcome("failed", RunDisposition::Failed),
+        ]);
+        let addresses = targets
+            .iter()
+            .map(|node| node.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            addresses,
+            vec!["failed", "blocked", "unknown", "cancelled"]
+        );
+    }
+
+    #[test]
+    fn failed_outcome_reason_uses_the_localized_diagnostic() {
+        let _locale_guard = crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
+        let diagnostic = Diagnostic::new(
+            DiagnosticCode::INVALID_PARAMETER,
+            Severity::Error,
+            0..1,
+            String::new(),
+        )
+        .with_field("prompt");
+        let reason = outcome_reason(RunDisposition::Failed, &[diagnostic]).expect("reason");
+        assert_eq!(reason.as_ref(), "Parameter \"prompt\" is invalid");
+        assert!(!reason.contains("%{"));
+    }
+
+    #[test]
+    fn outcome_reason_never_leaks_missing_parameter_placeholders() {
+        let _locale_guard = crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
+        let diagnostic = Diagnostic::new(
+            DiagnosticCode::INVALID_VALUE,
+            Severity::Error,
+            0..1,
+            String::new(),
+        )
+        .with_field("resolution")
+        .with_expected("720p");
+        let reason = outcome_reason(RunDisposition::Failed, &[diagnostic]).expect("reason");
+        assert_eq!(
+            reason.as_ref(),
+            "Invalid value for \"resolution\"; expected 720p"
+        );
+        assert!(!reason.contains("%{"));
+        let incomplete = Diagnostic::new(
+            DiagnosticCode::REQUIRED_FIELD,
+            Severity::Error,
+            0..1,
+            String::new(),
+        );
+        let reason = outcome_reason(RunDisposition::Failed, &[incomplete]).expect("reason");
+        assert_eq!(reason.as_ref(), "A required manifest field is missing");
+        assert!(!reason.contains("%{"));
+    }
+
+    #[test]
+    fn multiple_diagnostics_are_joined_in_the_reason() {
+        let _locale_guard = crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
+        let reason = outcome_reason(
+            RunDisposition::Failed,
+            &[
+                Diagnostic::new(
+                    DiagnosticCode::INVALID_XML,
+                    Severity::Error,
+                    0..1,
+                    String::new(),
+                ),
+                Diagnostic::new(
+                    DiagnosticCode::REQUIRED_FIELD,
+                    Severity::Error,
+                    0..1,
+                    String::new(),
+                ),
+            ],
+        )
+        .expect("reason");
+        assert!(reason.as_ref().contains("The XML source is invalid"));
+        assert!(reason.as_ref().contains(" · "));
+        assert!(!reason.contains("%{"));
+    }
+
+    #[test]
+    fn project_model_errors_use_format_diagnostic_error() {
+        let _locale_guard = crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
+        let error = app::AppError::builder(app::ErrorCode::from_static(
+            "project_model.invalid_parameter",
+        ))
+        .param("field", "aspect_ratio")
+        .build();
+        let message = error_message(&error);
+        assert!(message.contains("aspect_ratio"));
+        assert!(!message.contains("%{"));
+    }
+
+    #[test]
+    fn blocked_outcome_without_diagnostics_has_a_reason() {
+        let _locale_guard = crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
+        let reason = outcome_reason(RunDisposition::Blocked, &[]).expect("reason");
+        assert_eq!(reason.as_ref(), "Blocked by an upstream node");
+        assert!(outcome_reason(RunDisposition::Adopted, &[]).is_none());
     }
 }

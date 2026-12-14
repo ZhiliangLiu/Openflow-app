@@ -2653,7 +2653,11 @@ impl SemanticCanvasPanel {
     }
 
     fn locate_symbol(&mut self, symbol: &SymbolId, window: &mut Window, cx: &mut Context<Self>) {
-        self.reveal_symbol(symbol, window, cx);
+        if self.reveal_symbol(symbol, window, cx) {
+            cx.emit(SemanticCanvasEvent::OpenInspector(
+                SemanticInspectorTarget::Address(symbol.as_str().to_owned()),
+            ));
+        }
     }
 
     pub fn projection(&self) -> &SemanticProjection {
@@ -5144,21 +5148,23 @@ impl SemanticCanvasPanel {
                                 ),
                         )
                     })
-                    .child(
-                        v_flex()
-                            .absolute()
-                            .bottom(bar_bottom)
-                            .left(margin)
-                            .right(margin)
-                            .items_start()
-                            .child(
-                                div()
-                                    .max_w_full()
-                                    .min_w_0()
-                                    .occlude()
-                                    .child(self.run_bar.clone()),
-                            ),
-                    )
+                    .when(self.run_bar.read(cx).phase() != RunBarPhase::Idle, |surface| {
+                        surface.child(
+                            v_flex()
+                                .absolute()
+                                .bottom(bar_bottom)
+                                .left(margin)
+                                .right(margin)
+                                .items_start()
+                                .child(
+                                    div()
+                                        .max_w_full()
+                                        .min_w_0()
+                                        .occlude()
+                                        .child(self.run_bar.clone()),
+                                ),
+                        )
+                    })
             })
             .into_any_element()
     }

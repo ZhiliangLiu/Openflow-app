@@ -123,19 +123,29 @@ Selecting a generation node opens the focused **Generation recipe** editor in th
 
 ## Run Bar and Candidate Takes
 
-The **Generation run** bar coordinates planning, pricing, execution, and take selection across single nodes or entire upstream/downstream DAGs.
+The **Generation run** bar coordinates planning, pricing, execution, and take selection across single nodes or entire upstream/downstream DAGs. The bar stays hidden while idle so the bottom-left of the canvas remains clear; start it with `Run` in the top bar or with the Inspector's generation button for a single node, and the bar opens with the plan.
 
 ![Generation Recipe, Run Bar, and Candidate Takes](../assets/screenshots/en/semantic-generation.png)
 
 ### Planning and Execution Modes
 
-1. Select one or more target generation nodes and click `Plan run`.
+1. Select one or more target generation nodes and click `Run` in the top bar, or use the Inspector's `Generate Image`, `Generate Video`, `Generate Audio`, or `Generate Text` button for a single node. The Run Bar opens and plans immediately.
 2. Openflow collects required upstream prerequisites, groups nodes into topological layers (`Layer N · M nodes`), reports skipped nodes (`Skipped: reuse the current output`, `Skipped: locked`, `Skipped: output is up to date`), and summarizes estimated costs (`quoted` vs `unknown`, or `Waiting for upstream`).
 3. Choose an execution mode:
    - **`Automatic cascade`**: Runs every planned layer sequentially without pausing until all targets finish.
    - **`Step with gate`**: Pauses after each layer completes (`Layer N finished. Choose takes, then continue.`) so you can inspect and adopt candidate takes before clicking `Continue` to feed those adopted outputs into the next layer.
 
 If a provider's live price changes between planning and execution (`Price changed`: `The actual price differs from the plan`), the Run Bar pauses and asks you to click `Accept new price` or `Cancel run`.
+
+### Dismissing the Run Bar
+
+Click the `Close` (`×`) button in the Run Bar header, or press `Escape` while the bar is focused, after the plan is ready, when a run finishes, or when a run fails. The bar returns to idle and clears its plan, quote, outcomes, and error. The close button is unavailable while a plan or run is active or an approval is pending; use `Cancel run` first.
+
+### Finished Summary, Failure Details, and Retry
+
+When a run finishes, the header reports `Completed`, `Run failed`, `Completed with issues`, `Run blocked`, or `Run cancelled` with a matching status dot, and the summary line counts succeeded, failed, blocked, and cancelled nodes. Each outcome row shows its node name and status badge; failed and blocked rows also show a single-line localized diagnostic reason, and hovering the row reveals the complete message. Click any outcome row to center and select that node on the canvas and open its Inspector so you can fix the recipe or prompt; the outcome list stays open while you visit several nodes or change the canvas selection, until you close the bar or start a new plan.
+
+When at least one node failed, was blocked, was cancelled, or needs checking, `Retry failed` plans a new run with only those nodes as targets, following the usual quote and execution-mode flow. Use `Close` or the header `×` to dismiss the bar.
 
 ### Adopting Takes (`Candidate takes`)
 

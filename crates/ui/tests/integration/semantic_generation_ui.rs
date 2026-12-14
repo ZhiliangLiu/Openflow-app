@@ -582,6 +582,23 @@ fn run_bar_plans_and_runs_an_automatic_cascade_with_a_fake_provider(cx: &mut Tes
         1,
         "the fake provider receives exactly one request"
     );
+    window.update(|_, cx| {
+        let other = SymbolId::parse("other").expect("other node");
+        bar.update(cx, |bar, cx| {
+            bar.set_targets(vec![node.clone()], cx);
+            assert_eq!(bar.phase(), RunBarPhase::Finished);
+            assert_eq!(bar.outcomes().len(), 1);
+            bar.set_targets(vec![other], cx);
+            assert_eq!(bar.phase(), RunBarPhase::Finished);
+            assert_eq!(bar.outcomes().len(), 1);
+            bar.set_targets(Vec::new(), cx);
+            assert_eq!(bar.phase(), RunBarPhase::Finished);
+            assert_eq!(bar.outcomes().len(), 1);
+            bar.set_targets(vec![node.clone()], cx);
+            assert_eq!(bar.phase(), RunBarPhase::Finished);
+            assert_eq!(bar.outcomes().len(), 1);
+        });
+    });
     window.update(|_, cx| bar.update(cx, |bar, cx| bar.plan(cx)));
     advance_to(&runtime, window, &bar, RunBarPhase::Planned);
     window.update(|_, cx| {
