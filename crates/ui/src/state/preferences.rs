@@ -47,15 +47,18 @@ fn parse_agent_thinking_levels(value: Option<&Value>) -> BTreeMap<String, Option
             _ => None,
         })
         .collect();
-    trim_agent_thinking_levels(&mut parsed);
+    trim_agent_thinking_levels(&mut parsed, None);
     parsed
 }
 
-fn trim_agent_thinking_levels(levels: &mut BTreeMap<String, Option<ThinkingLevel>>) {
+fn trim_agent_thinking_levels(
+    levels: &mut BTreeMap<String, Option<ThinkingLevel>>,
+    keep: Option<&str>,
+) {
     while levels.len() > AGENT_THINKING_LEVEL_CAPACITY {
         let oldest = levels
             .keys()
-            .find(|key| key.as_str() != AGENT_DEFAULT_MODEL_KEY)
+            .find(|key| key.as_str() != AGENT_DEFAULT_MODEL_KEY && Some(key.as_str()) != keep)
             .cloned();
         let Some(oldest) = oldest else {
             break;
@@ -760,8 +763,8 @@ impl UiPreferences {
         if self.agent_thinking_levels.get(&key) == Some(&level) {
             return;
         }
-        self.agent_thinking_levels.insert(key, level);
-        trim_agent_thinking_levels(&mut self.agent_thinking_levels);
+        self.agent_thinking_levels.insert(key.clone(), level);
+        trim_agent_thinking_levels(&mut self.agent_thinking_levels, Some(&key));
         let value = serde_json::to_value(&self.agent_thinking_levels).unwrap_or(Value::Null);
         self.queue(
             vec![
@@ -1107,10 +1110,26 @@ mod tests {
             AGENT_DEFAULT_MODEL_KEY.to_owned(),
             Some(ThinkingLevel::High),
         );
-        trim_agent_thinking_levels(&mut levels);
+        trim_agent_thinking_levels(&mut levels, None);
         assert_eq!(levels.len(), AGENT_THINKING_LEVEL_CAPACITY);
         assert_eq!(
             levels.get(AGENT_DEFAULT_MODEL_KEY).copied().flatten(),
+            Some(ThinkingLevel::High)
+        );
+    }
+
+    #[test]
+    fn agent_thinking_levels_keep_the_just_written_slot_when_capped() {
+        let mut levels = BTreeMap::new();
+        for index in 0..AGENT_THINKING_LEVEL_CAPACITY {
+            levels.insert(format!("local/model-{index}"), Some(ThinkingLevel::Low));
+        }
+        let newest = "aaa/provider/model";
+        levels.insert(newest.to_owned(), Some(ThinkingLevel::High));
+        trim_agent_thinking_levels(&mut levels, Some(newest));
+        assert_eq!(levels.len(), AGENT_THINKING_LEVEL_CAPACITY);
+        assert_eq!(
+            levels.get(newest).copied().flatten(),
             Some(ThinkingLevel::High)
         );
     }

@@ -2081,6 +2081,26 @@ mod tests {
     }
 
     #[test]
+    fn thinking_level_preserves_unset_default_and_explicit_off() {
+        let unset = document();
+        assert_eq!(unset.thinking_level(), None);
+
+        let mut default = document();
+        default.append_thinking_level_change(None, TS1).unwrap();
+        let parsed = SessionDocument::parse(&default.encode().unwrap()).unwrap();
+        assert_eq!(parsed.thinking_level(), Some(None));
+
+        let mut off = document();
+        off.append_thinking_level_change(Some(providers::ThinkingLevel::Off), TS1)
+            .unwrap();
+        let parsed = SessionDocument::parse(&off.encode().unwrap()).unwrap();
+        assert_eq!(
+            parsed.thinking_level(),
+            Some(Some(providers::ThinkingLevel::Off))
+        );
+    }
+
+    #[test]
     fn length_continuation_custom_message_classifies_and_round_trips() {
         let mut document = document();
         document
