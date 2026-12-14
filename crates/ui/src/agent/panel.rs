@@ -31,9 +31,9 @@ use crate::design::icons::{Concept, concept, status};
 use crate::design::media::cache::{ThumbnailCache, ThumbnailRequest};
 use crate::design::mention_picker::reference_display_name;
 use crate::design::{
-    ArtTone, IconButton, InlineAlert, ReferenceAnchor, ReferenceDetails, ReferenceDetailsEvent,
-    StageProgress, StatusTone, Surface, SurfaceVariant, action_button, apply_reference_edit,
-    diagnostic_message, icon_button, reference_chips, typography,
+    AppMenu, AppMenuItem, ArtTone, IconButton, InlineAlert, ReferenceAnchor, ReferenceDetails,
+    ReferenceDetailsEvent, StageProgress, StatusTone, Surface, SurfaceVariant, action_button,
+    apply_reference_edit, diagnostic_message, icon_button, reference_chips, typography,
 };
 use crate::i18n::localize_error;
 use crate::perf::WorkloadCounters;
