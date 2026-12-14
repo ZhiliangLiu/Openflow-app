@@ -7,7 +7,7 @@ use connectors::{
     BrowserSessionId, BrowserState, RequestContext,
 };
 use types::{CancellationToken, TaskId};
-use workspace::{PrivateTemporaryDirectory, PrivateTemporaryRoot, WorkspaceRoot};
+use workspace::{PrivateTemporaryDirectory, PrivateTemporaryRoot};
 
 use crate::*;
 
@@ -396,7 +396,7 @@ impl AppHandle {
         if let Some(reused) = reused {
             return Ok(reused);
         }
-        let root = WorkspaceRoot::open(&self.0.data_directory).await?;
+        let root = self.0.data_root().await?;
         let temporary_root = PrivateTemporaryRoot::open(&root).await?;
         let temporary = temporary_root.create_directory("connector-browser").await?;
         let mut options = BrowserOptions::default();

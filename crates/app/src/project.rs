@@ -95,6 +95,12 @@ impl AppHandle {
         let warnings = semantic_open.warnings;
         let recovered_tasks = semantic_open.recovered_tasks;
         let semantic = semantic_open.project;
+        let snapshot = semantic.snapshot();
+        let symbols = crate::semantic::snapshot_symbols(&snapshot);
+        let semantic_project = semantic.epoch().project().clone();
+        let history_version = semantic.history_version();
+        let can_undo = semantic.can_undo();
+        let can_redo = semantic.can_redo();
         let previous = {
             let mut state = self.state();
             state.clear_watcher_failure();
@@ -120,22 +126,18 @@ impl AppHandle {
                 state.emit(AppEvent::TaskChanged { task });
             }
             {
-                let semantic = &semantic;
-                let snapshot = semantic.snapshot();
-                let symbols = crate::semantic::snapshot_symbols(&snapshot);
-                let project = semantic.epoch().project().clone();
                 state.emit(AppEvent::SemanticSnapshotChanged {
-                    project: project.clone(),
+                    project: semantic_project.clone(),
                     version: snapshot.version(),
                     snapshot,
                     paths: Vec::new(),
                     symbols,
                 });
                 state.emit(AppEvent::ProjectHistoryChanged {
-                    project,
-                    version: semantic.history_version(),
-                    can_undo: semantic.can_undo(),
-                    can_redo: semantic.can_redo(),
+                    project: semantic_project,
+                    version: history_version,
+                    can_undo,
+                    can_redo,
                 });
             }
             if let Some(error) = watcher_failure {

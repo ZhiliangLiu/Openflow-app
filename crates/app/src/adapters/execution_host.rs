@@ -831,7 +831,8 @@ impl ProjectExecutionHost {
         }
         protected_paths.sort();
         protected_paths.dedup();
-        let data_root = WorkspaceRoot::open(&handle.0.data_directory)
+        let data_root = handle
+            .data_root()
             .await
             .map_err(|_| AgentError::SandboxUnavailable)?;
         let temp_root = PrivateTemporaryRoot::open(&data_root)

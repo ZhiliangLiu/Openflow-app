@@ -2,7 +2,9 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::AtomicU64;
 use std::time::Duration;
+use std::time::Instant;
 
 use connectors::{FetchOptions, SearchOptions, WebClient};
 use futures::StreamExt;
@@ -47,6 +49,52 @@ const MAX_FACT_ROUNDS: usize = 6;
 const MAX_FACT_PATHS: usize = 512;
 const MAX_FRAME_EXTRACTION_EDGE: u32 = 1024;
 const MAX_MATERIALIZED_MEDIA_BYTES: u64 = 512 * 1024 * 1024;
+
+static SLOW_LIST_WARN: AtomicU64 = AtomicU64::new(crate::perf::WARN_NEVER);
+
+struct ListTiming {
+    requested_at: Instant,
+    started_at: Instant,
+    state_lock: Duration,
+    read: Duration,
+}
+
+impl ListTiming {
+    fn new(requested_at: Instant, started_at: Instant) -> Self {
+        Self {
+            requested_at,
+            started_at,
+            state_lock: Duration::ZERO,
+            read: Duration::ZERO,
+        }
+    }
+
+    fn finish(&self, entries: u64) {
+        let total = self.requested_at.elapsed();
+        let total_ms = crate::perf::millis(total);
+        logging::debug!(
+            target: "workspace::perf",
+            queue_us = crate::perf::micros(self.started_at.saturating_duration_since(self.requested_at)),
+            state_lock_us = crate::perf::micros(self.state_lock),
+            read_us = crate::perf::micros(self.read),
+            total_ms,
+            entries,
+            "workspace.perf_list"
+        );
+        if total_ms > crate::perf::SLOW_THRESHOLD_MS
+            && crate::perf::allow_slow_operation(&SLOW_LIST_WARN)
+        {
+            logging::warn!(
+                target: "workspace::perf",
+                operation = 0_u64,
+                duration_ms = total_ms,
+                threshold_ms = crate::perf::SLOW_THRESHOLD_MS,
+                entries,
+                "workspace.perf_slow_operation"
+            );
+        }
+    }
+}
 
 fn port_unavailable() -> AppError {
     app_error("app.port_unavailable")
@@ -264,18 +312,37 @@ impl AppHandle {
         &self,
         path: &WorkspacePath,
     ) -> Result<Vec<ProjectEntry>, AppError> {
+        let requested_at = Instant::now();
         let handle = self.clone();
         let path = path.clone();
         self.on_runtime(async move {
-            handle.state().available()?;
-            let workspace = handle.current_project()?.0;
-            let entries = workspace.list(&path).await?;
-            Ok(entries
-                .into_iter()
-                .map(|entry| ProjectEntry { entry })
-                .collect())
+            let mut timing = ListTiming::new(requested_at, Instant::now());
+            let result = handle.list_project_entries_inner(path, &mut timing).await;
+            timing.finish(result.as_ref().map_or(0, |entries| entries.len() as u64));
+            result
         })
         .await
+    }
+
+    async fn list_project_entries_inner(
+        &self,
+        path: WorkspacePath,
+        timing: &mut ListTiming,
+    ) -> Result<Vec<ProjectEntry>, AppError> {
+        let workspace = {
+            let lock_started = Instant::now();
+            let state = self.state();
+            timing.state_lock += lock_started.elapsed();
+            state.available()?;
+            state.project()?.workspace.clone()
+        };
+        let read_started = Instant::now();
+        let entries = workspace.list(&path).await?;
+        timing.read = read_started.elapsed();
+        Ok(entries
+            .into_iter()
+            .map(|entry| ProjectEntry { entry })
+            .collect())
     }
 
     pub async fn read_project_file(&self, path: &WorkspacePath) -> Result<Vec<u8>, AppError> {

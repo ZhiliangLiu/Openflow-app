@@ -9,6 +9,7 @@ mod directories;
 mod documents;
 mod media_generation;
 mod operations;
+mod perf;
 mod personalization;
 pub mod playback;
 mod pose_studio;
@@ -133,6 +134,8 @@ pub const LOG_EVENTS: logging::LogEvents = logging::LogEvents::new(&[
     "app.credential_rollback_failed",
     "app.document_reloaded",
     "app.document_save_failed",
+    "document.perf_open",
+    "document.perf_slow_operation",
     "app.expired_project_trash_purged",
     "app.failed_to_prepare_staged_bundle_cleanup",
     "app.failed_to_remove_a_partially_written_upload_snapshot",
@@ -277,6 +280,7 @@ pub const LOG_EVENTS: logging::LogEvents = logging::LogEvents::new(&[
 .with_numeric_fields(&[
     "archive_bytes",
     "current",
+    "decode_us",
     "entries",
     "entries_deleted",
     "failed",
@@ -284,10 +288,16 @@ pub const LOG_EVENTS: logging::LogEvents = logging::LogEvents::new(&[
     "files",
     "imported",
     "matches",
+    "operation",
     "previous",
+    "queue_us",
+    "read_us",
     "remaining",
     "servers",
     "skipped",
+    "state_lock_us",
     "stopped",
+    "threshold_ms",
+    "total_ms",
     "version",
 ]);

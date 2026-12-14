@@ -2,7 +2,8 @@ use std::fs;
 use std::time::Duration;
 
 use app::{
-    App, AppConfig, FlushOutcome, NewSemanticProject, PlatformPorts, ProjectLocation, SettingsPatch,
+    App, AppConfig, FlushOutcome, NewSemanticProject, PlatformPorts, ProjectLocation,
+    SettingsPatch, WorkspacePath,
 };
 use logging::{LogConfig, LogQuery};
 use serde_json::{Map, Value};
@@ -57,10 +58,20 @@ async fn startup_registers_business_log_vocabularies_and_queries_structured_even
         .create_semantic_project(NewSemanticProject::new(project.clone(), "Vocabulary Test"))
         .await
         .expect("create semantic project");
+    std::fs::write(project.join("notes.md"), b"# Notes\n").expect("write document");
     handle
         .open_project(ProjectLocation::new(project))
         .await
         .expect("open semantic project");
+    let document = handle
+        .open_document(&WorkspacePath::parse("notes.md").expect("document path"))
+        .await
+        .expect("open document");
+    assert_eq!(document.text().as_ref(), "# Notes\n");
+    handle
+        .list_project_entries(&WorkspacePath::parse("").expect("root path"))
+        .await
+        .expect("list project entries");
 
     assert_eq!(
         log_handle.flush(Duration::from_secs(2)),
@@ -116,6 +127,47 @@ async fn startup_registers_business_log_vocabularies_and_queries_structured_even
             .fields()
             .iter()
             .any(|(name, value)| name == "duration_ms" && value.parse::<u64>().is_ok())
+    );
+
+    let document_open = records
+        .iter()
+        .find(|record| record.message() == "document.perf_open")
+        .expect("document.perf_open record");
+    assert_eq!(document_open.target(), "document");
+    for field in [
+        "queue_us",
+        "state_lock_us",
+        "read_us",
+        "decode_us",
+        "total_ms",
+        "bytes",
+    ] {
+        assert!(
+            document_open
+                .fields()
+                .iter()
+                .any(|(name, value)| name == field && value.parse::<f64>().is_ok()),
+            "{field} missing from document.perf_open"
+        );
+    }
+
+    let list = records
+        .iter()
+        .find(|record| record.message() == "workspace.perf_list")
+        .expect("workspace.perf_list record");
+    assert_eq!(list.target(), "workspace");
+    for field in ["queue_us", "state_lock_us", "read_us", "entries"] {
+        assert!(
+            list.fields()
+                .iter()
+                .any(|(name, value)| name == field && value.parse::<u64>().is_ok()),
+            "{field} missing from workspace.perf_list"
+        );
+    }
+    assert!(
+        list.fields()
+            .iter()
+            .any(|(name, value)| name == "total_ms" && value.parse::<f64>().is_ok())
     );
 
     let filtered = log_handle

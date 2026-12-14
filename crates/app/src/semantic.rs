@@ -2696,7 +2696,8 @@ impl AppHandle {
             .iter()
             .map(|source| source.path.clone())
             .collect::<Vec<_>>();
-        let updated = semantic.apply_source_changes(&removed, updates)?;
+        let updated =
+            crate::perf::block_cpu_work(|| semantic.apply_source_changes(&removed, updates))?;
         if let Some(change) = &updated {
             let mut changed_paths = removed;
             changed_paths.extend(update_paths);

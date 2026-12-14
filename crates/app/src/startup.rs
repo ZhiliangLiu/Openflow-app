@@ -1,4 +1,5 @@
 use std::path::PathBuf;
+use std::sync::OnceLock;
 
 use crate::*;
 
@@ -73,6 +74,9 @@ impl App {
                 }
                 Err(error) => (None, None, Some(error.into())),
             };
+        let data_root = WorkspaceRoot::open_or_create(&config.data_directory)
+            .await
+            .ok();
         let (events, _) = broadcast::channel(256);
         let storage = StoragePaths::from_app_config(&config);
         let semantic_settings = settings.as_ref().map(|store| store.snapshot());
@@ -108,7 +112,9 @@ impl App {
             runtime,
             installation,
             data_directory: config.data_directory.clone(),
+            data_root,
             user_directory,
+            user_root: OnceLock::new(),
             storage,
             startup_directory: startup_directory.as_ref().ok().cloned(),
             lock_directory,
@@ -353,6 +359,16 @@ mod tests {
             .expect("start");
         let handle = app.handle();
         (temp, app, handle)
+    }
+
+    #[tokio::test]
+    async fn startup_opens_the_data_root_for_reuse() {
+        let (_temp, mut app, handle) = test_app().await;
+        assert!(handle.0.data_root.is_some());
+        let first = handle.data_root().await.expect("data root");
+        let second = handle.data_root().await.expect("data root");
+        assert_eq!(first.path(), second.path());
+        app.shutdown().await.expect("shutdown");
     }
 
     #[tokio::test]

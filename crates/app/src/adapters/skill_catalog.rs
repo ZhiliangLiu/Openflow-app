@@ -3,7 +3,7 @@ use std::sync::Weak;
 
 use agent::{AgentError, PromptResources, SkillCatalog, SkillEntry, WorkspaceId};
 use types::CancellationToken;
-use workspace::{EntryType, Workspace, WorkspaceError, WorkspacePath, WorkspaceRoot};
+use workspace::{EntryType, Workspace, WorkspaceError, WorkspacePath};
 
 use crate::builtin_assets::{
     BuiltinSkillCategory, builtin_skills, find_builtin_skill, find_builtin_skill_reference,
@@ -86,9 +86,7 @@ impl SkillCatalog for AppSkillCatalog {
                     .await?;
                 }
             }
-            if let Some(user_dir) = handle.0.user_directory.as_deref()
-                && let Ok(user_root) = WorkspaceRoot::open(user_dir).await
-            {
+            if let Some(user_root) = handle.user_root().await {
                 let user_ws = Workspace::new(user_root);
                 collect_skills(
                     &user_ws,
@@ -129,7 +127,7 @@ impl SkillCatalog for AppSkillCatalog {
                     ),
                 }
             }
-            if let Ok(data_root) = WorkspaceRoot::open(&handle.0.data_directory).await {
+            if let Ok(data_root) = handle.data_root().await {
                 let data_ws = Workspace::new(data_root);
                 collect_skills(
                     &data_ws,
@@ -238,9 +236,7 @@ pub(crate) async fn read_skill_content(
             }
         }
     }
-    if let Some(user_dir) = handle.0.user_directory.as_deref()
-        && let Ok(user_root) = WorkspaceRoot::open(user_dir).await
-    {
+    if let Some(user_root) = handle.user_root().await {
         let user_ws = Workspace::new(user_root);
         match read_skill_from_workspace(
             &user_ws,
@@ -256,7 +252,7 @@ pub(crate) async fn read_skill_content(
             SkillLookup::Missing => {}
         }
     }
-    if let Ok(data_root) = WorkspaceRoot::open(&handle.0.data_directory).await {
+    if let Ok(data_root) = handle.data_root().await {
         let data_ws = Workspace::new(data_root);
         match read_skill_from_workspace(
             &data_ws,

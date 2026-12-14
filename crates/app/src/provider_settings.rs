@@ -1487,7 +1487,7 @@ fn provider_error(code: &'static str) -> AppError {
 }
 
 async fn data_root(handle: &AppHandle) -> Result<WorkspaceRoot, AppError> {
-    Ok(WorkspaceRoot::open(&handle.0.data_directory).await?)
+    handle.data_root().await
 }
 
 fn now_ms() -> u64 {

@@ -33,6 +33,8 @@ pub const LOG_EVENTS: logging::LogEvents = logging::LogEvents::new(&[
     "workspace.journal_temporary_cleanup_failed",
     "workspace.operation",
     "workspace.partial_repository_staging_cleanup_failed",
+    "workspace.perf_list",
+    "workspace.perf_slow_operation",
     "workspace.private_temporary_cleanup_failed",
     "workspace.private_temporary_cleanup_thread_unavailable",
     "workspace.private_temporary_directories_swept",
@@ -70,4 +72,13 @@ pub const LOG_EVENTS: logging::LogEvents = logging::LogEvents::new(&[
     "workspace.temporary_file_cleanup_failed",
     "workspace.watcher_needs_rescan",
 ])
-.with_numeric_fields(&["archive_bytes", "entries"]);
+.with_numeric_fields(&[
+    "archive_bytes",
+    "entries",
+    "operation",
+    "queue_us",
+    "read_us",
+    "state_lock_us",
+    "threshold_ms",
+    "total_ms",
+]);
