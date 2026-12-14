@@ -5144,21 +5144,23 @@ impl SemanticCanvasPanel {
                                 ),
                         )
                     })
-                    .child(
-                        v_flex()
-                            .absolute()
-                            .bottom(bar_bottom)
-                            .left(margin)
-                            .right(margin)
-                            .items_start()
-                            .child(
-                                div()
-                                    .max_w_full()
-                                    .min_w_0()
-                                    .occlude()
-                                    .child(self.run_bar.clone()),
-                            ),
-                    )
+                    .when(self.run_bar.read(cx).phase() != RunBarPhase::Idle, |surface| {
+                        surface.child(
+                            v_flex()
+                                .absolute()
+                                .bottom(bar_bottom)
+                                .left(margin)
+                                .right(margin)
+                                .items_start()
+                                .child(
+                                    div()
+                                        .max_w_full()
+                                        .min_w_0()
+                                        .occlude()
+                                        .child(self.run_bar.clone()),
+                                ),
+                        )
+                    })
             })
             .into_any_element()
     }
