@@ -315,8 +315,6 @@ impl DocumentPanel {
         self.close_reference_details(cx);
         self.editor = None;
         self.error = None;
-        // Nothing typed in the previous document may be saved against the one
-        // that is loading, so the panel is clean until the parse installs.
         self.refresh_dirty(cx);
         self.sync_preview(cx);
         self.load_generation = self.load_generation.wrapping_add(1);
@@ -783,8 +781,6 @@ impl DocumentPanel {
         self.editor
             .as_ref()
             .map(|editor| editor.read(cx).source_text().to_owned())
-            // While a background open is in flight there is no editor to read;
-            // the text on disk is the only content that must not be lost.
             .unwrap_or_else(|| self.saved_text.to_string())
     }
 

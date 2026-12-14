@@ -818,17 +818,21 @@ async fn text_requests_expand_session_header_templates_with_and_without_session_
             )],
         )
     };
-    client
-        .stream(
-            request().with_session_id("session-abc"),
-            CancellationToken::new(),
-        )
-        .await
-        .unwrap();
-    client
-        .stream(request(), CancellationToken::new())
-        .await
-        .unwrap();
+    drop(
+        client
+            .stream(
+                request().with_session_id("session-abc"),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap(),
+    );
+    drop(
+        client
+            .stream(request(), CancellationToken::new())
+            .await
+            .unwrap(),
+    );
 
     let requests = server.received_requests().await.unwrap();
     assert_eq!(requests.len(), 2);
