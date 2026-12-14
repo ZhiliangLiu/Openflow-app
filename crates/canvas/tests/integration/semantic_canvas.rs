@@ -646,6 +646,58 @@ fn view_patches_update_nodes_atomically() {
 }
 
 #[test]
+fn bringing_nodes_to_front_reorders_the_document_and_persists() {
+    let mut session = CanvasSessionV2::open(full_document());
+    let before = session
+        .document()
+        .nodes()
+        .iter()
+        .map(|node| node.id().clone())
+        .collect::<Vec<_>>();
+    let change = session
+        .apply(
+            CanvasPatch::new(session.content_revision()).with(ViewPatch::BringNodesToFront {
+                nodes: vec![id("r1"), id("n1")],
+            }),
+        )
+        .unwrap();
+    assert!(change.changed().contains(&id("r1")));
+    assert!(!change.is_empty());
+    assert_eq!(session.content_revision(), 1);
+    let after = session
+        .document()
+        .nodes()
+        .iter()
+        .map(|node| node.id().clone())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        after,
+        vec![id("g1"), id("m1"), id("t1"), id("r1"), id("n1")]
+    );
+    assert_eq!(before.len(), after.len());
+
+    let bytes = session.document().to_bytes().unwrap();
+    let reparsed = CanvasDocumentV2::parse(&bytes).unwrap();
+    let order = reparsed
+        .nodes()
+        .iter()
+        .map(|node| node.id().clone())
+        .collect::<Vec<_>>();
+    assert_eq!(order, after);
+
+    let error = session
+        .apply(
+            CanvasPatch::new(session.content_revision()).with(ViewPatch::BringNodesToFront {
+                nodes: vec![id("missing")],
+            }),
+        )
+        .unwrap_err();
+    assert!(matches!(error, CanvasError::NodeNotFound));
+    assert_eq!(session.content_revision(), 1);
+    assert_eq!(session.document().to_bytes().unwrap(), bytes);
+}
+
+#[test]
 fn cancelling_view_patches_reports_no_change() {
     let mut session = CanvasSessionV2::open(full_document());
     let note = CanvasNode::new(

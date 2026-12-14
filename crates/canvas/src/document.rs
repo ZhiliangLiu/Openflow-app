@@ -870,6 +870,33 @@ impl CanvasDocumentV2 {
         })
     }
 
+    pub(crate) fn bring_nodes_to_front(&mut self, nodes: &[NodeId]) -> Result<(), CanvasError> {
+        if nodes.is_empty() {
+            return Ok(());
+        }
+        let mut raised = HashSet::with_capacity(nodes.len());
+        for id in nodes {
+            if self.node(id).is_none() {
+                return Err(CanvasError::NodeNotFound);
+            }
+            raised.insert(id);
+        }
+        let mut kept = Vec::with_capacity(self.nodes.len());
+        let mut moved = Vec::with_capacity(raised.len());
+        for node in self.nodes.drain(..) {
+            if raised.contains(node.id()) {
+                moved.push(node);
+            } else {
+                kept.push(node);
+            }
+        }
+        kept.extend(moved);
+        self.nodes = kept;
+        self.original_bytes = None;
+        self.reindex();
+        Ok(())
+    }
+
     pub(crate) fn invalidate_original_bytes(&mut self) {
         self.original_bytes = None;
     }

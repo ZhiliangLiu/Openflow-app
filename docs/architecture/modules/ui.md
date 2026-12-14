@@ -280,13 +280,13 @@ The base variant tab is always pinned first in the entity Inspector, its content
 
 | `GraphEvent` | Handling |
 |---|---|
-| `NodesMoved` | One `MoveNodes`; when entering or leaving a group (assigned to the smallest deepest intersecting group), one `FinishGroupDrag`; dragging while holding `Alt` copies, and dragging while holding `⌥⌘` (Windows `Ctrl+Alt`) copies the same mounts so their projected dependency lines follow, with `DuplicateNodes` + `FinishGroupDrag` in the same batch as one undo step |
+| `NodesMoved` | One `MoveNodes` plus a `BringNodesToFront` that saves the moved cards' new stacking order in the same transaction; when entering or leaving a group (assigned to the smallest deepest intersecting group), one `FinishGroupDrag`; dragging while holding `Alt` copies, and dragging while holding `⌥⌘` (Windows `Ctrl+Alt`) copies the same mounts so their projected dependency lines follow, with `DuplicateNodes` + `FinishGroupDrag` in the same batch as one undo step |
 | `NodeResized` | `ResizeNodes` (groups at least 120×80) |
 | `NodeMeasured` | Writes the measured size into the projection (not into history, not saved) |
 | `Connected` | Project transaction on the generation node's `<inputs>`; the `validate_connection` callback pre-checks by port type (rejects self-connections and checks `*` / arrays / node custom rules such as audio generation forbidding referencing both images and audio), and invalid connections show no snapping |
 | `ConnectionDropped` | Opens the add node popover at the drop point (B2), listing only compatible types, and creates a node and connects the first valid port after selection; a hint is shown when there is no compatible port |
 | `EdgeRemoveRequested` | Project transaction removing the semantic input that produced the projected dependency line |
-| `SelectionChanged` | Updates the selection (host state) and refreshes the selection toolbar and the related edge highlighting |
+| `SelectionChanged` | Updates the selection (host state), raises the newly selected cards for the session without writing the canvas, and refreshes the selection toolbar and the related edge highlighting |
 | `ViewportChanged` | Stores the viewport; commits one `SetViewport` 300 ms after the gesture ends |
 | `NodeActivated` | Opens the node's edit state (a text node enters body editing, a media node opens the viewer) |
 | `NodeHovered(Option<NodeId>)` | Updates the host hovered node, computes the related edge set in O(degree) through `ReferenceIndex` and passes it to `EdgePresentation` (without rebuilding `GraphData`) |

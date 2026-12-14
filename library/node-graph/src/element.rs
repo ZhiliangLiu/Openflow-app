@@ -376,6 +376,7 @@ struct PaintedNode {
     resizable: bool,
     category: Option<Category>,
     block: Option<Hsla>,
+    overlay: bool,
     element: Option<AnyElement>,
 }
 
@@ -742,6 +743,9 @@ impl Element for GraphCanvas {
                     render::paint_node_frames_batched(&card_frames, zoom, &frame.theme, window);
                 }
                 for node in &mut frame.nodes {
+                    if node.overlay {
+                        continue;
+                    }
                     if let Some(element) = &mut node.element {
                         window.with_rem_size(Some(frame.rem_size), |window| {
                             element.paint(window, cx)
@@ -750,9 +754,23 @@ impl Element for GraphCanvas {
                 }
                 if !painted_with_wgpu {
                     for node in &frame.nodes {
-                        if !node.ports.is_empty() {
+                        if !node.overlay && !node.ports.is_empty() {
                             render::paint_ports(&node.ports, zoom, &frame.theme, window);
                         }
+                    }
+                }
+                for node in &mut frame.nodes {
+                    if !node.overlay {
+                        continue;
+                    }
+                    paint_node_surface(node, zoom, &frame.theme, window);
+                    if let Some(element) = &mut node.element {
+                        window.with_rem_size(Some(frame.rem_size), |window| {
+                            element.paint(window, cx)
+                        });
+                    }
+                    if !painted_with_wgpu && !node.ports.is_empty() {
+                        render::paint_ports(&node.ports, zoom, &frame.theme, window);
                     }
                 }
                 for node in &frame.nodes {
@@ -1022,6 +1040,7 @@ impl GraphCanvas {
             self.on_visible_nodes.is_some() && viewport.zoom >= FULL_DETAIL_MIN_ZOOM;
         let (
             node_data,
+            overlapping,
             painted_edges,
             visible_nodes,
             visible_edges_count,
@@ -1117,6 +1136,11 @@ impl GraphCanvas {
                 }
             }
             data.draw_order(&mut node_ids, &self.selection);
+            raise_preview_nodes(&mut node_ids, &preview);
+            let overlapping = node_ids
+                .iter()
+                .map(|id| data.node_overlaps(id))
+                .collect::<Vec<_>>();
             let nodes: Vec<GraphNode> = node_ids
                 .iter()
                 .filter_map(|id| data.node(id).cloned())
@@ -1217,6 +1241,7 @@ impl GraphCanvas {
             };
             (
                 nodes,
+                overlapping,
                 edges,
                 visible_node_count,
                 visible_edges_count,
@@ -1424,8 +1449,12 @@ impl GraphCanvas {
                 } else {
                     None
                 },
+                overlay: !show_blocks && preview_raises(&preview, &node.id),
                 element,
             });
+        }
+        if !show_blocks {
+            apply_overlay_flags(&node_data, &mut painted_nodes, &overlapping, &preview);
         }
 
         let grid_config = config.grid;
@@ -1652,6 +1681,48 @@ fn node_bounds(
     )
 }
 
+fn preview_raises(preview: &Preview, id: &NodeId) -> bool {
+    preview.moved.contains_key(id)
+        || preview
+            .resized
+            .as_ref()
+            .is_some_and(|(resized, _)| resized == id)
+}
+
+fn raise_preview_nodes(order: &mut [NodeId], preview: &Preview) {
+    if preview.moved.is_empty() && preview.resized.is_none() {
+        return;
+    }
+    order.sort_by_key(|id| !preview_raises(preview, id));
+}
+
+fn apply_overlay_flags(
+    nodes: &[GraphNode],
+    painted: &mut [PaintedNode],
+    overlapping: &[bool],
+    preview: &Preview,
+) {
+    for (index, node) in painted.iter_mut().enumerate() {
+        let id = nodes.get(index).map(|node| &node.id);
+        node.overlay |= overlapping.get(index).copied().unwrap_or(false)
+            || id.is_some_and(|id| preview_raises(preview, id));
+    }
+    let Some((resized_id, _)) = &preview.resized else {
+        return;
+    };
+    let Some(resized_index) = nodes.iter().position(|node| node.id == *resized_id) else {
+        return;
+    };
+    let Some(resized_frame) = painted.get(resized_index).map(|node| node.frame) else {
+        return;
+    };
+    for node in painted {
+        if node.frame.intersects(&resized_frame) {
+            node.overlay = true;
+        }
+    }
+}
+
 fn preview_geometry(node: &GraphNode, preview: &Preview) -> (Point, Option<Size>) {
     let position = preview
         .moved
@@ -1780,6 +1851,27 @@ fn port_paints(
             }
         })
         .collect()
+}
+
+fn paint_node_surface(node: &PaintedNode, zoom: f32, theme: &AppTheme, window: &mut Window) {
+    if let Some(color) = node.block {
+        render::paint_block(
+            node.frame,
+            color,
+            node.selected,
+            node.hovered,
+            zoom,
+            theme,
+            window,
+        );
+        return;
+    }
+    let style = NodeFrameStyle {
+        selected: node.selected,
+        hovered: node.hovered,
+        category: node.category,
+    };
+    render::paint_node_frames_batched(&[(node.frame, style)], zoom, theme, window);
 }
 
 fn paint_resize_handle(bounds: Bounds<Pixels>, theme: &AppTheme, window: &mut Window) {
@@ -2322,6 +2414,7 @@ fn rebuild_retained_scene(
 
     let mut all_node_ids: Vec<NodeId> = data.nodes().map(|node| node.id.clone()).collect();
     data.draw_order(&mut all_node_ids, selection);
+    raise_preview_nodes(&mut all_node_ids, preview);
 
     let world_radius = f32::from(theme.style.radius.md);
     let block_radius_param = -world_radius.max(0.0001);
@@ -2663,6 +2756,85 @@ mod tests {
         assert_eq!(
             partition_visible_nodes(visible, &selection, &preview, Some(&hovered)),
             (vec![selected, moved, resized, hovered], vec![first, second])
+        );
+    }
+
+    fn frame(x: f32, y: f32, width: f32, height: f32) -> Bounds<Pixels> {
+        Bounds::new(point(px(x), px(y)), PixelSize::new(px(width), px(height)))
+    }
+
+    fn graph_node(id: &str) -> GraphNode {
+        let mut node = GraphNode::default();
+        node.id = NodeId::new(id);
+        node
+    }
+
+    fn painted(frame: Bounds<Pixels>) -> PaintedNode {
+        PaintedNode {
+            frame,
+            ports: Vec::new(),
+            selected: false,
+            hovered: false,
+            resizable: false,
+            category: None,
+            block: None,
+            overlay: false,
+            element: None,
+        }
+    }
+
+    #[test]
+    fn overlay_flags_cover_only_cards_that_overlap() {
+        let nodes = vec![
+            graph_node("a"),
+            graph_node("b"),
+            graph_node("group"),
+            graph_node("solo"),
+        ];
+        let mut painted = vec![
+            painted(frame(0.0, 0.0, 100.0, 100.0)),
+            painted(frame(50.0, 50.0, 100.0, 100.0)),
+            painted(frame(-10.0, -10.0, 300.0, 300.0)),
+            painted(frame(900.0, 0.0, 100.0, 100.0)),
+        ];
+        apply_overlay_flags(
+            &nodes,
+            &mut painted,
+            &[true, true, true, false],
+            &Preview::default(),
+        );
+        assert_eq!(
+            painted.iter().map(|node| node.overlay).collect::<Vec<_>>(),
+            vec![true, true, true, false]
+        );
+    }
+
+    #[test]
+    fn overlay_flags_follow_preview_moves_and_resize_intersections() {
+        let nodes = vec![graph_node("a"), graph_node("b"), graph_node("c")];
+        let mut painted = vec![
+            painted(frame(0.0, 0.0, 100.0, 100.0)),
+            painted(frame(200.0, 0.0, 100.0, 100.0)),
+            painted(frame(90.0, 0.0, 100.0, 100.0)),
+        ];
+        let preview = Preview {
+            resized: Some((NodeId::new("a"), Size::new(100.0, 100.0))),
+            ..Preview::default()
+        };
+        apply_overlay_flags(&nodes, &mut painted, &[false, false, false], &preview);
+        assert_eq!(
+            painted.iter().map(|node| node.overlay).collect::<Vec<_>>(),
+            vec![true, false, true]
+        );
+        let moved = Preview {
+            moved: HashMap::from([(NodeId::new("b"), Point::new(0.0, 0.0))]),
+            ..Preview::default()
+        };
+        let mut order = vec![NodeId::new("a"), NodeId::new("b"), NodeId::new("c")];
+        raise_preview_nodes(&mut order, &moved);
+        assert_eq!(
+            order,
+            vec![NodeId::new("a"), NodeId::new("c"), NodeId::new("b")]
         );
     }
 

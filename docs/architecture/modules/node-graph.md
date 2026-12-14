@@ -124,6 +124,8 @@ impl GraphData {
     pub fn replace(&mut self, nodes: Vec<GraphNode>, edges: Vec<GraphEdge>);
     pub fn node_count(&self) -> usize;
     pub fn edge_count(&self) -> usize;
+    pub fn raise_nodes(&mut self, nodes: &[NodeId]) -> bool;
+    pub fn clear_raises(&mut self);
 }
 
 pub struct GraphNode { pub id: NodeId, pub position: Point, pub size: Option<Size>, pub layer: i32, pub ports: Vec<GraphPort>, pub resizable: bool, pub draggable: bool }
@@ -178,7 +180,7 @@ pub struct GraphConfig { pub min_zoom: f32, pub max_zoom: f32, pub snap: Option<
 ```
 
 - `NodeId`, `PortId` and `EdgeId` are this package's own string newtypes; `ui` converts between them and the IDs used by `ui` and `canvas`.
-- `GraphData::new` builds the projection for each opened graph, and `replace` commits only when confirmed graph data changes, reusing the index and geometry of unchanged items.
+- `GraphData::new` builds the projection for each opened graph, and `replace` commits only when confirmed graph data changes, reusing the index and geometry of unchanged items. Painting and hit testing share one order: node `layer`, then `raise_nodes` order, then selection, then document order. `raise_nodes` advances a session-only counter for the listed nodes and returns whether the order changed; `clear_raises` returns every node to document order. The raise order is not persisted; the caller persists it by reordering nodes in its own document. `GraphData` also tracks which nodes have a positive-area rectangle overlap, refreshed incrementally on insert, move, measure and removal, so a renderer can select the overlapping cards without querying the spatial index per frame.
 - When the caller passes duplicate IDs, or references to ports or edges that do not exist, the control ignores the item and logs it at `warn` (once per reason per session) without panicking.
 - All event handlers are called on the foreground thread.
 - `GraphPort.direction` is `Input` or `Output`; the validity of `Connect` is decided by the validation callback, and when the callback does not judge direction the control allows any direction.
