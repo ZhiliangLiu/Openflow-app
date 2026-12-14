@@ -143,3 +143,30 @@ semantic_diagnostics.project_model.ref.context_forbidden:
 semantic_diagnostics.project_model.ref.slot_unavailable:
   en: 'The reference cannot fill this input'
   zh-CN: '该引用无法填入此输入'
+semantic_diagnostics.project_model.invalid_parameter_generic:
+  en: 'A parameter is invalid'
+  zh-CN: '存在无效参数'
+semantic_diagnostics.project_model.manifest.invalid_value_generic:
+  en: 'A manifest value is invalid'
+  zh-CN: '清单中存在无效值'
+semantic_diagnostics.project_model.xml.unknown_attribute_generic:
+  en: 'An unknown attribute was found'
+  zh-CN: '存在未知属性'
+semantic_diagnostics.project_model.duplicate_id_generic:
+  en: 'An ID is already in use'
+  zh-CN: '存在重复使用的 ID'
+semantic_diagnostics.project_model.identity.invalid_alias_generic:
+  en: 'An alias is not allowed'
+  zh-CN: '存在不允许使用的别名'
+semantic_diagnostics.project_model.identity.duplicate_search_name_generic:
+  en: 'Two objects share a search name'
+  zh-CN: '两个对象使用了相同的搜索名'
+semantic_diagnostics.project_model.manifest.unknown_key_generic:
+  en: 'An unknown manifest key was found'
+  zh-CN: '存在未知的清单字段'
+semantic_diagnostics.project_model.manifest.required_field_generic:
+  en: 'A required manifest field is missing'
+  zh-CN: '缺少必填的清单字段'
+semantic_diagnostics.project_model.manifest.read_only_field_generic:
+  en: 'A read-only manifest field was set'
+  zh-CN: '设置了只读的清单字段'
