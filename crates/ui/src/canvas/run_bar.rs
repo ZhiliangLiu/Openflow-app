@@ -14,8 +14,8 @@ use crate::canvas::candidate_strip::CandidateStrip;
 use crate::design::icons::{Concept, concept};
 use crate::design::{
     IconButton, InlineAlert, RollingNumber, Row, StatusBadge, StatusDot, StatusTone, Surface,
-    SurfaceVariant, TextStateSwap, action_button, contain_vertical_scroll, diagnostic_message,
-    persistent_scroll_handle, typography,
+    SurfaceVariant, TextStateSwap, action_button, contain_vertical_scroll, format_diagnostic,
+    format_diagnostic_error, persistent_scroll_handle, typography,
 };
 use crate::state::{AppState, AppStateEvent};
 
@@ -159,10 +159,14 @@ impl OutcomeSummary {
     fn status(self) -> (StatusTone, &'static str) {
         if self.failed == 0 && self.blocked == 0 && self.cancelled == 0 {
             (StatusTone::Success, "node.run_bar.phase.finished")
-        } else if self.succeeded == 0 && self.failed > 0 {
-            (StatusTone::Danger, "node.run_bar.phase.failed")
-        } else {
+        } else if self.succeeded > 0 {
             (StatusTone::Warning, "node.run_bar.phase.partial")
+        } else if self.failed > 0 {
+            (StatusTone::Danger, "node.run_bar.phase.failed")
+        } else if self.blocked > 0 {
+            (StatusTone::Warning, "node.run_bar.phase.blocked")
+        } else {
+            (StatusTone::Neutral, "node.run_bar.phase.cancelled")
         }
     }
 
@@ -235,10 +239,7 @@ pub fn plan_view(quote: &app::RunQuote, app_state: &AppState) -> RunBarPlan {
         let price = provider_price.map(|price| SharedString::from(price.price.clone()));
         let price_amount = provider_price.and_then(|price| price.total_amount);
         let waiting_for_upstream = matches!(entry.quote(), app::RunQuoteState::PendingUpstream);
-        let detail = entry
-            .diagnostics()
-            .first()
-            .map(|diagnostic| diagnostic_message(diagnostic.code().as_str()));
+        let detail = entry.diagnostics().first().map(format_diagnostic);
         let row = RunBarEntry {
             node: entry.node().clone(),
             name: name(entry.node()),
@@ -445,13 +446,11 @@ impl RunBar {
     }
 
     pub fn set_targets(&mut self, targets: Vec<app::SymbolId>, cx: &mut Context<Self>) {
-        if self.targets != targets {
-            if self.phase == RunBarPhase::Finished && targets_are_outcomes(&self.outcomes, &targets) {
-                self.targets = targets;
-                cx.notify();
-                return;
-            }
-            self.targets = targets;
+        if self.targets == targets {
+            return;
+        }
+        self.targets = targets;
+        if self.phase != RunBarPhase::Finished {
             self.quote = None;
             self.plan = None;
             self.outcomes.clear();
@@ -460,8 +459,8 @@ impl RunBar {
             self.task = None;
             self.phase = RunBarPhase::Idle;
             self.error = None;
-            cx.notify();
         }
+        cx.notify();
     }
 
     pub fn dismiss(&mut self, cx: &mut Context<Self>) {
@@ -592,13 +591,13 @@ impl RunBar {
         };
         let handle = self.app_state.read(cx).handle().clone();
         if let Err(error) = handle.cancel(&task) {
-            self.error = Some(crate::i18n::localize_error(&error).message.into());
+            self.error = Some(error_message(&error));
         }
         cx.notify();
     }
 
-    fn key_down(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
-        if event.keystroke.key != "escape" {
+    fn key_down(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        if event.keystroke.key != "escape" || event.keystroke.modifiers.modified() {
             return;
         }
         if matches!(
@@ -637,7 +636,7 @@ impl RunBar {
     }
 
     fn fail(&mut self, error: app::AppError, cx: &mut Context<Self>) {
-        self.error = Some(crate::i18n::localize_error(&error).message.into());
+        self.error = Some(error_message(&error));
         self.phase = RunBarPhase::Failed;
         self.gate = None;
         self.requote = None;
@@ -1133,6 +1132,8 @@ impl Render for RunBar {
                                                     t!("node.run_bar.phase.finished").into_owned(),
                                                     t!("node.run_bar.phase.failed").into_owned(),
                                                     t!("node.run_bar.phase.partial").into_owned(),
+                                                    t!("node.run_bar.phase.blocked").into_owned(),
+                                                    t!("node.run_bar.phase.cancelled").into_owned(),
                                                 ]),
                                             ),
                                         )
@@ -1522,11 +1523,12 @@ fn retryable_targets(outcomes: &[RunBarOutcome]) -> Vec<app::SymbolId> {
     targets
 }
 
-fn targets_are_outcomes(outcomes: &[RunBarOutcome], targets: &[app::SymbolId]) -> bool {
-    !targets.is_empty()
-        && targets
-            .iter()
-            .all(|target| outcomes.iter().any(|outcome| &outcome.node == target))
+fn error_message(error: &app::AppError) -> SharedString {
+    if error.code().as_str().starts_with("project_model.") {
+        SharedString::from(format_diagnostic_error(error))
+    } else {
+        SharedString::from(crate::i18n::localize_error(error).message)
+    }
 }
 
 fn outcome_reason(
@@ -1536,13 +1538,7 @@ fn outcome_reason(
     if !diagnostics.is_empty() {
         let messages = diagnostics
             .iter()
-            .map(|diagnostic| {
-                let message = diagnostic_message(diagnostic.code().as_str());
-                match diagnostic.expected().or_else(|| diagnostic.field()) {
-                    Some(detail) if !detail.is_empty() => format!("{message} ({detail})"),
-                    _ => message,
-                }
-            })
+            .map(format_diagnostic)
             .collect::<Vec<_>>()
             .join(" · ");
         return Some(SharedString::from(messages));
@@ -1565,8 +1561,8 @@ fn outcome_reason(
 #[cfg(test)]
 mod tests {
     use super::{
-        OutcomeSummary, RunBarOutcome, outcome_reason, retryable_targets, scheduled_for_run,
-        targets_are_outcomes,
+        OutcomeSummary, RunBarOutcome, error_message, outcome_reason, retryable_targets,
+        scheduled_for_run,
     };
     use crate::design::StatusTone;
     use app::{RunDisposition, SymbolId};
@@ -1664,19 +1660,19 @@ mod tests {
         };
         assert_eq!(
             summary.status(),
-            (StatusTone::Warning, "node.run_bar.phase.partial")
+            (StatusTone::Warning, "node.run_bar.phase.blocked")
         );
     }
 
     #[test]
-    fn cancelled_summary_is_warning() {
+    fn cancelled_summary_is_neutral() {
         let summary = OutcomeSummary {
             cancelled: 2,
             ..OutcomeSummary::default()
         };
         assert_eq!(
             summary.status(),
-            (StatusTone::Warning, "node.run_bar.phase.partial")
+            (StatusTone::Neutral, "node.run_bar.phase.cancelled")
         );
     }
 
@@ -1704,35 +1700,46 @@ mod tests {
     }
 
     #[test]
-    fn locating_an_outcome_keeps_the_outcome_list() {
-        let outcomes = [
-            outcome("failed", RunDisposition::Failed),
-            outcome("blocked", RunDisposition::Blocked),
-        ];
-        let failed = SymbolId::parse("failed").expect("failed symbol");
-        let blocked = SymbolId::parse("blocked").expect("blocked symbol");
-        let other = SymbolId::parse("other").expect("other symbol");
-        assert!(targets_are_outcomes(
-            &outcomes,
-            &[failed.clone(), blocked.clone()]
-        ));
-        assert!(!targets_are_outcomes(&outcomes, &[]));
-        assert!(!targets_are_outcomes(&outcomes, &[failed, other]));
-    }
-
-    #[test]
     fn failed_outcome_reason_uses_the_localized_diagnostic() {
         let _locale_guard = crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
         let diagnostic = Diagnostic::new(
-            DiagnosticCode::INVALID_XML,
+            DiagnosticCode::INVALID_PARAMETER,
             Severity::Error,
             0..1,
             String::new(),
         )
         .with_field("prompt");
         let reason = outcome_reason(RunDisposition::Failed, &[diagnostic]).expect("reason");
-        assert!(reason.as_ref().contains("The XML source is invalid"));
-        assert!(reason.as_ref().contains("prompt"));
+        assert_eq!(reason.as_ref(), "Parameter \"prompt\" is invalid");
+        assert!(!reason.contains("%{"));
+    }
+
+    #[test]
+    fn outcome_reason_never_leaks_missing_parameter_placeholders() {
+        let _locale_guard = crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
+        let diagnostic = Diagnostic::new(
+            DiagnosticCode::INVALID_VALUE,
+            Severity::Error,
+            0..1,
+            String::new(),
+        )
+        .with_field("resolution")
+        .with_expected("720p");
+        let reason = outcome_reason(RunDisposition::Failed, &[diagnostic]).expect("reason");
+        assert_eq!(
+            reason.as_ref(),
+            "Invalid value for \"resolution\"; expected 720p"
+        );
+        assert!(!reason.contains("%{"));
+        let incomplete = Diagnostic::new(
+            DiagnosticCode::REQUIRED_FIELD,
+            Severity::Error,
+            0..1,
+            String::new(),
+        );
+        let reason = outcome_reason(RunDisposition::Failed, &[incomplete]).expect("reason");
+        assert_eq!(reason.as_ref(), "A required manifest field is missing");
+        assert!(!reason.contains("%{"));
     }
 
     #[test]
@@ -1758,6 +1765,20 @@ mod tests {
         .expect("reason");
         assert!(reason.as_ref().contains("The XML source is invalid"));
         assert!(reason.as_ref().contains(" · "));
+        assert!(!reason.contains("%{"));
+    }
+
+    #[test]
+    fn project_model_errors_use_format_diagnostic_error() {
+        let _locale_guard = crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
+        let error = app::AppError::builder(app::ErrorCode::from_static(
+            "project_model.invalid_parameter",
+        ))
+        .param("field", "aspect_ratio")
+        .build();
+        let message = error_message(&error);
+        assert!(message.contains("aspect_ratio"));
+        assert!(!message.contains("%{"));
     }
 
     #[test]

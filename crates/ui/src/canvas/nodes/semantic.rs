@@ -2653,7 +2653,11 @@ impl SemanticCanvasPanel {
     }
 
     fn locate_symbol(&mut self, symbol: &SymbolId, window: &mut Window, cx: &mut Context<Self>) {
-        self.reveal_symbol(symbol, window, cx);
+        if self.reveal_symbol(symbol, window, cx) {
+            cx.emit(SemanticCanvasEvent::OpenInspector(
+                SemanticInspectorTarget::Address(symbol.as_str().to_owned()),
+            ));
+        }
     }
 
     pub fn projection(&self) -> &SemanticProjection {

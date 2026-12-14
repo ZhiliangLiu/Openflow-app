@@ -143,7 +143,7 @@ Click the `Close` (`×`) button in the Run Bar header, or press `Escape` while t
 
 ### Finished Summary, Failure Details, and Retry
 
-When a run finishes, the header reports `Completed`, `Run failed`, or `Completed with issues` with a matching status dot, and the summary line counts succeeded, failed, blocked, and cancelled nodes. Each outcome row shows its node name and status badge; failed and blocked rows also show a single-line localized diagnostic reason, and hovering the row reveals the complete message. Click any outcome row to center and select that node on the canvas and open its Inspector so you can fix the recipe or prompt; the outcome list stays open so you can visit several nodes in turn.
+When a run finishes, the header reports `Completed`, `Run failed`, `Completed with issues`, `Run blocked`, or `Run cancelled` with a matching status dot, and the summary line counts succeeded, failed, blocked, and cancelled nodes. Each outcome row shows its node name and status badge; failed and blocked rows also show a single-line localized diagnostic reason, and hovering the row reveals the complete message. Click any outcome row to center and select that node on the canvas and open its Inspector so you can fix the recipe or prompt; the outcome list stays open while you visit several nodes or change the canvas selection, until you close the bar or start a new plan.
 
 When at least one node failed, was blocked, was cancelled, or needs checking, `Retry failed` plans a new run with only those nodes as targets, following the usual quote and execution-mode flow. Use `Close` or the header `×` to dismiss the bar.
 

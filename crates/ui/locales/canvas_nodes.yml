@@ -104,6 +104,12 @@ node.run_bar.phase.failed:
 node.run_bar.phase.partial:
   en: 'Completed with issues'
   zh-CN: '部分失败'
+node.run_bar.phase.blocked:
+  en: 'Run blocked'
+  zh-CN: '运行受阻'
+node.run_bar.phase.cancelled:
+  en: 'Run cancelled'
+  zh-CN: '运行已取消'
 node.run_bar.reason.scheduled:
   en: 'Will run'
   zh-CN: '将运行'
