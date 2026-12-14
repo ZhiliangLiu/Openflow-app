@@ -2393,8 +2393,8 @@ impl AgentPanel {
         .ghost()
         .xsmall()
         .label(t!("agent.composer.steer").into_owned())
-        .on_click(cx.listener(move |panel, _, _, cx| {
-            panel.apply_queue_action(steer_target.clone(), QueueAction::Steer, cx);
+        .on_click(cx.listener(move |panel, _, window, cx| {
+            panel.apply_queue_action(steer_target.clone(), QueueAction::Steer, window, cx);
         }));
         let steer = div()
             .id(ElementId::Name(format!("agent-queue-steer-why-{key}").into()))
