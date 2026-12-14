@@ -515,7 +515,11 @@ impl AppHandle {
             output_name: None,
         };
         let (data_type, _, _) = semantic_node_candidate(&snapshot, node);
-        let value = semantic_node_value(&snapshot, node);
+        let data_type = match node.data() {
+            CanvasNodeData::Reference(_) => "REFERENCE",
+            _ => data_type,
+        };
+        let value = semantic_node_value(&snapshot, node)?;
         Ok(AgentMention {
             id: uuid::Uuid::new_v4().to_string(),
             label: name.chars().take(500).collect(),
@@ -623,9 +627,11 @@ fn semantic_node_candidate(
     node: &CanvasNode,
 ) -> (&'static str, bool, Option<MentionThumbnail>) {
     match node.data() {
-        CanvasNodeData::Reference(reference) => {
-            (reference_category(snapshot, reference.target()), true, None)
-        }
+        CanvasNodeData::Reference(reference) => (
+            reference_category(snapshot, reference.target()),
+            semantic_reference_address(snapshot, reference.target()).is_ok(),
+            None,
+        ),
         CanvasNodeData::Media(media) => {
             let (data_type, mime_type) = media_type(media.src());
             (
@@ -647,36 +653,41 @@ fn semantic_node_candidate(
                 mime_type: "application/json".to_owned(),
             }),
         ),
-        _ => ("FILE", true, None),
+        _ => ("NODE", true, None),
     }
 }
 
-fn semantic_node_value(snapshot: &SemanticSnapshot, node: &CanvasNode) -> Value {
+fn semantic_node_value(snapshot: &SemanticSnapshot, node: &CanvasNode) -> Result<Value, AppError> {
     match node.data() {
-        CanvasNodeData::Reference(reference) => {
-            match parse_target(reference.target())
-                .ok()
-                .and_then(|target| resolve(snapshot.core(), &target).ok())
-            {
-                Some(resolved) => Value::String(resolved.address().to_owned()),
-                None => Value::String(reference.target().to_owned()),
-            }
-        }
+        CanvasNodeData::Reference(reference) => Ok(Value::String(semantic_reference_address(
+            snapshot,
+            reference.target(),
+        )?)),
         CanvasNodeData::Media(media) => {
             let (_, mime_type) = media_type(media.src());
-            json!({
+            Ok(json!({
                 "url": media.src(),
                 "mimeType": mime_type,
-            })
+            }))
         }
-        CanvasNodeData::Note(note) => Value::String(note.text().to_owned()),
-        CanvasNodeData::Group(_) => Value::Null,
-        CanvasNodeData::Previz(scene) => json!({
+        CanvasNodeData::Note(note) => Ok(Value::String(note.text().to_owned())),
+        CanvasNodeData::Group(_) => Ok(Value::Null),
+        CanvasNodeData::Previz(scene) => Ok(json!({
             "url": scene.src(),
             "mimeType": "application/json",
-        }),
-        _ => Value::Null,
+        })),
+        _ => Ok(Value::Null),
     }
+}
+
+fn semantic_reference_address(
+    snapshot: &SemanticSnapshot,
+    target: &str,
+) -> Result<String, AppError> {
+    let target = parse_target(target).map_err(|_| app_error("app.not_found"))?;
+    resolve(snapshot.core(), &target)
+        .map(|resolved| resolved.address().to_owned())
+        .map_err(|_| app_error("app.not_found"))
 }
 
 fn reference_category(snapshot: &SemanticSnapshot, target: &str) -> &'static str {
@@ -1047,7 +1058,7 @@ fn agent_cards(snapshot: &SemanticSnapshot, message: &UserMessage) -> Vec<Value>
         }
     }
     for mention in &message.mentions {
-        let (key, card) = mention_card(mention);
+        let (key, card) = mention_card(snapshot, mention);
         if !seen.insert(key) {
             continue;
         }
@@ -1209,7 +1220,7 @@ fn reference_description(
         .join(" ")
 }
 
-fn mention_card(mention: &AgentMention) -> (String, Value) {
+fn mention_card(snapshot: &SemanticSnapshot, mention: &AgentMention) -> (String, Value) {
     let (address, category) = match &mention.source {
         MentionSource::Canvas {
             canvas_id,
@@ -1225,6 +1236,15 @@ fn mention_card(mention: &AgentMention) -> (String, Value) {
         }
         MentionSource::Asset { path } => (format!("media:{path}"), "media"),
         MentionSource::Template { id, .. } => (format!("template:{id}"), "template"),
+    };
+    let category = match mention.data_type.as_str() {
+        "REFERENCE" => mention
+            .value
+            .as_str()
+            .and_then(|value| parse_target(value).ok())
+            .and_then(|target| resolve(snapshot.core(), &target).ok())
+            .map_or("unresolved", |resolved| resolved.category().as_str()),
+        _ => category,
     };
     let description = match &mention.source {
         MentionSource::Template { id, template_kind } => {

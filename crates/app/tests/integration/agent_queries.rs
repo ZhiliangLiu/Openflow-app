@@ -1,9 +1,10 @@
 use crate::common;
 
 use app::{
-    AutomationCommand, AutomationInput, AutomationSchedule, CanvasNode, CanvasNodeData,
-    MentionCandidateRef, MentionQuery, MentionScope, NewSemanticProject, NoteContent, Point,
-    ProjectLocation, Protocol, ReferenceView, SemanticCanvasEdit, SettingsPatch, ViewPatch,
+    AutomationCommand, AutomationInput, AutomationSchedule, CanvasNode, CanvasNodeData, GroupContent,
+    MediaContent, MentionCandidateRef, MentionQuery, MentionScope, NewSemanticProject, NoteContent,
+    Point, PrevizContent, ProjectLocation, Protocol, ReferenceView, SemanticCanvasEdit, SettingsPatch,
+    ViewPatch,
 };
 use types::CancellationToken;
 
@@ -26,6 +27,30 @@ fn note_node(id: &str, text: &str, x: f64, y: f64) -> CanvasNode {
     CanvasNode::new(
         app::NodeId::parse(id).expect("node id"),
         CanvasNodeData::Note(NoteContent::new(text.to_owned())),
+        Point::new(x, y).expect("point"),
+    )
+}
+
+fn media_node(id: &str, src: &str, x: f64, y: f64) -> CanvasNode {
+    CanvasNode::new(
+        app::NodeId::parse(id).expect("node id"),
+        CanvasNodeData::Media(MediaContent::new(src.to_owned()).expect("media src")),
+        Point::new(x, y).expect("point"),
+    )
+}
+
+fn group_node(id: &str, x: f64, y: f64) -> CanvasNode {
+    CanvasNode::new(
+        app::NodeId::parse(id).expect("node id"),
+        CanvasNodeData::Group(GroupContent::new()),
+        Point::new(x, y).expect("point"),
+    )
+}
+
+fn previz_node(id: &str, src: &str, x: f64, y: f64) -> CanvasNode {
+    CanvasNode::new(
+        app::NodeId::parse(id).expect("node id"),
+        CanvasNodeData::Previz(PrevizContent::new(src.to_owned()).expect("scene src")),
         Point::new(x, y).expect("point"),
     )
 }
@@ -134,8 +159,9 @@ async fn mention_queries_use_the_semantic_canvas_and_project_sessions() {
         })
         .await
         .expect("resolve");
-    assert_eq!(mention.data_type, "entity");
+    assert_eq!(mention.data_type, "REFERENCE");
     assert_eq!(mention.value, serde_json::json!("linxiao"));
+    app::validate_mentions("", std::slice::from_ref(&mention)).expect("entity reference validates");
     let error = handle
         .resolve_mention(MentionCandidateRef::CanvasFile {
             path: canvas.clone(),
@@ -148,6 +174,94 @@ async fn mention_queries_use_the_semantic_canvas_and_project_sessions() {
         .await
         .expect_err("missing session");
     assert_eq!(error.code().as_str(), "app.not_found");
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn every_canvas_node_kind_resolves_to_a_mention_the_agent_accepts() {
+    let temp = tempfile::tempdir().expect("temp");
+    let (mut app, handle) = common::start_app(&temp).await;
+    let directory = common::empty_project_directory(&temp, "canvas-node-mentions");
+    handle
+        .create_semantic_project(NewSemanticProject::new(directory, "Node mentions"))
+        .await
+        .expect("create semantic project");
+    let canvas = common::path("canvases/main.json");
+    handle
+        .write_project_file(&common::path("entities/linxiao.xml"), ENTITY_XML, None)
+        .await
+        .expect("write entity");
+    handle
+        .refresh_semantic_snapshot()
+        .await
+        .expect("refresh snapshot");
+    let view = handle
+        .open_semantic_canvas(&canvas)
+        .await
+        .expect("canvas view");
+    let nodes = [
+        canvas_node("ref", "linxiao", 0.0, 0.0),
+        media_node("image", "media/photo.png", 100.0, 0.0),
+        media_node("archive", "media/archive.xyz", 200.0, 0.0),
+        note_node("note", "hello", 300.0, 0.0),
+        note_node("empty-note", "", 400.0, 0.0),
+        group_node("group", 500.0, 0.0),
+        previz_node("previz", "scenes/intro/scene.json", 600.0, 0.0),
+    ];
+    let mut edit = SemanticCanvasEdit::new(canvas.clone()).expected_revision(view.revision().clone());
+    for (index, node) in nodes.into_iter().enumerate() {
+        edit = edit.with_patch(ViewPatch::AddNode { index, node });
+    }
+    handle
+        .apply_semantic_canvas_edit(edit, CancellationToken::new())
+        .await
+        .expect("canvas edit");
+
+    let expected = [
+        ("ref", "REFERENCE", serde_json::json!("linxiao")),
+        (
+            "image",
+            "IMAGE",
+            serde_json::json!({"url": "media/photo.png", "mimeType": "image/png"}),
+        ),
+        (
+            "archive",
+            "FILE",
+            serde_json::json!({"url": "media/archive.xyz", "mimeType": "application/octet-stream"}),
+        ),
+        ("note", "STRING", serde_json::json!("hello")),
+        ("empty-note", "STRING", serde_json::json!("")),
+        ("group", "NODE", serde_json::Value::Null),
+        (
+            "previz",
+            "FILE",
+            serde_json::json!({"url": "scenes/intro/scene.json", "mimeType": "application/json"}),
+        ),
+    ];
+    for (id, data_type, value) in expected {
+        let mention = handle
+            .resolve_mention(MentionCandidateRef::CanvasOutput {
+                canvas: canvas.clone(),
+                node: app::NodeId::parse(id).expect("node id"),
+                output_id: None,
+            })
+            .await
+            .unwrap_or_else(|error| panic!("{id} did not resolve: {error:?}"));
+        assert_eq!(mention.data_type, data_type, "{id}");
+        assert_eq!(mention.value, value, "{id}");
+        app::validate_mentions("", std::slice::from_ref(&mention))
+            .unwrap_or_else(|error| panic!("{id} was rejected by the agent: {error:?}"));
+    }
+
+    let error = handle
+        .resolve_mention(MentionCandidateRef::CanvasOutput {
+            canvas: canvas.clone(),
+            node: app::NodeId::parse("ref").expect("node id"),
+            output_id: Some("out".to_owned()),
+        })
+        .await
+        .expect_err("canvas outputs are not mentionable");
+    assert_eq!(error.code().as_str(), "app.node_input_missing");
     app.shutdown().await.expect("shutdown");
 }
 

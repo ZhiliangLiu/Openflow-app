@@ -20,7 +20,7 @@ const MAX_MENTIONS_TOTAL_BYTES: usize = 500_000;
 const MENTION_PREFIX: &str = "{{mention:";
 const MENTION_SUFFIX: &str = "}}";
 
-pub(crate) fn validate_mentions(
+pub fn validate_mentions(
     content: &str,
     mentions: &[AgentMention],
 ) -> Result<(), AgentError> {
@@ -226,6 +226,7 @@ fn validate_data_type_and_value(data_type: &str, value: &Value) -> Result<(), Ag
         "VIDEO" => media_object_matches_prefix(value, "video/"),
         "AUDIO" => media_object_matches_prefix(value, "audio/"),
         "FILE" | "DOCUMENT" => media_object_has_fields(value),
+        "REFERENCE" => reference_address(value),
         _ => false,
     };
     if valid {
@@ -233,6 +234,16 @@ fn validate_data_type_and_value(data_type: &str, value: &Value) -> Result<(), Ag
     } else {
         Err(AgentError::MentionInvalid)
     }
+}
+
+fn reference_address(value: &Value) -> bool {
+    let Value::String(address) = value else {
+        return false;
+    };
+    let trimmed = address.trim();
+    !trimmed.is_empty()
+        && trimmed == address
+        && !address.chars().any(char::is_control)
 }
 
 fn media_object_has_fields(value: &Value) -> bool {
@@ -309,4 +320,62 @@ fn extract_marker_ids(content: &str) -> Result<Vec<String>, AgentError> {
         rest = &after_prefix[end + MENTION_SUFFIX.len()..];
     }
     Ok(ids)
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{Value, json};
+
+    use super::validate_mentions;
+    use crate::contracts::{AgentError, AgentMention, MentionSource};
+
+    fn mention(data_type: &str, value: Value) -> AgentMention {
+        AgentMention {
+            id: uuid::Uuid::new_v4().to_string(),
+            label: "Linxiao".to_owned(),
+            source: MentionSource::Canvas {
+                canvas_id: "canvases/main.json".to_owned(),
+                canvas_name: "main".to_owned(),
+                node_id: "n1".to_owned(),
+                node_name: "Linxiao".to_owned(),
+                output_id: None,
+                output_name: None,
+            },
+            data_type: data_type.to_owned(),
+            value,
+        }
+    }
+
+    #[test]
+    fn reference_mentions_accept_canonical_addresses() {
+        for address in ["linxiao", "linxiao/young", "extras/style/outline"] {
+            validate_mentions("", &[mention("REFERENCE", json!(address))])
+                .unwrap_or_else(|error| panic!("{address} was rejected: {error:?}"));
+        }
+    }
+
+    #[test]
+    fn reference_mentions_reject_values_that_are_not_canonical_addresses() {
+        for value in [
+            json!(""),
+            json!("   "),
+            json!(" linxiao"),
+            json!("linxiao "),
+            json!("linxiao\n"),
+            json!("linxiao\u{0}"),
+            json!(42),
+            Value::Null,
+            json!({ "address": "linxiao" }),
+        ] {
+            assert_eq!(
+                validate_mentions("", &[mention("REFERENCE", value.clone())]),
+                Err(AgentError::MentionInvalid),
+                "{value} was accepted"
+            );
+        }
+        assert_eq!(
+            validate_mentions("", &[mention("entity", json!("linxiao"))]),
+            Err(AgentError::MentionInvalid)
+        );
+    }
 }

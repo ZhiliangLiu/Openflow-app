@@ -24,6 +24,7 @@ pub mod test_support;
 mod turn;
 
 pub use contracts::*;
+pub use mentions::validate_mentions;
 pub use runtime::{AgentRuntime, CommandOutcome, EventStream, RunHandle, SendOutcome};
 
 pub const LOG_EVENTS: logging::LogEvents = logging::LogEvents::new(&[
