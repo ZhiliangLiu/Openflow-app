@@ -1020,7 +1020,7 @@ async fn mark_child_failed(
         .await
     {
         logging::warn!(
-            code = commit_error.code(),
+            error.code = commit_error.code(),
             "agent.subagent_failure_not_saved"
         );
     }
@@ -1060,7 +1060,7 @@ async fn finalize_child(run: ChildRun, outcome: RunOutcome) -> TaskOutcome {
         })
         .await
     {
-        logging::warn!(code = error.code(), "agent.subagent_result_not_saved");
+        logging::warn!(error.code = error.code(), "agent.subagent_result_not_saved");
     }
     publish_subagent(
         &run.parent_state,
@@ -1193,7 +1193,10 @@ impl crate::contracts::Tool for ReportTool {
             )
             .await
             .map_err(|error| {
-                logging::warn!(code = error.code(), "agent.report_authorization_denied");
+                logging::warn!(
+                    error.code = error.code(),
+                    "agent.report_authorization_denied"
+                );
                 ToolError::Failed(error.code().to_owned())
             })?;
             let Some(member) = peers
@@ -1288,7 +1291,7 @@ impl crate::contracts::Tool for ListAgentsTool {
             )
             .await
             .map_err(|error| {
-                logging::warn!(code = error.code(), "agent.team_listing_denied");
+                logging::warn!(error.code = error.code(), "agent.team_listing_denied");
                 ToolError::Failed(error.code().to_owned())
             })?;
             let members = peers
@@ -1406,7 +1409,7 @@ impl crate::contracts::Tool for AgentMessageTool {
             )
             .await
             .map_err(|error| {
-                logging::warn!(code = error.code(), "agent.peer_message_denied");
+                logging::warn!(error.code = error.code(), "agent.peer_message_denied");
                 ToolError::Failed(error.code().to_owned())
             })?;
             let Some(sender) = peers
@@ -1978,7 +1981,7 @@ async fn mark_stopped(
     {
         Ok(handle) => handle,
         Err(error) => {
-            logging::warn!(code = error.code(), "agent.stop_not_recorded");
+            logging::warn!(error.code = error.code(), "agent.stop_not_recorded");
             return;
         }
     };
@@ -2004,7 +2007,7 @@ async fn mark_stopped(
         })
         .await
     {
-        logging::warn!(code = error.code(), "agent.stop_not_recorded");
+        logging::warn!(error.code = error.code(), "agent.stop_not_recorded");
         return;
     }
     publish_subagent(

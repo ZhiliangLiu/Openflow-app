@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use base64::Engine;
 use eventsource_stream::Eventsource;
@@ -90,8 +90,8 @@ pub(crate) async fn stream(
         validate_image_budget(&request, files.as_ref(), max_image_bytes)?;
         logging::debug!(
             provider_id = %client.config.id,
-            model = %request.model,
-            protocol = client.config.protocol.as_str(),
+            model_id = %request.model,
+            backend = client.config.protocol.as_str(),
             "providers.text_request_started"
         );
         let url = request_url(&client.config, Endpoint::Messages);
@@ -108,6 +108,7 @@ pub(crate) async fn stream(
         if files.is_some() && client.config.protocol == Protocol::AnthropicMessages {
             add_files_beta(&mut headers)?;
         }
+        let request_started = Instant::now();
         let response = tokio::select! {
             _ = cancel.cancelled() => return Err(ProviderError::Cancelled),
             response = client.http.post(url).headers(headers).json(&body).send() => {
@@ -160,6 +161,7 @@ pub(crate) async fn stream(
                 provider_id.clone(),
                 secret,
                 diagnostics.clone(),
+                request_started,
             ),
             Protocol::OpenAiResponses => responses_stream(
                 response,
@@ -167,6 +169,7 @@ pub(crate) async fn stream(
                 provider_id.clone(),
                 secret,
                 diagnostics.clone(),
+                request_started,
             ),
             Protocol::AnthropicMessages => anthropic_stream(
                 response,
@@ -174,6 +177,7 @@ pub(crate) async fn stream(
                 provider_id.clone(),
                 secret,
                 diagnostics.clone(),
+                request_started,
             ),
         };
         let events = events.map(move |item| {
@@ -2054,14 +2058,22 @@ fn request_size_bytes(request: &TextRequest) -> Result<u64, ProviderError> {
     Ok(size)
 }
 
+fn record_ttft(ttft_ms: &mut Option<u64>, started: Instant) {
+    if ttft_ms.is_none() {
+        *ttft_ms = Some(started.elapsed().as_millis() as u64);
+    }
+}
+
 fn chat_stream(
     response: reqwest::Response,
     cancel: CancellationToken,
     provider_id: String,
     secret: String,
     diagnostics: Arc<Mutex<Option<StreamDiagnostic>>>,
+    started: Instant,
 ) -> BoxStream<'static, Result<TextEvent, ProviderError>> {
     Box::pin(async_stream::try_stream! {
+        let mut ttft_ms: Option<u64> = None;
         let mut events = response.bytes_stream().eventsource();
         let mut state = ChatState::default();
         while let Some(next) = next_event(&mut events, &cancel, &secret).await? {
@@ -2089,11 +2101,13 @@ fn chat_stream(
             if let Some(delta) = choice.get("delta") {
                 if let Some(text) = delta.get("content").and_then(Value::as_str)
                     && !text.is_empty() {
+                        record_ttft(&mut ttft_ms, started);
                         yield TextEvent::TextDelta { block_id: "text".to_owned(), text: text.to_owned() };
                     }
                 if let Some(text) = delta.get("reasoning_content").and_then(Value::as_str)
                     .or_else(|| delta.get("reasoning").and_then(Value::as_str))
                     && !text.is_empty() {
+                        record_ttft(&mut ttft_ms, started);
                         yield TextEvent::ThinkingDelta { block_id: "thinking".to_owned(), text: text.to_owned() };
                     }
                 if let Some(tool_calls) = delta.get("tool_calls").and_then(Value::as_array) {
@@ -2116,6 +2130,7 @@ fn chat_stream(
                         }
                         if !entry.started && !entry.call_id.is_empty() && !entry.name.is_empty() {
                             entry.started = true;
+                            record_ttft(&mut ttft_ms, started);
                             yield TextEvent::ToolCallStarted {
                                 block_id: entry.call_id.clone(),
                                 call_id: entry.call_id.clone(),
@@ -2156,7 +2171,13 @@ fn chat_stream(
                 arguments,
             };
         }
-        logging::debug!(provider_id = %provider_id, "providers.text_stream_finished");
+        let duration_ms = started.elapsed().as_millis() as u64;
+        logging::info!(
+            provider_id = %provider_id,
+            duration_ms,
+            ttft_ms = ttft_ms.unwrap_or(duration_ms),
+            "providers.text_stream_finished"
+        );
         yield TextEvent::Usage(state.usage);
         yield TextEvent::Finished { reason: state.finish.unwrap_or(FinishReason::Stop) };
     })
@@ -2238,8 +2259,10 @@ fn responses_stream(
     provider_id: String,
     secret: String,
     diagnostics: Arc<Mutex<Option<StreamDiagnostic>>>,
+    started: Instant,
 ) -> BoxStream<'static, Result<TextEvent, ProviderError>> {
     Box::pin(async_stream::try_stream! {
+        let mut ttft_ms: Option<u64> = None;
         let mut events = response.bytes_stream().eventsource();
         let mut state = ResponsesState::default();
         let mut completed = false;
@@ -2272,6 +2295,7 @@ fn responses_stream(
                                 call_id: call_id.clone(),
                                 arguments: String::new(),
                             });
+                            record_ttft(&mut ttft_ms, started);
                             yield TextEvent::ToolCallStarted { block_id, call_id, name };
                         }
                 }
@@ -2279,6 +2303,7 @@ fn responses_stream(
                     let block_id = data.get("item_id").and_then(Value::as_str).unwrap_or("text").to_owned();
                     if let Some(delta) = data.get("delta").and_then(Value::as_str)
                         && !delta.is_empty() {
+                            record_ttft(&mut ttft_ms, started);
                             yield TextEvent::TextDelta { block_id, text: delta.to_owned() };
                         }
                 }
@@ -2286,6 +2311,7 @@ fn responses_stream(
                     let block_id = data.get("item_id").and_then(Value::as_str).unwrap_or("thinking").to_owned();
                     if let Some(delta) = data.get("delta").and_then(Value::as_str)
                         && !delta.is_empty() {
+                            record_ttft(&mut ttft_ms, started);
                             yield TextEvent::ThinkingDelta { block_id, text: delta.to_owned() };
                         }
                 }
@@ -2381,7 +2407,13 @@ fn responses_stream(
         if !state.tools.is_empty() {
             Err(ProviderError::bad_response("stream completed with unfinished tool calls"))?;
         }
-        logging::debug!(provider_id = %provider_id, "providers.text_stream_finished");
+        let duration_ms = started.elapsed().as_millis() as u64;
+        logging::info!(
+            provider_id = %provider_id,
+            duration_ms,
+            ttft_ms = ttft_ms.unwrap_or(duration_ms),
+            "providers.text_stream_finished"
+        );
         yield TextEvent::Usage(state.usage);
         yield TextEvent::Finished { reason: state.finish.unwrap_or(FinishReason::Stop) };
     })
@@ -2406,8 +2438,10 @@ fn anthropic_stream(
     provider_id: String,
     secret: String,
     diagnostics: Arc<Mutex<Option<StreamDiagnostic>>>,
+    started: Instant,
 ) -> BoxStream<'static, Result<TextEvent, ProviderError>> {
     Box::pin(async_stream::try_stream! {
+        let mut ttft_ms: Option<u64> = None;
         let mut events = response.bytes_stream().eventsource();
         let mut state = AnthropicState::default();
         let mut stopped = false;
@@ -2467,6 +2501,7 @@ fn anthropic_stream(
                                 id: id.clone(),
                                 arguments: String::new(),
                             });
+                            record_ttft(&mut ttft_ms, started);
                             yield TextEvent::ToolCallStarted { block_id: id.clone(), call_id: id, name };
                         }
                         _ => {}
@@ -2480,6 +2515,7 @@ fn anthropic_stream(
                         "text_delta" => {
                             if let (Some(AnthropicBlock::Text { id }), Some(text)) = (state.blocks.get(&index), delta.get("text").and_then(Value::as_str))
                                 && !text.is_empty() {
+                                    record_ttft(&mut ttft_ms, started);
                                     yield TextEvent::TextDelta { block_id: id.clone(), text: text.to_owned() };
                                 }
                         }
@@ -2487,6 +2523,7 @@ fn anthropic_stream(
                             if let (Some(AnthropicBlock::Thinking { id, text, .. }), Some(delta_text)) = (state.blocks.get_mut(&index), delta.get("thinking").and_then(Value::as_str)) {
                                 text.push_str(delta_text);
                                 if !delta_text.is_empty() {
+                                    record_ttft(&mut ttft_ms, started);
                                     yield TextEvent::ThinkingDelta { block_id: id.clone(), text: delta_text.to_owned() };
                                 }
                             }
@@ -2569,7 +2606,13 @@ fn anthropic_stream(
         if !state.blocks.is_empty() {
             Err(ProviderError::bad_response("stream ended with unfinished content blocks"))?;
         }
-        logging::debug!(provider_id = %provider_id, "providers.text_stream_finished");
+        let duration_ms = started.elapsed().as_millis() as u64;
+        logging::info!(
+            provider_id = %provider_id,
+            duration_ms,
+            ttft_ms = ttft_ms.unwrap_or(duration_ms),
+            "providers.text_stream_finished"
+        );
         yield TextEvent::Usage(state.usage);
         yield TextEvent::Finished { reason: state.finish.unwrap_or(FinishReason::Stop) };
     })
@@ -2817,10 +2860,9 @@ fn log_provider_failure(
     model_id: &str,
     status: Option<u16>,
     error_type: Option<&str>,
-    message: Option<&str>,
+    _message: Option<&str>,
     error: &ProviderError,
 ) {
-    let message = bounded_message(message.or_else(|| error.message()).unwrap_or(""));
     let status_code = status.map(u64::from);
     if error.retryable()
         || matches!(
@@ -2837,7 +2879,7 @@ fn log_provider_failure(
             error.code = error.code(),
             status_code = status_code,
             stream_type = error_type.unwrap_or(""),
-            error.message = %message,
+            retryable = error.retryable(),
             "providers.request_failed"
         );
     } else {
@@ -2847,18 +2889,10 @@ fn log_provider_failure(
             error.code = error.code(),
             status_code = status_code,
             stream_type = error_type.unwrap_or(""),
-            error.message = %message,
+            retryable = error.retryable(),
             "providers.request_failed"
         );
     }
-}
-
-fn bounded_message(message: &str) -> &str {
-    let mut end = message.len().min(1000);
-    while !message.is_char_boundary(end) {
-        end -= 1;
-    }
-    &message[..end]
 }
 
 async fn read_error_body(response: reqwest::Response) -> String {

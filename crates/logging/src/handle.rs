@@ -14,7 +14,7 @@ use tracing_subscriber::{Registry, reload};
 
 use crate::contracts::{
     DiagnosticsReport, ExportRange, FilterSource, FlushOutcome, GpuBackend, LogConfig, LogError,
-    LogPage, LogQuery, LogStatus, MaintenanceReport, PreviousRun, RunInfo, now_micros,
+    LogPage, LogQuery, LogStatus, LogSummary, MaintenanceReport, PreviousRun, RunInfo, now_micros,
     safe_version,
 };
 use crate::crash;
@@ -262,6 +262,10 @@ impl LogHandle {
 
     pub fn query(&self, query: LogQuery) -> Result<LogPage, LogError> {
         self.read(|reader| reader.query(&query))
+    }
+
+    pub fn summary(&self, query: LogQuery, slow_threshold_ms: u64) -> Result<LogSummary, LogError> {
+        self.read(|reader| reader.summarize(&query, slow_threshold_ms))
     }
 
     pub fn previous_run(&self) -> Option<PreviousRun> {

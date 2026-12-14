@@ -582,7 +582,7 @@ impl PluginCoordinator {
                     let dropped_store = plugin_call_dropped_store(error.code());
                     let error = AppError::from(error);
                     logging::warn!(
-                        error = %error.code().as_str(),
+                        error.code = %error.code().as_str(),
                         "app.plugin_node_cancellation_failed"
                     );
                     if let Ok(app) = self.handle() {
@@ -2197,7 +2197,7 @@ impl PluginCoordinator {
             .collect();
         if let Err(error) = storage.sweep_candidates(&referenced, &cancel).await {
             logging::warn!(
-                error = %error.code().as_str(),
+                error.code = %error.code().as_str(),
                 "app.plugin_package_sweep_failed"
             );
         }
@@ -3570,7 +3570,7 @@ impl PluginCoordinator {
                     Ok(Ok(())) => {}
                     Ok(Err(error)) => {
                         logging::warn!(
-                            error = %error.code().as_str(),
+                            error.code = %error.code().as_str(),
                             "app.plugin_node_cancellation_failed"
                         );
                     }
@@ -3926,7 +3926,7 @@ async fn unload_bounded(
         Ok(Ok(())) => {}
         Ok(Err(error)) => {
             logging::warn!(
-                error = %error.code().as_str(),
+                error.code = %error.code().as_str(),
                 "app.plugin_generation_unload_failed"
             );
         }
@@ -4377,7 +4377,7 @@ impl AppHandle {
                     && let Err(error) = cancel_handle.cancel_plugin_node_action(&lease)
                 {
                     logging::warn!(
-                        error = %error.code(),
+                        error.code = %error.code(),
                         "app.plugin_node_action_cancel_failed"
                     );
                 }

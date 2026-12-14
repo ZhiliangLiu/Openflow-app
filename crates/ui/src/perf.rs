@@ -133,7 +133,13 @@ impl FrameTimer {
         if millis > 16.7 {
             self.over_budget = self.over_budget.saturating_add(1);
             if self.over_budget >= 30 {
-                logging::warn!(p95_ms = self.percentiles().p95_ms, "frame budget exceeded");
+                let percentiles = self.percentiles();
+                logging::warn!(
+                    p95_ms = percentiles.p95_ms,
+                    p99_ms = percentiles.p99_ms,
+                    max_ms = percentiles.max_ms,
+                    "ui.perf_frame_budget_exceeded"
+                );
                 self.over_budget = 0;
             }
         } else {

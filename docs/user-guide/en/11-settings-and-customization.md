@@ -16,7 +16,7 @@ Open **Settings** at any time by pressing `Cmd+,` (macOS) or `Ctrl+,` (Windows/L
 | **Connectors** | MCP servers, `.mcpb` bundles, A2A teams, Browser/CDP, Web search, and Web fetch (see [Chapter 10](10-models-connectors-and-plugins.md#connectors)) |
 | **Plugins** | Installed plugin list, enable switches, Configure actions that open each plugin's declarative settings page, and uninstall (see [Chapter 10](10-models-connectors-and-plugins.md#plugins-and-local-models)) |
 | **Developer** | Gated advanced options, including **Assistant system prompt** overrides |
-| **Logs & diagnostics** | Structured log viewer with time-range, level, and search filters plus redacted diagnostics bundle export |
+| **Logs & diagnostics** | Structured log viewer with run scope, time-range, level, and search filters, a summary strip, and redacted diagnostics bundle export |
 | **About** | App version, Apache-2.0 license, GitHub repository link, data directory reveal, and auto-updates |
 
 ---
@@ -136,8 +136,20 @@ Once unlocked, you can customize the **Assistant system prompt** (leave empty or
 
 - **Time range**: **Last 15 minutes**, **Last 30 minutes**, **Last 1 hour**, **Last 24 hours**, or **Last 7 days**.
 - **Level**: **All levels**, **Error**, **Warn**, **Info**, **Debug**, or **Trace**.
+- **Scope**: **All runs** searches every run stored in the log database; **Current run** limits the table and the summary strip to the current application run.
+- **Refresh**: re-runs the active query without changing filters.
 - **Search logs**: Filter rows across **Time**, **Level**, **Source**, and **Event**.
 - **Event column**: Shows the registered event name, or the source file and line (for example `crates/ui/src/state/preferences.rs:126`) for an event without a registered name, so a row still points at the code that wrote it.
+- **Expanded row**: Click a row to expand it. The expanded area lists `run_id`, `session_id`, `task_id`, and `project_id` when present, every captured span (`span.run`, `span.plugin`, …) with its fields, and the sanitized event fields.
+
+### Log Summary and Drill-Down
+
+A summary strip above the table aggregates the rows that match the current scope, time range, and search text:
+
+- **Total**, **errors**, and **warnings**: record counts. The **{count} errors** and **{count} warnings** chips set the level filter; click the selected chip again to return to **All levels**.
+- **Slow operations**: how many rows carry a duration of at least 1000 ms, together with the largest duration. A **Sampled** marker appears when the summary inspected only the newest 5000 matching rows.
+- **Top errors** and **Slowest**: click a chip to fill the search box with that error code, event, or operation; click it again to clear the search box and the filter.
+- **Pipeline degraded**: appears when the logging pipeline dropped records or failed to write them, with the dropped and failed counts.
 
 ### Canvas Performance Logs
 

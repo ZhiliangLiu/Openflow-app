@@ -743,6 +743,30 @@ impl TestAppHarness {
             &|| logging::info!(target: "app::snapshot_fixture", count = 2, "app.media_providers_ready"),
         );
         emit(&|| logging::warn!(target: "app::snapshot_fixture", count = 1, "app.plugin_skipped"));
+        emit(&|| {
+            logging::error!(
+                target: "app::snapshot_fixture",
+                duration_ms = 1850_u64,
+                error.code = "app.lock_unavailable",
+                "app.project_open_failed"
+            )
+        });
+        let span = logging::info_span!(
+            target: "app::snapshot_fixture",
+            "run",
+            session_id = "session-1",
+            task_id = "task-1",
+            project_id = "project-1"
+        );
+        let entered = span.enter();
+        emit(
+            &|| logging::warn!(
+                target: "app::snapshot_fixture",
+                duration_ms = 1420_u64,
+                "app.media_providers_ready"
+            ),
+        );
+        drop(entered);
         let query = logging::LogQuery::new()
             .with_min_level(logging::Level::TRACE)
             .with_newest_first(true)

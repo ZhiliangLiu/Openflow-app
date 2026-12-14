@@ -113,7 +113,7 @@ impl AppHandle {
         let path = WorkspacePath::parse(&format!(".openflow/sessions/{}", file.as_str()))?;
         let target = workspace.prepare_deletion(&path, false).await?;
         workspace.remove(target.confirmed_by_user()).await?;
-        logging::info!(session_file = %file, "app.agent_session_deleted");
+        logging::info!(project_id = %project_id, "app.agent_session_deleted");
         Ok(())
     }
 
