@@ -822,7 +822,8 @@ impl AgentPanel {
         }
         if !matches!(&target, SessionTarget::Current) {
             self.deferred_prompts.append(&mut self.pending_prompts);
-            self.history.update(cx, |history, cx| history.clear_rename(cx));
+            let history = self.history.clone();
+            cx.defer(move |cx| history.update(cx, |history, cx| history.clear_rename(cx)));
         }
         let handle = self.app_state.read(cx).handle().clone();
         let current_file = match &target {
