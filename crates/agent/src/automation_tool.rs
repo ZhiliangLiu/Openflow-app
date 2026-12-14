@@ -206,7 +206,7 @@ fn build_command(
                     session_file,
                     provider_id: selection.provider_id,
                     model_id: selection.model_id,
-                    thinking_level: Some(selection.thinking_level),
+                    thinking_level: selection.thinking_level,
                     protocol: Some(selection.protocol),
                 },
             })
@@ -236,7 +236,7 @@ fn build_command(
                 .unwrap_or(selection.model_id);
             let thinking_level = prior
                 .map(|task| task.input.thinking_level)
-                .unwrap_or(Some(selection.thinking_level));
+                .unwrap_or(selection.thinking_level);
             let protocol = prior
                 .and_then(|task| task.input.protocol)
                 .or(Some(selection.protocol));

@@ -2143,7 +2143,7 @@ fn stored_semantic_request(request: &SemanticProviderRequest) -> StoredSemanticR
             parameters: json!({
                 "provider": selection.provider_id,
                 "model": selection.model_id,
-                "thinking": request.thinking.as_str(),
+                "thinking": request.thinking.map(|level| level.as_str()),
                 "max-output-tokens": request.max_output_tokens,
                 "tools": request.tools.len(),
             }),

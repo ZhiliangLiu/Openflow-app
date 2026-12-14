@@ -336,7 +336,9 @@ fn validate_request(
 ) -> Result<(), ProviderError> {
     let config = &client.config;
     let reasoning = model_reasoning(&config.id, model, config.protocol);
-    if request.thinking != ThinkingLevel::Off && !reasoning.levels.contains(&request.thinking) {
+    if let Some(level) = request.thinking
+        && !reasoning.levels.contains(&level)
+    {
         return Err(ProviderError::unsupported(
             "selected model does not support the requested thinking level",
         ));
@@ -641,20 +643,36 @@ fn apply_chat_thinking(
     reasoning: &ModelReasoning,
     compat: &ModelCompat,
 ) {
-    let wire = reasoning.wire_values.get(&request.thinking).cloned();
+    let Some(level) = request.thinking else {
+        return;
+    };
     let format = compat.thinking_format.as_deref();
-    if request.thinking == ThinkingLevel::Off {
+    if level == ThinkingLevel::Off {
         match format {
-            Some("deepseek") if reasoning.levels.contains(&ThinkingLevel::Off) => {
+            Some("deepseek") => {
                 body.insert("thinking".to_owned(), json!({ "type": "disabled" }));
             }
-            Some("openrouter") if reasoning.levels.contains(&ThinkingLevel::Off) => {
+            Some("zai") => {
+                body.insert("thinking".to_owned(), json!({ "type": "disabled" }));
+            }
+            Some("qwen") => {
+                body.insert("enable_thinking".to_owned(), Value::Bool(false));
+            }
+            Some("together") => {
+                body.insert("reasoning".to_owned(), json!({ "enabled": false }));
+            }
+            Some("openrouter") => {
                 let value = reasoning
                     .wire_values
                     .get(&ThinkingLevel::Off)
                     .cloned()
                     .unwrap_or_else(|| "none".to_owned());
                 body.insert("reasoning".to_owned(), json!({ "effort": value }));
+            }
+            Some("string-thinking") => {
+                if let Some(value) = reasoning.wire_values.get(&ThinkingLevel::Off) {
+                    body.insert("thinking".to_owned(), Value::String(value.clone()));
+                }
             }
             _ => {
                 if compat.supports_reasoning_effort
@@ -666,7 +684,7 @@ fn apply_chat_thinking(
         }
         return;
     }
-    let Some(wire) = wire else {
+    let Some(wire) = reasoning.wire_values.get(&level).cloned() else {
         return;
     };
     match format {
@@ -758,15 +776,21 @@ fn build_responses_body(
         "max_output_tokens".to_owned(),
         Value::from(max_output_tokens(request, limits)),
     );
-    if request.thinking != ThinkingLevel::Off {
-        if let Some(wire) = reasoning.wire_values.get(&request.thinking) {
-            body.insert("reasoning".to_owned(), json!({ "effort": wire }));
-            body.insert("include".to_owned(), json!(["reasoning.encrypted_content"]));
+    match request.thinking {
+        None => {}
+        Some(ThinkingLevel::Off) => {
+            if let Some(wire) = reasoning.wire_values.get(&ThinkingLevel::Off)
+                && compat.supports_reasoning_effort
+            {
+                body.insert("reasoning".to_owned(), json!({ "effort": wire }));
+            }
         }
-    } else if let Some(wire) = reasoning.wire_values.get(&ThinkingLevel::Off)
-        && compat.supports_reasoning_effort
-    {
-        body.insert("reasoning".to_owned(), json!({ "effort": wire }));
+        Some(level) => {
+            if let Some(wire) = reasoning.wire_values.get(&level) {
+                body.insert("reasoning".to_owned(), json!({ "effort": wire }));
+                body.insert("include".to_owned(), json!(["reasoning.encrypted_content"]));
+            }
+        }
     }
     Ok(Value::Object(body))
 }
@@ -968,26 +992,27 @@ fn build_anthropic_body(
     let max_tokens = max_output_tokens(request, limits);
     body.insert("max_tokens".to_owned(), Value::from(max_tokens));
     body.insert("stream".to_owned(), Value::Bool(true));
-    if request.thinking != ThinkingLevel::Off {
-        if let Some(wire) = reasoning.wire_values.get(&request.thinking) {
-            if reasoning.force_adaptive_thinking {
-                body.insert("thinking".to_owned(), json!({ "type": "adaptive" }));
-                body.insert("output_config".to_owned(), json!({ "effort": wire }));
-            } else {
-                let budget = thinking_budget(request.thinking, max_tokens);
-                body.insert(
-                    "thinking".to_owned(),
-                    json!({ "type": "enabled", "budget_tokens": budget }),
-                );
+    match request.thinking {
+        None => {}
+        Some(ThinkingLevel::Off) => {
+            if reasoning.levels.contains(&ThinkingLevel::Off) {
+                body.insert("thinking".to_owned(), json!({ "type": "disabled" }));
             }
         }
-    } else if reasoning.levels.contains(&ThinkingLevel::Off)
-        && reasoning
-            .wire_values
-            .get(&ThinkingLevel::Off)
-            .is_some_and(|value| !value.is_empty())
-    {
-        body.insert("thinking".to_owned(), json!({ "type": "disabled" }));
+        Some(level) => {
+            if let Some(wire) = reasoning.wire_values.get(&level) {
+                if reasoning.force_adaptive_thinking {
+                    body.insert("thinking".to_owned(), json!({ "type": "adaptive" }));
+                    body.insert("output_config".to_owned(), json!({ "effort": wire }));
+                } else {
+                    let budget = thinking_budget(level, max_tokens);
+                    body.insert(
+                        "thinking".to_owned(),
+                        json!({ "type": "enabled", "budget_tokens": budget }),
+                    );
+                }
+            }
+        }
     }
     Ok(Value::Object(body))
 }
@@ -3356,6 +3381,300 @@ mod tests {
         assert!(matches!(
             error,
             ProviderError::BadResponse { ref message } if message == "invalid model"
+        ));
+    }
+
+    fn thinking_config(protocol: Protocol) -> ProviderConfig {
+        ProviderConfig::new(
+            "test",
+            Url::parse("https://example.invalid/v1").unwrap(),
+            protocol,
+        )
+        .with_models(vec![ModelConfig::new("fixture", "Fixture")])
+    }
+
+    fn thinking_reasoning(levels: &[ThinkingLevel], off_wire: Option<&str>) -> ModelReasoning {
+        let mut wire_values = BTreeMap::new();
+        for level in levels {
+            if *level != ThinkingLevel::Off {
+                wire_values.insert(*level, level.as_str().to_owned());
+            }
+        }
+        if let Some(off) = off_wire {
+            wire_values.insert(ThinkingLevel::Off, off.to_owned());
+        }
+        ModelReasoning {
+            levels: levels.to_vec(),
+            wire_values,
+            force_adaptive_thinking: false,
+        }
+    }
+
+    fn thinking_compat(format: Option<&str>, supports_reasoning_effort: bool) -> ModelCompat {
+        ModelCompat {
+            max_tokens_field: "max_tokens".to_owned(),
+            supports_reasoning_effort,
+            requires_reasoning_content_on_assistant_messages: false,
+            thinking_format: format.map(str::to_owned),
+            supports_usage_in_streaming: true,
+            force_adaptive_thinking: false,
+        }
+    }
+
+    fn thinking_request(thinking: Option<ThinkingLevel>) -> TextRequest {
+        TextRequest::new("fixture", Vec::new()).with_thinking_level(thinking)
+    }
+
+    fn assert_no_thinking_fields(body: &Value, context: &str) {
+        let object = body.as_object().expect("chat body is an object");
+        for key in [
+            "thinking",
+            "reasoning",
+            "reasoning_effort",
+            "enable_thinking",
+            "output_config",
+            "include",
+        ] {
+            assert!(
+                !object.contains_key(key),
+                "{context} leaked the {key} field"
+            );
+        }
+    }
+
+    #[test]
+    fn model_default_omits_thinking_fields_for_every_chat_format() {
+        let config = thinking_config(Protocol::OpenAiCompletions);
+        let limits = ModelLimits::new(100_000, 4_096);
+        let reasoning = thinking_reasoning(
+            &[
+                ThinkingLevel::Off,
+                ThinkingLevel::Low,
+                ThinkingLevel::Medium,
+                ThinkingLevel::High,
+            ],
+            Some("none"),
+        );
+        for format in [
+            None,
+            Some("deepseek"),
+            Some("zai"),
+            Some("qwen"),
+            Some("together"),
+            Some("openrouter"),
+            Some("string-thinking"),
+            Some("openai"),
+        ] {
+            let body = build_chat_body(
+                &config,
+                &thinking_request(None),
+                &limits,
+                &reasoning,
+                &thinking_compat(format, true),
+                None,
+            )
+            .unwrap();
+            assert_no_thinking_fields(&body, &format!("{format:?}"));
+        }
+    }
+
+    #[test]
+    fn explicit_off_sends_provider_disable_signals_for_chat_requests() {
+        let config = thinking_config(Protocol::OpenAiCompletions);
+        let limits = ModelLimits::new(100_000, 4_096);
+        let reasoning = thinking_reasoning(
+            &[
+                ThinkingLevel::Off,
+                ThinkingLevel::Low,
+                ThinkingLevel::Medium,
+                ThinkingLevel::High,
+            ],
+            Some("none"),
+        );
+        let cases = [
+            (
+                Some("deepseek"),
+                false,
+                "thinking",
+                json!({ "type": "disabled" }),
+            ),
+            (Some("zai"), false, "thinking", json!({ "type": "disabled" })),
+            (Some("qwen"), false, "enable_thinking", json!(false)),
+            (
+                Some("together"),
+                false,
+                "reasoning",
+                json!({ "enabled": false }),
+            ),
+            (
+                Some("openrouter"),
+                false,
+                "reasoning",
+                json!({ "effort": "none" }),
+            ),
+            (
+                Some("string-thinking"),
+                false,
+                "thinking",
+                json!("none"),
+            ),
+            (Some("openai"), true, "reasoning_effort", json!("none")),
+            (None, true, "reasoning_effort", json!("none")),
+        ];
+        for (format, supports_reasoning_effort, key, expected) in cases {
+            let body = build_chat_body(
+                &config,
+                &thinking_request(Some(ThinkingLevel::Off)),
+                &limits,
+                &reasoning,
+                &thinking_compat(format, supports_reasoning_effort),
+                None,
+            )
+            .unwrap();
+            assert_eq!(
+                body.get(key),
+                Some(&expected),
+                "{format:?} did not emit the {key} disable signal"
+            );
+        }
+    }
+
+    #[test]
+    fn explicit_off_omits_fields_without_an_off_wire_value() {
+        let config = thinking_config(Protocol::OpenAiCompletions);
+        let limits = ModelLimits::new(100_000, 4_096);
+        let reasoning = thinking_reasoning(&[ThinkingLevel::Off, ThinkingLevel::High], None);
+        for format in [Some("string-thinking"), Some("openai"), None] {
+            let body = build_chat_body(
+                &config,
+                &thinking_request(Some(ThinkingLevel::Off)),
+                &limits,
+                &reasoning,
+                &thinking_compat(format, true),
+                None,
+            )
+            .unwrap();
+            assert_no_thinking_fields(&body, &format!("{format:?}"));
+        }
+    }
+
+    #[test]
+    fn responses_model_default_omits_reasoning_and_off_sends_its_effort() {
+        let config = thinking_config(Protocol::OpenAiResponses);
+        let limits = ModelLimits::new(100_000, 4_096);
+        let reasoning = thinking_reasoning(
+            &[ThinkingLevel::Off, ThinkingLevel::Low, ThinkingLevel::High],
+            Some("none"),
+        );
+        let compat = thinking_compat(None, true);
+        let default = build_responses_body(
+            &config,
+            &thinking_request(None),
+            &limits,
+            &reasoning,
+            &compat,
+            None,
+        )
+        .unwrap();
+        assert_no_thinking_fields(&default, "responses model default");
+
+        let off = build_responses_body(
+            &config,
+            &thinking_request(Some(ThinkingLevel::Off)),
+            &limits,
+            &reasoning,
+            &compat,
+            None,
+        )
+        .unwrap();
+        assert_eq!(off.get("reasoning"), Some(&json!({ "effort": "none" })));
+        assert!(off.get("include").is_none());
+
+        let high = build_responses_body(
+            &config,
+            &thinking_request(Some(ThinkingLevel::High)),
+            &limits,
+            &reasoning,
+            &compat,
+            None,
+        )
+        .unwrap();
+        assert_eq!(high.get("reasoning"), Some(&json!({ "effort": "high" })));
+        assert!(high.get("include").is_some());
+    }
+
+    #[test]
+    fn anthropic_model_default_omits_thinking_and_off_disables_it() {
+        let config = thinking_config(Protocol::AnthropicMessages);
+        let limits = ModelLimits::new(100_000, 4_096);
+        let reasoning = thinking_reasoning(
+            &[ThinkingLevel::Off, ThinkingLevel::Low, ThinkingLevel::High],
+            None,
+        );
+        let compat = thinking_compat(None, false);
+        let default = build_anthropic_body(
+            &config,
+            &thinking_request(None),
+            &limits,
+            &reasoning,
+            &compat,
+            None,
+        )
+        .unwrap();
+        assert_no_thinking_fields(&default, "anthropic model default");
+
+        let off = build_anthropic_body(
+            &config,
+            &thinking_request(Some(ThinkingLevel::Off)),
+            &limits,
+            &reasoning,
+            &compat,
+            None,
+        )
+        .unwrap();
+        assert_eq!(off.get("thinking"), Some(&json!({ "type": "disabled" })));
+        assert!(off.get("output_config").is_none());
+
+        let high = build_anthropic_body(
+            &config,
+            &thinking_request(Some(ThinkingLevel::High)),
+            &limits,
+            &reasoning,
+            &compat,
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            high.get("thinking"),
+            Some(&json!({ "type": "enabled", "budget_tokens": 4095 }))
+        );
+    }
+
+    #[test]
+    fn validation_accepts_model_default_and_rejects_unsupported_levels() {
+        let config = thinking_config(Protocol::OpenAiCompletions).with_models(vec![
+            ModelConfig::new("fixture", "Fixture")
+                .with_reasoning_efforts(ReasoningEfforts::Explicit(BTreeMap::from([(
+                    ThinkingLevel::High,
+                    Some("high".to_owned()),
+                )]))),
+        ]);
+        let client =
+            TextClient::new(config, logging::Secret::new("fixture-key".to_owned())).unwrap();
+        let model = client.config.model("fixture").unwrap();
+        let default = thinking_request(None);
+        assert!(validate_request(&client, model, &default).is_ok());
+        let high = thinking_request(Some(ThinkingLevel::High));
+        assert!(validate_request(&client, model, &high).is_ok());
+        let off = thinking_request(Some(ThinkingLevel::Off));
+        assert!(matches!(
+            validate_request(&client, model, &off),
+            Err(ProviderError::Unsupported { .. })
+        ));
+        let low = thinking_request(Some(ThinkingLevel::Low));
+        assert!(matches!(
+            validate_request(&client, model, &low),
+            Err(ProviderError::Unsupported { .. })
         ));
     }
 }

@@ -81,7 +81,10 @@ async fn model_resolver_selects_validated_settings() {
     assert_eq!(selection.provider_id, "deepseek");
     assert_eq!(selection.model_id, "deepseek-chat");
     assert_eq!(selection.protocol, Protocol::OpenAiCompletions);
-    assert_eq!(selection.thinking_level, ThinkingLevel::High);
+    assert_eq!(
+        selection.thinking_level,
+        Some(ThinkingLevel::High)
+    );
     assert_eq!(selection.context_window, 128000);
     assert_eq!(selection.max_output_tokens, 8192);
     assert_eq!(selection.connection_revision.len(), 64);

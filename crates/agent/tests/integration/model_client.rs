@@ -7,7 +7,7 @@ fn selection() -> ModelSelection {
         provider_id: "provider".to_owned(),
         protocol: providers::Protocol::OpenAiCompletions,
         model_id: "model".to_owned(),
-        thinking_level: providers::ThinkingLevel::Medium,
+        thinking_level: Some(providers::ThinkingLevel::Medium),
         connection_revision: "revision".to_owned(),
         context_window: 100_000,
         max_output_tokens: 10_000,

@@ -1792,7 +1792,7 @@ impl RuntimeInner {
         let request = crate::contracts::ModelResolveRequest {
             provider_id: selection.provider_id.clone(),
             model_id: selection.model_id.clone(),
-            thinking_level: reasoning_level(selection.thinking_level),
+            thinking_level: selection.thinking_level,
             protocol: Some(selection.protocol),
         };
         match self
@@ -2191,7 +2191,6 @@ impl RuntimeInner {
         };
         let cancel = control.cancel.clone();
         let scope = Self::run_scope(&state, &internal.source);
-        let reasoning = reasoning_level(selection.thinking_level);
         let timestamp = now_iso(self.dependencies.clock.as_ref());
         if matches!(kind, RunKind::Compact { .. }) {
             let RunKind::Compact { instructions } = kind else {
@@ -2253,7 +2252,7 @@ impl RuntimeInner {
                         &timestamp,
                     )?;
                     document.append_thinking_level_change(selection.thinking_level, &timestamp)?;
-                    document.append_reasoning(reasoning, &timestamp)?;
+                    document.append_reasoning(selection.thinking_level, &timestamp)?;
                     Ok(())
                 })
                 .await;
@@ -2269,7 +2268,7 @@ impl RuntimeInner {
                         &timestamp,
                     )?;
                     document.append_thinking_level_change(selection.thinking_level, &timestamp)?;
-                    document.append_reasoning(reasoning, &timestamp)?;
+                    document.append_reasoning(selection.thinking_level, &timestamp)?;
                     Ok(())
                 })
                 .await;
@@ -3502,13 +3501,6 @@ fn builtin_tool(
             )) as Arc<dyn crate::contracts::Tool>
         }),
         _ => None,
-    }
-}
-
-fn reasoning_level(level: providers::ThinkingLevel) -> Option<providers::ThinkingLevel> {
-    match level {
-        providers::ThinkingLevel::Off => None,
-        level => Some(level),
     }
 }
 

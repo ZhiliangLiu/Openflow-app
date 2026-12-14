@@ -709,7 +709,7 @@ pub struct ModelSelection {
     pub provider_id: String,
     pub protocol: providers::Protocol,
     pub model_id: String,
-    pub thinking_level: providers::ThinkingLevel,
+    pub thinking_level: Option<providers::ThinkingLevel>,
     pub connection_revision: String,
     pub context_window: u64,
     pub max_output_tokens: u64,
@@ -727,7 +727,7 @@ impl ModelSelection {
             provider_id: provider_id.into(),
             protocol,
             model_id: model_id.into(),
-            thinking_level: providers::ThinkingLevel::Off,
+            thinking_level: None,
             connection_revision: String::new(),
             context_window,
             max_output_tokens,
@@ -735,6 +735,14 @@ impl ModelSelection {
     }
 
     pub fn with_thinking(mut self, thinking_level: providers::ThinkingLevel) -> Self {
+        self.thinking_level = Some(thinking_level);
+        self
+    }
+
+    pub fn with_thinking_option(
+        mut self,
+        thinking_level: Option<providers::ThinkingLevel>,
+    ) -> Self {
         self.thinking_level = thinking_level;
         self
     }
@@ -1897,7 +1905,7 @@ pub struct SessionSnapshot {
     pub sub_agents: Vec<SubAgentView>,
     pub provider_id: Option<String>,
     pub model_id: Option<String>,
-    pub thinking_level: Option<providers::ThinkingLevel>,
+    pub thinking_level: Option<Option<providers::ThinkingLevel>>,
     pub parent_file: Option<SessionFile>,
     pub running: bool,
     pub scheduled: bool,

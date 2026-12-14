@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -25,6 +26,7 @@ use crate::design::{
 };
 use crate::format;
 use crate::motion::{self, MotionChannel, MotionDuration, MotionEasing};
+use crate::state::preferences::{AGENT_DEFAULT_MODEL_KEY, agent_model_key};
 use crate::workspace::semantic_library::SemanticLibraryDrag;
 
 pub const COMPOSER_MIN_ROWS: usize = 1;
@@ -72,6 +74,10 @@ impl ComposerModel {
             selection,
             thinking_levels,
         }
+    }
+
+    fn key(&self) -> String {
+        agent_model_key(&self.selection.provider_id, &self.selection.model_id)
     }
 }
 
@@ -137,6 +143,14 @@ pub enum ComposerEvent {
         text: SharedString,
         mentions: Vec<PendingMention>,
         selection: Option<app::ModelSelection>,
+        default_thinking_level: Option<app::ThinkingLevel>,
+    },
+    ModelChanged {
+        selection: Option<(String, String)>,
+    },
+    ThinkingLevelChanged {
+        model_key: String,
+        level: Option<app::ThinkingLevel>,
     },
     Stop,
     PreviewTemplate {
@@ -361,6 +375,7 @@ pub struct Composer {
     stopping: bool,
     models: Vec<ComposerModel>,
     selected_model: Option<usize>,
+    default_thinking_level: Option<app::ThinkingLevel>,
     context_usage: Option<app::ContextUsage>,
     input_height: Option<Pixels>,
     input_scroll: ScrollHandle,
@@ -442,6 +457,7 @@ impl Composer {
             stopping: false,
             models: Vec::new(),
             selected_model: None,
+            default_thinking_level: None,
             context_usage: None,
             input_height: None,
             input_scroll,
@@ -1054,15 +1070,130 @@ impl Composer {
         self.has_text(cx)
     }
 
-    pub fn set_models(&mut self, models: Vec<ComposerModel>, cx: &mut Context<Self>) {
-        self.models = models;
-        if self
+    pub fn set_models(
+        &mut self,
+        models: Vec<ComposerModel>,
+        preferred_model: Option<(&str, &str)>,
+        preferred_efforts: &BTreeMap<String, Option<app::ThinkingLevel>>,
+        cx: &mut Context<Self>,
+    ) {
+        let previous = self
             .selected_model
-            .is_some_and(|index| index >= self.models.len())
-        {
+            .and_then(|index| self.models.get(index))
+            .map(|model| {
+                (
+                    model.selection.provider_id.clone(),
+                    model.selection.model_id.clone(),
+                )
+            });
+        self.models = models;
+        for model in &mut self.models {
+            if let Some(level) = preferred_efforts.get(&model.key()) {
+                model.selection.thinking_level =
+                    (*level).filter(|level| model.thinking_levels.contains(level));
+            }
+        }
+        let desired = preferred_model
+            .map(|(provider_id, model_id)| (provider_id.to_owned(), model_id.to_owned()))
+            .or(previous);
+        self.selected_model = desired.and_then(|(provider_id, model_id)| {
+            self.models.iter().position(|model| {
+                model.selection.provider_id == provider_id
+                    && model.selection.model_id == model_id
+            })
+        });
+        let supported = self
+            .models
+            .first()
+            .map(|model| model.thinking_levels.as_slice())
+            .unwrap_or(&[]);
+        let level = preferred_efforts
+            .get(AGENT_DEFAULT_MODEL_KEY)
+            .copied()
+            .unwrap_or(None);
+        self.default_thinking_level = level.filter(|level| supported.contains(level));
+        cx.notify();
+    }
+
+    pub fn apply_session_selection(
+        &mut self,
+        provider_id: Option<&str>,
+        model_id: Option<&str>,
+        thinking_level: Option<Option<app::ThinkingLevel>>,
+        cx: &mut Context<Self>,
+    ) {
+        if let (Some(provider_id), Some(model_id)) = (provider_id, model_id) {
+            self.selected_model = self.models.iter().position(|model| {
+                model.selection.provider_id == provider_id
+                    && model.selection.model_id == model_id
+            });
+            if self.selected_model.is_none() {
+                cx.notify();
+                return;
+            }
+        } else {
             self.selected_model = None;
         }
+        if let Some(level) = thinking_level {
+            self.assign_thinking_level(level);
+        }
         cx.notify();
+    }
+
+    pub fn apply_preferred_selection(
+        &mut self,
+        preferred_model: Option<(&str, &str)>,
+        preferred_efforts: &BTreeMap<String, Option<app::ThinkingLevel>>,
+        cx: &mut Context<Self>,
+    ) {
+        for model in &mut self.models {
+            model.selection.thinking_level = preferred_efforts
+                .get(&model.key())
+                .copied()
+                .flatten()
+                .filter(|level| model.thinking_levels.contains(level));
+        }
+        let selected = preferred_model.and_then(|(provider_id, model_id)| {
+            self.models
+                .iter()
+                .any(|model| {
+                    model.selection.provider_id == provider_id
+                        && model.selection.model_id == model_id
+                })
+                .then_some((provider_id, model_id))
+        });
+        let key = selected
+            .map(|(provider_id, model_id)| agent_model_key(provider_id, model_id))
+            .unwrap_or_else(|| AGENT_DEFAULT_MODEL_KEY.to_owned());
+        let level = preferred_efforts.get(&key).copied().unwrap_or(None);
+        self.apply_session_selection(
+            selected.map(|(provider_id, _)| provider_id),
+            selected.map(|(_, model_id)| model_id),
+            Some(level),
+            cx,
+        );
+    }
+
+    fn assign_thinking_level(&mut self, level: Option<app::ThinkingLevel>) -> bool {
+        match self.selected_model {
+            Some(index) => match self.models.get_mut(index) {
+                Some(model) => {
+                    let level = level.filter(|level| model.thinking_levels.contains(level));
+                    model.selection.thinking_level = level;
+                    true
+                }
+                None => false,
+            },
+            None => {
+                let supported = self
+                    .models
+                    .first()
+                    .map(|model| model.thinking_levels.as_slice())
+                    .unwrap_or(&[]);
+                self.default_thinking_level = level.filter(|level| supported.contains(level));
+                true
+            }
+        }
     }
 
     pub fn set_context_usage(&mut self, usage: Option<app::ContextUsage>, cx: &mut Context<Self>) {
@@ -1071,28 +1202,35 @@ impl Composer {
     }
 
     fn select_model(&mut self, index: usize, cx: &mut Context<Self>) {
-        if index < self.models.len() {
+        if let Some(model) = self.models.get(index) {
             self.selected_model = Some(index);
+            cx.emit(ComposerEvent::ModelChanged {
+                selection: Some((
+                    model.selection.provider_id.clone(),
+                    model.selection.model_id.clone(),
+                )),
+            });
             cx.notify();
         }
     }
 
     fn select_default_model(&mut self, cx: &mut Context<Self>) {
-        if self.selected_model.is_some() {
-            self.selected_model = None;
+        if self.selected_model.take().is_some() {
+            cx.emit(ComposerEvent::ModelChanged { selection: None });
             cx.notify();
         }
     }
 
-    fn select_reasoning_level(&mut self, level: app::ThinkingLevel, cx: &mut Context<Self>) {
-        let Some(index) = self.selected_model else {
-            return;
+    fn select_reasoning_level(&mut self, level: Option<app::ThinkingLevel>, cx: &mut Context<Self>) {
+        let model_key = match self.selected_model {
+            Some(index) => match self.models.get(index) {
+                Some(model) => model.key(),
+                None => return,
+            },
+            None => AGENT_DEFAULT_MODEL_KEY.to_owned(),
         };
-        let Some(model) = self.models.get_mut(index) else {
-            return;
-        };
-        if model.thinking_levels.contains(&level) {
-            model.selection.thinking_level = level;
+        if self.assign_thinking_level(level) {
+            cx.emit(ComposerEvent::ThinkingLevelChanged { model_key, level });
             cx.notify();
         }
     }
@@ -1118,6 +1256,7 @@ impl Composer {
             text: SharedString::from(text),
             mentions,
             selection,
+            default_thinking_level: self.default_thinking_level,
         });
     }
 
@@ -1306,18 +1445,27 @@ impl Composer {
     }
 
     fn render_reasoning_selector(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let index = self.selected_model?;
-        let model = self.models.get(index)?;
-        let current = model.selection.thinking_level;
-        let levels = model.thinking_levels.clone();
-        if levels.len() < 2 {
+        let active = self
+            .selected_model
+            .and_then(|index| self.models.get(index))
+            .or_else(|| self.models.first())?;
+        let current = match self.selected_model {
+            Some(index) => self.models.get(index)?.selection.thinking_level,
+            None => self.default_thinking_level,
+        };
+        let levels = active.thinking_levels.clone();
+        if !levels
+            .iter()
+            .any(|level| *level != app::ThinkingLevel::Off)
+        {
             return None;
         }
+        let off_supported = levels.contains(&app::ThinkingLevel::Off);
         let composer = cx.entity().downgrade();
         let label = reasoning_label(current);
-        let entries = levels
-            .iter()
-            .map(|level| (*level, reasoning_label(*level)))
+        let entries = app::ThinkingLevel::ALL
+            .into_iter()
+            .filter(|level| *level != app::ThinkingLevel::Off && levels.contains(level))
             .collect::<Vec<_>>();
         let button = action_button("agent-composer-reasoning", true, cx)
             .outline()
@@ -1325,10 +1473,64 @@ impl Composer {
             .dropdown_caret(true)
             .label(label)
             .dropdown_menu(move |menu, _, cx| {
-                entries.iter().fold(menu, |menu, (level, entry_label)| {
+                let on_default = {
+                    let composer = composer.clone();
+                    move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                        if let Err(error) = composer.update(cx, |composer, cx| {
+                            composer.select_reasoning_level(None, cx)
+                        }) {
+                            logging::warn!(
+                                reason = %error,
+                                "composer closed before the reasoning level was applied"
+                            );
+                        }
+                    }
+                };
+                let default_item = check_menu_item(
+                    SharedString::from(t!("agent.reasoning.default").into_owned()),
+                    current.is_none(),
+                    None,
+                    cx,
+                )
+                .on_click(on_default);
+                let off_item = if off_supported {
+                    let on_off = {
+                        let composer = composer.clone();
+                        move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                            if let Err(error) = composer.update(cx, |composer, cx| {
+                                composer.select_reasoning_level(
+                                    Some(app::ThinkingLevel::Off),
+                                    cx,
+                                )
+                            }) {
+                                logging::warn!(
+                                    reason = %error,
+                                    "composer closed before the reasoning level was applied"
+                                );
+                            }
+                        }
+                    };
+                    check_menu_item(
+                        reasoning_label(Some(app::ThinkingLevel::Off)),
+                        current == Some(app::ThinkingLevel::Off),
+                        None,
+                        cx,
+                    )
+                    .on_click(on_off)
+                } else {
+                    check_menu_item(
+                        SharedString::from(t!("agent.reasoning.off_unsupported").into_owned()),
+                        false,
+                        None,
+                        cx,
+                    )
+                    .disabled(true)
+                };
+                let menu = menu.item(default_item).item(off_item);
+                entries.iter().fold(menu, |menu, level| {
                     let on_select = {
                         let composer = composer.clone();
-                        let level = *level;
+                        let level = Some(*level);
                         move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
                             if let Err(error) = composer.update(cx, |composer, cx| {
                                 composer.select_reasoning_level(level, cx)
@@ -1341,8 +1543,13 @@ impl Composer {
                         }
                     };
                     menu.item(
-                        check_menu_item(entry_label.clone(), current == *level, None, cx)
-                            .on_click(on_select),
+                        check_menu_item(
+                            reasoning_label(Some(*level)),
+                            current == Some(*level),
+                            None,
+                            cx,
+                        )
+                        .on_click(on_select),
                     )
                 })
             });
@@ -1661,25 +1868,25 @@ impl Render for Composer {
     }
 }
 
-fn reasoning_label(level: app::ThinkingLevel) -> SharedString {
-    SharedString::from(
-        match level {
-            app::ThinkingLevel::Off => t!("agent.reasoning.off"),
-            app::ThinkingLevel::Minimal => t!("agent.reasoning.minimal"),
-            app::ThinkingLevel::Low => t!("agent.reasoning.low"),
-            app::ThinkingLevel::Medium => t!("agent.reasoning.medium"),
-            app::ThinkingLevel::High => t!("agent.reasoning.high"),
-            app::ThinkingLevel::Xhigh => t!("agent.reasoning.xhigh"),
-            app::ThinkingLevel::Max => t!("agent.reasoning.max"),
-            _ => t!("agent.reasoning.other"),
-        }
-        .into_owned(),
-    )
+fn reasoning_label(level: Option<app::ThinkingLevel>) -> SharedString {
+    SharedString::from(match level {
+        None => t!("agent.reasoning.default"),
+        Some(app::ThinkingLevel::Off) => t!("agent.reasoning.off"),
+        Some(app::ThinkingLevel::Minimal) => t!("agent.reasoning.minimal"),
+        Some(app::ThinkingLevel::Low) => t!("agent.reasoning.low"),
+        Some(app::ThinkingLevel::Medium) => t!("agent.reasoning.medium"),
+        Some(app::ThinkingLevel::High) => t!("agent.reasoning.high"),
+        Some(app::ThinkingLevel::Xhigh) => t!("agent.reasoning.xhigh"),
+        Some(app::ThinkingLevel::Max) => t!("agent.reasoning.max"),
+        Some(_) => t!("agent.reasoning.other"),
+    }
+    .into_owned())
 }
 
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;
+    use std::collections::BTreeMap;
     use std::rc::Rc;
     use std::time::Duration;
 
@@ -1695,6 +1902,7 @@ mod tests {
     use theme::{AppTheme, ThemePreference, ThemeRegistry, TypographyRole};
 
     use crate::design::{MENTION_WINDOW, MentionCandidate, MentionCandidateKind, MentionState};
+    use crate::state::preferences::{AGENT_DEFAULT_MODEL_KEY, agent_model_key};
 
     use super::{
         AtTrigger, AtTriggerKind, COMPOSER_MAX_ROWS, Composer, ComposerEvent, ComposerModel,
@@ -2521,6 +2729,8 @@ mod tests {
                     selection,
                     vec![app::ThinkingLevel::Off, app::ThinkingLevel::High],
                 )],
+                None,
+                &BTreeMap::new(),
                 cx,
             );
             composer.select_model(0, cx);
@@ -2666,5 +2876,143 @@ mod tests {
             caret.top() >= viewport.top() - px(1.) && caret.bottom() <= viewport.bottom() + px(1.),
             "the caret below the visible rows scrolls back into view: {caret:?} inside {viewport:?}"
         );
+    }
+
+    fn model_selection(provider_id: &str, model_id: &str) -> app::ModelSelection {
+        app::ModelSelection::new(
+            provider_id,
+            app::Protocol::OpenAiCompletions,
+            model_id,
+            128_000,
+            4_096,
+        )
+        .with_connection_revision("test-revision")
+    }
+
+    #[gpui_kit::test]
+    fn set_models_restores_preferred_model_efforts_and_default_effort(
+        cx: &mut TestAppContext,
+    ) {
+        install_test_theme(cx);
+        let (host, window) = cx.add_window_view(|window, cx| {
+            let composer = cx.new(|cx| Composer::new(window, cx));
+            AssistantWidthHost {
+                composer,
+                width: px(720.),
+            }
+        });
+        let composer = host.read_with(window, |host, _| host.composer.clone());
+        let levels = vec![
+            app::ThinkingLevel::Off,
+            app::ThinkingLevel::Low,
+            app::ThinkingLevel::High,
+        ];
+        let models = vec![
+            ComposerModel::new(
+                "Provider A · Model A",
+                model_selection("provider-a", "model-a"),
+                levels.clone(),
+            ),
+            ComposerModel::new(
+                "Provider B · Model B",
+                model_selection("provider-b", "model-b"),
+                levels,
+            ),
+        ];
+        let mut efforts = BTreeMap::new();
+        efforts.insert(
+            agent_model_key("provider-b", "model-b"),
+            Some(app::ThinkingLevel::High),
+        );
+        efforts.insert(
+            AGENT_DEFAULT_MODEL_KEY.to_owned(),
+            Some(app::ThinkingLevel::Low),
+        );
+        composer.update_in(window, |composer, _window, cx| {
+            composer.set_models(
+                models,
+                Some(("provider-b", "model-b")),
+                &efforts,
+                cx,
+            );
+        });
+        composer.read_with(window, |composer, _| {
+            assert_eq!(composer.selected_model, Some(1));
+            assert_eq!(
+                composer.models[1].selection.thinking_level,
+                Some(app::ThinkingLevel::High)
+            );
+            assert_eq!(
+                composer.models[0].selection.thinking_level,
+                None
+            );
+            assert_eq!(
+                composer.default_thinking_level,
+                Some(app::ThinkingLevel::Low)
+            );
+        });
+
+        composer.update_in(window, |composer, _window, cx| {
+            composer.apply_preferred_selection(None, &efforts, cx);
+        });
+        composer.read_with(window, |composer, _| {
+            assert_eq!(composer.selected_model, None);
+            assert_eq!(
+                composer.default_thinking_level,
+                Some(app::ThinkingLevel::Low)
+            );
+        });
+
+        composer.update_in(window, |composer, _window, cx| {
+            composer.select_reasoning_level(Some(app::ThinkingLevel::High), cx);
+        });
+        composer.read_with(window, |composer, _| {
+            assert_eq!(composer.selected_model, None);
+            assert_eq!(
+                composer.default_thinking_level,
+                Some(app::ThinkingLevel::High)
+            );
+        });
+
+        let refreshed = vec![
+            ComposerModel::new(
+                "Provider B · Model B",
+                model_selection("provider-b", "model-b"),
+                vec![
+                    app::ThinkingLevel::Off,
+                    app::ThinkingLevel::Low,
+                    app::ThinkingLevel::High,
+                ],
+            ),
+            ComposerModel::new(
+                "Provider A · Model A",
+                model_selection("provider-a", "model-a"),
+                vec![
+                    app::ThinkingLevel::Off,
+                    app::ThinkingLevel::Low,
+                    app::ThinkingLevel::High,
+                ],
+            ),
+        ];
+        composer.update_in(window, |composer, _window, cx| {
+            composer.select_model(1, cx);
+        });
+        composer.read_with(window, |composer, _| {
+            assert_eq!(composer.selected_model, Some(1));
+        });
+        composer.update_in(window, |composer, _window, cx| {
+            composer.set_models(refreshed, None, &efforts, cx);
+        });
+        composer.read_with(window, |composer, _| {
+            assert_eq!(composer.selected_model, Some(0));
+            assert_eq!(
+                composer.models[0].selection.thinking_level,
+                Some(app::ThinkingLevel::High)
+            );
+            assert_eq!(
+                composer.models[1].selection.thinking_level,
+                None
+            );
+        });
     }
 }

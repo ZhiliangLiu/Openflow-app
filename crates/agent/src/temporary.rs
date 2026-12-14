@@ -722,7 +722,7 @@ fn build_request(
     providers::TextRequest::new(selection.model_id.clone(), messages)
         .with_system(sections.join("\n\n"))
         .with_tools(definitions)
-        .with_thinking(selection.thinking_level)
+        .with_thinking_level(selection.thinking_level)
         .with_max_output_tokens(selection.max_output_tokens)
         .with_session_id(session.handle.session_id().as_str())
 }

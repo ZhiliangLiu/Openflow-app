@@ -1,7 +1,6 @@
 use agent::{AgentError, ModelResolveRequest, ModelResolver, ModelSelection};
 use providers::{
-    ProviderConfig, ProviderError, ThinkingLevel, model_limits, model_reasoning,
-    provider_config_from_value,
+    ProviderConfig, ProviderError, model_limits, model_reasoning, provider_config_from_value,
 };
 use serde_json::Value;
 use types::CancellationToken;
@@ -61,10 +60,10 @@ impl ModelResolver for SettingsModelResolver {
                 .model(&request.model_id)
                 .ok_or(AgentError::ModelUnavailable)?;
             let protocol = request.protocol.unwrap_or(provider.config.protocol);
-            let thinking = request.thinking_level.unwrap_or(ThinkingLevel::Off);
-            if thinking != ThinkingLevel::Off {
+            let thinking = request.thinking_level;
+            if let Some(level) = thinking {
                 let reasoning = model_reasoning(&provider.config.id, model, protocol);
-                if !reasoning.levels.contains(&thinking) {
+                if !reasoning.levels.contains(&level) {
                     return Err(AgentError::UnsupportedReasoningEffort);
                 }
             }
@@ -76,7 +75,7 @@ impl ModelResolver for SettingsModelResolver {
                 limits.context_window,
                 limits.max_output_tokens,
             )
-            .with_thinking(thinking)
+            .with_thinking_option(thinking)
             .with_connection_revision(provider.connection_revision.clone());
             Ok(selection)
         })

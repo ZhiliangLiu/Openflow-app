@@ -127,6 +127,7 @@ async fn text_model_choices_are_accepted_by_a_send() {
     assert_eq!(
         choices[0].thinking_levels(),
         &[
+            app::ThinkingLevel::Off,
             app::ThinkingLevel::Low,
             app::ThinkingLevel::Medium,
             app::ThinkingLevel::High

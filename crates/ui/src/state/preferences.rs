@@ -1,4 +1,4 @@
-use app::{AppHandle, Settings, SettingsPatch, SettingsRevision};
+use app::{AppHandle, Settings, SettingsPatch, SettingsRevision, ThinkingLevel};
 use gpui_kit::component::Theme;
 use gpui_kit::px;
 use serde::{Deserialize, Serialize};
@@ -9,6 +9,60 @@ use theme::{AppearanceMode, PaletteId, ResolvedMode, StyleTheme, ThemePreference
 use crate::i18n::LocalePreference;
 
 const PREFERENCES_FLUSH_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(500);
+const AGENT_THINKING_LEVEL_CAPACITY: usize = 64;
+
+pub const AGENT_DEFAULT_MODEL_KEY: &str = "default";
+
+pub fn agent_model_key(provider_id: &str, model_id: &str) -> String {
+    format!("{provider_id}/{model_id}")
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AgentModelPreference {
+    provider_id: String,
+    model_id: String,
+}
+
+fn parse_agent_model_preference(value: Option<&Value>) -> Option<AgentModelPreference> {
+    let value = value?;
+    let preference: AgentModelPreference = serde_json::from_value(value.clone()).ok()?;
+    if preference.provider_id.is_empty() || preference.model_id.is_empty() {
+        return None;
+    }
+    Some(preference)
+}
+
+fn parse_agent_thinking_levels(value: Option<&Value>) -> BTreeMap<String, Option<ThinkingLevel>> {
+    let Some(levels) = value.and_then(Value::as_object) else {
+        return BTreeMap::new();
+    };
+    let mut parsed: BTreeMap<String, Option<ThinkingLevel>> = levels
+        .iter()
+        .filter_map(|(key, value)| match value {
+            Value::Null => Some((key.clone(), None)),
+            Value::String(text) => {
+                ThinkingLevel::parse(text).map(|level| (key.clone(), Some(level)))
+            }
+            _ => None,
+        })
+        .collect();
+    trim_agent_thinking_levels(&mut parsed);
+    parsed
+}
+
+fn trim_agent_thinking_levels(levels: &mut BTreeMap<String, Option<ThinkingLevel>>) {
+    while levels.len() > AGENT_THINKING_LEVEL_CAPACITY {
+        let oldest = levels
+            .keys()
+            .find(|key| key.as_str() != AGENT_DEFAULT_MODEL_KEY)
+            .cloned();
+        let Some(oldest) = oldest else {
+            break;
+        };
+        levels.remove(&oldest);
+    }
+}
 
 fn stored_canvas_perf_detailed(value: Option<&Value>) -> bool {
     value.and_then(Value::as_bool).unwrap_or(false)
@@ -71,6 +125,8 @@ pub struct UiPreferences {
     first_project_celebrated: bool,
     first_generation_celebrated: bool,
     projects_view: String,
+    agent_model: Option<AgentModelPreference>,
+    agent_thinking_levels: BTreeMap<String, Option<ThinkingLevel>>,
     pending: BTreeMap<Vec<String>, Value>,
     scheduled: bool,
     flush_generation: u64,
@@ -118,6 +174,8 @@ impl UiPreferences {
             first_project_celebrated: false,
             first_generation_celebrated: false,
             projects_view: "grid".to_owned(),
+            agent_model: None,
+            agent_thinking_levels: BTreeMap::new(),
             pending: BTreeMap::new(),
             scheduled: false,
             flush_generation: 0,
@@ -251,6 +309,10 @@ impl UiPreferences {
             .and_then(Value::as_str)
             .unwrap_or("grid")
             .to_owned();
+        let agent = ui.and_then(|value| value.get("agent"));
+        self.agent_model = parse_agent_model_preference(agent.and_then(|value| value.get("model")));
+        self.agent_thinking_levels =
+            parse_agent_thinking_levels(agent.and_then(|value| value.get("thinkingLevels")));
         self.tips_dismissed = ui
             .and_then(|value| value.get("home"))
             .and_then(|value| value.get("tips_dismissed"))
@@ -649,6 +711,70 @@ impl UiPreferences {
         );
     }
 
+    pub fn agent_model(&self) -> Option<(&str, &str)> {
+        self.agent_model.as_ref().map(|model| {
+            (model.provider_id.as_str(), model.model_id.as_str())
+        })
+    }
+
+    pub fn agent_thinking_levels(&self) -> &BTreeMap<String, Option<ThinkingLevel>> {
+        &self.agent_thinking_levels
+    }
+
+    pub fn agent_thinking_level(&self, key: &str) -> Option<Option<ThinkingLevel>> {
+        self.agent_thinking_levels.get(key).copied()
+    }
+
+    pub fn set_agent_model(
+        &mut self,
+        selection: Option<(String, String)>,
+        cx: &mut gpui_kit::Context<Self>,
+    ) {
+        let model = selection.map(|(provider_id, model_id)| AgentModelPreference {
+            provider_id,
+            model_id,
+        });
+        if self.agent_model == model {
+            return;
+        }
+        self.agent_model = model;
+        let value = serde_json::to_value(self.agent_model.as_ref()).unwrap_or(Value::Null);
+        self.queue(
+            vec![
+                "settings".to_owned(),
+                "ui".to_owned(),
+                "agent".to_owned(),
+                "model".to_owned(),
+            ],
+            value,
+            cx,
+        );
+    }
+
+    pub fn set_agent_thinking_level(
+        &mut self,
+        key: String,
+        level: Option<ThinkingLevel>,
+        cx: &mut gpui_kit::Context<Self>,
+    ) {
+        if self.agent_thinking_levels.get(&key) == Some(&level) {
+            return;
+        }
+        self.agent_thinking_levels.insert(key, level);
+        trim_agent_thinking_levels(&mut self.agent_thinking_levels);
+        let value = serde_json::to_value(&self.agent_thinking_levels).unwrap_or(Value::Null);
+        self.queue(
+            vec![
+                "settings".to_owned(),
+                "ui".to_owned(),
+                "agent".to_owned(),
+                "thinkingLevels".to_owned(),
+            ],
+            value,
+            cx,
+        );
+    }
+
     pub fn set_startup_animation(&mut self, enabled: bool, cx: &mut gpui_kit::Context<Self>) {
         self.startup_animation = enabled;
         self.queue(
@@ -908,9 +1034,17 @@ fn parse_hex(value: &str) -> Option<gpui_kit::Rgba> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use serde_json::json;
 
-    use super::stored_canvas_perf_detailed;
+    use app::ThinkingLevel;
+
+    use super::{
+        AGENT_DEFAULT_MODEL_KEY, AGENT_THINKING_LEVEL_CAPACITY, agent_model_key,
+        parse_agent_model_preference, parse_agent_thinking_levels, stored_canvas_perf_detailed,
+        trim_agent_thinking_levels,
+    };
 
     #[test]
     fn canvas_perf_detail_setting_round_trips() {
@@ -918,5 +1052,66 @@ mod tests {
         assert!(!stored_canvas_perf_detailed(Some(&json!(false))));
         assert!(!stored_canvas_perf_detailed(None));
         assert!(!stored_canvas_perf_detailed(Some(&json!("yes"))));
+    }
+
+    #[test]
+    fn agent_model_preference_round_trips() {
+        let value = json!({"providerId": "local", "modelId": "qwen"});
+        let model = parse_agent_model_preference(Some(&value)).expect("model preference");
+        assert_eq!(model.provider_id, "local");
+        assert_eq!(model.model_id, "qwen");
+        assert_eq!(serde_json::to_value(&model).unwrap(), value);
+        assert_eq!(agent_model_key("local", "qwen"), "local/qwen");
+        assert!(
+            parse_agent_model_preference(Some(&json!({"providerId": "", "modelId": "qwen"})))
+                .is_none()
+        );
+        assert!(parse_agent_model_preference(Some(&json!(null))).is_none());
+    }
+
+    #[test]
+    fn agent_thinking_levels_distinguish_default_off_and_effort() {
+        let value = json!({
+            "default": null,
+            "local/qwen": "off",
+            "local/sonnet": "high",
+            "local/unknown": "nonsense",
+            "local/number": 3
+        });
+        let levels = parse_agent_thinking_levels(Some(&value));
+        assert!(matches!(levels.get("default"), Some(None)));
+        assert!(matches!(
+            levels.get("local/qwen"),
+            Some(Some(ThinkingLevel::Off))
+        ));
+        assert!(matches!(
+            levels.get("local/sonnet"),
+            Some(Some(ThinkingLevel::High))
+        ));
+        assert!(!levels.contains_key("local/unknown"));
+        assert!(!levels.contains_key("local/number"));
+
+        let encoded = serde_json::to_value(&levels).unwrap();
+        assert_eq!(encoded["default"], json!(null));
+        assert_eq!(encoded["local/qwen"], json!("off"));
+        assert_eq!(encoded["local/sonnet"], json!("high"));
+    }
+
+    #[test]
+    fn agent_thinking_levels_keep_the_default_slot_when_capped() {
+        let mut levels = BTreeMap::new();
+        for index in 0..(AGENT_THINKING_LEVEL_CAPACITY + 2) {
+            levels.insert(format!("local/model-{index}"), Some(ThinkingLevel::Low));
+        }
+        levels.insert(
+            AGENT_DEFAULT_MODEL_KEY.to_owned(),
+            Some(ThinkingLevel::High),
+        );
+        trim_agent_thinking_levels(&mut levels);
+        assert_eq!(levels.len(), AGENT_THINKING_LEVEL_CAPACITY);
+        assert_eq!(
+            levels.get(AGENT_DEFAULT_MODEL_KEY).copied().flatten(),
+            Some(ThinkingLevel::High)
+        );
     }
 }
